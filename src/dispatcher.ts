@@ -409,10 +409,7 @@ export const settleFromSubmit = Effect.fn("Dispatcher.settleFromSubmit")(functio
     delivery.id,
     `taken: ${SUBMIT_RECORDED}`,
     "acknowledged",
-  ).pipe(
-    // WARNING: the row that stands may be a human's, and "not-sent" says this Delivery never arrived.
-    Effect.map((settled) => (settled === null ? null : settlementOf(settled))),
-  );
+  ).pipe(Effect.map((settled) => (settled === null ? null : settlementOf(settled))));
 });
 
 const agentsNow = (deps: DispatcherDeps) =>

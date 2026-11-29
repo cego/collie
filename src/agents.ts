@@ -3575,7 +3575,6 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       if (now === undefined || landedDelivery(now)) {
         return true;
       }
-      // WARNING: a human's "not-sent" settles the row too, and says the Delivery never arrived.
       if (isSettledDelivery(now)) {
         return false;
       }
