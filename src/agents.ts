@@ -4489,12 +4489,15 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         }
         const accepted = yield* acceptedDelivery(options.runId, options.request);
         if (accepted !== null) {
-          const result = receipt(accepted.row.agent, {
+          const carried = {
             id: accepted.row.id,
             observed: accepted.observed,
             settled: accepted.reconciled,
-            ...(accepted.reconciled ? { pane: accepted.row.incarnation } : {}),
-          });
+          };
+          const result = receipt(
+            accepted.row.agent,
+            accepted.reconciled ? { ...carried, pane: accepted.row.incarnation } : carried,
+          );
           if (queued !== undefined) {
             yield* keepQueued(dirFor(options.runId), { ...queued, result }).pipe(Effect.orDie);
           }
