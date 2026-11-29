@@ -341,7 +341,7 @@ import {
 } from "./step-steering";
 import { launchesOf, readLaunches } from "./launches";
 import type { Launched } from "./launches";
-import { steerTarget } from "./steer-target";
+import { candidatesOf, pendingOf, steerTarget } from "./steer-target";
 import { CurrentStep, appendStepLine, readStepLines } from "./steps";
 import type { StepNote } from "./steps";
 import { classifyGivenSet, classifyGivenTarget, classifyWorkSource, defaultBase } from "./inputs";
@@ -11523,19 +11523,15 @@ const makeRegistry: (
               : whoActed(actorOf(options.actor, options.request)),
           text: options.text,
         });
-        const launch = Option.getOrUndefined(
-          Arr.findLast(
-            yield* readLaunches(options.runId),
-            (one) => one.step?.step === options.step,
-          ),
+        const seats = Arr.filter(
+          yield* readLaunches(options.runId),
+          (one) => one.step?.step === options.step,
         );
-        if (
-          launch !== undefined &&
-          (yield* outputOf(yield* RunRecords, launch).pipe(Effect.orDie)) === null
-        ) {
+        const pending = pendingOf(yield* candidatesOf(yield* RunRecords, seats));
+        if (pending !== undefined) {
           const sent = yield* (yield* Agents).steer({
             ...options,
-            agent: launch.agent,
+            agent: pending.agent,
             mode: "boundary",
           });
           if (sent.delivered) {
@@ -11544,7 +11540,7 @@ const makeRegistry: (
         }
         yield* store.announce;
         return {
-          agent: launch?.agent ?? "",
+          agent: pending?.agent ?? "",
           delivered: true,
           detail: "Note kept for the Step's next prompt",
           note: options.request,

@@ -59,7 +59,7 @@ const change = <A>(
           return yield* Schema.encodeEffect(json)(next.state).pipe(Effect.orDie);
         }),
       ),
-    );
+    ).pipe(Effect.catchTag("SqlError", Effect.die));
     // WARNING: `update` ran `edit`, which set it.
     return value as A;
   });
@@ -106,12 +106,13 @@ const handedIn = (dir: string, key: string) =>
     const run = runOfDir(dir);
     const launched = (yield* maybe.value.of([run])).get(run) ?? [];
     const records = yield* RunRecords;
-    for (const one of launched) {
-      if (one.step?.key === key && (yield* outputOf(records, one)) !== null) {
-        return true;
+    const seats = Arr.filter(launched, (one) => one.step?.key === key);
+    for (const one of seats) {
+      if ((yield* outputOf(records, one)) === null) {
+        return false;
       }
     }
-    return false;
+    return seats.length > 0;
   }).pipe(Effect.orElseSucceed(() => false));
 
 export const pauseBefore = (dir: string, step: string, by: string, armed: boolean) =>

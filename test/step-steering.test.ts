@@ -157,6 +157,57 @@ test("a step that has handed in takes no note when it will not run again", () =>
     }),
   ));
 
+test("a step with one seat still working takes a note although another seat has handed in", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const where = yield* fs.makeTempDirectoryScoped({ prefix: "collie-step-target-" });
+      const run = runOfDir(where);
+      const meta = {
+        id: "review",
+        title: "review",
+        description: "",
+        kind: "agent" as const,
+        role: null,
+        produces: null,
+      };
+      yield* appendStepLine(where, {
+        kind: "forecast",
+        at: "2026-11-25T00:00:00Z",
+        steps: [meta],
+      });
+      yield* appendStepLine(where, {
+        kind: "enter",
+        at: "2026-11-25T00:00:01Z",
+        key: "review",
+        step: meta,
+        place: null,
+      });
+      const seat = (agent: string, operation: string, text: string | null) =>
+        Effect.gen(function* () {
+          const output = `${where}/agents/r1/${operation}.json`;
+          yield* recordLaunch({
+            ...played(run, output),
+            agent,
+            operation,
+            step: { step: "review", place: null, key: "review" },
+          });
+          if (text !== null) {
+            yield* RunRecords.use((records) => recordOutput(records, { runId: run, output }, text));
+          }
+        });
+      yield* seat("r1-review-a", "review-1", "one");
+      yield* seat("r1-review-b", "review-2", null);
+      expect((yield* stepTarget(where, "review")).step).toMatchObject({ id: "review" });
+      yield* RunRecords.use((records) =>
+        recordOutput(records, { runId: run, output: `${where}/agents/r1/review-2.json` }, "two"),
+      );
+      expect(yield* stepTarget(where, "review")).toMatchObject({
+        refused: "Step review has handed in its Output and will not run again",
+      });
+    }),
+  ));
+
 test("a note reaches the Step that is running, not one an earlier ticket handed in", () =>
   runEffect(
     Effect.gen(function* () {

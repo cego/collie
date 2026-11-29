@@ -28,6 +28,9 @@ export const candidatesOf = <A extends Step>(records: RunRecordsApi, launches: R
     Effect.map(outputOf(records, one), (held) => ({ ...one, done: held !== null })),
   );
 
+export const pendingOf = <C extends Candidate>(seats: ReadonlyArray<C>) =>
+  Option.getOrUndefined(Arr.findLast(seats, (one) => !one.done));
+
 export interface Asked {
   readonly to?: string | undefined;
   readonly operation?: string | undefined;

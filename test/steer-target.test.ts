@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { agentName, launchedAs } from "../src/naming";
-import { steerTarget } from "../src/steer-target";
+import { pendingOf, steerTarget } from "../src/steer-target";
 
 const builder = (done: boolean) => ({
   agent: "r1-build-r1",
@@ -75,4 +75,12 @@ test("an agent is found by the name it was launched under, though its operations
     expect(steerTarget(tickets, asked, launchedAs)).toMatchObject({ operation: "02-b.md" });
   }
   expect(steerTarget(tickets, { agent: "review" }, launchedAs)).toBeUndefined();
+});
+
+test("a note reaches the seat of a Step that has not handed in, not one that has", () => {
+  const handed = { agent: "r1-review-a", operation: "review-1", role: "reviewer", done: true };
+  const working = { agent: "r1-review-b", operation: "review-2", role: "reviewer", done: false };
+  expect(pendingOf([handed, working])?.agent).toBe("r1-review-b");
+  expect(pendingOf([working, handed])?.agent).toBe("r1-review-b");
+  expect(pendingOf([handed])).toBeUndefined();
 });
