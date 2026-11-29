@@ -3975,13 +3975,15 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           (one.state === "unknown" || one.state === "reserved" || isUnobserved(one)),
       );
       if (Option.isSome(held)) {
-        const settled = yield* dispatch.settleFromSubmit(host.env.stateDir, held.value);
-        if (settled !== null && settled.outcome !== "not-delivered") {
+        yield* dispatch.settleFromSubmit(host.env.stateDir, held.value);
+        // WARNING: a human's reconcile may land while the hook is read, and its row decides.
+        const won = newestById(yield* readLedger(held.value.incarnation)).get(held.value.id);
+        if (won !== undefined && isSettledDelivery(won)) {
           return;
         }
         return yield* new AgentParked({
           operation: ask.operation,
-          reason: `${agent}: delivery ${held.value.id} remains ${held.value.state}; server loss does not say whether it was received. Settle it with \`collie run deliveries ${ask.runId} --reconcile ${held.value.id} --as sent|not-sent\`, then \`collie run resume ${ask.runId}\`.`,
+          reason: `${agent}: delivery ${held.value.id} remains ${won?.state ?? held.value.state}; server loss does not say whether it was received. Settle it with \`collie run deliveries ${ask.runId} --reconcile ${held.value.id} --as sent|not-sent\`, then \`collie run resume ${ask.runId}\`.`,
         });
       }
     });

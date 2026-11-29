@@ -1866,6 +1866,122 @@ test.each([false, true])(
     ),
 );
 
+test("server loss recovers a Step receipt a human already reconciled as not sent", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const managed = yield* managedCodex;
+      const herdr = new StaleWorkingTerminal(rig.pluginEnv());
+      yield* rig.queueOutputs([null]);
+      yield* session(
+        Effect.gen(function* () {
+          yield* Effect.forkChild(started("r1"));
+          yield* until(acknowledgedStep(yield* Path.Path));
+          const [receipt] = yield* steps("r1");
+          yield* appendLine({
+            ...receipt!,
+            state: "unknown",
+            note: "submission outcome was lost",
+          }).pipe(Effect.provide(recordsAt(dir)));
+          const settled = reconcile(
+            yield* ledgerOf(dir, receipt!.incarnation),
+            receipt!.id,
+            "not-sent",
+            "tester",
+            "t",
+          );
+          if ("error" in settled) {
+            throw new Error(settled.error);
+          }
+          yield* appendLine(settled).pipe(Effect.provide(recordsAt(dir)));
+          herdr.stale = true;
+          managed.state.reachable = false;
+          managed.children[0]!.kill();
+          yield* Effect.promise(() => managed.children[0]!.exited);
+          yield* until(
+            Effect.gen(function* () {
+              const parked = yield* controlOf(PARKED, "r1");
+              return parked !== "" || sent(yield* rig.calls(), "Your task for this step") > 1;
+            }),
+          );
+          expect(yield* controlOf(PARKED, "r1")).toBe("");
+          expect(sent(yield* rig.calls(), "Your task for this step")).toBe(2);
+        }),
+        { herdr, harness: "codex", model: "default", ports: managed.ports },
+      );
+    }).pipe(Effect.scoped),
+  ));
+
+test("server loss recovers a Step receipt a human reconciles as not sent while its hook is checked", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const managed = yield* managedCodex;
+      const herdr = new StaleWorkingTerminal(rig.pluginEnv());
+      yield* rig.queueOutputs([null]);
+      const checking = yield* Deferred.make<void>();
+      const released = yield* Deferred.make<void>();
+      let armed = false;
+      const stopAtHook = <A, E>(read: Effect.Effect<A, E>) =>
+        Effect.gen(function* () {
+          armed = false;
+          yield* Deferred.succeed(checking, undefined);
+          yield* Deferred.await(released);
+          return yield* read;
+        });
+      const atHook = (path: string) => armed && pipe(path, Str.endsWith("events.jsonl"));
+      const held: FileSystem.FileSystem = {
+        ...fs,
+        exists: (path) =>
+          Effect.suspend(() => (atHook(path) ? stopAtHook(fs.exists(path)) : fs.exists(path))),
+        readFileString: (path, options) =>
+          Effect.suspend(() =>
+            atHook(path)
+              ? stopAtHook(fs.readFileString(path, options))
+              : fs.readFileString(path, options),
+          ),
+      };
+      yield* session(
+        Effect.gen(function* () {
+          yield* Effect.forkChild(started("r1"));
+          yield* until(acknowledgedStep(yield* Path.Path));
+          const [receipt] = yield* steps("r1");
+          yield* appendLine({
+            ...receipt!,
+            state: "unknown",
+            note: "submission outcome was lost",
+          }).pipe(Effect.provide(recordsAt(dir)));
+          herdr.stale = true;
+          managed.state.reachable = false;
+          armed = true;
+          managed.children[0]!.kill();
+          yield* Effect.promise(() => managed.children[0]!.exited);
+          yield* Deferred.await(checking);
+          const settled = reconcile(
+            yield* ledgerOf(dir, receipt!.incarnation),
+            receipt!.id,
+            "not-sent",
+            "tester",
+            "t",
+          );
+          if ("error" in settled) {
+            throw new Error(settled.error);
+          }
+          yield* appendLine(settled).pipe(Effect.provide(recordsAt(dir)));
+          yield* Deferred.succeed(released, undefined);
+          yield* until(
+            Effect.gen(function* () {
+              const parked = yield* controlOf(PARKED, "r1");
+              return parked !== "" || sent(yield* rig.calls(), "Your task for this step") > 1;
+            }),
+          );
+          expect(yield* controlOf(PARKED, "r1")).toBe("");
+          expect(sent(yield* rig.calls(), "Your task for this step")).toBe(2);
+        }),
+        { herdr, harness: "codex", model: "default", ports: managed.ports },
+      ).pipe(Effect.provideService(FileSystem.FileSystem, held));
+    }).pipe(Effect.scoped),
+  ));
+
 test.each([
   ["unknown", false],
   ["unknown", true],
