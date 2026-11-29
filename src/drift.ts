@@ -413,7 +413,7 @@ export const outputsIn = Effect.fn("Drift.outputsIn")(function* (agentsDir: stri
   const latest = new Map(Arr.map(marked, (one) => [one.operation, one] as const));
   for (const fact of yield* records.factsUnder(run, ACCEPTED)) {
     const name = Str.slice(ACCEPTED.length)(fact.name);
-    if (!pipe(name, Str.endsWith(".json")) || !isAnOutput(name)) {
+    if (!pipe(name, Str.endsWith(".json"))) {
       continue;
     }
     const launch = latest.get(pipe(name, Str.slice(0, -".json".length)));

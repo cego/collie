@@ -136,6 +136,19 @@ for (const mode of ["file", "tool", undefined] as const) {
     ));
 }
 
+test("an accepted Output whose operation is named like a launch record is drift's Output too", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* accepted(`${stateDir}/agents/r1/audit.launch.json`, `{"summary":"from the fact"}`);
+      yield* accepted(`${stateDir}/agents/r1/audit.mcp.json`, `{"summary":"also a step"}`);
+      const shown = yield* outputsIn(`${stateDir}/agents/r1`, "r1");
+      expect(Arr.map(shown.outputs, (one) => one.operation).sort()).toEqual([
+        "audit.launch",
+        "audit.mcp",
+      ]);
+    }),
+  ));
+
 test("the accepted Output's name is the step's Output file", () =>
   runEffect(
     Effect.gen(function* () {
