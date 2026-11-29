@@ -365,15 +365,13 @@ export interface Settlement {
   readonly row: Delivery;
   readonly outcome: "acknowledged" | "reconciled-sent" | "not-delivered";
 }
-const settlementOf = (row: Delivery): Settlement => {
-  const returned: Settlement = {
-    row,
-    outcome: reconciledSent(row)
-      ? "reconciled-sent"
-      : landedDelivery(row)
-        ? "acknowledged"
-        : "not-delivered",
-  };
+const settlementOf = (row: Delivery) => {
+  const outcome: Settlement["outcome"] = reconciledSent(row)
+    ? "reconciled-sent"
+    : landedDelivery(row)
+      ? "acknowledged"
+      : "not-delivered";
+  const returned: Settlement = { row, outcome };
   return returned;
 };
 

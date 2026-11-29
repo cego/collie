@@ -100,7 +100,9 @@ import { planDirOf } from "../src/run-detail";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { readCards } from "../src/cards";
 import { toolNamed } from "../src/tools";
-import { fixtures } from "./support/host";
+import { fixtures, root } from "./support/host";
+import { FakeBin } from "./support/bin";
+import { FORGE_HOST, forgeOnPath, serveForges } from "./support/forge";
 
 test("a finished Run shows pushed branch movement without rewriting its failed record", () =>
   proves(
@@ -457,50 +459,153 @@ test("a finished Run's card says its branch moved past its last head, beside the
     ["recovery.workflow.ts"],
   ));
 
-test("a moved branch's follow-up, taken from the card, enters at Review and reviews what its earlier review never saw", () =>
+test("a moved branch's follow-up, taken from the shipped implement offer, enters at Review and reviews what its review never saw", () =>
   proves(
-    "collie-board-moved-offer-",
+    "collie-board-implement-offer-",
     (world) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
+        const plan = "Finish the work the branch already carries";
         yield* fs.writeFileString(
-          `${world.user}/moved-review.workflow.ts`,
-          `export { default } from "${fixtures}/moved-review.workflow.ts";\n`,
+          `${world.user}/implement.workflow.ts`,
+          `export { default } from "${root}workflows/implement.workflow.ts";\n`,
         );
-        const { started, ended, cwd } = yield* endedWithPushedBranch(
-          world,
-          "moved-on",
-          "moved-review",
-        );
-        yield* exec(["git", "commit", "--allow-empty", "-qm", RECOVERY_COMMIT], { cwd });
-        yield* exec(["git", "push", "-qu", "origin", "HEAD"], { cwd });
-        const head = Str.trim((yield* exec(["git", "rev-parse", "HEAD"], { cwd })).stdout);
         yield* fs.writeFileString(
           `${world.home}/outputs.json`,
           yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
+            {
+              verdict: "clean",
+              branch: "feature",
+              pushed: true,
+              commits: ["the work the branch carries"],
+              tests: "unit: pass",
+              findings: [],
+            },
             CLEAN_REVIEW,
-            CLEAN_REVIEW,
+            {
+              verdict: "clean",
+              findings: [],
+              mr_url: "https://gitlab.example.com/group/project/-/merge_requests/7",
+              linear_issues: [],
+              branch: "feature",
+              pushed: true,
+            },
           ]),
         );
-        yield* stopHost(world.state);
-        const client = yield* connect(world.state).pipe(Effect.orDie);
-        const told = yield* followingBoard(world.state);
-        yield* until(
-          () => Effect.sync(() => cardIn(told)),
-          (one) => Arr.some(one?.offers ?? [], (offer) => offer.title === "Recover — Review"),
+        yield* exec(["git", "init", "--bare", "-q", `${world.home}/origin.git`], {
+          cwd: world.project,
+        });
+        for (const args of [
+          ["init", "-q"],
+          ["config", "user.name", "test"],
+          ["config", "user.email", "test@example.com"],
+          ["remote", "add", "origin", `${world.home}/origin.git`],
+          ["remote", "add", "upstream", "https://gitlab.example.com/group/project.git"],
+          ["commit", "--allow-empty", "-qm", "base"],
+          ["push", "-qu", "origin", "HEAD"],
+          ["remote", "set-head", "origin", "-a"],
+          ["switch", "-qc", "feature"],
+          ["commit", "--allow-empty", "-qm", "the work the branch carries"],
+          ["push", "-qu", "origin", "HEAD"],
+          ["switch", "-q", "-"],
+        ]) {
+          yield* exec(["git", ...args], { cwd: world.project });
+        }
+        const carried = Str.trim(
+          (yield* exec(["git", "rev-parse", "origin/feature"], { cwd: world.project })).stdout,
         );
-        const child = yield* client
+        const bin = yield* FakeBin.make(`${world.home}/bin`);
+        yield* Effect.addFinalizer(() => bin.restore());
+        const forge = yield* forgeOnPath(bin, "gitlab", {
+          installed: true,
+          loggedIn: [FORGE_HOST.gitlab],
+          login: "tester",
+          mrs: [
+            {
+              project: "gitlab.example.com/group/project",
+              iid: "7",
+              state: "open",
+              head: carried,
+              sourceBranch: "feature",
+              targetBranch: "master",
+              checks: [{ name: "test", state: "passed" }],
+            },
+          ],
+          pipelinesOn: { [carried]: [{ id: 1, status: "success" }] },
+        });
+        const api = yield* serveForges({ forge: "gitlab", face: forge.face });
+        yield* fs.writeFileString(
+          `${world.config}/config.json`,
+          `{"gitlab_host": "${FORGE_HOST.gitlab}"}\n`,
+        );
+        const client = yield* connect(world.state, {
+          hostEnv: {
+            PATH: Bun.env.PATH ?? "/usr/bin:/bin",
+            COLLIE_FORGE_API: api,
+            GITLAB_HOST: FORGE_HOST.gitlab,
+          },
+        }).pipe(Effect.orDie);
+        const started = yield* client
+          .start({
+            project: world.project,
+            id: "implement",
+            request: "finished-implement",
+            taskLabel: "recover the work",
+            // oxlint-disable-next-line unicorn/no-thenable -- The workflow Input is named `then`.
+            input: { plan, then: "finish" },
+            options: { branch: "feature" },
+            verify: [{ name: "unit", executable: "true", argv: [], cwd: "worktree" }],
+          })
+          .pipe(Effect.orDie);
+        const finished = yield* until(
+          () => client.run({ runId: started.runId }).pipe(Effect.orDie),
+          (view) => view?.status.status === "complete" || view?.status.status === "failed",
+        );
+        expect(finished?.status.status).toBe("complete");
+        const cards = yield* until(
+          () => hostRecords(world.state, readCards(`${world.state}/runs/${started.runId}`)),
+          (cards) => Arr.some(cards, (card) => card.kind === "final"),
+        );
+        const ended = cards.at(-1)!.revision.head_sha;
+        const cwd = finished!.cwd;
+        const reviews = yield* hostRecords(
+          world.state,
+          RunRecords.use((records) => records.lines(started.runId, "reviews.jsonl")),
+        );
+        expect(Arr.some(reviews, (line) => Str.includes(ended)(line))).toBe(true);
+        yield* exec(["git", "commit", "--allow-empty", "-qm", RECOVERY_COMMIT], { cwd });
+        yield* exec(["git", "push", "-qu", "origin", "HEAD"], { cwd });
+        const head = Str.trim((yield* exec(["git", "rev-parse", "HEAD"], { cwd })).stdout);
+        yield* stopHost(world.state);
+        const current = yield* connect(world.state, {
+          hostEnv: {
+            PATH: Bun.env.PATH ?? "/usr/bin:/bin",
+            COLLIE_FORGE_API: api,
+            GITLAB_HOST: FORGE_HOST.gitlab,
+          },
+        }).pipe(Effect.orDie);
+        const told = yield* followingBoard(world.state);
+        const offered = yield* until(
+          () => Effect.sync(() => cardIn(told)),
+          (one) =>
+            one?.moved != null &&
+            Arr.some(one.offers ?? [], (offer) => offer.title === "Keep going on this — Review"),
+        );
+        expect(ended).not.toBe(head);
+        expect(offered!.moved).toContain(`moved past ${ended}`);
+        const child = yield* current
           .invoke({
             runId: started.runId,
-            offer: "recover",
+            offer: "follow-up",
             input: {},
-            request: "take-moved-follow-up",
+            request: "take-implement-follow-up",
           })
           .pipe(Effect.orDie);
         const launched = yield* until(
-          () => client.launches({ run: child.runId }).pipe(Effect.orDie),
+          () => current.launches({ run: child.runId }).pipe(Effect.orDie),
           (all) => all.length > 0,
         );
+        const moved = yield* current.run({ runId: child.runId }).pipe(Effect.orDie);
         const prompt = yield* fs
           .readFileString(`${world.state}/agents/${child.runId}/review-1.prompt.md`)
           .pipe(Effect.orElseSucceed(() => ""));
@@ -508,7 +613,8 @@ test("a moved branch's follow-up, taken from the card, enters at Review and revi
           .readFileString(`${world.state}/runs/${child.runId}/log.txt`)
           .pipe(Effect.orElseSucceed(() => ""));
         yield* stopHost(world.state);
-        expect(ended).not.toBe(head);
+        expect(moved?.branch).toBe("feature");
+        expect(moved?.cwd).toBe(cwd);
         expect(Arr.map(launched, (one) => one.operation)).toEqual(["review-1"]);
         expect(prompt).toContain(ended);
         expect(prompt).toContain(RECOVERY_COMMIT);
