@@ -438,7 +438,6 @@ test("a finished Run's card says its branch moved past its last head, beside the
           () => client.run({ runId: child.runId }).pipe(Effect.orDie),
           (view) => view?.status.status === "complete" || view?.status.status === "failed",
         );
-        // WARNING: the offer's own recovery input is what makes the child review the moved head, not a fresh start.
         expect(moved?.status).toMatchObject({ status: "failed", reason: "A review is required" });
         expect(moved?.cwd).toBe(cwd);
         expect(moved?.branch).toBe("moved-on");

@@ -976,7 +976,6 @@ const movedOn = (run: RunFacts) =>
               (one) => one.run === run.id && one.finished === finished,
             ),
           );
-    // WARNING: a draw asks git for a branch it has not read, whatever the Run is doing, and for the movement line it lacks.
     if (row === null || (finished !== "" && line === undefined)) {
       yield* synced.want(run);
     }
@@ -1259,8 +1258,7 @@ interface BoardOptions {
   mrStates?: ReadonlyMap<string, MrState>;
   forge?: ReadonlyMap<string, ForgeFacts>;
   offers?: (runId: string) => Effect.Effect<ReadonlyArray<OfferView>>;
-  // WARNING: what the engine already listed, which a record read may use without waiting on an ask.
-  listedOffers?: ((runId: string) => Effect.Effect<ReadonlyArray<OfferView> | null>) | undefined;
+  listedOffers?: ((runId: string) => Effect.Effect<ReadonlyArray<OfferView>>) | undefined;
   only?: string;
   includeHistory?: boolean;
   flows?: Map<string, Flow>;
@@ -1318,8 +1316,6 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         Effect.map((listed) => ("ok" in listed ? [] : listed)),
         Effect.orElseSucceed(() => []),
       ));
-
-  const listedOffersOf = opts.listedOffers ?? ((runId: string) => offersOfRun(runId));
 
   const present = new Map(Arr.map(all, (run) => [run.id, run.task]));
   const runsById = new Map(Arr.map(all, (run) => [run.id, run]));
@@ -1464,10 +1460,11 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           }
         }
         const offersFor = Effect.fnUntraced(function* (runId: string, mayList = false) {
-          const useListed = mayList && opts.listedOffers !== undefined;
+          const listed = mayList ? opts.listedOffers : undefined;
+          const offers = () => (listed === undefined ? offersOfRun(runId) : listed(runId));
           const run = runsById.get(runId);
           if (cards === undefined || run === undefined) {
-            return useListed ? ((yield* listedOffersOf(runId)) ?? []) : yield* offersOfRun(runId);
+            return yield* offers();
           }
           const id =
             Option.getOrUndefined(Arr.findFirst(carried, (one) => one.run.id === runId))?.id ??
@@ -1487,16 +1484,14 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             cards.connections?.get(run.cwd) ?? "",
           ]);
           cards.offers ??= new Map();
-          const held = useListed ? `${runId} listed` : runId;
+          const held = listed === undefined ? runId : `${runId} listed`;
           const was = cards.offers.get(held);
           if (was?.key === key) {
             return was.offers;
           }
-          const offers = useListed
-            ? ((yield* listedOffersOf(runId)) ?? [])
-            : yield* offersOfRun(runId);
-          cards.offers.set(held, { key, offers });
-          return offers;
+          const made = yield* offers();
+          cards.offers.set(held, { key, offers: made });
+          return made;
         });
         const keep = (view: TaskView | null, due: number, retimed?: KeptCard["retimed"]) => {
           if (cards !== undefined) {

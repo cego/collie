@@ -36,9 +36,7 @@ export interface RecordSources {
   ) => Effect.Effect<ReadonlyArray<RunFacts>>;
   readonly alive: Effect.Effect<ReadonlyArray<AgentInfo>>;
   readonly offers: (runId: string) => Effect.Effect<ReadonlyArray<OfferView>>;
-  readonly listedOffers?:
-    | ((runId: string) => Effect.Effect<ReadonlyArray<OfferView> | null>)
-    | undefined;
+  readonly listedOffers?: ((runId: string) => Effect.Effect<ReadonlyArray<OfferView>>) | undefined;
   readonly mr: (run: RunFacts, fresh: boolean) => Effect.Effect<MrPanel | null>;
   readonly plans: PlanCache;
 }

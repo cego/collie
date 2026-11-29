@@ -206,8 +206,7 @@ export const deliveriesLayer = Layer.effect(Deliveries)(
     const rowIn = (row: { readonly line: string } | undefined) => {
       const line =
         row === undefined ? undefined : Option.getOrUndefined(decodeLedgerLine(row.line));
-      const found: Delivery | null =
-        line !== undefined && isDelivery(line) ? line : null;
+      const found: Delivery | null = line !== undefined && isDelivery(line) ? line : null;
       return found;
     };
     const standing = (ledger: string, id: string) =>
