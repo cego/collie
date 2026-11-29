@@ -89,6 +89,7 @@ import type { Verification } from "../src/verify";
 import { Triage } from "../workflows/retrospective";
 import { seedIntent, writeIntent } from "../src/intent";
 import { appendLine, reconcile } from "../src/steering";
+import { deliveredLine } from "../src/lifecycle";
 import {
   deliveredTo,
   hostRecords,
@@ -7550,11 +7551,18 @@ test("a queued Delivery a human reconciled as sent completes without another sen
         }),
       );
       expect(outcome.sent.length).toBe(outcome.before);
-      expect(outcome.queued[0]?.result).toMatchObject({
+      const replayed = outcome.queued[0]?.result;
+      expect(replayed).toMatchObject({
         delivered: true,
         delivery: outcome.lost.id,
         observed: false,
+        settled: true,
+        pane: outcome.lost.incarnation,
       });
+      const said = deliveredLine(replayed!);
+      expect(said).toContain("a human reconciled the Delivery as sent");
+      expect(said).toContain(outcome.lost.incarnation);
+      expect(said).not.toContain("hc attach");
     }),
   ));
 

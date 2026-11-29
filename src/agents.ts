@@ -4431,13 +4431,14 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           return {
             row: held,
             observed: held.state === "acknowledged" ? "taken when it was first sent" : null,
+            reconciled: false,
           };
         }
         if (!(yield* dispatch.settleFromSubmit(host.env.stateDir, held))) {
           return null;
         }
         const settled = { ...held, state: "acknowledged" as const };
-        return { row: settled, observed: "taken when it was first sent" };
+        return { row: settled, observed: "taken when it was first sent", reconciled: false };
       }
       const reconciled = Option.getOrNull(
         Arr.findFirst(
@@ -4445,7 +4446,10 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           (one) => one.cause.kind === "steer" && one.cause.ref === request && reconciledSent(one),
         ),
       );
-      return reconciled === null ? null : { row: reconciled, observed: null };
+      // WARNING: a human's reconciliation names the terminal the Delivery went to, which is history by now.
+      return reconciled === null
+        ? null
+        : { row: reconciled, observed: null, reconciled: true };
     });
 
   const unresolvedRefusal = (
@@ -4490,6 +4494,8 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           const result = receipt(accepted.row.agent, {
             id: accepted.row.id,
             observed: accepted.observed,
+            settled: accepted.reconciled,
+            ...(accepted.reconciled ? { pane: accepted.row.incarnation } : {}),
           });
           if (queued !== undefined) {
             yield* keepQueued(dirFor(options.runId), { ...queued, result }).pipe(Effect.orDie);
