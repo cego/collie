@@ -3046,17 +3046,6 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
                 ),
               );
         if (atLaunch) {
-          const settledNow = yield* acceptedFor(launched);
-          if (settledNow !== undefined) {
-            if (!replayed) {
-              yield* orderLaunch(ask);
-            }
-            return yield* withSession(
-              settledNow,
-              openedSession(settledNow),
-              "OpenCode opened no session",
-            );
-          }
           if (!replayed) {
             yield* orderLaunch(ask);
           }

@@ -9937,8 +9937,17 @@ test("an OpenCode agent that submits as it starts still has its launch ordered a
         }),
         { herdr: new SubmitsAsItStarts(handed, context, `${dir}/agents/r1/review.session`) },
       );
+      const fs = yield* FileSystem.FileSystem;
+      const told = yield* fs
+        .readFileString(`${dir}/agents/r1/review.step.md`)
+        .pipe(Effect.orElseSucceed(() => ""));
+      expect(told).not.toBe("");
       expect(launched.agentSession).toEqual({ kind: "opencode", value: "ses-live" });
       expect(yield* lastOrdered("r1").pipe(Effect.provide(recordsAt(dir)))).not.toBeNull();
+      expect((yield* launchOf("r1")).agentSession).toEqual({
+        kind: "opencode",
+        value: "ses-live",
+      });
     }),
   ));
 
