@@ -553,7 +553,7 @@ test("a moved branch's follow-up, taken from the shipped implement offer, enters
             taskLabel: "recover the work",
             // oxlint-disable-next-line unicorn/no-thenable -- The workflow Input is named `then`.
             input: { plan, then: "finish" },
-            options: { branch: "feature" },
+            options: { branch: "feature", outcome: "feature" },
             verify: [{ name: "unit", executable: "true", argv: [], cwd: "worktree" }],
           })
           .pipe(Effect.orDie);
@@ -561,7 +561,10 @@ test("a moved branch's follow-up, taken from the shipped implement offer, enters
           () => client.run({ runId: started.runId }).pipe(Effect.orDie),
           (view) => view?.status.status === "complete" || view?.status.status === "failed",
         );
-        expect(finished?.status.status).toBe("complete");
+        expect(finished?.status).toMatchObject({
+          status: "failed",
+          reason: expect.stringContaining("no ticket is reported built"),
+        });
         const cards = yield* until(
           () => hostRecords(world.state, readCards(`${world.state}/runs/${started.runId}`)),
           (cards) => Arr.some(cards, (card) => card.kind === "final"),
@@ -591,8 +594,8 @@ test("a moved branch's follow-up, taken from the shipped implement offer, enters
             one?.moved != null &&
             Arr.some(one.offers ?? [], (offer) => offer.title === "Keep going on this — Review"),
         );
-        expect(ended).not.toBe(head);
         expect(offered!.moved).toContain(`moved past ${ended}`);
+        expect(offered!.moved).toContain(head);
         const child = yield* current
           .invoke({
             runId: started.runId,
