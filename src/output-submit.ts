@@ -10,24 +10,24 @@ interface Awaited {
   readonly problem: (text: string) => string | null;
   readonly dispatch: string | undefined;
   readonly handIn?: string;
-  readonly collected?: boolean;
 }
 
 const awaiting = new Map<string, Awaited>();
 const receipts = new Map<string, Awaited>();
 
 export const HAND_IN_RECEIPTS = 64;
+export const awaitingCount = () => awaiting.size;
 const keyOf = (runId: string, agent: string) => `${runId}\n${agent}`;
+const receiptOf = (key: string, handIn: string | undefined) => `${key}\n${handIn ?? ""}`;
 const notWaiting = (runId: string, agent: string) =>
   `No step of ${runId} is waiting for ${agent}'s Output yet. Nothing was written: submit it again.`;
 const overHandIn = (runId: string) =>
   `This hand_in of ${runId} was collected for a step that is over, and this differs from what it took. Nothing was written.`;
 
-const remembered = (entry: Awaited, key: string) => {
-  if (entry.collected !== true || entry.handIn === undefined) {
-    return;
-  }
-  receipts.set(`${key}\n${entry.handIn}`, entry);
+const remembered = (key: string, entry: Awaited) => {
+  const receipt = receiptOf(key, entry.handIn);
+  receipts.delete(receipt);
+  receipts.set(receipt, entry);
   for (const oldest of receipts.keys()) {
     if (receipts.size <= HAND_IN_RECEIPTS) {
       break;
@@ -43,15 +43,7 @@ export const awaitOutput = (
   problem: (text: string) => string | null,
   dispatch?: string,
   handIn?: string,
-) =>
-  Effect.sync(() => {
-    const key = keyOf(runId, agent);
-    const was = awaiting.get(key);
-    if (was !== undefined) {
-      remembered(was, key);
-    }
-    awaiting.set(key, { output, problem, dispatch, handIn });
-  });
+) => Effect.sync(() => awaiting.set(keyOf(runId, agent), { output, problem, dispatch, handIn }));
 
 export const forgetStep = (runId: string, output: string) =>
   Effect.sync(() => {
@@ -62,13 +54,14 @@ export const forgetStep = (runId: string, output: string) =>
     }
   });
 
-// WARNING: the registration stays after collection, so the same Output retried afterwards is still answered.
+// WARNING: a collected registration becomes a receipt, so the same Output retried afterwards is still answered.
 export const takeOutput = (step: Pick<Step, "runId" | "output">, text: string) =>
   Effect.as(
     Effect.sync(() => {
       for (const [key, entry] of awaiting) {
         if (Str.startsWith(`${step.runId}\n`)(key) && entry.output === step.output) {
-          awaiting.set(key, { ...entry, collected: true });
+          awaiting.delete(key);
+          remembered(key, entry);
         }
       }
     }),
@@ -95,13 +88,13 @@ export const submitOutput = Effect.fn("OutputSubmit.submit")(function* (
   if (blank(text)) {
     return "Your Output is blank. Nothing was written: write your result, then submit it again.";
   }
-  const armed =
-    entry !== undefined &&
-    (handIn === undefined || entry.handIn === undefined || entry.handIn === handIn);
+  const armed = entry !== undefined && entry.handIn === handIn;
   if (!armed) {
-    const receipt = handIn === undefined ? undefined : receipts.get(`${key}\n${handIn}`);
+    const receipt = receipts.get(receiptOf(key, handIn));
     if (receipt === undefined) {
-      return notWaiting(runId, agent);
+      return handIn === undefined && entry?.handIn !== undefined
+        ? `Your step's Output is asked for with its \`hand_in\`: \`${entry.handIn}\`. Nothing was written: submit it again with it.`
+        : notWaiting(runId, agent);
     }
     const accepted = yield* acceptedFor(records, {
       runId,
@@ -111,16 +104,6 @@ export const submitOutput = Effect.fn("OutputSubmit.submit")(function* (
     return accepted !== null && accepted.text === text && belongsTo(accepted, receipt.dispatch)
       ? "accepted"
       : overHandIn(runId);
-  }
-  if (entry.collected === true) {
-    const accepted = yield* acceptedFor(records, {
-      runId,
-      output: entry.output,
-      dispatch: entry.dispatch,
-    });
-    return accepted !== null && accepted.text === text && belongsTo(accepted, entry.dispatch)
-      ? "accepted"
-      : notWaiting(runId, agent);
   }
   const problem = entry.problem(text);
   if (problem !== null) {

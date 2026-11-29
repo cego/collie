@@ -347,10 +347,11 @@ const verdict =
   nothing is written at the Output path. "Accepted" is final across a host restart: the same
   Output answers "accepted" again, a different one is refused, and the fact is unchanged.
   The prompt names the tool instead of a path and keeps the whole contract, every field's
-  description included, and it names the `hand_in` that hand-in is: a submit that names it
-  is answered for the step it was asked for, so a retried submit cannot land on the next
-  step its agent was given. A submit that names none is taken for the step the agent is on,
-  as an agent from before hand-ins is. The reminders and the repairs name the tool too. A step an older
+  description included, and it names the `hand_in` that dispatch is: a submit naming it is
+  answered for that dispatch, so a retried submit cannot land on the next one the agent was
+  given, nor on another dispatch of the same Step. A submit that names none is taken only
+  for a dispatch that named none, as an agent from before hand-ins is. The reminders and the
+  repairs name the tool too. A step an older
   build dispatched still keeps its file wording, and that file is still collected. An alive
   agent launched before this build is ended and started again on its recorded session, so
   its next step has the tool. Pi has no Collie MCP server, so its agents

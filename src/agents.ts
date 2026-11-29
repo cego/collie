@@ -685,8 +685,7 @@ export const agentWork: <
     }
     const outputSubmit = older ? "file" : "tool";
     const submitOnly = outputSubmit === "tool";
-    // WARNING: Named after the step, not the clock: a resumed prompt must reconcile with the one already typed.
-    const handIn = `${runId}/${at?.key ?? work.operation}`;
+    const handIn = handInOf(runId, at, work.operation);
     const parts: PromptParts = {
       role,
       instructions: work.instructions,
@@ -1605,6 +1604,10 @@ export function decodeOutput<Output extends OutputContract>(
       : { ok: false, problem: decoded.failure.message };
   return returned;
 }
+
+// WARNING: Named after the step and its operation, never the clock: a resumed prompt must reconcile with the one already typed.
+export const handInOf = (runId: string, at: Pick<At, "key"> | null, operation: string) =>
+  at === null ? `${runId}/${operation}` : `${runId}/${at.key}/${operation}`;
 
 export interface PromptParts {
   readonly role: string;

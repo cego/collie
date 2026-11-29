@@ -267,7 +267,11 @@ test("collie_submit decodes an agent's Output as the file did, and records only 
             COLLIE_AGENT: launch!.agent,
           });
           const submit = (output: JsonObject) =>
-            server.request("tools/call", { name: "collie_submit", arguments: { output } });
+            server.request("tools/call", {
+              name: "collie_submit",
+              arguments:
+                launch!.handIn === undefined ? { output } : { output, hand_in: launch!.handIn },
+            });
 
           const missing = yield* until(
             () => submit({}),

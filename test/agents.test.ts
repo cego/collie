@@ -46,6 +46,7 @@ import {
   decodeOutput,
   everyAgentText,
   personaText,
+  handInOf,
   promptFor,
   reminderText,
   repairText,
@@ -521,6 +522,15 @@ test("a step's prompt and its reminder name the hand_in its submit is answered f
     "`hand_in`: `r1/review#1`",
   );
   expect(promptFor({ ...parts, outputSubmit: "file", handIn: undefined })).not.toContain("hand_in");
+});
+
+test("two dispatches of one step's agent are told different hand-ins, and one dispatch keeps its own", () => {
+  const step = { key: "external-finding", step: "external", place: null };
+  const search = handInOf("r1", step, "external-finding-search");
+  const recheck = handInOf("r1", step, "external-finding-recheck");
+  expect(search).not.toBe(recheck);
+  expect(handInOf("r1", step, "external-finding-search")).toBe(search);
+  expect(handInOf("r1", null, "review")).toBe(handInOf("r1", null, "review"));
 });
 
 test("a step an older build dispatched is still told the path to write its Output", () => {
@@ -1233,7 +1243,7 @@ test("a restart while the wait is out reattaches rather than launching a second 
       yield* interrupted("r1", prompted("Your task for this step"));
       expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.run")).toHaveLength(1);
 
-      yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"late"}`);
+      yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"late"}`);
       const result = yield* session(started("r1"));
 
       expect(result._tag === "Success" && result.success.note).toBe("late");
@@ -1295,7 +1305,7 @@ test("an agent idle past its budget parks the Run and is still collected, so its
         Effect.gen(function* () {
           const fiber = yield* Effect.forkChild(started("r1"));
           yield* pastTheBudget;
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"late"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"late"}`);
           return yield* Fiber.join(fiber);
         }),
         { herdr: new UnseenTurn(rig.pluginEnv()), collectMs: 400 },
@@ -1336,7 +1346,7 @@ test("an agent that goes while it is collected past its budget is started again,
           yield* herdr.terminalKill(pane ?? "");
           yield* (yield* Agents).resumeLost("r1", runningNow);
           yield* until(starts.pipe(Effect.map((count) => count === 2)));
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"revived"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"revived"}`);
           return yield* Fiber.join(fiber);
         }),
         { herdr, collectMs: 400 },
@@ -1495,7 +1505,7 @@ test.each([false, true])(
             }
             yield* until(prompted("Your task for this step", 2));
             expect(everyLaunch(yield* rig.calls())).toHaveLength(2);
-            yield* submitOutput("r1", agentFor("r1"), '{"verdict":"clean","note":"recovered"}');
+            yield* submitAs(agentFor("r1"), '{"verdict":"clean","note":"recovered"}');
             return yield* Fiber.join(fiber);
           }),
           over,
@@ -1541,7 +1551,7 @@ test("an unreachable managed Codex server that is still alive is never given a s
           expect(sent(yield* rig.calls(), "Your task for this step")).toBe(1);
           managed.state.reachable = true;
           herdr.stale = false;
-          yield* submitOutput("r1", agentFor("r1"), '{"verdict":"clean","note":"still mine"}');
+          yield* submitAs(agentFor("r1"), '{"verdict":"clean","note":"still mine"}');
           return yield* Fiber.join(fiber);
         }),
         { herdr, harness: "codex", model: "default", ports: managed.ports },
@@ -2304,7 +2314,7 @@ test("a resume sent while the Run is collected past its budget starts no second 
             yield* work.executionId({ runId: "r1", input: { skip: false } }),
           );
           yield* spend(5000);
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"late"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"late"}`);
           return yield* Fiber.join(fiber);
         }),
         { herdr: new UnseenTurn(rig.pluginEnv()), collectMs: 400 },
@@ -2373,7 +2383,7 @@ test("an agent collected past its budget stays collected while Collie looks for 
           const marked = yield* (yield* Collecting).has("r1", agentFor("r1"));
           blocking = false;
           yield* Deferred.succeed(release, undefined);
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"revived"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"revived"}`);
           yield* Fiber.join(recovering);
           yield* Fiber.join(fiber);
           return marked;
@@ -2416,7 +2426,7 @@ test("an agent is still collected while its Run is parked past its budget", () =
       yield* Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(started("r1"));
         yield* pastTheBudget;
-        yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"late"}`);
+        yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"late"}`);
         yield* Fiber.join(fiber);
       }).pipe(
         Effect.provide(
@@ -2468,9 +2478,7 @@ test("a restart while the Run is collected past its budget reattaches and takes 
       yield* interrupted("r1", parked("r1"), { collectMs: 400 });
       expect(yield* suspended("r1").pipe(session)).toBe(false);
 
-      expect(yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"late"}`)).toBe(
-        "accepted",
-      );
+      expect(yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"late"}`)).toBe("accepted");
       expect(
         yield* RunRecords.use((records) => records.fact("r1", acceptedName(outputPath("r1")))).pipe(
           Effect.provide(recordsAt(dir)),
@@ -2518,7 +2526,7 @@ for (const busy of ["working", "blocked"] as const) {
           while (herdr.reads < 100) {
             yield* TestClock.withLive(Effect.sleep("10 millis"));
           }
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"after the suite"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"after the suite"}`);
           herdr.written = true;
         });
         const result = yield* session(
@@ -2807,7 +2815,7 @@ test("a host stopped once its first reminder went out does not send that reminde
         Effect.gen(function* () {
           const fiber = yield* Effect.forkChild(started("r1"));
           yield* TestClock.withLive(Effect.sleep("500 millis"));
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"late"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"late"}`);
           return yield* Fiber.join(fiber);
         }),
         { herdr: new Turns(), collectMs: 600_000 },
@@ -2855,7 +2863,7 @@ const enteredBehindHeldReminder = (landed: boolean) =>
         Effect.gen(function* () {
           const fiber = yield* Effect.forkChild(started("r1"));
           yield* TestClock.withLive(Effect.sleep("500 millis"));
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"late"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"late"}`);
           return yield* Fiber.join(fiber);
         }),
         untilParked("r1"),
@@ -2905,7 +2913,7 @@ test("an agent herdr reports blocked when its turn stops is not reminded", () =>
           const fiber = yield* Effect.forkChild(started("r1"));
           yield* until(prompted("Your task for this step"));
           yield* spend(30_000);
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"answered"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"answered"}`);
           return yield* Fiber.join(fiber);
         }),
         { herdr: new Turns("blocked"), collectMs: 600_000 },
@@ -3855,7 +3863,7 @@ test("the agent chosen for a piece of work is the one it comes back to, whatever
         Effect.gen(function* () {
           const resumed = yield* Effect.forkChild(started("r1"));
           yield* until(rig.calls().pipe(Effect.map((calls) => everyLaunch(calls).length === 2)));
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"back"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"back"}`);
           return yield* Fiber.join(resumed);
         }),
         { model: "sonnet" },
@@ -3892,6 +3900,13 @@ const claudeOut = {
   ] satisfies ReadonlyArray<UsageReading>),
 };
 const launchOf = (runId: string) => launchedAt(dir, runId, "review");
+const submitAs = (agent: string, output: Schema.Json) =>
+  Effect.gen(function* () {
+    const one = Option.getOrUndefined(
+      Arr.findLast(yield* launchesAt(dir, "r1"), (launch) => launch.agent === agent),
+    );
+    return yield* submitOutput("r1", agent, output, one?.handIn);
+  });
 
 const numericRun = "run-71558ed9.implement.implement-.";
 const numericRole = "01-public-text-is-checked-and-marked-hidden.md.review-2-1";
@@ -4189,7 +4204,7 @@ test("a replay after a restart starts the agent the work fell back to, whatever 
         Effect.gen(function* () {
           const resumed = yield* Effect.forkChild(started("r1"));
           yield* until(rig.calls().pipe(Effect.map((calls) => everyLaunch(calls).length === 2)));
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"back"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"back"}`);
           return yield* Fiber.join(resumed);
         }),
         chain,
@@ -4368,7 +4383,7 @@ test("a Run parked on a harness stop goes on with the Output its agent writes af
           const fiber = yield* Effect.forkChild(started("r1"));
           yield* stopsOnError(agentFor("r1"), EXPIRED);
           yield* until(parkedSays(EXPIRED));
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"carried on"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"carried on"}`);
           return yield* Fiber.join(fiber);
         }),
         { ...onPi, collectMs: 3_600_000, pollMs: 1000 },
@@ -7731,7 +7746,7 @@ test("a stop while the collection is out parks the wait, and what comes back rea
       expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.run")).toHaveLength(1);
 
       yield* control("stop", "r1", false);
-      yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"resumed"}`);
+      yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"resumed"}`);
       const result = yield* releasedInto("r1");
       expect(result._tag === "Success" && result.success.note).toBe("resumed");
       expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.run")).toHaveLength(1);
@@ -9321,7 +9336,7 @@ test("a vanished step pointer settled as sent is not sent again: the resume wait
       });
       yield* reconciled("r1", "sent");
 
-      yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"typed by hand"}`);
+      yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"typed by hand"}`);
       const result = yield* releasedInto("r1");
       expect(result._tag === "Success" && result.success.note).toBe("typed by hand");
       expect(pointersTyped(yield* rig.calls(), herdr)).toBe(1);
@@ -9576,7 +9591,7 @@ test("a submit that lands while an OpenCode launch is starting is accepted, not 
               ),
             ),
             Effect.andThen(
-              submitOutput("r1", agentFor("r1"), {
+              submitAs(agentFor("r1"), {
                 verdict: "clean",
                 note: "during the start",
               }),
@@ -9628,9 +9643,9 @@ test("a launch replayed with no step keeps the dispatch whose Output was accepte
       const at = (yield* readLaunches("r1").pipe(Effect.provide(recordsAt(dir))))[0]?.at;
       expect(at).toBeNumber();
       yield* awaitOutput("r1", agentFor("r1"), ask.output, () => null, `review@${at}`);
-      expect(
-        yield* submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }),
-      ).toBe("accepted");
+      expect(yield* submitAs(agentFor("r1"), { verdict: "clean", note: "handed in" })).toBe(
+        "accepted",
+      );
       const fs = yield* FileSystem.FileSystem;
       const written = (yield* fs.stat(promptPath("r1"))).mtime;
       yield* rig.queueOutputs([{ verdict: "clean", note: "a second turn" }]);
@@ -9701,6 +9716,7 @@ const replayAsk = () => ({
   prompt: "Review the diff.",
   output: outputPath("r1"),
   skill: null,
+  handIn: "r1/review",
 });
 
 const settledReplay = (runId: string) =>
@@ -9761,9 +9777,9 @@ test("an Output accepted while a replay waits for memory is read without a secon
             agents.launch(ask, undefined, undefined, true).pipe(Effect.result),
           );
           yield* until(Effect.map(memoryWaitOf("r1"), (waiting) => waiting !== null));
-          expect(
-            yield* submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }),
-          ).toBe("accepted");
+          expect(yield* submitAs(agentFor("r1"), { verdict: "clean", note: "handed in" })).toBe(
+            "accepted",
+          );
           yield* rig.memory(50);
           return yield* Fiber.join(fiber);
         }),
@@ -9829,9 +9845,9 @@ test("an Output accepted while a replay lists core is read without a second prom
             agents.launch(ask, undefined, undefined, true).pipe(Effect.result),
           );
           yield* Deferred.await(arrived);
-          expect(
-            yield* submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }),
-          ).toBe("accepted");
+          expect(yield* submitAs(agentFor("r1"), { verdict: "clean", note: "handed in" })).toBe(
+            "accepted",
+          );
           yield* Deferred.succeed(release, undefined);
           return yield* Fiber.join(fiber);
         }),
@@ -9868,9 +9884,9 @@ test("an Output accepted while a replay's core listing fails is read instead of 
             agents.launch(ask, undefined, undefined, true).pipe(Effect.result),
           );
           yield* Deferred.await(arrived);
-          expect(
-            yield* submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }),
-          ).toBe("accepted");
+          expect(yield* submitAs(agentFor("r1"), { verdict: "clean", note: "handed in" })).toBe(
+            "accepted",
+          );
           yield* Deferred.succeed(release, undefined);
           return yield* Fiber.join(fiber);
         }),
@@ -9888,9 +9904,16 @@ test("an Output accepted once a launch is armed is read before OpenCode is start
       const ask = replayAsk();
       const context = yield* Effect.context<RunRecords>();
       const armed = (landing: Launched) =>
-        awaitOutput("r1", agentFor("r1"), ask.output, () => null, `review@${landing.at}`).pipe(
+        awaitOutput(
+          "r1",
+          agentFor("r1"),
+          ask.output,
+          () => null,
+          `review@${landing.at}`,
+          ask.handIn,
+        ).pipe(
           Effect.andThen(
-            submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }),
+            submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }, ask.handIn),
           ),
           Effect.tap((taken) => Effect.sync(() => expect(taken).toBe("accepted"))),
           Effect.asVoid,
@@ -9936,18 +9959,24 @@ test("an OpenCode agent that submits as it starts still has its launch ordered a
     Effect.gen(function* () {
       const ask = replayAsk();
       const context = yield* Effect.context<RunRecords>();
-      const handed = submitOutput("r1", agentFor("r1"), {
-        verdict: "clean",
-        note: "handed in",
-      }).pipe(
+      const handed = submitOutput(
+        "r1",
+        agentFor("r1"),
+        { verdict: "clean", note: "handed in" },
+        ask.handIn,
+      ).pipe(
         Effect.tap((taken) => Effect.sync(() => expect(taken).toBe("accepted"))),
         Effect.asVoid,
       );
       const armed = (landing: Launched) =>
-        awaitOutput("r1", agentFor("r1"), ask.output, () => null, `review@${landing.at}`).pipe(
-          Effect.asVoid,
-          Effect.provideContext(context),
-        );
+        awaitOutput(
+          "r1",
+          agentFor("r1"),
+          ask.output,
+          () => null,
+          `review@${landing.at}`,
+          ask.handIn,
+        ).pipe(Effect.asVoid, Effect.provideContext(context));
       const launched = yield* session(
         Effect.gen(function* () {
           const agents = yield* Agents;
@@ -9979,9 +10008,16 @@ test("a step that hands in before its OpenCode process starts keeps the fact and
       yield* fs.makeDirectory(`${dir}/agents/r1`, { recursive: true });
       yield* fs.writeFileString(stale, "ses-stale");
       const armed = (landing: Launched) =>
-        awaitOutput("r1", agentFor("r1"), ask.output, () => null, `review@${landing.at}`).pipe(
+        awaitOutput(
+          "r1",
+          agentFor("r1"),
+          ask.output,
+          () => null,
+          `review@${landing.at}`,
+          ask.handIn,
+        ).pipe(
           Effect.andThen(
-            submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }),
+            submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }, ask.handIn),
           ),
           Effect.asVoid,
           Effect.provideContext(context),
@@ -10046,9 +10082,9 @@ test("an Output accepted while a replay lists a live core is read instead of pro
             agents.launch(ask, undefined, undefined, true).pipe(Effect.result),
           );
           yield* Deferred.await(arrived);
-          expect(
-            yield* submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }),
-          ).toBe("accepted");
+          expect(yield* submitAs(agentFor("r1"), { verdict: "clean", note: "handed in" })).toBe(
+            "accepted",
+          );
           yield* Deferred.succeed(release, undefined);
           return yield* Fiber.join(fiber);
         }),
@@ -10080,9 +10116,16 @@ test("an Output accepted while a replay reattaches to a live agent is read befor
       }).pipe(Effect.provide(recordsAt(dir)));
       const context = yield* Effect.context<RunRecords>();
       const armed = (landing: Launched) =>
-        awaitOutput("r1", agentFor("r1"), ask.output, () => null, `review@${landing.at}`).pipe(
+        awaitOutput(
+          "r1",
+          agentFor("r1"),
+          ask.output,
+          () => null,
+          `review@${landing.at}`,
+          ask.handIn,
+        ).pipe(
           Effect.andThen(
-            submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }),
+            submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }, ask.handIn),
           ),
           Effect.tap((taken) => Effect.sync(() => expect(taken).toBe("accepted"))),
           Effect.asVoid,
@@ -11166,7 +11209,7 @@ test("a launch waits while its Machine is short of memory, with no tab or agent 
           expect(yield* runLogOf("r1")).toMatch(
             new RegExp(`${agentFor("r1")}'s launch: waited \\S+ for memory`),
           );
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"after"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"after"}`);
           return yield* Fiber.join(fiber);
         }),
         { collectMs: 400 },
@@ -11225,7 +11268,7 @@ test("a verify an idle agent asked for, held for memory past its budget, keeps i
           herdr.written = false;
           yield* rig.memory(50);
           expect(yield* Fiber.join(verify)).toBe("waited");
-          yield* submitOutput("r1", agentFor("r1"), `{"verdict":"clean","note":"verified"}`);
+          yield* submitAs(agentFor("r1"), `{"verdict":"clean","note":"verified"}`);
           herdr.written = true;
           return yield* Fiber.join(fiber);
         }),

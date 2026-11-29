@@ -2,7 +2,13 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Deferred, Duration, Effect, FileSystem, Layer } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { acceptOutput, acceptedFor, carriedFor, outputOf, recordCarried } from "../src/step-output";
-import { HAND_IN_RECEIPTS, awaitOutput, submitOutput, takeOutput } from "../src/output-submit";
+import {
+  HAND_IN_RECEIPTS,
+  awaitOutput,
+  awaitingCount,
+  submitOutput,
+  takeOutput,
+} from "../src/output-submit";
 import { RunRecords } from "../src/run-records";
 import { runEffect } from "./support/effect";
 import { recordsAt } from "./support/records";
@@ -121,7 +127,9 @@ test("a differing submit after the step took its Output writes nothing", () =>
         yield* awaitOutput("r1", "a", fileAt(), () => null);
         expect(yield* submitOutput("r1", "a", { summary: "kept" })).toBe("accepted");
         yield* takeOutput(step, "kept");
-        expect(yield* submitOutput("r1", "a", { summary: "later" })).toContain("No step of r1");
+        expect(yield* submitOutput("r1", "a", { summary: "later" })).toContain(
+          "differs from what it took",
+        );
         expect((yield* outputOf(yield* RunRecords, step))?.text).toContain("kept");
       }),
     ),
@@ -348,13 +356,37 @@ test("a hand-in retried after its agent was given another step writes nothing fo
     ),
   ));
 
-test("a submit that names no hand_in is taken for the step its agent is on, as an older agent's is", () =>
+test("a submit that names no hand_in is taken only for a dispatch that named none", () =>
+  runEffect(
+    withRecords(
+      Effect.gen(function* () {
+        const records = yield* RunRecords;
+        const older = `${stateDir}/agents/r1/older.json`;
+        yield* awaitOutput("r1", "b", older, () => null, "build@1000");
+        expect(yield* submitOutput("r1", "b", "an older answer")).toBe("accepted");
+        expect((yield* acceptedFor(records, { runId: "r1", output: older }))?.text).toBe(
+          "an older answer",
+        );
+        yield* awaitOutput("r1", "a", fileAt(), () => null, "review@1000", "hand-1");
+        expect(yield* submitOutput("r1", "a", "an unnamed answer")).toBe(
+          "Your step's Output is asked for with its `hand_in`: `hand-1`. Nothing was written: submit it again with it.",
+        );
+        expect(yield* acceptedFor(records, { runId: "r1", output: fileAt() })).toBeNull();
+      }),
+    ),
+  ));
+
+test("a collected Output is remembered as a receipt and no longer held for collection", () =>
   runEffect(
     withRecords(
       Effect.gen(function* () {
         const records = yield* RunRecords;
         yield* awaitOutput("r1", "a", fileAt(), () => null, "review@1000", "hand-1");
-        expect(yield* submitOutput("r1", "a", "an answer")).toBe("accepted");
+        expect(yield* submitOutput("r1", "a", "an answer", "hand-1")).toBe("accepted");
+        expect(awaitingCount()).toBe(1);
+        yield* takeOutput({ runId: "r1", output: fileAt() }, "an answer");
+        expect(awaitingCount()).toBe(0);
+        expect(yield* submitOutput("r1", "a", "an answer", "hand-1")).toBe("accepted");
         expect((yield* acceptedFor(records, { runId: "r1", output: fileAt() }))?.text).toBe(
           "an answer",
         );
@@ -374,7 +406,10 @@ test("only the recent collected hand-ins are remembered for a retry", () =>
           yield* takeOutput({ runId: "r1", output: at(n) }, `answer ${n}`);
         }
         expect(yield* submitOutput("r1", "a", "answer 0", "hand-0")).toContain("No step of r1");
-        expect(yield* submitOutput("r1", "a", "answer 1", "hand-1")).toBe("accepted");
+        const newest = HAND_IN_RECEIPTS + 1;
+        expect(yield* submitOutput("r1", "a", `answer ${newest}`, `hand-${newest}`)).toBe(
+          "accepted",
+        );
         expect((yield* acceptedFor(records, { runId: "r1", output: at(0) }))?.text).toBe(
           "answer 0",
         );
