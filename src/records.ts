@@ -9,6 +9,7 @@ import type { Branches } from "./branches";
 import { connectionRowsLayer } from "./connection-rows";
 import type { ConnectionRows } from "./connection-rows";
 import { Context, Layer } from "effect";
+import type * as DurationType from "effect/Duration";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -60,17 +61,22 @@ export const recordsLayer = Layer.fresh(
   ),
 );
 
-export const hostDatabase = (stateDir: string, options?: { readonly readonly?: boolean }) =>
+export interface DatabaseOptions {
+  readonly readonly?: boolean;
+  readonly busyTimeout?: DurationType.Input;
+}
+
+export const hostDatabase = (stateDir: string, options: DatabaseOptions = {}) =>
   SqliteClient.layer({ filename: `${stateDir}/host.db`, ...options }).pipe(
     Layer.tap((context) =>
       Context.get(context, SqlClient.SqlClient).unsafe(`PRAGMA mmap_size = ${2 ** 30}`),
     ),
   );
 
-export const recordsAt = (stateDir: string) =>
+export const recordsAt = (stateDir: string, options: DatabaseOptions = {}) =>
   recordsLayer.pipe(
     Layer.provideMerge(storeLayer(stateDir)),
-    Layer.provideMerge(Layer.orDie(hostDatabase(stateDir))),
+    Layer.provideMerge(Layer.orDie(hostDatabase(stateDir, options))),
     Layer.provideMerge(Reactivity.layer),
   );
 

@@ -277,7 +277,7 @@ test("a submission whose database another writer holds is retried, not lost", ()
                 const sql = yield* SqlClient.SqlClient;
                 yield* sql`BEGIN IMMEDIATE`;
                 yield* Deferred.succeed(locked, undefined);
-                yield* Effect.sleep(Duration.millis(300));
+                yield* Effect.sleep(Duration.millis(150));
                 yield* sql`COMMIT`;
               }),
               Layer.orDie(hostDatabase(dir)),
@@ -290,7 +290,8 @@ test("a submission whose database another writer holds is retried, not lost", ()
             (yield* outputOf(yield* RunRecords, { runId: "r1", output: fileAt() }))?.text,
           ).toBe("kept");
         }),
-        recordsAt(dir),
+        // WARNING: a writer that waits out the lock on this one event loop would stall the holder's commit.
+        recordsAt(dir, { busyTimeout: Duration.millis(20) }),
       );
     }),
   ));
