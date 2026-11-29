@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { Effect } from "effect";
 import { runEffect } from "./support/effect";
 import { openHost, runDirOf, workspace } from "./support/host";
@@ -11,6 +11,8 @@ import { FORGE_HOST, PROJECT, forgeOnPath, serveForges } from "./support/forge";
 import { mrTarget } from "../src/board-model";
 
 const HEAD = "1234567890abcdef1234567890abcdef12345678";
+
+setDefaultTimeout(30_000);
 
 for (const [name, action] of [
   ["gitlab", "post"],

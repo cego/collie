@@ -2154,6 +2154,12 @@ and `before_review` is refused with that reason, from a file, `--verify` or
 `set_verification` alike. Whether a Run runs marked checks before review is fixed when it
 starts; a Run started on an earlier release runs none.
 
+Marking is not a default. In the matched trial on Pi `opencode/deepseek-v4.1-flash` at high,
+the `static` Check marked before review opened no round on a failed tree in any case, but the
+arm escaped more defects in B (2 against the baseline's 1) and was dearer: 352.9M tokens per
+accepted change against the baseline's 253.2M, lower in one of the three cases. So a marked
+check stays a project's choice, and the trial's figures say what it costs to make it one.
+
 The base is the ref a checkout for the run is cut from: the remote branch it works on, else
 the remote's default branch, else the local one. It is read the same way for a run that has
 no checkout of its own, such as `plan`, and the run it starts inherits what it read. Only a

@@ -155,29 +155,45 @@ the mark tells you a change has passed it by.
 
 A stub with nothing above its first `## Name` section is launched as the persona it extends,
 found from its own Layer down (from the Layer below, when it extends its own name), followed
-by the sections it names. That is how a trial swaps the shipped `reviewer` for
-`reviewer-single-pass`, which reviews a change in one pass over the same seven axes with
-one skill, `code-review-and-quality`, instead of two. No setting selects it: save
-`~/.collie/user/personas/reviewer.md` as
+by the sections it names. Save `~/.collie/user/personas/reviewer.md` as
 
 ```markdown
 ---
 name: reviewer
-extends: reviewer-single-pass
+extends: my-reviewer
 ---
+
+## Output
+
+One paragraph, naming the files you would change.
 ```
 
-and every reviewer this user's Machines launch is the single pass, until the file is
-deleted. A project's `.collie/personas/reviewer.md` does the same for one project.
+and every reviewer this user's Machines launch is `my-reviewer` followed by that `## Output`,
+until the file is deleted. A project's `.collie/personas/reviewer.md` does the same for one
+project.
 
-`implementer-handback` is such a stub over `implementer`: it adds one `## Delegation`
-section, for a builder that hands work to sub-agents. It says what each sub-agent is given
-(one bounded task, file pointers, the criteria it owns and the files it may change) and the
-handback it returns (Changes, Proof, Unresolved, Decisions). It also tells the builder that
-a sub-agent's handback is not review. A trial selects it the same way, with
-`~/.collie/user/personas/implementer.md` saying `name: implementer` and
-`extends: implementer-handback`, and every implementer is then launched as the shipped
-`implementer` followed by that section.
+### The variants the matched trial removed
+
+Two shipped variants existed so the trial could measure them against the shipped role, and
+it removed both. It ran on Pi `opencode/deepseek-v4.1-flash` at high effort, one Run a cell
+against the same branch build with no change, and rejected each on its first repeat — the
+figures are in
+[ADR-draft-a-measured-change-is-decided-by-its-own-trial](adr/draft-a-measured-change-is-decided-by-its-own-trial.md).
+
+- **`reviewer-single-pass`**, which reviewed a change in one pass over the same seven axes
+  with one skill, `code-review-and-quality`, instead of two. A user-layer `reviewer` extending
+  it selected it. It was rejected on quality: its audits found 4 escaped defects against the
+  baseline's 3 in case A and 3 against 1 in case B, where its reviews also found 1 blocking
+  finding against the baseline's 2. It was cheaper where the rule wanted it — 18.4M reviewer
+  tokens per accepted change against 46.0M — which is not enough on its own.
+- **`implementer-handback`**, the shipped `implementer` plus a `## Delegation` section for a
+  builder that hands work to sub-agents, selected by a user-layer `implementer` extending it.
+  It was rejected for no evidence: no Run in either arm launched a sub-agent, so there were no
+  sub-agent output tokens to compare. Quality was no worse in A and B (same escaped defects),
+  and case C's four interventions were the operator's reconciles of a delivery race, not the arm.
+
+A persona an operator or a project writes still uses `extends` exactly as above; nothing in
+Collie is launched as either variant any more.
 
 ## Persona frontmatter
 

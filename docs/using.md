@@ -3379,8 +3379,8 @@ See [What Collie's agents get](#what-collies-agents-get).
 `claude_subagents` controls native Claude delegation for managed Run agents.
 See [Claude subagents](#claude-subagents).
 
-`role_tools` says which of Collie's tools each agent is offered: `all`, the default, or
-`role`. See [Collie's tools per role](#collies-tools-per-role).
+`role_tools` says which of Collie's tools each agent is offered: `role`, the default, or
+`all`. See [Collie's tools per role](#collies-tools-per-role).
 
 `inline_plan` says whether an implement Run given anything but a plan writes one into its
 own directory before building: `off`, the default, or `on`. A Run keeps the value it started
@@ -3397,8 +3397,11 @@ reach the audit. See
 [Which agent does a Run's work](#which-agent-does-a-runs-work).
 
 `output_submit` says how an agent hands in its Output: `file`, the default, or `tool`, which
-also offers it the `collie_submit` tool. See
-[Having an agent do the work](sdk.md#having-an-agent-do-the-work).
+also offers it the `collie_submit` tool. The default is the matched trial's result: on Pi
+`opencode/deepseek-v4.1-flash` at high, in case B its audits found 3 escaped defects
+against the baseline's 1, at 291.4M tokens per accepted change against the baseline's
+253.2M. See [Having an agent do the work](sdk.md#having-an-agent-do-the-work) and
+[ADR-draft-a-measured-change-is-decided-by-its-own-trial](adr/draft-a-measured-change-is-decided-by-its-own-trial.md).
 
 `gitlab_host` is the one GitLab this Machine works against, `gitlab.cego.dk` unless you
 change it under Settings, which refuses anything that is not a host name. `collie doctor`
@@ -3529,9 +3532,9 @@ On the board each builder is a tab, the live one marked, and Go to pane opens it
 
 ### Collie's tools per role
 
-The shared **Collie tools per role** setting, `role_tools`, is `all` until you change it:
-every agent Collie launches is offered all of Collie's tools. Under `role`, an agent is
-offered only the tools its role uses:
+The shared **Collie tools per role** setting, `role_tools`, is `role` until you change it:
+an agent is offered only the tools its role uses. Under `all`, every agent Collie launches
+is offered all of Collie's tools, which is what every release before this one did.
 
 | Role                             | Collie tools                                                   |
 | -------------------------------- | -------------------------------------------------------------- |
@@ -3553,9 +3556,18 @@ the same checks. Each agent's start line in its Run's `agents.log` says what the
 role and how many tools it has, or every tool for a role without a list. It takes effect
 for agents started after the change.
 
+The default is the matched trial's result. It ran on Pi `opencode/deepseek-v4.1-flash` at
+high effort, on cases A, B and C, three repeats a case, and compared each arm against the
+same branch build with no change: the Collie tool list a Run's agents were given fell from
+155,588 to 41,778 characters in A, from 116,691 to 41,778 in B and from 155,588 to 34,854 in
+C, no repeat hit a missing-tool error, and quality was no worse in every case on accepted
+work, Checks, the planted regression, escaped defects, reopened findings and interventions.
+
 ```sh
-collie settings set role_tools role
+collie settings set role_tools all
 ```
+
+puts every tool back in front of every agent.
 
 ### Claude subagents
 

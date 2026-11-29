@@ -348,6 +348,10 @@ const verdict =
   whole contract, every field's description included; the reminders and repairs still name
   the file, which stays valid. The tool is offered when an agent is launched, so an agent a
   later step reuses is told the way it was launched with, whatever the setting is by then.
+  The default stays `file`: in the matched trial on Pi `opencode/deepseek-v4.1-flash` at high,
+  in case B the audits of the `tool` arm found 3 escaped defects against the baseline's 1, for
+  291.4M tokens per accepted change against the baseline's 253.2M. One Run in each arm was
+  reminded or repaired, so the measure the change was for had almost nothing to weigh.
   Pi has no Collie MCP server, so its agents reach the tool
   through `collie tools call collie_submit`. An Output that decodes is never proof of the
   work: the gate still reads the Run's journal ([proving it](#proving-it-rather-than-saying-so)).

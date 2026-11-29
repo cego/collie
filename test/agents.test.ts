@@ -44,8 +44,6 @@ import {
   agentsLayer,
   configuredAgents,
   decodeOutput,
-  everyAgentText,
-  personaText,
   promptFor,
 } from "../src/agents";
 import type { AgentHost, RanOut, RunNow } from "../src/agents";
@@ -3433,40 +3431,27 @@ test("the shipped reviewer, with no persona in the user Layer, is its own sectio
     }),
   ));
 
-test("a user-Layer reviewer that extends reviewer-single-pass is launched as the single pass", () =>
+test("a persona that extends another in its own Layer is launched as the parent, then the sections it names", () =>
   runEffect(
     Effect.gen(function* () {
       yield* installBaseline(rig);
-      yield* writePersona(rig.userDir, "reviewer", "---\nextends: reviewer-single-pass\n---\n");
+      yield* writePersona(
+        rig.userDir,
+        "reviewer-base",
+        "You review.\n\nRead the repository's own rules.\n",
+      );
+      yield* writePersona(
+        rig.userDir,
+        "reviewer",
+        "---\nextends: reviewer-base\n---\n\n## Output\n\nOne pass.\n",
+      );
       yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
       yield* session(started("r1"));
 
       const text = yield* personaFileText;
-      expect(text).toContain("in one pass");
-      expect(text).not.toContain("Run both review skills over the change");
-      expect(text).toContain("## If the skill is missing");
-      expect(mentionedSkills(text)).toEqual(["code-review-and-quality"]);
-    }),
-  ));
-
-test("a user-Layer implementer that extends implementer-handback is the implementer, then its Delegation section", () =>
-  runEffect(
-    Effect.gen(function* () {
-      yield* installBaseline(rig);
-      const env = rig.pluginEnv();
-      const every = (yield* everyAgentText(env)) ?? "no every-agent persona";
-      const shipped = yield* personaText(env, "implementer");
-      const own = Str.slice(0, shipped.length - every.length)(shipped);
-      expect(shipped).toEndWith(every);
-
-      yield* writePersona(rig.userDir, "implementer", "---\nextends: implementer-handback\n---\n");
-      const text = yield* personaText(env, "implementer");
-
-      expect(text).toStartWith(own);
-      expect(text).toEndWith(every);
-      const added = Str.slice(own.length, text.length - every.length)(text);
-      expect(added).toStartWith("## Delegation\n");
-      expect(added).toContain("A child's word is not review.");
+      expect(text).toStartWith(
+        "You review.\n\nRead the repository's own rules.\n\n## Output\n\nOne pass.",
+      );
     }),
   ));
 
@@ -9167,9 +9152,10 @@ const collieServerOf = Effect.fn("AgentsTest.collieServerOf")(function* () {
   return { args, env: config.mcpServers.collie.env };
 });
 
-test("a reviewer's Claude launch under the default role_tools carries every Collie tool and no strict MCP config", () =>
+test("under role_tools: all a reviewer's Claude launch carries every Collie tool and no strict MCP config", () =>
   runEffect(
     Effect.gen(function* () {
+      yield* configured(encodeJson({ role_tools: "all" }));
       yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
       yield* session(started("r1"));
       const { args, env } = yield* collieServerOf();
