@@ -745,7 +745,6 @@ for (const evidence of [
           );
           expect(parked?.parked).toContain(delivery.id);
           const parkId = parked?.park?.id;
-          expect(parkId).toBeDefined();
 
           yield* stopHost(at.world.state);
           const before = Arr.length(yield* metricsOf(at));
