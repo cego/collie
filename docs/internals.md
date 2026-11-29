@@ -1705,7 +1705,9 @@ entry wins over options set under the other name. A TypeScript config needs Node
 fail the check, including native collection helpers, synchronous schema decoders,
 untyped error channels, and resources started outside their Effect context. `lint:ts`
 uses `effect-tsgo oxlint` directly so lint cannot silently lose Effect rules when a
-package installation skips the patch hook. Root typechecking also covers `tools/`.
+package installation skips the patch hook. It caps tsgolint's Go heap with
+`GOMEMLIMIT=1500MiB`: the type-aware pass peaks near 4 GB, which a host short of memory
+kills mid-run, and a smaller heap buys a pass that finishes for a slower one. Root typechecking also covers `tools/`.
 
 Typechecking runs tsrs, a Rust port of TypeScript 7.1, with `--fast`: it reports what
 `tsc` does in a fifth of the time and under half the memory. The Effect language service's
