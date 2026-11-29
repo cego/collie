@@ -6,7 +6,7 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
-import { Effect, FileSystem, Schema, flow, Result } from "effect";
+import { Effect, Fiber, FileSystem, Schema, flow, Result } from "effect";
 import { Rig } from "./support/recorder";
 import type { Call } from "./support/recorder";
 import { fastForward, runEffect as runLive } from "./support/effect";
@@ -176,6 +176,34 @@ const controlCommand = () =>
     Effect.orDie,
   );
 
+// WARNING: the Codex stand-in never hands in an Output, so a launch never returns; these tests read what it was started with.
+const launchUnderway = () =>
+  Effect.gen(function* () {
+    const tui = mcpOverrides(agentStartArgs(yield* rig.calls()));
+    const own = yield* started();
+    return tui.length > 0 && own !== undefined ? { tui, own } : null;
+  });
+
+const untilStarted = Effect.gen(function* () {
+  for (let tries = 0; tries < 400; tries++) {
+    const seen = yield* launchUnderway();
+    if (seen !== null) {
+      return seen;
+    }
+    yield* Effect.sleep("50 millis");
+  }
+  return yield* Effect.die(new Error("no Codex launch was recorded"));
+});
+
+const startedArgs = (over: Partial<StandIn> = {}, host: Partial<AgentHost> = {}) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      yield* launched(over, host).pipe(Effect.forkScoped);
+      yield* untilStarted;
+      return agentStartArgs(yield* rig.calls());
+    }),
+  );
+
 test("a Codex agent's App Server is started with the same Collie MCP server its TUI is given", () =>
   runEffect(
     Effect.gen(function* () {
@@ -183,16 +211,21 @@ test("a Codex agent's App Server is started with the same Collie MCP server its 
         { implementer: { env: { PROFILE_ONLY: "from the profile" } } },
         { output_submit: "tool" },
       );
-      yield* launched({ env: ["PROFILE_ONLY"] });
+      const started = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const running = yield* launched({ env: ["PROFILE_ONLY"] }).pipe(Effect.forkScoped);
+          const seen = yield* untilStarted;
+          yield* Fiber.interrupt(running);
+          return seen;
+        }),
+      );
 
-      const tui = mcpOverrides(agentStartArgs(yield* rig.calls()));
-      const own = yield* started();
-      expect(tui.length).toBeGreaterThan(0);
-      expect(mcpOverrides(own?.argv ?? [])).toEqual(tui);
-      expect(tui).toContain(`mcp_servers.collie.env.COLLIE_RUN="r1"`);
-      expect(tui).toContain(`mcp_servers.collie.env.COLLIE_AGENT="${agent}"`);
-      expect(Arr.join(tui, "\n")).not.toContain("COLLIE_OUTPUT_SUBMIT");
-      expect(own?.env).toEqual({ PROFILE_ONLY: "from the profile" });
+      expect(started.tui.length).toBeGreaterThan(0);
+      expect(mcpOverrides(started.own.argv)).toEqual(started.tui);
+      expect(started.tui).toContain(`mcp_servers.collie.env.COLLIE_RUN="r1"`);
+      expect(started.tui).toContain(`mcp_servers.collie.env.COLLIE_AGENT="${agent}"`);
+      expect(Arr.join(started.tui, "\n")).not.toContain("COLLIE_OUTPUT_SUBMIT");
+      expect(started.own.env).toEqual({ PROFILE_ONLY: "from the profile" });
       expect(yield* controlCommand()).toBe(server());
     }),
   ));
@@ -201,9 +234,14 @@ test("a project directory with a space and a single quote reaches the App Server
   runEffect(
     Effect.gen(function* () {
       cwd = `${rig.root}/the owner's project`;
-      yield* launched();
+      const seen = yield* Effect.scoped(
+        Effect.gen(function* () {
+          yield* launched().pipe(Effect.forkScoped);
+          return yield* untilStarted;
+        }),
+      );
 
-      expect(mcpOverrides((yield* started())?.argv ?? [])).toContain(
+      expect(mcpOverrides(seen.own.argv)).toContain(
         `mcp_servers.collie.env.COLLIE_CWD=${asJson(cwd)}`,
       );
     }),
@@ -214,8 +252,7 @@ test.each(["auto", "bypass", "harness"] as const)(
   (permissions) =>
     runEffect(
       Effect.gen(function* () {
-        yield* launched({}, { permissions });
-        const args = agentStartArgs(yield* rig.calls());
+        const args = yield* startedArgs({}, { permissions });
         expect(args).toContain("--remote");
         expect(args).toContain("--dangerously-bypass-hook-trust");
         expect(args.includes("--approve-for-me")).toBe(permissions === "auto");
@@ -231,8 +268,7 @@ test.each(["", "  --approve-for-me", "  --dangerously-bypass-hook-trust-extra"])
   (help) =>
     runEffect(
       Effect.gen(function* () {
-        yield* launched({}, { help: () => Effect.succeed(help) });
-        const args = agentStartArgs(yield* rig.calls());
+        const args = yield* startedArgs({}, { help: () => Effect.succeed(help) });
         expect(args).toContain("--remote");
         expect(args).toContain("--approve-for-me");
         expect(args).not.toContain("--dangerously-bypass-hook-trust");
