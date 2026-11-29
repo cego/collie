@@ -3223,11 +3223,10 @@ test("a question still open when the Output comes is closed, and nothing is sent
           yield* asksTwo;
           yield* questionsOf(2);
           yield* answer("ask-review-1", "Postgres");
-          yield* submitOutput(
-            "r1",
-            agentFor("r1"),
-            `{"verdict":"clean","note":"decided for itself"}`,
-          );
+          yield* submitAs(agentFor("r1"), {
+            verdict: "clean",
+            note: "decided for itself",
+          });
           const done = yield* Fiber.join(fiber);
           const asked = yield* (yield* Store).asked("r1");
           expect(Arr.map(asked, (one) => [one.decision, one.answer])).toEqual([
@@ -3900,12 +3899,24 @@ const claudeOut = {
   ] satisfies ReadonlyArray<UsageReading>),
 };
 const launchOf = (runId: string) => launchedAt(dir, runId, "review");
+const handInOfPrompt = (operation: string) =>
+  Effect.map(
+    Effect.promise(() =>
+      Bun.file(`${dir}/agents/r1/${operation}.prompt.md`)
+        .text()
+        .catch(() => ""),
+    ),
+    (text) => /hand_in`: `([^`]+)`/.exec(text)?.[1],
+  );
+
+// WARNING: An ask launched by hand carries no hand-in; the prompt it wrote is what its agent reads.
 const submitAs = (agent: string, output: Schema.Json) =>
   Effect.gen(function* () {
     const one = Option.getOrUndefined(
       Arr.findLast(yield* launchesAt(dir, "r1"), (launch) => launch.agent === agent),
     );
-    return yield* submitOutput("r1", agent, output, one?.handIn);
+    const written = one?.handIn ?? (yield* handInOfPrompt(one?.operation ?? "review"));
+    return yield* submitOutput("r1", agent, output, written);
   });
 
 const numericRun = "run-71558ed9.implement.implement-.";
@@ -4925,11 +4936,13 @@ test("a hand-over sent before a host crash, delivered again and replayed, is one
         }),
       );
       expect(again.agent).toBe(successor);
-      yield* FileSystem.FileSystem.pipe(
-        Effect.flatMap(() =>
-          submitOutput("r1", successor, `{"verdict":"clean","note":"from the new agent"}`),
+      expect(
+        yield* FileSystem.FileSystem.pipe(
+          Effect.flatMap(() =>
+            submitAs(successor, `{"verdict":"clean","note":"from the new agent"}`),
+          ),
         ),
-      );
+      ).toBe("accepted");
       const result = yield* session(started("r1"), chain);
 
       expect(result._tag === "Success" && result.success.note).toBe("from the new agent");
@@ -5021,7 +5034,7 @@ const ticketOutput = (operation: string, text: string) =>
     if (one === undefined) {
       return yield* Effect.die(new Error(`no launch wrote ${path}`));
     }
-    return yield* submitOutput("r1", one.agent, text);
+    return yield* submitAs(one.agent, text);
   });
 const OPENED_MR = { verdict: "clean", note: "opened" };
 const MR_OPENED = `{"verdict":"clean","note":"opened"}`;
@@ -5856,10 +5869,12 @@ test("a quota fallback keeps valid late Output written while retiring its manage
           ...managed.ports.codex!,
           stop: (target, note, budgetMs) =>
             Effect.gen(function* () {
+              const handIn = yield* handInOfPrompt("review");
               yield* submitOutput(
                 "r1",
                 agentFor("r1"),
                 '{"verdict":"clean","note":"finished during retirement"}',
+                handIn,
               ).pipe(Effect.provideService(RunRecords, records));
               managed.children[0]!.kill();
               yield* Effect.promise(() => managed.children[0]!.exited);

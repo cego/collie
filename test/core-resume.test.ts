@@ -306,7 +306,7 @@ test("a dead owned server on core resumes its conversation once despite competin
           expect(again).toHaveLength(1);
           expect(again[0]!.argv.slice(0, 3)).toEqual(["codex", "resume", session.value]);
           expect(again[0]!.cwd).toBe(rig.projectDir);
-          yield* submitOutput(runId, agent, '{"verdict":"recovered"}');
+          yield* submitOutput(runId, agent, '{"verdict":"recovered"}', now.handIn);
           expect((yield* finished(runId))?.status.status).toBe("complete");
           recovering = null;
           const replacement = (yield* readControl(dir(), agent))!;

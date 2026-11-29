@@ -153,7 +153,7 @@ const handsIn = (dir: string, runId: string, operation: string, text: string) =>
     }
     const one = found;
     const submitted = (json: Schema.Json) =>
-      RunRecords.use(() => submitOutput(runId, one.agent, json)).pipe(
+      RunRecords.use(() => submitOutput(runId, one.agent, json, one.handIn)).pipe(
         Effect.provide(recordsAt(dir)),
       );
     const plain = Schema.decodeOption(Schema.fromJsonString(Schema.Json))(text);

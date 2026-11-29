@@ -53,6 +53,7 @@ export type ToolServer = typeof ToolServer.Type;
 export interface StepHand {
   readonly tool: ToolServer | null;
   readonly output: string | null;
+  readonly handIn?: string;
 }
 
 const toolServerOf = (prompt: string) =>
@@ -164,7 +165,8 @@ const answerFrom = Effect.fn("fakeAgent.answer")(function* (
   const written = match === null ? null : Str.trim(match[1]!);
   const outputPath =
     written ?? (prompt === undefined ? (known?.output ?? null) : outputOfPrompt(prompt));
-  const hand: StepHand = { tool: server, output: outputPath };
+  const named = /hand_in`: `([^`]+)`/.exec(text)?.[1];
+  const hand: StepHand = { tool: server, output: outputPath, handIn: named };
   let submit: HandIn | null = null;
   const byFile = written !== null;
   const owes: string | undefined = undefined;
@@ -176,7 +178,9 @@ const answerFrom = Effect.fn("fakeAgent.answer")(function* (
     hand: known,
     submit: noSubmit,
   };
-  if (outputPath === null || queuePath === "" || !(yield* fs.exists(queuePath))) {
+  // WARNING: a turn naming no prompt, no hand-in and no path is not work — a compaction's own "/compact" is one.
+  const working = prompt !== undefined || named !== undefined || match !== null;
+  if (outputPath === null || queuePath === "" || !working || !(yield* fs.exists(queuePath))) {
     return unanswered;
   }
   const next = (yield* readQueue(queuePath))[answered];
@@ -194,7 +198,7 @@ const answerFrom = Effect.fn("fakeAgent.answer")(function* (
       return yield* Effect.die(`the agent's sh failed: ${ran.stderr}`);
     }
   }
-  const handIn = /hand_in`: `([^`]+)`/.exec(text)?.[1];
+  const handIn = named;
   const output = scripted === null ? next : scripted.output;
   if (
     output === null &&
