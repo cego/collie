@@ -179,7 +179,7 @@ export type SubmitOutcome =
       readonly held?: string;
       // WARNING: a human reconciled this Delivery as sent, so it is delivered without being sent again.
       readonly settled?: boolean;
-      // WARNING: who a settled Delivery went to, which is not the agent this send was reserved for.
+      // WARNING: the reconciled Delivery's own recipient, which may be the agent this send was reserved for.
       readonly settledTo?: { readonly agent: string; readonly terminal: string };
     };
 

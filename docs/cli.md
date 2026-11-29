@@ -531,7 +531,9 @@ collie --json run steer <run-id> "check the migration too" [--to builder] [--req
   operation ([steering](steering.md#who-a-steer-reaches-and-what-it-says-came-of-it)). It
   tells you whether the agent was seen to take it: `Delivered to <agent> (observed: <how>).`,
   or `Sent to <agent>, not observed.` with how to go to its pane, and `data.observed` and
-  `data.how` say the same. An unproven `now` mode keeps the message durably until the agent
+  `data.how` say the same. A Delivery a human reconciled as sent is reported as
+  `Sent to <agent> at <terminal>, not observed: a human reconciled the Delivery as sent.`,
+  which names where it went but offers no pane, since that terminal may be gone. An unproven `now` mode keeps the message durably until the agent
   is idle, returning `data.queued: true, data.delivered: false` with an explicit queued
   receipt. The host submits it automatically without answering any Run Choice. A message
   with no words, once credentials are taken out, and no attachment is refused and

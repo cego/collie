@@ -15,6 +15,8 @@ export const Steered = Schema.Struct({
   observed: Schema.optionalKey(Schema.Boolean),
   how: Schema.optionalKey(Schema.String),
   pane: Schema.optionalKey(Schema.String),
+  // WARNING: a human reconciled this Delivery as sent, so nothing was sent now.
+  settled: Schema.optionalKey(Schema.Boolean),
   kept: Schema.optionalKey(Schema.String),
   redacted: Schema.optionalKey(Schema.Array(Schema.String)),
 });

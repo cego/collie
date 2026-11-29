@@ -531,6 +531,7 @@ export interface Steered {
   readonly observed?: boolean;
   readonly how?: string;
   readonly pane?: string;
+  readonly settled?: boolean;
   readonly kept?: string;
 }
 
@@ -2192,6 +2193,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         observed: outcome.held === "acknowledged" ? "taken when it was first sent" : null,
         pane: recipient?.terminal ?? pane,
         as: recipient?.agent,
+        settled: outcome.settled === true,
       };
     }
     const terminal = entry.incarnation?.terminalId;
@@ -4975,6 +4977,7 @@ const receipt: (
     readonly id?: string | undefined;
     readonly observed?: string | null;
     readonly pane?: string;
+    readonly settled?: boolean;
     readonly kept?: string | null;
   },
 ) => Steered = (agent, sent) => {
@@ -4987,6 +4990,9 @@ const receipt: (
   };
   if (how !== null) {
     steered.how = how;
+  }
+  if (sent.settled === true) {
+    steered.settled = true;
   }
   if (sent.id !== undefined) {
     steered.delivery = sent.id;

@@ -7802,6 +7802,7 @@ test("a queued Delivery a human reconciled as sent is not sent to the agent that
         delivered: true,
         delivery: outcome.lost.id,
         observed: false,
+        settled: true,
         agent: outcome.lost.agent,
         pane: outcome.lost.incarnation,
       });

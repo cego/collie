@@ -12,7 +12,7 @@ import { pickFlow } from "../src/flows";
 import type { FlowPrompts } from "../src/flows";
 import { Herdr } from "../src/herdr";
 import { HostUnavailable, connect } from "../src/host";
-import { refusal, runView, runViews } from "../src/lifecycle";
+import { deliveredLine, refusal, runView, runViews } from "../src/lifecycle";
 import { HostRefused } from "../src/board-model";
 import { MachineUnreachable } from "../src/peers-model";
 import { runDir } from "../src/engine";
@@ -1138,4 +1138,13 @@ test("a host that was not reached is told apart from one that refused", () => {
   expect(refusal(dropped)).toMatchObject({ ok: false, unreached: true });
   expect(refusal(away)).toMatchObject({ ok: false, unreached: true });
   expect(refusal(refused)).not.toHaveProperty("unreached");
+});
+
+test("a receipt a human reconciled as sent names where it went without offering that pane", () => {
+  expect(deliveredLine({ agent: "r1-review-r1", pane: "t1", settled: true })).toBe(
+    "Sent to r1-review-r1 at t1, not observed: a human reconciled the Delivery as sent.",
+  );
+  expect(deliveredLine({ agent: "r1-review-r1", pane: "t1" })).toBe(
+    "Sent to r1-review-r1, not observed. Go to pane: `hc attach t1`.",
+  );
 });

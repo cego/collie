@@ -1513,10 +1513,13 @@ export const deliveredLine: (sent: {
   readonly observed?: boolean;
   readonly how?: string;
   readonly pane?: string;
+  readonly settled?: boolean;
 }) => string = (sent) =>
-  sent.observed === true
-    ? `Delivered to ${sent.agent} (observed: ${sent.how ?? "taken"}).`
-    : `Sent to ${sent.agent}, not observed. Go to pane: \`hc attach ${sent.pane ?? sent.agent}\`.`;
+  sent.settled === true
+    ? `Sent to ${sent.agent}${sent.pane === undefined ? "" : ` at ${sent.pane}`}, not observed: a human reconciled the Delivery as sent.`
+    : sent.observed === true
+      ? `Delivered to ${sent.agent} (observed: ${sent.how ?? "taken"}).`
+      : `Sent to ${sent.agent}, not observed. Go to pane: \`hc attach ${sent.pane ?? sent.agent}\`.`;
 
 const followUpRoute: (
   client: HostClient,
