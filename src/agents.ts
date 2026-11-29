@@ -3004,6 +3004,32 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               ? { id: yield* (yield* SecureRandom.SecureRandom).uuidV4(), resumed: false }
               : null;
         const chosen = session === null ? null : { kind: adapter.kind, value: session.id };
+        if (atLaunch) {
+          // WARNING: OpenCode's prompt goes in with the process, so its dispatch is recorded and its step armed before the process is.
+          const landing = landedOn(undefined, chosen);
+          yield* recordLaunch(landing);
+          yield* armed(landing);
+          const settledAtLaunch = yield* acceptedFor(landing);
+          if (settledAtLaunch !== undefined) {
+            return settledAtLaunch;
+          }
+          const opened = yield* Effect.uninterruptible(
+            start(ask, agent, { agents: listing.success, listedAt }, pointer, session).pipe(
+              Effect.flatMap((incarnation) => recorded(incarnation, chosen)),
+              Effect.onError(() => forgetStep(ask.runId, ask.output)),
+            ),
+          );
+          if (!replayed) {
+            yield* orderLaunch(ask);
+          }
+          turnBegun.add(opened.agent);
+          yield* write(sentPath(opened, "step"), pointer);
+          yield* log(
+            ask.runId,
+            `${agent}: launched for ${ask.operation}, given its prompt at launch`,
+          );
+          return yield* withSession(opened, openedSession(opened), "OpenCode opened no session");
+        }
         const launched = alive
           ? yield* Effect.gen(function* () {
               const found = yield* entryFor(ask, agent, { paneId: live.paneId, workspaceId: null });
@@ -3023,44 +3049,11 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
                 ),
               );
             })
-          : atLaunch
-            ? yield* Effect.gen(function* () {
-                // WARNING: OpenCode's prompt goes in with the process, so its dispatch is recorded and its step armed before the process is.
-                const landing = landedOn(undefined, chosen);
-                yield* recordLaunch(landing);
-                yield* armed(landing);
-                const settledAtLaunch = yield* acceptedFor(landing);
-                if (settledAtLaunch !== undefined) {
-                  return settledAtLaunch;
-                }
-                return yield* Effect.uninterruptible(
-                  start(ask, agent, { agents: listing.success, listedAt }, pointer, session).pipe(
-                    Effect.flatMap((incarnation) => recorded(incarnation, chosen)),
-                    Effect.onError(() => forgetStep(ask.runId, ask.output)),
-                  ),
-                );
-              })
-            : yield* Effect.uninterruptible(
-                start(ask, agent, { agents: listing.success, listedAt }, null, session).pipe(
-                  Effect.flatMap((incarnation) => recorded(incarnation, chosen)),
-                ),
-              );
-        if (atLaunch) {
-          if (!replayed) {
-            yield* orderLaunch(ask);
-          }
-          turnBegun.add(launched.agent);
-          yield* write(sentPath(launched, "step"), pointer);
-          yield* log(
-            ask.runId,
-            `${agent}: launched for ${ask.operation}, given its prompt at launch`,
-          );
-          return yield* withSession(
-            launched,
-            openedSession(launched),
-            "OpenCode opened no session",
-          );
-        }
+          : yield* Effect.uninterruptible(
+              start(ask, agent, { agents: listing.success, listedAt }, null, session).pipe(
+                Effect.flatMap((incarnation) => recorded(incarnation, chosen)),
+              ),
+            );
         if (!alive || !replayed) {
           const late = yield* awaitReady(
             compactionDeps(host, ask.runId),

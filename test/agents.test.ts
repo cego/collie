@@ -9951,6 +9951,39 @@ test("an OpenCode agent that submits as it starts still has its launch ordered a
     }),
   ));
 
+test("a step that hands in before its OpenCode process starts keeps the fact and records nothing", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const ask = replayAsk();
+      const fs = yield* FileSystem.FileSystem;
+      const context = yield* Effect.context<RunRecords>();
+      const stale = `${dir}/agents/r1/review.session`;
+      yield* fs.makeDirectory(`${dir}/agents/r1`, { recursive: true });
+      yield* fs.writeFileString(stale, "ses-stale");
+      const armed = (landing: Launched) =>
+        awaitOutput("r1", agentFor("r1"), ask.output, () => null, `review@${landing.at}`).pipe(
+          Effect.andThen(
+            submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }),
+          ),
+          Effect.asVoid,
+          Effect.provideContext(context),
+        );
+      const launched = yield* session(
+        Effect.gen(function* () {
+          const agents = yield* Agents;
+          return yield* agents.launch(ask, undefined, armed, true);
+        }),
+      );
+      const told = yield* fs
+        .readFileString(`${dir}/agents/r1/review.step.md`)
+        .pipe(Effect.orElseSucceed(() => ""));
+      expect(launched.agentSession).toBeUndefined();
+      expect(told).toBe("");
+      expect(yield* lastOrdered("r1").pipe(Effect.provide(recordsAt(dir)))).toBeNull();
+      expect(everyLaunch(yield* rig.calls())).toEqual([]);
+    }),
+  ));
+
 test("a step with no key does not take a keyed launch's file, and its submit finishes it", () =>
   runEffect(
     Effect.gen(function* () {
