@@ -2184,16 +2184,15 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       outcome.held !== undefined &&
       (SENT_STATES.has(outcome.held) || outcome.settled === true)
     ) {
-      const settled = {
+      const recipient = outcome.settledTo;
+      return {
         sent: true,
         why: outcome.detail,
         id: outcome.id ?? undefined,
         observed: outcome.held === "acknowledged" ? "taken when it was first sent" : null,
-        pane: outcome.settledTo?.terminal ?? pane,
+        pane: recipient?.terminal ?? pane,
+        as: recipient?.agent,
       };
-      return outcome.settledTo === undefined
-        ? settled
-        : { ...settled, as: outcome.settledTo.agent };
     }
     const terminal = entry.incarnation?.terminalId;
     return {
