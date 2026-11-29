@@ -306,7 +306,18 @@ test("a finished Run shows pushed branch movement without rewriting its failed r
     ["recovery.workflow.ts"],
   ));
 
-const endedWithPushedBranch = (world: World, branch: string) =>
+const RECOVERY_COMMIT = "work the waiting review never saw";
+
+const CLEAN_REVIEW = {
+  verdict: "clean",
+  summary: "The requested work is complete.",
+  scope_met: true,
+  findings: [],
+  dropped: [],
+  fixed: [],
+};
+
+const endedWithPushedBranch = (world: World, branch: string, module = "recovery") =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const clean = {
@@ -352,7 +363,7 @@ const endedWithPushedBranch = (world: World, branch: string) =>
     const started = yield* client
       .start({
         project: world.project,
-        id: "recovery",
+        id: module,
         request: "failed",
         taskLabel: "recover work",
         input: { goal: "recover work" },
@@ -444,6 +455,67 @@ test("a finished Run's card says its branch moved past its last head, beside the
         expect(yield* client.launches({ run: child.runId }).pipe(Effect.orDie)).toHaveLength(0);
       }),
     ["recovery.workflow.ts"],
+  ));
+
+test("a moved branch's follow-up, taken from the card, enters at Review and reviews what its earlier review never saw", () =>
+  proves(
+    "collie-board-moved-offer-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(
+          `${world.user}/moved-review.workflow.ts`,
+          `export { default } from "${fixtures}/moved-review.workflow.ts";\n`,
+        );
+        const { started, ended, cwd } = yield* endedWithPushedBranch(
+          world,
+          "moved-on",
+          "moved-review",
+        );
+        yield* exec(["git", "commit", "--allow-empty", "-qm", RECOVERY_COMMIT], { cwd });
+        yield* exec(["git", "push", "-qu", "origin", "HEAD"], { cwd });
+        const head = Str.trim((yield* exec(["git", "rev-parse", "HEAD"], { cwd })).stdout);
+        yield* fs.writeFileString(
+          `${world.home}/outputs.json`,
+          yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
+            CLEAN_REVIEW,
+            CLEAN_REVIEW,
+          ]),
+        );
+        yield* stopHost(world.state);
+        const client = yield* connect(world.state).pipe(Effect.orDie);
+        const told = yield* followingBoard(world.state);
+        yield* until(
+          () => Effect.sync(() => cardIn(told)),
+          (one) => Arr.some(one?.offers ?? [], (offer) => offer.title === "Recover — Review"),
+        );
+        const child = yield* client
+          .invoke({
+            runId: started.runId,
+            offer: "recover",
+            input: {},
+            request: "take-moved-follow-up",
+          })
+          .pipe(Effect.orDie);
+        const launched = yield* until(
+          () => client.launches({ run: child.runId }).pipe(Effect.orDie),
+          (all) => all.length > 0,
+        );
+        const prompt = yield* fs
+          .readFileString(`${world.state}/agents/${child.runId}/review-1.prompt.md`)
+          .pipe(Effect.orElseSucceed(() => ""));
+        const log = yield* fs
+          .readFileString(`${world.state}/runs/${child.runId}/log.txt`)
+          .pipe(Effect.orElseSucceed(() => ""));
+        yield* stopHost(world.state);
+        expect(ended).not.toBe(head);
+        expect(Arr.map(launched, (one) => one.operation)).toEqual(["review-1"]);
+        expect(prompt).toContain(ended);
+        expect(prompt).toContain(RECOVERY_COMMIT);
+        expect(log).toContain("Follow-up enters at Review");
+        expect(log).not.toContain("── Build");
+      }),
+    [],
   ));
 
 test("a finished Run's card says its branch diverged, and its offer enters at Build", () =>
