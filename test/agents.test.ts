@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, setSystemTime, test } from "bun:test";
 import { IGNORES_TERM, SURVIVES_HANGUP, paneTree } from "./support/pane-tree";
 import { processOf } from "../src/processes";
 import type { PlatformServices } from "../src/platform";
+import type { Context } from "effect";
 import {
   Clock,
   ConfigProvider,
@@ -74,7 +75,7 @@ import type { Source, UsageEntry } from "../src/usage-ledger-model";
 import { readUsage } from "../src/usage-ledger";
 import { measuresOf } from "../src/outcomes";
 import type { Launched } from "../src/launches";
-import { launchDir, readLaunches, recordLaunch, stemOf } from "../src/launches";
+import { launchDir, lastOrdered, readLaunches, recordLaunch, stemOf } from "../src/launches";
 import { Collected } from "../src/agents";
 import { Collecting } from "../src/collecting";
 import { holdsBudgetOf, memoryWaitOf, waitForMemory } from "../src/memory-wait";
@@ -9885,6 +9886,59 @@ test("an Output accepted once a launch is armed is read before OpenCode is start
       );
       expect(outcome._tag).toBe("Success");
       expect(everyLaunch(yield* rig.calls())).toEqual([]);
+    }),
+  ));
+
+// WARNING: a live OpenCode process can submit before its launch call returns, so the hand-in lands mid-start.
+class SubmitsAsItStarts extends Herdr {
+  constructor(
+    private readonly handed: Effect.Effect<void, never, RunRecords>,
+    private readonly records: Context.Context<RunRecords>,
+    private readonly session: string,
+  ) {
+    super(rig.pluginEnv());
+  }
+  override agentLaunch(opts: Parameters<Herdr["agentLaunch"]>[0]) {
+    const { handed, records, session } = this;
+    return super.agentLaunch(opts).pipe(
+      Effect.tap(() =>
+        FileSystem.FileSystem.pipe(
+          Effect.flatMap((fs) => fs.writeFileString(session, "ses-live")),
+          Effect.orDie,
+        ),
+      ),
+      Effect.tap(() => handed),
+      Effect.provideContext(records),
+    );
+  }
+}
+
+test("an OpenCode agent that submits as it starts still has its launch ordered and its session recorded", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const ask = replayAsk();
+      const context = yield* Effect.context<RunRecords>();
+      const handed = submitOutput("r1", agentFor("r1"), {
+        verdict: "clean",
+        note: "handed in",
+      }).pipe(
+        Effect.tap((taken) => Effect.sync(() => expect(taken).toBe("accepted"))),
+        Effect.asVoid,
+      );
+      const armed = (landing: Launched) =>
+        awaitOutput("r1", agentFor("r1"), ask.output, () => null, `review@${landing.at}`).pipe(
+          Effect.asVoid,
+          Effect.provideContext(context),
+        );
+      const launched = yield* session(
+        Effect.gen(function* () {
+          const agents = yield* Agents;
+          return yield* agents.launch(ask, undefined, armed, true);
+        }),
+        { herdr: new SubmitsAsItStarts(handed, context, `${dir}/agents/r1/review.session`) },
+      );
+      expect(launched.agentSession).toEqual({ kind: "opencode", value: "ses-live" });
+      expect(yield* lastOrdered("r1").pipe(Effect.provide(recordsAt(dir)))).not.toBeNull();
     }),
   ));
 
