@@ -9947,6 +9947,44 @@ test("an Output accepted while a replay lists a live core is read instead of pro
     }),
   ));
 
+test("an Output accepted while a replay reattaches to a live agent is read before its prompt is sent", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const ask = replayAsk();
+      yield* rig.addAgent(agentFor("r1"));
+      yield* recordLaunch({
+        agent: agentFor("r1"),
+        output: ask.output,
+        reused: true,
+        runId: "r1",
+        operation: "review",
+        role: "reviewer",
+        workflow: "agent-work",
+        harness: "claude",
+        outputSubmit: "tool",
+        at: 1000,
+      }).pipe(Effect.provide(recordsAt(dir)));
+      const context = yield* Effect.context<RunRecords>();
+      const armed = (landing: Launched) =>
+        awaitOutput("r1", agentFor("r1"), ask.output, () => null, `review@${landing.at}`).pipe(
+          Effect.andThen(
+            submitOutput("r1", agentFor("r1"), { verdict: "clean", note: "handed in" }),
+          ),
+          Effect.tap((taken) => Effect.sync(() => expect(taken).toBe("accepted"))),
+          Effect.asVoid,
+          Effect.provideContext(context),
+        );
+      const outcome = yield* session(
+        Effect.gen(function* () {
+          const agents = yield* Agents;
+          return yield* agents.launch(ask, undefined, armed, true).pipe(Effect.result);
+        }),
+      );
+      expect(outcome._tag).toBe("Success");
+      expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.send")).toHaveLength(0);
+    }),
+  ));
+
 test("a keyed step is not finished by an unkeyed launch's file, and its submit finishes it", () =>
   runEffect(
     Effect.gen(function* () {
