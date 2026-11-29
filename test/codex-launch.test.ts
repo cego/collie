@@ -155,12 +155,12 @@ const agentStartArgs = (calls: ReadonlyArray<Call>) => {
   return Arr.isArray(argv) ? Arr.filter(argv, isString) : [];
 };
 
-const withProfile = (profile: AgentProfile) =>
+const withProfile = (profile: AgentProfile, settings: Record<string, string> = {}) =>
   FileSystem.FileSystem.pipe(
     Effect.flatMap((fs) =>
       fs.writeFileString(
         `${rig.pluginEnv().userDir}/config.json`,
-        asJson({ agent_profile: asJson(profile) }),
+        asJson({ ...settings, agent_profile: asJson(profile) }),
       ),
     ),
     Effect.orDie,
@@ -179,7 +179,10 @@ const controlCommand = () =>
 test("a Codex agent's App Server is started with the same Collie MCP server its TUI is given", () =>
   runEffect(
     Effect.gen(function* () {
-      yield* withProfile({ implementer: { env: { PROFILE_ONLY: "from the profile" } } });
+      yield* withProfile(
+        { implementer: { env: { PROFILE_ONLY: "from the profile" } } },
+        { output_submit: "tool" },
+      );
       yield* launched({ env: ["PROFILE_ONLY"] });
 
       const tui = mcpOverrides(agentStartArgs(yield* rig.calls()));

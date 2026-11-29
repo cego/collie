@@ -9435,20 +9435,22 @@ test("a reviewer under role_tools: role is offered collie_submit as well, and to
     }),
   ));
 
-test("a config.json still holding output_submit: file launches as a clean install does", () =>
-  runEffect(
-    Effect.gen(function* () {
-      yield* configured(encodeJson({ output_submit: "file" }));
-      yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
-      const result = yield* session(started("r1"));
-      const { env } = yield* collieServerOf();
-      expect(env).not.toHaveProperty("COLLIE_OUTPUT_SUBMIT");
-      const prompt = yield* read(promptPath("r1"));
-      expect(prompt).toContain("collie_submit");
-      expect(prompt).not.toContain("OUTPUT_PATH");
-      expect(result._tag === "Success" && result.success.note).toBe("done");
-    }),
-  ));
+for (const mode of ["file", "tool"] as const) {
+  test(`a config.json still holding output_submit: ${mode} launches as a clean install does`, () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* configured(encodeJson({ output_submit: mode }));
+        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+        const result = yield* session(started("r1"));
+        const { env } = yield* collieServerOf();
+        expect(env).not.toHaveProperty("COLLIE_OUTPUT_SUBMIT");
+        const prompt = yield* read(promptPath("r1"));
+        expect(prompt).toContain("collie_submit");
+        expect(prompt).not.toContain("OUTPUT_PATH");
+        expect(result._tag === "Success" && result.success.note).toBe("done");
+      }),
+    ));
+}
 
 test("a plain-text step is submitted with collie_submit, and its result is that text", () =>
   runEffect(
