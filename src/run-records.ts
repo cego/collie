@@ -4,6 +4,8 @@ import * as Str from "effect/String";
 import { Clock, Context, Effect, Layer, Option } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
+import { isSqlError } from "effect/sql/SqlError";
+import type { SqlError } from "effect/sql/SqlError";
 import { StoreWrites } from "./store-writes";
 
 export const RUN_RECORDS_MIGRATION_ID = 25;
@@ -119,7 +121,7 @@ export interface RunRecordsApi {
     run: string,
     name: string,
     change: (value: string | null) => Effect.Effect<string | null, E, R>,
-  ) => Effect.Effect<string | null, E, R>;
+  ) => Effect.Effect<string | null, E | SqlError, R>;
   readonly activity: (runs: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, number>>;
   readonly stepSamples: Effect.Effect<
     ReadonlyArray<{ readonly workflow: string; readonly step: string; readonly ms: number }>
@@ -410,15 +412,18 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
         ),
       update: (run, name, change) =>
         Effect.gen(function* () {
-          const was = yield* readFact(run, name).pipe(Effect.orDie);
+          const was = yield* readFact(run, name);
           const now = yield* change(was);
           if (now !== was) {
-            yield* writeFact(run, name, now).pipe(Effect.orDie);
+            yield* writeFact(run, name, now);
           }
           return now;
         }).pipe(
           sql.withTransaction,
-          Effect.catchTag("SqlError", Effect.die),
+          // WARNING: a lock another writer holds is worth another attempt; anything else is a defect.
+          Effect.catchTag("SqlError", (cause) =>
+            isSqlError(cause) && cause.isRetryable ? Effect.fail(cause) : Effect.die(cause),
+          ),
           Effect.tap(() => moved(run)),
         ),
       activity: (runs) =>

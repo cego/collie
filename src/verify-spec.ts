@@ -62,7 +62,7 @@ export const updateApproved = (
         encodeApproved(change(raw === null ? null : frozen)),
       ),
     );
-  }).pipe(Effect.flatMap(decodeOrNone));
+  }).pipe(Effect.catchTag("SqlError", Effect.die), Effect.flatMap(decodeOrNone));
 
 export function givenVerifications(values: ReadonlyArray<string>) {
   const specs: Array<VerifySpec> = [];

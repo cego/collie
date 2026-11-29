@@ -91,7 +91,10 @@ export const updateIntent = <E, R>(
         return next === null ? raw : `${encodeIntent(next)}\n`;
       }),
     ),
-  ).pipe(Effect.flatMap((raw) => (raw === null ? Effect.succeed(null) : decodeIntent(dir)(raw))));
+  ).pipe(
+    Effect.catchTag("SqlError", Effect.die),
+    Effect.flatMap((raw) => (raw === null ? Effect.succeed(null) : decodeIntent(dir)(raw))),
+  );
 
 export const writeIntent = Effect.fn("Intent.write")(function* (dir: string, intent: Intent) {
   yield* RunRecords.use((records) =>

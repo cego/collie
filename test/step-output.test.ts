@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, FileSystem } from "effect";
+import { Deferred, Duration, Effect, FileSystem, Layer } from "effect";
+import * as SqlClient from "effect/sql/SqlClient";
 import { acceptOutput, carriedFor, outputOf, recordCarried } from "../src/step-output";
 import { awaitOutput, submitOutput, takeOutput } from "../src/output-submit";
 import { RunRecords } from "../src/run-records";
 import { runEffect } from "./support/effect";
 import { recordsAt } from "./support/records";
+import { hostDatabase } from "../src/records";
 
 let stateDir: string;
 beforeEach(() =>
@@ -91,6 +93,22 @@ test("a step registered again after a restart accepts the same Output, refuses a
         expect(yield* submitOutput("r1", "a", "second")).toContain("differs from it");
         expect(yield* outputOf(records, step)).toEqual(accepted);
         expect(yield* records.fact("r1", "accepted/review.json")).not.toBeNull();
+      }),
+    ),
+  ));
+
+test("an Output submitted again after its step collected it is still accepted, and writes nothing", () =>
+  runEffect(
+    withRecords(
+      Effect.gen(function* () {
+        const records = yield* RunRecords;
+        const step = { runId: "r1", output: fileAt() };
+        yield* awaitOutput("r1", "a", fileAt(), () => null, "review@1000");
+        expect(yield* submitOutput("r1", "a", { summary: "kept" })).toBe("accepted");
+        const held = (yield* outputOf(records, step))!;
+        yield* takeOutput(step, "kept");
+        expect(yield* submitOutput("r1", "a", { summary: "kept" })).toBe("accepted");
+        expect(yield* outputOf(records, step)).toEqual(held);
       }),
     ),
   ));
@@ -243,6 +261,38 @@ test("taking a step's Output records no second copy of it", () =>
         expect(yield* records.fact("r1", "collected/review.json")).toBeNull();
       }),
     ),
+  ));
+
+test("a submission whose database another writer holds is retried, not lost", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "hw-contention-" });
+      yield* Effect.provide(
+        Effect.gen(function* () {
+          const locked = yield* Deferred.make<void>();
+          yield* Effect.forkScoped(
+            Effect.provide(
+              Effect.gen(function* () {
+                const sql = yield* SqlClient.SqlClient;
+                yield* sql`BEGIN IMMEDIATE`;
+                yield* Deferred.succeed(locked, undefined);
+                yield* Effect.sleep(Duration.millis(300));
+                yield* sql`COMMIT`;
+              }),
+              Layer.orDie(hostDatabase(dir)),
+            ),
+          );
+          yield* Deferred.await(locked);
+          yield* awaitOutput("r1", "a", fileAt(), () => null, "review@1000");
+          expect(yield* submitOutput("r1", "a", "kept")).toBe("accepted");
+          expect(
+            (yield* outputOf(yield* RunRecords, { runId: "r1", output: fileAt() }))?.text,
+          ).toBe("kept");
+        }),
+        recordsAt(dir),
+      );
+    }),
   ));
 
 test("a carried Output is a copy, kept apart from what the step accepted", () =>

@@ -164,7 +164,7 @@ export const submitFor = Effect.fn("StepOutput.submit")(function* (
         }),
       ),
     ),
-  );
+  ).pipe(Effect.orDie);
   return Option.getOrNull(decodeAccepted(held ?? ""));
 });
 
@@ -214,13 +214,12 @@ export const acceptOutput = Effect.fn("StepOutput.accept")(function* (
   if (step.dispatch !== undefined) {
     offered.dispatch = step.dispatch;
   }
-  // WARNING: another connection may hold the database for a moment, and a refusal must not lose an accepted Output.
   const encoded = yield* encodeAccepted(offered);
-  const held = yield* records
-    .update(step.runId, acceptedName(step.output), (was) =>
+  const held = yield* retrying(
+    records.update(step.runId, acceptedName(step.output), (was) =>
       Effect.succeed(was !== null ? was : encoded),
-    )
-    .pipe(Effect.retry({ times: 20, schedule: Schedule.spaced(Duration.millis(50)) }));
+    ),
+  ).pipe(Effect.orDie);
   const accepted = held === null ? Option.none() : decodeAccepted(held);
   return Option.isSome(accepted) ? accepted.value.text : text;
 });

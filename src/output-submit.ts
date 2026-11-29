@@ -2,17 +2,20 @@ import * as Str from "effect/String";
 import { Effect, flow, Result, Schema } from "effect";
 import { isString } from "./schema";
 import { RunRecords } from "./run-records";
-import { belongsTo, blank, submitFor } from "./step-output";
+import { acceptedFor, belongsTo, blank, submitFor } from "./step-output";
 import type { Step } from "./step-output";
 
 interface Awaited {
   readonly output: string;
   readonly problem: (text: string) => string | null;
   readonly dispatch: string | undefined;
+  readonly collected?: boolean;
 }
 
 const awaiting = new Map<string, Awaited>();
 const keyOf = (runId: string, agent: string) => `${runId}\n${agent}`;
+const notWaiting = (runId: string, agent: string) =>
+  `No step of ${runId} is waiting for ${agent}'s Output yet. Nothing was written: submit it again.`;
 
 export const awaitOutput = (
   runId: string,
@@ -31,8 +34,18 @@ export const forgetStep = (runId: string, output: string) =>
     }
   });
 
+// WARNING: the registration stays after collection, so the same Output retried afterwards is still answered.
 export const takeOutput = (step: Pick<Step, "runId" | "output">, text: string) =>
-  Effect.as(forgetStep(step.runId, step.output), text);
+  Effect.as(
+    Effect.sync(() => {
+      for (const [key, entry] of awaiting) {
+        if (Str.startsWith(`${step.runId}\n`)(key) && entry.output === step.output) {
+          awaiting.set(key, { ...entry, collected: true });
+        }
+      }
+    }),
+    text,
+  );
 
 export const forgetAwaited = Effect.sync(() => awaiting.clear());
 
@@ -45,12 +58,22 @@ export const submitOutput = Effect.fn("OutputSubmit.submit")(function* (
 ) {
   const entry = awaiting.get(keyOf(runId, agent));
   if (entry === undefined) {
-    return `No step of ${runId} is waiting for ${agent}'s Output yet. Nothing was written: submit it again.`;
+    return notWaiting(runId, agent);
   }
   const records = yield* RunRecords;
   const text = isString(output) ? output : asText(output);
   if (blank(text)) {
     return "Your Output is blank. Nothing was written: write your result, then submit it again.";
+  }
+  if (entry.collected === true) {
+    const accepted = yield* acceptedFor(records, {
+      runId,
+      output: entry.output,
+      dispatch: entry.dispatch,
+    });
+    return accepted !== null && accepted.text === text && belongsTo(accepted, entry.dispatch)
+      ? "accepted"
+      : notWaiting(runId, agent);
   }
   const problem = entry.problem(text);
   if (problem !== null) {
