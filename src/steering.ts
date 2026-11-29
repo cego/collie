@@ -63,6 +63,8 @@ const TERMINAL_STATES: ReadonlySet<string> = new Set(["failed", "superseded"]);
 export const reconciledSent = (delivery: Delivery) =>
   delivery.state === "superseded" &&
   pipe_(delivery.note ?? "", Str.startsWith("reconciled as sent"));
+export const landedDelivery = (delivery: Delivery) =>
+  SENT_STATES.has(delivery.state) || reconciledSent(delivery);
 
 const HumanDoorSchema = Schema.Struct({
   origin: FrontDoor,

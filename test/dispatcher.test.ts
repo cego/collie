@@ -429,13 +429,55 @@ test("a settlement whose reconciliation was written before it reports the row th
       yield* appendLine(reconciled);
 
       expect(yield* settleFromSubmit(stateDir, reconciled)).toMatchObject({
-        state: "superseded",
-        note: "reconciled as sent by tester",
+        outcome: "reconciled-sent",
+        row: { state: "superseded", note: "reconciled as sent by tester" },
       });
       expect(yield* answerNow()).toMatchObject({
         state: "superseded",
         note: "reconciled as sent by tester",
       });
+    }),
+  ));
+
+test("a settlement the submit hook won reports that the Delivery landed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* answerLine("unknown", isoAt(yield* Clock.currentTimeMillis));
+      yield* recordedSubmit("answer-1-1", "term-1");
+      const held = yield* newestDelivery("term-1", "answer-1-1");
+      if (held === null) {
+        throw new Error("the answer's Delivery is missing");
+      }
+
+      expect(yield* settleFromSubmit(stateDir, held.row)).toMatchObject({
+        outcome: "acknowledged",
+        row: { state: "acknowledged", note: "taken: its submit hook recorded it" },
+      });
+    }),
+  ));
+
+test("a settlement a human reconciled as not sent reports that the Delivery did not land", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* answerLine("unknown", isoAt(yield* Clock.currentTimeMillis));
+      yield* recordedSubmit("answer-1-1", "term-1");
+      const reconciled = reconcile(
+        yield* readLedger("term-1"),
+        "answer-1-1",
+        "not-sent",
+        "tester",
+        isoAt(yield* Clock.currentTimeMillis),
+      );
+      if ("error" in reconciled) {
+        throw new Error(reconciled.error);
+      }
+      yield* appendLine(reconciled);
+
+      expect(yield* settleFromSubmit(stateDir, reconciled)).toMatchObject({
+        outcome: "not-delivered",
+        row: { state: "superseded", note: "reconciled as not-sent by tester" },
+      });
+      expect(yield* answerNow()).toMatchObject({ note: "reconciled as not-sent by tester" });
     }),
   ));
 

@@ -19,6 +19,7 @@ import {
   deferralsOf,
   isUnobserved,
   isSettledDelivery,
+  landedDelivery,
   newestById,
   newestDelivery,
   deliveriesAbout,
@@ -360,6 +361,21 @@ function refuse(id: string | null, reason: Refusal, detail: string) {
 }
 
 export const SUBMIT_RECORDED = "its submit hook recorded it";
+export interface Settlement {
+  readonly row: Delivery;
+  readonly outcome: "acknowledged" | "reconciled-sent" | "not-delivered";
+}
+const settlementOf = (row: Delivery): Settlement => {
+  const returned: Settlement = {
+    row,
+    outcome: reconciledSent(row)
+      ? "reconciled-sent"
+      : landedDelivery(row)
+        ? "acknowledged"
+        : "not-delivered",
+  };
+  return returned;
+};
 
 // WARNING: settles the row as it now stands, so a reconciliation written meanwhile is never overwritten.
 const settleNewest = Effect.fn("Dispatcher.settleNewest")(function* (
@@ -395,6 +411,9 @@ export const settleFromSubmit = Effect.fn("Dispatcher.settleFromSubmit")(functio
     delivery.id,
     `taken: ${SUBMIT_RECORDED}`,
     "acknowledged",
+  ).pipe(
+    // WARNING: the row that stands may be a human's, and "not-sent" says this Delivery never arrived.
+    Effect.map((settled) => (settled === null ? null : settlementOf(settled))),
   );
 });
 

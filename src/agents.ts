@@ -226,6 +226,7 @@ import {
   deliveriesOf,
   isSettledDelivery,
   isUnobserved,
+  landedDelivery,
   newestById,
   readLedger,
   reconciledSent,
@@ -3571,10 +3572,15 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
   const settledNow = (launched: Launched, held: { terminal: string; delivery: string }) =>
     Effect.gen(function* () {
       const now = newestById(yield* readLedger(held.terminal)).get(held.delivery);
-      if (now === undefined || isSettledDelivery(now)) {
+      if (now === undefined || landedDelivery(now)) {
         return true;
       }
-      if ((yield* dispatch.settleFromSubmit(host.env.stateDir, now)) === null) {
+      // A human's "not-sent" settles the row too, and says the Delivery never arrived.
+      if (isSettledDelivery(now)) {
+        return false;
+      }
+      const won = yield* dispatch.settleFromSubmit(host.env.stateDir, now);
+      if (won === null || won.outcome === "not-delivered") {
         return false;
       }
       yield* log(
@@ -3970,7 +3976,8 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           (one.state === "unknown" || one.state === "reserved" || isUnobserved(one)),
       );
       if (Option.isSome(held)) {
-        if (yield* dispatch.settleFromSubmit(host.env.stateDir, held.value)) {
+        const settled = yield* dispatch.settleFromSubmit(host.env.stateDir, held.value);
+        if (settled !== null && settled.outcome !== "not-delivered") {
           return;
         }
         return yield* new AgentParked({
@@ -4435,13 +4442,13 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           };
         }
         const won = yield* dispatch.settleFromSubmit(host.env.stateDir, held);
-        if (won === null) {
+        // WARNING: a human's reconciliation written meanwhile may be the row that won; "not-sent" means retry.
+        if (won === null || won.outcome === "not-delivered") {
           return null;
         }
-        // WARNING: a human's reconciliation written meanwhile may be the row that won.
-        return reconciledSent(won)
-          ? { row: won, observed: null, reconciled: true }
-          : { row: won, observed: "taken when it was first sent", reconciled: false };
+        return won.outcome === "reconciled-sent"
+          ? { row: won.row, observed: null, reconciled: true }
+          : { row: won.row, observed: "taken when it was first sent", reconciled: false };
       }
       const reconciled = Option.getOrNull(
         Arr.findFirst(
