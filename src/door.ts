@@ -462,6 +462,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
                     Effect.map((asked) => asked as ReadonlyArray<OfferView>),
                   );
             },
+            listedOffers: (runId) => Effect.succeed(offers.get(runId) ?? null),
             related: (runId, also) =>
               Effect.gen(function* () {
                 const held = relatedOf(facts, order, runId, also);
@@ -597,6 +598,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
         model: { ...sources.model, finishedAt: (_run, _step, seq) => seq, unfinished: () => false },
         related: (runId, also) => Effect.succeed(relatedOf(facts, order, runId, also) ?? []),
         offers: (runId) => Effect.succeed(offers.get(runId) ?? []),
+        listedOffers: (runId) => Effect.succeed(offers.get(runId) ?? null),
         mr: () => Effect.succeed(null),
       };
       yield* Effect.forkScoped(

@@ -36,6 +36,9 @@ export interface RecordSources {
   ) => Effect.Effect<ReadonlyArray<RunFacts>>;
   readonly alive: Effect.Effect<ReadonlyArray<AgentInfo>>;
   readonly offers: (runId: string) => Effect.Effect<ReadonlyArray<OfferView>>;
+  readonly listedOffers?:
+    | ((runId: string) => Effect.Effect<ReadonlyArray<OfferView> | null>)
+    | undefined;
   readonly mr: (run: RunFacts, fresh: boolean) => Effect.Effect<MrPanel | null>;
   readonly plans: PlanCache;
 }
@@ -86,6 +89,7 @@ const recordCard = (sources: RecordSources, runId: string) =>
         tasks: Arr.filter(tasks, (task): task is TaskRecord => task !== null),
         alive: yield* sources.alive,
         offers: sources.offers,
+        listedOffers: sources.listedOffers,
       },
       runId,
     ).pipe(Effect.orElseSucceed(() => null));

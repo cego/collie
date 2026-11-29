@@ -63,7 +63,8 @@ The door asks the engine in two cases:
 - for the Runs of a record, when the facts it holds are older than their Run's revision, or
   carry no revision;
 - for a merge request panel, when the Run has a merge request;
-- for a Run's offers, when its board has not read them.
+- for a Run's offers, when its board has not read them. A settled Run's own follow-up offers
+  are the exception: a record reads them from the listing, so its answer never waits on an ask.
 
 **D3. One numbering.** Both Run models take revisions from one counter in shared memory. Each
 tells the other every Run it moved. So a card's revision, a record's revision and an act's
