@@ -26,7 +26,14 @@ import {
   fitDelivery,
   DELIVERY_TOKEN,
 } from "../src/dispatcher";
-import { appendLine, causalKey, readLedger, reconcile } from "../src/steering";
+import {
+  appendLine,
+  causalKey,
+  newestDelivery,
+  readLedger,
+  reconcile,
+  settleLine,
+} from "../src/steering";
 import { writeEvent } from "../src/compactors";
 import { controlDir } from "../src/compaction";
 import { isoAt } from "../src/time";
@@ -368,7 +375,43 @@ test("a submit hook's evidence is described once, in the ledger and on the recei
     }),
   ));
 
-test("a reconciliation written while the submit hook is read survives the acknowledgement", () =>
+test("a settlement a reconciliation has overtaken writes nothing and leaves the reconciliation standing", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* answerLine("unknown", isoAt(yield* Clock.currentTimeMillis));
+      yield* recordedSubmit("answer-1-1", "term-1");
+      const held = yield* newestDelivery("term-1", "answer-1-1");
+      if (held === null) {
+        throw new Error("the answer's Delivery is missing");
+      }
+      const reconciled = reconcile(
+        yield* readLedger("term-1"),
+        "answer-1-1",
+        "sent",
+        "tester",
+        isoAt((yield* Clock.currentTimeMillis) + 1),
+      );
+      if ("error" in reconciled) {
+        throw new Error(reconciled.error);
+      }
+      yield* appendLine(reconciled);
+
+      expect(
+        yield* settleLine("term-1", "answer-1-1", held.token, {
+          ...held.row,
+          at: isoAt((yield* Clock.currentTimeMillis) + 2),
+          state: "acknowledged",
+          note: "taken: its submit hook recorded it",
+        }),
+      ).toMatchObject({ state: "superseded", note: "reconciled as sent by tester" });
+      expect(yield* answerNow()).toMatchObject({
+        state: "superseded",
+        note: "reconciled as sent by tester",
+      });
+    }),
+  ));
+
+test("a settlement whose reconciliation was written before it reports the row that stands, not an acknowledgement", () =>
   runEffect(
     Effect.gen(function* () {
       yield* answerLine("unknown", isoAt(yield* Clock.currentTimeMillis));
@@ -385,7 +428,10 @@ test("a reconciliation written while the submit hook is read survives the acknow
       }
       yield* appendLine(reconciled);
 
-      expect(yield* settleFromSubmit(stateDir, reconciled)).toBe(true);
+      expect(yield* settleFromSubmit(stateDir, reconciled)).toMatchObject({
+        state: "superseded",
+        note: "reconciled as sent by tester",
+      });
       expect(yield* answerNow()).toMatchObject({
         state: "superseded",
         note: "reconciled as sent by tester",

@@ -133,8 +133,21 @@ export function incarnationKey(terminalId: string) {
 
 type HumanSubmit = Delivery & { readonly human: HumanDoor };
 
+export interface Settled {
+  readonly row: Delivery;
+  readonly token: number;
+}
+
 export interface DeliveriesApi {
   readonly append: (line: LedgerLine) => Effect.Effect<void>;
+  readonly newest: (incarnation: string, id: string) => Effect.Effect<Settled | null>;
+  // WARNING: writes only over the row `token` names, so a row written meanwhile stands.
+  readonly settleFrom: (
+    incarnation: string,
+    id: string,
+    token: number,
+    line: Delivery,
+  ) => Effect.Effect<Delivery | null>;
   readonly ledger: (incarnation: string) => Effect.Effect<Journal<LedgerLine>>;
   readonly ofRun: (run: string) => Effect.Effect<ReadonlyArray<Delivery>>;
   readonly newestOf: (
@@ -165,7 +178,46 @@ export const deliveriesLayer = Layer.effect(Deliveries)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
+    const markWorkedLine = (line: LedgerLine) =>
+      isDelivery(line)
+        ? markWorked(line.run).pipe(Effect.provideService(SqlClient.SqlClient, sql))
+        : Effect.void;
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
+    const announce = (line: LedgerLine, ledger: string) =>
+      Effect.gen(function* () {
+        yield* markWorkedLine(line);
+        const runs = isDelivery(line)
+          ? [line.run]
+          : Arr.map(
+              yield* sql<{ readonly run: string }>`
+                SELECT DISTINCT run FROM collie_deliveries WHERE ledger = ${ledger} AND run IS NOT NULL
+              `,
+              (row) => row.run,
+            );
+        told?.(runs);
+        yield* reactivity.invalidate([DELIVERIES]);
+      }).pipe(Effect.orDie);
+    const newestRow = (ledger: string, id: string) =>
+      sql<{ readonly seq: number; readonly line: string }>`
+        SELECT seq, line FROM collie_deliveries
+        WHERE ledger = ${ledger} AND id = ${id}
+        ORDER BY seq DESC LIMIT 1
+      `;
+    const rowIn = (row: { readonly line: string } | undefined) => {
+      const line =
+        row === undefined ? undefined : Option.getOrUndefined(decodeLedgerLine(row.line));
+      const found: Delivery | null =
+        line !== undefined && isDelivery(line) ? line : null;
+      return found;
+    };
+    const standing = (ledger: string, id: string) =>
+      newestRow(ledger, id).pipe(
+        Effect.map((rows) => {
+          const row = rows[0];
+          const found = rowIn(row);
+          return row === undefined || found === null ? null : { row: found, token: row.seq };
+        }),
+      );
     const newest = (run: string) => sql<{ readonly line: string }>`
       SELECT line FROM collie_deliveries
       JOIN (
@@ -179,19 +231,24 @@ export const deliveriesLayer = Layer.effect(Deliveries)(
         Effect.gen(function* () {
           const ledger = incarnationKey(line.incarnation);
           yield* sql`INSERT INTO collie_deliveries (ledger, line) VALUES (${ledger}, ${encodeLedgerLine(line)})`;
-          if (isDelivery(line)) {
-            yield* markWorked(line.run).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+          yield* announce(line, ledger);
+        }).pipe(Effect.orDie),
+      newest: (incarnation, id) => standing(incarnationKey(incarnation), id).pipe(Effect.orDie),
+      settleFrom: (incarnation, id, token, line) =>
+        Effect.gen(function* () {
+          const ledger = incarnationKey(incarnation);
+          const written = yield* sql<{ readonly seq: number }>`
+            INSERT INTO collie_deliveries (ledger, line)
+            SELECT ${ledger}, ${encodeLedgerLine(line)}
+            WHERE (SELECT MAX(seq) FROM collie_deliveries WHERE ledger = ${ledger} AND id = ${id}) = ${token}
+            RETURNING seq
+          `;
+          if (written.length === 0) {
+            const latest = yield* standing(ledger, id);
+            return latest === null ? null : latest.row;
           }
-          const runs = isDelivery(line)
-            ? [line.run]
-            : Arr.map(
-                yield* sql<{ readonly run: string }>`
-                  SELECT DISTINCT run FROM collie_deliveries WHERE ledger = ${ledger} AND run IS NOT NULL
-                `,
-                (row) => row.run,
-              );
-          told?.(runs);
-          yield* reactivity.invalidate([DELIVERIES]);
+          yield* announce(line, ledger);
+          return line;
         }).pipe(Effect.orDie),
       ledger: (incarnation) =>
         sql<{ readonly line: string }>`
@@ -285,6 +342,11 @@ export const deliveriesLayer = Layer.effect(Deliveries)(
 
 export const appendLine = (line: LedgerLine) => Deliveries.use((ledgers) => ledgers.append(line));
 
+export const settleLine = (incarnation: string, id: string, token: number, line: Delivery) =>
+  Deliveries.use((ledgers) => ledgers.settleFrom(incarnation, id, token, line));
+
+export const newestDelivery = (incarnation: string, id: string) =>
+  Deliveries.use((ledgers) => ledgers.newest(incarnation, id));
 export const readLedger = (incarnation: string) =>
   Effect.map(readLedgerWhole(incarnation), (ledger) => ledger.lines);
 

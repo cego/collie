@@ -20,11 +20,13 @@ import {
   isUnobserved,
   isSettledDelivery,
   newestById,
+  newestDelivery,
   deliveriesAbout,
   deliveriesOf,
   readLedger,
   readLedgerWhole,
   reconciledSent,
+  settleLine,
   settleStaleReservations,
   textHash,
 } from "./steering";
@@ -366,11 +368,17 @@ const settleNewest = Effect.fn("Dispatcher.settleNewest")(function* (
   note: string,
   state?: "acknowledged",
 ) {
-  const now = newestById(yield* readLedger(terminalId)).get(id);
-  if (now === undefined || isSettledDelivery(now)) {
-    return;
+  const newest = yield* newestDelivery(terminalId, id);
+  if (newest === null || isSettledDelivery(newest.row)) {
+    return newest === null ? null : newest.row;
   }
-  yield* appendLine({ ...now, at: yield* nowIso, state: state ?? now.state, note });
+  const at = yield* nowIso;
+  return yield* settleLine(terminalId, id, newest.token, {
+    ...newest.row,
+    at,
+    state: state ?? newest.row.state,
+    note,
+  });
 });
 
 export const settleFromSubmit = Effect.fn("Dispatcher.settleFromSubmit")(function* (
@@ -380,15 +388,14 @@ export const settleFromSubmit = Effect.fn("Dispatcher.settleFromSubmit")(functio
   const dir = yield* controlDir(stateDir, delivery.agent);
   const recorded = yield* submittedDelivery(dir, delivery).pipe(Effect.orElseSucceed(() => false));
   if (!recorded) {
-    return false;
+    return null;
   }
-  yield* settleNewest(
+  return yield* settleNewest(
     delivery.incarnation,
     delivery.id,
     `taken: ${SUBMIT_RECORDED}`,
     "acknowledged",
   );
-  return true;
 });
 
 const agentsNow = (deps: DispatcherDeps) =>
@@ -438,7 +445,7 @@ const send = Effect.fn("Dispatcher.send")(function* (
   const lines = yield* readLedger(terminalId);
   const now = yield* Clock.currentTimeMillis;
   for (const stale of settleStaleReservations(lines, now, SUBMIT_TIMEOUT_MS, at)) {
-    if (!(yield* settleFromSubmit(deps.stateDir, stale))) {
+    if ((yield* settleFromSubmit(deps.stateDir, stale)) === null) {
       yield* appendLine(stale);
     }
   }
@@ -639,9 +646,10 @@ export const confirmSubmitted = Effect.fn("Dispatcher.confirmSubmitted")(functio
     const turn = sawSettled && (status === "working" || status === "blocked");
     const found = turn ? TURN_STARTED : yield* deps.taken(open);
     if (found !== null) {
-      yield* settle(open.id, `taken: ${found}`, "acknowledged");
+      const won = yield* settle(open.id, `taken: ${found}`, "acknowledged");
       yield* deps.log(`${entry.agent} took ${open.id}: ${found}`);
-      return found;
+      // WARNING: a human's reconciliation written meanwhile stands, so no receipt may claim the acknowledgement.
+      return won !== null && won.state === "acknowledged" ? found : null;
     }
     if (!isSettled(status)) {
       quietSince = null;

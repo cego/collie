@@ -3574,7 +3574,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       if (now === undefined || isSettledDelivery(now)) {
         return true;
       }
-      if (!(yield* dispatch.settleFromSubmit(host.env.stateDir, now))) {
+      if ((yield* dispatch.settleFromSubmit(host.env.stateDir, now)) === null) {
         return false;
       }
       yield* log(
@@ -4434,11 +4434,14 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             reconciled: false,
           };
         }
-        if (!(yield* dispatch.settleFromSubmit(host.env.stateDir, held))) {
+        const won = yield* dispatch.settleFromSubmit(host.env.stateDir, held);
+        if (won === null) {
           return null;
         }
-        const settled = { ...held, state: "acknowledged" as const };
-        return { row: settled, observed: "taken when it was first sent", reconciled: false };
+        // WARNING: a human's reconciliation written meanwhile may be the row that won.
+        return reconciledSent(won)
+          ? { row: won, observed: null, reconciled: true }
+          : { row: won, observed: "taken when it was first sent", reconciled: false };
       }
       const reconciled = Option.getOrNull(
         Arr.findFirst(
