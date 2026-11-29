@@ -389,7 +389,6 @@ export interface AgentsApi {
     runId: string,
     operation: string,
   ) => Effect.Effect<{ readonly text: string; readonly at: number } | null>;
-  // WARNING: only a recorded dispatch can be collected from a file; a step this build dispatches submits.
   readonly fromFile: (runId: string, operation: string, key?: string) => Effect.Effect<boolean>;
   readonly carry: (runId: string, operation: string, text: string) => Effect.Effect<void>;
   readonly skills: (names: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, string>>;
@@ -588,7 +587,6 @@ interface Doing<Output extends OutputContract> {
   readonly handOver?: HandOverGiven;
   // WARNING: set only where `agent` has not yet run in this Run; the agent it names is ended and found Quiet first.
   readonly takesOver?: { readonly agent: string; readonly why: string };
-  // WARNING: "file" replays a dispatch an older build wrote, which a recovered step or a test does.
   readonly outputSubmit?: "file" | "tool";
 }
 
