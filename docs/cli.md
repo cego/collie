@@ -2573,7 +2573,9 @@ collie settings set <key> <value> [--request-id <id>]
 unsets it. It is an edit made now, so a Desktop that shares settings with its Flock gives it
 to every Machine: the latest edit of a key wins
 ([ADR-0043](adr/0043-a-shared-setting-is-its-latest-edit.md)). Remembered answers and
-anything else in `config.json` are not settings and are refused. `agent_profile` takes its
+anything else in `config.json` are not settings and are refused, and neither is a setting
+Collie has retired: `set` refuses it, and where a Flock or a peer still shares one, the sync
+skips it and takes the rest. `agent_profile` takes its
 JSON as one quoted argument and is refused as a whole where any part of it is
 ([What Collie's agents get](using.md#what-collies-agents-get)).
 
@@ -3347,7 +3349,8 @@ is refused; no workspace or old controller is opened; `setSettings`, which write
 the Machine's `config.json`, each with its own edit's time and only where that is later than
 the Machine's own last edit of the key, records when each was set in `settings-set.json`
 and, when Desktop asks, that a Desktop gave them, and refuses the whole batch over any value the TUI's Settings
-would refuse ([ADR-0043](adr/0043-a-shared-setting-is-its-latest-edit.md)); `settings`
+would refuse, skipping a setting Collie has retired so its neighbours are still taken
+([ADR-0043](adr/0043-a-shared-setting-is-its-latest-edit.md)); `settings`
 reads them back, each with when it was set; `sharedDefinitions`, which reads the user
 Layer's shared definitions, each with its bytes in base64 (null for a removal) and the time of its
 latest edit; `setSharedDefinitions`, which writes the Flock's where each is later than the

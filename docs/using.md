@@ -1934,7 +1934,9 @@ Each key is decided by whichever edit was made last, wherever it was made
 on one Machine only is taken from it, and a key set differently on several takes the latest,
 with the row saying "Taken from vm-gpu over a different value at the first sync" until the
 key is next edited. A Machine on a Collie from before a key was added refuses the Flock's
-settings until it is upgraded, and Machines says it is behind on settings. A value a Machine holds that
+settings until it is upgraded, and Machines says it is behind on settings. A setting Collie
+has retired is skipped instead: a Machine on the previous release that still shares one keeps
+syncing every other setting, and the value it saved has no effect. A value a Machine holds that
 its setting refuses, written into its file by hand, is not taken. What stays each Machine's own
 is everything else in its `config.json`: remembered answers such as `linear.team` and
 `gitlab.assignee`, `chat_harness`, and `projects.root`, which is a path on that Machine.
@@ -3411,10 +3413,6 @@ builds everything on one agent; `ticket` gives each ticket after the first an ag
 own and delivery another; `round` also gives each review-fix round a fresh fixer. A Run
 keeps the value it started with. See
 [Which agent does a Run's work](#which-agent-does-a-runs-work).
-
-`output_submit` no longer decides anything: every new agent hands its Output in with
-`collie_submit`. A value already saved is ignored, and the setting is removed in a later
-change. See [Having an agent do the work](sdk.md#having-an-agent-do-the-work).
 
 `gitlab_host` is the one GitLab this Machine works against, `gitlab.cego.dk` unless you
 change it under Settings, which refuses anything that is not a host name. `collie doctor`

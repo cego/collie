@@ -14,6 +14,7 @@ import {
   FALLBACK_DEFAULTS,
   isDensity,
   isQuestionMode,
+  isRetiredSetting,
   isScope,
   parseShared,
   SETTINGS,
@@ -252,6 +253,9 @@ export const takeShared = (
     Effect.gen(function* () {
       const parsed = [];
       for (const { key, value, at } of given) {
+        if (isRetiredSetting(key)) {
+          continue;
+        }
         const one = parseShared(key, value);
         if ("refused" in one) {
           return yield* new SettingRefused({ reason: one.refused });

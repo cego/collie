@@ -8,6 +8,7 @@ import {
   readSettingsSet,
   savedReach,
   setSetting,
+  sharedSettings,
   takeShared,
   writeConfigValue,
 } from "../src/config";
@@ -146,6 +147,38 @@ test("how far a launch went is shared per workflow and project, and so is its re
       );
       expect(held(cleared.settings)).toEqual({ key, value: null, at: "2026-11-12T11:00:00.000Z" });
       expect(yield* savedReach(userDir, "implement", project)).toBeNull();
+    }).pipe(Effect.scoped),
+  ));
+
+test("a Flock's retired setting is skipped while its neighbours are taken", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const userDir = yield* fs.makeTempDirectoryScoped();
+      const taken = yield* takeShared(
+        userDir,
+        [
+          { key: "output_submit", value: "tool", at: "2026-11-30T10:00:00.000Z" },
+          { key: "quiet_ms", value: 60_000, at: "2026-11-30T10:00:00.000Z" },
+        ],
+        "peer",
+        "2026-11-30T12:00:00.000Z",
+      );
+      expect(Arr.map(taken.settings, ({ key }) => key)).not.toContain("output_submit");
+      expect((yield* loadDefaults(userDir)).quietMs).toBe(60_000);
+      expect(yield* fs.readFileString(`${userDir}/config.json`)).not.toContain("output_submit");
+    }).pipe(Effect.scoped),
+  ));
+
+test("a Machine that still holds a retired setting shares every other setting and not that one", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const userDir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      yield* setSetting(userDir, "output_submit", "tool", "2026-11-30T10:00:00.000Z");
+      yield* setSetting(userDir, "model", "sonnet", "2026-11-30T10:00:00.000Z");
+      expect((yield* readSettingsSet(userDir)).set.output_submit).toBe("2026-11-30T10:00:00.000Z");
+      const shared = yield* sharedSettings(userDir);
+      expect(Arr.map(shared.settings, ({ key }) => key)).toEqual(["model"]);
     }).pipe(Effect.scoped),
   ));
 

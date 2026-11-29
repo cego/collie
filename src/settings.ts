@@ -226,12 +226,6 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     description:
       "Whether every agent is offered all of Collie's tools (all), or only those its role uses (role). The chat always has every tool, and the command line reaches the rest.",
   }),
-  choice("output_submit", ["file", "tool"], "file", {
-    group: "Agents",
-    label: "How agents hand in their Output",
-    description:
-      "Whether an agent writes its Output to a file (file), or may also submit it with the collie_submit tool, which names every problem at once (tool).",
-  }),
   choice("trust", ["auto", "never"], D.trust, {
     group: "Agents",
     label: "Trust new folders",
@@ -452,6 +446,11 @@ const reachSetting = (key: string) =>
     description:
       "What the last launch of this workflow in this project chose; the next offers it first.",
   });
+
+// WARNING: a peer on the previous release still shares one, so sync skips it rather than refusing.
+export const RETIRED_SETTINGS: ReadonlyArray<string> = ["output_submit"];
+export const isRetiredSetting = (key: string) =>
+  Arr.some(RETIRED_SETTINGS, (retired) => retired === key);
 
 export const settingOf = (key: string) =>
   Option.getOrUndefined(Arr.findFirst(SETTINGS, (setting) => setting.key === key)) ??

@@ -2,17 +2,32 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Clock, ConfigProvider, Effect, Fiber, FileSystem, SubscriptionRef } from "effect";
+import {
+  Clock,
+  ConfigProvider,
+  Effect,
+  Fiber,
+  FileSystem,
+  Logger,
+  Semaphore,
+  SubscriptionRef,
+} from "effect";
 import { readAudit } from "../src/audit";
 import { BUILD, connectPeer, frontDoor, ownerOf, socketOf } from "../src/host";
-import { readSettingsSet, setSetting, sharedSettings, takeShared } from "../src/config";
+import {
+  loadDefaults,
+  readSettingsSet,
+  setSetting,
+  sharedSettings,
+  takeShared,
+} from "../src/config";
 import {
   flockSync,
   readFlockSettings,
   writeFlockSettings,
 } from "../desktop/src/bun/flock-settings";
 import { editSetting, NO_FLOCK_SETTINGS } from "../desktop/src/shared/flock-settings";
-import { levelPeer, peersOf, runShell } from "../src/peers";
+import { levelPeer, peersOf, runShell, syncPeerSettings } from "../src/peers";
 import type { Link } from "../src/peers";
 import { tellHost } from "../src/tell-host";
 import { memoryRecords, runEffect } from "./support/effect";
@@ -165,6 +180,41 @@ test("paired hosts share the latest settings without Desktop, keep edit times an
         }),
       [],
     ),
+  ));
+
+test("a peer on the previous release still sharing a retired setting syncs its others, quietly", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const userDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-retired-peer-" });
+      const client: Effect.Success<ReturnType<Link["connect"]>> = {
+        identity: Effect.die(new Error("not used")),
+        shell: () => Effect.die(new Error("not used")),
+        refresh: () => Effect.die(new Error("not used")),
+        settings: Effect.succeed({
+          settings: [
+            { key: "output_submit", value: "tool", at: "2099-10-12T10:00:00.000Z" },
+            { key: "quiet_ms", value: 60_000, at: "2099-10-12T10:00:00.000Z" },
+          ],
+          flock: null,
+        }),
+        setSettings: ({ settings }) => Effect.succeed({ settings, flock: null }),
+        sharedDefinitions: Effect.succeed([]),
+        setSharedDefinitions: ({ definitions }) => Effect.succeed(definitions),
+      };
+      const said: Array<string> = [];
+      const logger = Logger.make(({ message }) => {
+        said.push(String(message));
+      });
+      yield* syncPeerSettings(
+        { userDir, installation: "own", connect: () => Effect.succeed(client) },
+        { installation: "older", name: "older-peer", dials: "out", secret: "test" },
+        yield* Semaphore.make(1),
+      ).pipe(Effect.provide(Logger.layer([logger])));
+      expect((yield* loadDefaults(userDir)).quietMs).toBe(60_000);
+      expect(yield* fs.readFileString(`${userDir}/config.json`)).not.toContain("output_submit");
+      expect(Arr.filter(said, (one) => Str.includes("settings not synced")(one))).toEqual([]);
+    }),
   ));
 
 test("a noisy shell is refused and its process is stopped", () =>

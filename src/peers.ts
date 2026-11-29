@@ -497,6 +497,60 @@ type Standing = Pick<
 >;
 const NO_WAY = { transport: null, direct: null, ssh: null, waits: null } as const;
 
+export const syncPeerSettings = (
+  link: {
+    readonly connect: (
+      peer: Peer,
+    ) => Effect.Effect<
+      Pick<PeerClient, "settings" | "setSettings">,
+      HostUnavailable | HostVersionMismatch | MachineUnreachable,
+      Scope.Scope
+    >;
+    readonly userDir: string;
+    readonly installation: string;
+  },
+  peer: Peer,
+  syncing: Semaphore.Semaphore,
+) =>
+  syncing
+    .withPermits(1)(
+      Effect.scoped(
+        Effect.gen(function* () {
+          const door = yield* link.connect(peer);
+          const mine = yield* sharedSettings(link.userDir);
+          const theirs = yield* door.settings;
+          const settings = Rec.fromEntries(
+            Arr.map(
+              Arr.filter(mine.settings, (one) => one.key !== "gitlab_host"),
+              ({ key, value, at }) =>
+                [key, { value, at, from: machineName(), differed: false }] as const,
+            ),
+          );
+          const merged = takeFrom({ settings, synced: [] }, peer.name, theirs.settings);
+          const shared = Arr.map(Rec.toEntries(merged.flock.settings), ([key, { value, at }]) => ({
+            key,
+            value,
+            at,
+          }));
+          const { take } = latestEdits(mine.settings, shared, byKey);
+          if (take.length > 0) {
+            yield* takeShared(link.userDir, take, peer.name, yield* nowIso);
+          }
+          if (merged.give.length > 0) {
+            yield* door.setSettings({
+              settings: merged.give,
+              request: `sync:${link.installation}:${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`,
+            });
+          }
+        }),
+      ),
+    )
+    .pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning(`settings not synced with ${peer.name}: ${reason(cause)}`),
+      ),
+    );
+
 export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
   const fs = yield* FileSystem.FileSystem;
   const scope = yield* Effect.scope;
@@ -536,48 +590,7 @@ export const startPeers = Effect.fn("Peers.start")(function* (link: Link) {
     void standings.set(installation, standing);
 
   const syncSettings = (peer: Peer) =>
-    syncing
-      .withPermits(1)(
-        Effect.scoped(
-          Effect.gen(function* () {
-            const door = yield* link.connect(peer);
-            const mine = yield* sharedSettings(link.userDir);
-            const theirs = yield* door.settings;
-            const settings = Rec.fromEntries(
-              Arr.map(
-                Arr.filter(mine.settings, (one) => one.key !== "gitlab_host"),
-                ({ key, value, at }) =>
-                  [key, { value, at, from: machineName(), differed: false }] as const,
-              ),
-            );
-            const merged = takeFrom({ settings, synced: [] }, peer.name, theirs.settings);
-            const shared = Arr.map(
-              Rec.toEntries(merged.flock.settings),
-              ([key, { value, at }]) => ({
-                key,
-                value,
-                at,
-              }),
-            );
-            const { take } = latestEdits(mine.settings, shared, byKey);
-            if (take.length > 0) {
-              yield* takeShared(link.userDir, take, peer.name, yield* nowIso);
-            }
-            if (merged.give.length > 0) {
-              yield* door.setSettings({
-                settings: merged.give,
-                request: `sync:${link.installation}:${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`,
-              });
-            }
-          }),
-        ),
-      )
-      .pipe(
-        Effect.catch((cause) =>
-          Effect.logWarning(`settings not synced with ${peer.name}: ${reason(cause)}`),
-        ),
-        Effect.provideContext(services),
-      );
+    syncPeerSettings(link, peer, syncing).pipe(Effect.provideContext(services));
 
   const holds = new Map<string, Map<string, string>>();
   const unsynced = (peer: Peer, held: ReadonlyArray<SharedDefinition>) =>

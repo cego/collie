@@ -107,6 +107,20 @@ fn every_setting_shows_under_its_group_with_its_value_and_its_default_in_its_uni
 }
 
 #[test]
+fn a_retired_setting_draws_no_row_and_every_agents_row_keeps_its_subgroup() {
+    let held = flock(json!({
+        "output_submit": edit(json!("tool"), "2026-11-30T10:00:00.000Z", "vm-old"),
+        "role_tools": edit(json!("role"), "2026-11-30T10:00:00.000Z", "vm-a"),
+    }));
+    let agents: Vec<model::Row> = rows(&held).into_iter().filter(|r| r.group == "Agents").collect();
+    assert!(agents.iter().all(|r| r.key != "output_submit"));
+    for one in &agents {
+        assert!(!one.sub.is_empty(), "{} is under no subgroup", one.key);
+    }
+    assert_eq!(row(&held, "role_tools").sub, "What agents may do");
+}
+
+#[test]
 fn follow_through_uses_an_off_default_and_the_saved_flock_value() {
     let unset = row(&flock(json!({})), "review.follow_through");
     assert_eq!(unset.group, "Runs");
@@ -870,7 +884,7 @@ fn opening_settings_asks_the_core_for_everything_it_shows_and_draws_it() {
     );
     assert_eq!(
         said(&runtime, "settings-count").as_deref(),
-        Some("49 settings")
+        Some("48 settings")
     );
     assert!(element(&runtime, "connection-gitlab").is_some());
 }
@@ -1177,7 +1191,7 @@ fn the_search_keeps_the_rows_it_names_and_says_how_many() {
     type_text(&mut runtime, "quiet", 1100.0);
     assert_eq!(
         said(&runtime, "settings-count").as_deref(),
-        Some("2 of 49 settings shown")
+        Some("2 of 48 settings shown")
     );
     assert!(element(&runtime, "setting-flock-quiet_ms").is_some());
     assert!(element(&runtime, "setting-flock-trust").is_none());
@@ -1185,7 +1199,7 @@ fn the_search_keeps_the_rows_it_names_and_says_how_many() {
     tap(&mut runtime, "settings-only-set", 1300.0);
     assert_eq!(
         said(&runtime, "settings-count").as_deref(),
-        Some("1 of 49 settings shown")
+        Some("1 of 48 settings shown")
     );
 }
 

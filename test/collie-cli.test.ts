@@ -79,6 +79,8 @@ const cli = Effect.fn("test.cli")(function* (
 });
 
 const parseEnvelope = Schema.decodeUnknownEffect(CliEnvelope);
+
+const Listed = Schema.Struct({ settings: Schema.Array(Schema.Struct({ key: Schema.String })) });
 const decodeRemembered = flow(
   Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Array(VerifySpecSchema))),
   Result.getOrThrow,
@@ -1119,6 +1121,28 @@ test("usage is each Subscription's reading in the standard envelope, and says wh
       });
       expect((yield* readAudit(join(state, "usage"))).length).toBe(200);
     }),
+  ));
+
+test("a retired setting is neither listed nor set, and setting it writes nothing", () =>
+  proves(
+    "collie-retired-setting-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const config = `${world.config}/config.json`;
+        const written = fs.readFileString(config).pipe(Effect.orElseSucceed(() => ""));
+        const before = yield* written;
+        const listed = yield* collie(world, ["settings", "list"]);
+        const { settings } = yield* Schema.decodeUnknownEffect(Listed)(listed.envelope.data);
+        expect(Arr.some(settings, (one) => one.key === "output_submit")).toBe(false);
+        const refused = yield* collie(world, ["settings", "set", "output_submit", "tool"]);
+        expect(refused.envelope).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+        expect(refused.envelope.error?.message).toBe(
+          "output_submit is not one of Collie's settings",
+        );
+        expect(yield* written).toBe(before);
+      }),
+    [],
   ));
 
 test("usage names where a Fallback would move a live agent's work", () =>
