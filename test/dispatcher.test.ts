@@ -20,6 +20,7 @@ import {
   carriedDelivery,
   carriedPrompt,
   confirmSubmitted,
+  SUBMIT_RECORDED,
   deliveryText,
   fitDelivery,
   DELIVERY_TOKEN,
@@ -336,6 +337,33 @@ test("a steer to a busy agent is taken once a turn starts after it settles, and 
       expect(how).toBe("a turn started");
       const last = (yield* readLedger("term-1")).at(-1);
       expect(last).toMatchObject({ state: "acknowledged", note: "taken: a turn started" });
+    }),
+  ));
+
+test("a submit hook's evidence is described once, in the ledger and on the receipt", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const steer = { ...draft, cause: { kind: "steer" as const, ref: "s-2" }, requestId: "s-2" };
+      yield* transaction(fake({ saw: "unobserved" }).deps, entry, (channel) =>
+        channel.submit("keep going", steer),
+      );
+      const how = yield* confirmSubmitted(
+        {
+          stateDir,
+          herdr: { agentStatus: () => Effect.succeed("idle" as const) },
+          log: () => Effect.void,
+          taken: () => Effect.succeed(SUBMIT_RECORDED),
+          pollMs: 1,
+          graceMs: 60_000,
+        },
+        entry,
+        [causalKey(steer.run, steer.cause, steer.intentVersion)],
+      );
+      expect(how).toBe("its submit hook recorded it");
+      expect((yield* readLedger("term-1")).at(-1)).toMatchObject({
+        state: "acknowledged",
+        note: "taken: its submit hook recorded it",
+      });
     }),
   ));
 

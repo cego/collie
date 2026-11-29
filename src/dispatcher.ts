@@ -356,7 +356,7 @@ function refuse(id: string | null, reason: Refusal, detail: string) {
   return returned;
 }
 
-export const SUBMIT_RECORDED = "taken: its submit hook recorded it";
+export const SUBMIT_RECORDED = "its submit hook recorded it";
 
 export const settleFromSubmit = Effect.fn("Dispatcher.settleFromSubmit")(function* (
   stateDir: string,
@@ -371,7 +371,7 @@ export const settleFromSubmit = Effect.fn("Dispatcher.settleFromSubmit")(functio
     ...delivery,
     at: yield* nowIso,
     state: "acknowledged",
-    note: SUBMIT_RECORDED,
+    note: `taken: ${SUBMIT_RECORDED}`,
   });
   return true;
 });
