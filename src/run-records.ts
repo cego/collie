@@ -420,7 +420,6 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           return now;
         }).pipe(
           sql.withTransaction,
-          // WARNING: a lock another writer holds is worth another attempt; anything else is a defect.
           Effect.catchTag("SqlError", (cause) =>
             isSqlError(cause) && cause.isRetryable ? Effect.fail(cause) : Effect.die(cause),
           ),
