@@ -272,6 +272,7 @@ export interface AgentAsk {
   readonly sequence?: number;
   readonly step?: At;
   readonly outputSubmit?: "file" | "tool";
+  readonly handIn?: string;
   readonly submitOnly?: boolean;
 }
 
@@ -684,6 +685,8 @@ export const agentWork: <
     }
     const outputSubmit = older ? "file" : "tool";
     const submitOnly = outputSubmit === "tool";
+    // WARNING: Named after the step, not the clock: a resumed prompt must reconcile with the one already typed.
+    const handIn = `${runId}/${at?.key ?? work.operation}`;
     const parts: PromptParts = {
       role,
       instructions: work.instructions,
@@ -694,6 +697,7 @@ export const agentWork: <
       contract: plain ? null : jsonSchemaFor(work.output),
       attachments: yield* agents.attachments(runId),
       outputSubmit,
+      handIn,
     };
     const prompt = renderPrompt(parts);
     if (prompt.unfilled.length > 0) {
@@ -755,6 +759,7 @@ export const agentWork: <
       permissions: work.permissions ?? null,
       authority: place.authority,
       outputSubmit,
+      handIn,
       submitOnly,
     };
     if (choice.claudeSubagents !== undefined) {
@@ -1612,6 +1617,7 @@ export interface PromptParts {
   readonly attachments?: ReadonlyArray<Attachment>;
   readonly handover?: string;
   readonly outputSubmit?: "file" | "tool";
+  readonly handIn?: string;
 }
 
 export function promptFor(parts: PromptParts) {
@@ -1640,7 +1646,7 @@ function renderPrompt(parts: PromptParts) {
         parts.handover ?? "",
         parts.outputSubmit === "file"
           ? `When you are done, write your result ${parts.contract === null ? "as plain text" : "as JSON"} to the path below. Nothing else may go in that file.\nOUTPUT_PATH: ${parts.output}`
-          : `When you are done, submit your result ${parts.contract === null ? "as plain text" : "as JSON"} with the collie_submit Collie tool, as its \`output\`. It answers "accepted", or with every problem it found and nothing kept: correct them and submit again.`,
+          : `When you are done, submit your result ${parts.contract === null ? "as plain text" : "as JSON"} with the collie_submit Collie tool, as its \`output\`${parts.handIn === undefined ? "" : `, and its \`hand_in\`: \`${parts.handIn}\``}. It answers "accepted", or with every problem it found and nothing kept: correct them and submit again.`,
         parts.contract === null ? "" : contractSection(parts.contract),
       ],
       (part) => part !== "",
@@ -2946,6 +2952,9 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             landed.step = ask.step;
           }
           landed.outputSubmit = ask.outputSubmit ?? "tool";
+          if (ask.handIn !== undefined) {
+            landed.handIn = ask.handIn;
+          }
           if (ask.submitOnly === true) {
             landed.submitOnly = true;
           }
@@ -4900,6 +4909,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         launched.output,
         problem,
         dispatchOf(launched),
+        launched.handIn,
       ),
     collect: (...args: Parameters<typeof collect>) =>
       Effect.tap(collect(...args), (text) =>
@@ -5190,20 +5200,23 @@ const OUTPUT_REMINDERS = 2;
 
 const submitsOnly = (launched: Pick<Launched, "submitOnly">) => launched.submitOnly === true;
 
-export const reminderText: (launched: Pick<Launched, "output" | "submitOnly">) => string = (
-  launched,
-) =>
+const handInNote = (handIn: string | undefined) =>
+  handIn === undefined ? "" : `, and its \`hand_in\`: \`${handIn}\``;
+
+export const reminderText: (
+  launched: Pick<Launched, "output" | "submitOnly" | "handIn">,
+) => string = (launched) =>
   submitsOnly(launched)
-    ? `${REMINDER_OPENING} A chat message is not the Output, and neither is a file: submit it with the collie_submit Collie tool, as its \`output\`.`
+    ? `${REMINDER_OPENING} A chat message is not the Output, and neither is a file: submit it with the collie_submit Collie tool, as its \`output\`${handInNote(launched.handIn)}.`
     : `${REMINDER_OPENING} A chat message is not the Output: write ${launched.output}, the JSON the contract described and nothing else.\nOUTPUT_PATH: ${launched.output}`;
 
 // WARNING: the Output goes back to the same agent, which still holds the work; restarting would throw a whole round away over a write.
 export const repairText: (
-  launched: Pick<Launched, "output" | "submitOnly">,
+  launched: Pick<Launched, "output" | "submitOnly" | "handIn">,
   problem: string,
 ) => string = (launched, problem) =>
   submitsOnly(launched)
-    ? `${REPAIR_OPENING} ${problem}\n\nSubmit the corrected Output with the collie_submit Collie tool, as its \`output\`. Do not redo the work, do not explain: it is the only thing missing.`
+    ? `${REPAIR_OPENING} ${problem}\n\nSubmit the corrected Output with the collie_submit Collie tool, as its \`output\`${handInNote(launched.handIn)}. Do not redo the work, do not explain: it is the only thing missing.`
     : `${REPAIR_OPENING} ${problem}\n\nWrite ${launched.output} again — the JSON the contract described, nothing else. Do not redo the work, do not explain, do not write anything outside that file. It is the only thing missing.\nOUTPUT_PATH: ${launched.output}`;
 
 const ledgerDeps = (host: AgentHost) => ({

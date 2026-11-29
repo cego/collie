@@ -4500,10 +4500,10 @@ export const frontDoorHandlers = (
             ),
             Effect.provideContext(bun),
           ),
-        submitOutput: ({ runId, output }, { client }) => {
+        submitOutput: ({ runId, output, handIn }, { client }) => {
           const who = whoOf(client);
           return who.origin === "agent" && who.from?.run === runId && who.from.agent !== undefined
-            ? submitOutput(runId, who.from.agent, output).pipe(Effect.provideContext(bun))
+            ? submitOutput(runId, who.from.agent, output, handIn).pipe(Effect.provideContext(bun))
             : Effect.fail(
                 new HostRefused({ reason: `Only an agent of ${runId} submits its Output.` }),
               );

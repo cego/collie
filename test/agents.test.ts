@@ -507,6 +507,22 @@ test("a new step's prompt names collie_submit, keeps the whole contract, and nam
   expect(prompt).not.toContain("/state/agents/r1/review.json");
 });
 
+test("a step's prompt and its reminder name the hand_in its submit is answered for", () => {
+  const parts = {
+    role: "reviewer",
+    instructions: "Review the diff.",
+    output: "/state/agents/r1/review.json",
+    contract: jsonSchemaFor(Verdict),
+    outputSubmit: "tool" as const,
+    handIn: "r1/review#1",
+  };
+  expect(promptFor(parts)).toContain("`hand_in`: `r1/review#1`");
+  expect(reminderText({ output: parts.output, submitOnly: true, handIn: parts.handIn })).toContain(
+    "`hand_in`: `r1/review#1`",
+  );
+  expect(promptFor({ ...parts, outputSubmit: "file", handIn: undefined })).not.toContain("hand_in");
+});
+
 test("a step an older build dispatched is still told the path to write its Output", () => {
   const prompt = promptFor({
     role: "reviewer",

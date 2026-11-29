@@ -61,6 +61,8 @@ export const Launched = Schema.Struct({
   step: Schema.optionalKey(LaunchedIn),
   // WARNING: Fixed at launch: its tool server cannot change afterwards.
   outputSubmit: Schema.optionalKey(Schema.Literals(["file", "tool"])),
+  // WARNING: The prompt's own name for the hand-in it asks for, so a retried submit is answered for it.
+  handIn: Schema.optionalKey(Schema.String),
   submitOnly: Schema.optionalKey(Schema.Literal(true)),
 });
 export type Launched = typeof Launched.Type;

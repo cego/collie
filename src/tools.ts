@@ -388,7 +388,11 @@ export const callTool = (env: PluginEnv, name: string, input: JsonObject) =>
 const submitted = Effect.fn("Tools.submitted")(function* (env: PluginEnv, input: JsonObject) {
   const decoded = decodeStrict(SubmitInput)(input);
   if (Result.isFailure(decoded)) {
-    return refused("collie_submit", decoded.failure, 'It takes {"output": <your Output>}.');
+    return refused(
+      "collie_submit",
+      decoded.failure,
+      'It takes {"output": <your Output>, "hand_in": "<the hand_in your prompt named>"}.',
+    );
   }
   const run = env.raw.COLLIE_RUN;
   if (!run || !env.raw.COLLIE_AGENT) {
@@ -397,7 +401,12 @@ const submitted = Effect.fn("Tools.submitted")(function* (env: PluginEnv, input:
   const done = yield* asksRun(
     env,
     run,
-    (client) => client.submitOutput({ runId: run, output: decoded.success.output }),
+    (client) =>
+      client.submitOutput({
+        runId: run,
+        output: decoded.success.output,
+        handIn: decoded.success.hand_in,
+      }),
     yield* toolDoor(env),
   );
   return done.ok ? done.value : done.error.message;

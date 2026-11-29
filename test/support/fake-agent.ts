@@ -90,6 +90,7 @@ const outputOfPrompt = (prompt: string) =>
 export interface HandIn {
   readonly server: ToolServer;
   readonly output: Schema.Json;
+  readonly handIn?: string;
 }
 
 // WARNING: "accepted" is the host recording this step's Output, so it is this step's whatever a later step is doing.
@@ -103,7 +104,7 @@ const ours = (answer: string) =>
 const RETRIES = 6000;
 
 // WARNING: A scenario's host runs in this process; a `collie host` a test started is one of its own.
-export const handIn = ({ server, output }: HandIn) => {
+export const handIn = ({ server, output, handIn }: HandIn) => {
   const run = server.env.COLLIE_RUN;
   const agent = server.env.COLLIE_AGENT;
   const stateDir = server.env.COLLIE_STATE_DIR;
@@ -122,12 +123,12 @@ export const handIn = ({ server, output }: HandIn) => {
               Effect.gen(function* () {
                 const client = yield* connect(stateDir);
                 yield* client.declare({ frontDoor: "agent", from: { run, agent } });
-                return yield* client.submitOutput({ runId: run, output });
+                return yield* client.submitOutput({ runId: run, output, handIn });
               }).pipe(Effect.orElseSucceed(() => "")),
             ),
           ),
         )
-      : submitOutput(run, agent, output);
+      : submitOutput(run, agent, output, handIn);
   return Effect.gen(function* () {
     const separate = yield* elsewhere;
     for (let tries = 0; tries < RETRIES; tries++) {
@@ -193,6 +194,7 @@ const answerFrom = Effect.fn("fakeAgent.answer")(function* (
       return yield* Effect.die(`the agent's sh failed: ${ran.stderr}`);
     }
   }
+  const handIn = /hand_in`: `([^`]+)`/.exec(text)?.[1];
   const output = scripted === null ? next : scripted.output;
   if (
     output === null &&
@@ -202,7 +204,7 @@ const answerFrom = Effect.fn("fakeAgent.answer")(function* (
     outputPath !== null &&
     (yield* fs.exists(outputPath).pipe(Effect.orElseSucceed(() => false)))
   ) {
-    submit = { server, output: yield* fs.readFileString(outputPath) };
+    submit = { server, output: yield* fs.readFileString(outputPath), handIn };
   }
   if (output !== undefined && output !== null) {
     if (byFile) {
@@ -214,7 +216,7 @@ const answerFrom = Effect.fn("fakeAgent.answer")(function* (
       );
     } else if (server !== null) {
       // WARNING: The caller submits it before reporting the turn over, so what it wrote is there when the host reads.
-      submit = { server, output };
+      submit = { server, output, handIn };
     }
   }
   return {

@@ -1454,7 +1454,11 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: HostRefused,
   }),
   Rpc.make("submitOutput", {
-    payload: { runId: Schema.String, output: Schema.Json },
+    payload: {
+      runId: Schema.String,
+      output: Schema.Json,
+      handIn: Schema.optional(Schema.String),
+    },
     success: Schema.String,
     error: HostRefused,
   }),

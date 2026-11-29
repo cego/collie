@@ -505,15 +505,18 @@ export const CollieTools = Toolkit.make(
 
 export type ToolName = keyof typeof CollieTools.tools;
 
-export const SubmitInput = Schema.Struct({ output: Schema.Json });
+export const SubmitInput = Schema.Struct({
+  output: Schema.Json,
+  hand_in: Schema.optional(Schema.String),
+});
 
 export const SubmitTool = collieTool("collie_submit", {
   readOnly: false,
   title: "Hand in your Output",
   description:
-    "Submit the Output your step's contract describes, as `output`. It is decoded " +
-    'against the contract, and answers "accepted" or every problem it found, with nothing ' +
-    "written: correct them and submit again.",
+    "Submit the Output your step's contract describes, as `output`, with the `hand_in` the " +
+    "prompt asking for it named. It is decoded against the contract, and answers " +
+    '"accepted" or every problem it found, with nothing written: correct them and submit again.',
   parameters: SubmitInput,
 });
 
