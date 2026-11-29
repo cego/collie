@@ -382,7 +382,12 @@ export const settleFromSubmit = Effect.fn("Dispatcher.settleFromSubmit")(functio
   if (!recorded) {
     return false;
   }
-  yield* settleNewest(delivery.incarnation, delivery.id, `taken: ${SUBMIT_RECORDED}`, "acknowledged");
+  yield* settleNewest(
+    delivery.incarnation,
+    delivery.id,
+    `taken: ${SUBMIT_RECORDED}`,
+    "acknowledged",
+  );
   return true;
 });
 

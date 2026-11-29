@@ -398,12 +398,12 @@ const cardIn = (told: ReadonlyArray<BoardMessage>) => {
   return card;
 };
 
-test("a finished Run's card says its branch moved past its last head, beside the offer and its step", () =>
+test("a finished Run's card says its branch moved past its last head, beside the offer, and taking it reviews the moved head", () =>
   proves(
     "collie-board-moved-on-",
     (world) =>
       Effect.gen(function* () {
-        const { ended, cwd } = yield* endedWithPushedBranch(world, "moved-on");
+        const { started, ended, cwd } = yield* endedWithPushedBranch(world, "moved-on");
         yield* exec(["git", "commit", "--allow-empty", "-qm", "finish after the Run"], { cwd });
         yield* exec(["git", "push", "-qu", "origin", "HEAD"], { cwd });
         const head = Str.trim((yield* exec(["git", "rev-parse", "HEAD"], { cwd })).stdout);
@@ -424,6 +424,25 @@ test("a finished Run's card says its branch moved past its last head, beside the
         expect(shown.moved).toContain(head);
         expect(shown.drift).toBeNull();
         expect(Arr.map(shown.offers ?? [], (one) => one.title)).toContain("Recover — Review");
+
+        const client = yield* connect(world.state).pipe(Effect.orDie);
+        const child = yield* client
+          .invoke({
+            runId: started.runId,
+            offer: "recover",
+            input: {},
+            request: "take-moved-follow-up",
+          })
+          .pipe(Effect.orDie);
+        const moved = yield* until(
+          () => client.run({ runId: child.runId }).pipe(Effect.orDie),
+          (view) => view?.status.status === "complete" || view?.status.status === "failed",
+        );
+        // WARNING: the offer's own recovery input is what makes the child review the moved head, not a fresh start.
+        expect(moved?.status).toMatchObject({ status: "failed", reason: "A review is required" });
+        expect(moved?.cwd).toBe(cwd);
+        expect(moved?.branch).toBe("moved-on");
+        expect(yield* client.launches({ run: child.runId }).pipe(Effect.orDie)).toHaveLength(0);
       }),
     ["recovery.workflow.ts"],
   ));

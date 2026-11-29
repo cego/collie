@@ -4447,9 +4447,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         ),
       );
       // WARNING: a human's reconciliation names the terminal the Delivery went to, which is history by now.
-      return reconciled === null
-        ? null
-        : { row: reconciled, observed: null, reconciled: true };
+      return reconciled === null ? null : { row: reconciled, observed: null, reconciled: true };
     });
 
   const unresolvedRefusal = (
