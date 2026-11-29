@@ -107,7 +107,7 @@ test("pause transitions and note consumption persist while a prompt retry return
     }),
   ));
 
-test("a step that has handed in takes no note when it will not run again", () =>
+test("a step that has left takes no note, and one that has only handed in still does", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -150,14 +150,20 @@ test("a step that has handed in takes no note when it will not run again", () =>
         });
       expect((yield* stepTarget(where, "build")).step).toMatchObject({ id: "build" });
       yield* handIn("build#1", `${where}/build.json`)(`{"summary":"built"}`);
+      expect((yield* stepTarget(where, "build")).step).toMatchObject({ id: "build" });
+      yield* appendStepLine(where, {
+        kind: "leave",
+        at: "2026-11-25T00:00:03Z",
+        key: "build#1",
+      });
       expect(yield* stepTarget(where, "build")).toMatchObject({
-        refused: "Step build has handed in its Output and will not run again",
+        refused: "Step build has already been left and will not run again",
       });
       expect((yield* stepTarget(where, "looped")).step).toMatchObject({ id: "looped" });
     }),
   ));
 
-test("a step with one seat still working takes a note although another seat has handed in", () =>
+test("a step takes a note until its leave, whatever its seats have handed in", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -197,13 +203,20 @@ test("a step with one seat still working takes a note although another seat has 
           }
         });
       yield* seat("r1-review-a", "review-1", "one");
+      expect((yield* stepTarget(where, "review")).step).toMatchObject({ id: "review" });
       yield* seat("r1-review-b", "review-2", null);
       expect((yield* stepTarget(where, "review")).step).toMatchObject({ id: "review" });
       yield* RunRecords.use((records) =>
         recordOutput(records, { runId: run, output: `${where}/agents/r1/review-2.json` }, "two"),
       );
+      expect((yield* stepTarget(where, "review")).step).toMatchObject({ id: "review" });
+      yield* appendStepLine(where, {
+        kind: "leave",
+        at: "2026-11-25T00:00:02Z",
+        key: "review",
+      });
       expect(yield* stepTarget(where, "review")).toMatchObject({
-        refused: "Step review has handed in its Output and will not run again",
+        refused: "Step review has already been left and will not run again",
       });
     }),
   ));

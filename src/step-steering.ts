@@ -4,8 +4,6 @@ import { Effect, Schema } from "effect";
 import { RunRecords, runOfDir } from "./run-records";
 import { readStepLines } from "./steps";
 import type { StepPlace } from "./steps";
-import { Launches } from "./launches";
-import { outputOf } from "./step-output";
 import { nowIso } from "./time";
 
 export const StepPause = Schema.Struct({
@@ -88,32 +86,9 @@ export const stepTarget = Effect.fn("StepSteering.target")(function* (dir: strin
     if (Arr.some(lines, (one) => one.kind === "leave" && one.key === entered.key)) {
       return { refused: `Step ${id} has already been left and will not run again` } as const;
     }
-    if (yield* handedIn(dir, entered.key)) {
-      return {
-        refused: `Step ${id} has handed in its Output and will not run again`,
-      } as const;
-    }
   }
   return { step } as const;
 });
-
-const handedIn = (dir: string, key: string) =>
-  Effect.gen(function* () {
-    const maybe = yield* Effect.serviceOption(Launches);
-    if (Option.isNone(maybe)) {
-      return false;
-    }
-    const run = runOfDir(dir);
-    const launched = (yield* maybe.value.of([run])).get(run) ?? [];
-    const records = yield* RunRecords;
-    const seats = Arr.filter(launched, (one) => one.step?.key === key);
-    for (const one of seats) {
-      if ((yield* outputOf(records, one)) === null) {
-        return false;
-      }
-    }
-    return seats.length > 0;
-  }).pipe(Effect.orElseSucceed(() => false));
 
 export const pauseBefore = (dir: string, step: string, by: string, armed: boolean) =>
   change(dir, (state) =>
