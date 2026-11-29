@@ -18,6 +18,7 @@ import {
   causalKey,
   deferralsOf,
   isUnobserved,
+  isSettledDelivery,
   newestById,
   deliveriesAbout,
   deliveriesOf,
@@ -358,6 +359,20 @@ function refuse(id: string | null, reason: Refusal, detail: string) {
 
 export const SUBMIT_RECORDED = "its submit hook recorded it";
 
+// WARNING: settles the row as it now stands, so a reconciliation written meanwhile is never overwritten.
+const settleNewest = Effect.fn("Dispatcher.settleNewest")(function* (
+  terminalId: string,
+  id: string,
+  note: string,
+  state?: "acknowledged",
+) {
+  const now = newestById(yield* readLedger(terminalId)).get(id);
+  if (now === undefined || isSettledDelivery(now)) {
+    return;
+  }
+  yield* appendLine({ ...now, at: yield* nowIso, state: state ?? now.state, note });
+});
+
 export const settleFromSubmit = Effect.fn("Dispatcher.settleFromSubmit")(function* (
   stateDir: string,
   delivery: Delivery,
@@ -367,12 +382,7 @@ export const settleFromSubmit = Effect.fn("Dispatcher.settleFromSubmit")(functio
   if (!recorded) {
     return false;
   }
-  yield* appendLine({
-    ...delivery,
-    at: yield* nowIso,
-    state: "acknowledged",
-    note: `taken: ${SUBMIT_RECORDED}`,
-  });
+  yield* settleNewest(delivery.incarnation, delivery.id, `taken: ${SUBMIT_RECORDED}`, "acknowledged");
   return true;
 });
 
@@ -610,13 +620,7 @@ export const confirmSubmitted = Effect.fn("Dispatcher.confirmSubmitted")(functio
     ).at(-1),
   );
   const settle = (id: string, note: string, state?: "acknowledged") =>
-    Effect.gen(function* () {
-      const now = newestById(yield* readLedger(terminalId)).get(id);
-      if (now === undefined || !isUnobserved(now)) {
-        return;
-      }
-      yield* appendLine({ ...now, at: yield* nowIso, state: state ?? now.state, note });
-    });
+    settleNewest(terminalId, id, note, state);
   let sawSettled = false;
   let quietSince: number | null = null;
   for (;;) {

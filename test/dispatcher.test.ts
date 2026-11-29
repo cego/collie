@@ -21,11 +21,12 @@ import {
   carriedPrompt,
   confirmSubmitted,
   SUBMIT_RECORDED,
+  settleFromSubmit,
   deliveryText,
   fitDelivery,
   DELIVERY_TOKEN,
 } from "../src/dispatcher";
-import { appendLine, causalKey, readLedger } from "../src/steering";
+import { appendLine, causalKey, readLedger, reconcile } from "../src/steering";
 import { writeEvent } from "../src/compactors";
 import { controlDir } from "../src/compaction";
 import { isoAt } from "../src/time";
@@ -363,6 +364,31 @@ test("a submit hook's evidence is described once, in the ledger and on the recei
       expect((yield* readLedger("term-1")).at(-1)).toMatchObject({
         state: "acknowledged",
         note: "taken: its submit hook recorded it",
+      });
+    }),
+  ));
+
+test("a reconciliation written while the submit hook is read survives the acknowledgement", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* answerLine("unknown", isoAt(yield* Clock.currentTimeMillis));
+      yield* recordedSubmit("answer-1-1", "term-1");
+      const reconciled = reconcile(
+        yield* readLedger("term-1"),
+        "answer-1-1",
+        "sent",
+        "tester",
+        isoAt(yield* Clock.currentTimeMillis),
+      );
+      if ("error" in reconciled) {
+        throw new Error(reconciled.error);
+      }
+      yield* appendLine(reconciled);
+
+      expect(yield* settleFromSubmit(stateDir, reconciled)).toBe(true);
+      expect(yield* answerNow()).toMatchObject({
+        state: "superseded",
+        note: "reconciled as sent by tester",
       });
     }),
   ));
