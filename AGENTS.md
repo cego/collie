@@ -215,6 +215,10 @@ While you iterate, run what covers what you touched, each through `collie verify
 - `bun run tools/rune-types.ts --check` after changing a Schema Desktop speaks;
 - `bun test <files>`, which runs the sources and takes no suite lock, and
   `bun test --parallel=N <files>` for more than a few;
+- `bun test --changed` (or `bun test --changed=origin/master`) to run only tests whose
+  static imports changed — add `--parallel=N` for hub edits (`src/engine.ts`,
+  `src/host.ts`, `src/board-model.ts`), and pair with `bun run scenario` for `workflows/`
+  or `personas/` and explicit test files for `src/commands/`;
 - `bun run scenario "<pattern>"` for baseline scenarios: it runs only the shard files whose
   scenarios match, in parallel, never all of them;
 - never `bun run check:static` or the whole suite (`bun run test`, `bun run check`): those
