@@ -34,8 +34,8 @@ const Board = Schema.Struct({ tasks: Schema.Array(TaskView) });
 
 const PICKS = [{ label: "Postgres (Recommended)" }, { label: "SQLite" }, { label: "JSONL" }];
 
-const GRACE_MS = 3000;
-const TICK_MS = 500;
+const GRACE_MS = 1500;
+const TICK_MS = 200;
 // WARNING: Must exceed the grace and two board ticks, or no revision has opened yet.
 const SETTLED = Duration.millis(GRACE_MS + 4 * TICK_MS);
 

@@ -14,8 +14,7 @@ import * as Struct from "effect/Struct";
 import type { ChildProcessSpawner } from "effect/process";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { hostname } from "node:os";
-import type { Context } from "effect";
-import { Duration } from "effect";
+import type { Context, Duration } from "effect";
 import {
   Clock,
   Config,
@@ -296,12 +295,15 @@ const foundation = () => ({
   dir,
   userDir: rig.userDir,
   placing: { herdr: hostOf().herdr, env: hostOf().env },
+  messagePoll,
   productionPoll,
   reviewPoll,
   terminationTimeout,
   collectMs: hostOver.collectMs,
   slack: (token: string) => slackApi(token, slack.client),
 });
+
+const messagePoll: Duration.Input = "20 millis";
 
 let productionPoll: Duration.Input = "20 millis";
 const reviewPoll: Duration.Input = "20 millis";
@@ -325,20 +327,6 @@ const forgetJournal = (runs: ReadonlyArray<string>, journal: string) =>
     yield* sql`DELETE FROM collie_run_lines WHERE journal = ${journal} AND run IN ${sql.in(runs)}`;
   }).pipe(Effect.orDie);
 
-// WARNING: waits of ten seconds or more, as between merge attempts, pass at once.
-const quickWaits = Effect.map(Clock.Clock, (clock) => {
-  // WARNING: the prototype is `clock`, so every Clock member but `sleep` is its own.
-  const quick: Clock.Clock = Object.assign(Object.create(clock) as Clock.Clock, {
-    sleep: (duration: Duration.Duration) =>
-      clock.sleep(
-        Duration.isGreaterThanOrEqualTo(duration, Duration.seconds(10))
-          ? Duration.millis(1)
-          : duration,
-      ),
-  });
-  return quick;
-});
-
 const session = <A, E>(
   run: Effect.Effect<A, E, SessionServices>,
   override?: HostOverride,
@@ -360,6 +348,7 @@ const session = <A, E>(
               ConfigProvider.fromUnknown({
                 COLLIE_FORGE_API: forgeApi,
                 COLLIE_ROOT: ROOT,
+                COLLIE_RELEASE_MERGE_SPACING: "1 millis",
               }),
             ),
           ),
@@ -18282,7 +18271,7 @@ for (const name of ["gitlab", "github"] as const) {
                     yield* run.answer("go-1", "Release");
                     return { status: yield* ended(run.status), asked: yield* run.asked };
                   }),
-              ).pipe(Effect.provideServiceEffect(Clock.Clock, quickWaits));
+              );
               const model = yield* forge.model();
               yield* bin.restore();
               expect(outcomeText(status)).toBe(`${mr} merged at ${merged}, released as v1.2.0`);
@@ -18333,7 +18322,7 @@ for (const name of ["gitlab", "github"] as const) {
                 yield* run.resume;
                 return { status: yield* ended(run.status), asked: yield* run.asked };
               }),
-          ).pipe(Effect.provideServiceEffect(Clock.Clock, quickWaits));
+          );
           const model = yield* forge.model();
           yield* bin.restore();
           expect(outcomeText(status)).toBe(`${mr} merged at ${merged}, released as v1.2.0`);
@@ -18381,7 +18370,7 @@ for (const name of ["gitlab", "github"] as const) {
                 yield* run.answer("go-2", "Finish");
                 return yield* ended(run.status);
               }),
-          ).pipe(Effect.provideServiceEffect(Clock.Clock, quickWaits));
+          );
           const model = yield* forge.model();
           yield* bin.restore();
           expect(outcomeText(status)).toBe(`${mr} was left open`);

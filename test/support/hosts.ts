@@ -49,7 +49,8 @@ nameTestFile();
 Object.assign(process.env, GIT_QUIET);
 process.env.COLLIE_HOST_WATCH_PID = String(process.pid);
 // WARNING: Kept well inside settled below, so a host told to stop is gone before the check.
-process.env.COLLIE_HOST_STOP_GRACE ??= "500 millis";
+process.env.COLLIE_HOST_STOP_GRACE ??= "100 millis";
+process.env.COLLIE_HOST_LOG_FLUSH ??= "10 millis";
 for (const key of Struct.keys(process.env)) {
   if (pipe(key, Str.startsWith("HERDR_"))) {
     delete process.env[key];
