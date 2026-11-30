@@ -9697,8 +9697,12 @@ const makeRegistry: (
 
   // WARNING: a control read at a boundary is read again after the suspend, or a release landing before it is lost.
   const armed = new Map<string, object>();
+  const stopsHeard = new Map<string, number>();
   const boundary = (read: Effect.Effect<boolean>, control: string, runId: string) =>
     Effect.tap(read, (on) => {
+      if (on && control === STOP) {
+        stopsHeard.set(runId, (stopsHeard.get(runId) ?? 0) + 1);
+      }
       const key = `${control}\u0000${runId}`;
       if (!on) {
         armed.delete(key);
@@ -9734,6 +9738,35 @@ const makeRegistry: (
         Effect.asVoid,
       );
     });
+
+  // WARNING: a Run still awake when stopped can sleep without reading the stop, as an ask does, so it is woken once asleep.
+  const wakeOnSleep = (
+    runId: string,
+    found: { readonly generation: Generation; readonly execution: string },
+    heard: number,
+  ) =>
+    engine.poll(found.generation.registration.workflow, found.execution).pipe(
+      Effect.map((result) => pollStatus(result, found.generation.entry).status),
+      Effect.repeat({
+        until: (status) => status !== "pending",
+        schedule: Schedule.spaced(WAKE_INTERVAL),
+      }),
+      Effect.flatMap((status) =>
+        Effect.gen(function* () {
+          if (
+            status === "suspended" &&
+            (stopsHeard.get(runId) ?? 0) === heard &&
+            (yield* controlsOf(runId)).includes(STOP)
+          ) {
+            yield* wake(runId, found);
+          }
+        }),
+      ),
+      Effect.ignore,
+      Effect.provideService(RunRecords, runRecords),
+      Effect.forkIn(hostScope),
+      Effect.asVoid,
+    );
 
   const settle = (found: { readonly generation: Generation; readonly execution: string }) =>
     engine.poll(found.generation.registration.workflow, found.execution).pipe(
@@ -10250,6 +10283,7 @@ const makeRegistry: (
     }
     // WARNING: the stop is written before anything wakes, so a woken run never finds the request that stopped it.
     const stopped = new Set<string>();
+    const heard = new Map(Arr.map(runs, (one) => [one, stopsHeard.get(one) ?? 0] as const));
     for (const one of runs) {
       if (control === STOP && !set && (yield* controlsOf(one)).includes(STOP)) {
         stopped.add(one);
@@ -10267,6 +10301,8 @@ const makeRegistry: (
         const found = yield* routed(one).pipe(Effect.option);
         if (Option.isSome(found) && (yield* wake(one, found.value))) {
           woken.push(one);
+        } else if (Option.isSome(found) && control === STOP && set) {
+          yield* wakeOnSleep(one, found.value, heard.get(one) ?? 0);
         }
       }
     }
