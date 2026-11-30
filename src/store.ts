@@ -285,7 +285,7 @@ export class Store extends Context.Service<Store, StoreApi>()("collie/Store") {}
 
 export const storeLayer = (stateDir?: string) => Layer.effect(Store)(makeStore(stateDir));
 
-const RUNS = ["collie/runs"];
+export const RUNS = ["collie/runs"];
 
 const field = (name: string) =>
   `CASE WHEN json_valid(line) THEN json_extract(line, '$.${name}') END`;

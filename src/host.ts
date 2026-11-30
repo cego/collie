@@ -347,7 +347,7 @@ import {
 } from "./launches";
 import { factsOfView, newestFirst, settled } from "./runs";
 import type { RunFacts } from "./runs";
-import { Store } from "./store";
+import { RUNS, Store } from "./store";
 import type { Woke } from "./mr-watch-model";
 import { SESSIONS_EVERY, agentsIn, focusPane, herdChanges, liveHerds } from "./herds";
 import {
@@ -1870,25 +1870,22 @@ class SharedBoard extends Context.Service<
   }
 >()("collie/SharedBoard") {}
 
+const BOARD_TABLES = [
+  DELIVERIES,
+  LAUNCHES,
+  PROPOSALS,
+  REGISTERED,
+  TASKS,
+  PROJECTS,
+  RUN_RECORDS,
+  MERGE_REQUESTS,
+  MODULE_REVISIONS,
+  BRANCHES,
+  CONNECTIONS,
+];
+
 export const boardTableWrites = Stream.unwrap(
-  Effect.map(Reactivity.Reactivity, (reactivity) =>
-    reactivity.stream(
-      [
-        DELIVERIES,
-        LAUNCHES,
-        PROPOSALS,
-        REGISTERED,
-        TASKS,
-        PROJECTS,
-        RUN_RECORDS,
-        MERGE_REQUESTS,
-        MODULE_REVISIONS,
-        BRANCHES,
-        CONNECTIONS,
-      ],
-      Effect.void,
-    ),
-  ),
+  Effect.map(Reactivity.Reactivity, (reactivity) => reactivity.stream(BOARD_TABLES, Effect.void)),
 );
 
 export const sharedBoardLayer = (dir: string) =>
@@ -1915,6 +1912,11 @@ export const sharedBoardLayer = (dir: string) =>
         ],
         { concurrency: "unbounded" },
       ).pipe(Stream.share({ capacity: 1, strategy: "sliding" }));
+      let written = 0;
+      const unwatch = reactivity.registerUnsafe([...BOARD_TABLES, ...RUNS], () => {
+        written++;
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(unwatch));
       const refresh = yield* Stream.tick(yield* boardTick).pipe(
         Stream.tap(() => herdrMoved),
         Stream.share({ capacity: 1, strategy: "sliding" }),
@@ -1924,6 +1926,7 @@ export const sharedBoardLayer = (dir: string) =>
         build: listing,
         changed: writes,
         refresh,
+        written: () => written,
       });
       const listed = board.sweepersOver({
         runs: Effect.map(latest, (built) => built.runs),
