@@ -9869,7 +9869,7 @@ const makeRegistry: (
       .pipe(Effect.flatMap((row) => (row === null ? Effect.succeed(null) : viewOf(row))));
 
   // WARNING: writes to upstream's tables invalidate nothing of Collie's, so one shared fiber polls on a schedule.
-  const watched = new Map<string, { readonly row: RunRow; said: string }>();
+  const watched = new Map<string, { readonly row: RunRow; said: string; at?: number }>();
   const remember = (row: RunRow) => watched.set(row.run, { row, said: "" });
   for (const row of yield* store.runs) {
     remember(row);
@@ -9885,10 +9885,17 @@ const makeRegistry: (
     const whole = ++sweeps % WHOLE_SWEEP_EVERY === 0;
     let changed = false;
     for (const [runId, entry] of watched) {
-      if (!whole && entry.said !== "" && stillAsleep(entry.row.execution)) {
+      // WARNING: another reader may have seen the Run fall asleep since this sweep said it, so skip only what this sweep read.
+      if (
+        !whole &&
+        entry.said !== "" &&
+        stillAsleep(entry.row.execution) &&
+        entry.at === touches?.of(entry.row.execution)
+      ) {
         continue;
       }
       yield* boundary;
+      entry.at = touches?.of(entry.row.execution);
       const view = yield* viewOf(entry.row);
       const said = encodeView(view);
       if (said === entry.said) {
