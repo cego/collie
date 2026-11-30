@@ -2671,6 +2671,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             cwd: ask.cwd,
             env: {
               ...serverEnv,
+              ...adapter.env,
               ...mcp.env,
               ...(yield* envValues(profile.env ?? {}, host.env.home)),
             },

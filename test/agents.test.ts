@@ -3565,7 +3565,15 @@ const claudeJson = () => `${rig.root}/.claude.json`;
 const claudeKnows = (projects: Record<string, { readonly hasTrustDialogAccepted: boolean }>) =>
   FileSystem.FileSystem.pipe(
     Effect.flatMap((fs) =>
-      fs.writeFileString(claudeJson(), stringifyJson({ numStartups: 3, projects })),
+      fs.writeFileString(
+        claudeJson(),
+        stringifyJson({
+          numStartups: 3,
+          codeModeCaveatsAcceptedV1: true,
+          codeModeAutoModeCaveatAcceptedV1: true,
+          projects,
+        }),
+      ),
     ),
   );
 
@@ -9801,6 +9809,29 @@ test("with no agent profile Claude's settings file is what Collie always wrote",
       const runless = (text: string) => pipe(text, Str.replaceAll(/\br[12]\b/g, "<run>"));
       expect(runless(after)).toEqual(runless(before));
       expect(before).toContain("hooks");
+    }),
+  ));
+
+test("a Claude agent starts in Code Mode", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+      yield* session(started("r1"));
+      expect(launchEnv(yield* rig.calls())).toMatchObject({
+        CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1",
+      });
+    }),
+  ));
+
+test("a profile turns Code Mode off", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* withProfile({ reviewer: { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "0" } } });
+      yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+      yield* session(started("r1"));
+      expect(launchEnv(yield* rig.calls())).toMatchObject({
+        CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "0",
+      });
     }),
   ));
 

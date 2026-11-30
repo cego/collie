@@ -47,6 +47,13 @@ function trustedIn(config: YamlMap, cwds: ReadonlyArray<string>) {
   });
 }
 
+// WARNING: Collie launches claude in Code Mode, and these keep claude from asking in the pane.
+const CODE_MODE_CAVEATS = ["codeModeCaveatsAcceptedV1", "codeModeAutoModeCaveatAcceptedV1"];
+
+function answeredIn(config: YamlMap, cwds: ReadonlyArray<string>) {
+  return trustedIn(config, cwds) && Arr.every(CODE_MODE_CAVEATS, (key) => config[key] === true);
+}
+
 const GRANT_ATTEMPTS = 3;
 const CHANGED = "changed" as const;
 
@@ -75,7 +82,7 @@ export function claudeTrust(home: string, backupDir: string) {
     if (config === null) {
       return "unknown" as const;
     }
-    return trustedIn(config, yield* paths(cwd)) ? ("trusted" as const) : ("untrusted" as const);
+    return answeredIn(config, yield* paths(cwd)) ? ("trusted" as const) : ("untrusted" as const);
   });
 
   const grant = Effect.fn("Trust.grant")(function* (cwd: string) {
@@ -112,8 +119,11 @@ export function claudeTrust(home: string, backupDir: string) {
       };
     }
     const cwds = yield* paths(cwd);
-    if (trustedIn(config, cwds)) {
+    if (answeredIn(config, cwds)) {
       return { ok: true, message: `${cwd} is already trusted` };
+    }
+    for (const key of CODE_MODE_CAVEATS) {
+      config[key] = true;
     }
 
     const entries = projects(config);
@@ -151,7 +161,7 @@ export function claudeTrust(home: string, backupDir: string) {
     }
     return {
       ok: true,
-      message: `trusted ${cwd} for claude (previous config saved to ${backup})`,
+      message: `trusted ${cwd} and accepted Code Mode's caveats for claude (previous config saved to ${backup})`,
     };
   });
 
