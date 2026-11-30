@@ -1957,13 +1957,21 @@ test("the Home board draws its sections in the board's one order", () =>
               shipping: "merge",
               run: "r5",
             }),
+            task({ id: "t6", name: "Not started yet", state: "quiet", queued: true }),
           ],
         }),
         120,
         60,
       );
       const lines = Arr.map(
-        ["Needs you", "Ready to ship · 1", "Waiting on you · 1", "Working · 2", "1 finished today"],
+        [
+          "Needs you",
+          "Ready to ship · 1",
+          "Waiting on you · 1",
+          "Working · 2",
+          "Queued · 1",
+          "1 finished today",
+        ],
         (label) => app.lineOf(label),
       );
       expect(lines).toEqual([...lines].sort((a, b) => a - b));
@@ -1972,6 +1980,7 @@ test("the Home board draws its sections in the board's one order", () =>
         "Ready to ship",
         "Waiting on you",
         "Working",
+        "Queued",
         "Finished",
       ]);
     }),
