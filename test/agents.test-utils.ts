@@ -4246,7 +4246,7 @@ export const register = (share: number) => {
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
             yield* stopsOnError(agentFor("r1"), EXPIRED);
-            yield* spend(5000);
+            yield* until(parkedSays(EXPIRED));
             const why = yield* controlOf(PARKED, "r1");
             expect(why).toContain(EXPIRED);
             expect(why).toContain("pi/openai-codex/gpt-5.5");
@@ -4308,8 +4308,8 @@ export const register = (share: number) => {
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
             yield* stopsOnError(agentFor("r1"), EXPIRED, "not usable");
-            yield* spend(5000);
-            expect(yield* controlOf(PARKED, "r1")).toContain(EXPIRED);
+            yield* until(parkedSays(EXPIRED));
+            expect(yield* controlOf(PARKED, "r1")).not.toContain("minutes idle");
           }),
           { ...onPi, collectMs: 3_600_000, pollMs: 1000 },
         );
@@ -4333,8 +4333,7 @@ export const register = (share: number) => {
         const result = yield* session(
           Effect.gen(function* () {
             const fiber = yield* Effect.forkChild(started("r1"));
-            yield* spend(5000);
-            expect(yield* controlOf(PARKED, "r1")).toContain(EXPIRED);
+            yield* until(parkedSays(EXPIRED));
             yield* fs.writeFileString(outputPath("r1"), `{"verdict":"clean","note":"carried on"}`);
             return yield* Fiber.join(fiber);
           }),
@@ -10252,8 +10251,12 @@ export const register = (share: number) => {
             yield* spend(60_000);
             const cmds = yield* rig.cmds();
             expect(Arr.filter(cmds, (cmd) => cmd === "terminal.run")).toEqual([]);
-            expect(yield* runLogOf("r1")).toContain(
-              `${agentFor("r1")}'s launch: waiting for memory on `,
+            // WARNING: the wait is marked before it is logged, so the log line can trail the mark.
+            yield* until(
+              Effect.map(
+                runLogOf("r1"),
+                Str.includes(`${agentFor("r1")}'s launch: waiting for memory on `),
+              ),
             );
 
             yield* rig.memory(50);
