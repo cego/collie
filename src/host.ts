@@ -4893,7 +4893,10 @@ const stopGrace = Config.Duration("COLLIE_HOST_STOP_GRACE").pipe(
 );
 const STOP_SIGNALS = ["SIGTERM", "SIGINT"] as const;
 // WARNING: Long enough for the log's next flush, which an exit does not wait for.
-const LOG_FLUSH = "200 millis";
+const logFlush = Config.Duration("COLLIE_HOST_LOG_FLUSH").pipe(
+  Config.withDefault(Duration.millis(200)),
+  Effect.orDie,
+);
 
 type StopReason = Data.TaggedEnum<{
   Asked: Record<never, never>;
@@ -4913,6 +4916,7 @@ const boundedStop = (dir: string, lock: string, checks: CheckProcessesApi) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const grace = yield* stopGrace;
+    const flush = yield* logFlush;
     const stopping = yield* Deferred.make<StopReason>();
     const host = { pid: process.pid, started: (yield* processStarted(process.pid)) ?? "" };
     const context = yield* Effect.context<never>();
@@ -4949,13 +4953,13 @@ const boundedStop = (dir: string, lock: string, checks: CheckProcessesApi) =>
         ),
       ),
       Effect.andThen(Effect.logWarning(`still stopping after ${Duration.format(grace)}; exiting`)),
-      Effect.andThen(Effect.sleep(LOG_FLUSH)),
+      Effect.andThen(Effect.sleep(flush)),
       // WARNING: Released here, rather than left for the next host to judge stale.
       Effect.andThen(releaseOwnLock(lock)),
       Effect.catch((failed) =>
         Effect.fail(failed).pipe(
           Effect.ignore({ log: "Unhandled" }),
-          Effect.andThen(Effect.sleep(LOG_FLUSH)),
+          Effect.andThen(Effect.sleep(flush)),
         ),
       ),
       Effect.andThen(Effect.sync(() => process.exit(1))),
@@ -5649,7 +5653,7 @@ const recordedOwnerWithin = (dir: string, owner: LockHolder) =>
   recordedOwnerOf(dir, owner).pipe(
     Effect.repeat({
       until: (seen) => seen !== null,
-      schedule: Schedule.spaced("100 millis"),
+      schedule: Schedule.spaced("20 millis"),
     }),
     Effect.timeoutOption(ASK_TIMEOUT),
     Effect.map(Option.getOrNull),
@@ -5694,7 +5698,7 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
         liveOwner(dir),
       ]).pipe(Effect.map(([running, owner]) => running || owner !== null));
       return yield* ask(dir).pipe(
-        Effect.retry({ schedule: Schedule.spaced("100 millis"), while: () => coming }),
+        Effect.retry({ schedule: Schedule.spaced("20 millis"), while: () => coming }),
       );
     }),
   );

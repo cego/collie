@@ -12,10 +12,9 @@ import { pipe } from "effect/Function";
 import * as Rec from "effect/Record";
 import * as Struct from "effect/Struct";
 import type { ChildProcessSpawner } from "effect/process";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { hostname } from "node:os";
-import type { Context } from "effect";
-import { Duration } from "effect";
+import type { Context, Duration } from "effect";
 import {
   Clock,
   Config,
@@ -42,7 +41,13 @@ import { Rig } from "./recorder";
 import { exec } from "./command";
 import { fastForward, runEffect as runShared } from "./effect";
 import { FakeBin } from "./bin";
-import { FORGE_HOST, PROJECT, forgeOnPath as modelOnPath, serveForges } from "./forge";
+import {
+  FORGE_HOST,
+  PROJECT,
+  forgeOnPath as modelOnPath,
+  inProcessForgeSpawner,
+  serveForges,
+} from "./forge";
 import type { FakeJob, FakeComment, FakeMr, ForgeModel } from "./forge";
 import { platformLayer } from "../../src/platform";
 import type { PlatformServices } from "../../src/platform";
@@ -154,12 +159,20 @@ let rig: Rig;
 let dir: string;
 
 const runEffect = <A, E>(effect: Effect.Effect<A, E, PlatformServices | Records | Scope.Scope>) =>
-  runShared(effect.pipe(overHost(() => dir)));
+  runShared(
+    effect.pipe(
+      overHost(() => dir),
+      Effect.provide(
+        ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ COLLIE_TEST_FAST_SQLITE: "true" })),
+      ),
+    ),
+  );
 
 let forgeApi = "";
 const forgeFaces = new Map<
   MrForge,
   {
+    readonly file: string;
     readonly face: (input: string, init?: RequestInit) => Promise<Response>;
   }
 >();
@@ -192,13 +205,12 @@ let runningChildren: {
 } | null = null;
 let childRuns = new Map<string, ChildRunning>();
 let renamed = false;
+let unrelatedDir = "";
 let slack = fakeSlack();
 
 const idOf = (name: Shipped) => (renamed ? UNRELATED[name] : name);
 const shipped = (name: Shipped) =>
-  renamed
-    ? `${rig.root}/user/workflows/${idOf(name)}.workflow.ts`
-    : `${ROOT}workflows/${name}.workflow.ts`;
+  renamed ? `${unrelatedDir}/${idOf(name)}.workflow.ts` : `${ROOT}workflows/${name}.workflow.ts`;
 
 const scenarios: Array<{
   readonly name: string;
@@ -289,12 +301,15 @@ const foundation = () => ({
   dir,
   userDir: rig.userDir,
   placing: { herdr: hostOf().herdr, env: hostOf().env },
+  messagePoll,
   productionPoll,
   reviewPoll,
   terminationTimeout,
   collectMs: hostOver.collectMs,
   slack: (token: string) => slackApi(token, slack.client),
 });
+
+const messagePoll: Duration.Input = "20 millis";
 
 let productionPoll: Duration.Input = "20 millis";
 const reviewPoll: Duration.Input = "20 millis";
@@ -318,20 +333,6 @@ const forgetJournal = (runs: ReadonlyArray<string>, journal: string) =>
     yield* sql`DELETE FROM collie_run_lines WHERE journal = ${journal} AND run IN ${sql.in(runs)}`;
   }).pipe(Effect.orDie);
 
-// WARNING: waits of ten seconds or more, as between merge attempts, pass at once.
-const quickWaits = Effect.map(Clock.Clock, (clock) => {
-  // WARNING: the prototype is `clock`, so every Clock member but `sleep` is its own.
-  const quick: Clock.Clock = Object.assign(Object.create(clock) as Clock.Clock, {
-    sleep: (duration: Duration.Duration) =>
-      clock.sleep(
-        Duration.isGreaterThanOrEqualTo(duration, Duration.seconds(10))
-          ? Duration.millis(1)
-          : duration,
-      ),
-  });
-  return quick;
-});
-
 const session = <A, E>(
   run: Effect.Effect<A, E, SessionServices>,
   override?: HostOverride,
@@ -347,11 +348,14 @@ const session = <A, E>(
               ? foundationLayer(foundation())
               : override.pipe(Layer.provideMerge(foundationLayer(foundation()))),
           ),
+          Layer.provideMerge(inProcessForgeSpawner),
           Layer.provideMerge(
             ConfigProvider.layerAdd(
               ConfigProvider.fromUnknown({
                 COLLIE_FORGE_API: forgeApi,
                 COLLIE_ROOT: ROOT,
+                COLLIE_RELEASE_MERGE_SPACING: "1 millis",
+                COLLIE_TEST_FAST_SQLITE: "true",
               }),
             ),
           ),
@@ -18275,7 +18279,7 @@ for (const name of ["gitlab", "github"] as const) {
                     yield* run.answer("go-1", "Release");
                     return { status: yield* ended(run.status), asked: yield* run.asked };
                   }),
-              ).pipe(Effect.provideServiceEffect(Clock.Clock, quickWaits));
+              );
               const model = yield* forge.model();
               yield* bin.restore();
               expect(outcomeText(status)).toBe(`${mr} merged at ${merged}, released as v1.2.0`);
@@ -18326,7 +18330,7 @@ for (const name of ["gitlab", "github"] as const) {
                 yield* run.resume;
                 return { status: yield* ended(run.status), asked: yield* run.asked };
               }),
-          ).pipe(Effect.provideServiceEffect(Clock.Clock, quickWaits));
+          );
           const model = yield* forge.model();
           yield* bin.restore();
           expect(outcomeText(status)).toBe(`${mr} merged at ${merged}, released as v1.2.0`);
@@ -18374,7 +18378,7 @@ for (const name of ["gitlab", "github"] as const) {
                 yield* run.answer("go-2", "Finish");
                 return yield* ended(run.status);
               }),
-          ).pipe(Effect.provideServiceEffect(Clock.Clock, quickWaits));
+          );
           const model = yield* forge.model();
           yield* bin.restore();
           expect(outcomeText(status)).toBe(`${mr} was left open`);
@@ -26641,12 +26645,6 @@ const withForges = (body: () => Promise<void>) =>
           mrs: [],
         });
       }
-      forgeApi = yield* serveForges(
-        ...Arr.map(["gitlab", "github"] as const, (name) => ({
-          forge: name,
-          face: (input: string, init?: RequestInit) => forgeFaces.get(name)!.face(input, init),
-        })),
-      );
       yield* Effect.promise(body);
     }),
   );
@@ -26669,6 +26667,50 @@ export const scenarioNames = () => Arr.map(scenarios, (one) => one.name);
 
 export const register = (pass: "shipped" | "unrelated", share: number) => {
   const mine = new Set(split(scenarioNames(), SHARES)[share]);
+  let fileScope: Scope.Closeable | null = null;
+  beforeAll(() =>
+    runShared(
+      Effect.gen(function* () {
+        fileScope = yield* Scope.make();
+        forgeApi = yield* serveForges(
+          ...Arr.map(["gitlab", "github"] as const, (name) => ({
+            forge: name,
+            face: (input: string, init?: RequestInit) => forgeFaces.get(name)!.face(input, init),
+          })),
+        ).pipe(Scope.provide(fileScope));
+        if (pass === "unrelated") {
+          const fs = yield* FileSystem.FileSystem;
+          unrelatedDir = yield* fs
+            .makeTempDirectoryScoped({ prefix: "collie-unrelated-" })
+            .pipe(Scope.provide(fileScope));
+          for (const [name, id] of Rec.toEntries(UNRELATED)) {
+            yield* fs.writeFileString(
+              `${unrelatedDir}/${id}.workflow.ts`,
+              Arr.join(
+                [
+                  `import shipped from "${ROOT}workflows/${name}.workflow.ts";`,
+                  `import { defineWorkflow } from "collie";`,
+                  `export default defineWorkflow({`,
+                  `  ...shipped,`,
+                  `  id: "${id}",`,
+                  `  title: "${id}",`,
+                  `  description: "The shipped ${name}, saved under an id of its own.",`,
+                  `});`,
+                  "",
+                ],
+                "\n",
+              ),
+            );
+          }
+        }
+      }),
+    ),
+  );
+  afterAll(() =>
+    runShared(
+      Effect.suspend(() => (fileScope === null ? Effect.void : Scope.close(fileScope, Exit.void))),
+    ),
+  );
   beforeEach(() =>
     runEffect(
       Effect.gen(function* () {
@@ -26677,7 +26719,6 @@ export const register = (pass: "shipped" | "unrelated", share: number) => {
         slack = fakeSlack();
         const fs = yield* FileSystem.FileSystem;
         dir = `${rig.root}/host`;
-        forgeApi = "";
         started = [];
         failing = new Set();
         modules = new Map();
@@ -26692,25 +26733,6 @@ export const register = (pass: "shipped" | "unrelated", share: number) => {
         yield* fs.makeDirectory(rig.projectDir, { recursive: true });
         yield* installFakeSkills(rig.root);
         yield* fs.makeDirectory(`${rig.root}/user/workflows`, { recursive: true });
-        for (const [name, id] of Rec.toEntries(UNRELATED)) {
-          yield* fs.writeFileString(
-            `${rig.root}/user/workflows/${id}.workflow.ts`,
-            Arr.join(
-              [
-                `import shipped from "${ROOT}workflows/${name}.workflow.ts";`,
-                `import { defineWorkflow } from "collie";`,
-                `export default defineWorkflow({`,
-                `  ...shipped,`,
-                `  id: "${id}",`,
-                `  title: "${id}",`,
-                `  description: "The shipped ${name}, saved under an id of its own.",`,
-                `});`,
-                "",
-              ],
-              "\n",
-            ),
-          );
-        }
       }),
     ),
   );

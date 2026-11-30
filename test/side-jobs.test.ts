@@ -28,6 +28,11 @@ import { collie, proves } from "./support/world";
 
 const MR = "mr:gitlab.example.com/mk/project!7";
 
+const FAST_SIDE_JOBS = {
+  COLLIE_HOST_LOOK_EVERY: "100 millis",
+  COLLIE_HOST_MERGES_EVERY: "100 millis",
+};
+
 const mergedForge = Effect.fn("sideJobs.mergedForge")(function* (dir: string) {
   const bin = yield* FakeBin.make(dir);
   const gitlab = yield* forgeOnPath(bin, "gitlab", {
@@ -38,7 +43,7 @@ const mergedForge = Effect.fn("sideJobs.mergedForge")(function* (dir: string) {
   });
   const COLLIE_FORGE_API = yield* serveForges(gitlab);
   yield* bin.restore();
-  return { PATH: `${bin.dir}:/usr/bin:/bin`, COLLIE_FORGE_API };
+  return { ...FAST_SIDE_JOBS, PATH: `${bin.dir}:/usr/bin:/bin`, COLLIE_FORGE_API };
 });
 
 const runIdOf = (envelope: { readonly data?: unknown }) =>
@@ -61,7 +66,7 @@ const NO_WATCHES = {
 };
 
 const until = <A, R>(read: Effect.Effect<A, never, R>, done: (a: A) => boolean) =>
-  read.pipe(Effect.repeat({ until: done, schedule: Schedule.spaced("250 millis"), times: 120 }));
+  read.pipe(Effect.repeat({ until: done, schedule: Schedule.spaced("25 millis"), times: 1200 }));
 
 test("with no pane open the host asks GitLab about a waiting merge request and records the merge", () =>
   proves(
@@ -178,7 +183,11 @@ test("the host retires an answered question's News, and a finished Run's once it
     "collie-side-superseded-",
     (world) =>
       Effect.gen(function* () {
-        const started = yield* collie(world, ["run", "start", "proof", "--input", "note=hi"]);
+        const started = yield* collie(
+          world,
+          ["run", "start", "proof", "--input", "note=hi"],
+          FAST_SIDE_JOBS,
+        );
         expect(started.envelope.ok).toBe(true);
         const runId = yield* runIdOf(started.envelope);
         const file = yield* newsPath(world.state, yield* herdOf(Bun.env.HC_SOCKET ?? null));
@@ -202,7 +211,7 @@ test("the host retires an answered question's News, and a finished Run's once it
         ]);
         expect(disposed.envelope.ok).toBe(true);
         const after = yield* until(keys, (now) => now.length === 0);
-        yield* Effect.sleep("11 seconds");
+        yield* Effect.sleep("350 millis");
         const lines = yield* readNews(file);
         yield* stopHost(world.state);
         expect(after).toEqual([]);
@@ -319,7 +328,7 @@ test("a merge while a Run waits on its check left to CI stops the Run, records t
             "--verify",
             `{"name":"nuxi","executable":"true","argv":[],"cwd":".","ci":"nuxi-job"}`,
           ],
-          { PATH, COLLIE_FORGE_API },
+          { ...FAST_SIDE_JOBS, PATH, COLLIE_FORGE_API },
         );
         expect(started.envelope.ok).toBe(true);
         const runId = yield* runIdOf(started.envelope);
@@ -356,7 +365,11 @@ test("a finished Run's News is retired once it is seen, for a conversation that 
     "collie-side-seen-",
     (world) =>
       Effect.gen(function* () {
-        const started = yield* collie(world, ["run", "start", "plain", "--input", "note=hi"]);
+        const started = yield* collie(
+          world,
+          ["run", "start", "plain", "--input", "note=hi"],
+          FAST_SIDE_JOBS,
+        );
         const runId = yield* runIdOf(started.envelope);
         const file = yield* newsPath(world.state, yield* herdOf(Bun.env.HC_SOCKET ?? null));
         const keys = readNews(file).pipe(
@@ -381,7 +394,11 @@ test("a reply that disputed a reviewer is News, keyed by the comment, and a fixe
     "collie-side-replied-",
     (world) =>
       Effect.gen(function* () {
-        const started = yield* collie(world, ["run", "start", "plain", "--input", "note=hi"]);
+        const started = yield* collie(
+          world,
+          ["run", "start", "plain", "--input", "note=hi"],
+          FAST_SIDE_JOBS,
+        );
         const runId = yield* runIdOf(started.envelope);
         const file = yield* newsPath(world.state, yield* herdOf(Bun.env.HC_SOCKET ?? null));
         const items = readNews(file).pipe(Effect.map((lines) => pending(lines, "flock@pc").items));

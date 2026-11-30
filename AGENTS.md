@@ -123,7 +123,8 @@ here are in [`src/README.md`](src/README.md).
   `src/engine.ts`, `test/engine.test.ts`.
 - **Naming, host tests** → [ADR-0028](docs/adr/0028-names-are-the-domains-and-the-proof-drives-the-shipped-host.md),
   `test/support/host.ts`.
-- **Slow tests, front-door imports** → [`docs/internals.md`](docs/internals.md#keeping-the-suite-and-a-start-fast).
+- **Writing tests, front-door imports** → [`docs/internals.md#writing-fast-tests`](docs/internals.md#writing-fast-tests)
+  and [`#keeping-the-suite-and-a-start-fast`](docs/internals.md#keeping-the-suite-and-a-start-fast).
 - **Slow host, where its time goes** → [`docs/internals.md`](docs/internals.md#tracing-the-host): `OTEL_EXPORTER_OTLP_ENDPOINT` sends the live host's spans to motel.
 - **Module discovery** → [ADR-0016](docs/adr/0016-a-workflow-module-is-found-where-it-was-saved.md),
   [`docs/sdk.md`](docs/sdk.md#where-a-module-lives), `src/discovery.ts`, `test/discovery.test.ts`, `test/autoload.test.ts`;
@@ -214,6 +215,10 @@ While you iterate, run what covers what you touched, each through `collie verify
 - `bun run tools/rune-types.ts --check` after changing a Schema Desktop speaks;
 - `bun test <files>`, which runs the sources and takes no suite lock, and
   `bun test --parallel=N <files>` for more than a few;
+- `bun test --changed` (or `bun test --changed=origin/master`) to run only tests whose
+  static imports changed — add `--parallel=N` for hub edits (`src/engine.ts`,
+  `src/host.ts`, `src/board-model.ts`), and pair with `bun run scenario` for `workflows/`
+  or `personas/` and explicit test files for `src/commands/`;
 - `bun run scenario "<pattern>"` for baseline scenarios: it runs only the shard files whose
   scenarios match, in parallel, never all of them;
 - never `bun run check:static` or the whole suite (`bun run test`, `bun run check`): those
@@ -221,10 +226,12 @@ While you iterate, run what covers what you touched, each through `collie verify
   Checks, `collie verify` runs nothing: it answers with that Check's latest record on the
   tree, or refuses with `invalid_state` and names the gate.
 
-Tests are unit tests only: they call the code through its own interface, with stand-in
-processes and servers at its edges and MSW for HTTP, never a mock, a stubbed global or a
-spy that changes behaviour. No Playwright and no test that drives a built app or a browser — a
-behaviour of the view is covered by testing the logic it renders.
+Tests are unit tests only: call the code through its own interface using in-process Effect
+layers and stand-in servers at its edges (subprocesses only when the test exercises a process
+boundary) and MSW for HTTP, never a mock, a stubbed global or a spy that changes behaviour.
+No Playwright and no test that drives a built app or a browser — a behaviour of the view is
+covered by testing the logic it renders. Every new or edited test follows
+[`docs/internals.md#writing-fast-tests`](docs/internals.md#writing-fast-tests).
 
 `bun run lint` runs `oxlint.config.ts`, the `@cloudflare/oxlint-config` preset with Effect's
 rules, and holds the code to [landmines](https://github.com/interfere-inc/landmines):

@@ -16,12 +16,15 @@ import {
   Option,
   Order,
   Path,
+  Redacted,
   Schema,
+  Sink,
+  Stream,
   flow,
   Result,
 } from "effect";
 import type { Scope } from "effect";
-import type { ChildProcessSpawner } from "effect/process";
+import { ChildProcessSpawner } from "effect/process";
 import type { MrForge, MrState } from "../../src/board-model";
 import type { ForgeFacts } from "../../src/board";
 import { writeMrStates } from "../../src/merges";
@@ -31,6 +34,7 @@ import { runEffect } from "./effect";
 import { glabExpiry, MONTHS } from "../../src/forge/gitlab";
 import { shell } from "../../src/mr";
 import type { Ran, Runner, RunnerEnv } from "../../src/mr";
+import { inProcessForgeShims } from "./bin";
 import type { FakeBin } from "./bin";
 import { recordStart } from "../../src/starts";
 import { forwarding } from "./forwarding";
@@ -3045,6 +3049,7 @@ export const forgeOnPath = Effect.fn("forge.onPath")(function* (
     ),
   );
   yield* bin.add(CLI[forge], line);
+  inProcessForgeShims.set(path.join(bin.dir, CLI[forge]), { forge, file });
   const requests: Array<FakeRequest> = [];
   const face = httpFace(
     forge,
@@ -3063,6 +3068,7 @@ export const forgeOnPath = Effect.fn("forge.onPath")(function* (
   );
   return {
     forge,
+    file,
     face,
     requests: () => [...requests],
     holding: (next: ForgeModel) => ({
@@ -3079,6 +3085,112 @@ export const forgeOnPath = Effect.fn("forge.onPath")(function* (
       ),
   };
 });
+
+const resolveForgeCommand = (cmd: string, args: ReadonlyArray<string>) => {
+  if (cmd === "glab") {
+    const unset: Array<string> = [];
+    return { forge: "gitlab" as const, args, unset };
+  }
+  if (cmd === "gh") {
+    const unset: Array<string> = [];
+    return { forge: "github" as const, args, unset };
+  }
+  if (cmd !== "env") {
+    return null;
+  }
+  const unset: Array<string> = [];
+  let index = 0;
+  while (index < args.length) {
+    if (args[index] === "-u" && index + 1 < args.length) {
+      unset.push(args[index + 1]!);
+      index += 2;
+      continue;
+    }
+    break;
+  }
+  const next = args[index];
+  if (next === "glab") {
+    return { forge: "gitlab" as const, args: Arr.drop(args, index + 1), unset };
+  }
+  if (next === "gh") {
+    return { forge: "github" as const, args: Arr.drop(args, index + 1), unset };
+  }
+  return null;
+};
+
+const GLAB_ENV_KEYS = ["GITLAB_TOKEN", "GITLAB_ACCESS_TOKEN", "OAUTH_TOKEN"] as const;
+
+export const inProcessForgeSpawner = Layer.effect(
+  ChildProcessSpawner.ChildProcessSpawner,
+  Effect.gen(function* () {
+    const real = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const fs = yield* FileSystem.FileSystem;
+    const encoder = new TextEncoder();
+    return ChildProcessSpawner.make((command) => {
+      if (command._tag !== "StandardCommand") {
+        return real.spawn(command);
+      }
+      const words = Arr.map(command.args, (word) =>
+        Redacted.isRedacted(word) ? Redacted.value(word) : word,
+      );
+      const matched = resolveForgeCommand(command.command, words);
+      if (matched === null) {
+        return real.spawn(command);
+      }
+      const resolved = Bun.which(CLI[matched.forge], { PATH: Bun.env.PATH });
+      const entry = resolved === null ? undefined : inProcessForgeShims.get(resolved);
+      if (entry === undefined) {
+        return real.spawn(command);
+      }
+      const unset = new Set(matched.unset);
+      const explicit = command.options.env;
+      const extend = command.options.extendEnv !== false;
+      return Effect.gen(function* () {
+        const env: Record<string, string> = {};
+        for (const key of GLAB_ENV_KEYS) {
+          if (unset.has(key)) {
+            env[key] = "";
+          } else if (explicit !== undefined && key in explicit) {
+            const value = explicit[key];
+            env[key] =
+              value === undefined ? "" : Redacted.isRedacted(value) ? Redacted.value(value) : value;
+          } else if (extend) {
+            env[key] = yield* Config.String(key).pipe(
+              Config.withDefault(""),
+              Effect.orElseSucceed(() => ""),
+            );
+          }
+        }
+        const ran = yield* forgeBin(entry.forge, entry.file, matched.args).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              Layer.succeed(FileSystem.FileSystem, fs),
+              ConfigProvider.layer(ConfigProvider.fromEnv({ env })),
+            ),
+          ),
+        );
+        const out = ran.stdout === "" ? Stream.empty : Stream.make(encoder.encode(ran.stdout));
+        const err =
+          ran.stderr === undefined || ran.stderr === ""
+            ? Stream.empty
+            : Stream.make(encoder.encode(ran.stderr));
+        return ChildProcessSpawner.makeHandle({
+          pid: ChildProcessSpawner.ProcessId(0),
+          exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(ran.code)),
+          isRunning: Effect.succeed(false),
+          kill: () => Effect.void,
+          stdin: Sink.drain,
+          stdout: out,
+          stderr: err,
+          all: Stream.concat(out, err),
+          getInputFd: () => Sink.drain,
+          getOutputFd: () => Stream.empty,
+          unref: Effect.succeed(Effect.void),
+        });
+      });
+    });
+  }),
+);
 
 export const serveForges = (
   ...onPath: ReadonlyArray<{

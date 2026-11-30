@@ -1,8 +1,7 @@
 import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
-import { Clock, Effect, FileSystem, Schedule, Stream } from "effect";
-import type { Duration } from "effect";
+import { Clock, Config, Duration, Effect, FileSystem, Schedule, Stream } from "effect";
 import type { TaskView, MrState, Reopened } from "./board-model";
 import { readyRuns } from "./board";
 import { CHAT_TERMINAL, startChat } from "./chat";
@@ -149,9 +148,15 @@ const every = <E, R>(spaced: Duration.Input, round: Effect.Effect<unknown, E, R>
     Effect.asVoid,
   );
 
-const LOOK_EVERY = "5 seconds";
+const lookEvery = Config.Duration("COLLIE_HOST_LOOK_EVERY").pipe(
+  Config.withDefault(Duration.seconds(5)),
+  Effect.orDie,
+);
 // WARNING: a forge is asked about a merge request every 5 minutes whatever this is.
-const MERGES_EVERY = "10 seconds";
+const mergesEvery = Config.Duration("COLLIE_HOST_MERGES_EVERY").pipe(
+  Config.withDefault(Duration.seconds(10)),
+  Effect.orDie,
+);
 const SWEEP_EVERY = "10 minutes";
 // WARNING: the backstop poll is the only way the host hears of a change made outside Collie.
 export const BACKSTOP_EVERY = "5 minutes";
@@ -346,50 +351,52 @@ export const mergeWatch = <E, R>(opts: {
   const states = new Map<string, MrState>();
   const logins = new Map<string, string>();
   const event = recordWatchEvent(opts.env.stateDir);
-  return every(
-    MERGES_EVERY,
-    Effect.gen(function* () {
-      const { runs, views } = yield* opts.board;
-      const gitlabHost = yield* gitlabHostOf(opts.env);
-      // WARNING: a held or stopped Run keeps its row, and asks for nothing, until it is resumed.
-      const asking = yield* opts.asking;
-      const rows = Arr.filter(yield* opts.watches.outstanding, (row) => asking.has(row.run));
-      yield* settleMerges({
-        stateDir: opts.env.stateDir,
-        cwd: opts.env.cwd,
-        run: shell,
-        views,
-        runs,
-        record: opts.record,
-        stop: opts.stop,
-        gitlabHost,
-        now: yield* Clock.currentTimeMillis,
-        checked,
-        states,
-        panels: opts.panels,
-        making: landingNow,
-        demand: demanding(rows),
-        event,
-        nudged: opts.nudged,
-      });
-      // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
-      const still = yield* opts.asking;
-      yield* settleWatches({
-        panels: opts.panels,
-        now: yield* Clock.currentTimeMillis,
-        rows: Arr.filter(rows, (row) => still.has(row.run)),
-        watches: opts.watches,
-        event,
-      });
-      yield* startRequested({
-        env: opts.env,
-        gitlabHost,
-        logins,
-        requested: opts.requested,
-      }).pipe(
-        Effect.catchCause((cause) => Effect.logWarning("could not list review requests", cause)),
-      );
-    }),
+  return Effect.flatMap(mergesEvery, (spaced) =>
+    every(
+      spaced,
+      Effect.gen(function* () {
+        const { runs, views } = yield* opts.board;
+        const gitlabHost = yield* gitlabHostOf(opts.env);
+        // WARNING: a held or stopped Run keeps its row, and asks for nothing, until it is resumed.
+        const asking = yield* opts.asking;
+        const rows = Arr.filter(yield* opts.watches.outstanding, (row) => asking.has(row.run));
+        yield* settleMerges({
+          stateDir: opts.env.stateDir,
+          cwd: opts.env.cwd,
+          run: shell,
+          views,
+          runs,
+          record: opts.record,
+          stop: opts.stop,
+          gitlabHost,
+          now: yield* Clock.currentTimeMillis,
+          checked,
+          states,
+          panels: opts.panels,
+          making: landingNow,
+          demand: demanding(rows),
+          event,
+          nudged: opts.nudged,
+        });
+        // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
+        const still = yield* opts.asking;
+        yield* settleWatches({
+          panels: opts.panels,
+          now: yield* Clock.currentTimeMillis,
+          rows: Arr.filter(rows, (row) => still.has(row.run)),
+          watches: opts.watches,
+          event,
+        });
+        yield* startRequested({
+          env: opts.env,
+          gitlabHost,
+          logins,
+          requested: opts.requested,
+        }).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("could not list review requests", cause)),
+        );
+      }),
+    ),
   );
 };
 
@@ -427,16 +434,18 @@ export const sideJobs = <E, R>(opts: {
           }),
         ),
         mergeWatch(opts),
-        every(
-          LOOK_EVERY,
-          Effect.gen(function* () {
-            const { runs, views } = yield* opts.board;
-            for (const [run, done] of idleAgain(views, workedOn)) {
-              finishedTold.set(run, done);
-            }
-            yield* news(env, yield* herds, runs, views, finishedTold);
-            yield* keepDiffs(runs, kept);
-          }),
+        Effect.flatMap(lookEvery, (spaced) =>
+          every(
+            spaced,
+            Effect.gen(function* () {
+              const { runs, views } = yield* opts.board;
+              for (const [run, done] of idleAgain(views, workedOn)) {
+                finishedTold.set(run, done);
+              }
+              yield* news(env, yield* herds, runs, views, finishedTold);
+              yield* keepDiffs(runs, kept);
+            }),
+          ),
         ),
         sweepEvery(env.stateDir, opts.sweepers),
         gitSync(opts.board, opts.recover),

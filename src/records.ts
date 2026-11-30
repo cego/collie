@@ -8,7 +8,7 @@ import { branchesLayer } from "./branches";
 import type { Branches } from "./branches";
 import { connectionRowsLayer } from "./connection-rows";
 import type { ConnectionRows } from "./connection-rows";
-import { Context, Layer } from "effect";
+import { Config, Context, Effect, Layer } from "effect";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -68,10 +68,23 @@ export const recordsLayer = Layer.fresh(
   ),
 );
 
+const fastSqlite = Config.Boolean("COLLIE_TEST_FAST_SQLITE").pipe(
+  Config.withDefault(false),
+  Effect.orElseSucceed(() => false),
+);
+
 export const hostDatabase = (stateDir: string, options?: { readonly readonly?: boolean }) =>
   SqliteClient.layer({ filename: `${stateDir}/host.db`, ...options }).pipe(
     Layer.tap((context) =>
-      Context.get(context, SqlClient.SqlClient).unsafe(`PRAGMA mmap_size = ${2 ** 30}`),
+      Effect.gen(function* () {
+        const sql = Context.get(context, SqlClient.SqlClient);
+        if (!options?.readonly && (yield* fastSqlite)) {
+          yield* sql.unsafe("PRAGMA synchronous = OFF");
+          yield* sql.unsafe("PRAGMA journal_mode = MEMORY");
+          return;
+        }
+        yield* sql.unsafe(`PRAGMA mmap_size = ${2 ** 30}`);
+      }),
     ),
   );
 
