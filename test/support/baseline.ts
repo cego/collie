@@ -42,7 +42,13 @@ import { Rig } from "./recorder";
 import { exec } from "./command";
 import { fastForward, runEffect as runShared } from "./effect";
 import { FakeBin } from "./bin";
-import { FORGE_HOST, PROJECT, forgeOnPath as modelOnPath, serveForges } from "./forge";
+import {
+  FORGE_HOST,
+  PROJECT,
+  forgeOnPath as modelOnPath,
+  inProcessForgeSpawner,
+  serveForges,
+} from "./forge";
 import type { FakeJob, FakeComment, FakeMr, ForgeModel } from "./forge";
 import { platformLayer } from "../../src/platform";
 import type { PlatformServices } from "../../src/platform";
@@ -160,6 +166,7 @@ let forgeApi = "";
 const forgeFaces = new Map<
   MrForge,
   {
+    readonly file: string;
     readonly face: (input: string, init?: RequestInit) => Promise<Response>;
   }
 >();
@@ -347,6 +354,7 @@ const session = <A, E>(
               ? foundationLayer(foundation())
               : override.pipe(Layer.provideMerge(foundationLayer(foundation()))),
           ),
+          Layer.provideMerge(inProcessForgeSpawner),
           Layer.provideMerge(
             ConfigProvider.layerAdd(
               ConfigProvider.fromUnknown({

@@ -21,7 +21,7 @@ import type { PlatformServices } from "../../src/platform";
 import type { Rig } from "./recorder";
 import { fastForward, runEffect as runLive } from "./effect";
 import { FakeBin } from "./bin";
-import { forgeOnPath, serveForges } from "./forge";
+import { forgeOnPath, inProcessForgeSpawner, serveForges } from "./forge";
 import type { ForgeModel } from "./forge";
 import { agentsLayer } from "../../src/agents";
 import { Registry, foundationLayer, registryLayer } from "../../src/engine";
@@ -116,6 +116,7 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
           toast: (title) => Effect.sync(() => toasts.push(title)),
         }),
       ),
+      Layer.provideMerge(inProcessForgeSpawner),
       Layer.provideMerge(
         ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ COLLIE_FORGE_API: forge.api })),
       ),
