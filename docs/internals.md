@@ -1888,6 +1888,41 @@ package caching nor scheduling data caches test results.
 Documentation changes in the same merge request as the behavior it describes. There is no
 docs lint to catch a page that fell behind — a stale page is a defect like any other.
 
+### Writing fast tests
+
+Apply every rule below when adding or editing a test.
+
+- **In-process first.** Drive host, board, and RPC behaviour through in-process Effect
+  layers (`RpcServer.makeNoSerialization` as in `test/support/watching.ts`, in-process
+  `ForgeHttp` / `Runner` stand-ins, and `:memory:` SQLite for single-process tests). Use
+  `proves()`, `hosted()`, compiled `collie` CLI, and `forgeOnPath` subprocesses only when
+  the test exercises a process boundary (startup, lock ownership, SIGTERM/crash, CLI
+  envelopes, `PATH` shims).
+- **Virtual time over wall time.** Keep real-time waits under 100 ms. Parameterize delays,
+  grace windows, and poll ticks via `Config` (keeping production defaults) or advance
+  `TestClock` explicitly with `TestClock.adjust(...)` after observing the `Clock` service
+  register the sleep (a lock release or filesystem event can precede timer registration).
+  Keep `fastForward` to short-horizon timers; advancing multi-minute virtual sleeps with a
+  small fixed tick wakes background pollers thousands of times.
+- **Set `messagePoll` in `foundationLayer` tests.** `ShardingConfig` defaults
+  `entityMessagePollInterval` to 10 seconds, and shortening `clock.sleep` alone does not
+  move `currentTimeMillis`. Pass a short `messagePoll` (e.g. `"20 millis"`) so durable
+  workflow sleeps and retries wake immediately.
+- **Static setup in `beforeAll`.** Create static fixture trees (fake skills, workflow
+  wrappers, HTTP servers, `FakeHc`) once per file in `beforeAll` and reset mutable state
+  in `beforeEach`. Keep workflow wrapper directories at a stable path across tests so
+  `stagedEntry` reuses its cached generation instead of transpiling and leaking a fresh
+  dynamic `import()` per test.
+- **Bounded, parallelizable files.** `bun test --parallel` schedules per file, not per
+  test. Once a file approaches ~1,500 lines or ~20 s, place new coverage in a sibling
+  `test/<feature>-<aspect>.test.ts` file rather than appending to the monolith.
+- **Suite boundary.** Keep tests that invoke `cargo` or require native desktop system
+  libraries (`gstreamer`, Vulkan) in `test/rune-*.test.ts` (run by `desktop-checks`),
+  separate from the default JS `suite`.
+- **Completion bar.** Before finishing, run `bun test <file>` on every new or edited test
+  file and confirm every test completes quickly (target: well under 1 s per test, under
+  ~10 s for the file) and spawns only the processes its subject requires.
+
 ### Keeping the suite and a start fast
 
 Each of these, where it crept in, cost the suite minutes or every start a large share of
@@ -2064,12 +2099,8 @@ its time.
   the ADR says why no worker thread was built.
 - **A test waits for a state.** It waits with `until` (`test/support/host.ts`) for what it
   needs: a run `suspended`, a file written, a pane gone. Real IO takes the time it takes,
-  and a fixed sleep is too long on an idle machine and too short on a busy one. Work that
-  waits out its own timers runs under `fastForward`, test by test: a file whose time goes
-  to real IO runs slower under a fast clock, because its polling keeps firing.
-  Before adjusting `TestClock`, wait for the actual sleep to be registered. A lock
-  release can precede that registration, so observe the Clock service's sleep rather than
-  assuming a filesystem event means the timer is ready.
+  and a fixed sleep is too long on an idle machine and too short on a busy one. For timers
+  and `TestClock`, see [Writing fast tests](#writing-fast-tests).
 - **A test starts the build.** A helper that starts `collie` or its host runs
   `COLLIE_TEST_BINARY` when it is set, as `test/support/host.ts` does, and the sources only
   without it. A start from source is most of a second of CPU, and the suite makes over a
