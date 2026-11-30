@@ -37,12 +37,23 @@ jobs:
         shard: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@v7
-      - run: sudo apt-get update && sudo apt-get install -y libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4"
       - run: bun install --frozen-lockfile
-      - run: bun run test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+      # desktop-checks runs the four Rust-backed rune-* tests with rust-cache and gstreamer.
+      - run: >-
+          bun run test --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+          --path-ignore-patterns=desktop/**
+          --path-ignore-patterns=worktrees/**
+          --path-ignore-patterns=release/**
+          --path-ignore-patterns=kept/**
+          --path-ignore-patterns=plans/**
+          --path-ignore-patterns=advisor-plans/**
+          --path-ignore-patterns=test/rune-contract.test.ts
+          --path-ignore-patterns=test/rune-types.test.ts
+          --path-ignore-patterns=test/rune-shell.test.ts
+          --path-ignore-patterns=test/rune-media.test.ts
         # 4 workers: a dedicated runner needs no reserve for targeted runs (budget ADR, D2).
         env:
           COLLIE_TEST_BUDGET: 6
