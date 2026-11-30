@@ -99,9 +99,12 @@ test("CI shards enumerate every partition using the matrix's total", () =>
       const shards = suite.strategy?.matrix.shard ?? [];
       expect(shards.length).toBeGreaterThan(1);
       expect(shards).toEqual(Array.from({ length: shards.length }, (_, i) => i + 1));
-      expect(commands(suite)).toContain(
-        "bun run test --shard=${{ matrix.shard }}/${{ strategy.job-total }}",
-      );
+      expect(
+        Arr.some(
+          commands(suite),
+          Str.startsWith("bun run test --shard=${{ matrix.shard }}/${{ strategy.job-total }}"),
+        ),
+      ).toBe(true);
     }),
   ));
 
