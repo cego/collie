@@ -45,12 +45,15 @@ export const suiteEnv = Config.all({
 }).pipe(Config.map((env) => ({ ...env, ...GIT_QUIET })));
 
 // WARNING: File and database IO still take real time under the fast clock, so a Connection read or server start has no deadline.
-export const fastForward = <A, E, R>(effect: Effect.Effect<A, E, R>, tick = 25) =>
+// WARNING: paced, each step waits a real millisecond so IO keeps up with the clock; a test bounding no latency may step on each turn instead.
+export const fastForward = <A, E, R>(effect: Effect.Effect<A, E, R>, tick = 25, paced = true) =>
   Effect.gen(function* () {
     const clock = yield* TestClock.make();
     yield* clock.setTime(yield* Clock.currentTimeMillis);
     yield* Effect.forkScoped(
-      Effect.forever(clock.adjust(tick).pipe(Effect.andThen(Effect.sleep(1)))),
+      Effect.forever(
+        clock.adjust(tick).pipe(Effect.andThen(paced ? Effect.sleep(1) : Effect.yieldNow)),
+      ),
     );
     return yield* effect.pipe(
       Effect.provideService(Clock.Clock, clock),

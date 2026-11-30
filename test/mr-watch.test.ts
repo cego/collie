@@ -84,7 +84,8 @@ const status = (runId: string) => Effect.suspend(() => host.status(runId));
 const watchOf = (runId: string, target: string = WATCHED) =>
   Effect.suspend(() => host.watchOf(runId, target));
 const agentStarts = Effect.suspend(() => host.agentStarts);
-const runEffect: ReturnType<typeof watching>["runEffect"] = (effect) => host.runEffect(effect);
+const runEffect: ReturnType<typeof watching>["runEffect"] = (effect, paced) =>
+  host.runEffect(effect, paced);
 
 const reads = (forge: Forge, iid: string) =>
   Arr.filter(forge.requests(), (one) =>
@@ -1186,9 +1187,12 @@ test("the !604 replay reads detection, eligibility, each start and a failed read
           );
           yield* watchingMerges;
 
-          yield* Effect.sleep("6 minutes");
-          const readOut = pollsIn(yield* readWatchJournal(host.dir()));
-          expect(readOut.length).toBeGreaterThan(0);
+          const readOut = pollsIn(
+            yield* until(
+              () => readWatchJournal(host.dir()),
+              (events) => pollsIn(events).length > 0,
+            ),
+          );
           expect(Arr.reduce(readOut, 0, (total, event) => total + event.attempts)).toBe(
             Arr.filter(forge.requests(), (one) =>
               /\/merge_requests\/7(?:[/?]|$)/.test(decodeURIComponent(one.url)),
@@ -1221,7 +1225,10 @@ test("the !604 replay reads detection, eligibility, each start and a failed read
               : Promise.resolve(response),
           );
           yield* forge.set({ ...OPEN, mrs: [mr("7", { head: H6 }), mr("8")] });
-          yield* Effect.sleep("6 minutes");
+          yield* until(
+            () => readWatchJournal(host.dir()),
+            (events) => Arr.some(pollsIn(events), (event) => event.result === "failed"),
+          );
           expect((yield* status(runId))?.status.status).toBe("suspended");
           expect((yield* watchOf(runId))?.observed?.head).toBe(H5);
           return runId;
@@ -1306,4 +1313,6 @@ test("the !604 replay reads detection, eligibility, each start and a failed read
         expect(poll.attempts).toBeGreaterThan(0);
       }
     }),
+    // WARNING: it bounds no latency, so its forty-odd minutes need not wait a real millisecond a step.
+    false,
   ));
