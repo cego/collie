@@ -3,12 +3,13 @@ import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import { pipe as pipe_ } from "effect/Function";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Scope, Exit } from "effect";
+import { Effect, FileSystem, Fiber, Scope, Exit } from "effect";
 import { riderArgv } from "../src/ssh-argv";
 import { bridgeCommand, linkRoute, remoteRoute } from "../desktop/src/bun/machine";
 import type { ShellRoute } from "../desktop/src/bun/machine";
 import { runEffect } from "./support/effect";
 import { freePort, silentMaster, writeFakeSsh, socketDir } from "./support/fake-ssh";
+import { until } from "./support/host";
 
 const identityBridge = new URL("./fixtures/identity-bridge.ts", import.meta.url).pathname;
 const bridging = (dir: string, as: string) =>
@@ -70,6 +71,11 @@ const run = (argv: ReadonlyArray<string>) =>
     const child = Bun.spawn([...argv], { stdout: "pipe", stderr: "pipe" });
     return Promise.all([new Response(child.stdout).text(), child.exited]);
   }).pipe(Effect.map(([out, code]) => ({ out, code })));
+
+const bridgesOf = (dir: string) =>
+  Effect.promise(() =>
+    new Response(Bun.spawn(["pgrep", "-f", `identity-bridge.ts ok ${dir}/`]).stdout).text(),
+  ).pipe(Effect.map((out) => Arr.filter(Str.split(out, "\n"), (pid) => pid !== "")));
 
 const kinds = (calls: ReadonlyArray<string>, kind: string) =>
   Arr.filter(calls, (line) => pipe_(line, Str.startsWith(kind)));
@@ -261,5 +267,87 @@ test("stdin that is not text is refused by a link, never changed on its way", ()
         Effect.flip,
       );
       expect(refused).toBe("vm-mk's link carries stdin as text, and this is not UTF-8");
+    }),
+  ));
+
+test("a bridge rode over ssh ends when that ssh is killed, though its stdin is still open", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, ssh, path, collie } = yield* rig;
+      const route = yield* remoteRoute(ssh, collie, vm, "mk-pc", true);
+      yield* route.collie(["one"]);
+      // WARNING: sleep holds the ride's stdin open, so only the killed ssh can end the bridge.
+      const rider = Bun.spawn(
+        [
+          "/bin/sh",
+          "-c",
+          'sleep 30 | "$@"',
+          "rider",
+          ...riderArgv(path, "mk@vm-mk", "exec collie bridge", ssh),
+        ],
+        { stdin: "ignore", stdout: "ignore", stderr: "ignore" },
+      );
+      const ofRider = (...match: ReadonlyArray<string>) =>
+        Effect.sync(() => void Bun.spawnSync(["pkill", "-P", String(rider.pid), ...match]));
+      yield* Effect.addFinalizer(() => ofRider());
+      yield* until(
+        () => bridgesOf(dir),
+        (pids) => pids.length === 1,
+      );
+      yield* ofRider("-f", "ControlMaster=no");
+      expect(
+        yield* until(
+          () => bridgesOf(dir),
+          (pids) => pids.length === 0,
+        ).pipe(Effect.timeout("5 seconds")),
+      ).toEqual([]);
+    }),
+  ));
+
+test("a bridge rode over ssh ends when its stdin closes, as the real one does", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, ssh, path, collie } = yield* rig;
+      const route = yield* remoteRoute(ssh, collie, vm, "mk-pc", true);
+      yield* route.collie(["one"]);
+      const rider = Bun.spawn(riderArgv(path, "mk@vm-mk", "exec collie bridge", ssh), {
+        stdin: "pipe",
+        stdout: "ignore",
+        stderr: "ignore",
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(() => rider.kill()));
+      yield* until(
+        () => bridgesOf(dir),
+        (pids) => pids.length === 1,
+      );
+      void rider.stdin.end();
+      expect(
+        yield* until(
+          () => bridgesOf(dir),
+          (pids) => pids.length === 0,
+        ).pipe(Effect.timeout("5 seconds")),
+      ).toEqual([]);
+    }),
+  ));
+
+test("a route's bridges end with it, also when it is stopped while they are open", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, ssh, collie } = yield* rig;
+      const route = yield* remoteRoute(ssh, collie, vm, "mk-pc", true);
+      const opening = yield* Effect.forkChild(
+        Effect.scoped(route.open(() => Effect.void).pipe(Effect.andThen(Effect.never))),
+      );
+      yield* until(
+        () => bridgesOf(dir),
+        (pids) => pids.length > 0,
+      );
+      yield* Fiber.interrupt(opening);
+      expect(
+        yield* until(
+          () => bridgesOf(dir),
+          (pids) => pids.length === 0,
+        ).pipe(Effect.timeout("5 seconds")),
+      ).toEqual([]);
     }),
   ));

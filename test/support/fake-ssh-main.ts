@@ -294,7 +294,11 @@ const main = Effect.gen(function* () {
       stderr: "inherit",
     }),
   );
-  process.exit(yield* session.exitCode);
+  // WARNING: a killed ssh drops its channel, so the far command ends with it rather than outlive the test.
+  for (const signal of ["SIGTERM", "SIGHUP"] as const) {
+    process.once(signal, () => dispatch(session.kill()));
+  }
+  process.exit(yield* session.exitCode.pipe(Effect.orElseSucceed(() => 255)));
 });
 
 const platform = BunChildProcessSpawner.layer.pipe(
