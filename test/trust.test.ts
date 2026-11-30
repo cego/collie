@@ -43,7 +43,15 @@ afterEach(() =>
 );
 
 // WARNING: Shaped as claude actually writes ~/.claude.json.
-const claudeConfig = Effect.fn("test.claudeConfig")(function* (projects: ClaudeProjects) {
+const CODE_MODE_ACCEPTED = {
+  codeModeCaveatsAcceptedV1: true,
+  codeModeAutoModeCaveatAcceptedV1: true,
+};
+
+const claudeConfig = Effect.fn("test.claudeConfig")(function* (
+  projects: ClaudeProjects,
+  settings: YamlMap = {},
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = join(rig.root, ".claude.json");
   yield* fs.writeFileString(
@@ -51,6 +59,7 @@ const claudeConfig = Effect.fn("test.claudeConfig")(function* (projects: ClaudeP
     yield* Schema.encodeEffect(ClaudeConfigJson)({
       installMethod: "native",
       numStartups: 12,
+      ...settings,
       projects,
     }).pipe(Effect.orDie),
   );
@@ -74,10 +83,13 @@ const trust = () => claudeTrust(rig.root, rig.stateDir);
 test("a directory claude has never seen is untrusted; one with the flag is trusted", () =>
   runEffect(
     Effect.gen(function* () {
-      yield* claudeConfig({
-        [rig.projectDir]: { mcpServers: {}, hasTrustDialogAccepted: true },
-        "/somewhere/else": { mcpServers: {} },
-      });
+      yield* claudeConfig(
+        {
+          [rig.projectDir]: { mcpServers: {}, hasTrustDialogAccepted: true },
+          "/somewhere/else": { mcpServers: {} },
+        },
+        CODE_MODE_ACCEPTED,
+      );
 
       expect(yield* trust().state(rig.projectDir)).toBe("trusted");
       expect(yield* trust().state("/somewhere/else")).toBe("untrusted");
@@ -120,6 +132,21 @@ test("granting adds the flag and leaves every other project and setting alone", 
       });
       expect(after.installMethod).toBe("native");
       expect(after.numStartups).toBe(12);
+      expect(yield* trust().state(rig.projectDir)).toBe("trusted");
+    }),
+  ));
+
+test("a trusted directory is not answered until Code Mode's caveats are accepted, and granting accepts them", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const path = yield* claudeConfig({
+        [rig.projectDir]: { mcpServers: {}, hasTrustDialogAccepted: true },
+      });
+      expect(yield* trust().state(rig.projectDir)).toBe("untrusted");
+
+      expect((yield* trust().grant(rig.projectDir)).ok).toBe(true);
+
+      expect(yield* readConfig(path)).toMatchObject(CODE_MODE_ACCEPTED);
       expect(yield* trust().state(rig.projectDir)).toBe("trusted");
     }),
   ));
