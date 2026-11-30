@@ -15,6 +15,7 @@ import {
 } from "../src/task";
 import type { TaskRecord } from "../src/task";
 import { TaskWrites } from "../src/store-writes";
+import { exec } from "./support/command";
 import { runEffect } from "./support/effect";
 import { recordsAt } from "./support/records";
 import { stopHost, until } from "./support/host";
@@ -323,7 +324,7 @@ test("a queued Task takes one first Run on its chosen checkout, and its card lea
     (world) =>
       Effect.gen(function* () {
         const checkout = `${world.project}-chosen`;
-        yield* Effect.sync(() => Bun.spawnSync(["git", "init", "-q", checkout]));
+        yield* exec(["git", "init", "-q", checkout]);
         const id = yield* created(world, "Ship the duplicate refunds notice");
         const door = yield* frontDoor(socketOf(world.state));
         const started = yield* door.start({
