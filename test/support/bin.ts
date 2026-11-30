@@ -60,6 +60,11 @@ export const loggedGit = (dir: string, log: string) =>
     );
   });
 
+export const inProcessForgeShims = new Map<
+  string,
+  { readonly forge: "gitlab" | "github"; readonly file: string }
+>();
+
 export class FakeBin {
   private constructor(
     readonly dir: string,
@@ -83,6 +88,7 @@ export class FakeBin {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const file = path.join(this.dir, name);
+        inProcessForgeShims.delete(file);
         const staged = `${file}.${process.pid}.${++this.writes}.tmp`;
         yield* fs.writeFileString(staged, `#!/bin/sh\n${script}\n`);
         yield* fs.chmod(staged, 0o755);

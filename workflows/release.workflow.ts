@@ -38,7 +38,7 @@ import {
   waitsOnApproval,
 } from "collie";
 import type { ParkCause, Finding, JobLink, OpenComment, ReviewStanding } from "collie";
-import { Effect, Option, Schema } from "effect";
+import { Config, Duration, Effect, Option, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
 import * as DurableDeferred from "effect/workflow/DurableDeferred";
 import { connection } from "./connections.ts";
@@ -259,7 +259,10 @@ const SHARE_SETTINGS = {
 
 const ROUNDS = 4;
 const MERGE_ATTEMPTS = 3;
-const MERGE_SPACING = "10 seconds";
+const MERGE_SPACING = Config.Duration("COLLIE_RELEASE_MERGE_SPACING").pipe(
+  Config.withDefault(Duration.seconds(10)),
+  Effect.orDie,
+);
 const Unheld = Schema.TaggedStruct("Unheld", { standing: ReviewStandingSchema });
 
 const checkingOut = step({
@@ -1867,7 +1870,7 @@ export default defineWorkflow({
                       "forge-unavailable",
                     );
                   }
-                  yield* Effect.sleep(MERGE_SPACING);
+                  yield* Effect.sleep(yield* MERGE_SPACING);
                 }
               }),
             }),
