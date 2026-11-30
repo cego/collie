@@ -5,6 +5,7 @@ import type { Scope } from "effect";
 import {
   Config,
   ConfigProvider,
+  Console,
   Effect,
   FileSystem,
   Option,
@@ -21,7 +22,7 @@ import { runEffect, suiteEnv } from "./effect";
 import { serveFakeHc } from "./fake-hc";
 import type { FakeHc } from "./fake-hc";
 import { armTripwire, untripped } from "./herdr-tripwire";
-import { fixtures, root, stopHost, until } from "./host";
+import { fixtures, hostLogTail, root, stopHost, until } from "./host";
 import { answering } from "./forwarding";
 import { marked } from "./sweep";
 import { testBunfig } from "./packages";
@@ -253,6 +254,12 @@ export const proves = <A, E>(
         Effect.tap(() => (modelOff ? neverModelled(world) : Effect.void)),
         Effect.tap(() => untripped(fakes.tripwire)),
         Effect.scoped,
+        // WARNING: a test stopped at its timeout says where its host was, before the directory goes.
+        Effect.onInterrupt(() =>
+          Effect.flatMap(hostLogTail(world.state), (lines) =>
+            lines.length === 0 ? Effect.void : Console.error(Arr.join(lines, "\n")),
+          ),
+        ),
         Effect.provide(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({

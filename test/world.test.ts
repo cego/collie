@@ -1,7 +1,8 @@
+import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Option from "effect/Option";
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { Effect, FileSystem, Path } from "effect";
 import { runEffect } from "./support/effect";
 import { collie, proves } from "./support/world";
@@ -196,4 +197,40 @@ test("a world still running when its test ends is stopped, and gives back the en
       expect(Bun.env.HC_SOCKET).toBe(before);
       expect(yield* fs.exists(dir)).toBe(false);
     }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("a world stopped at its test's end says the end of its host's log", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const said = spyOn(console, "error");
+      yield* Effect.addFinalizer(() => Effect.sync(() => said.mockRestore()));
+      const started = Promise.withResolvers<void>();
+      const left = proves(
+        "collie-world-log-",
+        (world) =>
+          FileSystem.FileSystem.pipe(
+            Effect.flatMap((fs) =>
+              fs.writeFileString(`${world.state}/host.log`, "the host's last word\n"),
+            ),
+            Effect.orDie,
+            Effect.andThen(Effect.sync(() => started.resolve())),
+            Effect.andThen(Effect.never),
+          ),
+        [],
+      );
+      yield* Effect.promise(() => started.promise);
+      yield* Effect.promise(stopLeftover);
+      yield* Effect.promise(() =>
+        left.then(
+          () => undefined,
+          () => undefined,
+        ),
+      );
+      expect(
+        Arr.join(
+          Arr.map(said.mock.calls, (call) => Arr.join(call, " ")),
+          "\n",
+        ),
+      ).toContain("the host's last word");
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   ));
