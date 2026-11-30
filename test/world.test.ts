@@ -6,7 +6,8 @@ import { expect, spyOn, test } from "bun:test";
 import { Effect, FileSystem, Path } from "effect";
 import { runEffect } from "./support/effect";
 import { collie, proves } from "./support/world";
-import { stopHost, until } from "./support/host";
+import { marked } from "./support/sweep";
+import { root, stopHost, until } from "./support/host";
 import { stopLeftover } from "./support/running";
 import { platformLayer } from "../src/platform";
 
@@ -234,3 +235,33 @@ test("a world stopped at its test's end says the end of its host's log", () =>
       ).toContain("the host's last word");
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   ));
+
+// WARNING: the process markers read Linux /proc.
+test.skipIf(process.platform !== "linux")(
+  "a host started just before a world ends has ended first, and leaves nothing behind",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const state = yield* Effect.promise(() =>
+          proves(
+            "collie-world-starting-",
+            (world) =>
+              Effect.sync(() => {
+                Bun.spawn([process.execPath, `${root}src/main.ts`, "host", "--dir", world.state], {
+                  env: { ...process.env, COLLIE_STATE_DIR: world.state },
+                  stdin: "ignore",
+                  stdout: "ignore",
+                  stderr: "ignore",
+                });
+                return world.state;
+              }),
+            [],
+          ),
+        );
+        expect(marked(Bun.env.COLLIE_TEST_ROOT ?? "", { COLLIE_STATE_DIR: state })).toEqual([]);
+        expect(yield* fs.exists(path.dirname(state))).toBe(false);
+      }),
+    ),
+);
