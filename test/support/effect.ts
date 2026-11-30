@@ -32,9 +32,6 @@ export const suiteEnv = Config.all({
   COLLIE_HOST_STOP_GRACE: Config.String("COLLIE_HOST_STOP_GRACE").pipe(
     Config.withDefault("100 millis"),
   ),
-  COLLIE_HOST_LOG_FLUSH: Config.String("COLLIE_HOST_LOG_FLUSH").pipe(
-    Config.withDefault("10 millis"),
-  ),
   BUN_INSTALL_CACHE_DIR: Config.String("BUN_INSTALL_CACHE_DIR").pipe(Config.withDefault("")),
   COLLIE_TEST_FAKE_FORGE: Config.String("COLLIE_TEST_FAKE_FORGE").pipe(Config.withDefault("")),
   COLLIE_TEST_STARTS: Config.String("COLLIE_TEST_STARTS").pipe(Config.withDefault("")),

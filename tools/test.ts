@@ -99,6 +99,7 @@ const cachedBinary = <E, R>(
         .rename(staging, cached)
         .pipe(Effect.catch(() => fs.remove(staging).pipe(Effect.ignore)));
     }
+    yield* fs.makeDirectory(out, { recursive: true });
     yield* fs.remove(dest).pipe(Effect.ignore);
     yield* fs.symlink(cached, dest).pipe(Effect.catch(() => fs.copyFile(cached, dest)));
     return 0;
