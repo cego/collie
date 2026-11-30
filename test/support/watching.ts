@@ -118,7 +118,12 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
       ),
       Layer.provideMerge(inProcessForgeSpawner),
       Layer.provideMerge(
-        ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ COLLIE_FORGE_API: forge.api })),
+        ConfigProvider.layerAdd(
+          ConfigProvider.fromUnknown({
+            COLLIE_FORGE_API: forge.api,
+            COLLIE_TEST_FAST_SQLITE: "true",
+          }),
+        ),
       ),
     );
 

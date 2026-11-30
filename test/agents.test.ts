@@ -284,7 +284,12 @@ const runEffect = <A, E>(effect: Effect.Effect<A, E, PlatformServices | RunRecor
         Effect.tap((served) => Effect.sync(() => (core = served))),
         Effect.andThen(effect),
       ),
-    ).pipe(overHost(() => dir)),
+    ).pipe(
+      overHost(() => dir),
+      Effect.provide(
+        ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ COLLIE_TEST_FAST_SQLITE: "true" })),
+      ),
+    ),
   );
 
 const session = <A, E>(

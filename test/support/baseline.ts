@@ -12,7 +12,7 @@ import { pipe } from "effect/Function";
 import * as Rec from "effect/Record";
 import * as Struct from "effect/Struct";
 import type { ChildProcessSpawner } from "effect/process";
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, test } from "bun:test";
 import { hostname } from "node:os";
 import type { Context, Duration } from "effect";
 import {
@@ -159,7 +159,14 @@ let rig: Rig;
 let dir: string;
 
 const runEffect = <A, E>(effect: Effect.Effect<A, E, PlatformServices | Records | Scope.Scope>) =>
-  runShared(effect.pipe(overHost(() => dir)));
+  runShared(
+    effect.pipe(
+      overHost(() => dir),
+      Effect.provide(
+        ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ COLLIE_TEST_FAST_SQLITE: "true" })),
+      ),
+    ),
+  );
 
 let forgeApi = "";
 const forgeFaces = new Map<
@@ -198,13 +205,12 @@ let runningChildren: {
 } | null = null;
 let childRuns = new Map<string, ChildRunning>();
 let renamed = false;
+let unrelatedDir = "";
 let slack = fakeSlack();
 
 const idOf = (name: Shipped) => (renamed ? UNRELATED[name] : name);
 const shipped = (name: Shipped) =>
-  renamed
-    ? `${rig.root}/user/workflows/${idOf(name)}.workflow.ts`
-    : `${ROOT}workflows/${name}.workflow.ts`;
+  renamed ? `${unrelatedDir}/${idOf(name)}.workflow.ts` : `${ROOT}workflows/${name}.workflow.ts`;
 
 const scenarios: Array<{
   readonly name: string;
@@ -349,6 +355,7 @@ const session = <A, E>(
                 COLLIE_FORGE_API: forgeApi,
                 COLLIE_ROOT: ROOT,
                 COLLIE_RELEASE_MERGE_SPACING: "1 millis",
+                COLLIE_TEST_FAST_SQLITE: "true",
               }),
             ),
           ),
@@ -26637,12 +26644,6 @@ const withForges = (body: () => Promise<void>) =>
           mrs: [],
         });
       }
-      forgeApi = yield* serveForges(
-        ...Arr.map(["gitlab", "github"] as const, (name) => ({
-          forge: name,
-          face: (input: string, init?: RequestInit) => forgeFaces.get(name)!.face(input, init),
-        })),
-      );
       yield* Effect.promise(body);
     }),
   );
@@ -26665,6 +26666,50 @@ export const scenarioNames = () => Arr.map(scenarios, (one) => one.name);
 
 export const register = (pass: "shipped" | "unrelated", share: number) => {
   const mine = new Set(split(scenarioNames(), SHARES)[share]);
+  let fileScope: Scope.Closeable | null = null;
+  beforeAll(() =>
+    runShared(
+      Effect.gen(function* () {
+        fileScope = yield* Scope.make();
+        forgeApi = yield* serveForges(
+          ...Arr.map(["gitlab", "github"] as const, (name) => ({
+            forge: name,
+            face: (input: string, init?: RequestInit) => forgeFaces.get(name)!.face(input, init),
+          })),
+        ).pipe(Scope.provide(fileScope));
+        if (pass === "unrelated") {
+          const fs = yield* FileSystem.FileSystem;
+          unrelatedDir = yield* fs
+            .makeTempDirectoryScoped({ prefix: "collie-unrelated-" })
+            .pipe(Scope.provide(fileScope));
+          for (const [name, id] of Rec.toEntries(UNRELATED)) {
+            yield* fs.writeFileString(
+              `${unrelatedDir}/${id}.workflow.ts`,
+              Arr.join(
+                [
+                  `import shipped from "${ROOT}workflows/${name}.workflow.ts";`,
+                  `import { defineWorkflow } from "collie";`,
+                  `export default defineWorkflow({`,
+                  `  ...shipped,`,
+                  `  id: "${id}",`,
+                  `  title: "${id}",`,
+                  `  description: "The shipped ${name}, saved under an id of its own.",`,
+                  `});`,
+                  "",
+                ],
+                "\n",
+              ),
+            );
+          }
+        }
+      }),
+    ),
+  );
+  afterAll(() =>
+    runShared(
+      Effect.suspend(() => (fileScope === null ? Effect.void : Scope.close(fileScope, Exit.void))),
+    ),
+  );
   beforeEach(() =>
     runEffect(
       Effect.gen(function* () {
@@ -26673,7 +26718,6 @@ export const register = (pass: "shipped" | "unrelated", share: number) => {
         slack = fakeSlack();
         const fs = yield* FileSystem.FileSystem;
         dir = `${rig.root}/host`;
-        forgeApi = "";
         started = [];
         failing = new Set();
         modules = new Map();
@@ -26688,25 +26732,6 @@ export const register = (pass: "shipped" | "unrelated", share: number) => {
         yield* fs.makeDirectory(rig.projectDir, { recursive: true });
         yield* installFakeSkills(rig.root);
         yield* fs.makeDirectory(`${rig.root}/user/workflows`, { recursive: true });
-        for (const [name, id] of Rec.toEntries(UNRELATED)) {
-          yield* fs.writeFileString(
-            `${rig.root}/user/workflows/${id}.workflow.ts`,
-            Arr.join(
-              [
-                `import shipped from "${ROOT}workflows/${name}.workflow.ts";`,
-                `import { defineWorkflow } from "collie";`,
-                `export default defineWorkflow({`,
-                `  ...shipped,`,
-                `  id: "${id}",`,
-                `  title: "${id}",`,
-                `  description: "The shipped ${name}, saved under an id of its own.",`,
-                `});`,
-                "",
-              ],
-              "\n",
-            ),
-          );
-        }
       }),
     ),
   );
