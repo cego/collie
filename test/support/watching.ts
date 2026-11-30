@@ -27,7 +27,7 @@ import { agentsLayer } from "../../src/agents";
 import { Registry, foundationLayer, registryLayer } from "../../src/engine";
 import type { Generation, HostServices } from "../../src/engine";
 import { Store } from "../../src/store";
-import { STOP } from "../../src/controls";
+import { HOLD, STOP } from "../../src/controls";
 import { Host } from "../../src/sdk";
 import { buildBoard } from "../../src/board";
 import { FrontDoorRpcs, mrId } from "../../src/board-model";
@@ -140,7 +140,7 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
           return false;
         }
         const view = yield* registry.view(run);
-        return !(view?.controls ?? []).includes(STOP);
+        return !Arr.some(view?.controls ?? [], (control) => control === HOLD || control === STOP);
       }).pipe(Effect.provideContext(hosted));
     const platform = yield* Effect.context<PlatformServices>();
     const panels: MrPanels = new Map();

@@ -29,6 +29,7 @@ import {
   importRunRecords,
 } from "./records-import";
 import { StoreWrites } from "./store-writes";
+import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
 import { RUN_RECORDS_MIGRATION } from "./run-records";
 import { importMrStates } from "./merge-requests";
@@ -1290,11 +1291,15 @@ function makeStore(stateDir: string | undefined) {
           Effect.map((rows) => rows.length > 0),
           Effect.orDie,
         ),
+      // WARNING: asked in the write itself: a Hold or Stop landing after a round's last check still beats its answer.
       observe: (run, name, observed) =>
-        sql`UPDATE collie_watches SET observed = ${observedText(observed)} WHERE run = ${run} AND name = ${name}`.pipe(
-          Effect.asVoid,
-          Effect.orDie,
-        ),
+        sql`
+          UPDATE collie_watches SET observed = ${observedText(observed)}
+          WHERE run = ${run} AND name = ${name} AND NOT EXISTS (
+            SELECT 1 FROM collie_controls
+            WHERE run = ${run} AND key = '' AND control IN (${HOLD}, ${STOP})
+          )
+        `.pipe(Effect.asVoid, Effect.orDie),
       wake: (run, name, woke) =>
         sql<{ readonly run: string }>`
           UPDATE collie_watches SET woke = ${wokeText(woke)}
