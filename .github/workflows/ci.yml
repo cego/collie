@@ -102,13 +102,11 @@ jobs:
 
   desktop-clippy:
     runs-on: ubuntu-latest
-    env:
-      RUSTFLAGS: -C link-arg=-fuse-ld=mold
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: true
-      - run: sudo apt-get update && sudo apt-get install -y mold libxkbcommon-dev libwayland-dev libclang-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libclang-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
@@ -126,8 +124,7 @@ jobs:
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           workspaces: desktop
-          shared-key: desktop-clippy
-          cache-workspace-crates: true
+          shared-key: desktop
       - run: cargo fmt --all --check
         working-directory: desktop
       - run: cargo clippy --workspace --all-targets -- -D warnings
@@ -139,13 +136,12 @@ jobs:
     runs-on: ubuntu-latest
     env:
       VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
-      RUSTFLAGS: -C link-arg=-fuse-ld=mold
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: true
       # The terminal's wide-glyph test exercises a real system CJK fallback.
-      - run: sudo apt-get update && sudo apt-get install -y mold libxkbcommon-dev libwayland-dev mesa-vulkan-drivers libclang-dev fontconfig fonts-noto-cjk libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
+      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev mesa-vulkan-drivers libclang-dev fontconfig fonts-noto-cjk libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
@@ -163,7 +159,6 @@ jobs:
         with:
           workspaces: desktop
           shared-key: desktop
-          cache-workspace-crates: true
       # protocol/tests/core.rs starts Desktop's main process under Bun.
       - run: cargo test --workspace
         working-directory: desktop
