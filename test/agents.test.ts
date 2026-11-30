@@ -3565,7 +3565,15 @@ const claudeJson = () => `${rig.root}/.claude.json`;
 const claudeKnows = (projects: Record<string, { readonly hasTrustDialogAccepted: boolean }>) =>
   FileSystem.FileSystem.pipe(
     Effect.flatMap((fs) =>
-      fs.writeFileString(claudeJson(), stringifyJson({ numStartups: 3, projects })),
+      fs.writeFileString(
+        claudeJson(),
+        stringifyJson({
+          numStartups: 3,
+          codeModeCaveatsAcceptedV1: true,
+          codeModeAutoModeCaveatAcceptedV1: true,
+          projects,
+        }),
+      ),
     ),
   );
 

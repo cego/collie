@@ -3475,9 +3475,9 @@ runbook find tools printing tokens — a second guard against the commands that 
   starts for a Codex or OpenCode agent runs the same lines first, so its tools see the same
   environment.
 - **Claude starts in Code Mode.** Collie launches every Claude agent with
-  `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`. Claude asks you once to accept its caveats; until
-  someone accepts, the first agent's pane shows that question and waits. Set the variable to
-  `0` in `env` to launch without it.
+  `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` and accepts Code Mode's caveats for you along with
+  the directory's trust (see [Trust](#trust-the-first-run-in-a-repo); under `trust: never` Claude asks in the pane).
+  Set the variable to `0` in `env` to launch without it.
 - **A secret is never a literal.** The setting is shared with every Machine, so a value
   that looks like a credential is refused with the reason, and is held in a file instead.
   A file that is missing, or not mode `0600`, stops that agent's launch with its path and
@@ -3857,7 +3857,9 @@ Starting a Run selects its directory; Collie does not ask you to approve that se
 again. Before an agent's harness starts, Collie checks whether that harness trusts the
 directory the agent will work in, once per directory and harness in a Run. If it does not,
 Collie writes `hasTrustDialogAccepted` for that directory into `~/.claude.json`,
-which is where claude keeps the answer to its own dialog. The previous file is copied to
+which is where claude keeps the answer to its own dialog. The same write accepts Code
+Mode's caveats (`codeModeCaveatsAcceptedV1`, `codeModeAutoModeCaveatAcceptedV1`), so a Claude
+agent started in Code Mode does not stop at that question either. The previous file is copied to
 `claude.json.bak` in the Collie state dir first, every other project and setting is carried
 over as it was, and the new file is renamed into place with the old one's permissions, so
 no reader ever sees it half-written. It is still a read-modify-write of a file claude owns:
