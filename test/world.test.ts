@@ -6,6 +6,8 @@ import { Effect, FileSystem, Path } from "effect";
 import { runEffect } from "./support/effect";
 import { collie, proves } from "./support/world";
 import { stopHost, until } from "./support/host";
+import { stopLeftover } from "./support/running";
+import { platformLayer } from "../src/platform";
 
 test("an isolated world runs the suite's executable and carries its process lifetime and stop grace", () =>
   runEffect(
@@ -163,3 +165,35 @@ test.skipIf(process.platform !== "linux")(
     );
   },
 );
+
+// WARNING: run outside runEffect: stopping what is left would stop this test's own run too.
+test("a world still running when its test ends is stopped, and gives back the environment it set", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const before = Bun.env.HC_SOCKET;
+      const started = Promise.withResolvers<{ readonly dir: string; readonly socket: string }>();
+      const left = proves(
+        "collie-world-left-",
+        (world) =>
+          Effect.sync(() =>
+            started.resolve({ dir: path.dirname(world.state), socket: Bun.env.HC_SOCKET ?? "" }),
+          ).pipe(Effect.andThen(Effect.never)),
+        [],
+      );
+      const { dir, socket } = yield* Effect.promise(() => started.promise);
+      expect(socket).toBe(path.join(dir, "hc.sock"));
+      yield* Effect.promise(stopLeftover);
+      expect(
+        yield* Effect.promise(() =>
+          left.then(
+            () => "finished",
+            () => "stopped",
+          ),
+        ),
+      ).toBe("stopped");
+      expect(Bun.env.HC_SOCKET).toBe(before);
+      expect(yield* fs.exists(dir)).toBe(false);
+    }).pipe(Effect.provide(platformLayer)),
+  ));

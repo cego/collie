@@ -11,6 +11,7 @@ import { ConnectionDeadline } from "../../src/connections";
 import { ServerStartDeadline } from "../../src/compactors";
 import { TestClock } from "effect/testing";
 import { GIT_QUIET } from "./git-quiet";
+import { tracked } from "./running";
 
 const runtime = ManagedRuntime.make(platformLayer);
 
@@ -23,7 +24,9 @@ export const memoryRecords = recordsLayer.pipe(
 export function runEffect<A, E>(
   effect: Effect.Effect<A, E, PlatformServices | Records | Scope.Scope>,
 ) {
-  return runtime.runPromise(Effect.scoped(Effect.provide(effect, memoryRecords)));
+  return tracked((signal) =>
+    runtime.runPromise(Effect.scoped(Effect.provide(effect, memoryRecords)), { signal }),
+  );
 }
 
 export const suiteEnv = Config.all({
