@@ -10252,7 +10252,7 @@ test("a session's start-up lists each part its harness exposes, with its size, a
   ));
 
 const claudeRequest = (id: string, at: string, output: number) =>
-  JSON.stringify({
+  stringifyJson({
     type: "assistant",
     sessionId: "c9",
     timestamp: at,
