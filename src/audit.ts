@@ -2,8 +2,7 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
-import { Effect, FileSystem, Duration, Schema, flow, Result } from "effect";
-import { holdLock } from "./lock";
+import { Effect, FileSystem, Schema, Semaphore, flow, Result } from "effect";
 import { FrontDoor, RequestConflict, Where } from "./board-model";
 import { voiceOf } from "./proposals";
 import type { Voice } from "./proposals";
@@ -227,6 +226,9 @@ const recorded = Effect.fn("Audit.recorded")(function* <A, I extends Schema.Json
   return value;
 });
 
+// WARNING: only the host acts on a request, so a claim held in this process keeps out every copy, and leaves no file behind.
+const claims = new Map<string, { readonly claim: Semaphore.Semaphore; holders: number }>();
+
 // WARNING: the claim is taken before the audit is read, so copies of one request arriving together act once.
 export const once = Effect.fn("Audit.once")(function* <A, I extends Schema.Json, E, R>(
   runDir: string,
@@ -244,16 +246,21 @@ export const once = Effect.fn("Audit.once")(function* <A, I extends Schema.Json,
   },
   act: Effect.Effect<A, E, R>,
 ) {
-  const claim = `${runDir}/claim-${Str.replaceAll(/[^A-Za-z0-9._-]/g, "_")(line.request)}.lock`;
-  return yield* holdLock(
-    claim,
-    Effect.fail(
-      new RequestConflict({
-        request: line.request,
-        reason: `request "${line.request}" is still being acted on`,
+  const key = `${runDir}\n${line.request}`;
+  return yield* Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const held = claims.get(key) ?? { claim: Semaphore.makeUnsafe(1), holders: 0 };
+      held.holders++;
+      claims.set(key, held);
+      return held;
+    }),
+    (held) => held.claim.withPermits(1)(Effect.suspend(() => recorded(runDir, line, act))),
+    (held) =>
+      Effect.sync(() => {
+        held.holders--;
+        if (held.holders === 0) {
+          claims.delete(key);
+        }
       }),
-    ),
-    Effect.suspend(() => recorded(runDir, line, act)),
-    Duration.seconds(30),
   );
 });
