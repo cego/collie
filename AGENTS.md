@@ -43,7 +43,7 @@ here are in [`src/README.md`](src/README.md).
 - **Board** → [`docs/using.md`](docs/using.md#the-control-plane),
   [ADR-0009](docs/adr/0009-the-collie-tab-is-the-herds.md), [ADR-0013](docs/adr/0013-the-board-is-cards-of-tasks.md)
   (supersedes [ADR-0005](docs/adr/0005-collie-tab-is-an-application.md) on what it draws),
-  `src/board-model.ts`, `src/board.ts`, `src/ui/Board.tsx`, `src/ui/Drawer.tsx`; the Home's board and chat
+  `src/board-model.ts`, `src/board.ts`, the Home's board and chat
   terminals: `keepTerminals` in `src/side-jobs.ts`, `test/board-chat-terminals.test.ts`.
 - **Agent to agent, agent reports** → [ADR-0058](docs/adr/0058-an-agent-speaks-to-another-as-itself.md),
   `src/harness.ts`, `src/tools.ts`, `asksRun` in `src/lifecycle.ts`, `src/dispatcher.ts`, `src/handoff.ts`,

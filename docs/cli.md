@@ -868,13 +868,12 @@ nothing in the `fallbacks` chain had room, the work stays on its preferred agent
 
 ```sh
 collie --json board
-collie board --draw
+collie board
 ```
 
-`--draw` draws the board itself in the terminal it runs in: what the host's `collie-board`
-core terminal runs, and a start made from it is placed as one from the Home. Without it, the first snapshot of the board the host serves
-([ADR-0038](adr/0038-the-host-builds-and-serves-the-board.md)): every Task on this Herd's
-board, in the order the Home draws them: **Needs you**, **Ready to ship** (only the shipping
+`collie board` prints the board the host serves
+([ADR-0038](adr/0038-the-host-builds-and-serves-the-board.md)): every Task on this Herd'severy Task on this Herd's
+board, in the order Desktop draws them: **Needs you**, **Ready to ship** (only the shipping
 go remains), **Waiting on you** (ended work still owed), **Working** (`active` and `quiet`),
 and **Finished** (landed), and inside each whatever changed last first. `state: blocked` puts a Task in Needs you unless its declared shipping Go still holds,
 and it means one of two things: a `decision` to answer, or an agent waiting for you in its
@@ -1437,7 +1436,7 @@ This is not a [Delivery](../CONTEXT.md), which is one message to one agent; `run
 deliveries` is that.
 
 The board records the same thing: **Mark merged** and **Mark abandoned** in a finished
-Task's drawer, with its merge request as the reference. See
+Task's record, with its merge request as the reference. See
 [the Control Plane](using.md#the-control-plane).
 
 `--ref` names the merge request the disposition is about, in any form Collie reads one: a
@@ -1515,8 +1514,7 @@ what only you know. What you pass wins where both have an answer.
 Everything is decided again when you invoke one. The declaration is re-read from the code
 as it is now, its eligibility is asked about the facts as they are now, and the arguments
 are decoded by the workflow it starts — so an offer edited away, one whose facts have
-moved and arguments the child will not take each start nothing at all. The board's keys
-carry the same offer ids into the same operation, so both doors refuse in the same words.
+moved and arguments the child will not take each start nothing at all. Desktop's actions carry the same offer ids into the same operation, so both doors refuse in the same words.
 
 Once somebody has recorded what became of the work, its follow-ups are no longer offered.
 Actions are given that fact and decide for themselves: looking at what was merged is still
@@ -1876,7 +1874,7 @@ reminder once, using its latest outcome, including an Output corrected by the ex
 Rechecks record their result, build, and backoff. An automatic resume records a claim and its
 outcome under one `recoveryId`; the report counts a completed resume once. A false recovery
 counts as a resume, but contributes no successful recovery time. `run show` and the card
-retain the latest recovery actions after the park clears; the drawer lists the latest 20.
+retain the latest recovery actions after the park clears; the record lists the latest 20.
 Plain `run show`, chat's Run details, and Desktop's card and Run record show the park cause,
 kind, and recovery actions too. Desktop cards show the latest two actions; the record shows the latest 20.
 A context sample is recorded as a
@@ -2569,7 +2567,7 @@ collie settings set <key> <value> [--request-id <id>]
 ```
 
 `list` prints every one of Collie's settings as this Machine has it, with its default.
-`set` sets one through the host, refused as the TUI's Settings refuses it; an empty value
+`set` sets one through the host, refused as Desktop's Settings refuses it; an empty value
 unsets it. It is an edit made now, so a Desktop that shares settings with its Flock gives it
 to every Machine: the latest edit of a key wins
 ([ADR-0043](adr/0043-a-shared-setting-is-its-latest-edit.md)). Remembered answers and
@@ -3346,7 +3344,7 @@ terminal address as `core` and `pane`, with its agent name. A Run with no live c
 is refused; no workspace or old controller is opened; `setSettings`, which writes the Flock's settings into
 the Machine's `config.json`, each with its own edit's time and only where that is later than
 the Machine's own last edit of the key, records when each was set in `settings-set.json`
-and, when Desktop asks, that a Desktop gave them, and refuses the whole batch over any value the TUI's Settings
+and, when Desktop asks, that a Desktop gave them, and refuses the whole batch over any value `parseSetting` refuses,
 would refuse ([ADR-0043](adr/0043-a-shared-setting-is-its-latest-edit.md)); `settings`
 reads them back, each with when it was set; `sharedDefinitions`, which reads the user
 Layer's shared definitions, each with its bytes in base64 (null for a removal) and the time of its
@@ -3376,7 +3374,7 @@ it has written its Output, and `mrs`, each merge request of its Task with its st
 it is ready at and what it waits on. `run show`, `run wait` and chat read it; `null` is a Run the host
 does not have.
 
-`runDetail` streams one Run's details while a drawer is open — intent, plan, review,
+`runDetail` streams one Run's details while a record is open — intent, plan, review,
 log tail, verifications, metrics, steering cards, the files it kept as evidence, its diff
 and its merge request — current first, then again whenever they change. The diff is the
 Run's branch against its merge base with the default branch, per file: the checkout as it

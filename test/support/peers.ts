@@ -4,10 +4,9 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
-import solidPlugin from "@opentui/solid/bun-plugin";
 import manifest from "../../package.json";
 import type { PlatformServices } from "../../src/platform";
-import { Config, Effect, FileSystem, Schema, flow, Result } from "effect";
+import { Effect, FileSystem, Schema, flow, Result } from "effect";
 import type { Scope } from "effect";
 import { exec } from "./command";
 import { suiteEnv } from "./effect";
@@ -175,17 +174,13 @@ export const releaseBinary = Effect.fn("PeerTest.releaseBinary")(function* (
   file: string,
   version: string,
 ) {
-  const musl = (yield* Config.String("OPENTUI_LIBC").pipe(Config.withDefault(""))) === "musl";
   const built = yield* Effect.promise(() =>
     Bun.build({
       // WARNING: A release carries the host door's Worker entry, as tools/build.ts builds it.
       entrypoints: [`${root}src/main.ts`, `${root}src/door.ts`],
       target: "bun",
-      // WARNING: As tools/build.ts pins it: only this libc's renderer package must be installed.
-      define: { "process.env.OPENTUI_LIBC": musl ? '"musl"' : '"glibc"' },
       format: "esm",
       plugins: [
-        solidPlugin,
         {
           name: "peer-release",
           setup(builder) {

@@ -342,7 +342,7 @@ handler, so the CLI and the agent's tool wait alike. The reading is `src/memory.
 taken with `memory_hold` fresh at the start and every 15 seconds after. While it waits, a
 start keeps a `memory-wait` control over its Run naming what waits, its sentence,
 when it began, when it last read the Machine and, for an agent's verify, that agent. The
-board, the drawer, `collie run show` and `collie_run` read the oldest one through
+board, the record, `collie run show` and `collie_run` read the oldest one through
 `memoryWaitOf`, a card reading those of every Run it shows, and an agent's Output budget
 does not run while one names it (`holdsBudgetOf`). A wait not read again for three periods
 was left by a host that died, and is not read. Each start passes its Run's stop control to
@@ -806,8 +806,8 @@ core's backlog. Core's CLOSE ends the terminal with its reason and exit code.
 ### Settings shared across a Flock
 
 Collie's settings are one list, `src/settings.ts`: each key with its kind, its choices, its
-default and what it refuses. It is pure, so Desktop's view bundles it, and the TUI's
-Settings, its `SetDefault` and the host's `setSettings` all decide through `parseSetting`.
+default and what it refuses. It is pure, so Desktop's view bundles it, and Desktop's
+Settings and the host's `setSettings` decide through `parseSetting`.
 Every write of one goes through `setSetting` in `src/config.ts`, which records the time in
 `settings-set.json` beside `config.json`; a value written before anything recorded one is
 dated by the file's own time.
@@ -851,8 +851,8 @@ admission reads it
 ### Settings shared across a Flock
 
 Collie's settings are one list, `src/settings.ts`: each key with its kind, its choices, its
-default and what it refuses. It is pure, so Desktop's view bundles it, and the TUI's
-Settings, its `SetDefault` and the host's `setSettings` all decide through `parseSetting`.
+default and what it refuses. It is pure, so Desktop's view bundles it, and Desktop's
+Settings and the host's `setSettings` decide through `parseSetting`.
 Every write of one goes through `setSetting` in `src/config.ts`, which records the time in
 `settings-set.json` beside `config.json`; a value written before anything recorded one is
 dated by the file's own time.
@@ -864,7 +864,7 @@ each key whose edit is later than the one it holds (`takeFrom` in
 `desktop/src/shared/flock-settings.ts`), and gives the Machine what it lacks with
 `setSettings`, which the host writes only where that edit is later than its own. It asks
 even with nothing to give, since that is what tells the host a Desktop shares its settings,
-which its TUI then says. It takes no value `parseShared` refuses, and never `gitlab_host`,
+which it then says. It takes no value `parseShared` refuses, and never `gitlab_host`,
 whose token Desktop holds. A Machine's reply is taken into the settings as they are by then
 (`flockSync`), so an edit made during a sync survives, and an edit taken from one Machine
 goes on to every other connected one. Opening Settings syncs every connected Machine too.
@@ -1425,7 +1425,7 @@ one entry per agent, whatever its Run or role, so a panel's seats and every Run 
 from the same place are all there. The register is `collie_agents` in `host.db`, written
 only by the host when it launches an agent
 ([ADR-draft-collies-own-records-live-in-the-hosts-database](adr/draft-collies-own-records-live-in-the-hosts-database.md)):
-other processes, `collie doctor` and the board's Enter among them, read it through the
+other processes, `collie doctor` and the board's actions among them, read it through the
 host's `registered` request, and the first host on a state directory imports every
 `agents/<register>.json` once and leaves the files in place. Registering an agent drops the entries registered before
 its launch listed core's agents that the listing did not have; one registered since is kept,
@@ -1499,15 +1499,13 @@ written only by the host and read by other processes through its `proposals` and
 `proposal` requests; the first host on a state directory imports each
 `herd/<herdKey>/proposals.jsonl` once and leaves the file in place.
 
-The **Home** is two core terminals the Machine's host keeps: `collie-board`, which runs `collie board --draw`, and `collie-chat`,
-which runs the chat's harness. `keepTerminals` in `src/side-jobs.ts` starts each that core
-does not list as live, once when the host starts and again on every tick of
+The **Home** is one core terminal the Machine's host keeps: `collie-chat`, which runs the chat's harness. `keepTerminals` in `src/side-jobs.ts` starts it when core does not list it as live, once when the host starts and again on every tick of
 `terminalsEnded`, core's event stream, so one that ends — a crash, a rebuilt binary, a
 human quitting it — is started again under the same name, with `no_parent`, so it is no
 other terminal's child. Chat starts on a new session each time, with the harness
 `chat_harness` names then. There is no layout, record or proof: a name core lists as live
-is the terminal. Both need core answering and a Herd;
-without either, the host logs a warning and keeps going. A start drawn on the board runs
+is the terminal. It needs core answering and a Herd;
+without either, the host logs a warning and keeps going. A start from the board runs
 with the Herd's directory as its cwd, and that is what places it
 ([ADR-0033](adr/0033-a-run-started-from-the-home-is-placed-not-asked.md)).
 
@@ -1697,7 +1695,7 @@ oxlint's default `correctness` category, so the default rules it does not list a
 name at their old `warn`. The vendored anti-slop plugin in `tools/oxlint/anti-slop/` stays
 for the six rules the preset has no counterpart for. A preset rule the code cannot pass is
 kept off in one of two lists, both re-applied by a last override for every file: `unfit`
-holds the ones that misread Effect or Solid, each with its reason, and `migrating` the
+holds the ones that misread Effect, each with its reason, and `migrating` the
 ones still to fix. Give a preset rule options under the name the preset uses: oxlint
 folds `@typescript-eslint/x` and `typescript/x` onto one rule, and the preset's plain
 entry wins over options set under the other name. A TypeScript config needs Node.js
@@ -1994,7 +1992,7 @@ its time.
   real `git`, `ps` and `sleep`, the `sh` shims and stubs, and the fake `ssh` and the
   master it keeps. Core uses a persistent socket rather than an executable per request.
   A board build reuses the agent listing until a core event or its five-second tick
-  invalidates it. A Run's drawer uses the board's listing; `run show` requests a fresh
+  invalidates it. A Run's record uses the board's listing; `run show` requests a fresh
   listing, which also becomes the board's. Historical measurements below predate the
   core-only migration.
   A timer tick requests a board refresh without advancing its write coverage. Readers

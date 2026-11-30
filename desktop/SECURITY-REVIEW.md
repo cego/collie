@@ -79,9 +79,9 @@ or changing the syntax-highlighting implementation, not a compatible lock update
 The same review refreshed compatible patched versions of Zod, body-parser,
 brace-expansion, fast-uri, ip-address, qs and seroval. Both committed Bun lockfiles
 were audited again: the desktop audit reports no advisories, and the root audit
-reports no high or critical advisories. The remaining root findings concern
-@babel/core (low) and glob/minimatch (moderate), through @opentui/solid's build
-tooling. The reported affected operations do not handle remote application input.
+reports no high or critical advisories. The root findings that remained concerned
+@babel/core (low) and glob/minimatch (moderate), which came through @opentui/solid's build
+tooling. That dependency was removed with the terminal board, so the findings should be gone; rerun the audit to confirm. The reported affected operations do not handle remote application input.
 The owning dependencies still constrain the older releases; forcing incompatible
 major versions through overrides would bypass those interfaces. Recheck those
-constraints on the same date above or when @opentui/solid publishes an update.
+constraints on the same date above.

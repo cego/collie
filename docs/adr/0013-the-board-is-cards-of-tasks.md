@@ -1,5 +1,7 @@
 # The board is cards of Tasks, not a table of Runs
 
+Superseded: the terminal board was removed; Desktop draws the board.
+
 Amended by [ADR-draft-collie-runs-its-agents-in-herdr-core](draft-collie-runs-its-agents-in-herdr-core.md): there is no Home workspace; the board is Desktop's, and the Ink board is a core terminal.
 
 **Status: accepted.** Built with the Control Plane redesign: three sections of cards, a

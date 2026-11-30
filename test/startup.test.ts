@@ -47,11 +47,11 @@ test("the entry point loads none of Collie's modules before it knows which front
     }),
   ));
 
-test("the compaction helper loads neither the engine nor the board", () =>
+test("the compaction helper does not load the engine", () =>
   runEffect(
     Effect.gen(function* () {
       const heavy = Arr.filter(yield* loads("compactors.ts"), (one) =>
-        /^src\/(engine\.ts|ui\/)|^effect\/unstable\/(cluster|sql|workflow)|^@opentui\//.test(one),
+        /^src\/engine\.ts|^effect\/unstable\/(cluster|sql|workflow)/.test(one),
       );
       expect(heavy).toEqual([]);
     }),

@@ -1,5 +1,7 @@
 # The terminal board finishes a refresh before reading again
 
+Superseded: the terminal board was removed; Desktop draws the board.
+
 **Status: accepted** (2026-11-12).
 
 ## What was true before

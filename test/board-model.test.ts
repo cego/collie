@@ -223,7 +223,7 @@ test("a Step's reused agent stays addressable under another Run of the Task", ()
 });
 
 const MODULE = new URL("../src/board-model.ts", import.meta.url).pathname;
-const RUNTIME_ONLY = /^(bun(:|$)|node:|@effect\/platform-bun|@opentui\/)/;
+const RUNTIME_ONLY = /^(bun(:|$)|node:|@effect\/platform-bun)/;
 
 const bundled = Effect.gen(function* () {
   const reached: Array<string> = [];
