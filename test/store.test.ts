@@ -130,6 +130,10 @@ test("reports are imported once on upgrade and remain authoritative after restar
         yield* sql`DROP TABLE collie_module_revisions`;
         yield* sql`DROP TABLE collie_branches`;
         yield* sql`DROP TABLE collie_connections`;
+        yield* sql`DROP TABLE collie_projects`;
+        yield* sql`DROP TABLE collie_task_specs`;
+        yield* sql`DROP TABLE collie_task_pins`;
+        yield* sql`DROP TABLE collie_task_posts`;
         yield* sql`DELETE FROM collie_migrations WHERE migration_id >= 19`;
       }).pipe(Effect.provide(opens(file)));
       const original = {

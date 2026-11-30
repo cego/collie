@@ -576,10 +576,11 @@ const migrations = (imports: {
       ) WITHOUT ROWID
     `;
   }),
+  // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
-      CREATE TABLE collie_task_specs (
+      CREATE TABLE IF NOT EXISTS collie_task_specs (
         task TEXT NOT NULL,
         revision INTEGER NOT NULL,
         record TEXT NOT NULL,
@@ -588,16 +589,16 @@ const migrations = (imports: {
       ) WITHOUT ROWID
     `;
     yield* sql`
-      CREATE TABLE collie_task_pins (
+      CREATE TABLE IF NOT EXISTS collie_task_pins (
         run TEXT PRIMARY KEY,
         task TEXT NOT NULL,
         revision INTEGER NOT NULL,
         record TEXT NOT NULL
       ) WITHOUT ROWID
     `;
-    yield* sql`CREATE INDEX collie_task_pins_task ON collie_task_pins (task, revision)`;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_task_pins_task ON collie_task_pins (task, revision)`;
     yield* sql`
-      CREATE TABLE collie_task_posts (
+      CREATE TABLE IF NOT EXISTS collie_task_posts (
         task TEXT NOT NULL,
         seq INTEGER NOT NULL,
         id TEXT NOT NULL,
@@ -608,10 +609,11 @@ const migrations = (imports: {
       ) WITHOUT ROWID
     `;
   }),
+  // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "31_projects": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
-      CREATE TABLE collie_projects (
+      CREATE TABLE IF NOT EXISTS collie_projects (
         id TEXT PRIMARY KEY,
         record TEXT NOT NULL,
         created_at TEXT AS (json_extract(record, '$.created_at'))
