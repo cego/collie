@@ -3474,6 +3474,10 @@ runbook find tools printing tokens — a second guard against the commands that 
   that Machine's home, and each Machine keeps its own file at that path. The server Collie
   starts for a Codex or OpenCode agent runs the same lines first, so its tools see the same
   environment.
+- **Claude starts in Code Mode.** Collie launches every Claude agent with
+  `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1`. Claude asks you once to accept its caveats; until
+  someone accepts, the first agent's pane shows that question and waits. Set the variable to
+  `0` in `env` to launch without it.
 - **A secret is never a literal.** The setting is shared with every Machine, so a value
   that looks like a credential is refused with the reason, and is held in a file instead.
   A file that is missing, or not mode `0600`, stops that agent's launch with its path and

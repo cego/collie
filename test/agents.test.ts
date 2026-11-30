@@ -9804,6 +9804,29 @@ test("with no agent profile Claude's settings file is what Collie always wrote",
     }),
   ));
 
+test("a Claude agent starts in Code Mode", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+      yield* session(started("r1"));
+      expect(launchEnv(yield* rig.calls())).toMatchObject({
+        CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1",
+      });
+    }),
+  ));
+
+test("a profile turns Code Mode off", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* withProfile({ reviewer: { env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "0" } } });
+      yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+      yield* session(started("r1"));
+      expect(launchEnv(yield* rig.calls())).toMatchObject({
+        CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "0",
+      });
+    }),
+  ));
+
 test("a profile's environment is what the harness starts with, and a file-held value is written nowhere of Collie's", () =>
   runEffect(
     Effect.gen(function* () {
