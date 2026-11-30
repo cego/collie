@@ -22,8 +22,16 @@ const Accepted = Schema.Struct({
   text: Schema.String,
   at: Schema.Finite,
   dispatch: Schema.optionalKey(Schema.String),
+  agent: Schema.optionalKey(Schema.String),
+  handIn: Schema.optionalKey(Schema.String),
 });
-type MutableAccepted = { text: string; at: number; dispatch?: string };
+type MutableAccepted = {
+  text: string;
+  at: number;
+  dispatch?: string;
+  agent?: string;
+  handIn?: string;
+};
 const AcceptedJson = Schema.fromJsonString(Accepted);
 const decodeAccepted = Schema.decodeOption(AcceptedJson);
 const encodeAccepted = (accepted: MutableAccepted) =>
@@ -147,12 +155,17 @@ export const submitFor = Effect.fn("StepOutput.submit")(function* (
   records: RunRecordsApi,
   step: Step,
   text: string,
+  handedIn?: HandedIn,
 ) {
   const at = yield* Clock.currentTimeMillis;
   const dispatch = dispatchIn(step);
   const offered: MutableAccepted = { text, at };
   if (dispatch !== undefined) {
     offered.dispatch = dispatch;
+  }
+  if (handedIn !== undefined) {
+    offered.agent = handedIn.agent;
+    offered.handIn = handedIn.handIn;
   }
   const encoded = yield* encodeAccepted(offered);
   const held = yield* retrying(
@@ -194,6 +207,34 @@ export const carriedFor = Effect.fn("StepOutput.carried")(function* (
   return fact === null
     ? null
     : Option.getOrNull(Schema.decodeOption(Schema.fromJsonString(Carried))(fact));
+});
+
+export interface HandedIn {
+  readonly agent: string;
+  readonly handIn: string;
+}
+
+export const handedInBy = Effect.fn("StepOutput.handedInBy")(function* (
+  records: RunRecordsApi,
+  runId: string,
+  handedIn: HandedIn,
+) {
+  const facts = yield* records.factsUnder(runId, ACCEPTED);
+  let newest: { readonly text: string; readonly at: number } | null = null;
+  for (const one of facts) {
+    const decoded = decodeAccepted(one.data);
+    if (Option.isNone(decoded)) {
+      continue;
+    }
+    const fact = decoded.value;
+    if (fact.agent !== handedIn.agent || fact.handIn !== handedIn.handIn) {
+      continue;
+    }
+    if (newest === null || fact.at > newest.at) {
+      newest = { text: fact.text, at: fact.at };
+    }
+  }
+  return newest;
 });
 
 export const acceptedFor = Effect.fn("StepOutput.acceptedFor")(function* (

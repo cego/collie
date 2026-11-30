@@ -530,7 +530,7 @@ test("two dispatches of one step's agent are told different hand-ins, and one di
   const recheck = handInOf("r1", step, "external-finding-recheck");
   expect(search).not.toBe(recheck);
   expect(handInOf("r1", step, "external-finding-search")).toBe(search);
-  expect(handInOf("r1", null, "review")).toBe(handInOf("r1", null, "review"));
+  expect(handInOf("r1", null, "review")).toBe("r1/review");
 });
 
 test("a step an older build dispatched is still told the path to write its Output", () => {

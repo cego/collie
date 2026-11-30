@@ -53,7 +53,6 @@ export type ToolServer = typeof ToolServer.Type;
 export interface StepHand {
   readonly tool: ToolServer | null;
   readonly output: string | null;
-  readonly handIn?: string;
 }
 
 const toolServerOf = (prompt: string) =>
@@ -166,7 +165,7 @@ const answerFrom = Effect.fn("fakeAgent.answer")(function* (
   const outputPath =
     written ?? (prompt === undefined ? (known?.output ?? null) : outputOfPrompt(prompt));
   const named = /hand_in`: `([^`]+)`/.exec(text)?.[1];
-  const hand: StepHand = { tool: server, output: outputPath, handIn: named };
+  const hand: StepHand = { tool: server, output: outputPath };
   let submit: HandIn | null = null;
   const byFile = written !== null;
   const owes: string | undefined = undefined;
@@ -178,7 +177,7 @@ const answerFrom = Effect.fn("fakeAgent.answer")(function* (
     hand: known,
     submit: noSubmit,
   };
-  // WARNING: a turn naming no prompt, no hand-in and no path is not work — a compaction's own "/compact" is one.
+  // WARNING: A compaction's own "/compact" turn carries no work, so it must not consume a queued answer.
   const working = prompt !== undefined || named !== undefined || match !== null;
   if (outputPath === null || queuePath === "" || !working || !(yield* fs.exists(queuePath))) {
     return unanswered;

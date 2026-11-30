@@ -2,8 +2,8 @@ import * as Str from "effect/String";
 import { Effect, flow, Result, Schema } from "effect";
 import { isString } from "./schema";
 import { RunRecords } from "./run-records";
-import { acceptedFor, belongsTo, blank, submitFor } from "./step-output";
-import type { Step } from "./step-output";
+import { acceptedFor, belongsTo, blank, handedInBy, submitFor } from "./step-output";
+import type { HandedIn, Step } from "./step-output";
 
 interface Awaited {
   readonly output: string;
@@ -43,7 +43,10 @@ export const awaitOutput = (
   problem: (text: string) => string | null,
   dispatch?: string,
   handIn?: string,
-) => Effect.sync(() => awaiting.set(keyOf(runId, agent), { output, problem, dispatch, handIn }));
+) =>
+  Effect.sync(() => {
+    awaiting.set(keyOf(runId, agent), { output, problem, dispatch, handIn });
+  });
 
 export const forgetStep = (runId: string, output: string) =>
   Effect.sync(() => {
@@ -54,7 +57,7 @@ export const forgetStep = (runId: string, output: string) =>
     }
   });
 
-// WARNING: a collected registration becomes a receipt, so the same Output retried afterwards is still answered.
+// WARNING: An agent may retry a submit after its Output was taken, and must be answered rather than refused.
 export const takeOutput = (step: Pick<Step, "runId" | "output">, text: string) =>
   Effect.as(
     Effect.sync(() => {
@@ -91,26 +94,33 @@ export const submitOutput = Effect.fn("OutputSubmit.submit")(function* (
   const armed = entry !== undefined && entry.handIn === handIn;
   if (!armed) {
     const receipt = receipts.get(receiptOf(key, handIn));
-    if (receipt === undefined) {
-      return handIn === undefined && entry?.handIn !== undefined
-        ? `Your step's Output is asked for with its \`hand_in\`: \`${entry.handIn}\`. Nothing was written: submit it again with it.`
-        : notWaiting(runId, agent);
+    if (receipt !== undefined) {
+      const accepted = yield* acceptedFor(records, {
+        runId,
+        output: receipt.output,
+        dispatch: receipt.dispatch,
+      });
+      return accepted !== null && accepted.text === text && belongsTo(accepted, receipt.dispatch)
+        ? "accepted"
+        : overHandIn(runId);
     }
-    const accepted = yield* acceptedFor(records, {
-      runId,
-      output: receipt.output,
-      dispatch: receipt.dispatch,
-    });
-    return accepted !== null && accepted.text === text && belongsTo(accepted, receipt.dispatch)
-      ? "accepted"
-      : overHandIn(runId);
+    const handed =
+      handIn === undefined ? null : yield* handedInBy(records, runId, { agent, handIn });
+    if (handed !== null) {
+      return handed.text === text ? "accepted" : overHandIn(runId);
+    }
+    return handIn === undefined && entry?.handIn !== undefined
+      ? `Your step's Output is asked for with its \`hand_in\`: \`${entry.handIn}\`. Nothing was written: submit it again with it.`
+      : notWaiting(runId, agent);
   }
   const problem = entry.problem(text);
   if (problem !== null) {
     return `Your Output is not usable: ${problem}\n\nNothing was written. Correct it and submit it again.`;
   }
   const step = { runId, output: entry.output, dispatch: entry.dispatch };
-  const held = yield* submitFor(records, step, text);
+  const handedIn: HandedIn | undefined =
+    entry.handIn === undefined ? undefined : { agent, handIn: entry.handIn };
+  const held = yield* submitFor(records, step, text, handedIn);
   if (held === null || (held.text === text && belongsTo(held, entry.dispatch))) {
     return "accepted";
   }

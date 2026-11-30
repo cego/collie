@@ -6,6 +6,7 @@ import {
   HAND_IN_RECEIPTS,
   awaitOutput,
   awaitingCount,
+  forgetAwaited,
   submitOutput,
   takeOutput,
 } from "../src/output-submit";
@@ -394,6 +395,26 @@ test("a collected Output is remembered as a receipt and no longer held for colle
     ),
   ));
 
+test("a hand-in retried after a restart is answered from the accepted fact", () =>
+  runEffect(
+    withRecords(
+      Effect.gen(function* () {
+        const records = yield* RunRecords;
+        yield* awaitOutput("r1", "a", fileAt(), () => null, "review@1000", "hand-1");
+        expect(yield* submitOutput("r1", "a", "an answer", "hand-1")).toBe("accepted");
+        yield* takeOutput({ runId: "r1", output: fileAt() }, "an answer");
+        yield* forgetAwaited;
+        expect(yield* submitOutput("r1", "a", "an answer", "hand-1")).toBe("accepted");
+        expect(yield* submitOutput("r1", "a", "another answer", "hand-1")).toContain(
+          "differs from what it took",
+        );
+        expect((yield* acceptedFor(records, { runId: "r1", output: fileAt() }))?.text).toBe(
+          "an answer",
+        );
+      }),
+    ),
+  ));
+
 test("only the recent collected hand-ins are remembered for a retry", () =>
   runEffect(
     withRecords(
@@ -405,7 +426,10 @@ test("only the recent collected hand-ins are remembered for a retry", () =>
           expect(yield* submitOutput("r1", "a", `answer ${n}`, `hand-${n}`)).toBe("accepted");
           yield* takeOutput({ runId: "r1", output: at(n) }, `answer ${n}`);
         }
-        expect(yield* submitOutput("r1", "a", "answer 0", "hand-0")).toContain("No step of r1");
+        expect(yield* submitOutput("r1", "a", "answer 0", "hand-0")).toBe("accepted");
+        expect(yield* submitOutput("r1", "a", "a different answer", "hand-0")).toContain(
+          "differs from what it took",
+        );
         const newest = HAND_IN_RECEIPTS + 1;
         expect(yield* submitOutput("r1", "a", `answer ${newest}`, `hand-${newest}`)).toBe(
           "accepted",
