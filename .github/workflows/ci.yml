@@ -34,7 +34,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
@@ -65,7 +65,7 @@ jobs:
 
   # The required check. Never skipped, which a required check would read as passing.
   test:
-    needs: [static, suite, macos, desktop-checks, desktop-bundle]
+    needs: [static, suite, macos, desktop-clippy, desktop-checks, desktop-bundle]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -74,6 +74,7 @@ jobs:
           test "${{ needs.static.result }}" = success
           test "${{ needs.suite.result }}" = success
           test "${{ needs.macos.result }}" = success
+          test "${{ needs.desktop-clippy.result }}" = success
           test "${{ needs.desktop-checks.result }}" = success
           test "${{ needs.desktop-bundle.result }}" = success
 
@@ -99,18 +100,15 @@ jobs:
   desktop-bundle:
     uses: ./.github/workflows/rune-bundle.yml
 
-  # The native view tests draw on lavapipe, Mesa's software Vulkan. libghostty-vt builds from the
-  # vendor/ghostty submodule with the Zig it pins, and bindgen needs libclang.
-  desktop-checks:
+  desktop-clippy:
     runs-on: ubuntu-latest
     env:
-      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: true
-      # The terminal's wide-glyph test exercises a real system CJK fallback.
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev mesa-vulkan-drivers libclang-dev fontconfig fonts-noto-cjk libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
+      - run: sudo apt-get update && sudo apt-get install -y mold libxkbcommon-dev libwayland-dev libclang-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
@@ -125,15 +123,47 @@ jobs:
       # Installs the toolchain desktop/rust-toolchain.toml pins.
       - run: rustup toolchain install
         working-directory: desktop
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          workspaces: desktop
+          shared-key: desktop-clippy
+          cache-workspace-crates: true
+      - run: cargo fmt --all --check
+        working-directory: desktop
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+        working-directory: desktop
+
+  # The native view tests draw on lavapipe, Mesa's software Vulkan. libghostty-vt builds from the
+  # vendor/ghostty submodule with the Zig it pins, and bindgen needs libclang.
+  desktop-checks:
+    runs-on: ubuntu-latest
+    env:
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+      RUSTFLAGS: -C link-arg=-fuse-ld=mold
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      # The terminal's wide-glyph test exercises a real system CJK fallback.
+      - run: sudo apt-get update && sudo apt-get install -y mold libxkbcommon-dev libwayland-dev mesa-vulkan-drivers libclang-dev fontconfig fonts-noto-cjk libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          use-tool-cache: true
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4"
+      # Desktop's Effect is the root's, so the board's Schemas exist once.
+      - run: bun install --frozen-lockfile
+      # Installs the toolchain desktop/rust-toolchain.toml pins.
+      - run: rustup toolchain install
+        working-directory: desktop
       # Cache compiler inputs and dependencies; Cargo still checks and runs every target.
       - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
         with:
           workspaces: desktop
           shared-key: desktop
-      - run: cargo fmt --all --check
-        working-directory: desktop
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-        working-directory: desktop
+          cache-workspace-crates: true
       # protocol/tests/core.rs starts Desktop's main process under Bun.
       - run: cargo test --workspace
         working-directory: desktop
