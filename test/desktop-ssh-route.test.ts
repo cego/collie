@@ -10,6 +10,7 @@ import type { ShellRoute } from "../desktop/src/bun/machine";
 import { runEffect } from "./support/effect";
 import { freePort, silentMaster, writeFakeSsh, socketDir } from "./support/fake-ssh";
 import { until } from "./support/host";
+import { exec } from "./support/command";
 
 const identityBridge = new URL("./fixtures/identity-bridge.ts", import.meta.url).pathname;
 const bridging = (dir: string, as: string) =>
@@ -288,7 +289,7 @@ test("a bridge rode over ssh ends when that ssh is killed, though its stdin is s
         { stdin: "ignore", stdout: "ignore", stderr: "ignore" },
       );
       const ofRider = (...match: ReadonlyArray<string>) =>
-        Effect.sync(() => void Bun.spawnSync(["pkill", "-P", String(rider.pid), ...match]));
+        exec(["pkill", "-P", String(rider.pid), ...match]).pipe(Effect.asVoid);
       yield* Effect.addFinalizer(() => ofRider());
       yield* until(
         () => bridgesOf(dir),
