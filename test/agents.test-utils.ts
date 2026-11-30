@@ -9887,7 +9887,8 @@ export const register = (share: number) => {
               pipe(
                 said,
                 Str.replaceAll(agentFor(runId), "<agent>"),
-                Str.replaceAll(runId, "<run>"),
+                // WARNING: a temporary directory's random name can hold the run id, so only the whole word is the run.
+                Str.replaceAll(new RegExp(`\\b${runId}\\b`, "g"), "<run>"),
               ),
           );
         expect(same(after, "r2")).toEqual(same(before, "r1"));
