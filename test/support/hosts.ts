@@ -78,6 +78,7 @@ writeFileSync(
 );
 process.env.COLLIE_PROC = proc;
 
+let spawned = false;
 // oxlint-disable-next-line anti-slop/no-unknown-parameters, quality/no-unknown-returns -- Bun overloads have different argument/result types; the forwarding shim treats them as opaque.
 type Spawn = (first: unknown, options?: { env?: unknown }) => unknown;
 const inherit = <F extends typeof Bun.spawn | typeof Bun.spawnSync>(spawn: F) => {
@@ -85,43 +86,48 @@ const inherit = <F extends typeof Bun.spawn | typeof Bun.spawnSync>(spawn: F) =>
   const call = spawn as Spawn;
   // WARNING: each overload's result is returned unchanged; only the default environment is replaced.
   // oxlint-disable-next-line anti-slop/no-unknown-parameters
-  return ((first: unknown, options?: { env?: unknown }) =>
-    Arr.isArray(first)
+  return ((first: unknown, options?: { env?: unknown }) => {
+    spawned = true;
+    // WARNING: each overload's first argument is either an argv array or an options object.
+    return Arr.isArray(first)
       ? call(first, { ...options, env: options?.env ?? process.env })
-      : call({ ...(first as object), env: (first as { env?: unknown }).env ?? process.env })) as F;
+      : call({ ...(first as object), env: (first as { env?: unknown }).env ?? process.env });
+  }) as F;
 };
 Bun.spawn = inherit(Bun.spawn);
 Bun.spawnSync = inherit(Bun.spawnSync);
 
 // WARNING: Scans each live host's lock under this root, not the process table, which is too slow to read after every test.
 const hosts = () =>
-  Arr.flatMap(
-    [
-      ...new Bun.Glob("**/host.lock").scanSync({
-        cwd: root,
-        dot: true,
-        absolute: true,
-      }),
-    ],
-    (lock) => {
-      const pid = Number(
-        Option.getOrUndefined(
-          Option.map(
-            Option.fromNullishOr(/"pid":\s*(\d+)/.exec(readFileSync(lock, "utf8"))),
-            (present) => present[1],
-          ),
-        ) ?? 0,
+  entries().length === 0
+    ? []
+    : Arr.flatMap(
+        [
+          ...new Bun.Glob("**/host.lock").scanSync({
+            cwd: root,
+            dot: true,
+            absolute: true,
+          }),
+        ],
+        (lock) => {
+          const pid = Number(
+            Option.getOrUndefined(
+              Option.map(
+                Option.fromNullishOr(/"pid":\s*(\d+)/.exec(readFileSync(lock, "utf8"))),
+                (present) => present[1],
+              ),
+            ) ?? 0,
+          );
+          return pid > 0 && pid !== process.pid && alive(pid)
+            ? [
+                {
+                  pid,
+                  dir: dirname(lock),
+                },
+              ]
+            : [];
+        },
       );
-      return pid > 0 && pid !== process.pid && alive(pid)
-        ? [
-            {
-              pid,
-              dir: dirname(lock),
-            },
-          ]
-        : [];
-    },
-  );
 
 const entries = () => Arr.filter(readdirSync(root), (name) => name !== "home");
 
@@ -138,6 +144,7 @@ const settled = <A>(find: () => ReadonlyArray<A>) =>
   });
 
 beforeAll(() => {
+  spawned = false;
   if (!existsSync(root)) {
     makeRoot();
   }
@@ -178,7 +185,7 @@ afterEach(() =>
 afterAll(() =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const left = yield* settled(() => marked(root));
+      const left = spawned ? yield* settled(() => marked(root)) : [];
       for (const one of left) {
         kill(one.pid);
       }

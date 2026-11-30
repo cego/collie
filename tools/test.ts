@@ -1,4 +1,6 @@
 import * as Arr from "effect/Array";
+import * as Order from "effect/Order";
+import * as Str from "effect/String";
 // WARNING: Effect has no CPU-count or shared system-temporary-directory service.
 import { availableParallelism, tmpdir } from "node:os";
 import * as BunRuntime from "@effect/platform-bun/BunRuntime";
@@ -51,24 +53,116 @@ const compile = (entrypoint: string, outfile: string) =>
     }),
   ).pipe(Effect.map((result) => (result.success ? 0 : 1)));
 
+const hashInputs = (patterns: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const files: Array<string> = [];
+    for (const pattern of patterns) {
+      for (const match of new Bun.Glob(pattern).scanSync({ dot: false })) {
+        files.push(match);
+      }
+    }
+    const sorted = Arr.sort(files, Order.String);
+    const hasher = new Bun.CryptoHasher("sha256");
+    hasher.update(`${Bun.version}\0${process.platform}\0${process.arch}\0`);
+    for (const file of sorted) {
+      hasher.update(file);
+      hasher.update("\0");
+      hasher.update(yield* fs.readFile(file));
+      hasher.update("\0");
+    }
+    return Str.slice(0, 16)(hasher.digest("hex"));
+  });
+
+const cachedBinary = <E, R>(
+  cacheDir: string,
+  out: string,
+  name: string,
+  patterns: ReadonlyArray<string>,
+  make: (target: string) => Effect.Effect<number, E, R>,
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const key = yield* hashInputs(patterns);
+    const cached = path.join(cacheDir, `${name}-${key}`);
+    const dest = path.join(out, name);
+    if (!(yield* fs.exists(cached))) {
+      yield* fs.makeDirectory(cacheDir, { recursive: true });
+      const staging = `${cached}.${process.pid}.tmp`;
+      const code = yield* make(staging);
+      if (code !== 0) {
+        yield* fs.remove(staging).pipe(Effect.ignore);
+        return code;
+      }
+      yield* fs
+        .rename(staging, cached)
+        .pipe(Effect.catch(() => fs.remove(staging).pipe(Effect.ignore)));
+    }
+    yield* fs.remove(dest).pipe(Effect.ignore);
+    yield* fs.symlink(cached, dest).pipe(Effect.catch(() => fs.copyFile(cached, dest)));
+    return 0;
+  });
+
 const build = Effect.fn("Test.build")(function* (out: string) {
   const path = yield* Path.Path;
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
-  const release = spawner
-    .spawn(
-      ChildProcess.make(
-        "bun",
-        ["run", "tools/build.ts", `${process.platform}-${process.arch}`, path.join(out, "collie")],
-        { stdout: "ignore", stderr: "inherit" },
-      ),
-    )
-    .pipe(Effect.flatMap((child) => child.exitCode));
+  const cacheDir = path.resolve(".scratch/test-bin-cache");
+  const release = (target: string) =>
+    spawner
+      .spawn(
+        ChildProcess.make(
+          "bun",
+          ["run", "tools/build.ts", `${process.platform}-${process.arch}`, target],
+          { stdout: "ignore", stderr: "inherit" },
+        ),
+      )
+      .pipe(
+        Effect.flatMap((child) => child.exitCode),
+        Effect.map(Number),
+        Effect.scoped,
+      );
   return yield* Effect.all(
     [
-      release,
-      compile("test/support/forwarder.ts", path.join(out, "fake-forward")),
-      compile("test/support/fake-ssh-main.ts", path.join(out, "fake-ssh")),
-      compile("test/support/codex-server.ts", path.join(out, "codex-server")),
+      cachedBinary(
+        cacheDir,
+        out,
+        "collie",
+        [
+          "src/**/*.{ts,tsx}",
+          "workflows/**/*",
+          "personas/**/*",
+          "prompts/**/*",
+          "tools/build.ts",
+          "tools/hc-release.ts",
+          "tools/release-tree.ts",
+          "hc-pin.json",
+          "package.json",
+          "bun.lock",
+        ],
+        release,
+      ),
+      cachedBinary(
+        cacheDir,
+        out,
+        "fake-forward",
+        ["test/support/forwarder.ts", "package.json", "bun.lock"],
+        (target) => compile("test/support/forwarder.ts", target),
+      ),
+      cachedBinary(
+        cacheDir,
+        out,
+        "fake-ssh",
+        ["test/support/fake-ssh*.ts", "package.json", "bun.lock"],
+        (target) => compile("test/support/fake-ssh-main.ts", target),
+      ),
+      cachedBinary(
+        cacheDir,
+        out,
+        "codex-server",
+        ["test/support/codex-server.ts", "package.json", "bun.lock"],
+        (target) => compile("test/support/codex-server.ts", target),
+      ),
     ],
     { concurrency: "unbounded" },
   );
