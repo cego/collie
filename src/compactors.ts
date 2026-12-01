@@ -1038,7 +1038,7 @@ export const stoppedSince = Effect.fn("Compactors.stoppedSince")(function* (
   since: number,
 ) {
   const stopped = Option.getOrUndefined(
-    Arr.findLast(
+    Arr.findFirst(
       yield* readEvents(dir).pipe(Effect.orElseSucceed(() => [])),
       (event) => event.kind === "stopped" && event.at >= since,
     ),
@@ -1047,6 +1047,7 @@ export const stoppedSince = Effect.fn("Compactors.stoppedSince")(function* (
     ? null
     : {
         why: stopped.reason ?? "its turn ended on an error",
+        at: stopped.at,
         transcript: stopped.transcript ?? null,
       };
 });

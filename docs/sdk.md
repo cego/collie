@@ -394,6 +394,13 @@ const verdict =
   has an open Decision, a Hold or a Stop; once those clear, an agent still idle without its
   Output is. The Output is never taken from the agent's chat. The idle budget stays the
   backstop for an agent whose turn's end core cannot report.
+- **A turn its harness ends on an error it will not retry is told once to carry on.** When
+  the harness reports that it stopped the turn (a content-filter refusal, an expired login, an
+  API error it gives up on), Collie sends the agent one carry-on naming that error, and keeps
+  collecting. Only a stop after the carry-on parks the Run as `output-absent`, quoting the
+  harness; a carry-on that cannot be delivered parks it at once. The park clears by itself
+  when core next reports the agent `working`, and a further stop parks it again. A restart
+  sends no second carry-on for the same stop.
 - **`cwd` is where the host placed the Run** unless you name another checkout.
 - **`role`** defaults to the operation's name. The role is injected as a persona, and where
   `personas/<role>.md` exists in the project, on this machine or in the installation, that

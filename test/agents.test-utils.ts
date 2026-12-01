@@ -4382,23 +4382,116 @@ export const register = (share: number) => {
       }
     }).pipe(Effect.orDie);
 
-  test("a turn its harness will not retry parks the Run within a poll, quoting the harness", () =>
+  const FILTERED =
+    "400 Invalid prompt: your prompt was flagged as potentially violating our usage policy";
+  const CARRY_ON = "Your turn ended on an error";
+  const carryOns = Effect.map(
+    Effect.suspend(() => rig.calls()),
+    (calls) => Arr.filter(prompts(calls), (one) => pipe(one, Str.includes(CARRY_ON))),
+  );
+  const piOver = { ...onPi, collectMs: 3_600_000, pollMs: 1000 };
+
+  test("a turn its harness will not retry is told once to carry on, naming why, and its Run is not parked", () =>
     runEffect(
       Effect.gen(function* () {
-        core.reportedOnly([agentFor("r1")]);
+        yield* rig.queueOutputs([null]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* stopsOnError(agentFor("r1"), FILTERED);
+            yield* until(prompted(CARRY_ON));
+            yield* spend(5000);
+            const sent = yield* carryOns;
+            expect(sent).toHaveLength(1);
+            expect(sent[0]).toContain(FILTERED);
+            expect(sent[0]).toContain(`OUTPUT_PATH: ${outputPath("r1")}`);
+            expect(yield* isSet(PARKED, "r1")).toBe(false);
+          }),
+          piOver,
+        );
+      }),
+    ));
+
+  test("a turn its harness will not retry after its carry-on parks the Run as output-absent, quoting the harness", () =>
+    runEffect(
+      Effect.gen(function* () {
         yield* rig.queueOutputs([null]);
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
             yield* stopsOnError(agentFor("r1"), EXPIRED);
-            yield* until(parkedSays(EXPIRED));
+            yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON);
+            yield* until(parkedSays(FILTERED));
+            expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("output-absent");
             const why = yield* controlOf(PARKED, "r1");
-            expect(why).toContain(EXPIRED);
+            expect(why).toContain("after it was told to carry on");
             expect(why).toContain("pi/openai-codex/gpt-5.5");
             expect(why).toContain(outputPath("r1"));
             expect(why).not.toContain("minutes idle");
+            expect(yield* carryOns).toHaveLength(1);
           }),
-          { ...onPi, collectMs: 3_600_000, pollMs: 1000 },
+          piOver,
+        );
+      }),
+    ));
+
+  class RefusesCarryOn extends Herdr {
+    override agentPrompt(target: string, text: string) {
+      return pipe(text, Str.includes(CARRY_ON))
+        ? Effect.fail(new HerdrError({ message: "herdr went away mid-prompt", detail: "" }))
+        : super.agentPrompt(target, text);
+    }
+  }
+
+  test("a carry-on that cannot be delivered parks the Run at once, saying why it could not", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([null]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* stopsOnError(agentFor("r1"), FILTERED);
+            yield* until(parkedSays(FILTERED));
+            expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("output-absent");
+            expect(yield* controlOf(PARKED, "r1")).toContain("could not be told to carry on");
+            expect(yield* carryOns).toHaveLength(0);
+          }),
+          { ...piOver, herdr: new RefusesCarryOn(rig.pluginEnv()) },
+        );
+      }),
+    ));
+
+  class Waking extends Herdr {
+    status: "working" | "unknown" | null = null;
+    override agentStatus(target: string) {
+      const status = this.status;
+      return status === null ? super.agentStatus(target) : Effect.succeed(status);
+    }
+  }
+
+  test("a Run parked on a harness stop is unparked when its agent's next turn starts, and parks again on the next stop", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const herdr = new Waking(rig.pluginEnv());
+        yield* rig.queueOutputs([null]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON);
+            yield* until(parked("r1"));
+            herdr.status = "unknown";
+            yield* spend(3000);
+            expect(yield* isSet(PARKED, "r1")).toBe(true);
+            herdr.status = "working";
+            yield* until(Effect.map(parked("r1"), (still) => !still));
+            expect(yield* read(outputPath("r1"))).toBe("");
+            herdr.status = "unknown";
+            yield* stopsOnError(agentFor("r1"), EXPIRED, CARRY_ON);
+            yield* until(parkedSays(EXPIRED));
+            expect(yield* carryOns).toHaveLength(1);
+          }),
+          { ...piOver, herdr },
         );
       }),
     ));
@@ -4412,11 +4505,12 @@ export const register = (share: number) => {
           Effect.gen(function* () {
             const fiber = yield* Effect.forkChild(started("r1"));
             yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* stopsOnError(agentFor("r1"), EXPIRED, CARRY_ON);
             yield* until(parkedSays(EXPIRED));
             yield* fs.writeFileString(outputPath("r1"), `{"verdict":"clean","note":"carried on"}`);
             return yield* Fiber.join(fiber);
           }),
-          { ...onPi, collectMs: 3_600_000, pollMs: 1000 },
+          piOver,
         );
         expect(result._tag === "Success" && result.success.note).toBe("carried on");
         expect(yield* isSet(PARKED, "r1")).toBe(false);
@@ -4445,7 +4539,7 @@ export const register = (share: number) => {
       }),
     ));
 
-  test("a turn its harness will not retry while it repairs its Output parks the Run within a poll, quoting the harness", () =>
+  test("a turn its harness will not retry while it repairs its Output is told to carry on, then parks the Run on the next stop", () =>
     runEffect(
       Effect.gen(function* () {
         yield* rig.queueOutputs([{ verdict: "maybe" }, null]);
@@ -4453,26 +4547,30 @@ export const register = (share: number) => {
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
             yield* stopsOnError(agentFor("r1"), EXPIRED, "not usable");
+            yield* until(prompted(CARRY_ON));
+            expect(yield* isSet(PARKED, "r1")).toBe(false);
+            yield* stopsOnError(agentFor("r1"), EXPIRED, CARRY_ON);
             yield* until(parkedSays(EXPIRED));
             expect(yield* controlOf(PARKED, "r1")).not.toContain("minutes idle");
           }),
-          { ...onPi, collectMs: 3_600_000, pollMs: 1000 },
+          piOver,
         );
       }),
     ));
 
-  test("a harness stop during a repair still parks its wait after a restart, and a late Output finishes it", () =>
+  test("a harness stop during a repair still parks its wait after a restart, with no second carry-on, and a late Output finishes it", () =>
     runEffect(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const over = { ...onPi, collectMs: 3_600_000, pollMs: 1000 };
         yield* rig.queueOutputs([{ verdict: "maybe" }, null]);
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
             yield* stopsOnError(agentFor("r1"), EXPIRED, "not usable");
+            yield* stopsOnError(agentFor("r1"), EXPIRED, CARRY_ON);
+            yield* until(parkedSays(EXPIRED));
           }),
-          over,
+          piOver,
         );
         yield* control(PARKED, "r1", false);
         const result = yield* session(
@@ -4482,10 +4580,11 @@ export const register = (share: number) => {
             yield* fs.writeFileString(outputPath("r1"), `{"verdict":"clean","note":"carried on"}`);
             return yield* Fiber.join(fiber);
           }),
-          over,
+          piOver,
         );
         expect(result._tag === "Success" && result.success.note).toBe("carried on");
         expect(yield* isSet(PARKED, "r1")).toBe(false);
+        expect(yield* carryOns).toHaveLength(1);
       }),
     ));
 

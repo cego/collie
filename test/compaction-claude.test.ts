@@ -636,6 +636,7 @@ test("a StopFailure on any other error is its harness stopping, saying its detai
       );
       expect(yield* stoppedSince(dir, 0)).toEqual({
         why: "OAuth token has expired. Please run /login.",
+        at: expect.any(Number),
         transcript: "/home/mk/.claude/projects/p/s-1.jsonl",
       });
       expect(yield* ranOutSince(dir, 0)).toBeNull();

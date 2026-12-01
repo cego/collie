@@ -423,7 +423,12 @@ export interface AgentsApi {
     (ChosenAgent & { readonly sequence: number; readonly outputSubmit: "file" | "tool" }) | null
   >;
   readonly ranOut: (launched: Launched) => Effect.Effect<RanOut>;
-  readonly stopped: (launched: Launched, since?: number) => Effect.Effect<string | null>;
+  readonly stopped: (
+    launched: Launched,
+    since?: number,
+  ) => Effect.Effect<{ readonly why: string; readonly at: number } | null>;
+  readonly carryOn: (launched: Launched, why: string, at: number) => Effect.Effect<string | null>;
+  readonly working: (launched: Launched) => Effect.Effect<boolean>;
   // WARNING: retire parks the Run unless the pane is gone.
   readonly retire: (
     launched: Launched,
@@ -815,7 +820,8 @@ export const agentWork: <
     const harnessSaid = (on: Launched, why: string) =>
       `its harness ${said(choiceOfLaunch(on))} said "${why}". Collie keeps collecting it; tell it to carry on once its harness is fixed.`;
     const pastBudget = (on: Launched, waiting?: string) =>
-      Effect.map(agents.stopped(on), (why) => {
+      Effect.map(agents.stopped(on), (stop) => {
+        const why = stop?.why ?? null;
         const idle =
           waiting ??
           `${on.agent} has written nothing to ${output} after ${Math.round(agents.collectMs / 60_000)} minutes idle`;
@@ -826,19 +832,51 @@ export const agentWork: <
           ? `${idle}. Collie keeps collecting it; if it has stopped, ask it to write it.`
           : `${idle}. Collie keeps collecting it.`;
       });
+    const stopAfter = (on: Launched, since?: number) =>
+      Effect.gen(function* () {
+        let stop = yield* agents.stopped(on, since);
+        while (stop === null) {
+          yield* Effect.sleep(Duration.millis(agents.pollMs));
+          stop = yield* agents.stopped(on, since);
+        }
+        return stop;
+      });
+    const untilNextTurn = (on: Launched) =>
+      Effect.gen(function* () {
+        for (const turning of [false, true]) {
+          while ((yield* agents.working(on)) !== turning) {
+            yield* Effect.sleep(Duration.millis(agents.pollMs));
+          }
+        }
+      });
     const parksOnStop = (on: Launched, since?: number) =>
       Effect.gen(function* () {
-        let why = yield* agents.stopped(on, since);
-        while (why === null) {
-          yield* Effect.sleep(Duration.millis(agents.pollMs));
-          why = yield* agents.stopped(on, since);
+        const first = yield* stopAfter(on, since);
+        const refused = yield* agents.carryOn(on, first.why, first.at);
+        let after = first.at + 1;
+        let why: string | null =
+          refused === null
+            ? null
+            : `${on.agent} stopped before writing ${output}, and could not be told to carry on (${refused}): ${harnessSaid(on, first.why)}`;
+        for (;;) {
+          if (why === null) {
+            const again = yield* stopAfter(on, after);
+            after = again.at + 1;
+            why = `${on.agent} stopped before writing ${output}, and again after it was told to carry on: ${harnessSaid(on, again.why)}`;
+          }
+          yield* host.parked(runId, why, "output-absent");
+          const next = yield* Effect.raceFirst(
+            untilNextTurn(on).pipe(Effect.as(null)),
+            stopAfter(on, after),
+          );
+          if (next === null) {
+            yield* host.parked(runId, null);
+            why = null;
+          } else {
+            after = next.at + 1;
+            why = `${on.agent} stopped before writing ${output}, and again after it was told to carry on: ${harnessSaid(on, next.why)}`;
+          }
         }
-        yield* host.parked(
-          runId,
-          `${on.agent} stopped before writing ${output}: ${harnessSaid(on, why)}`,
-          "output-absent",
-        );
-        return yield* Effect.never;
       });
     const questions: Questions = {
       ask: (question, asker) => host.asking(runId, question, asker),
@@ -3711,6 +3749,23 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       return true;
     });
 
+  const carryOn = (launched: Launched, why: string, at: number) =>
+    under(
+      Effect.gen(function* () {
+        const sent = yield* deliver(launched, carryOnText(why, launched.output), {
+          kind: "repair",
+          ref: `${stemOf(launched)}.carry-on-${at}`,
+        });
+        yield* log(
+          launched.runId,
+          sent.sent
+            ? `${launched.agent}: its harness stopped its turn (${why}), so it was told to carry on`
+            : `${launched.agent}: its harness stopped its turn (${why}), and it could not be told to carry on (${sent.why})`,
+        );
+        return sent.sent ? null : sent.why;
+      }).pipe(Effect.catch((cause) => Effect.succeed(reason(cause)))),
+    );
+
   const remind = (launched: Launched, ordinal: number) =>
     under(
       Effect.gen(function* () {
@@ -4905,8 +4960,17 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       under(
         Effect.gen(function* () {
           const dir = yield* controlDir(host.env.stateDir, launched.agent);
-          return (yield* stoppedSince(dir, since ?? launched.at ?? 0))?.why ?? null;
+          const stop = yield* stoppedSince(dir, since ?? launched.at ?? 0);
+          return stop === null ? null : { why: stop.why, at: stop.at };
         }).pipe(Effect.orDie),
+      ),
+    carryOn,
+    working: (launched) =>
+      under(
+        host.herdr.agentStatus(launched.agent).pipe(
+          Effect.map((status) => status === "working"),
+          Effect.orElseSucceed(() => false),
+        ),
       ),
     retire,
     accepted,
@@ -5218,6 +5282,9 @@ const REPAIRS = 3;
 
 const reminderText: (output: string) => string = (output) =>
   `${REMINDER_OPENING} A chat message is not the Output: write ${output}, the JSON the contract described and nothing else.\nOUTPUT_PATH: ${output}`;
+
+const carryOnText: (why: string, output: string) => string = (why, output) =>
+  `Your turn ended on an error your harness does not retry: "${why}". Carry on with your task from where it stopped, and write ${output} when it is done.\nOUTPUT_PATH: ${output}`;
 
 // WARNING: the Output goes back to the same agent, which still holds the work; restarting would throw a whole round away over a write.
 export const repairText: (output: string, problem: string) => string = (output, problem) =>
