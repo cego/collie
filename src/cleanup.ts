@@ -47,7 +47,7 @@ import { launchDir, launchesOf, readLaunches, stemOf } from "./launches";
 import { endAgent, rootOf, runLog } from "./agent-end";
 import { endLeftover, executableOf, inPaneOf, markedNow, markedProcesses } from "./agent-leftovers";
 import type { AgentMark, MarkedProcess } from "./agent-leftovers";
-import { COMPACTION_PORTS, transcriptOf } from "./compactors";
+import { COMPACTION_PORTS, lastTyped, transcriptOf } from "./compactors";
 import { uploadsDir } from "./uploads";
 import { finishedOnRecord } from "./cards";
 import type { CheckProcessesApi, Leftover } from "./check-processes";
@@ -1067,8 +1067,6 @@ export const forgetGone = (idle: IdleSince, terminals: ReadonlySet<string>) => {
   }
 };
 
-const FINISHED: ReadonlySet<RunFacts["state"]> = new Set(["succeeded", "failed", "stopped"]);
-
 const QUEUED: ReadonlySet<string> = new Set(["reserved", "deferred"]);
 
 export const idleAgentsSweeper: (opts: {
@@ -1083,20 +1081,32 @@ export const idleAgentsSweeper: (opts: {
   idleCloseMs: number;
   ports?: CompactionPorts;
   stopMs?: number;
-  // WARNING: core cannot yet prove no one is viewing; by default every agent is kept.
-  unattended?: (at: AgentInfo) => Effect.Effect<boolean>;
 }) => Sweeper = (opts) => {
   const kind = "idle-agent";
-  const unattended = opts.unattended ?? (() => Effect.succeed(false));
   const targetOf = (agent: string, runId: string) => `${agent} of ${runId}`;
   const minutes = (ms: number) => Math.floor(ms / 60_000);
+
+  // WARNING: a Disposition settles the work, so a superseded Run parked forever still lets its agents go.
+  const over = (run: RunFacts) =>
+    settled(run)
+      ? Effect.succeed(true)
+      : Effect.map(
+          readDispositions(run.dir).pipe(Effect.orElseSucceed(() => [])),
+          (all) => latest(all) !== null,
+        );
 
   const candidates = Effect.gen(function* () {
     const live = new Set<string>();
     const named: Array<{ run: RunFacts; launched: Launched }> = [];
     const now = yield* Clock.currentTimeMillis;
+    const ended = new Set<string>();
     for (const run of opts.runs) {
-      if (!FINISHED.has(run.state)) {
+      if (yield* over(run)) {
+        ended.add(run.id);
+      }
+    }
+    for (const run of opts.runs) {
+      if (!ended.has(run.id)) {
         opts.finishedSince.delete(run.id);
       } else if (!opts.finishedSince.has(run.id)) {
         opts.finishedSince.set(run.id, now);
@@ -1104,7 +1114,7 @@ export const idleAgentsSweeper: (opts: {
     }
     for (const run of opts.runs) {
       for (const launched of yield* readLaunches(run.id)) {
-        if (FINISHED.has(run.state)) {
+        if (ended.has(run.id)) {
           named.push({ run, launched });
         } else if (launched.terminalId !== undefined) {
           live.add(launched.terminalId);
@@ -1180,10 +1190,17 @@ export const idleAgentsSweeper: (opts: {
       const since = opts.idle.get(one.at.terminalId) ?? now;
       const finished =
         one.run.finished === null ? yield* lastFinished(one.run, now) : epochMs(one.run.finished);
-      const idleFor = now - Math.max(since, finished);
+      const typed = yield* lastTyped(opts.stateDir, one.launched.agent).pipe(Effect.option);
+      if (Option.isNone(typed)) {
+        return { keep: "what was typed into it could not be read" };
+      }
+      const idleFor = now - Math.max(since, finished, typed.value);
       if (idleFor < opts.idleCloseMs) {
         return {
-          keep: `idle ${minutes(idleFor)} of ${minutes(opts.idleCloseMs)} min`,
+          keep:
+            typed.value > Math.max(since, finished)
+              ? `a person typed into it ${minutes(idleFor)} min ago`
+              : `idle ${minutes(idleFor)} of ${minutes(opts.idleCloseMs)} min`,
         };
       }
       const ledger = yield* readLedger(one.at.terminalId);
@@ -1210,19 +1227,6 @@ export const idleAgentsSweeper: (opts: {
         )
       ) {
         return { keep: "a question it asked is open" };
-      }
-      if (
-        Arr.some(
-          ledger,
-          (line) => "kind" in line && line.kind === "manual_override" && epochMs(line.at) >= since,
-        )
-      ) {
-        return { keep: "typed into since it went idle" };
-      }
-      if (!(yield* unattended(one.at))) {
-        return {
-          keep: "core cannot say whether a person is viewing or typing into it",
-        };
       }
       return { idleFor };
     });

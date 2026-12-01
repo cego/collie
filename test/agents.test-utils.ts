@@ -203,6 +203,31 @@ export const register = (share: number) => {
     }).pipe(asRun(payload)),
   );
 
+  // WARNING: two parts, so the first agent's part is accepted while its Run goes on.
+  const twoParts = enveloped({ name: "agent-two-parts", input: {}, success: Verdict });
+  const twoPartsBody = (first?: string) =>
+    twoParts.toLayer((payload) =>
+      Effect.gen(function* () {
+        const ask = {
+          operation: "review",
+          cwd: rig.projectDir,
+          instructions: "Review it.",
+          output: Verdict,
+        };
+        yield* agentWork(first === undefined ? ask : { ...ask, agent: first });
+        return yield* agentWork({
+          operation: "summary",
+          cwd: rig.projectDir,
+          instructions: "Sum it up.",
+          output: Verdict,
+        });
+      }).pipe(asRun(payload, "agent-two-parts")),
+    );
+  const startedTwo = (first?: string) =>
+    twoParts
+      .execute({ runId: "r1", input: {} })
+      .pipe(Effect.result, Effect.provide(twoPartsBody(first)));
+
   const stepped = enveloped({
     name: "agent-work-stepped",
     input: { skip: Schema.Boolean },
@@ -601,6 +626,74 @@ export const register = (share: number) => {
         expect(Arr.filter(cmds, (cmd) => cmd === "terminal.run")).toHaveLength(1);
         expect(yield* read(promptPath("r1"))).toContain("OUTPUT_PATH: ");
         expect(yield* read(outputPath("r1"))).toContain("two things");
+      }),
+    ));
+
+  const killedTerminals = Effect.map(
+    Effect.suspend(() => rig.calls()),
+    (calls) =>
+      Arr.map(
+        Arr.filter(calls, (call) => call.cmd === "terminal.kill"),
+        (call) => call.params?.terminal,
+      ),
+  );
+  const launchedTerminal = (agent: string) =>
+    Effect.map(
+      launchesAt(dir, "r1"),
+      (launches) =>
+        Arr.findLast(launches, (one) => one.agent === agent).pipe(Option.getOrThrow).terminalId,
+    );
+
+  const summaryAgent = agentName("r1", "summary", null, 1);
+  const DONE = { verdict: "clean", note: "done" } as const;
+
+  test("an agent named after its operation closes once its part is accepted and its Run goes on", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([DONE, DONE]);
+        const result = yield* session(startedTwo());
+        expect(result._tag).toBe("Success");
+        expect(yield* killedTerminals).toEqual([yield* launchedTerminal(agentFor("r1"))]);
+        expect(yield* read(`${dir}/agents/r1/agents.log`)).toContain(
+          `${agentFor("r1")} ended: its part was accepted`,
+        );
+        expect(yield* launchedTerminal(summaryAgent)).not.toBe(
+          yield* launchedTerminal(agentFor("r1")),
+        );
+      }),
+    ));
+
+  test("an agent a person typed into stays after its part is accepted", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([null, DONE]);
+        yield* Effect.gen(function* () {
+          while (sent(yield* rig.calls(), "Your task for this step") === 0) {
+            yield* TestClock.withLive(Effect.sleep("10 millis"));
+          }
+          yield* recordClaudeEvent(
+            yield* controlDir(rig.pluginEnv().stateDir, agentFor("r1")),
+            encodeJson({ hook_event_name: "UserPromptSubmit", session_id: "s1", prompt: "hi" }),
+          );
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.writeFileString(outputPath("r1"), encodeJson(DONE));
+        }).pipe(Effect.orDie, Effect.forkScoped);
+        const result = yield* session(startedTwo());
+        expect(result._tag).toBe("Success");
+        expect(yield* killedTerminals).toEqual([]);
+        expect(yield* read(`${dir}/agents/r1/agents.log`)).toContain(
+          `${agentFor("r1")} kept after its part was accepted: a person typed into it`,
+        );
+      }).pipe(Effect.scoped),
+    ));
+
+  test("an agent the workflow names keeps its conversation for later work", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([DONE, DONE]);
+        const result = yield* session(startedTwo("keeper"));
+        expect(result._tag).toBe("Success");
+        expect(yield* killedTerminals).toEqual([]);
       }),
     ));
 
@@ -8100,6 +8193,7 @@ export const register = (share: number) => {
       ] as const) {
         yield* agentWork({
           operation,
+          agent: operation,
           role,
           workflow: "agent-reviewed",
           cwd: rig.projectDir,
