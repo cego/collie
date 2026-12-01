@@ -34,6 +34,7 @@ test("the cards the bench expects over 20 Live Tasks and 50 History Runs are the
         yield* fs.readFileString(`${world.state}/host.log`).pipe(
           Effect.orElseSucceed(() => ""),
           Effect.repeat({ until: filledSinceStart, schedule: Schedule.spaced("20 millis") }),
+          Effect.timeout("30 seconds"),
         );
         expect(mismatches(seeded.live, yield* boardNow(world.state))).toEqual([]);
         const views = yield* restarted.runs({ task: null });
