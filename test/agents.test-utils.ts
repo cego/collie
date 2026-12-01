@@ -6576,7 +6576,7 @@ export const register = (share: number) => {
       yield* fs.writeFileString(`${userDir}/config.json`, json);
     });
 
-  test("a Claude Code agent is started with a 400000 auto-compact window when none is set, and the log says so", () =>
+  test("a Claude Code agent is started with a 300000 auto-compact window when none is set, and the log says so", () =>
     runEffect(
       Effect.gen(function* () {
         yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
@@ -6585,9 +6585,9 @@ export const register = (share: number) => {
         const args = launchArgs(yield* rig.calls());
         expect(
           args.slice(args.indexOf("--autocompact"), args.indexOf("--autocompact") + 2),
-        ).toEqual(["--autocompact", "400000"]);
+        ).toEqual(["--autocompact", "300000"]);
         expect(yield* read(`${dir}/agents/r1/agents.log`)).toContain(
-          "permissions auto, auto-compact window 400000",
+          "permissions auto, auto-compact window 300000",
         );
       }),
     ));
@@ -6622,7 +6622,7 @@ export const register = (share: number) => {
         );
 
         const windows = Arr.map(everyLaunch(yield* rig.calls()), windowOf);
-        expect(windows).toEqual(["400000", "500000"]);
+        expect(windows).toEqual(["300000", "500000"]);
       }),
     ));
 
