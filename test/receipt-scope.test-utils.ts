@@ -757,8 +757,42 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
             .publish({ ...asked, head: "HEAD", branch: "fix/cache", request: "door-symbolic" })
             .pipe(Effect.flip);
           expect(symbolic.reason).toContain("HEAD");
+          const named = Str.repeat(64)("a");
+          yield* commit(world.project, ["branch", named]);
+          const nameLike = yield* door
+            .publish({ ...asked, head: named, branch: "fix/cache", request: "door-name-like" })
+            .pipe(Effect.flip);
+          expect(nameLike.reason).toContain(named);
+          const read = yield* exec(["git", "rev-parse", "HEAD"], { cwd: world.project });
+          const unbranched = yield* door
+            .publish({ ...asked, head: Str.trim(read.stdout), request: "door-unbranched" })
+            .pipe(Effect.flip);
+          expect(unbranched.reason).toContain("branch");
           expect(yield* fs.exists(`${world.home}/pushes`)).toBe(false);
           expect(yield* door.publish({ ...asked, request: "door-unpinned" })).toEqual({ url: "" });
+          expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
+            `${yield* pushOf(world.project)} -o ci.skip\n`,
+          );
+        }),
+      ["plain.workflow.ts"],
+    ));
+
+  test("a branch that shares its name with a tag still publishes", () =>
+    proves(
+      "collie-receipt-scope-tagged-",
+      (world) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* projectOn(world.project, "its own branch");
+          yield* commit(world.project, ["tag", "fix/cache"]);
+          const setup = yield* published(world, `${world.home}/description.md`, {});
+          const runA = yield* started(world, { workflow: "plain", env: setup.env() });
+          const pushed = yield* collie(
+            world,
+            ["run", "publish", runA, "--push-only", "--skip-ci", "--request-id", "push-tagged"],
+            setup.env(),
+          );
+          expect(pushed.envelope).toMatchObject({ ok: true, data: { pushed: true } });
           expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
             `${yield* pushOf(world.project)} -o ci.skip\n`,
           );

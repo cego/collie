@@ -489,7 +489,16 @@ const pinOf = (cwd: string) =>
       : null;
   });
 
-const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const isCommitIn = (cwd: string, head: string) =>
+  Effect.gen(function* () {
+    const format = yield* shell("git", ["rev-parse", "--show-object-format"], cwd);
+    const length = Str.trim(format.stdout) === "sha256" ? 64 : 40;
+    if (head.length !== length || !/^[0-9a-f]+$/.test(head)) {
+      return false;
+    }
+    const read = yield* shell("git", ["rev-parse", "--verify", "-q", `${head}^{commit}`], cwd);
+    return read.code === 0 && Str.trim(read.stdout) === head;
+  });
 
 export const HostRpcs = RpcGroup.make(
   IdentityRpc,
@@ -3069,13 +3078,19 @@ export const frontDoorHandlers = (
         ) =>
           Effect.gen(function* () {
             const cwd = (yield* known(runId)).cwd;
-            const pin = head === undefined ? yield* pinOf(cwd) : { head, branch };
+            if ((head === undefined) !== (branch === undefined)) {
+              return yield* new HostRefused({
+                reason: "a publish names its commit and its branch together, or neither",
+              });
+            }
+            const pin =
+              head === undefined || branch === undefined ? yield* pinOf(cwd) : { head, branch };
             if (pin === null) {
               return yield* new HostRefused({
                 reason: "the commit this Run's checkout is at could not be read",
               });
             }
-            if (!commitId.test(pin.head)) {
+            if (!(yield* isCommitIn(cwd, pin.head))) {
               return yield* new HostRefused({ reason: `${pin.head} is not a full commit id` });
             }
             return yield* once(
@@ -3091,7 +3106,7 @@ export const frontDoorHandlers = (
                   pushOnly: pushOnly ?? false,
                   skipCi: skipCi ?? false,
                   head: pin.head,
-                  branch: pin.branch ?? null,
+                  branch: pin.branch,
                 },
                 result: Schema.Struct({ url: Schema.String }),
               },

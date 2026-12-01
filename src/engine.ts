@@ -5882,10 +5882,12 @@ export const hostLayer: (options: {
               if (!ready.branch) {
                 return yield* fail("a detached checkout cannot be published");
               }
-              if (asked.branch !== undefined && asked.branch !== ready.branch) {
-                return yield* fail(
-                  `the checkout moved from ${asked.branch} to ${ready.branch}; publish again`,
-                );
+              const branch = asked.branch ?? ready.branch;
+              if (asked.branch !== undefined) {
+                const on = yield* runShell("git", ["symbolic-ref", "-q", "HEAD"], cwd);
+                if (Str.trim(on.stdout) !== `refs/heads/${asked.branch}`) {
+                  return yield* fail(`the checkout is no longer on ${asked.branch}; publish again`);
+                }
               }
               if (ready.autoMerge) {
                 return yield* fail(
@@ -5981,7 +5983,7 @@ export const hostLayer: (options: {
                   "push",
                   ...(asked.head === undefined
                     ? ["-u", "origin", "HEAD"]
-                    : ["origin", `${asked.head}:refs/heads/${ready.branch}`]),
+                    : ["origin", `${asked.head}:refs/heads/${branch}`]),
                   ...(asked.skipCi && here.forge.name === "gitlab" ? ["-o", "ci.skip"] : []),
                 ],
                 cwd,
@@ -5992,7 +5994,7 @@ export const hostLayer: (options: {
               if (asked.head !== undefined) {
                 yield* runShell(
                   "git",
-                  ["branch", `--set-upstream-to=origin/${ready.branch}`, ready.branch],
+                  ["branch", `--set-upstream-to=origin/${branch}`, branch],
                   cwd,
                 );
               }
@@ -6014,7 +6016,7 @@ export const hostLayer: (options: {
               const opened = yield* here.forge.create(
                 {
                   project: here.project,
-                  branch: ready.branch,
+                  branch,
                   title,
                   body: marked,
                   assignee: ready.assignee,
