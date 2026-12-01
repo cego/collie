@@ -2042,8 +2042,9 @@ its time.
   It keeps each Run's disk inputs in memory, and a change dirties only the Runs it names:
   host writes before and after the write; a path another process wrote and told the host
   of through the front door's `wrote`; an agent's turn starting or ending, which reads its
-  Run's directories again; and another process's SQLite commit, seen within 250 ms through
-  `PRAGMA data_version`. Nothing is watched
+  Run's directories again. host.db has one writer, the host's main connection, which checks
+  share; nothing reads `PRAGMA data_version`, and a row another process wrote is not seen.
+  Nothing is watched
   ([ADR-draft-the-board-is-a-projection-of-facts-the-host-syncs](adr/draft-the-board-is-a-projection-of-facts-the-host-syncs.md)).
   A read overtaken by invalidation retries. A missing file is kept as its error's data, not
   as the error, since every live `Error` slows each collection of the heap. Engine status

@@ -3481,9 +3481,13 @@ export function engineLayer(options: {
   readonly dir: string;
   readonly messagePoll?: Duration.Input | undefined;
   readonly terminationTimeout?: Duration.Input | undefined;
+  readonly writer?: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity> | undefined;
 }) {
   // WARNING: engine tables and Collie's rows share one connection in one file.
-  const sql = hostDatabase(options.dir).pipe(Layer.orDie, Layer.provideMerge(Reactivity.layer));
+  const sql =
+    options.writer === undefined
+      ? hostDatabase(options.dir).pipe(Layer.orDie, Layer.provideMerge(Reactivity.layer))
+      : Layer.succeedContext(options.writer);
   const shardingConfig = {
     // WARNING: a stopped host lets a running workflow finish its step rather than killing it.
     preemptiveShutdown: false,
@@ -8277,6 +8281,7 @@ export const foundationLayer: (options: {
   readonly productionPoll?: Duration.Input;
   readonly issuePrivacyBudget?: Duration.Input;
   readonly reviewPoll?: Duration.Input;
+  readonly writer?: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>;
 }) => Layer.Layer<
   | Host
   | Notifier

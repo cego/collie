@@ -282,7 +282,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
     const moved = (run: string) =>
       Effect.andThen(
-        Effect.sync(() => told?.([run])),
+        Effect.sync(() => told?.(run === "" ? [] : [run])),
         reactivity.invalidate([RUN_RECORDS]),
       );
     const worked = (run: string, topic: string) =>

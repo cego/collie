@@ -2,7 +2,7 @@ import { recordsAt } from "./support/records";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Option, Result, Schema, Stream, flow } from "effect";
+import { Effect, Option, Result, Schema, Stream, flow } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import type { TaskView } from "../src/board-model";
 import { buildBoard } from "../src/board";
@@ -13,15 +13,12 @@ import { connect, frontDoor, socketOf } from "../src/host";
 import { shell } from "../src/mr";
 import { factsOfView, newestFirst } from "../src/runs";
 import type { RunFacts } from "../src/runs";
-import { appendVerification } from "../src/verify";
-import type { Verification } from "../src/verify";
 import { FakeBin } from "./support/bin";
 import { exec } from "./support/command";
 import { forgeOnPath, serveForges } from "./support/forge";
 import { until } from "./support/host";
 import { tellHost } from "../src/tell-host";
 import { collie, proves } from "./support/world";
-import type { World } from "./support/world";
 
 const encodeJson = flow(
   Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)),
@@ -29,38 +26,11 @@ const encodeJson = flow(
 );
 
 const MERGED = "mr:gitlab.example.com/mk/project!7";
-const UNKNOWN = "mr:gitlab.example.com/mk/project!8";
 
 const comparable = (view: TaskView) => {
   const { revision: _, age: __, ...rest } = view;
   return rest;
 };
-
-const elsewhere = (world: World, statement: string, params: ReadonlyArray<string>) =>
-  Effect.gen(function* () {
-    const script = `${world.home}/sql-elsewhere.ts`;
-    yield* (yield* FileSystem.FileSystem).writeFileString(
-      script,
-      Arr.join(
-        [
-          `import { Database } from "bun:sqlite";`,
-          `const [file, statement, params] = process.argv.slice(2);`,
-          `const db = new Database(file);`,
-          `db.exec("PRAGMA busy_timeout = 5000");`,
-          `db.query(statement).run(...JSON.parse(params));`,
-        ],
-        "\n",
-      ),
-    );
-    const ran = yield* exec([
-      process.execPath,
-      script,
-      `${world.state}/host.db`,
-      statement,
-      encodeJson(params),
-    ]);
-    expect(ran.stderr).toBe("");
-  });
 
 const readBranchHead = (run: RunFacts) =>
   run.branch === null
@@ -75,7 +45,6 @@ test("each change made outside the host reaches the board once the host is told 
     "collie-run-model-host-",
     (world, core) =>
       Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
         const env = yield* currentEnv.pipe(Effect.orDie);
         const bin = yield* FakeBin.make(`${world.home}/bin`);
         const gitlab = yield* forgeOnPath(bin, "gitlab", {
@@ -110,7 +79,6 @@ test("each change made outside the host reaches the board once the host is told 
         const files = yield* start(["plain", "--input", "note=files"]);
         const store = yield* start(["plain", "--input", "note=store"]);
         const merged = yield* start(["targeted", "--input", `target=${MERGED}`]);
-        const checkout = yield* start(["targeted", "--input", `target=${UNKNOWN}`]);
         const agent = yield* start([
           "agent",
           "--input",
@@ -230,65 +198,6 @@ test("each change made outside the host reaches the board once the host is told 
         yield* equalsDisk;
 
         let mark = seen.length;
-        let changed = changedFrom(store);
-        yield* elsewhere(world, "UPDATE collie_runs SET checkout = ? WHERE run = ?", [
-          encodeJson({
-            cwd: world.project,
-            branch: "mk/from-store",
-            workspace: null,
-            worktree: null,
-          }),
-          store,
-        ]);
-        yield* told(`${world.state}/runs/${store}`);
-        yield* arrival(mark, changed);
-        yield* equalsDisk;
-
-        const repo = `${world.home}/repo`;
-        const git = (...args: ReadonlyArray<string>) =>
-          exec(["git", "-C", repo, "-c", "user.email=t@t", "-c", "user.name=t", ...args]);
-        yield* fs.makeDirectory(repo, { recursive: true });
-        yield* git("init", "-q", "-b", "mk/ship");
-        yield* git("commit", "-q", "--allow-empty", "-m", "one");
-        const head = Str.trim((yield* git("rev-parse", "HEAD")).stdout);
-        yield* elsewhere(world, "UPDATE collie_runs SET checkout = ? WHERE run = ?", [
-          encodeJson({ cwd: repo, branch: "mk/ship", workspace: null, worktree: null }),
-          checkout,
-        ]);
-        yield* told(`${world.state}/runs/${checkout}`);
-        const record: Verification = {
-          id: `v-test-${head}`,
-          run: checkout,
-          name: "test",
-          executable: "/usr/bin/true",
-          argv: [],
-          cwd: repo,
-          start: { head_sha: head, fingerprint: "f" },
-          end: { head_sha: head, fingerprint: "f" },
-          exit: 0,
-          seconds: 1,
-          expect: "pass",
-          tail: { stdout: "", stderr: "" },
-          result: "pass",
-          at: "2026-10-31T09:00:00Z",
-          by: "collie",
-        };
-        yield* appendVerification(`${world.state}/evidence/${checkout}`, record);
-        yield* arrival(0, (tasks) => {
-          const card = cardOf(tasks, checkout);
-          return card._tag === "Some" && card.value.checks?.state === "passed";
-        });
-        mark = seen.length;
-        yield* git("commit", "-q", "--allow-empty", "-m", "two");
-        // WARNING: an agent's turn ending tells the host, which has the git syncer read its branch.
-        yield* told(`${world.state}/runs/${checkout}`);
-        yield* arrival(mark, (tasks) => {
-          const card = cardOf(tasks, checkout);
-          return card._tag === "Some" && card.value.checks?.state === "unchecked";
-        });
-        yield* equalsDisk;
-
-        mark = seen.length;
         for (const one of yield* new Herdr(env).agentList().pipe(Effect.orDie)) {
           yield* core.report(one.name, "blocked");
         }
@@ -300,7 +209,7 @@ test("each change made outside the host reaches the board once the host is told 
 
         const runDir = `${world.state}/runs/${files}`;
         mark = seen.length;
-        changed = changedFrom(files);
+        let changed = changedFrom(files);
         yield* exec(["mkdir", "-p", `${runDir}/plan/issues`]);
         yield* exec([
           "cp",
