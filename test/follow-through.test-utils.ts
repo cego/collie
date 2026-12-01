@@ -4,7 +4,7 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect } from "bun:test";
 import { shardedTest } from "./support/sharded";
-import { Effect, Exit, FileSystem, Schema } from "effect";
+import { Effect, Exit, FileSystem, Result, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { Rig } from "./support/recorder";
 import { runEffect as runLive } from "./support/effect";
@@ -17,9 +17,10 @@ import { ROOT, until, watching } from "./support/watching";
 import { HOLD, Registry, STOP, runDir } from "../src/engine";
 import { Host } from "../src/sdk";
 import { Store } from "../src/store";
-import { sectionOf } from "../src/board-model";
+import { HostRefused, sectionOf } from "../src/board-model";
 import { readMetrics } from "../src/metrics";
-import { newsPath, read as readNews } from "../src/news";
+import { append as appendNews, newsPath, read as readNews } from "../src/news";
+import type { IntakeAnswer } from "../src/review-requests";
 import { machineHerd } from "../src/steering";
 import { fakeSlack, signedInToSlack } from "./support/slack";
 import { slackApi } from "../src/slack";
@@ -288,6 +289,16 @@ export const register = (share: number) => {
       Effect.orDie,
     );
 
+  const vm = { installation: "a", host: "vm-mk.cegohost.dk" };
+  const laptop = { installation: "b", host: "mk-laptop" };
+  const peer = (installation: string, name: string, state: "live" | "away" = "live") => ({
+    installation,
+    name,
+    state,
+    since: state === "away" ? "2026-12-01T10:00:00.000Z" : null,
+  });
+  const answering = (answer: () => Effect.Effect<IntakeAnswer, HostRefused>) => () => answer();
+
   test("two paired Machines given one review request start one review, on the intake Machine", () =>
     host.runEffect(
       Effect.gen(function* () {
@@ -295,28 +306,32 @@ export const register = (share: number) => {
         yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
         const head = yield* pushed("review this");
         yield* intakeOn("vm-mk");
-        const laptop = yield* otherMachine;
+        const other = yield* otherMachine;
         yield* rig.queueOutputs([review([F1])]);
-        yield* laptop.session(
-          yield* laptop.gitlab(requesting(head)),
+        const laptopForge = yield* other.gitlab(requesting(head));
+        yield* other.session(
+          laptopForge,
           Effect.gen(function* () {
             yield* loaded;
-            const round = laptop.reviewRound({
-              me: "mk-laptop",
-              peers: Effect.succeed([{ name: "vm-mk", state: "live" }]),
+            const round = other.reviewRound({
+              me: laptop,
+              peers: Effect.succeed([peer("a", "vm")]),
+              ask: answering(() => Effect.succeed({ claimed: false, named: "vm-mk" })),
             });
             yield* round;
             yield* round;
             expect(yield* runsHere).toEqual([]);
           }),
         );
+        expect(listings(laptopForge)).toEqual([]);
         yield* host.session(
           yield* host.gitlab(requesting(head)),
           Effect.gen(function* () {
             yield* loaded;
             const round = host.reviewRound({
-              me: "vm-mk.cegohost.dk",
-              peers: Effect.succeed([{ name: "mk-laptop", state: "live" }]),
+              me: vm,
+              peers: Effect.succeed([peer("b", "laptop")]),
+              ask: answering(() => Effect.succeed({ claimed: false, named: "vm-mk" })),
             });
             yield* round;
             yield* round;
@@ -327,29 +342,103 @@ export const register = (share: number) => {
       }),
     ));
 
-  test("a review request waits for an away intake Machine and says so once", () =>
+  test("the intake Machine starts nothing a live peer has claimed, sees another setting for, or cannot answer for", () =>
     host.runEffect(
       Effect.gen(function* () {
         yield* repository;
         yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
         const head = yield* pushed("review this");
         yield* intakeOn("vm-mk");
+        yield* rig.queueOutputs([review([F1])]);
+        let answer: Effect.Effect<IntakeAnswer, HostRefused> = Effect.fail(
+          new HostRefused({ reason: "unreachable" }),
+        );
         yield* host.session(
           yield* host.gitlab(requesting(head)),
           Effect.gen(function* () {
             yield* loaded;
             const round = host.reviewRound({
-              me: "mk-laptop",
-              peers: Effect.succeed([{ name: "vm-mk", state: "away" }]),
+              me: vm,
+              peers: Effect.succeed([peer("b", "laptop")]),
+              ask: answering(() => answer),
+            });
+            yield* round;
+            answer = Effect.succeed({ claimed: true, named: "vm-mk" });
+            yield* round;
+            answer = Effect.succeed({ claimed: false, named: "" });
+            yield* round;
+            expect(yield* runsHere).toEqual([]);
+            answer = Effect.succeed({ claimed: false, named: "vm-mk" });
+            yield* round;
+            const views = yield* runsHere;
+            expect(Arr.map(views, (view) => view.input)).toEqual([{ target: `mr:${KEY}` }]);
+          }),
+        );
+      }),
+    ));
+
+  test("while the intake Machine is away the others list nothing and say so once, however much News follows", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        yield* repository;
+        yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
+        const head = yield* pushed("review this");
+        yield* intakeOn("vm-mk");
+        const forge = yield* host.gitlab(requesting(head));
+        yield* host.session(
+          forge,
+          Effect.gen(function* () {
+            yield* loaded;
+            const round = host.reviewRound({
+              me: laptop,
+              peers: Effect.succeed([peer("a", "vm-mk", "away")]),
+              ask: answering(() => Effect.fail(new HostRefused({ reason: "away" }))),
+            });
+            const news = yield* newsPath(host.dir(), yield* machineHerd(host.env()));
+            const notices = Effect.map(readNews(news), (lines) =>
+              Arr.filterMap(lines, (line) =>
+                line.kind === "item" && line.text !== "filler"
+                  ? Result.succeed(line.text)
+                  : Result.failVoid,
+              ),
+            );
+            yield* round;
+            yield* round;
+            expect(yield* notices).toEqual([
+              "vm-mk takes your GitLab review requests and is away: they start there when it is back.",
+            ]);
+            for (const n of Arr.range(1, 201)) {
+              yield* appendNews(news, { key: `filler:${n}`, run: "", text: "filler" });
+            }
+            yield* round;
+            expect(yield* notices).toEqual([]);
+            expect(listings(forge)).toEqual([]);
+            expect(yield* runsHere).toEqual([]);
+          }),
+        );
+      }),
+    ));
+
+  test("a Machine that is not the named intake Machine says once which one takes review requests", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        yield* repository;
+        yield* intakeOn("vm-mk");
+        yield* host.session(
+          yield* host.gitlab(requesting(yield* pushed("review this"))),
+          Effect.gen(function* () {
+            const round = host.reviewRound({
+              me: laptop,
+              peers: Effect.succeed([peer("a", "vm", "away")]),
+              ask: answering(() => Effect.fail(new HostRefused({ reason: "away" }))),
             });
             yield* round;
             yield* round;
             const news = yield* newsPath(host.dir(), yield* machineHerd(host.env()));
             const notices = Arr.filter(yield* readNews(news), (line) => line.kind === "item");
             expect(Arr.map(notices, (line) => line.text)).toEqual([
-              `${TARGET} asks you to review it, and vm-mk takes review requests and is away: it starts there when vm-mk is back.`,
+              "review.intake_machine names vm-mk: GitLab review requests start only on the Machine whose host name is vm-mk, and none is paired here by that name.",
             ]);
-            expect(yield* runsHere).toEqual([]);
           }),
         );
       }),

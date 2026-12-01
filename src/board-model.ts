@@ -1739,6 +1739,11 @@ export const FrontDoorRpcs = RpcGroup.make(
     success: CleanupReport,
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
+  Rpc.make("reviewIntake", {
+    payload: { claim: Schema.String },
+    success: Schema.Struct({ claimed: Schema.Boolean, named: Schema.String }),
+    error: HostRefused,
+  }),
   Rpc.make("claimedInHelle", {
     payload: { slug: Schema.String, request: Schema.String },
     success: Schema.Array(Schema.String),

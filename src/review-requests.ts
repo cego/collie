@@ -2,11 +2,12 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as Str from "effect/String";
-import { Effect, Schema } from "effect";
+import { Effect, FileSystem, Schema } from "effect";
 import type { Context } from "effect";
 import { recordAudit, readAudit } from "./audit";
 import { configValue, readConfig } from "./config";
 import { Started, mrId, mrRefOf } from "./board-model";
+import type { HostRefused } from "./board-model";
 import { savedModules } from "./discovery";
 import { runDir } from "./engine";
 import type { HostServices, RegistryApi } from "./engine";
@@ -15,7 +16,7 @@ import type { PlatformServices } from "./platform";
 import { followClaim, followingOn } from "./follow-through";
 import { FORGES } from "./forge/forge";
 import { shell } from "./mr";
-import { append as appendNews, newsPath, read as readNews } from "./news";
+import { append as appendNews, newsPath } from "./news";
 import { repositoryCheckout } from "./projects";
 import type { PeerView } from "./peers-model";
 import { machineHerd } from "./steering";
@@ -24,31 +25,44 @@ import { freshTaskLabel } from "./tasknames";
 export const FOLLOW_SETTING = "review.follow_through";
 export const INTAKE_SETTING = "review.intake_machine";
 
+type IntakePeer = Pick<PeerView, "installation" | "name" | "state" | "since">;
+
+export interface IntakeAnswer {
+  readonly claimed: boolean;
+  readonly named: string;
+}
+
 export interface Intake {
-  readonly me: string;
-  readonly peers: Effect.Effect<ReadonlyArray<Pick<PeerView, "name" | "state">>>;
+  readonly me: { readonly installation: string; readonly host: string };
+  readonly peers: Effect.Effect<ReadonlyArray<IntakePeer>>;
+  readonly ask: (peer: string, claim: string) => Effect.Effect<IntakeAnswer, HostRefused>;
 }
 
 const shortName = (name: string) => Str.toLowerCase(Str.split(Str.trim(name), ".")[0] ?? "");
 
-export const intakeOwner = (
+export const intakeOwner = <P extends IntakePeer>(
   named: string,
-  me: string,
-  peers: ReadonlyArray<Pick<PeerView, "name" | "state">>,
+  me: Intake["me"],
+  peers: ReadonlyArray<P>,
 ) => {
-  const machines = Arr.prepend(
-    Arr.map(peers, (peer) => ({ name: peer.name, here: false, live: peer.state === "live" })),
-    { name: me, here: true, live: true },
-  );
   const wanted = shortName(named);
-  return Option.getOrElse(
-    Arr.findFirst(machines, (machine) => wanted !== "" && shortName(machine.name) === wanted),
-    () =>
-      Arr.headNonEmpty(Arr.sortWith(machines, (machine) => shortName(machine.name), Order.String)),
-  );
+  if (wanted !== "") {
+    return shortName(me.host) === wanted
+      ? { here: true as const }
+      : {
+          here: false as const,
+          owner: Option.getOrUndefined(
+            Arr.findFirst(peers, (peer) => shortName(peer.name) === wanted),
+          ),
+        };
+  }
+  const first = Arr.head(Arr.sortWith(peers, (peer) => peer.installation, Order.String));
+  return Option.isSome(first) && first.value.installation < me.installation
+    ? { here: false as const, owner: first.value }
+    : { here: true as const };
 };
 
-const intakeNamed = (userDir: string) =>
+export const intakeNamed = (userDir: string) =>
   Effect.map(readConfig(userDir).pipe(Effect.orElseSucceed(() => ({}))), (config) => {
     const named = configValue(config, INTAKE_SETTING);
     return Schema.is(Schema.String)(named) ? named : "";
@@ -106,14 +120,35 @@ export const requestedOver: (
     ),
 });
 
+// WARNING: News keeps only its latest lines, so what was said is kept beside it; one line per notice, never trimmed.
 const sayOnce = (env: PluginEnv, key: string, text: string) =>
   Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
     const file = yield* newsPath(env.stateDir, yield* machineHerd(env));
-    const said = Arr.some(yield* readNews(file), (line) => line.key === key);
-    if (!said) {
+    const said = `${file}.said`;
+    const keys = (yield* fs.exists(said)) ? Str.split(yield* fs.readFileString(said), "\n") : [];
+    if (!Arr.contains(keys, key)) {
       yield* appendNews(file, { key, run: "", text });
+      yield* fs.writeFileString(said, `${key}\n`, { flag: "a" });
     }
   }).pipe(Effect.ignore({ log: "Warn" }));
+
+const unclaimedElsewhere = (
+  intake: Intake,
+  peers: ReadonlyArray<IntakePeer>,
+  named: string,
+  claim: string,
+) =>
+  Effect.forEach(
+    Arr.filter(peers, (peer) => peer.state === "live"),
+    (peer) =>
+      intake.ask(peer.name, claim).pipe(
+        Effect.map((answer) => !answer.claimed && answer.named === named),
+        Effect.catchCause((cause) =>
+          Effect.as(Effect.logWarning(`could not ask ${peer.name} about ${claim}`, cause), false),
+        ),
+      ),
+  ).pipe(Effect.map(Arr.every(Boolean)));
 
 export const startRequested = Effect.fn("ReviewRequests.start")(function* (opts: {
   readonly env: PluginEnv;
@@ -126,12 +161,23 @@ export const startRequested = Effect.fn("ReviewRequests.start")(function* (opts:
   if (!(yield* followingOn(env.userDir, FOLLOW_SETTING))) {
     return;
   }
-  const owner = intakeOwner(
-    yield* intakeNamed(env.userDir),
-    opts.intake.me,
-    yield* opts.intake.peers,
-  );
-  if (!owner.here && owner.live) {
+  const named = yield* intakeNamed(env.userDir);
+  const peers = yield* opts.intake.peers;
+  const owner = intakeOwner(named, opts.intake.me, peers);
+  if (!owner.here) {
+    if (owner.owner === undefined) {
+      yield* sayOnce(
+        env,
+        `review-requested-named:${named}`,
+        `${INTAKE_SETTING} names ${named}: GitLab review requests start only on the Machine whose host name is ${named}, and none is paired here by that name.`,
+      );
+    } else if (owner.owner.state !== "live") {
+      yield* sayOnce(
+        env,
+        `review-requested-away:${owner.owner.installation}:${owner.owner.since ?? ""}`,
+        `${owner.owner.name} takes your GitLab review requests and is away: they start there when it is back.`,
+      );
+    }
     return;
   }
   const gitlab = FORGES.gitlab;
@@ -159,12 +205,7 @@ export const startRequested = Effect.fn("ReviewRequests.start")(function* (opts:
     if (yield* opts.requested.claimed(followClaim(mr, login))) {
       continue;
     }
-    if (!owner.here) {
-      yield* sayOnce(
-        env,
-        `review-requested-away:${mr}`,
-        `${url} asks you to review it, and ${owner.name} takes review requests and is away: it starts there when ${owner.name} is back.`,
-      );
+    if (!(yield* unclaimedElsewhere(opts.intake, peers, named, followClaim(mr, login)))) {
       continue;
     }
     const checkout = yield* repositoryCheckout(env, `https://${ref.project}`);

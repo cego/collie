@@ -312,7 +312,7 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     group: "Runs",
     label: "Machine that takes review requests",
     description:
-      "The one Machine that starts a review of a GitLab review request, by its name. Empty, or naming no paired Machine: the first by name. While it is away the others wait for it and say so in News.",
+      "The one Machine that lists GitLab review requests and starts their reviews, by its host name. Empty: the same paired Machine on every Machine. While it is away the others wait for it and say so in News.",
   }),
   choice("inline_plan", ["off", "on"], "off", {
     group: "Runs",

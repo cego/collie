@@ -262,7 +262,11 @@ test("News and the merge watch read the host's latest board, and list no Runs of
         stop: () => Effect.void,
         watches: NO_WATCHES,
         requested: NO_REQUESTS,
-        intake: { me: "here", peers: Effect.succeed([]) },
+        intake: {
+          me: { installation: "here", host: "here" },
+          peers: Effect.succeed([]),
+          ask: () => Effect.die("no peers"),
+        },
         asking: Effect.succeed(new Set<string>()),
         sweepers: Effect.succeed([]),
       }).pipe(Effect.timeout("12 seconds"), Effect.ignore, fastForward);

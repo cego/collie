@@ -195,7 +195,11 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
           env(),
           hosted,
         ),
-        intake: { me: "here", peers: Effect.succeed([]) },
+        intake: {
+          me: { installation: "here", host: "here" },
+          peers: Effect.succeed([]),
+          ask: () => Effect.die("no peers"),
+        },
       }).pipe(Effect.provideContext(platform)),
     );
     return { board };

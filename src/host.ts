@@ -3,7 +3,7 @@ import { Artefacts } from "./artefacts";
 import { submitOutput } from "./output-submit";
 import { Artefact } from "./artefact-model";
 
-import { requestedOver } from "./review-requests";
+import { intakeNamed, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
 import { branchMovement } from "./recovery";
@@ -2105,7 +2105,13 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
     }),
   );
 
-const sideJobsLayer = (panels: MrPanels, peers: Peers) =>
+const sideJobsLayer = (
+  panels: MrPanels,
+  peers: Peers,
+  dir: string,
+  installation: string,
+  stamp: string,
+) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const {
@@ -2138,7 +2144,20 @@ const sideJobsLayer = (panels: MrPanels, peers: Peers) =>
           stop,
           watches,
           requested,
-          intake: { me: machineName(), peers: peers.list },
+          intake: {
+            me: { installation, host: machineName() },
+            peers: peers.list,
+            ask: (peer, claim) =>
+              Effect.scoped(
+                connectPeer(dir, peer, { as: "host", client: machineName(), stamp }).pipe(
+                  Effect.flatMap((client) => client.reviewIntake({ claim })),
+                ),
+              ).pipe(
+                Effect.timeout(ASK_TIMEOUT),
+                Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+                Effect.provideContext(bun),
+              ),
+          },
           asking: Effect.map(runs, askingOf),
           sweepers,
           nudged,
@@ -3175,6 +3194,11 @@ export const frontDoorHandlers = (
                 }),
               ),
           ),
+        reviewIntake: ({ claim }) =>
+          Effect.all({
+            claimed: shared.requested.claimed(claim),
+            named: intakeNamed(env.userDir),
+          }).pipe(Effect.provideContext(bun)),
         settings: () =>
           sharedSettings(env.userDir).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
@@ -5192,7 +5216,7 @@ const own = (
                   Ref.get(reconnects),
                   peers.userDirMoved,
                 ),
-                sideJobsLayer(panels, peers),
+                sideJobsLayer(panels, peers, dir, installation, stamp),
                 doorFeedLayer(door, panels),
                 questionsLayer,
                 slowRpcsLayer,
