@@ -1682,17 +1682,19 @@ test("a GitHub production wait reads a removed production environment as none, t
   );
 });
 
-test("GitHub lists production found on an earlier page though a later page fails", () => {
+test("GitHub lists production found on an earlier page though a later page fails, and no deleted environment carries it", () => {
   const fake = fakeForge(
     "github",
     model("github", {
       environments: [
-        { name: "production", tier: "production" },
+        { name: "prod", tier: "production" },
         ...Array.from({ length: 99 }, (_, at) => ({ name: `preview-${at}`, tier: "development" })),
+        { name: "production", tier: "production", deployed: MERGED, removed: true },
       ],
     }),
   );
   const layer = forgeHttpTest(fake.run, (url, init) =>
+    Str.includes("/environments")(new URL(url).pathname) &&
     new URL(url).searchParams.get("page") === "2"
       ? Promise.resolve(new Response('{"message":"service unavailable"}', { status: 503 }))
       : fake.fetch(url, init),
