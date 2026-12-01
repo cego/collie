@@ -82,3 +82,26 @@ test("a Run started under agent_sessions: ticket records it, and keeps it once t
       );
     }),
   ));
+
+test("a Run started while slice_path is on records the Slice path, and one started while it is off records nothing", () =>
+  hosted("hw-features-slices-", ({ world }) =>
+    Effect.gen(function* () {
+      yield* setSetting(world.config, "slice_path", "on", "2026-12-01T00:00:00.000Z");
+      const client = yield* connect(world.state).pipe(Effect.orDie);
+      const on = yield* client
+        .start({ project: world.project, id: "hello", request: "slices-on", input: { name: "" } })
+        .pipe(Effect.orDie);
+      yield* setSetting(world.config, "slice_path", "off", "2026-12-01T00:00:01.000Z");
+      const off = yield* client
+        .start({ project: world.project, id: "hello", request: "slices-off", input: { name: "" } })
+        .pipe(Effect.orDie);
+      expect(yield* hostRecords(world.state, featuresOf(on.runId))).toMatchObject({ slices: true });
+      expect(yield* hostRecords(world.state, featuresOf(off.runId))).not.toHaveProperty("slices");
+      for (const runId of [on.runId, off.runId]) {
+        yield* until(
+          () => client.run({ runId }).pipe(Effect.orDie),
+          (view) => view !== null && isSettled(view),
+        );
+      }
+    }),
+  ));

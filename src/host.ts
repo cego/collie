@@ -118,6 +118,7 @@ import {
   CheckEvent,
   outputsOf,
 } from "./run-record";
+import { RunFeatures, featuresOf } from "./run-features";
 import { REQUESTABLE } from "./outcome";
 import { OutcomeRecords, outcomeRecordsOf } from "./outcomes";
 import { trialRecordsOf } from "./trial";
@@ -507,6 +508,11 @@ export const HostRpcs = RpcGroup.make(
     success: RunMetrics,
     error: HostRefused,
   }),
+  Rpc.make("runFeatures", {
+    payload: { runId: Schema.String },
+    success: RunFeatures,
+    error: HostRefused,
+  }),
   Rpc.make("runCards", {
     payload: { runId: Schema.String },
     success: RunCards,
@@ -734,6 +740,7 @@ const HEALER_READS = new Set([
   "status",
   "run",
   "runMetrics",
+  "runFeatures",
   "runCards",
   "runDrift",
   "runIntent",
@@ -1048,6 +1055,7 @@ const handlers = (
             };
           }).pipe(Effect.provideContext(bun)),
         runMetrics: ({ runId }) => record(runId, readMetrics(evidenceDir(dir, runId))),
+        runFeatures: ({ runId }) => record(runId, featuresOf(runId)),
         runCards: ({ runId }) => record(runId, readCards(runDir(dir, runId))),
         runDrift: ({ runId }) => record(runId, readDrift(runDir(dir, runId))),
         runIntent: ({ runId }) => record(runId, readIntent(runDir(dir, runId))),
