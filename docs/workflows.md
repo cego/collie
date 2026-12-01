@@ -641,7 +641,9 @@ deploy to production, and checks the repository off. Production deploy jobs are 
 run never plays, retries or asks about them, and names each, with its URL, as `prod_jobs`
 in its release Output.
 
-Holding the claim, the run then waits, at no token cost and with no agent turn, until the
+A package ends there: it gives the claim back once Record the result is done, and is never
+watched for production, since nothing deploys it. An application holding the claim then
+waits, at no token cost and with no agent turn, until the
 forge shows production carries the default branch's head as it was right after the merge
 step, read through the same deployments a card's `in-prod` comes from. Whatever the Output
 names, an older deployment, a failed one, a forge that cannot be read and a repository with
@@ -653,9 +655,9 @@ holding the claim on `<slug>`." While it waits its turn for the claim in Helle's
 card says so too, under Working: "Waiting for its turn for the Helle claim on `<slug>`, at 2
 in its queue." A stop or hold ends the
 wait with the claim kept, and a restarted host goes back into it. A run holding no claim
-does not wait, and its result names the production jobs left to play.
+does not wait either, and like a package its result names the production jobs left to play.
 
-Helle is released once production carries the merge, and also when a batch nobody approved ends it
+Helle is released once production carries the merge, once a package is recorded, and also when a batch nobody approved ends it
 with nothing merged. A run that fails keeps the claim, since what it guards may be
 half-done, and so does a stage that was not proved: nothing shows stage is back on its
 stable release. The run says `claim retained; recovery required` beside where it failed, and
@@ -687,7 +689,7 @@ date, creates no tag, and still leaves the checklist correct.
 **Ends:** with the repository checked off, or with what stopped it. There is no menu.
 
 Its Flow forecasts Bind the Renovate issue, Assess, Claim, Merge, Tag and watch the
-release, Record the result, and Watch production. An application's path also includes
+release, Record the result, and Watch production, which a package never reaches. An application's path also includes
 Batch, Stage and Approval before Merge. Merge has one run and one agent turn per Renovate
 merge request, on the same conversation. Each turn preserves the approval and held-branch
 rules and returns newly discovered requests for turns of their own. The application batch

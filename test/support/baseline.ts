@@ -14602,7 +14602,7 @@ scenario(
           TRACKED,
           { verdict: "clean", up_to_date: false, is_package: true, merge_requests: BUMPS },
           MERGED,
-          RELEASED,
+          { ...RELEASED, prod_jobs: [{ name: "deploy-prod" }] },
           RECORDED,
         ]);
 
@@ -14614,7 +14614,9 @@ scenario(
         });
         yield* bin.restore();
 
-        expect(said(result)).toBe("REN-1: renovated 1.2.0; production carries it");
+        expect(said(result)).toBe(
+          "REN-1: renovated 1.2.0; production jobs left to play: `deploy-prod`",
+        );
         const track = yield* asked("r-pkg", "track");
         expect(track).toMatch(/^Linear team \(not given means .*\): not given$/m);
         expect(track).toContain("Linear Renovate issue (not given means find it): not given");
@@ -14988,17 +14990,17 @@ scenario(
         claimed.length = 0;
         const runId = "r-prod-restart";
         const entry = shipped("renovate");
-        yield* rig.queueOutputs([TRACKED, PACKAGE, MERGED, RELEASED, RECORDED]);
+        yield* rig.queueOutputs([...APPLICATION, RELEASED, RECORDED]);
         expect(yield* awaitingIn({ entry, runId, input: {}, host: holdingClaim })).toContain(
           "production to carry",
         );
-        expect(yield* prompts()).toHaveLength(5);
+        expect(yield* prompts()).toHaveLength(8);
 
         yield* deployed(head);
         const result = yield* resumed({ entry, runId, input: {}, host: holdingClaim });
         yield* bin.restore();
         expect(said(result)).toBe("REN-1: renovated 1.2.0; production carries it");
-        expect(yield* prompts()).toHaveLength(5);
+        expect(yield* prompts()).toHaveLength(8);
         expect(claimed.at(-1)).toBe(`release ${runId}`);
       }),
     ),
@@ -15012,7 +15014,7 @@ scenario("a hold ends the wait for production with the claim still held", () =>
       ]);
       claimed.length = 0;
       const runId = "r-prod-held";
-      yield* rig.queueOutputs([TRACKED, PACKAGE, MERGED, RELEASED, RECORDED]);
+      yield* rig.queueOutputs([...APPLICATION, RELEASED, RECORDED]);
       productionPoll = "1 hour";
       const status = yield* running(
         { entry: shipped("renovate"), runId, input: {}, host: holdingClaim },
@@ -15053,7 +15055,7 @@ scenario(
         ]);
         claimed.length = 0;
         const runId = "r-prod-overdue";
-        yield* rig.queueOutputs([TRACKED, PACKAGE, MERGED, RELEASED, RECORDED]);
+        yield* rig.queueOutputs([...APPLICATION, RELEASED, RECORDED]);
         const status = yield* running(
           { entry: shipped("renovate"), runId, input: {}, host: holdingClaim },
           (status) =>
@@ -15086,6 +15088,41 @@ scenario(
         expect(status).toBe("complete");
         expect(yield* parkedWhy(runId)).toBe("");
         expect(yield* awaitingOn(runId)).toBe("");
+      }),
+    ),
+);
+
+scenario(
+  "a package holding the claim is never watched for production: it gives the claim back after Record, though its forge has no environments",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { bin, forge } = yield* deploying("gitlab", []);
+        claimed.length = 0;
+        const runId = "r-pkg-no-env";
+        yield* rig.queueOutputs([
+          TRACKED,
+          PACKAGE,
+          MERGED,
+          { ...RELEASED, prod_jobs: [{ name: "deploy-prod" }] },
+          RECORDED,
+        ]);
+        const [status, on, why] = yield* running(
+          { entry: shipped("renovate"), runId, input: {}, host: holdingClaim },
+          (status) =>
+            until(
+              () => Effect.all([status, awaitingOn(runId), parkedWhy(runId)]),
+              ([got, waiting, parked]) => got === "complete" || waiting !== "" || parked !== "",
+            ),
+        );
+        yield* bin.restore();
+        expect(why).toBe("");
+        expect(on).toBe("");
+        expect(status).toBe("complete");
+        expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+        expect(
+          Arr.some(forge.requests(), (request) => pipe(request.url, Str.includes("environments"))),
+        ).toBe(false);
       }),
     ),
 );
@@ -15163,7 +15200,7 @@ scenario("a fork changes what lands and keeps everything that decides whether it
       });
       yield* bin.restore();
 
-      expect(said(result)).toBe("REN-1: renovated deploy-7; production carries it");
+      expect(said(result)).toBe("REN-1: renovated deploy-7");
       for (const step of ["track", "assess"]) {
         expect(byRun(yield* asked("r-fork", step))).toBe(byRun(yield* asked("r-shipped", step)));
       }
