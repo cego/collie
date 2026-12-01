@@ -59,9 +59,11 @@ import * as RpcServer from "effect/rpc/RpcServer";
 import manifest from "../package.json";
 import { RunModel, runModelLayer } from "./run-model";
 import { RunPageAsked, RunSummary, pageOf, summaryOf } from "./run-list";
-import { recordsAt } from "./records";
+import { hostDatabase } from "./records";
+import { StoreWrites } from "./store-writes";
+import type * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
-import { RUN_RECORDS, RunRecords } from "./run-records";
+import { RUN_RECORDS, RunRecords, runRecordsLayer } from "./run-records";
 import { controlOf, controlSet, HOLD } from "./controls";
 import { FINISHED_STEPS, recordFlow, recordFrames } from "./record";
 import type { RecordSources } from "./record";
@@ -350,7 +352,7 @@ import {
 } from "./launches";
 import { factsOfView, newestFirst, settled } from "./runs";
 import type { RunFacts } from "./runs";
-import { RUNS, Store } from "./store";
+import { migrate, RUNS, Store } from "./store";
 import type { Woke } from "./mr-watch-model";
 import { SESSIONS_EVERY, agentsIn, focusPane, herdChanges, liveHerds } from "./herds";
 import {
@@ -4857,6 +4859,33 @@ const endCiWaits = Effect.gen(function* () {
   }
 });
 
+export const writerLayer = (dir: string) =>
+  Layer.effectDiscard(migrate(dir)).pipe(
+    Layer.provideMerge(Layer.orDie(hostDatabase(dir))),
+    Layer.provideMerge(Reactivity.layer),
+  );
+
+export const hostChecks = (
+  options: Parameters<typeof hostCheckProcesses>[0],
+  writer: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>,
+  told: StoreWrites["Service"],
+) =>
+  Effect.gen(function* () {
+    const records = yield* Layer.build(runRecordsLayer);
+    const checks = yield* hostCheckProcesses(options).pipe(Effect.provideContext(records));
+    yield* endCiWaits.pipe(Effect.provideContext(records));
+    return checks;
+  }).pipe(Effect.provideContext(writer), Effect.provideService(StoreWrites, told));
+
+export const hostFoundation = (
+  options: Omit<Parameters<typeof foundationLayer>[0], "writer">,
+  writer: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>,
+  checks: CheckProcessesApi,
+) =>
+  foundationLayer({ ...options, writer }).pipe(
+    Layer.provideMerge(Layer.succeed(CheckProcesses, checks)),
+  );
+
 // WARNING: Losing the lock is not a failure: a host is already here, which is what the caller wanted.
 export const serve: (
   named: string,
@@ -4886,34 +4915,8 @@ export const serve: (
           .readFileString(handedOverOf(dir))
           .pipe(Effect.flatMap(Schema.decodeUnknownEffect(HandedOverJson)), Effect.option);
         yield* fs.remove(handedOverOf(dir), { force: true }).pipe(Effect.ignore);
-        // WARNING: Opened after the checks a host before it left are taken over, and it migrates the store first.
-        const checkRecords = yield* Layer.build(recordsAt(dir));
-        const checks = yield* hostCheckProcesses({
-          dir,
-          installation,
-          onRun: onLeftoversRun(dir),
-          sweep: false,
-          supervisor: yield* hostCommand,
-          // WARNING: Only a host of the build it was handed to takes the checks over.
-          ...(Option.isSome(handedOver) &&
-            handedOver.value.build === BUILD && { handedOver: handedOver.value }),
-        }).pipe(Effect.provideContext(checkRecords));
-        yield* endCiWaits.pipe(Effect.provideContext(checkRecords));
-        const sweep = fresh
-          ? Effect.void
-          : checks.left.pipe(
-              Effect.flatMap((left) =>
-                Effect.forEach(left, checks.endLeftover, {
-                  concurrency: "unbounded",
-                  discard: true,
-                }),
-              ),
-            );
-        const stop = yield* boundedStop(dir, lock, checks);
-        yield* Effect.logInfo(`collie ${BUILD} host started, pid ${process.pid}`);
-        yield* Effect.forkScoped(
-          rotateInPlace(outputOf(dir)).pipe(Effect.repeat(Schedule.spaced("1 minute"))),
-        );
+        // WARNING: migrated before the door reads it, and the only connection that writes it.
+        const writer = yield* Layer.build(writerLayer(dir));
         // WARNING: A config that cannot be read leaves the model on, its default.
         const modelled = yield* currentEnv.pipe(
           Effect.flatMap((env) => loadDefaults(env.userDir)),
@@ -4929,12 +4932,44 @@ export const serve: (
         const door = yield* engineEnd(port);
         const counter = new SharedArrayBuffer(4);
         const epoch = `${installation}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
+        const model = modelled
+          ? yield* Layer.build(runModelLayer(dir, installation, door.link(counter, epoch)))
+          : undefined;
+        const checks = yield* hostChecks(
+          {
+            dir,
+            installation,
+            onRun: onLeftoversRun(dir),
+            sweep: false,
+            supervisor: yield* hostCommand,
+            // WARNING: Only a host of the build it was handed to takes the checks over.
+            ...(Option.isSome(handedOver) &&
+              handedOver.value.build === BUILD && { handedOver: handedOver.value }),
+          },
+          writer,
+          model === undefined ? () => undefined : Context.get(model, StoreWrites),
+        );
+        const sweep = fresh
+          ? Effect.void
+          : checks.left.pipe(
+              Effect.flatMap((left) =>
+                Effect.forEach(left, checks.endLeftover, {
+                  concurrency: "unbounded",
+                  discard: true,
+                }),
+              ),
+            );
+        const stop = yield* boundedStop(dir, lock, checks);
+        yield* Effect.logInfo(`collie ${BUILD} host started, pid ${process.pid}`);
+        yield* Effect.forkScoped(
+          rotateInPlace(outputOf(dir)).pipe(Effect.repeat(Schedule.spaced("1 minute"))),
+        );
         yield* Effect.raceAll([
-          modelled
-            ? own(dir, checks, sweep, door, { counter, epoch, installation }).pipe(
-                Effect.provide(runModelLayer(dir, installation, door.link(counter, epoch))),
-              )
-            : own(dir, checks, sweep, door, undefined),
+          model === undefined
+            ? own(dir, checks, sweep, door, undefined, writer)
+            : own(dir, checks, sweep, door, { counter, epoch, installation }, writer).pipe(
+                Effect.provideContext(model),
+              ),
           orphaned(dir).pipe(Effect.flatMap(stop)),
           gone.pipe(Effect.flatMap(() => stop(StopReason.DoorGone()))),
         ]);
@@ -5170,6 +5205,7 @@ const own = (
   onceAnswering: Effect.Effect<void>,
   door: EngineEnd,
   model: Opened["model"],
+  writer: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -5331,15 +5367,19 @@ const own = (
             Layer.provide(
               (yield* configuredAgents(dir, usage.readings, catalogue)).pipe(
                 Layer.provideMerge(
-                  foundationLayer({
-                    dir,
-                    userDir: env.userDir,
-                    toast: (title, body, sound, runId) =>
-                      PubSub.publish(toasted, { runId, title, body, sound }).pipe(Effect.asVoid),
-                    herd: { socketPath: herdSocket, pluginRoot: env.pluginRoot },
-                    readings: usage.readings,
-                    messagePoll: seconds ? "1 second" : undefined,
-                  }).pipe(Layer.provideMerge(Layer.succeed(CheckProcesses, checks))),
+                  hostFoundation(
+                    {
+                      dir,
+                      userDir: env.userDir,
+                      toast: (title, body, sound, runId) =>
+                        PubSub.publish(toasted, { runId, title, body, sound }).pipe(Effect.asVoid),
+                      herd: { socketPath: herdSocket, pluginRoot: env.pluginRoot },
+                      readings: usage.readings,
+                      messagePoll: seconds ? "1 second" : undefined,
+                    },
+                    writer,
+                    checks,
+                  ),
                 ),
               ),
             ),
