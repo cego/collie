@@ -26,6 +26,7 @@ import { appendLine, causalKey, readLedger } from "../src/steering";
 import type { Delivery } from "../src/steering";
 import type { Records } from "../src/records";
 import { reason } from "../src/naming";
+import { epochMs } from "../src/time";
 import type { AgentEntry } from "../src/registry";
 import { fastForward, runEffect } from "./support/effect";
 import { FakeBin } from "./support/bin";
@@ -374,6 +375,23 @@ const ledgerLines = Effect.fn("test.ledgerLines")(function* () {
 
 const prompted = (calls: ReadonlyArray<string>) =>
   Arr.filter(calls, (call) => pipe_(call, Str.startsWith("agentPrompt"))).length;
+
+test("a reservation is stamped after every check before its prompt goes to herdr", () =>
+  runEffect(
+    Effect.gen(function* () {
+      let handed = 0;
+      const h = fake({
+        onPrompt: Effect.map(Clock.currentTimeMillis, (now) => {
+          handed = now;
+        }),
+      });
+      const slowAsking = { ...h.deps, asking: () => Effect.as(Effect.sleep("200 millis"), null) };
+      expect((yield* submitPatiently(slowAsking, entry, "hello", draft, quick)).ok).toBe(true);
+      const reserved = Arr.findFirst(yield* ledgerLines(), (line) => line.state === "reserved");
+      const ahead = Option.map(reserved, (line) => handed - epochMs(line.at));
+      expect(Option.getOrThrow(ahead)).toBeLessThan(100);
+    }),
+  ));
 
 test("a pane that refuses while it is busy is retried until it takes the prompt, as one delivery", () =>
   runEffect(

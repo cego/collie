@@ -408,13 +408,15 @@ const send = Effect.fn("Dispatcher.send")(function* (
       held: inFlight.state,
     };
   }
-  const reserved: Delivery = draft.note === undefined ? line : { ...line, note: draft.note };
-  yield* appendLine(reserved);
-
   const asking =
     draft.cause.kind === "step" || draft.cause.kind === "repair"
       ? yield* deps.asking?.(entry.agent) ?? Effect.succeed(null)
       : null;
+  // WARNING: stamped last, so a stop the harness logs after it was logged after Collie handed the prompt on.
+  const handing = { ...line, at: yield* nowIso };
+  const reserved: Delivery = draft.note === undefined ? handing : { ...handing, note: draft.note };
+  yield* appendLine(reserved);
+
   const sent =
     asking === null
       ? yield* deps.herdr.agentPrompt(entry.agent, marked(text, id)).pipe(Effect.result)
