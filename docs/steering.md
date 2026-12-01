@@ -144,13 +144,17 @@ ignored look the same from here, and the note is what tells a later reader that.
 The terminal states are `failed` (core refused) and `superseded` (a human reconciled it).
 `unknown` (core never answered, so nobody can say) blocks further deliveries about the
 same work until a human reconciles it, and Collie never retries out of it on its own.
+Core that stays connected but silent counts as never answering once two minutes pass. So
+does a refused Enter after a send that started no turn: the text is already typed, so a
+retry would type a second copy.
 A step's prompt or repair left `unobserved` with nothing to show it was taken parks its
 Run the same way, and is reconciled the same way; `not-sent` has the resume send it again.
 
 `deferred` is the one refusal that is retried, because it is the one that proves the prompt
 was not delivered and says why the next try may land. Which refusals count is decided by
-core's code, recorded on the line as `code` — today only `agent_blocked`, an agent with a
-dialog up — and never by its message. A step's prompt or repair to an agent whose question is
+core's code, recorded on the line as `code` — `agent_blocked`, an agent with a dialog up,
+and `unavailable`, a terminal still starting whose output has not settled — and never by
+its message. A step's prompt or repair to an agent whose question is
 open on a Run is refused by the Dispatcher itself with the same code, before core is asked,
 so the answers reach the agent first. A step's prompt and its repair are tried again with
 a backoff from two seconds to thirty, each try reserved again under the same id, so every
@@ -179,15 +183,18 @@ with pending messages. The agents log records the eventual submission.
 
 Queued acceptance does not claim observation. A submitted or uncertain delivery is never
 automatically sent again, including after a harness switch. An uncertain result names the
-delivery to reconcile. Interrupts still require their own proven capability.
+delivery to reconcile. A queued message is one message to its Run, whichever terminal its
+agent is on: reconciled `sent` on any of them, it is settled and sent nowhere again, even
+to a terminal that replaced the one it went to; reconciled `not-sent`, it is sent once more. Interrupts still require their own proven capability.
 
 A steer, chat's `deliver` and a correction that name no agent reach the
 agent whose step is active — its newest launch has no Output yet — and with none active,
 the Run's builder (its `implementer`), else whoever was launched last — a Run with no
 implementer, such as an investigation, has no builder, and `--to builder` there says no
 agent was launched for it. A busy builder is reached even when an idle reviewer was
-launched after it. `--to builder|reviewer|planner` names a role, `--to <agent>` an agent or
-an operation, and `--operation` still works; where both are given, an agent's name wins,
+launched after it. `--to builder|reviewer|planner`, or any role a launch records such as
+`implementer` or `healer`, names a role, `--to <agent>` an agent or an operation; a steer
+that reaches nobody is refused with the Run's agents and their roles, and `--operation` still works; where both are given, an agent's name wins,
 then `--operation`, then `--to`. An agent is also named by the short name it was launched
 under, such as `build` for `run-…-build-r1`, which reaches it in a Run whose operations are
 its tickets, finished or not.

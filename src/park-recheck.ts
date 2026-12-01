@@ -374,7 +374,8 @@ export const recheckPark = (
           ? reply(true, `origin lists ${branch}`)
           : reply(false, `origin lists no ${ref}`, true);
       }
-      case "herdr-unavailable": {
+      case "herdr-unavailable":
+      case "agent-not-ready": {
         const read = yield* herdr.agentList().pipe(Effect.result);
         return read._tag === "Success"
           ? reply(true, "core listed its agents")

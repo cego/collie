@@ -24,6 +24,7 @@ import { FakeBin } from "./bin";
 import { forgeOnPath, inProcessForgeSpawner, serveForges } from "./forge";
 import type { ForgeModel } from "./forge";
 import { agentsLayer } from "../../src/agents";
+import type { AgentHost } from "../../src/agents";
 import { Registry, foundationLayer, registryLayer } from "../../src/engine";
 import type { Generation, HostServices } from "../../src/engine";
 import { Store } from "../../src/store";
@@ -57,7 +58,11 @@ const asJson = flow(
 
 export const ROOT = new URL("../../", import.meta.url).pathname;
 
-export const watching = (rig: Rig, slack?: typeof slackApi) => {
+export const watching = (
+  rig: Rig,
+  slack?: typeof slackApi,
+  agentsOver: Partial<AgentHost> = {},
+) => {
   const env = () => rig.pluginEnv({ COLLIE_ROOT: ROOT });
   const dir = () => env().stateDir;
   const toasts: Array<string> = [];
@@ -105,6 +110,7 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
           compactAtTokens: 0,
           pollMs: 20,
           collectMs: 60_000,
+          ...agentsOver,
         }),
       ),
       Layer.provideMerge(

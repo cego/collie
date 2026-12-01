@@ -717,7 +717,10 @@ forge's next head or pipeline and resumes it without a Heal; once its three trie
 needs you, still without a Heal. A Run parked `herdr-unavailable` is rechecked by asking
 core to list its agents, as a launch does, so it resumes only once a launch would start;
 once its three tries are spent it needs you without a Heal too, since a Heal launches its
-agent through core. Recheck parks stay quiet while Collie checks their facts and resumes
+agent through core. A step prompt core kept refusing because its agent's terminal was still
+starting, past ten minutes of retries, reads `Parked: agent-not-ready · Collie rechecks`: it
+resumes once core lists its agents, sends the same prompt once more, and needs you without a
+Heal after three tries. Recheck parks stay quiet while Collie checks their facts and resumes
 those whose cause clears. After three automatic tries for the same cause, another park
 needs you and lists the tries. Before a park tells you it needs you, the host first starts
 one **Heal**, a Run of the [`heal`](workflows.md#heal) workflow whose agent may only message
@@ -2323,11 +2326,33 @@ one: start a new conversation, switch harness, or restart Desktop.
 
 On Codex, Desktop starts `codex app-server` on its login PATH, in Desktop's state directory,
 and speaks to it over stdio; your Codex configuration loads as Codex loads it, so its MCP
-servers, sign-in and `~/.codex/AGENTS.md` apply. Its threads run with no approval prompts and
+servers, sign-in and `~/.codex/AGENTS.md` apply. The chat has your Claude Code user MCP
+servers too, the ones in `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when that is
+set) that Pi gets, given to each thread Codex starts or resumes beside its own, as JSON over stdio, never on Codex's command line or in a file. A stdio
+server's `env` reaches that server alone; a header's value, such as a bearer token, is set in
+Codex's environment as a `COLLIE_CHAT_MCP_TOKEN_<n>` that neither that environment nor Codex's own
+config already uses, and the thread's `env_http_headers` names it.
+A server Codex's own `config.toml` (under `$CODEX_HOME`, by default `~/.codex` as when it is
+empty; a relative one is from Desktop's state directory, as Codex reads it) already has, by name
+or at the same URL under another name, is Codex's: Desktop leaves its copy out, so the server
+appears once with Codex's own settings and sign-in. An SSE server, one using `headersHelper`, a
+name with characters other than letters, digits, `_` and `-`, and the names `collie` and
+`collie_desktop` are left out too, and the chat is told which and why.
+Codex keeps its own MCP sign-in, apart from Claude Code's, so a server such as Linear is signed in to
+once through Codex. When a server Desktop gave fails to start because it needs sign-in, Desktop
+asks Codex to start one, and the note with your next message has
+`<server>: needs sign-in, open <url>`, which the chat relays: open the link in a browser and sign
+in. Once Codex says the sign-in completed, Desktop has it reload its servers, the tools work in the
+same conversation, and the next note has `<server>: connected after sign-in`. A server that fails
+for another reason is reported as `<server>: could not connect: <Codex's error>` with the
+`.claude.json` its entry is in, `$CLAUDE_CONFIG_DIR/.claude.json` when that is set and
+`~/.claude.json` otherwise, to fix there. `codex mcp login` in a terminal does not sign in to
+it, since the server is not in Codex's own config; a server Codex's config has is Codex's to report.
+Its threads run with no approval prompts and
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
 other harnesses, and Collie's system prompt goes in as developer instructions. Collie's tools,
 the five Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint
-as Pi's, under the private server name `collie_desktop`, with the token in the child's
+as Pi's, under the private server name `collie_desktop`, given to each thread with the others, with the token in the child's
 environment and the 24-hour tool timeout. Unset, the model is Codex's own configured one, at
 its own effort; a set model runs at `medium` or the effort set, as on Claude Code, passed with
 each message, and a model's levels are the ones Codex's own list gives it. Desktop reads that list with the App Server's `model/list`,
@@ -2339,8 +2364,8 @@ ends the session with what it printed. A question Codex's App Server asks the cl
 such as an elicitation, is refused, so the turn goes on.
 
 What Codex cannot take is said here rather than dropped: it has no PDF input, so a PDF goes by
-the path Desktop lists in the message, which Codex reads with its shell; your Claude Code MCP
-servers and claude.ai connectors do not reach it, since it has its own; and nothing stops its
+the path Desktop lists in the message, which Codex reads with its shell; claude.ai connectors
+do not reach it; and nothing stops its
 shell reading your agents' session stores (`~/.claude/projects`, `~/.codex/sessions` and the
 like), which Claude Code's and Pi's chats refuse. Codex could refuse them only with its
 sandbox, which needs user namespaces this computer may not give it.

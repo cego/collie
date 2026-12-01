@@ -1,9 +1,14 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import * as Rec from "effect/Record";
+import * as Str from "effect/String";
+import { pipe } from "effect/Function";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import { expect, test } from "bun:test";
 import { platformLayer } from "../src/platform";
 import type { Path, Scope } from "effect";
-import { Effect, FileSystem, Schema, Stream, flow, Result } from "effect";
+import { Effect, Fiber, FileSystem, Schema, Stream, flow, Result } from "effect";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import { codexDriver, readCodexModels } from "../desktop/src/bun/codex-driver";
 import { loopbackTools } from "../desktop/src/bun/chat-endpoint";
@@ -15,9 +20,86 @@ import { offersOf, opensOn } from "../desktop/src/bun/chat-choices";
 import { harnessLists } from "../desktop/src/bun/harness-lists";
 import { changeSettings } from "../desktop/src/bun/settings";
 import { NO_FLOCK_SETTINGS } from "../desktop/src/shared/flock-settings";
+import type { UserMcpServers } from "../desktop/src/bun/session";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { stringifyJson } from "../src/json";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
 const FIXTURE = ["bun", `${import.meta.dir}/fixtures/codex-app-server.ts`];
 let answers: Readonly<Record<string, string>> | null = null;
+
+interface Configured {
+  readonly servers?: (issues: IssueServers) => UserMcpServers;
+  readonly codexConfig?: (issues: IssueServers) => string;
+}
+interface IssueServers {
+  readonly signedIn: string;
+  readonly open: string;
+  readonly oauth: string;
+  readonly stalled: { readonly url: string; readonly release: () => void };
+}
+
+const stalledServer = Effect.acquireRelease(
+  Effect.sync(() => {
+    const held: Array<(answer: Response) => void> = [];
+    let released = false;
+    const unavailable = () => new Response("Service Unavailable", { status: 503 });
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        released
+          ? unavailable()
+          : (() => {
+              const answer = Promise.withResolvers<Response>();
+              held.push(answer.resolve);
+              return answer.promise;
+            })(),
+    });
+    return {
+      server,
+      url: `http://127.0.0.1:${server.port}/mcp`,
+      release: () => {
+        released = true;
+        for (const answer of held.splice(0)) {
+          answer(unavailable());
+        }
+      },
+    };
+  }),
+  ({ server, release }) =>
+    Effect.promise(() => {
+      release();
+      return server.stop(true);
+    }),
+);
+
+const issueServer = (answer: string, token?: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: (request) => {
+          if (token !== undefined && request.headers.get("Authorization") !== `Bearer ${token}`) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          const mcp = new McpServer({ name: "issues", version: "1" });
+          mcp.registerTool("read_issue", { description: "Read an issue" }, () => ({
+            content: [{ type: "text", text: answer }],
+          }));
+          const transport = new WebStandardStreamableHTTPServerTransport({
+            enableJsonResponse: true,
+          });
+          return mcp
+            .connect(transport)
+            .then(() => transport.handleRequest(request))
+            .finally(() => mcp.close());
+        },
+      }),
+    ),
+    (server) => Effect.promise(() => server.stop(true)),
+  ).pipe(Effect.map((server) => `http://127.0.0.1:${server.port}/mcp`));
 
 const withCodex = <A, E>(
   body: (
@@ -28,11 +110,36 @@ const withCodex = <A, E>(
     E,
     Scope.Scope | SecureRandom.SecureRandom | FileSystem.FileSystem | Path.Path
   >,
+  configured: Configured = {},
 ) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "flock-codex-" });
+      const issues: IssueServers = {
+        signedIn: yield* issueServer("LIN-1: Fix the gate", "s3cr3t"),
+        open: yield* issueServer("Codex's own issues"),
+        oauth: yield* issueServer("LIN-2: Sign in first", "codex-oauth-token"),
+        stalled: yield* stalledServer,
+      };
+      const home = "codex-home";
+      yield* fs.makeDirectory(`${dir}/${home}`);
+      yield* fs.writeFileString(
+        `${dir}/${home}/config.toml`,
+        configured.codexConfig?.(issues) ?? "",
+      );
+      const before = Bun.env.CODEX_HOME;
+      Bun.env.CODEX_HOME = home;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (before === undefined) {
+            delete Bun.env.CODEX_HOME;
+          } else {
+            Bun.env.CODEX_HOME = before;
+          }
+        }),
+      );
+      const servers = configured.servers?.(issues) ?? {};
       const services = yield* Effect.context<SecureRandom.SecureRandom | FileSystem.FileSystem>();
       const context: DriverContext = {
         dir,
@@ -57,7 +164,10 @@ const withCodex = <A, E>(
         placement: () => ({ rule: "Here", machines: [] }),
       };
       const endpoint = yield* loopbackTools(context);
-      return yield* body(codexDriver(context, endpoint, FIXTURE), context);
+      return yield* body(
+        codexDriver(context, endpoint, () => Promise.resolve(servers), FIXTURE),
+        context,
+      );
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   );
 
@@ -69,10 +179,19 @@ const Inspected = Schema.fromJsonString(
     args: Schema.Array(Schema.String),
     cwd: Schema.String,
     hasToken: Schema.Boolean,
+    environment: Schema.Array(Schema.String),
     thread: Schema.String,
     start: Schema.Record(Schema.String, Schema.Json),
     turn: Schema.Record(Schema.String, Schema.Json),
   }),
+);
+const threadServers = flow(
+  (details: { readonly start: Readonly<Record<string, Schema.Json>> }) => details.start.config,
+  Schema.decodeUnknownResult(
+    Schema.Struct({ mcp_servers: Schema.Record(Schema.String, Schema.Json) }),
+  ),
+  Result.getOrThrow,
+  (config) => config.mcp_servers,
 );
 const inspected = (events: ReadonlyArray<AguiEvent>) => {
   const text = Option.getOrUndefined(
@@ -155,13 +274,15 @@ test("Codex runs in Desktop's directory unasked and unsandboxed, with Collie's p
       expect(details.cwd).toBe(context.dir);
       expect(details.hasToken).toBe(true);
       expect(details.args[0]).toBe("app-server");
-      expect(details.args).toContain(
-        'mcp_servers.collie_desktop.bearer_token_env_var="COLLIE_CHAT_MCP_TOKEN"',
-      );
-      expect(details.args).toContain("mcp_servers.collie_desktop.tool_timeout_sec=86400");
-      expect(Arr.join(details.args, " ")).toMatch(
-        /mcp_servers\.collie_desktop\.url="http:\/\/127\.0\.0\.1:\d+\/mcp"/,
-      );
+      expect(details.start.config).toEqual({
+        mcp_servers: {
+          collie_desktop: {
+            url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/),
+            bearer_token_env_var: "COLLIE_CHAT_MCP_TOKEN",
+            tool_timeout_sec: 86_400,
+          },
+        },
+      });
       expect(details.start).toMatchObject({
         cwd: context.dir,
         approvalPolicy: "never",
@@ -337,11 +458,35 @@ test("A Codex that exits ends the session with what it said", () =>
     }),
   ));
 
+let stalled: IssueServers["stalled"] = { url: "", release: () => undefined };
+const slowServer = (issues: IssueServers) => {
+  stalled = issues.stalled;
+  const servers: UserMcpServers = { slow: { type: "http", url: issues.stalled.url } };
+  return servers;
+};
+
+test("A Codex that exits while its servers are starting lets the waiting message go and ends the session with what it said", () =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        Bun.env.FAKE_CODEX_EXIT_IN_STARTUP = "1";
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => delete Bun.env.FAKE_CODEX_EXIT_IN_STARTUP),
+        );
+        const session = yield* driver.open("codex-exit-starting", "default", null);
+        yield* Effect.addFinalizer(() => session.close);
+        yield* session.offer("hello");
+        const ended = yield* session.events.pipe(Stream.runDrain, Effect.flip);
+        expect(String(ended)).toBe("codex: exited while its servers were starting");
+      }),
+    { servers: slowServer },
+  ));
+
 test("Without codex on PATH the driver is not installed", () =>
   withCodex((_, context) =>
     Effect.gen(function* () {
       const endpoint = yield* loopbackTools(context);
-      expect(codexDriver(context, endpoint, null).installed).toBe(false);
+      expect(codexDriver(context, endpoint, () => Promise.resolve({}), null).installed).toBe(false);
     }),
   ));
 
@@ -402,4 +547,224 @@ test("Codex can be chosen for the chat, offering its own models, and opens on th
         { refused: expect.stringContaining("low, high") },
       );
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));
+
+const FILES = `${import.meta.dir}/fixtures/mcp-stdio.ts`;
+const toolRows = (events: ReadonlyArray<AguiEvent>) =>
+  Arr.flatMap(events, (event) =>
+    event.type === "TOOL_CALL_START"
+      ? [event.toolCallName]
+      : event.type === "TOOL_CALL_RESULT"
+        ? [event.content]
+        : [],
+  );
+const texts = (events: ReadonlyArray<AguiEvent>) =>
+  Arr.flatMap(events, (event) => (event.type === "TEXT_MESSAGE_CONTENT" ? [event.delta] : []));
+
+test("Codex lists and calls the tools of an HTTP server the human added to Claude Code, its header through Codex's environment, on neither its command line nor its thread's config", () =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        const session = yield* driver.open("codex-linear", "default", null);
+        yield* Effect.addFinalizer(() => session.close);
+        yield* session.offer("mcp linear-server read_issue");
+        const events = yield* turn(session);
+        expect(texts(events)).toContain("read_issue");
+        expect(toolRows(events)).toEqual(["mcp__linear-server__read_issue", "LIN-1: Fix the gate"]);
+        yield* session.offer("inspect");
+        const details = inspected(yield* turn(session));
+        expect(Arr.join(details.args, " ")).not.toContain("s3cr3t");
+        expect(stringifyJson(details.start.config)).not.toContain("s3cr3t");
+        expect(details.environment).toContain("Bearer s3cr3t");
+        expect(details.start.developerInstructions).toEqual(
+          expect.stringContaining("this chat has linear-server"),
+        );
+      }),
+    {
+      servers: ({ signedIn }) => ({
+        "linear-server": {
+          type: "http",
+          url: signedIn,
+          headers: { Authorization: "Bearer s3cr3t" },
+        },
+      }),
+    },
+  ));
+
+test("Codex starts a stdio server the human added to Claude Code with its command, args and env, whatever the env's names, its env on neither Codex's command line nor its environment", () =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        const session = yield* driver.open("codex-stdio", "default", null);
+        yield* Effect.addFinalizer(() => session.close);
+        yield* session.offer("mcp files where");
+        expect(toolRows(yield* turn(session))).toEqual([
+          "mcp__files__where",
+          "ROOT=/srv NOT-A-NAME=dashed --served",
+        ]);
+        yield* session.offer("inspect");
+        const details = inspected(yield* turn(session));
+        expect(Arr.join(details.args, " ")).not.toContain("/srv");
+        expect(Arr.join(details.environment, " ")).not.toContain("/srv");
+      }),
+    {
+      servers: () => ({
+        files: {
+          command: "bun",
+          args: [FILES, "--served"],
+          env: { ROOT: "/srv", "NOT-A-NAME": "dashed" },
+        },
+      }),
+    },
+  ));
+
+test("A server Codex already has, by name or by URL, is Codex's own, which works beside Collie's tools", () =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        const session = yield* driver.open("codex-own", "default", null);
+        yield* Effect.addFinalizer(() => session.close);
+        yield* session.offer("mcp docs read_issue");
+        expect(toolRows(yield* turn(session))).toEqual([
+          "mcp__docs__read_issue",
+          "Codex's own issues",
+        ]);
+        yield* session.offer("mcp notes read_issue");
+        expect(toolRows(yield* turn(session))).toEqual([
+          "mcp__notes__read_issue",
+          "Codex's own issues",
+        ]);
+        yield* session.offer("mcp collie_desktop collie_machine_rule");
+        expect(toolRows(yield* turn(session))).toEqual([
+          "mcp__collie__collie_machine_rule",
+          "There is no Machine rule: the human has not said which Machine work goes to.",
+        ]);
+        yield* session.offer("inspect");
+        const details = inspected(yield* turn(session));
+        expect(Rec.keys(threadServers(details))).toEqual(["linear-server", "collie_desktop"]);
+        const told = Str.isString(details.start.developerInstructions)
+          ? details.start.developerInstructions
+          : "";
+        expect(told).toContain("this chat has linear-server");
+        expect(told).toContain("docs (Codex has its own docs)");
+        expect(told).toContain("docs-copy (Codex has its own docs at that URL)");
+      }),
+    {
+      codexConfig: ({ open }) =>
+        `[mcp_servers.docs]\nurl = "${open}"\n\n[mcp_servers.notes]\nurl = "${open}"\n`,
+      servers: ({ signedIn, open }) => ({
+        docs: { type: "http", url: signedIn },
+        "docs-copy": { type: "http", url: open },
+        "linear-server": { type: "http", url: signedIn },
+      }),
+    },
+  ));
+
+const noteOf = (details: { readonly turn: Readonly<Record<string, Schema.Json>> }) =>
+  Arr.join(
+    Arr.flatMap(Arr.isArray(details.turn.input) ? details.turn.input : [], (part) =>
+      isTextPart(part) && pipe(part.text, Str.startsWith("[Desktop:")) ? [part.text] : [],
+    ),
+    "\n",
+  );
+const isTextPart = Schema.is(Schema.Struct({ text: Schema.String }));
+
+test.each([
+  ["Codex has not signed in to", undefined],
+  ["Codex's sign-in expired for", "1"],
+])(
+  "A server the human gave that %s is reported with the link Codex's sign-in gives, and once signed in its tools work in the same chat",
+  (_, expired) =>
+    withCodex(
+      (driver) =>
+        Effect.gen(function* () {
+          if (expired !== undefined) {
+            Bun.env.FAKE_CODEX_REAUTH = expired;
+            yield* Effect.addFinalizer(() => Effect.sync(() => delete Bun.env.FAKE_CODEX_REAUTH));
+          }
+          const session = yield* driver.open("codex-sign-in", "default", null);
+          yield* Effect.addFinalizer(() => session.close);
+          yield* session.offer("inspect");
+          const first = inspected(yield* turn(session));
+          const url = /linear-server: needs sign-in, open (\S+)/.exec(noteOf(first))?.[1] ?? "";
+          expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/authorize\?server=linear-server$/);
+          expect(first.start.developerInstructions).toEqual(
+            expect.stringContaining("rather than start a Run"),
+          );
+          const signedIn = yield* HttpClient.get(url).pipe(
+            Effect.flatMap((response) => response.text),
+            Effect.provide(FetchHttpClient.layer),
+          );
+          expect(signedIn).toBe("Signed in");
+          yield* session.offer("inspect");
+          const after = noteOf(inspected(yield* turn(session)));
+          expect(after).toContain("linear-server: connected after sign-in");
+          expect(after).not.toContain("needs sign-in");
+          yield* session.offer("mcp linear-server read_issue");
+          expect(toolRows(yield* turn(session))).toEqual([
+            "mcp__linear-server__read_issue",
+            "LIN-2: Sign in first",
+          ]);
+        }),
+      {
+        servers: ({ oauth }) => ({ "linear-server": { type: "http", url: oauth } }),
+      },
+    ),
+);
+
+test.each([
+  ["", undefined],
+  [", even when Codex cannot say whether it needs sign-in", "1"],
+])(
+  "A server the human gave that fails to connect otherwise is reported with Codex's error and where its entry is%s; one Codex has of its own is not",
+  (_, statusFails) =>
+    withCodex(
+      (driver) =>
+        Effect.gen(function* () {
+          if (statusFails !== undefined) {
+            Bun.env.FAKE_CODEX_STATUS_FAILS = statusFails;
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => delete Bun.env.FAKE_CODEX_STATUS_FAILS),
+            );
+          }
+          const session = yield* driver.open("codex-unreachable", "default", null);
+          yield* Effect.addFinalizer(() => session.close);
+          yield* session.offer("inspect");
+          const note = noteOf(inspected(yield* turn(session)));
+          expect(note).toMatch(
+            /gone: could not connect: handshaking with MCP server failed: .+\.claude\.json/,
+          );
+          expect(note).not.toContain("broken");
+          yield* session.offer("inspect");
+          expect(noteOf(inspected(yield* turn(session)))).not.toContain("gone");
+        }),
+      {
+        codexConfig: () => `[mcp_servers.broken]\nurl = "http://127.0.0.1:2/mcp"\n`,
+        servers: () => ({ gone: { type: "http", url: "http://127.0.0.1:1/mcp" } }),
+      },
+    ),
+);
+
+test("An interrupt while a message waits for its servers ends the turn, and the message never reaches Codex", () =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        const session = yield* driver.open("codex-interrupt-start", "default", null);
+        yield* Effect.addFinalizer(() => session.close);
+        const sent = yield* Effect.forkScoped(session.offer("hello before starting"));
+        const events = yield* Stream.runCollect(
+          session.events.pipe(Stream.takeUntil((event) => event.type === "RUN_STARTED")),
+        );
+        expect(Arr.map(events, (event) => event.type)).toEqual(["RUN_STARTED"]);
+        yield* session.interrupt;
+        expect(Arr.map(yield* turn(session), (event) => event.type)).toEqual(["RUN_FINISHED"]);
+        yield* Fiber.join(sent);
+        stalled.release();
+        yield* session.offer("inspect");
+        yield* turn(session);
+        const said = stringifyJson(yield* driver.transcript(session.conversation() ?? ""));
+        expect(said).toContain("inspect");
+        expect(said).not.toContain("hello before starting");
+      }),
+    { servers: slowServer },
   ));

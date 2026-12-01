@@ -367,7 +367,7 @@ const verdict =
   went with the stop again on the work.
 - **A busy agent is waited out, then parked.** Where core answers that the agent
   cannot take a prompt yet (`agent_blocked`: a dialog is up, or a question it asked is open
-  on its Run), the prompt and its repair are
+  on its Run; `unavailable`: its terminal is still starting), the prompt and its repair are
   tried again, under the same delivery, for up to ten minutes. Past that the Run is
   `suspended` rather than failed, `run show` says what held and for how long, and
   `collie run resume` hands the same prompt to the same agent.
@@ -844,8 +844,9 @@ For `uses`, write the branch that skips the service work and continues without i
 Declarations don't rewrite your workflow body. `host.linear` is removed; migrate callers
 to this reading and replace `reachable` checks with `state === "ok"`.
 
-`host.mr({ cwd, target?, source? })` is whether a merge request can be opened from here and
-what it would carry, on the checkout's own forge (or the target's, where it names one):
+`host.mr({ cwd, target?, source?, onto?, branch? })` is whether a merge request can be opened from here and
+what it would carry, on the checkout's own forge (or the target's, where it names one), for
+`branch` or else the branch the checkout is on:
 the assignee — `<forge>.assignee` from the user's config, else that forge's login — the
 repository's own template, the issues the branch answers. `forge` is `GitLab` or `GitHub`
 and `noun` is `merge request` or `pull request`; `provider` is `gitlab` or `github`, and
@@ -1967,7 +1968,8 @@ None of it is yours to implement, but it decides where your workflow can be inte
   keeps its own tab. When the Run resumes, work whose agent has gone and whose Output never
   came is given to a new one with the same prompt. Steering — `run steer`, and `Agents.steer`
   from a module — says something to a live agent through the one sender: `to` names a role
-  (`builder`, `reviewer`, `planner`) or an agent, and with none it reaches the agent whose
+  (`builder`, `reviewer`, `planner`, or any role a launch records) or an agent, a refusal
+  lists the Run's agents, and with none it reaches the agent whose
   step is active, else the builder. It answers whether it was delivered, and with `observed`
   and `how`, whether the agent was seen to take it;
   `handOffWork` does the same from a workflow to the live agent in a role of a Run this one

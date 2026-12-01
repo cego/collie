@@ -524,8 +524,9 @@ collie --json run steer <run-id> "check the migration too" [--to builder] [--req
 - **`run steer` says something to the Run's agent** through the one sender, with the same
   incarnation and harness-capability checks as every other delivery. With no `--to`, it
   goes to the agent whose step is active, else the builder; `--to builder|reviewer|planner`
-  names a role and `--to <agent>` an agent, and `--operation` still names one by its
-  operation ([steering](steering.md#who-a-steer-reaches-and-what-it-says-came-of-it)). It
+  or any role a launch records, such as `implementer`, names a role and `--to <agent>` an
+  agent, and `--operation` still names one by its operation; one that reaches nobody is
+  refused with the Run's agents and their roles ([steering](steering.md#who-a-steer-reaches-and-what-it-says-came-of-it)). It
   tells you whether the agent was seen to take it: `Delivered to <agent> (observed: <how>).`,
   or `Sent to <agent>, not observed.` with how to go to its pane, and `data.observed` and
   `data.how` say the same. An unproven `now` mode keeps the message durably until the agent
@@ -1123,7 +1124,9 @@ at the parked head, an answering forge, origin listing the default branch (`git 
 --exit-code`) after a fetch it refused while integrating, core listing its agents as a launch asks it to, a
 clean Collie checkout, a delivery that has settled, or, for `predecessor-not-quiet`, that
 nothing the agent a Fallback replaces left is still running, or, for `hand-over-stale`, that
-the checkout's head and plan revision held still since they were last read. `delivery-unsettled` is set when an
+the checkout's head and plan revision held still since they were last read, or, for
+`agent-not-ready`, that core lists its agents again; its resume sends the same delivery under
+the same id, which is the real probe, since only a send shows a terminal still starting. `delivery-unsettled` is set when an
 Output reminder is held behind an earlier copy of itself whose fate nobody knows: the host
 first settles that copy as sent where the agent's own submit record shows it landed, and
 checks once more after a poll, and only then parks. It never gets a Heal. Rechecks start
@@ -1170,9 +1173,9 @@ at a time on a Machine and none while it is Short of memory. No Heal starts for 
 a Decision, Hold or Stop, for a cause only a person can act on (`checkout-dirty-human`,
 `login-missing`, `branch-force-pushed`), for a park of a Heal, or with
 `collie settings set recovery.heal false`: those parks need you at once. Nor does one start
-for `ci-failed` or `herdr-unavailable` once their three resumes are spent: only the forge
-clears the one, and a Heal's own agent launches through core, so they need you with their
-tries.
+for `ci-failed`, `herdr-unavailable` or `agent-not-ready` once their three resumes are spent:
+only the forge clears the one, a Heal's own agent launches through core, and no agent can
+make a terminal settle, so they need you with their tries.
 
 When the Heal settles, the parked Run's facts judge it, never its Output: out of the park is
 `recovered` and raises one `run-healed`; still in it, or parked again for the same cause, is
@@ -2653,7 +2656,10 @@ was given: `workflow fork` and a user persona fork always read the directory the
 whatever `--workspace` names. A local path that has gone, or that is no longer a
 directory, is refused before its receipt is looked up, for a Schedule's `--workspace` and
 for the directory a fork runs in, so neither replays the answer it was given while the
-directory was there. A
+directory was there. A `run publish` counts the branch its Run's checkout is on and that
+branch's commit, and pushes that commit even if the checkout moves on meanwhile, so a push
+after a new commit is another request and takes a new id. A publish whose commit cannot be
+read pushes nothing, nor does one whose checkout has switched to another branch since. A
 request that reuses an id for anything else is refused as `invalid_input`, with none of the
 stored answer, and applies nothing; check that first request's effect before retrying under
 a new id. A receipt written before Collie scoped receipts to their requests is replayed only

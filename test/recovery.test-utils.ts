@@ -37,6 +37,8 @@ import {
   rememberStaleHandOver,
 } from "../src/park-recheck";
 import { processOf, startedOf } from "../src/processes";
+import { Herdr } from "../src/herdr";
+import { Rig } from "./support/recorder";
 import { SURVIVES_HANGUP, paneTree } from "./support/pane-tree";
 
 export const SHARES = 3;
@@ -1655,6 +1657,37 @@ export const register = (share: number) => {
           error: false,
         });
       }).pipe(Effect.scoped, Effect.provide(forgeHttpOnPath)),
+    ));
+
+  test("an agent-not-ready park clears once core lists its agents, and stays parked with an error while it cannot", () =>
+    runEffect(
+      Effect.acquireUseRelease(
+        Rig.make(),
+        (rig) =>
+          Effect.gen(function* () {
+            const core = yield* rig.startCore();
+            const recheck = recheckPark(
+              {
+                runId: "r1",
+                cwd: rig.projectDir,
+                branch: null,
+                mr: null,
+                park: { cause: "agent-not-ready", kind: "rechecks" },
+              },
+              rig.root,
+              new Herdr(rig.pluginEnv()),
+            );
+            core.refuse("terminal.list", "unavailable", "core is starting");
+            expect(yield* recheck).toMatchObject({ cleared: false, error: true });
+            core.restore("terminal.list");
+            expect(yield* recheck).toEqual({
+              cleared: true,
+              note: "core listed its agents",
+              error: false,
+            });
+          }),
+        (rig) => rig.close(),
+      ).pipe(Effect.provide(forgeHttpOnPath)),
     ));
 
   const MENDED = {

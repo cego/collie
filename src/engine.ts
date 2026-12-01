@@ -1124,8 +1124,9 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly source?: { readonly value: string; readonly kind: string };
       /** The branch a new merge request targets, where it is not the default branch. */
       readonly onto?: string | undefined;
+      readonly branch?: string | undefined;
     }) => Effect.Effect<MrReady>;
-    readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
+    readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined; readonly head?: string | undefined; readonly branch?: string | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
     /**
      * The checkout's branch's open merge request where it merges itself once green, else null.
      * Fails, saying why, where the forge cannot be read: not knowing is not a no.
@@ -3482,9 +3483,13 @@ export function engineLayer(options: {
   readonly dir: string;
   readonly messagePoll?: Duration.Input | undefined;
   readonly terminationTimeout?: Duration.Input | undefined;
+  readonly writer?: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity> | undefined;
 }) {
   // WARNING: engine tables and Collie's rows share one connection in one file.
-  const sql = hostDatabase(options.dir).pipe(Layer.orDie, Layer.provideMerge(Reactivity.layer));
+  const sql =
+    options.writer === undefined
+      ? hostDatabase(options.dir).pipe(Layer.orDie, Layer.provideMerge(Reactivity.layer))
+      : Layer.succeedContext(options.writer);
   const shardingConfig = {
     // WARNING: a stopped host lets a running workflow finish its step rather than killing it.
     preemptiveShutdown: false,
@@ -5869,7 +5874,7 @@ export const hostLayer: (options: {
             Effect.gen(function* () {
               const place = yield* host.place(asked.runId);
               const cwd = place.cwd;
-              const ready = yield* host.mr({ cwd, onto: asked.onto });
+              const ready = yield* host.mr({ cwd, onto: asked.onto, branch: asked.branch });
               const fail = (reason: string) => new WorkflowError({ reason });
               if (asked.skipCi && !asked.pushOnly) {
                 return yield* fail("--skip-ci requires --push-only");
@@ -5882,6 +5887,13 @@ export const hostLayer: (options: {
               }
               if (!ready.branch) {
                 return yield* fail("a detached checkout cannot be published");
+              }
+              const branch = asked.branch ?? ready.branch;
+              if (asked.branch !== undefined) {
+                const on = yield* runShell("git", ["symbolic-ref", "-q", "HEAD"], cwd);
+                if (Str.trim(on.stdout) !== `refs/heads/${asked.branch}`) {
+                  return yield* fail(`the checkout is no longer on ${asked.branch}; publish again`);
+                }
               }
               if (ready.autoMerge) {
                 return yield* fail(
@@ -5929,7 +5941,7 @@ export const hostLayer: (options: {
               const tracked = yield* runShell("git", ["rev-parse", "--verify", remote], cwd);
               const base = yield* runShell(
                 "git",
-                ["merge-base", "--", tracked.code === 0 ? remote : target, "HEAD"],
+                ["merge-base", "--", tracked.code === 0 ? remote : target, asked.head ?? "HEAD"],
                 cwd,
               );
               if (base.code !== 0 || !Str.trim(base.stdout)) {
@@ -5937,7 +5949,11 @@ export const hostLayer: (options: {
               }
               const commits = yield* runShell(
                 "git",
-                ["log", "--format=%h%x00%s%x00%B%x00", `${Str.trim(base.stdout)}..HEAD`],
+                [
+                  "log",
+                  "--format=%h%x00%s%x00%B%x00",
+                  `${Str.trim(base.stdout)}..${asked.head ?? "HEAD"}`,
+                ],
                 cwd,
               );
               if (commits.code !== 0) {
@@ -5971,15 +5987,22 @@ export const hostLayer: (options: {
                 "git",
                 [
                   "push",
-                  "-u",
-                  "origin",
-                  "HEAD",
+                  ...(asked.head === undefined
+                    ? ["-u", "origin", "HEAD"]
+                    : ["origin", `${asked.head}^{commit}:refs/heads/${branch}`]),
                   ...(asked.skipCi && here.forge.name === "gitlab" ? ["-o", "ci.skip"] : []),
                 ],
                 cwd,
               );
               if (pushed.code !== 0) {
                 return yield* fail(whatItSaid(pushed));
+              }
+              if (asked.head !== undefined) {
+                yield* runShell(
+                  "git",
+                  ["branch", `--set-upstream-to=origin/${branch}`, branch],
+                  cwd,
+                );
               }
               if (asked.pushOnly) {
                 return { url: ready.existing ?? "" };
@@ -5999,7 +6022,7 @@ export const hostLayer: (options: {
               const opened = yield* here.forge.create(
                 {
                   project: here.project,
-                  branch: ready.branch,
+                  branch,
                   title,
                   body: marked,
                   assignee: ready.assignee,
@@ -8278,6 +8301,7 @@ export const foundationLayer: (options: {
   readonly productionPoll?: Duration.Input;
   readonly issuePrivacyBudget?: Duration.Input;
   readonly reviewPoll?: Duration.Input;
+  readonly writer?: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>;
 }) => Layer.Layer<
   | Host
   | Notifier
