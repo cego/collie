@@ -65,7 +65,7 @@ import { measuredBy } from "./measuring.ts";
 import { IMPLEMENTER, REVIEWER, ROUNDS, rally, reviewPass, reviewRound } from "./reviewing.ts";
 import type { Rallied } from "./reviewing.ts";
 import { Tree, deliver, gate, mergeRequest } from "./delivering.ts";
-import { building, slicePath } from "./slicing.ts";
+import { Opened, building, slicePath } from "./slicing.ts";
 
 const content = contentOf(markdown);
 const text = Schema.String;
@@ -246,16 +246,6 @@ const SliceRecord = Schema.Struct({
 const TicketReading = Schema.Struct({
   criteria: Schema.Array(Schema.String),
   afterMerge: Schema.Array(Schema.String),
-});
-
-const Opened = Schema.Struct({
-  verdict: Schema.Literals(["clean", "findings"]),
-  findings: Schema.optionalKey(Schema.Array(FindingSchema)),
-  mr_url: Schema.optionalKey(Schema.NullOr(Schema.String)),
-  linear_issues: Schema.optionalKey(Schema.Array(Schema.String)),
-  branch: Schema.optionalKey(Schema.String),
-  // WARNING: false is a real answer: auto-merge on somebody else's merge request is a reason not to push.
-  pushed: Schema.Boolean,
 });
 
 const PLAN_TRIES = 2;
@@ -482,7 +472,9 @@ export default defineWorkflow({
         }
       }
       if (place.features?.slices === true) {
-        return yield* slicePath({ place, source, recovery: asked.recovery });
+        const mr = yield* slicePath({ place, source, recovery: asked.recovery });
+        // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
+        return yield* releasing({ mr, cwd, then: asked.then ?? "" });
       }
       const unbuilt = (name: string, reason: string) =>
         Activity.make({

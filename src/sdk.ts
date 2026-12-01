@@ -1534,6 +1534,8 @@ export const MrRead = Schema.Struct({
   author: Schema.String,
   /** The head's checks as the card reads them. */
   pipeline: Schema.String,
+  /** Where the forge shows that pipeline, where it gives an address. */
+  pipelineUrl: Schema.optionalKey(Schema.String),
   /** The ids of the comments on it now. */
   comments: Schema.Array(Schema.String),
   replies: Schema.optionalKey(
