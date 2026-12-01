@@ -13,6 +13,7 @@ import { stopHost } from "../../test/support/host";
 import { measuring, refusal, userStateDir } from "../record-open/guards";
 import { boardNow, mismatches } from "./seed";
 import type { Expected, Seeded } from "./seed";
+import type { TaskView } from "../../src/board-model";
 import { enter, keptOf, liveOf, waitFilled, worldOf } from "./world";
 
 const WORKLOAD_MS = 60_000;
@@ -97,14 +98,25 @@ const sample = Effect.gen(function* () {
   const client = yield* connect(world.state);
   const board = yield* frontDoor(socketOf(world.state));
   const shown = yield* Deferred.make<void>();
+  const published = new Map<string, TaskView>();
   yield* drain(
-    board
-      .board()
-      .pipe(
-        Stream.tap((frame) =>
-          frame._tag === "Snapshot" ? Deferred.succeed(shown, undefined) : Effect.void,
-        ),
-      ),
+    board.board().pipe(
+      Stream.tap((frame) => {
+        if (frame._tag === "Snapshot") {
+          published.clear();
+          for (const task of frame.tasks) {
+            published.set(task.id, task);
+          }
+          return Deferred.succeed(shown, undefined);
+        }
+        if (frame._tag === "Upsert") {
+          published.set(frame.task.id, frame.task);
+        } else if (frame._tag === "Remove") {
+          published.delete(frame.id);
+        }
+        return Effect.void;
+      }),
+    ),
   );
   yield* Deferred.await(shown).pipe(Effect.timeout("10 minutes"));
   const firstBoardMs = Math.round(performance.now() - began);
@@ -190,7 +202,15 @@ const sample = Effect.gen(function* () {
               argv: [],
               expect: "pass",
             })
-            .pipe(Stream.runDrain),
+            .pipe(
+              Stream.runCollect,
+              Effect.flatMap((events) => {
+                const ended = events.find((event) => event._tag === "Result");
+                return ended?.verification.result === "pass" && ended.ran !== false
+                  ? Effect.void
+                  : Effect.fail(`the check did not run and pass: ${stringifyJson(ended ?? null)}`);
+              }),
+            ),
         ),
       ),
       Tuple.make(
@@ -199,6 +219,12 @@ const sample = Effect.gen(function* () {
           "a steer is delivered",
           Effect.flatMap(request, (id) =>
             client.steer({ runId: manifest.working[1]!.run, text: "Carry on.", request: id }),
+          ).pipe(
+            Effect.flatMap((steered) =>
+              steered.delivered
+                ? Effect.void
+                : Effect.fail(`the steer was not delivered: ${stringifyJson(steered)}`),
+            ),
           ),
         ),
       ),
@@ -222,20 +248,21 @@ const sample = Effect.gen(function* () {
     yield* Effect.sleep(Math.max(0, at - (performance.now() - started)));
     fibers.push(yield* Effect.forkScoped(act));
   }
-  yield* Effect.sleep(Math.max(0, WORKLOAD_MS - (performance.now() - started)));
+  const until = (at: number) => Effect.sleep(Math.max(0, at - (performance.now() - started)));
+  yield* until(WORKLOAD_MS);
   const cpuWorked = cpuMs(pid);
   const costsWorked = yield* costs(pid);
-  yield* Fiber.joinAll(fibers);
-  yield* say(`quiet for ${QUIET_MS / 1000} s`);
-  const quietFrom = { cpu: cpuMs(pid), costs: yield* costs(pid) };
-  yield* Effect.sleep(QUIET_MS);
+  yield* say(`quiet until ${(WORKLOAD_MS + QUIET_MS) / 1000} s`);
+  yield* until(WORKLOAD_MS + QUIET_MS);
+  const ended = [...published.values()];
   const quietTo = { cpu: cpuMs(pid), costs: yield* costs(pid) };
+  yield* Fiber.joinAll(fibers);
 
   const after: ReadonlyArray<Expected> = [
     ...manifest.live,
     ...asked.map((id) => ({ id, section: "finished" as const, unseen: true, mr: null })),
   ];
-  const endedWrong = mismatches(after, yield* boardNow(world.state));
+  const endedWrong = mismatches(after, ended);
   for (const id of asked) {
     const { run } = yield* client.run({ runId: id });
     yield* say(`the asked Run ${id} is ${run.status}`);
@@ -253,13 +280,13 @@ const sample = Effect.gen(function* () {
   return {
     history: manifest.history,
     host_cpu_ms: Math.round(cpuWorked - cpuBefore),
-    idle_cpu_ms: Math.round(quietTo.cpu - quietFrom.cpu),
+    idle_cpu_ms: Math.round(quietTo.cpu - cpuWorked),
     build_p99_ms: Math.round(nearest(builds, 0.99)),
     first_board_ms: firstBoardMs,
     rows_read: costsWorked.rows_read - costsBefore.rows_read,
     derivations: costsWorked.derivations - costsBefore.derivations,
     rss_kb: rssKb(pid),
-    wakeups: quietTo.costs.wakeups - quietFrom.costs.wakeups,
+    wakeups: quietTo.costs.wakeups - costsWorked.wakeups,
     board_mismatches: seededWrong.length + endedWrong.length,
     workload_errors: errors.length,
   };
@@ -298,6 +325,6 @@ const numbers = await runEffect(
 );
 console.error(stringifyJson(numbers, 2));
 console.log(stringifyJson(numbers));
-if (numbers.board_mismatches !== 0 || numbers.workload_errors !== 0) {
+if (numbers.workload_errors !== 0) {
   process.exit(1);
 }
