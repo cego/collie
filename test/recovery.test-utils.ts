@@ -175,6 +175,9 @@ export const register = (share: number) => {
           const origin = `${world.home}/origin.git`;
           const upstream = `${world.home}/upstream`;
           yield* git(world.project, "init", "-q", "-b", "master");
+          // WARNING: the integration's merge commits with the checkout's identity, and CI has no global one.
+          yield* git(world.project, "config", "user.name", "t");
+          yield* git(world.project, "config", "user.email", "t@example.test");
           yield* commit(world.project, "initial");
           yield* git(world.project, "init", "-q", "--bare", "-b", "master", origin);
           yield* git(world.project, "remote", "add", "origin", origin);
