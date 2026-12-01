@@ -14,6 +14,7 @@ import { RunView } from "../src/engine";
 import { BUILD, socketOf } from "../src/host";
 import { relayOf } from "../src/peers";
 import { RunMetrics } from "../src/run-record";
+import { RunFeatures } from "../src/run-features";
 import { UsageEntry } from "../src/usage-ledger-model";
 import { recordAudit } from "../src/audit";
 import { recordsAt } from "../src/records";
@@ -62,6 +63,10 @@ const Asked = RpcGroup.make(
   Rpc.make("runMetrics", {
     payload: { runId: Schema.String },
     success: RunMetrics,
+  }),
+  Rpc.make("runFeatures", {
+    payload: { runId: Schema.String },
+    success: RunFeatures,
   }),
   Rpc.make("runs", {
     payload: { task: Schema.NullOr(Schema.String) },
@@ -151,6 +156,7 @@ const hostOf = (
             progress: () => Effect.succeed(null),
             watch: ({ runId }) => Stream.make(find(runId)),
             runMetrics: () => Effect.succeed([]),
+            runFeatures: () => Effect.succeed({}),
             runs: () => Effect.succeed(views),
             runUsage: () => Effect.succeed([]),
             agentRun: ({ agent }) => Effect.succeed(agents[agent] ?? null),

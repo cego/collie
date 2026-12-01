@@ -89,6 +89,13 @@ Refine are drawn off the path, each after the Step before it. Started with `then
 it forecasts Grill, Spec and Tickets alone: End menu is never asked, so it is not drawn. The
 implement or architecture Run it starts is a row of its own.
 
+**On the Slice path** (the `slice_path` setting, recorded on the Run as the feature
+`slices`) there is no Grill and no Second opinion. The Spec step reads the goal and the
+repository and decides rather than asks: it records each assumption under `decided` and as a
+decision on the Task, and names the work's slug and outcome, which **Implement now** starts
+`implement` under. Its Flow forecasts Spec, Tickets and End menu
+([ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md)).
+
 Module: [`workflows/plan.workflow.ts`](../workflows/plan.workflow.ts), with its prompts in
 [`workflows/plan.md`](../workflows/plan.md).
 
@@ -397,6 +404,24 @@ round is drawn off the path. A plan that spans repositories forecasts
 again once it is read, to **Change runs** alone, a run per Change. **What next** has a run
 per question, and each Stage Run and the release Run it starts is a row of its own. Checks still unproved after the gate's fixes park the Run with **Checks** failed,
 and a resume runs them again.
+
+Its implementer, once Exhausted or past its `upTo`, is followed by codex `gpt-6.2-sol`
+before your own `fallbacks`.
+
+**On the Slice path** (the feature `slices`) a plan directory is built a Slice, one
+ticket, at a time, in the order its `Blocked by` lines and prerequisites allow, each after
+the default branch is merged in; a conflict goes into the Slice's prompt. Slice 1 is built on
+`build`, and each later Slice on an agent of its own, `build-<ticket>`, which takes over
+from its Quiet predecessor and reads only the trimmed Hand-over: the ticket, one line per
+accepted Slice, the Checks, the branch and head, and the Task notes. A Slice's agent fixes
+whatever it meets, including a Check that already failed before the branch. After each
+round Collie checks that the head is pushed and runs every Check not left to CI on it, with
+no rerun and no baseline. Whatever failed, or a Run that names no Check, goes back to the
+same agent as the next round; an Output that does not decode goes back with its problem.
+The Slice is accepted when nothing failed. The Run parks `no-progress` when the same
+failure comes back with nothing it points at changed, or after 3 rounds; a resume gives the
+Slice a fresh 3. Review and the merge request are not built on this path yet: the Run ends
+with one line per accepted Slice. Other work sources and follow-ups fail at once.
 
 Module: [`workflows/implement.workflow.ts`](../workflows/implement.workflow.ts), with its
 content in [`workflows/implement.md`](../workflows/implement.md).

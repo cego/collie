@@ -4,6 +4,7 @@ import * as Order from "effect/Order";
 import * as Rec from "effect/Record";
 import { Schema } from "effect";
 import type { AuditLine } from "./audit";
+import { LANDED_STATES, MrState } from "./board-model";
 import { findingKey } from "./output";
 import { epochMs } from "./time";
 import { ledgerOf, recoveryOf, sessionKey, usageOf } from "./usage-ledger-model";
@@ -25,6 +26,8 @@ export const TrialRecords = Schema.Struct({
   checks: Schema.NullOr(Schema.Struct({ passed: Schema.Int, of: Schema.Int })),
   interventions: Schema.Int,
   ended: Schema.NullOr(Schema.String),
+  mr: Schema.NullOr(Schema.Struct({ state: Schema.NullOr(MrState), green: Schema.Boolean })),
+  path: Schema.Literals(["slices", "classic"]),
 });
 export type TrialRecords = typeof TrialRecords.Type;
 
@@ -60,8 +63,16 @@ const TOKENS = Arr.flatMap(PHASES, (phase) =>
 const TOKEN_MEASURES = Arr.map(TOKENS, (one) => one.measure);
 
 // WARNING: better is higher for these, and lower for every other directed measure.
-const HIGHER: ReadonlySet<string> = new Set(["accepted", "checksPassed", "plantedCaught"]);
+const HIGHER: ReadonlySet<string> = new Set([
+  "accepted",
+  "checksPassed",
+  "plantedCaught",
+  "zeroTouch",
+  "merged",
+]);
 const DIRECTED = [
+  "zeroTouch",
+  "merged",
   "accepted",
   "checksPassed",
   "escapedDefects",
@@ -72,6 +83,8 @@ const DIRECTED = [
 type Directed = (typeof DIRECTED)[number];
 const MEASURES = [
   ...TOKEN_MEASURES,
+  "zeroTouch",
+  "merged",
   "sessions",
   "compactions",
   "peakContext",
@@ -105,7 +118,11 @@ export type Figures = Readonly<Record<Measure, number | null>>;
 export type Direction = "no worse" | "worse" | "unavailable";
 
 export interface Side {
-  readonly runs: ReadonlyArray<{ readonly runId: string; readonly figures: Figures }>;
+  readonly runs: ReadonlyArray<{
+    readonly runId: string;
+    readonly path: TrialRecords["path"];
+    readonly figures: Figures;
+  }>;
   readonly median: Figures;
   readonly range: { readonly min: Figures; readonly max: Figures };
 }
@@ -114,6 +131,7 @@ export interface SetFigures {
   readonly runs: ReadonlyArray<string>;
   readonly figures: Figures;
   readonly perAcceptedChange: Readonly<Record<TokenMeasure, number | null>> | "no accepted change";
+  readonly perMergedChange: Readonly<Record<TokenMeasure, number | null>> | "no merged change";
 }
 
 export interface Comparison {
@@ -255,6 +273,9 @@ const figuresOf = (run: TrialRun, planted: Planted | undefined) => {
       ? null
       : ledgerOfReviews(run.audit.reviews);
   const checksPassed = records.checks === null ? null : records.checks.passed === records.checks.of;
+  const { mr } = records;
+  // WARNING: an MR whose state was never read is unknown, not unmerged.
+  const landed = mr === null ? false : mr.state === null ? null : LANDED_STATES.has(mr.state);
   const peaks = Arr.filter(
     Arr.map(usage.sessions, (one) => one.peakContext),
     (peak): peak is number => peak !== null,
@@ -264,6 +285,12 @@ const figuresOf = (run: TrialRun, planted: Planted | undefined) => {
     sessions: usage.sessions.length,
     compactions: Arr.reduce(usage.sessions, 0, (sum, one) => sum + one.compactions),
     peakContext: peaks.length === 0 ? null : Math.max(...peaks),
+    zeroTouch: flag(
+      landed === null
+        ? null
+        : mr !== null && (landed || mr.state === "open") && mr.green && records.interventions === 0,
+    ),
+    merged: flag(landed),
     accepted: flag(reviewed !== null && reviewed.finalBlocking === 0 && checksPassed === true),
     checksPassed: flag(checksPassed),
     defectsFound: reviewed?.raised ?? null,
@@ -340,6 +367,7 @@ export const compareSets = (ask: {
   const sideOf = (label: string, runs: ReadonlyArray<{ readonly run: TrialRun }>) => {
     const measured = Arr.map(runs, ({ run }) => ({
       runId: run.runId,
+      path: run.records.path,
       figures: figuresOf(run, ask.planted[label]),
     }));
     const all = Arr.map(measured, (one) => one.figures);
@@ -361,17 +389,18 @@ export const compareSets = (ask: {
   const setOf = (side: "compare" | "against") => {
     const runs = Arr.flatMap(cases, (one) => one[side].runs);
     const figures = total(Arr.map(runs, (one) => one.figures));
-    const accepted = figures.accepted ?? 0;
+    const per = <N extends string>(count: number | null, none: N) =>
+      count === null || count === 0
+        ? none
+        : tabulate(TOKEN_MEASURES, same, (measure) => {
+            const value = figures[measure];
+            return value === null ? null : value / count;
+          });
     const set: SetFigures = {
       runs: Arr.map(runs, (one) => one.runId),
       figures,
-      perAcceptedChange:
-        accepted === 0
-          ? "no accepted change"
-          : tabulate(TOKEN_MEASURES, same, (measure) => {
-              const value = figures[measure];
-              return value === null ? null : value / accepted;
-            }),
+      perAcceptedChange: per(figures.accepted, "no accepted change"),
+      perMergedChange: per(figures.merged, "no merged change"),
     };
     return set;
   };
@@ -391,6 +420,8 @@ const figureLine = (figures: Figures, measures: ReadonlyArray<Measure>) =>
   );
 
 const QUALITY: ReadonlyArray<Measure> = [
+  "zeroTouch",
+  "merged",
   "accepted",
   "checksPassed",
   "defectsFound",
@@ -406,7 +437,10 @@ const QUALITY: ReadonlyArray<Measure> = [
 
 export const trialLines = (report: Comparison) => {
   const sideLines = (name: string, side: Side) => [
-    ...Arr.map(side.runs, (one) => `    ${name} ${one.runId}: ${figureLine(one.figures, QUALITY)}`),
+    ...Arr.map(
+      side.runs,
+      (one) => `    ${name} ${one.runId} (${one.path}): ${figureLine(one.figures, QUALITY)}`,
+    ),
     `    ${name} median: ${figureLine(side.median, [...QUALITY, ...TOKEN_MEASURES])}`,
     `    ${name} range: ${Arr.join(
       Arr.map(
@@ -416,18 +450,19 @@ export const trialLines = (report: Comparison) => {
       ", ",
     )}`,
   ];
-  const setLines = (name: string, set: SetFigures) => {
-    const per = set.perAcceptedChange;
-    return [
-      `${name} (${Arr.join(set.runs, ", ")}): ${figureLine(set.figures, [...QUALITY, ...TOKEN_MEASURES])}`,
-      per === "no accepted change"
-        ? `  per accepted change: no accepted change`
-        : `  per accepted change: ${Arr.join(
-            Arr.map(TOKEN_MEASURES, (measure) => `${measure} ${said(per[measure])}`),
-            ", ",
-          )}`,
-    ];
-  };
+  const perLine = (name: string, per: SetFigures["perAcceptedChange" | "perMergedChange"]) =>
+    per === "no accepted change" || per === "no merged change"
+      ? `  ${name}: ${per}`
+      : `  ${name}: ${Arr.join(
+          Arr.map(TOKEN_MEASURES, (measure) => `${measure} ${said(per[measure])}`),
+          ", ",
+        )}`;
+  const setLines = (name: string, set: SetFigures) => [
+    `${name} (${Arr.join(set.runs, ", ")}): ${figureLine(set.figures, [...QUALITY, ...TOKEN_MEASURES])}`,
+    `  zero-touch ${said(set.figures.zeroTouch)}/${set.runs.length}`,
+    perLine("per accepted change", set.perAcceptedChange),
+    perLine("tokens per merged MR", set.perMergedChange),
+  ];
   const returned: ReadonlyArray<string> = [
     ...Arr.flatMap(report.cases, (one) => [
       `case ${one.case}:`,

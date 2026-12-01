@@ -727,12 +727,16 @@ const runMetrics = Command.make(
           }
           const facts = runFacts(resolved);
           const records = yield* asksRun(resolved.env, runId, (client) =>
-            client.runMetrics({ runId }),
+            Effect.all({
+              lines: client.runMetrics({ runId }),
+              features: client.runFeatures({ runId }),
+            }),
           );
           if (!records.ok) {
             return records;
           }
-          const metrics = metricsOf(records.value, facts.created);
+          const metrics = metricsOf(records.value.lines, facts.created);
+          const path = records.value.features.slices === true ? "slices" : "classic";
           const spent = yield* usageFor(resolved.env, runId);
           if (!spent.ok) {
             return spent;
@@ -742,10 +746,11 @@ const runMetrics = Command.make(
             value === null ? "not yet" : `${Math.round(value)}s`;
           return {
             ok: true,
-            data: { metrics, usage, outcome: facts.outcome },
+            data: { metrics, usage, outcome: facts.outcome, path },
             human: Arr.join(
               [
                 `${facts.id}\t${facts.workflow}\t${facts.outcome}`,
+                `path: ${path}`,
                 `time to first evidence: ${said(metrics.timeToFirstEvidence)}`,
                 `verifications: ${metrics.verifications.pass} pass, ${metrics.verifications.fail} fail, ${metrics.verifications.unstable} unstable (${metrics.verifications.byCollie} by collie)`,
                 `slices: ${metrics.slices.done} of ${metrics.slices.total} done`,
