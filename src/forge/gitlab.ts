@@ -29,6 +29,7 @@ import { keepCredentialHelper, projectHere, whatItSaid } from "../mr";
 import type { Runner } from "../mr";
 import type {
   DeployTier,
+  ProductionWaitRead,
   DeployedRead,
   StagingEnvironment,
   StagingRead,
@@ -436,6 +437,42 @@ export function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
     }
     return null;
   });
+}
+
+function productionListed(ref: MrRef, cwd: string) {
+  const returned: Effect.Effect<boolean | null, never, ForgeHttp> = Effect.gen(function* () {
+    const reached = projectRest(ref, cwd);
+    if (!reached.ok) {
+      return null;
+    }
+    for (let page = 1; ; page++) {
+      const listed = yield* reached.rest(Environments, `environments?per_page=100&page=${page}`);
+      if (!listed.ok) {
+        return null;
+      }
+      if (Arr.some(listed.value, (env) => env.tier === "production")) {
+        return true;
+      }
+      if (listed.value.length < 100) {
+        return false;
+      }
+    }
+  });
+  return returned;
+}
+
+function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
+  const returned: Effect.Effect<ProductionWaitRead, never, ForgeHttp> = Effect.gen(function* () {
+    const listed = yield* productionListed(ref, cwd);
+    if (listed === false) {
+      return "none";
+    }
+    if ((yield* liveTier(ref, mergedSha, cwd)) === "production") {
+      return "carries";
+    }
+    return listed === null ? "unread" : "listed";
+  });
+  return returned;
 }
 
 function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
@@ -1671,6 +1708,7 @@ export const gitlab: Forge = {
   login: glabLogin,
   details: mrDetails,
   liveTier,
+  productionWait,
   deployed,
   stagingEnvironments,
   readReview,
