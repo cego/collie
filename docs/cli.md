@@ -2732,6 +2732,12 @@ it running, because a check's result is thrown away
 ([ADR-draft-a-check-ends-with-the-host-that-runs-it](adr/draft-a-check-ends-with-the-host-that-runs-it.md)).
 A check this host is collecting is kept, with "this host is collecting it".
 
+The `agent-process` kind is a process an agent left running outside its pane. Its target is
+`pid <pid> of <agent> of <run>`, and its reason is the process's command and why it goes:
+`its Run <state>` or `its agent was closed`; it frees 0 bytes. What is kept is listed once
+per agent, as `<agent> of <run>`, with the reason and how many processes it covers. A
+sweep ends it with SIGTERM, then SIGKILL ([internals](internals.md#agent-leftovers)).
+
 The `measurement-tree` kind is a base tree [`collie measure`](#measure) made, whose target
 is its directory. It is kept while its Run has not ended, and, whatever its Run's state,
 while a Measurement is running on this Machine. Once neither holds, a sweep removes it with

@@ -44,7 +44,10 @@ import { CONTROL_DIR, keptFor, putDownControl, readControl } from "./compaction"
 import type { CompactionPorts } from "./compaction";
 import type { Launched } from "./launches";
 import { launchDir, launchesOf, readLaunches, stemOf } from "./launches";
-import { endAgent, runLog } from "./agent-end";
+import { endAgent, rootOf, runLog } from "./agent-end";
+import { endLeftover, markedProcesses } from "./agent-leftovers";
+import type { AgentMark } from "./agent-leftovers";
+import { commandOf, sessionOf } from "./processes";
 import { COMPACTION_PORTS, transcriptOf } from "./compactors";
 import { uploadsDir } from "./uploads";
 import { finishedOnRecord } from "./cards";
@@ -1739,6 +1742,141 @@ export const desktopSweeper: (root: string, state: string, installedPath: string
           return { kept: "Desktop keeps it now" };
         }
         return yield* removeIf(item.target, Effect.succeed({ remove: now.reason }));
+      }),
+  };
+};
+
+const OVER: ReadonlySet<RunFacts["state"]> = new Set(["succeeded", "failed", "stopped", "ended"]);
+
+type Verdict = { readonly keep: string } | { readonly over: string };
+const spare: (why: string) => Verdict = (why) => ({ keep: why });
+const reap: (why: string) => Verdict = (why) => ({ over: why });
+
+export const agentLeftoversSweeper: (opts: {
+  stateDir: string;
+  runs: ReadonlyArray<RunFacts>;
+  sessions: ReadonlyArray<{ readonly herdr: Pick<Herdr, "agentList" | "terminalRoot"> }>;
+}) => Sweeper = (opts) => {
+  const kind = "agent-process";
+  const targetOf = (pid: number, mark: AgentMark) => `pid ${pid} of ${mark.agent} of ${mark.run}`;
+
+  const judged = Effect.gen(function* () {
+    const ours = Arr.flatMap(yield* markedProcesses, (one) => {
+      const marks = Arr.filter(one.marks, (mark) => mark.stateDir === opts.stateDir);
+      return marks.length === 0 ? [] : [{ ...one, marks }];
+    });
+    if (ours.length === 0) {
+      return [];
+    }
+    const listings = yield* Effect.forEach(opts.sessions, (session) =>
+      Effect.option(session.herdr.agentList()).pipe(
+        Effect.map((agents) => ({ herdr: session.herdr, agents })),
+      ),
+    );
+    const listed = Arr.every(listings, (one) => Option.isSome(one.agents));
+    const open = Arr.flatMap(listings, ({ herdr, agents }) =>
+      Arr.map(
+        Option.getOrElse(agents, () => []),
+        (at) => ({ herdr, at }),
+      ),
+    );
+    const panes = new Map<string, ReadonlySet<number> | null>();
+    const paneOf = (found: (typeof open)[number]) =>
+      Effect.gen(function* () {
+        const known = panes.get(found.at.paneId);
+        if (known !== undefined) {
+          return known;
+        }
+        const root = yield* rootOf(found.herdr, found.at.paneId);
+        const session = root === undefined ? null : yield* sessionOf(root.pid).pipe(Effect.option);
+        const pids =
+          root === undefined || session === null || Option.isNone(session)
+            ? null
+            : new Set([root.pid, ...Arr.map(session.value, (one) => one.pid)]);
+        panes.set(found.at.paneId, pids);
+        return pids;
+      });
+    const verdictOf = (pid: number, mark: AgentMark) =>
+      Effect.gen(function* () {
+        const run = Arr.findFirst(opts.runs, (one) => one.id === mark.run);
+        if (Option.isNone(run)) {
+          return spare("its Run is not known to this host");
+        }
+        const at = Option.getOrUndefined(Arr.findFirst(open, (one) => one.at.name === mark.agent));
+        const state = run.value.state;
+        if (!OVER.has(state)) {
+          if (at !== undefined) {
+            return spare("its agent is running");
+          }
+          return listed
+            ? reap("its agent was closed")
+            : spare("core could not say which agents are open");
+        }
+        if (at !== undefined) {
+          const pane = yield* paneOf(at);
+          if (pane === null) {
+            return spare("its agent's open pane could not be read");
+          }
+          if (pane.has(pid)) {
+            return spare("it is in its agent's open pane");
+          }
+        }
+        return reap(`its Run ${state}`);
+      });
+    return yield* Effect.forEach(ours, (one) =>
+      Effect.gen(function* () {
+        const verdicts = yield* Effect.forEach(one.marks, (mark) =>
+          Effect.map(verdictOf(one.pid, mark), (verdict) => ({ mark, verdict })),
+        );
+        const kept = Arr.findFirst(verdicts, ({ verdict }) => "keep" in verdict);
+        const chosen = Option.getOrThrow(Option.orElse(kept, () => Arr.head(verdicts)));
+        return { one, ...chosen };
+      }),
+    );
+  });
+
+  return {
+    kind,
+    judge: Effect.gen(function* () {
+      const remove: Array<CleanupItem> = [];
+      const keeping = new Map<string, { target: string; reason: string; count: number }>();
+      for (const { one, mark, verdict } of yield* judged) {
+        if ("keep" in verdict) {
+          const target = `${mark.agent} of ${mark.run}`;
+          const key = `${target}\n${verdict.keep}`;
+          const known = keeping.get(key) ?? { target, reason: verdict.keep, count: 0 };
+          keeping.set(key, { ...known, count: known.count + 1 });
+          continue;
+        }
+        const command = Str.trim(yield* commandOf(one.pid).pipe(Effect.orElseSucceed(() => "")));
+        remove.push({
+          kind,
+          target: targetOf(one.pid, mark),
+          bytes: 0,
+          reason: `${command.length > 80 ? `${pipe(command, Str.slice(0, 79))}…` : command}; ${verdict.over}`,
+        });
+      }
+      const keep = Arr.map([...keeping.values()], ({ target, reason, count }) => ({
+        kind,
+        target,
+        reason: `${reason}; ${count} process(es)`,
+      }));
+      return { remove, keep };
+    }),
+    remove: (item) =>
+      Effect.gen(function* () {
+        const found = Option.getOrUndefined(
+          Arr.findFirst(yield* judged, ({ one, mark }) => targetOf(one.pid, mark) === item.target),
+        );
+        if (found === undefined) {
+          return { kept: "already gone" };
+        }
+        if ("keep" in found.verdict) {
+          return { kept: found.verdict.keep };
+        }
+        return (yield* endLeftover(found.one)) === "still running"
+          ? { kept: "still running after SIGKILL" }
+          : { freed: 0 };
       }),
   };
 };

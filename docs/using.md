@@ -4257,6 +4257,11 @@ every ten minutes, whether or not a pane is open. A sweep removes:
 - **Check processes** no host is collecting, proved by their record or by the marker they run
   with: ended with SIGTERM, then SIGKILL if that leaves them running. A check the host is
   collecting is kept, and `collie doctor` warns while one is left.
+- **Agent processes** an agent left running outside its pane — a `setsid` or `nohup` child,
+  a host it started and everything under that host — once the agent's Run is over or the
+  agent was closed: ended with SIGTERM, then SIGKILL. A live agent's processes, its open
+  pane's own, and those of a Run this host does not know are kept
+  ([internals](internals.md#agent-leftovers)).
 - **Tasks**, 30 days after their last Run ended, with every one of their Runs, once nothing
   — an agent, a checkout, another Run — needs them.
 

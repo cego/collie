@@ -1418,6 +1418,24 @@ the Run that launched the agent, in its agents log. Until a record is gone, `may
 makes its directory in use, for a takeover and for Settled, while its server or anything
 its last stop left running is still alive.
 
+### Agent leftovers
+
+What an agent detaches (`setsid`, `nohup`, a `collie host` it starts) leaves its pane's
+process tree, so closing the pane does not end it. Every process an agent starts inherits
+`COLLIE_STATE_DIR`, `COLLIE_RUN` and `COLLIE_AGENT`, and the `COLLIE_OWNER_*` triple naming
+the outermost agent ([Agents on core](#agents-on-core)). `markedProcesses` in
+`src/agent-leftovers.ts` finds them, from `/proc/<pid>/environ` on Linux and from `ps -E`
+on macOS, and never names the host itself or its parent. The `agent-process` cleanup kind
+(`agentLeftoversSweeper` in `src/cleanup.ts`) judges each process by whichever of its two
+triples names this host's state directory: it goes when that Run has succeeded, failed,
+stopped or ended, or when the Run is still live and core lists no agent of that name; it is
+kept while its agent is running, while core cannot list its agents, while its Run is unknown
+to this host, and while it is in the session of its agent's still-open pane. A process of a
+nested host carries the outer agent only in its owner triple, so the outer host reaches the
+whole nested stack and the nested host leaves it alone. `endLeftover` sends SIGTERM, to the
+process's group where it leads one, then SIGKILL to what is left, re-proving pid and start
+time before each signal.
+
 ## The registry and sessions
 
 A **session** is the registry's scope for a directory. Historical session and workspace
