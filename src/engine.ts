@@ -1633,6 +1633,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly closes?: "reported";
     /** The healer: what the host starts for a park its own recovery could not clear. */
     readonly heals?: true;
+    /** Takes the Slice path when the slice_path setting is on. */
+    readonly slices?: true;
     readonly followUps?: ReadonlyArray<FollowUp>;
     readonly actions?: ReadonlyArray<ActionProvider>;
     /** The boolean setting that, on, makes a start on a merge request its login's one Run of it. */
@@ -2949,7 +2951,8 @@ const isWritten = (exported: unknown): exported is WrittenDefinition =>
   Schema.is(DefinitionContract)(exported);
 
 const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) => {
-  const { outcome, checkout, closes, heals, followUps, actions, connections, follows } = definition;
+  const { outcome, checkout, closes, heals, slices, followUps, actions, connections, follows } =
+    definition;
   const path = Option.getOrUndefined(
     Option.map(Option.fromNullishOr(definition.path), (present) =>
       Arr.map(present, (one) => one.meta),
@@ -2972,6 +2975,7 @@ const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) 
         checkout,
         closes,
         heals,
+        slices,
         followUps,
         actions,
         path,
@@ -8024,6 +8028,7 @@ export interface Generation {
   readonly checkout: CheckoutKind;
   readonly closes?: "reported";
   readonly follows?: string;
+  readonly slices?: true;
   readonly source: string;
   readonly metadata: Schema.Json;
   readonly connections?: Sdk.WorkflowConnections;
@@ -8493,6 +8498,7 @@ const makeRegistry: (
       fixedOutcome: entry.metadata?.outcome?.fixed ?? null,
       closes: entry.metadata?.closes,
       follows: entry.metadata?.follows,
+      slices: entry.metadata?.slices,
       checkout: entry.metadata?.checkout ?? "none",
       source,
       metadata: describeMetadata(entry.metadata),
@@ -9154,7 +9160,9 @@ const makeRegistry: (
       Effect.ignore({ log: "Unhandled" }),
     );
     if (claimed.fresh) {
-      yield* recordFeatures(claimed.row.run, userDir).pipe(Effect.provideContext(bun));
+      yield* recordFeatures(claimed.row.run, userDir, generation.slices === true).pipe(
+        Effect.provideContext(bun),
+      );
     }
     if (claimed.row.accepted === null) {
       yield* attachInto(claimed.row);
@@ -10899,7 +10907,9 @@ const makeRegistry: (
       parent: options.parent ? yield* store.run(options.parent) : null,
     }).pipe(Effect.provideContext(bun), Effect.ignore({ log: "Unhandled" }));
     if (claimed.fresh) {
-      yield* recordFeatures(claimed.row.run, userDir).pipe(Effect.provideContext(bun));
+      yield* recordFeatures(claimed.row.run, userDir, generation.slices === true).pipe(
+        Effect.provideContext(bun),
+      );
     }
     // WARNING: a Run that crashed before the engine heard is handed over under the identity it was admitted with.
     if (claimed.row.accepted === null) {

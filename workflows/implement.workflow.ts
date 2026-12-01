@@ -310,6 +310,7 @@ const repoRuns = step({
 
 export default defineWorkflow({
   id: "implement",
+  slices: true,
   connections: {
     uses: {
       linear: {

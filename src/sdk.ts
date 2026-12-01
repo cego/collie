@@ -635,6 +635,8 @@ export interface Declarations {
   readonly closes?: "reported";
   /** The healer: what the host starts for a park its own recovery could not clear. */
   readonly heals?: true;
+  /** Takes the Slice path when the `slice_path` setting is on: recorded on the Run when it starts. */
+  readonly slices?: true;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
   /**
@@ -2063,6 +2065,7 @@ export interface WorkflowMetadata {
   readonly checkout?: typeof DeclaredCheckout.Type;
   readonly closes?: "reported";
   readonly heals?: true;
+  readonly slices?: true;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
   readonly path?: ReadonlyArray<StepMeta>;
@@ -2206,6 +2209,7 @@ const DeclaredMetadata = Schema.Struct({
   hints: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
   closes: Schema.optionalKey(Schema.Literal("reported")),
   heals: Schema.optionalKey(Schema.Literal(true)),
+  slices: Schema.optionalKey(Schema.Literal(true)),
   outcome: Schema.optionalKey(
     Schema.Struct({
       fixed: Schema.optionalKey(Schema.String),

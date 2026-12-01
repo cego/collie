@@ -27,6 +27,7 @@ export const CURRENT_FEATURES: RunFeatures = {
 export const recordFeatures = Effect.fn("RunFeatures.record")(function* (
   run: string,
   userDir: string,
+  takesSlices: boolean,
 ) {
   const config = yield* readConfig(userDir).pipe(
     Effect.orElseSucceed(() => {
@@ -43,7 +44,7 @@ export const recordFeatures = Effect.fn("RunFeatures.record")(function* (
         : "run",
   };
   const recorded: RunFeatures =
-    config.slice_path === "on" ? { ...features, slices: true } : features;
+    takesSlices && config.slice_path === "on" ? { ...features, slices: true } : features;
   const text = yield* Schema.encodeEffect(FeaturesJson)(recorded).pipe(Effect.orDie);
   yield* RunRecords.use((records) => records.put(run, FEATURES_FILE, text));
 });

@@ -606,7 +606,7 @@ test("a park on the slice path is passed over, and a classic Run's is not", () =
   expect(passedOver({ ...facts, slices: false, recoveries: [] })).toBeNull();
 });
 
-test("an implement Run on the Slice path needs you at once, while another workflow's Run under the same setting still heals", () =>
+test("a Run of a workflow declaring slices needs you at once, while another workflow's Run under the same setting still heals", () =>
   proves(
     "collie-heal-slices-",
     (world) =>
@@ -618,7 +618,7 @@ test("an implement Run on the Slice path needs you at once, while another workfl
         yield* fs
           .writeFileString(
             `${world.user}/implement.workflow.ts`,
-            Str.replace('id: "parks-on-cue"', 'id: "implement"')(source),
+            Str.replace('id: "parks-on-cue",', 'id: "implement",\n  slices: true,')(source),
           )
           .pipe(Effect.orDie);
         expect((yield* collie(world, ["settings", "set", "slice_path", "on"])).envelope.ok).toBe(

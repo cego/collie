@@ -436,6 +436,10 @@ const verdict =
 Skipped work is work you do not ask for: return without calling `agentWork` and no tab
 opens, no agent starts and no Output is fabricated. Say why in what you return.
 
+A workflow that declares `slices: true` takes the Slice path while the `slice_path`
+setting is on: its Runs record the feature `slices` when they start, and the host never
+Heals them. The shipped `implement` and `plan` declare it.
+
 On a Run with the feature `slices`, work that core or the forge cannot answer
 (`herdr-unavailable`, `forge-unavailable`) is retried under `TRANSIENT` rather than
 parked: from 5 s, doubling, at most 5 min apart, for an hour. Each retry is a line in the
