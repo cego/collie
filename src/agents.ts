@@ -428,6 +428,7 @@ export interface AgentsApi {
     since?: number,
     skip?: number,
   ) => Effect.Effect<{ readonly why: string; readonly at: number } | null>;
+  readonly logsStops: (launched: Launched) => Effect.Effect<boolean>;
   readonly carryOn: (
     launched: Launched,
     why: string,
@@ -870,6 +871,10 @@ export const agentWork: <
         const held = Effect.map(nextStop(on, watch), (stop) => watch.held || stop !== null);
         if (yield* held) {
           return true;
+        }
+        // WARNING: only Collie's controls log a stop, so without them none is coming.
+        if (!(yield* agents.logsStops(on))) {
+          return false;
         }
         // WARNING: a harness can log its stop after core already shows the turn idle.
         yield* Effect.sleep(Duration.millis(agents.pollMs * 3));
@@ -5084,6 +5089,13 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           const stop = yield* stoppedSince(dir, since ?? launched.at ?? 0, skip);
           return stop === null ? null : { why: stop.why, at: stop.at };
         }).pipe(Effect.orDie),
+      ),
+    logsStops: (launched) =>
+      under(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          return yield* fs.exists(yield* controlDir(host.env.stateDir, launched.agent));
+        }).pipe(Effect.orElseSucceed(() => false)),
       ),
     carryOn,
     turn: (launched) =>

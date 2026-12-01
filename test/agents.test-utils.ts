@@ -4385,6 +4385,19 @@ export const register = (share: number) => {
     readonly registerCommand: () => void;
   }
 
+  const controlsFor = (agent: string) =>
+    Effect.gen(function* () {
+      const control = yield* controlDir(rig.pluginEnv().stateDir, agent);
+      yield* (yield* FileSystem.FileSystem).makeDirectory(control, { recursive: true });
+      yield* COMPACTION_PORTS.pi!.install({
+        agent,
+        harness: "pi",
+        cwd: rig.projectDir,
+        dir: control,
+      });
+      return control;
+    });
+
   const stopsOnError = (
     agent: string,
     errors: string | ReadonlyArray<string>,
@@ -4407,14 +4420,7 @@ export const register = (share: number) => {
       while (!(yield* prompted(after))) {
         yield* TestClock.withLive(Effect.sleep("10 millis"));
       }
-      const control = yield* controlDir(rig.pluginEnv().stateDir, agent);
-      yield* (yield* FileSystem.FileSystem).makeDirectory(control, { recursive: true });
-      yield* COMPACTION_PORTS.pi!.install({
-        agent,
-        harness: "pi",
-        cwd: rig.projectDir,
-        dir: control,
-      });
+      const control = yield* controlsFor(agent);
       const extension: { default: (pi: PiHost) => void } = yield* Effect.promise(
         () => import(`${control}/collie.ts`),
       );
@@ -4646,6 +4652,7 @@ export const register = (share: number) => {
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
             yield* until(prompted("Your task for this step"));
+            yield* controlsFor(agentFor("r1"));
             yield* spend(1000);
             yield* core.report(agentFor("r1"), "idle");
             yield* spend(1500);
