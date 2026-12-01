@@ -26,7 +26,7 @@ const PAD: f32 = 24.0;
 /// The board with its overlays in the window's own layer.
 pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let board = &app.board;
-    let placed = app.placed();
+    let placed = model::scoped(&app.machines, app.nav.scope.as_ref(), app.following());
     let ids = card_ids(&placed);
     let mrs: HashMap<String, Vec<cards::FlockMr>> = cards::flock_mrs(&placed).into_iter().collect();
     let columns = if board.width > 0.0 {
@@ -56,7 +56,11 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         body = body.child(connecting_placeholder(app, k));
     } else {
         let reaching = model::reaching(&app.machines, &board.flock);
-        let mut top = col().w_full().gap(10.0).child(header(app, k, &placed));
+        let mut top = col()
+            .w_full()
+            .gap(10.0)
+            .child(header(app, k, &placed))
+            .children((app.picking() > 0).then(|| filing_bar(app, k)));
         if let Some(said) = model::reaching_said(&reaching, app.offset()) {
             top = top.child(reaching_line(k, said));
         }
@@ -170,6 +174,7 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         })
         .scroll_anchor()
         .scroll_edge_fade(16.0)
+        .on_scroll_offset(scroll_seen(app))
         .on_layout(|app: &mut App, rect: [f32; 4]| {
             if (app.board.width - rect[2]).abs() > 0.5 {
                 app.board.width = rect[2];
@@ -212,6 +217,14 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(scroll)
 }
 
+/// Where this scope's board is scrolled to, kept so returning to the scope returns to it.
+fn scroll_seen(app: &App) -> impl Fn(rune::ScrollPos) + 'static {
+    let key = app.view_key();
+    let seen = app.nav.scroll.clone();
+    move |at: rune::ScrollPos| {
+        seen.borrow_mut().insert(key.clone(), at.offset[1]);
+    }
+}
 /// Before the core has said anything: that the board is coming.
 fn connecting_placeholder(app: &App, k: &Kit) -> El {
     col()
@@ -257,6 +270,38 @@ fn reaching_line(k: &Kit, said: String) -> El {
                 .a11y_hidden(),
         )
 }
+fn filing_bar(app: &App, k: &Kit) -> El {
+    let count = app.picking();
+    row()
+        .key("filing")
+        .w_full()
+        .center_y()
+        .gap(8.0)
+        .role("status")
+        .label(format!("{count} selected to file"))
+        .child(
+            text(format!("{count} selected to file"))
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted),
+        )
+        .child(
+            Button::new("File into…")
+                .variant(ButtonVariant::Contrast)
+                .control_size(ControlSize::Small)
+                .on_press(App::file_tasks)
+                .build(k)
+                .key("file-into"),
+        )
+        .child(
+            Button::new("Clear")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(App::clear_filing)
+                .build(k)
+                .key("clear-filing"),
+        )
+}
+
 /// The board, its overlays drawn over it alone.
 pub fn view(app: &App, k: &Kit) -> El {
     let mut layer = Vec::new();
@@ -291,6 +336,48 @@ fn card_ids(placed: &[Placed<'_>]) -> HashMap<String, String> {
             (p.key.clone(), id)
         })
         .collect()
+}
+
+/// The control the keyboard had as a frame drew it: its key, the card it sits in, and where
+/// that card was, so a board update that moves the card can put focus back on the control.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FocusSeen {
+    pub key: String,
+    pub card: String,
+    /// Its section, as `Section::ALL` orders them, and its place in that section.
+    pub place: (usize, usize),
+}
+
+pub fn focus_seen(app: &App, elements: &[rune::ElementInfo]) -> Option<FocusSeen> {
+    let focused = elements.iter().find(|one| one.focused)?;
+    let key = focused.key.clone()?;
+    let card = focused
+        .path
+        .split('/')
+        .find(|one| one.starts_with("card-"))?;
+    let place = placed_at(app, card)?;
+    Some(FocusSeen {
+        key,
+        card: card.to_string(),
+        place,
+    })
+}
+
+/// Where in the board the card drawn as `card` rests: its section and its place in it, which is
+/// the row a row-per-column layout draws it in.
+pub fn placed_at(app: &App, card: &str) -> Option<(usize, usize)> {
+    let scoped = model::scoped(&app.machines, app.nav.scope.as_ref(), app.following());
+    let ids = card_ids(&scoped);
+    let at = scoped
+        .iter()
+        .position(|one| ids.get(&one.key).is_some_and(|id| id == card))?;
+    let section = model::section_of(scoped[at].task);
+    let rank = model::Section::ALL.iter().position(|one| *one == section)?;
+    let index = scoped[..at]
+        .iter()
+        .filter(|one| model::section_of(one.task) == section)
+        .count();
+    Some((rank, index))
 }
 
 fn grid(cards: Vec<El>, columns: usize) -> El {
@@ -489,6 +576,12 @@ fn section_title(k: &Kit, section: Section, count: usize, note: Option<String>) 
         Section::NeedsYou => k.c.warning,
         Section::ReadyToShip | Section::Waiting => collie_desktop_theme::tones(k.dark).ready,
         Section::Working => k.c.info,
+        Section::Queued => StateColors {
+            bg: k.c.layer_02,
+            fg: k.c.text_muted,
+            border: k.c.border_weak,
+            icon: k.c.icon_muted,
+        },
         Section::Finished => k.c.success,
     };
     row()
@@ -608,6 +701,7 @@ fn pill(k: &Kit, key: &str, said: &str, tone: Option<&StateColors>) -> El {
 fn label_of(action: &CardAction, primary: bool) -> Option<String> {
     Some(match action {
         CardAction::GoToTab => "Go to pane".into(),
+        CardAction::OpenTask => "Open Task".into(),
         CardAction::CheckOutput => "Check output…".into(),
         CardAction::Attach => "Attach files…".into(),
         CardAction::Steer => "Steer…".into(),
@@ -691,6 +785,7 @@ fn card(
     let task = p.task;
     let key = p.key.clone();
     let live = p.as_of.is_none();
+    let queued = task.queued == Some(true);
     let selected = app
         .chat
         .about
@@ -710,7 +805,6 @@ fn card(
         .control_size(ControlSize::Small)
         .label(format!("Actions for {}", task.name))
         .help("Actions")
-        .disabled(!live)
         .expanded(open)
         .on_press({
             let key = key.clone();
@@ -733,7 +827,9 @@ fn card(
         let key = key.clone();
         let item = MenuItem::new(label)
             .danger(action == CardAction::Stop)
-            .disabled(matches!(&action, CardAction::Offer(offer) if offer.unavailable.is_some()));
+            .disabled(
+                !live || matches!(&action, CardAction::Offer(offer) if offer.unavailable.is_some()),
+            );
         menu = menu.item(if action == CardAction::Attach {
             item.on_select_tx(move |app: &mut App, tx| {
                 app.attach_to(&key);
@@ -743,14 +839,29 @@ fn card(
             item.on_select(move |app: &mut App| app.do_action(&key, &action))
         });
     }
+    // Picking a card asks no host, so it is offered on a saved board too.
+    let picked = app.picked_for_filing(&key);
+    let pick = key.clone();
+    menu = menu.item(
+        MenuItem::new(if picked {
+            "Deselect from filing"
+        } else {
+            "Select for filing"
+        })
+        .on_select(move |app: &mut App| app.select_for_filing(&pick)),
+    );
     let menu = menu.build(k, layer);
 
     // Its name, then how it stands and where its work is.
     let mut status = row().key("status").w_full().gap(6.0).center_y().child(pill(
         k,
         "state",
-        cards::state_label(&task.state),
-        state_tone(k, &task.state),
+        cards::card_state_label(task),
+        if queued {
+            None
+        } else {
+            state_tone(k, &task.state)
+        },
     ));
     if task.unseen == Some(true) {
         status = status.child(
@@ -771,18 +882,36 @@ fn card(
                 .shrink(),
         );
     }
-    let head = row()
-        .w_full()
-        .items_start()
-        .gap(6.0)
-        .child(
-            col()
-                .grow(1.0)
-                .shrink()
-                .gap(6.0)
-                .child({
-                    // The name always opens its record, a saved card's too, as stable's does.
-                    let opens = key.clone();
+    let head = row().w_full().items_start().gap(6.0).child(
+        col()
+            .grow(1.0)
+            .shrink()
+            .gap(6.0)
+            .child({
+                // The name always opens its record, a saved card's too, as stable's does.
+                let opens = key.clone();
+                let name = text(task.name.clone())
+                    .key("name")
+                    .font(k.ty.ui_medium)
+                    .color(c.text_strong)
+                    .wrap()
+                    .max_lines(2)
+                    .w_full()
+                    .a11y_hidden();
+                // WARNING: a queued Task has no Run record, so its name opens its own view.
+                if queued {
+                    el().key(format!("{id}-name"))
+                        .w_full()
+                        .radius(4.0)
+                        .hover(c.hover)
+                        .cursor(rune::Cursor::Pointer)
+                        .focusable(true)
+                        .focus_ring(2.0, 0.0, c.border_focus)
+                        .role("button")
+                        .label(task.name.clone())
+                        .on_press(move |app: &mut App| app.open_queued(&opens))
+                        .child(name)
+                } else {
                     el().key(format!("{id}-name"))
                         .w_full()
                         .radius(4.0)
@@ -793,20 +922,12 @@ fn card(
                         .role("button")
                         .label(task.name.clone())
                         .on_press(move |app: &mut App| app.open_card(&opens))
-                        .child(
-                            text(task.name.clone())
-                                .key("name")
-                                .font(k.ty.ui_medium)
-                                .color(c.text_strong)
-                                .wrap()
-                                .max_lines(2)
-                                .w_full()
-                                .a11y_hidden(),
-                        )
-                })
-                .child(status.a11y_hidden()),
-        )
-        .child(el().mt(-3.0).mr(-4.0).child(menu));
+                        .child(name)
+                }
+            })
+            .child(status.a11y_hidden()),
+    );
+    let head = head.child(el().mt(-3.0).mr(-4.0).child(menu));
 
     let (fill, edge) = if task.state == State::Blocked {
         // Opaque, so the card's shadow does not show through its wash.
@@ -821,6 +942,7 @@ fn card(
     let narrative = crate::record::reports::concise(
         latest_report.map_or(task.sentence.as_str(), |report| report.summary.as_str()),
     );
+    let watched = id.to_string();
     let mut card = col()
         .w_full()
         .min_w(0.0)
@@ -1127,6 +1249,7 @@ fn card(
         n => Some(format!("{n} agents")),
     };
     let foot: Vec<String> = [
+        queued.then(|| "0 Runs".to_string()),
         (!p.place.is_empty()).then(|| p.place.clone()),
         Some(task.age.clone()),
         // A card the host served from its last projection says when it was derived.
@@ -1183,11 +1306,28 @@ fn card(
     let (press, double, enter) = (key.clone(), key.clone(), key.clone());
     let card = card
         .key(id.to_string())
-        .on_press(move |app: &mut App| app.click_card(&press, false))
-        .on_double_press(move |app: &mut App| app.click_card(&double, true))
+        .on_press(move |app: &mut App| {
+            if !app
+                .placed_by(&press)
+                .is_some_and(|p| p.task.queued == Some(true))
+            {
+                app.click_card(&press, false)
+            }
+        })
+        .on_double_press(move |app: &mut App| {
+            if !app
+                .placed_by(&double)
+                .is_some_and(|p| p.task.queued == Some(true))
+            {
+                app.click_card(&double, true)
+            }
+        })
         .focusable(true)
         .on_key(move |app: &mut App, pressed: &rune::KeyEvent, _| {
-            if pressed.key == Key::Enter && app.placed_by(&enter).is_some_and(|p| p.as_of.is_none())
+            if pressed.key == Key::Enter
+                && app
+                    .placed_by(&enter)
+                    .is_some_and(|p| p.as_of.is_none() && p.task.queued != Some(true))
             {
                 app.open_card(&enter);
                 return true;
@@ -1198,6 +1338,21 @@ fn card(
         .label(task.name.clone())
         .description(narrative)
         .checked(selected);
+    // WARNING: a card that moves to another section or row is a new element, so focus it back.
+    // Only the card asked for carries the handler: a handler on every card commits on every scroll.
+    let prefix = format!("{watched}-");
+    let asked_back = app
+        .board
+        .refocus
+        .clone()
+        .filter(|key| *key == watched || key.starts_with(&prefix));
+    let card = match asked_back {
+        Some(key) => card.on_layout_tx(move |app: &mut App, _, tx| {
+            app.board.refocus = None;
+            tx.focus_when_shown(key.clone(), true);
+        }),
+        None => card,
+    };
     if live { card } else { card.opacity(0.6) }
 }
 

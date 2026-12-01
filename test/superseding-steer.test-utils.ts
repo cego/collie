@@ -350,9 +350,13 @@ export const register = (share: number) => {
         );
         yield* at.status("working");
 
+        // WARNING: the question is set aside after the delivery is recorded, and herdr's live agents are read only at the board's next tick, so wait for both.
+        const card = yield* until(
+          () => cardOf(at),
+          (task) => task?.state === "active",
+        );
         const shown = yield* collie(at.world, ["run", "show", at.runId]);
         expect(shown.envelope.data).toMatchObject({ next_action: null });
-        const card = yield* cardOf(at);
         expect(card?.state).toBe("active");
         expect(card?.decision).toBeNull();
         expect(card?.questions).toEqual([]);
@@ -840,7 +844,11 @@ export const register = (share: number) => {
         expect(go).toMatchObject({ answer: null });
         expect(go.cause).toMatch(new RegExp(`^${at.agent}:submit:\\d+$`));
 
-        const card = yield* cardOf(at);
+        // WARNING: herdr's live agents are read only at the board's next tick, so wait for it.
+        const card = yield* until(
+          () => cardOf(at),
+          (task) => task?.state === "active",
+        );
         expect(card?.state).toBe("active");
         expect(card?.decision).toBeNull();
         expect(card?.sentence).toContain(`Working on what you told ${at.agent}`);

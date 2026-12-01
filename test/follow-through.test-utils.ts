@@ -795,7 +795,10 @@ export const register = (share: number) => {
             expect(log).toContain(":eyes:");
             expect(log).toContain(":memo:");
             expect(log).toContain("sign in again");
-            expect((yield* host.status(runId))?.status.status).toBe("suspended");
+            yield* until(
+              () => host.status(runId),
+              (view) => view?.status.status === "suspended",
+            );
             const sentence = yield* cardSentence(runId);
             expect(sentence).toContain("Slack missing :eyes: :memo:");
             expect(sentence).toContain("sign in again");
@@ -804,13 +807,21 @@ export const register = (share: number) => {
       }),
     ));
 
+  // WARNING: The watch row lands before the run records what it waits on, so a card read right after it can still say the round.
   const cardSentence = (runId: string) =>
     Effect.gen(function* () {
       const { board } = yield* host.mergeWatched;
-      const { views } = yield* board;
-      return Option.getOrThrow(
-        Arr.findFirst(views, (view) => Arr.some(view.runs, (one) => one === runId)),
-      ).sentence;
+      return yield* until(
+        () =>
+          Effect.map(
+            board,
+            ({ views }) =>
+              Option.getOrThrow(
+                Arr.findFirst(views, (view) => Arr.some(view.runs, (one) => one === runId)),
+              ).sentence,
+          ),
+        Str.startsWith("Waiting for"),
+      );
     });
 
   for (const [count, why] of [
@@ -2653,6 +2664,11 @@ export const register = (share: number) => {
               (notes) => notes.length === 1,
             );
             yield* registry.control({ runId, control: STOP, set: true });
+            // WARNING: a stop lands when the Run suspends; a resume before then finds it still running.
+            yield* until(
+              () => host.status(runId),
+              (view) => view?.status.status === "suspended",
+            );
             yield* recordDisposition(runDir(host.dir(), runId), {
               at: "2026-11-26T10:22:28Z",
               by: "cli:recovery",

@@ -254,7 +254,7 @@ export const sweep = <E = never, R = never>(
 // WARNING: once begun a sweep finishes and records its report even if its caller goes away.
 export const sweepAsked = <E, R>(
   trail: string,
-  line: Omit<Parameters<typeof once>[1], "result">,
+  line: Omit<Parameters<typeof once>[1], "result" | "more">,
   sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>,
   stateDir: string,
   by: SweptBy,
@@ -866,6 +866,7 @@ const SECTION_SAID: Record<Section, string> = {
   "ready-to-ship": "ready to ship",
   waiting: "waiting on you",
   working: "working",
+  queued: "queued",
   finished: "Finished",
 };
 

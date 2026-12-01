@@ -35,7 +35,7 @@ import type { AgentEntry } from "./registry";
 import { listRuns, newestFirst, settled as ended } from "./runs";
 import type { RunFacts, RunState } from "./runs";
 import type { PluginEnv } from "./env";
-import { listTasks } from "./task";
+import { isFollowing, isQueued, listTasks, membershipOf } from "./task";
 import type { TaskRecord } from "./task";
 import { ago, agoMs, agoShort, spanned, epochMs } from "./time";
 import {
@@ -720,6 +720,51 @@ function namesOf(label: string, run: RunFacts) {
 function basename(path: string) {
   return Str.split(pipe(path, Str.replace(/\/+$/, "")), "/").at(-1) ?? path;
 }
+
+const queuedNames = (task: TaskRecord) => {
+  const clean = withoutPaths(Str.trim(task.label));
+  const at = Option.getOrElse(pipe(clean, Str.indexOf(" | ")), () => -1);
+  return at < 0
+    ? { project: basename(task.cwd), name: clean }
+    : { project: pipe(clean, Str.slice(0, at)), name: pipe(clean, Str.slice(at + 3)) };
+};
+
+// WARNING: a queued Task has no Run, so nothing of a live card is invented for it.
+const queuedView = (task: TaskRecord, now: number) => {
+  const created = epochMs(task.created_at);
+  const { project, name } = queuedNames(task);
+  const view: TaskView = {
+    id: task.id,
+    name,
+    project,
+    state: "quiet",
+    steps: [],
+    sentence: task.instruction ?? task.label,
+    age: agoShort(Number.isNaN(created) ? 0 : created, now),
+    drift: null,
+    held: null,
+    heldBy: null,
+    decision: null,
+    agents: [],
+    children: [],
+    mr: null,
+    branch: null,
+    disposition: null,
+    landed: false,
+    ended: null,
+    mrState: null,
+    planReady: false,
+    offer: null,
+    run: "",
+    runs: [],
+    at: Number.isNaN(created) ? now : created,
+    queued: true,
+    projectId: task.project ?? null,
+    membershipSeq: membershipOf(task).seq,
+  };
+  const followed: TaskView = isFollowing(task) ? { ...view, following: true } : view;
+  return task.herd ? { ...followed, herd: task.herd } : followed;
+};
 
 const BUILDER_ROLE = "implementer";
 
@@ -1675,6 +1720,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           state === "failed" ? lastFailure(yield* readProofsOf([leader.evidence])) : null;
         const open = openReports(yield* readDrift(leader.dir).pipe(Effect.orElseSucceed(() => [])));
         const task = leader.task === null ? null : (tasks.get(leader.task) ?? null);
+        const membership = task === null ? null : membershipOf(task);
         const { name, project } = namesOf(task?.label ?? "", leader);
         const started = Arr.filter(
           Arr.map(runs, (run) => epochMs(run.created)),
@@ -2134,8 +2180,12 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           runs: Arr.map(runs, (run) => run.id),
           at: at === 0 ? first : at,
           flow: stripOf(flow, leader.id, planReady ? null : offer),
+          projectId: membership === null ? null : membership.project,
+          membershipSeq: membership?.seq ?? 0,
         };
-        const view: TaskView = mrs.length === 0 ? bare : { ...bare, mrs, offers };
+        const followed: TaskView =
+          task !== null && isFollowing(task) ? { ...bare, following: true } : bare;
+        const view: TaskView = mrs.length === 0 ? followed : { ...followed, mrs, offers };
         opts.flows?.set(
           id,
           flowActions(
@@ -2203,7 +2253,15 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
       }
     }
   }
-  return sortBoard(Arr.filter(views, (view) => view !== null));
+  return sortBoard([
+    ...(opts.only === undefined
+      ? Arr.map(
+          Arr.filter([...tasks.values()], (task) => isQueued(task) && !groups.has(task.id)),
+          (task) => queuedView(task, now),
+        )
+      : []),
+    ...Arr.filter(views, (view) => view !== null),
+  ]);
 });
 
 export const taskCardOf = Effect.fn("Board.taskCard")(function* (

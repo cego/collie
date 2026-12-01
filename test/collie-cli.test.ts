@@ -10,6 +10,7 @@ import { forgeOnPath, serveForges } from "./support/forge";
 import { stopHost, until } from "./support/host";
 import { collie, proves } from "./support/world";
 import { installFakeSkills } from "./support/defs";
+import { kill, marked } from "./support/sweep";
 import { testBunfig } from "./support/packages";
 import { readIntent, seedIntent, writeIntent } from "../src/intent";
 import { appendMetric } from "../src/metrics";
@@ -43,14 +44,30 @@ const CliEnvelope = Schema.fromJsonString(
   }),
 );
 
-const cli = Effect.fn("test.cli")(function* (
-  args: Array<string>,
-  extraEnv: Record<string, string> = {},
-) {
+// WARNING: Everything run for the directory ends before it is removed: a host still starting recreates it.
+const cliHome = Effect.fn("test.cliHome")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const suite = yield* suiteEnv;
   const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-cli-" });
-  yield* Effect.addFinalizer(() => Effect.ignore(stopHost(join(dir, "state"))));
+  const state = join(dir, "state");
+  const bound = () => marked(suite.COLLIE_TEST_ROOT, { COLLIE_STATE_DIR: state });
+  yield* Effect.addFinalizer(() =>
+    Effect.ignore(stopHost(state)).pipe(
+      Effect.andThen(
+        until(
+          () =>
+            Effect.sync(() => {
+              const left = bound();
+              for (const one of left) {
+                kill(one.pid);
+              }
+              return left;
+            }),
+          (left) => left.length === 0,
+        ),
+      ),
+    ),
+  );
   yield* fs.makeDirectory(join(dir, "config"), { recursive: true });
   yield* fs.writeFileString(join(dir, ".bunfig.toml"), testBunfig);
   yield* installFakeSkills(dir);
@@ -58,17 +75,25 @@ const cli = Effect.fn("test.cli")(function* (
   const command = Option.isSome(binary)
     ? [binary.value]
     : [Bun.argv[0] ?? "bun", join(root, "src/main.ts")];
-  const proc = Bun.spawn([...command, ...args], {
+  const env = {
+    COLLIE_ROOT: root,
+    COLLIE_USER_DIR: join(dir, "config"),
+    COLLIE_STATE_DIR: state,
+    HOME: dir,
+    PWD: root,
+    ...suite,
+  };
+  return { dir, state, command, env, bound };
+});
+
+const cli = Effect.fn("test.cli")(function* (
+  args: Array<string>,
+  extraEnv: Record<string, string> = {},
+) {
+  const home = yield* cliHome();
+  const proc = Bun.spawn([...home.command, ...args], {
     cwd: root,
-    env: {
-      COLLIE_ROOT: root,
-      COLLIE_USER_DIR: join(dir, "config"),
-      COLLIE_STATE_DIR: join(dir, "state"),
-      HOME: dir,
-      PWD: root,
-      ...suite,
-      ...extraEnv,
-    },
+    env: { ...home.env, ...extraEnv },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -644,6 +669,27 @@ test("an agent saves a workflow, checks it and finds it, with nothing to registe
         error: { code: "target_exists" },
       });
       expect(yield* fs.readFileString(join(saved, "tally.workflow.ts"))).toBe(before);
+    }),
+  ));
+
+test("a host started just before a CLI's directory is removed has ended first, and leaves nothing behind", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const home = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const made = yield* cliHome();
+          Bun.spawn([...made.command, "host", "--dir", made.state], {
+            cwd: root,
+            env: made.env,
+            stdout: "ignore",
+            stderr: "ignore",
+          });
+          return made;
+        }),
+      );
+      expect(home.bound()).toEqual([]);
+      expect(yield* fs.exists(home.dir)).toBe(false);
     }),
   ));
 

@@ -294,7 +294,7 @@ export const CollieStatus = async () => {
 export const opencodeUsage = (file: string) => `import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-const file = ${JSON.stringify(file)};
+const file = ${stringifyJson(file)};
 try {
   mkdirSync(dirname(file), { recursive: true });
 } catch {}

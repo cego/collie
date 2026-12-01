@@ -3,6 +3,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { Effect, Predicate, Result, Schema, Struct } from "effect";
 import { VerifySpecSchema } from "./verify-spec";
+import { ProjectRef as ProjectRefSchema } from "./project";
 import { SavedStart } from "./schedule-model";
 import { stringifyJson } from "./json";
 
@@ -74,9 +75,77 @@ export const ActionSchema = Schema.Union([
     decisions: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
     // WARNING: optional in the schema, but a start without one is refused rather than rooted where the agent asks.
     workspace: Schema.optionalKey(Schema.String),
+    // WARNING: a Task named here is started into, never a new one opened beside it.
+    task: Schema.optionalKey(Schema.String),
     title: Schema.optionalKey(Schema.String),
     verify: Schema.optionalKey(Schema.Array(VerifySpecSchema)),
     attachments: Schema.optionalKey(Attachments),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("create_task"),
+    instruction: Schema.String,
+    label: Schema.optionalKey(Schema.String),
+    // WARNING: a Task filed as it is queued can be opened on its Project straight away.
+    project: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({ kind: Schema.Literal("project_create"), name: Schema.String }),
+  ...Arr.map(
+    ["project_star", "project_unstar", "project_archive", "project_restore"] as const,
+    (kind) => Schema.Struct({ kind: Schema.Literal(kind), project: Schema.String }),
+  ),
+  Schema.Struct({
+    kind: Schema.Literal("task_file"),
+    filings: Schema.Array(
+      Schema.Struct({
+        task: Schema.String,
+        // WARNING: a qualified entry names the owner it is expected on, so a wrong host refuses it.
+        installation: Schema.optionalKey(Schema.String),
+        // WARNING: absent leaves the Task unassigned; a qualified destination is resolved at its owner.
+        project: Schema.optionalKey(ProjectRefSchema),
+        // WARNING: the membership the operator saw; a move that names another loses to the one that won.
+        expected: Schema.optionalKey(Schema.Finite),
+      }),
+    ),
+  }),
+  ...Arr.map(["task_follow", "task_unfollow"] as const, (kind) =>
+    Schema.Struct({ kind: Schema.Literal(kind), task: Schema.String }),
+  ),
+  Schema.Struct({
+    kind: Schema.Literal("task_edit_spec"),
+    task: Schema.String,
+    text: Schema.String,
+    rationale: Schema.optionalKey(Schema.String),
+    // WARNING: the revision the editor saw; an edit that names another is refused with the current one.
+    base_revision: Schema.Int,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("task_adopt_plan"),
+    task: Schema.String,
+    run: Schema.String,
+    rationale: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("task_post"),
+    task: Schema.String,
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("task_decision"),
+    task: Schema.String,
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("task_challenge"),
+    task: Schema.String,
+    decision: Schema.String,
+    text: Schema.String,
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("task_resolve"),
+    task: Schema.String,
+    decision: Schema.String,
+    challenge: Schema.String,
+    text: Schema.String,
   }),
   Schema.Struct({ kind: Schema.Literal("resume"), run: Schema.String }),
   Schema.Struct({

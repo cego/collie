@@ -11,6 +11,7 @@ import { ConnectionDeadline } from "../../src/connections";
 import { ServerStartDeadline } from "../../src/compactors";
 import { TestClock } from "effect/testing";
 import { GIT_QUIET } from "./git-quiet";
+import { tracked } from "./running";
 
 const runtime = ManagedRuntime.make(platformLayer);
 
@@ -23,7 +24,9 @@ export const memoryRecords = recordsLayer.pipe(
 export function runEffect<A, E>(
   effect: Effect.Effect<A, E, PlatformServices | Records | Scope.Scope>,
 ) {
-  return runtime.runPromise(Effect.scoped(Effect.provide(effect, memoryRecords)));
+  return tracked((signal) =>
+    runtime.runPromise(Effect.scoped(Effect.provide(effect, memoryRecords)), { signal }),
+  );
 }
 
 export const suiteEnv = Config.all({
@@ -45,12 +48,15 @@ export const suiteEnv = Config.all({
 }).pipe(Config.map((env) => ({ ...env, ...GIT_QUIET })));
 
 // WARNING: File and database IO still take real time under the fast clock, so a Connection read or server start has no deadline.
-export const fastForward = <A, E, R>(effect: Effect.Effect<A, E, R>, tick = 25) =>
+// WARNING: paced, each step waits a real millisecond so IO keeps up with the clock; a test bounding no latency may step on each turn instead.
+export const fastForward = <A, E, R>(effect: Effect.Effect<A, E, R>, tick = 25, paced = true) =>
   Effect.gen(function* () {
     const clock = yield* TestClock.make();
     yield* clock.setTime(yield* Clock.currentTimeMillis);
     yield* Effect.forkScoped(
-      Effect.forever(clock.adjust(tick).pipe(Effect.andThen(Effect.sleep(1)))),
+      Effect.forever(
+        clock.adjust(tick).pipe(Effect.andThen(paced ? Effect.sleep(1) : Effect.yieldNow)),
+      ),
     );
     return yield* effect.pipe(
       Effect.provideService(Clock.Clock, clock),
