@@ -68,7 +68,7 @@ import type { RecordSources } from "./record";
 import { markFirst } from "./record-marks";
 import { doorThread, engineEnd } from "./door";
 import type { EngineEnd, Listed, Opened } from "./door";
-import { costsBuffer, countCosts } from "./costs";
+import { costsBuffer, countCosts, syncer } from "./costs";
 import { SLOW_RPC_MS, firstValueTimed } from "./first-value";
 import { TurnScheduler } from "./turns";
 import {
@@ -5136,45 +5136,47 @@ const own = (
     const reconnects = yield* Ref.make(0);
     // WARNING: Kept until the reports layer takes them, so a link up before it starts is not missed.
     const linked = yield* Queue.unbounded<Peer>();
-    const peers = yield* startPeers({
-      reconnected: Ref.update(reconnects, (count) => count + 1),
-      dir,
-      userDir: env.userDir,
-      build: BUILD,
-      ...development,
-      connect: (peer) =>
-        connectPeer(dir, peer.name, { as: "host", client: machineName(), stamp }).pipe(
-          Effect.map((client) => ({
-            ...client,
-            identity: client.identity(),
-            settings: client.settings(),
-            sharedDefinitions: client.sharedDefinitions(),
-          })),
-        ),
-      installation,
-      stamp,
-      socket: socketOf(dir),
-      machines: herdr.machineList().pipe(
-        Effect.map((machines) => {
-          const returned: ReadonlyArray<SshMachine> = machines;
-          return returned;
-        }),
-        Effect.orElseSucceed(() => null),
-        Effect.provideContext(bun),
-      ),
-      linked: (peer) => Queue.offer(linked, peer).pipe(Effect.asVoid),
-      tell: (peer) =>
-        Effect.scoped(
+    const peers = yield* syncer(
+      startPeers({
+        reconnected: Ref.update(reconnects, (count) => count + 1),
+        dir,
+        userDir: env.userDir,
+        build: BUILD,
+        ...development,
+        connect: (peer) =>
           connectPeer(dir, peer.name, { as: "host", client: machineName(), stamp }).pipe(
-            Effect.flatMap((client) => client.forget()),
+            Effect.map((client) => ({
+              ...client,
+              identity: client.identity(),
+              settings: client.settings(),
+              sharedDefinitions: client.sharedDefinitions(),
+            })),
           ),
-        ).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning(`could not tell ${peer.name} it was forgotten: ${reason(cause)}`),
-          ),
+        installation,
+        stamp,
+        socket: socketOf(dir),
+        machines: herdr.machineList().pipe(
+          Effect.map((machines) => {
+            const returned: ReadonlyArray<SshMachine> = machines;
+            return returned;
+          }),
+          Effect.orElseSucceed(() => null),
           Effect.provideContext(bun),
         ),
-    });
+        linked: (peer) => Queue.offer(linked, peer).pipe(Effect.asVoid),
+        tell: (peer) =>
+          Effect.scoped(
+            connectPeer(dir, peer.name, { as: "host", client: machineName(), stamp }).pipe(
+              Effect.flatMap((client) => client.forget()),
+            ),
+          ).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning(`could not tell ${peer.name} it was forgotten: ${reason(cause)}`),
+            ),
+            Effect.provideContext(bun),
+          ),
+      }),
+    );
     // WARNING: scoped as Layer.launch is, so a stop ends the server before the rest of the host.
     return yield* Effect.scoped(
       Effect.gen(function* () {

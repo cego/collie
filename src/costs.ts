@@ -2,7 +2,7 @@
 import { renameSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import type { Statement } from "bun:sqlite";
-import { Clock, Config, Effect, Option } from "effect";
+import { Clock, Config, Duration, Effect, Option } from "effect";
 import { stringifyJson } from "./json";
 
 const ROWS = 0;
@@ -77,6 +77,27 @@ const instrument = () => {
       interval(clocked(fire, ms), ms, ...rest),
   });
 };
+
+const { setTimeout: uncountedTimeout, clearTimeout: uncountedClear } = globalThis;
+
+export const syncer = <A, E, R>(work: Effect.Effect<A, E, R>) =>
+  Effect.suspend(() =>
+    counts === undefined
+      ? work
+      : Clock.clockWith((clock) => {
+          const unclocked: Clock.Clock = Object.assign(Object.create(clock), {
+            sleep: (duration: Duration.Duration) =>
+              Effect.callback<void>((resume) => {
+                const handle = uncountedTimeout(
+                  () => resume(Effect.void),
+                  Duration.toMillis(duration),
+                );
+                return Effect.sync(() => uncountedClear(handle));
+              }),
+          });
+          return Effect.provideService(work, Clock.Clock, unclocked);
+        }),
+  );
 
 export const costsBuffer = () => counts?.buffer;
 
