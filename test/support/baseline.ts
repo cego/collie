@@ -1550,9 +1550,13 @@ const resumeImplementPark = (
       expect(Arr.filter(after, (one) => one.role !== "reviewer")).toEqual(
         Arr.filter(agents, (one) => one.role !== "reviewer"),
       );
-      if (Arr.some(agents, (one) => one.role === "reviewer")) {
-        expect(after).toEqual(agents);
-      }
+      // WARNING: a reviewer whose part was accepted closes once the Run goes on; one still there is the same agent.
+      const kept = (from: typeof agents, other: typeof agents) =>
+        Arr.filter(
+          from,
+          (one) => one.role === "reviewer" && Arr.some(other, (two) => two.agent === one.agent),
+        );
+      expect(kept(after, agents)).toEqual(kept(agents, after));
       expect(yield* asked(options.runId, "mr")).toContain(`Project root: ${rig.projectDir}`);
       expect(yield* parkedWhy(options.runId)).toBe("");
     }),
