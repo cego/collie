@@ -2330,6 +2330,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       sent: false,
       why: `${outcome.reason}: ${outcome.detail}`,
       refused: outcome.reason === "exhausted",
+      code: outcome.reason === "exhausted" ? outcome.code : undefined,
       gone: inactive(outcome.detail),
       blockedBy:
         outcome.reason === "blocked" && outcome.id != null && terminal !== undefined
@@ -3138,7 +3139,12 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           }
         }
         if (asked.refused) {
-          return yield* refusedWith(ask, `${agent} was not given its work (${asked.why})`, file);
+          return yield* refusedWith(
+            ask,
+            `${agent} was not given its work (${asked.why})`,
+            file,
+            asked.code === "unavailable",
+          );
         }
         if (!asked.sent) {
           return yield* unsettled(ask, `${agent} was not given its work (${asked.why})`);
@@ -3628,6 +3634,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             launched,
             `${launched.agent} was not asked to write ${launched.operation}.json again (${sent.why})`,
             file,
+            sent.code === "unavailable",
           );
         }
         return sent.sent;
@@ -5101,9 +5108,11 @@ const refusedWith = (
   about: { readonly runId: string; readonly operation: string },
   what: string,
   file: string,
+  notReady = false,
 ) =>
   new AgentParked({
     operation: about.operation,
+    ...(notReady && { cause: "agent-not-ready" as const }),
     reason: `${what}. It is alive and what it was to be told is in ${file}; \`collie run resume ${about.runId}\` hands that to it.`,
   });
 

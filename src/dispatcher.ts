@@ -151,7 +151,9 @@ export interface DeliveryDraft {
 
 // WARNING: matched by herdr's error code, never its message text.
 const AGENT_BLOCKED = "agent_blocked";
-const TRANSIENT_REFUSALS: ReadonlySet<string> = new Set([AGENT_BLOCKED]);
+// WARNING: core answers unavailable to a send only when nothing was typed, such as a terminal still starting.
+const TERMINAL_STARTING = "unavailable";
+const TRANSIENT_REFUSALS: ReadonlySet<string> = new Set([AGENT_BLOCKED, TERMINAL_STARTING]);
 
 type Refusal =
   | "blocked"
@@ -176,6 +178,7 @@ export type SubmitOutcome =
       readonly detail: string;
       readonly held?: string;
       readonly sent?: boolean;
+      readonly code?: string;
     };
 
 export interface Channel {
@@ -481,7 +484,7 @@ const send = Effect.fn("Dispatcher.send")(function* (
   const gaveUp = `${code} held for ${took(held)} over ${attempts} attempts`;
   yield* deps.log(`not sent to ${entry.agent}: ${gaveUp}; gave up`);
   yield* appendLine({ ...coded, at: settledAt, state: "failed", note: gaveUp });
-  return refuse(id, "exhausted", gaveUp);
+  return { ...refuse(id, "exhausted", gaveUp), code };
 });
 
 export interface Patience {
