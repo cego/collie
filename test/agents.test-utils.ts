@@ -4355,7 +4355,13 @@ export const register = (share: number) => {
       session = "one",
       settles = true,
       apart = 1,
-    }: { readonly session?: string; readonly settles?: boolean; readonly apart?: number } = {},
+      ahead = 0,
+    }: {
+      readonly session?: string;
+      readonly settles?: boolean;
+      readonly apart?: number;
+      readonly ahead?: number;
+    } = {},
   ) =>
     Effect.gen(function* () {
       while (!(yield* prompted(after))) {
@@ -4385,7 +4391,7 @@ export const register = (share: number) => {
       const now = yield* Clock.currentTimeMillis;
       try {
         for (const [index, error] of Arr.ensure(errors).entries()) {
-          setSystemTime(now + index * apart);
+          setSystemTime(now + ahead + index * apart);
           handlers.get("turn_end")!({ message: { stopReason: "error", errorMessage: error } }, ctx);
           handlers.get("agent_settled")!({ aborted: false }, ctx);
         }
@@ -4556,6 +4562,121 @@ export const register = (share: number) => {
                 Arr.some(parks, (park) => pipe(park.note ?? "", Str.includes(FILTERED))),
               ),
             );
+            yield* until(Effect.map(parked("r1"), (still) => !still));
+          }),
+          piOver,
+        );
+      }),
+    ));
+
+  test("a carry-on still waiting on core holds back the Output reminder", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const midTurn = { writes: [], output: null, status: "working" };
+        yield* rig.queueOutputs([midTurn, midTurn]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* until(prompted("Your task for this step"));
+            yield* spend(1000);
+            const release = core.hold("terminal.send");
+            yield* stopsOnError(agentFor("r1"), FILTERED);
+            yield* spend(10_000);
+            release();
+            yield* until(prompted(CARRY_ON));
+            yield* spend(5000);
+            expect(yield* carryOns).toHaveLength(1);
+            expect(yield* reminders).toHaveLength(0);
+            expect(yield* isSet(PARKED, "r1")).toBe(false);
+          }),
+          { ...piOver, herdr: new Herdr(rig.pluginEnv()) },
+        );
+      }),
+    ));
+
+  test("a stop its harness logs just after core shows the turn idle is told to carry on, not reminded", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const midTurn = { writes: [], output: null, status: "working" };
+        yield* rig.queueOutputs([midTurn, midTurn]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* until(prompted("Your task for this step"));
+            yield* spend(1000);
+            yield* core.report(agentFor("r1"), "idle");
+            yield* spend(1500);
+            yield* stopsOnError(agentFor("r1"), FILTERED, undefined, { settles: false });
+            yield* until(prompted(CARRY_ON));
+            yield* spend(5000);
+            expect(yield* reminders).toHaveLength(0);
+          }),
+          { ...piOver, herdr: new Herdr(rig.pluginEnv()) },
+        );
+      }),
+    ));
+
+  test("a stop logged while its carry-on waits to be sent does not park the Run", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([null]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* until(prompted("Your task for this step"));
+            yield* spend(1000);
+            const release = core.hold("terminal.send");
+            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* spend(3000);
+            yield* stopsOnError(agentFor("r1"), FILTERED);
+            release();
+            yield* until(prompted(CARRY_ON));
+            yield* spend(5000);
+            expect(yield* carryOns).toHaveLength(1);
+            expect(yield* halts("r1")).toEqual([]);
+          }),
+          piOver,
+        );
+      }),
+    ));
+
+  test("a carry-on sent no later than the stop's own timestamp does not park the Run on that stop", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([null]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* stopsOnError(agentFor("r1"), FILTERED, undefined, { ahead: 60_000 });
+            yield* until(prompted(CARRY_ON));
+            yield* spend(5000);
+            expect(yield* carryOns).toHaveLength(1);
+            expect(yield* halts("r1")).toEqual([]);
+          }),
+          piOver,
+        );
+      }),
+    ));
+
+  test("a Run parked on a harness stop stays parked while core still shows the stopped turn working, until a new turn starts", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const midTurn = { writes: [], output: null, status: "working" };
+        yield* rig.queueOutputs([midTurn, midTurn]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* until(prompted(CARRY_ON));
+            yield* spend(1000);
+            yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON, { settles: false });
+            yield* until(parkedSays(FILTERED));
+            yield* spend(3000);
+            expect(yield* isSet(PARKED, "r1")).toBe(true);
+            yield* core.report(agentFor("r1"), "idle");
+            yield* spend(3000);
+            expect(yield* isSet(PARKED, "r1")).toBe(true);
+            yield* core.report(agentFor("r1"), "working");
             yield* until(Effect.map(parked("r1"), (still) => !still));
           }),
           piOver,

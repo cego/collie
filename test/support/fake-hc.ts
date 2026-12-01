@@ -105,6 +105,7 @@ interface Terminal {
   state: "live" | "finished";
   status: string | null;
   turn: number;
+  prompts: number;
   screen: string;
 }
 
@@ -251,6 +252,10 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
 
   const setStatus = (terminal: Terminal, state: string) =>
     Effect.gen(function* () {
+      if (terminal.status === "working" && state !== "working") {
+        terminal.turn += 1;
+        yield* emit(terminal.address, "turn", { turn: terminal.turn, state });
+      }
       terminal.status = state;
       const entry = yield* encodeJson({
         transport: "core",
@@ -262,8 +267,8 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
     });
   const take = (terminal: Terminal, prompt: string) =>
     Effect.gen(function* () {
-      terminal.turn += 1;
-      yield* emit(terminal.address, "turn", { turn: terminal.turn, state: "working" });
+      terminal.prompts += 1;
+      const turn = terminal.turn;
       yield* setStatus(terminal, "working");
       yield* Effect.forkIn(
         Effect.sleep(TURN).pipe(
@@ -276,11 +281,11 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
               if (owed === undefined) {
                 return;
               }
-              const turn = terminal.turn;
+              const prompt = terminal.prompts;
               while (!(yield* fs.exists(owed).pipe(Effect.orElseSucceed(() => false)))) {
                 yield* Effect.sleep(TURN);
               }
-              if (terminal.turn === turn) {
+              if (terminal.prompts === prompt) {
                 yield* setStatus(terminal, "idle");
               }
             }),
@@ -288,7 +293,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
         ),
         scope,
       );
-      return terminal.turn;
+      return turn;
     });
 
   const opencodeServer = (terminal: Terminal, argv: ReadonlyArray<string>) => {
@@ -419,6 +424,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
             state: "live",
             status: null,
             turn: 0,
+            prompts: 0,
             screen: "",
           };
           terminals.set(terminal.address, terminal);

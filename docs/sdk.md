@@ -397,10 +397,11 @@ const verdict =
 - **A turn its harness ends on an error it will not retry is told once to carry on.** When
   the harness reports that it stopped the turn (a content-filter refusal, an expired login, an
   API error it gives up on), Collie sends the agent one carry-on naming that error, and keeps
-  collecting. Only a stop after the carry-on parks the Run as `output-absent`, quoting the
+  collecting. Only a stop logged after the carry-on went out parks the Run as `output-absent`, quoting the
   harness; a carry-on that cannot be delivered parks it at once. A turn that ended on such a
-  stop gets no Output reminder. The park clears by itself when core next reports the agent
-  `working`, and a further stop parks it again. A restart sends no second carry-on for the
+  stop gets no Output reminder, including while its carry-on waits to be sent. The park clears
+  by itself when the agent starts a new turn, which core shows as `working` on a turn past
+  the one that stopped, and a further stop parks it again. A restart sends no second carry-on for the
   same collection, however the harness's log has changed since.
 - **`cwd` is where the host placed the Run** unless you name another checkout.
 - **`role`** defaults to the operation's name. The role is injected as a persona, and where

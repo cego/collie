@@ -432,8 +432,12 @@ export interface AgentsApi {
     launched: Launched,
     why: string,
     collection: number,
-  ) => Effect.Effect<{ readonly sentAt: number } | { readonly refused: string }>;
-  readonly working: (launched: Launched) => Effect.Effect<boolean>;
+  ) => Effect.Effect<
+    { readonly sentAt: number; readonly already: boolean } | { readonly refused: string }
+  >;
+  readonly turn: (
+    launched: Launched,
+  ) => Effect.Effect<{ readonly working: boolean; readonly turn: number } | null>;
   // WARNING: retire parks the Run unless the pane is gone.
   readonly retire: (
     launched: Launched,
@@ -839,7 +843,7 @@ export const agentWork: <
       });
     const stopWatch = (on: Launched, since?: number) => {
       const collection = since ?? on.at ?? 0;
-      const watch: StopWatch = { collection, at: collection, skip: 0, parked: false };
+      const watch: StopWatch = { collection, at: collection, skip: 0, held: false };
       return watch;
     };
     const nextStop = (on: Launched, watch: StopWatch) => agents.stopped(on, watch.at, watch.skip);
@@ -850,6 +854,7 @@ export const agentWork: <
           yield* Effect.sleep(Duration.millis(agents.pollMs));
           stop = yield* nextStop(on, watch);
         }
+        watch.held = true;
         if (stop.at === watch.at) {
           watch.skip += 1;
         } else {
@@ -859,12 +864,26 @@ export const agentWork: <
         return stop;
       });
     const stopHeld = (on: Launched, watch: StopWatch) =>
-      watch.parked
-        ? Effect.succeed(true)
-        : Effect.map(nextStop(on, watch), (stop) => stop !== null);
-    const untilWorking = (on: Launched) =>
       Effect.gen(function* () {
-        while (!(yield* agents.working(on))) {
+        const held = Effect.map(nextStop(on, watch), (stop) => watch.held || stop !== null);
+        if (yield* held) {
+          return true;
+        }
+        // WARNING: a harness can log its stop after core already shows the turn idle.
+        yield* Effect.sleep(Duration.millis(agents.pollMs * 3));
+        return yield* held;
+      });
+    const latestTurn = (on: Launched) =>
+      Effect.map(agents.turn(on), (now) =>
+        now === null ? null : now.working ? now.turn : now.turn - 1,
+      );
+    const untilTurnAfter = (on: Launched, stopped: number | null) =>
+      Effect.gen(function* () {
+        for (;;) {
+          const now = yield* agents.turn(on);
+          if (now !== null && now.working && (stopped === null || now.turn > stopped)) {
+            return;
+          }
           yield* Effect.sleep(Duration.millis(agents.pollMs));
         }
       });
@@ -873,27 +892,32 @@ export const agentWork: <
     const parksOnStop = (on: Launched, watch: StopWatch) =>
       Effect.gen(function* () {
         const first = yield* stopAfter(on, watch);
+        let stoppedTurn = yield* latestTurn(on);
         const carried = yield* agents.carryOn(on, first.why, watch.collection);
         let why: string | null = null;
         if ("refused" in carried) {
           why = `${on.agent} stopped before writing ${output}, and could not be told to carry on (${carried.refused}): ${harnessSaid(on, first.why)}`;
         } else {
-          watch.at = carried.sentAt;
-          watch.skip = 0;
+          if (carried.already || carried.sentAt > watch.at) {
+            watch.at = carried.sentAt;
+            watch.skip = 0;
+          }
+          stoppedTurn = yield* latestTurn(on);
+          watch.held = false;
         }
         for (;;) {
           if (why === null) {
             why = stoppedAgain(on, (yield* stopAfter(on, watch)).why);
           }
-          watch.parked = true;
           yield* host.parked(runId, why, "output-absent");
           const next = yield* Effect.raceFirst(
-            untilWorking(on).pipe(Effect.as(null)),
+            untilTurnAfter(on, stoppedTurn).pipe(Effect.as(null)),
             stopAfter(on, watch),
           );
           if (next === null) {
-            watch.parked = false;
+            watch.held = false;
             yield* host.parked(runId, null);
+            stoppedTurn = yield* latestTurn(on);
             why = null;
           } else {
             why = stoppedAgain(on, next.why);
@@ -3786,7 +3810,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     under(
       Effect.gen(function* () {
         const ref = `${stemOf(launched)}.carry-on-${collection}`;
-        const before = yield* Clock.currentTimeMillis;
+        const asked = yield* Clock.currentTimeMillis;
         const sent = yield* deliver(launched, carryOnText(why, launched.output), {
           kind: "repair",
           ref,
@@ -3802,15 +3826,16 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         }
         const ledger =
           launched.terminalId === undefined ? [] : yield* readLedger(launched.terminalId);
-        const firstSent = Arr.reduce(ledger, before, (earliest, line) =>
+        const firstSent = Arr.reduce(ledger, yield* Clock.currentTimeMillis, (earliest, line) =>
           "cause" in line &&
           line.cause.kind === "repair" &&
           line.cause.ref === ref &&
+          SENT_STATES.has(line.state) &&
           epochMs(line.at) < earliest
             ? epochMs(line.at)
             : earliest,
         );
-        return { sentAt: firstSent };
+        return { sentAt: firstSent, already: firstSent < asked };
       }).pipe(Effect.catch((cause) => Effect.succeed({ refused: reason(cause) }))),
     );
 
@@ -5013,11 +5038,11 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         }).pipe(Effect.orDie),
       ),
     carryOn,
-    working: (launched) =>
+    turn: (launched) =>
       under(
-        host.herdr.agentStatus(launched.agent).pipe(
-          Effect.map((status) => status === "working"),
-          Effect.orElseSucceed(() => false),
+        host.herdr.agentTurn(launched.agent).pipe(
+          Effect.map((now) => ({ working: now.status === "working", turn: now.turn })),
+          Effect.orElseSucceed(() => null),
         ),
       ),
     retire,
@@ -5335,7 +5360,7 @@ interface StopWatch {
   readonly collection: number;
   at: number;
   skip: number;
-  parked: boolean;
+  held: boolean;
 }
 
 const carryOnText: (why: string, output: string) => string = (why, output) =>

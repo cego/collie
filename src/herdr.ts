@@ -337,8 +337,8 @@ export class Herdr {
     return returned;
   }
 
-  agentStatus(target: string) {
-    const returned: HerdrEffect<AgentStatus> = this.onCore((socket) =>
+  private liveTerminal(target: string) {
+    const returned: HerdrEffect<HcTerminal> = this.onCore((socket) =>
       Effect.gen(function* () {
         const view = yield* watched(socket);
         const named = Arr.filter(
@@ -359,10 +359,22 @@ export class Herdr {
             answered: true,
           });
         }
-        return coreStatus(terminal);
+        return terminal;
       }),
     );
     return returned;
+  }
+
+  agentStatus(target: string) {
+    const returned: HerdrEffect<AgentStatus> = Effect.map(this.liveTerminal(target), coreStatus);
+    return returned;
+  }
+
+  agentTurn(target: string) {
+    return Effect.map(this.liveTerminal(target), (terminal) => ({
+      status: coreStatus(terminal),
+      turn: terminal.turn ?? 0,
+    }));
   }
 
   terminalRoot(address: string) {
