@@ -365,14 +365,14 @@ export const recheckPark = (
         if (branch === null) {
           return reply(false, "no default branch found");
         }
-        const listed = yield* shell(
-          "git",
-          ["ls-remote", "--exit-code", "origin", `refs/heads/${branch}`],
-          view.cwd,
-        );
-        return listed.code === 0
+        const ref = `refs/heads/${branch}`;
+        const listed = yield* shell("git", ["ls-remote", "--exit-code", "origin", ref], view.cwd);
+        if (listed.code !== 0) {
+          return reply(false, whatItSaid(listed), true);
+        }
+        return Arr.some(Str.split(listed.stdout, "\n"), Str.endsWith(`\t${ref}`))
           ? reply(true, `origin lists ${branch}`)
-          : reply(false, whatItSaid(listed), true);
+          : reply(false, `origin lists no ${ref}`, true);
       }
       case "herdr-unavailable": {
         const read = yield* herdr.agentList().pipe(Effect.result);

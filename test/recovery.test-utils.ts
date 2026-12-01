@@ -1646,6 +1646,8 @@ export const register = (share: number) => {
         expect(yield* recheck).toMatchObject({ cleared: false, error: true });
         yield* git("push", "-q", "origin", "master:release/master");
         expect(yield* recheck).toMatchObject({ cleared: false, error: true });
+        yield* git("push", "-q", "origin", "master:release/refs/heads/master");
+        expect(yield* recheck).toMatchObject({ cleared: false, error: true });
         yield* git("push", "-q", "origin", "master");
         expect(yield* recheck).toEqual({
           cleared: true,
