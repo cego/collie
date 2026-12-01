@@ -4356,11 +4356,13 @@ export const register = (share: number) => {
       settles = true,
       apart = 1,
       ahead = 0,
+      at,
     }: {
       readonly session?: string;
       readonly settles?: boolean;
       readonly apart?: number;
       readonly ahead?: number;
+      readonly at?: number;
     } = {},
   ) =>
     Effect.gen(function* () {
@@ -4388,7 +4390,7 @@ export const register = (share: number) => {
         getContextUsage: () => ({ tokens: 1 }),
       };
       // WARNING: the extension stamps wall time, which this Run's fast clock runs ahead of.
-      const now = yield* Clock.currentTimeMillis;
+      const now = at ?? (yield* Clock.currentTimeMillis);
       try {
         for (const [index, error] of Arr.ensure(errors).entries()) {
           setSystemTime(now + ahead + index * apart);
@@ -4555,7 +4557,10 @@ export const register = (share: number) => {
             yield* stopsOnError(agentFor("r1"), EXPIRED);
             yield* until(prompted(CARRY_ON));
             yield* spend(1000);
-            yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON, { settles: false });
+            yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON, {
+              settles: false,
+              ahead: -500,
+            });
             yield* core.report(agentFor("r1"), "working");
             yield* until(
               Effect.map(halts("r1"), (parks) =>
@@ -4715,6 +4720,39 @@ export const register = (share: number) => {
       }),
     ));
 
+  test("a stop logged in the millisecond core shows its turn start keeps its park until the turn after", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const midTurn = { writes: [], output: null, status: "working" };
+        yield* rig.queueOutputs([midTurn, midTurn]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* until(prompted(CARRY_ON));
+            yield* spend(1000);
+            yield* core.report(agentFor("r1"), "idle");
+            yield* spend(1000);
+            yield* core.report(agentFor("r1"), "working");
+            const started = yield* new Herdr(rig.pluginEnv()).agentTurn(agentFor("r1"));
+            yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON, {
+              settles: false,
+              at: started.since ?? 0,
+            });
+            yield* until(parkedSays(FILTERED));
+            yield* spend(3000);
+            expect(yield* isSet(PARKED, "r1")).toBe(true);
+            yield* core.report(agentFor("r1"), "idle");
+            yield* spend(2000);
+            expect(yield* isSet(PARKED, "r1")).toBe(true);
+            yield* core.report(agentFor("r1"), "working");
+            yield* until(Effect.map(parked("r1"), (still) => !still));
+          }),
+          piOver,
+        );
+      }),
+    ));
+
   test("a replay that finds its agent already working on a turn begun after the stop clears the park", () =>
     runEffect(
       Effect.gen(function* () {
@@ -4745,7 +4783,32 @@ export const register = (share: number) => {
       }),
     ));
 
-  test("a replay does not park on its trigger when the trigger and the carry-on's send share a millisecond", () =>
+  test("a carry-on goes out after its trigger's millisecond, so a replay that still has the trigger does not park on it", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([null]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* stopsOnError(agentFor("r1"), FILTERED, undefined, { ahead: 1500 });
+            yield* until(prompted(CARRY_ON));
+            yield* spend(1000);
+          }),
+          piOver,
+        );
+        yield* session(
+          Effect.gen(function* () {
+            yield* Effect.forkChild(started("r1"));
+            yield* spend(10_000);
+            expect(yield* halts("r1")).toEqual([]);
+            expect(yield* carryOns).toHaveLength(1);
+          }),
+          piOver,
+        );
+      }),
+    ));
+
+  test("a replay whose only stop left was logged in the carry-on's own millisecond parks on it", () =>
     runEffect(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
@@ -4753,12 +4816,13 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), FILTERED);
+            yield* stopsOnError(agentFor("r1"), EXPIRED);
             yield* until(prompted(CARRY_ON));
             yield* spend(1000);
           }),
           piOver,
         );
+        yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON, { session: "two" });
         const sentAt = Math.min(
           ...Arr.flatMap(
             yield* ledgerOf(dir, (yield* launchedTerminal(agentFor("r1"))) ?? ""),
@@ -4781,8 +4845,8 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* Effect.forkChild(started("r1"));
-            yield* spend(10_000);
-            expect(yield* halts("r1")).toEqual([]);
+            yield* until(parkedSays(FILTERED));
+            expect(yield* controlOf(PARKED, "r1")).toContain("after it was told to carry on");
             expect(yield* carryOns).toHaveLength(1);
           }),
           piOver,

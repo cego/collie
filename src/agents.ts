@@ -880,7 +880,7 @@ export const agentWork: <
         if (now === null) {
           return null;
         }
-        const stillTheStoppedTurn = now.working && (now.since === null || now.since < stop.at);
+        const stillTheStoppedTurn = now.working && (now.since === null || now.since <= stop.at);
         return stillTheStoppedTurn ? now.turn : now.turn - 1;
       });
     const untilTurnAfter = (on: Launched, stopped: number | null) =>
@@ -898,6 +898,11 @@ export const agentWork: <
     const parksOnStop = (on: Launched, watch: StopWatch) =>
       Effect.gen(function* () {
         const first = yield* stopAfter(on, watch);
+        const behind = first.at + 1 - (yield* Clock.currentTimeMillis);
+        // WARNING: a carry-on sent in its trigger's millisecond leaves a replay unable to tell the trigger from a stop after it.
+        if (behind > 0 && behind <= agents.pollMs * 2) {
+          yield* Effect.sleep(Duration.millis(behind));
+        }
         const carried = yield* agents.carryOn(on, first.why, watch.collection);
         let parkOn: { readonly stop: { readonly at: number }; readonly why: string } | null = null;
         if ("refused" in carried) {
@@ -906,7 +911,7 @@ export const agentWork: <
             why: `${on.agent} stopped before writing ${output}, and could not be told to carry on (${carried.refused}): ${harnessSaid(on, first.why)}`,
           };
         } else {
-          if (carried.already ? watch.at !== carried.sentAt : carried.sentAt > watch.at) {
+          if (carried.already || carried.sentAt > watch.at) {
             watch.at = carried.sentAt;
             watch.skip = 0;
           }
