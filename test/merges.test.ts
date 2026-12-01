@@ -36,6 +36,7 @@ import { readEnv } from "../src/env";
 import { madeRun } from "./support/records";
 import { task, taskMr } from "./support/task";
 import { memoryRecords, runEffect } from "./support/effect";
+import { CardRows } from "../src/card-rows";
 import { epochMs } from "../src/time";
 import type { WatchEvent } from "../src/watch-journal";
 import { readLanding, writeLanding } from "../src/landing";
@@ -359,6 +360,40 @@ test("History-folded merge requests are reconciled on the first round and follow
       expect(returned!.landed).toBe(false);
       expect(sectionOf(returned!)).toBe("waiting");
     }),
+  ));
+
+test("a merge request the watch finds reopened makes its archived Task Live again", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const { stateDir, run } = yield* seeded();
+      const card = run.task ?? run.id;
+      const cardRows = yield* CardRows;
+      yield* cardRows.write([], [], [{ task: card, at: 1 }]);
+      const settled = (state: FakeMr["state"], states: Map<string, MrState>, now: string) =>
+        settleMerges({
+          stateDir,
+          cwd: "/project",
+          runs: [run],
+          record: () => Effect.void,
+          stop: () => Effect.void,
+          run: gitlab(state),
+          views: [],
+          now: epochMs(now),
+          checked: new Map(),
+          states,
+          panels: new Map(),
+          making: new Set(),
+          revive: cardRows.revive,
+        });
+      const archivedAt = cardRows.archive.pipe(
+        Effect.map((archive) => archive.get(card)?.archived ?? null),
+      );
+
+      yield* settled("closed", new Map(), "2026-09-19T10:00:00Z");
+      expect(yield* archivedAt).toBe(1);
+      yield* settled("open", new Map([[`${GITLAB}!65`, "closed"]]), "2026-09-20T10:00:00Z");
+      expect(yield* archivedAt).toBeNull();
+    }).pipe(Effect.provide(memoryRecords)),
   ));
 
 test("a merge GitLab reports lands the work: a disposition by gitlab, and the card moves", () =>

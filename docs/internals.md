@@ -301,11 +301,10 @@ Nothing an older Collie recorded is read ([ADR-0027](adr/0027-one-engine-and-a-h
 and the host's cleanup sweep removes it once it has not changed for a day.
 
 None of it is kept for ever ([ADR-0045](adr/0045-collie-removes-what-it-made-once-nothing-needs-it.md)
-D5). A Task and every one of its Runs are forgotten together once the Task is Finished, no
-workspace of it is open, no agent it launched is alive, no checkout it made is on disk, no
-Run outside it names one of its Runs as parent or points an input into one of its run
-directories, and its last Run ended more than 30 days ago — the board's finish time, else the
-newest of its files. The rows go first, in one transaction under the Task's lock: each
+D5). A Task and every one of its Runs are forgotten together once the Task was archived more
+than a year ago — its `archived_at` in `collie_archive`, read from rows without building a
+board — no agent it launched is alive, no checkout it made is on disk, and no Run outside it
+names one of its Runs as parent or points an input into one of its run directories. The rows go first, in one transaction under the Task's lock: each
 execution's messages and replies, through `MessageStorage.clearAddress`, then its decisions,
 its own records and its `collie_runs` row; a row the engine never accepted is left for recovery. Then its
 `runs/`, `agents/` and `evidence/` directories, its markers, the steering ledgers that name
@@ -1014,9 +1013,8 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   later operations that reused it. Older generations keep their own launch records;
   a missing session never borrows one from an earlier generation with the same name.
 - **A Task** is its record and the `task` label: placement opens no workspace, and a
-  Task's `workspace` is null. Cleanup's pass over Task workspaces writes the record's
-  `closed_at` an hour after the Task is Finished, which ends a start's join by branch;
-  rename, focus and close update no terminal layout. A Run that asked for a workspace of
+  Task's `workspace` is null. A start joins it by branch only while it is Live: its card's
+  `archived_at` in `collie_archive` is unset. Rename, focus and close update no terminal layout. A Run that asked for a workspace of
   its own gets a git checkout (`checkoutFor` in `src/worktree.ts`).
 
 An agent's incarnation is its core terminal address, marked `backend: "core"`.

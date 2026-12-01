@@ -103,8 +103,8 @@ import {
 } from "./engine";
 import type { HostServices, KeptViews, Locate } from "./engine";
 import { RequestedBy, sortBoard } from "./board-model";
-import { CardRows } from "./card-rows";
-import type { CardRow } from "./card-rows";
+import { CardRows, cardWrites } from "./card-rows";
+import type { Written } from "./card-rows";
 import { MERGE_REQUESTS } from "./merge-requests";
 import { MODULE_REVISIONS, ModuleRevisions, onSyncedRevisions } from "./module-revisions";
 import { BRANCHES, Branches, branchKey } from "./branches";
@@ -181,7 +181,6 @@ import {
   settlingOf,
   stateSweeper,
   uploadsSweeper,
-  tasksSweeper,
   idleAgentsSweeper,
   noteIdle,
   generationsDir,
@@ -203,7 +202,7 @@ import type { AgentInfo } from "./herdr";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
 import { buildBoard, ownedMrs, taskFlowOf } from "./board";
-import type { KeptCard, KeptCards } from "./board";
+import type { KeptCards } from "./board";
 import { mrOf, readForge, watchedMr } from "./merges";
 import type { MrPanels } from "./merges";
 import { mrIdIn, projectHere, shell } from "./mr";
@@ -1577,7 +1576,7 @@ const hostBoard = (dir: string) =>
         : { revision: model.inputsAt, content: model.content, kept: new Map() };
     // WARNING: the previous host's cards stand until the first pass, unconfirmed until it finds their sources unmoved.
     const rows = cards === undefined ? [] : yield* CardRows.use((rows) => rows.all);
-    const seeded = new Map<string, TaskView | null>();
+    const seeded = new Map<string, TaskView>();
     for (const row of rows) {
       seeded.set(row.task, row.view);
       cards?.kept.set(row.task, {
@@ -1592,13 +1591,8 @@ const hostBoard = (dir: string) =>
     let projected: ReadonlyArray<TaskView> | null =
       cards === undefined || rows.length === 0
         ? null
-        : sortBoard(
-            Arr.flatMap(rows, (row) =>
-              row.view === null ? [] : [{ ...row.view, confirmed: false, asOf: row.at }],
-            ),
-          );
-    // WARNING: kept so a pass writes only the cards that moved.
-    const written = new Map<string, { readonly view: TaskView | null; readonly kept: KeptCard }>(
+        : sortBoard(Arr.map(rows, (row) => ({ ...row.view, confirmed: false, asOf: row.at })));
+    const written: Written = new Map(
       Arr.flatMap(rows, (row) => {
         const kept = cards?.kept.get(row.task);
         return kept === undefined ? [] : [[row.task, { view: row.view, kept }] as const];
@@ -1609,31 +1603,13 @@ const hostBoard = (dir: string) =>
         if (cards === undefined) {
           return;
         }
-        const at = yield* Clock.currentTimeMillis;
-        const shown = new Map(Arr.map(views, (view) => [view.id, view] as const));
-        const put: Array<CardRow> = [];
-        for (const [task, kept] of cards.kept) {
-          if (kept.unconfirmed === true) {
-            continue;
-          }
-          const view = kept.view === null ? null : (shown.get(task) ?? null);
-          const was = written.get(task);
-          if (
-            was !== undefined &&
-            was.view === view &&
-            was.kept.digest === kept.digest &&
-            was.kept.due === kept.due
-          ) {
-            continue;
-          }
-          written.set(task, { view, kept });
-          put.push({ task, view, digest: kept.digest, due: kept.due, at });
-        }
-        const drop = Arr.filter([...written.keys()], (task) => !cards.kept.has(task));
-        for (const task of drop) {
-          written.delete(task);
-        }
-        yield* CardRows.use((rows) => rows.write(put, drop));
+        const { put, drop, archive } = cardWrites(
+          cards,
+          written,
+          views,
+          yield* Clock.currentTimeMillis,
+        );
+        yield* CardRows.use((rows) => rows.write(put, drop, archive));
       }).pipe(
         Effect.provideContext(bun),
         Effect.catchCause((cause) =>
@@ -1762,7 +1738,6 @@ const hostBoard = (dir: string) =>
     });
     const aliveOf = (agents: typeof agentsNow) =>
       Effect.map(agents, ({ alive }) => alive).pipe(Effect.provideContext(bun));
-    const seen = new Map<string, number>();
     const storage = yield* Effect.context<MessageStorage.MessageStorage>();
     // WARNING: Fresh sessions, not the board's cached ones: a session opened since would look gone.
     const sweepersOver = <E, F>(board: BoardSource<E, F>) =>
@@ -1773,13 +1748,6 @@ const hostBoard = (dir: string) =>
         const tasks = yield* listTasks;
         const views = yield* board.views(herds).pipe(Effect.option);
         return [
-          // WARNING: Before the worktrees: a checkout goes only once its Task has closed.
-          tasksSweeper({
-            tasks,
-            // WARNING: With no board, no Task is judged Finished, so nothing closes.
-            views: Option.getOrElse(views, () => []),
-            seen,
-          }),
           idleAgentsSweeper({
             stateDir: env.stateDir,
             sessions: herds,
@@ -1829,11 +1797,10 @@ const hostBoard = (dir: string) =>
             sessions,
             // WARNING: All reads or none: a Task judged without its Runs would look forgettable.
             facts: Effect.all({
-              tasks: listTasks,
-              views: board.views(herds),
+              archived: CardRows.use((rows) => rows.archive),
               runs: board.runs,
             }).pipe(
-              Effect.orElseSucceed(() => ({ tasks: [], views: [], runs: [] })),
+              Effect.orElseSucceed(() => ({ archived: new Map(), runs: [] })),
               Effect.provideContext(bun),
             ),
             retire: (ids) => registry.retire(ids).pipe(Effect.provideContext(storage)),
@@ -2187,6 +2154,7 @@ const sideJobsLayer = (panels: MrPanels) =>
         ),
       );
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
+      const cardRows = yield* CardRows;
       yield* Effect.forkScoped(
         sideJobs({
           env,
@@ -2201,6 +2169,7 @@ const sideJobsLayer = (panels: MrPanels) =>
           sweepers,
           nudged,
           recover,
+          revive: cardRows.revive,
         }).pipe(
           (jobs) =>
             model === undefined

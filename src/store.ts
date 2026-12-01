@@ -21,6 +21,7 @@ import { StoreWrites } from "./store-writes";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
 import { RUN_RECORDS_MIGRATION } from "./run-records";
+import { archiveMigration, reviveCards, reviveCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
 import { RequestConflict, RunReport } from "./board-model";
 import type { Solution } from "./board-model";
@@ -566,6 +567,7 @@ const migrations = (imports: {
       ) WITHOUT ROWID
     `;
   }),
+  "33_archive": archiveMigration,
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -1095,6 +1097,10 @@ function makeStore(stateDir: string | undefined) {
           return yield* Effect.die(new Error(`request "${admission.request}" claimed nothing`));
         }
         if (claimed.length > 0) {
+          yield* Effect.all([
+            reviveCards(admission.task === null ? [] : [admission.task]),
+            reviveCardsOf(admission.parent === null ? [] : [admission.parent]),
+          ]).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
           return { row, fresh: true };
         }
         if (
@@ -1126,6 +1132,10 @@ function makeStore(stateDir: string | undefined) {
               WHERE run = ${run}
             `,
         ).pipe(Effect.orDie);
+        yield* reviveCards(placed.task === null ? [] : [placed.task]).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.orDie,
+        );
         const [row] = yield* byRun(run).pipe(Effect.orDie);
         if (row === undefined) {
           return yield* Effect.die(new Error(`run "${run}" is not admitted`));

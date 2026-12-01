@@ -3,7 +3,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
-import { Context, Effect, Layer, Schema, Semaphore, flow, Result } from "effect";
+import { Context, DateTime, Effect, Layer, Schema, Semaphore, flow, Result } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -20,7 +20,8 @@ export const TaskSchema = Schema.Struct({
   root_pane: Schema.optionalKey(Schema.NullOr(Schema.String)),
   herd: Schema.optionalKey(Schema.NullOr(Schema.String)),
   created_at: Schema.String,
-  closed_at: Schema.optionalKey(Schema.String),
+  // WARNING: read from the Task's card in collie_archive, never written with the record.
+  archived_at: Schema.optionalKey(Schema.String),
   // WARNING: what the operator asked for before any Run existed, kept as they wrote it.
   instruction: Schema.optionalKey(Schema.String),
   // WARNING: a queued Task has no Run; this is what tells it from one whose Runs are all gone.
@@ -60,8 +61,26 @@ export class Tasks extends Context.Service<Tasks, TasksApi>()("collie/Tasks") {}
 
 export const TASKS = "collie/tasks";
 
-const decoded = (rows: ReadonlyArray<{ readonly record: string }>) =>
-  Arr.flatMap(rows, (row) => Option.toArray(decodeTaskOption(row.record)));
+interface TaskRow {
+  readonly record: string;
+  readonly archived_at: number | null;
+}
+
+const decoded = (rows: ReadonlyArray<TaskRow>) =>
+  Arr.flatMap(rows, (row) =>
+    Option.toArray(
+      Option.map(decodeTaskOption(row.record), (task) =>
+        row.archived_at === null
+          ? task
+          : { ...task, archived_at: DateTime.formatIso(DateTime.makeUnsafe(row.archived_at)) },
+      ),
+    ),
+  );
+
+const recordOf = (task: TaskRecord) => {
+  const { archived_at: _, ...record } = task;
+  return record;
+};
 
 export const tasksLayer = Layer.effect(Tasks)(
   Effect.gen(function* () {
@@ -81,23 +100,28 @@ export const tasksLayer = Layer.effect(Tasks)(
       );
     return {
       get: (id) =>
-        sql<{ readonly record: string }>`SELECT record FROM collie_tasks WHERE id = ${id}`.pipe(
+        sql<TaskRow>`
+          SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+          WHERE id = ${id}
+        `.pipe(
           Effect.map((rows) => decoded(rows)[0] ?? null),
           Effect.orDie,
         ),
-      list: sql<{ readonly record: string }>`
-        SELECT record FROM collie_tasks ORDER BY created_at DESC
+      list: sql<TaskRow>`
+        SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+        ORDER BY created_at DESC
       `.pipe(Effect.map(decoded), Effect.orDie),
       ofWorkspace: (workspace) =>
-        sql<{ readonly record: string }>`
-          SELECT record FROM collie_tasks WHERE workspace = ${workspace} ORDER BY created_at DESC
+        sql<TaskRow>`
+          SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+          WHERE workspace = ${workspace} ORDER BY created_at DESC
         `.pipe(
           Effect.map((rows) => decoded(rows)[0] ?? null),
           Effect.orDie,
         ),
       put: (task) =>
         sql`
-          INSERT INTO collie_tasks (id, record) VALUES (${task.id}, ${encodeTask(task)})
+          INSERT INTO collie_tasks (id, record) VALUES (${task.id}, ${encodeTask(recordOf(task))})
           ON CONFLICT (id) DO UPDATE SET record = excluded.record
         `.pipe(Effect.andThen(changed(task.id)), Effect.as(task), Effect.orDie),
       remove: (id) =>
@@ -116,7 +140,8 @@ export const readTask = (id: string) => Tasks.use((tasks) => tasks.get(id));
 
 export const listTasks = Tasks.use((tasks) => tasks.list);
 
-export const isOpen = (task: TaskRecord) => task.workspace === null && task.closed_at === undefined;
+export const isOpen = (task: TaskRecord) =>
+  task.workspace === null && task.archived_at === undefined;
 
 export const isQueued = (task: TaskRecord) => task.queued_at !== undefined;
 export const isFollowing = (task: TaskRecord) => task.followed_at !== undefined;

@@ -32,9 +32,9 @@ import { Registry, evidenceDir, foundationLayer, registryLayer, runDir } from ".
 import type { Generation, HostServices } from "../src/engine";
 import { Store } from "../src/store";
 import { readLaunches, recordLaunch } from "../src/launches";
-import { sweep, tasksSweeper, worktreesSweeper } from "../src/cleanup";
+import { sweep, worktreesSweeper } from "../src/cleanup";
+import { CardRows } from "../src/card-rows";
 import { listTasks } from "../src/task";
-import { task as taskView } from "./support/task";
 import { factsOfView } from "../src/runs";
 import type * as MessageStorage from "effect/cluster/MessageStorage";
 import { SqlClient } from "effect/sql";
@@ -2675,7 +2675,12 @@ test("a build started from a plan whose branch has merged is on a fresh branch n
     }).pipe(Effect.provide(recordsAt(dir()))),
   ));
 
-test("a fresh start on a closed Task's merge request joins it", () =>
+const archive = (task: string) => CardRows.use((rows) => rows.write([], [], [{ task, at: 1 }]));
+
+const archivedAt = (task: string) =>
+  CardRows.use((rows) => Effect.map(rows.archive, (archive) => archive.get(task)?.archived));
+
+test("a fresh start on an archived Task's merge request joins it and makes it Live", () =>
   runEffect(
     Effect.gen(function* () {
       const task = yield* aTask;
@@ -2689,7 +2694,7 @@ test("a fresh start on a closed Task's merge request joins it", () =>
             `${fixtures}/releases.workflow.ts`,
           ]);
           yield* builtByAChild(registry, chains!, task.id, MR_URL);
-          yield* writeTask({ ...task, closed_at: "2026-09-24T00:00:00.000Z" });
+          yield* archive(task.id);
           const started = yield* start(releases!, {
             request: "r-release",
             text: { mr: MR_TARGET },
@@ -2707,6 +2712,7 @@ test("a fresh start on a closed Task's merge request joins it", () =>
         parent: null,
         status: { status: "complete" },
       });
+      expect(yield* archivedAt("task-1")).toBeNull();
       expect(launchedIn(yield* rig.calls()).at(-1)).toBe(rig.projectDir);
     }).pipe(Effect.provide(recordsAt(dir()))),
   ));
@@ -2847,8 +2853,11 @@ test("a legacy bare merge request target joins the Task given it in full in its 
   ));
 
 for (const [closed, given] of [
-  ["closed", { closed_at: "2026-09-24T00:00:00.000Z" }],
-  ["kept in a Herdr 1 workspace", { workspace: "w-herdr" }],
+  ["archived", (task: TaskRecord) => archive(task.id)],
+  [
+    "kept in a Herdr 1 workspace",
+    (task: TaskRecord) => writeTask({ ...task, workspace: "w-herdr" }),
+  ],
 ] as const) {
   test(`a fresh start on the branch of a Task ${closed} is a Task of its own`, () =>
     runEffect(
@@ -2864,7 +2873,7 @@ for (const [closed, given] of [
               `${fixtures}/targeted.workflow.ts`,
             ]);
             yield* builtByAChild(registry, chains!, task.id);
-            yield* writeTask({ ...task, ...given });
+            yield* given(task);
             const started = yield* start(targeted!, {
               request: "r-review",
               text: { target: `branch:master...${LOGIN}/add-a-picker` },
@@ -3365,25 +3374,10 @@ test("a mutating Run works in a checkout git made under the worktrees directory,
     }).pipe(Effect.provide(recordsAt(dir()))),
   ));
 
-test("a start on the branch of a Task joins it until an hour after it is Finished, and begins a Task of its own after", () =>
+test("a start on the branch of a Task joins it while it is Live, and begins a Task of its own once it is archived", () =>
   runEffect(
     Effect.gen(function* () {
       yield* rig.queueOutputs([{ verdict: "clean" }]);
-      const seen = new Map<string, number>();
-      const cleanup = (first: string) =>
-        Effect.gen(function* () {
-          return yield* sweep(
-            [
-              tasksSweeper({
-                tasks: yield* listTasks,
-                views: [taskView({ id: first, state: "done", landed: true })],
-                seen,
-              }),
-            ],
-            dir(),
-            "host",
-          );
-        });
       const taskOf = (workflow: string, request: string, text: Record<string, string>) =>
         hosted(
           Effect.gen(function* () {
@@ -3404,15 +3398,9 @@ test("a start on the branch of a Task joins it until an hour after it is Finishe
       const review = { target: `branch:master...${LOGIN}/add-a-picker` };
 
       const first = yield* taskOf("builds", "r1", { work: "Add a picker" });
-      expect((yield* cleanup(first)).keep).toEqual([
-        { kind: "workspace", target: first, reason: "Finished 0 min ago" },
-      ]);
       expect(yield* taskOf("targeted", "r2", review)).toBe(first);
 
-      seen.set(first, seen.get(first)! - 60 * 60_000);
-      const closed = yield* cleanup(first);
-      expect(Arr.map(closed.remove, (item) => item.target)).toEqual([first]);
-      expect((yield* readTask(first))?.closed_at).toBeString();
+      yield* archive(first);
       const after = yield* taskOf("targeted", "r3", review);
       expect(after).not.toBe("");
       expect(after).not.toBe(first);

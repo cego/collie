@@ -325,6 +325,7 @@ export const mergeWatch = <E, R>(opts: {
   readonly requested: Requested;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
   readonly nudged?: Set<string>;
+  readonly revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
 }) => {
   const checked = new Map<string, number>();
   const states = new Map<string, MrState>();
@@ -356,6 +357,7 @@ export const mergeWatch = <E, R>(opts: {
           demand: demanding(rows),
           event,
           nudged: opts.nudged,
+          revive: opts.revive,
         });
         // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
         const still = yield* opts.asking;
@@ -396,6 +398,7 @@ export const sideJobs = <E, R>(opts: {
   readonly sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>;
   readonly nudged?: Set<string>;
   readonly recover?: (runId: string) => Effect.Effect<void>;
+  readonly revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
 }) => {
   const { env, herdr } = opts;
   const kept = new Set<string>();

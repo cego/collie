@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
-import { Deferred, Effect, Fiber, Order, Schema, Stream, Tuple } from "effect";
+import { Deferred, Effect, Fiber, Order, Schedule, Schema, Stream, Tuple } from "effect";
 import * as Arr from "effect/Array";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { connect, frontDoor, socketOf } from "../../src/host";
@@ -77,6 +77,21 @@ const builtSince = (pid: number) =>
 
 const say = (line: string) => Effect.sync(() => console.error(line));
 
+type Door = Effect.Success<ReturnType<typeof frontDoor>>;
+const RECONNECT = Schedule.spaced("1 second");
+
+// WARNING: a slow host can drop a subscriber's socket; it subscribes again, so a mismatch is the board's and not the harness's.
+const following = <E>(
+  read: (door: Door) => Effect.Effect<void, E>,
+  dropped: (cause: string) => Effect.Effect<void>,
+) =>
+  Effect.forkScoped(
+    Effect.scoped(Effect.flatMap(frontDoor(socketOf(world.state)), read)).pipe(
+      Effect.tapCause((cause) => dropped(String(cause))),
+      Effect.retry(RECONNECT),
+    ),
+  );
+
 const sample = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const core = yield* serveFakeHc(
@@ -88,23 +103,17 @@ const sample = Effect.gen(function* () {
   core.adopt(manifest.terminals);
   yield* Effect.addFinalizer(() => stopHost(world.state));
   const errors: Array<string> = [];
-  const drain = <A, E>(stream: Stream.Stream<A, E>) =>
-    Effect.forkScoped(
-      Stream.runDrain(stream).pipe(
-        Effect.catchCause((cause) =>
-          Effect.sync(() => void errors.push(`a subscriber: ${String(cause)}`)),
-        ),
-      ),
-    );
+  const reconnected = (who: string) => (cause: string) =>
+    say(`${who} subscribes again after: ${cause}`);
 
   const began = performance.now();
   const client = yield* connect(world.state);
   const board = yield* frontDoor(socketOf(world.state));
   const shown = yield* Deferred.make<void>();
   const published = new Map<string, TaskView>();
-  yield* drain(
-    board.board().pipe(
-      Stream.tap((frame) => {
+  yield* following(
+    (door) =>
+      Stream.runForEach(door.board(), (frame) => {
         if (frame._tag === "Snapshot") {
           published.clear();
           for (const task of frame.tasks) {
@@ -119,7 +128,7 @@ const sample = Effect.gen(function* () {
         }
         return Effect.void;
       }),
-    ),
+    reconnected("the board"),
   );
   yield* Deferred.await(shown).pipe(Effect.timeout("10 minutes"));
   const firstBoardMs = Math.round(performance.now() - began);
@@ -129,11 +138,20 @@ const sample = Effect.gen(function* () {
       -1,
     )?.[0] ?? "",
   );
-  const desktop = yield* frontDoor(socketOf(world.state));
-  yield* desktop.declare({ frontDoor: "desktop" });
-  yield* drain(desktop.board());
-  yield* drain(desktop.toasts());
-  const seededWrong = mismatches(manifest.live, yield* boardNow(world.state));
+  yield* following(
+    (desktop) =>
+      Effect.andThen(
+        desktop.declare({ frontDoor: "desktop" }),
+        Effect.all([Stream.runDrain(desktop.board()), Stream.runDrain(desktop.toasts())], {
+          concurrency: 2,
+        }),
+      ),
+    reconnected("Desktop"),
+  );
+  const seededWrong = mismatches(
+    manifest.live,
+    yield* boardNow(world.state).pipe(Effect.retry({ schedule: RECONNECT, times: 60 })),
+  );
 
   const pid = hostPid();
   const request = random.uuidV4();

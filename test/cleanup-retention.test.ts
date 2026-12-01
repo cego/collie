@@ -2,7 +2,8 @@ import { recordLaunch } from "../src/launches";
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Clock, Effect, FileSystem } from "effect";
-import type { TaskView } from "../src/board-model";
+import { CardRows } from "../src/card-rows";
+import type { Archived } from "../src/card-rows";
 import { retentionSweeper, sweep } from "../src/cleanup";
 import { Herdr } from "../src/herdr";
 import type { RunFacts } from "../src/runs";
@@ -13,7 +14,6 @@ import type { Delivery } from "../src/steering";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import { runFacts } from "./support/records";
-import { task as view } from "./support/task";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -48,18 +48,20 @@ const arranged = (days: number) =>
     yield* fs.makeDirectory(`${rig.stateDir}/agents/abc`, { recursive: true });
     yield* fs.writeFileString(`${rig.stateDir}/agents/abc/deliveries.jsonl`, '{"run":"r1"}\n');
     const now = yield* Clock.currentTimeMillis;
-    return view({ id: "task-1", state: "done", landed: true, ended: now - days * DAY_MS });
+    return new Map<string, Archived>([
+      ["task-1", { archived: now - days * DAY_MS, revived: null }],
+    ]);
   });
 
 const forgotten: Array<Array<string>> = [];
 const sweeper = (
-  views: ReadonlyArray<TaskView>,
+  archived: ReadonlyMap<string, Archived>,
   runs: ReadonlyArray<RunFacts> = [runFacts({ id: "r1", task: "task-1", state: "succeeded" })],
 ) =>
   retentionSweeper({
     stateDir: rig.stateDir,
     sessions: [new Herdr(rig.pluginEnv())],
-    facts: Effect.succeed({ tasks: [record], views, runs }),
+    facts: Effect.succeed({ archived, runs }),
     retire: (ids) =>
       Effect.sync(() => {
         forgotten.push([...ids]);
@@ -79,20 +81,21 @@ const launchOn = (runId: string, terminalId: string) => ({
   terminalId,
 });
 
-test("a Task whose last Run ended 31 days ago is forgotten: its rows, then its files", () =>
+test("a Task archived 366 days ago is forgotten: its rows, then its files", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       forgotten.length = 0;
-      const ended = yield* arranged(31);
+      const archived = yield* arranged(366);
+      yield* CardRows.use((rows) => rows.write([], [], [{ task: "task-1", at: 1 }]));
 
-      const report = yield* sweep([sweeper([ended])], rig.stateDir, "host");
+      const report = yield* sweep([sweeper(archived)], rig.stateDir, "host");
       expect(report.remove).toEqual([
         {
           kind: "task",
           target: "task-1",
           bytes: expect.any(Number),
-          reason: "its last Run ended 31 days ago",
+          reason: "archived 366 days ago",
         },
       ]);
       expect(forgotten).toEqual([["r1"]]);
@@ -101,6 +104,7 @@ test("a Task whose last Run ended 31 days ago is forgotten: its rows, then its f
       }
       expect(yield* fs.exists(`${rig.stateDir}/agents/abc/deliveries.jsonl`)).toBe(true);
       expect(yield* readTask("task-1")).toBeNull();
+      expect((yield* CardRows.use((rows) => rows.archive)).has("task-1")).toBe(false);
     }),
   ));
 
@@ -123,33 +127,34 @@ const deliveredTo: (run: string, incarnation: string) => Delivery = (run, incarn
 test("a forgotten Task's deliveries go with its rows, and a ledger another Run shares stays", () =>
   runEffect(
     Effect.gen(function* () {
-      const ended = yield* arranged(31);
+      const archived = yield* arranged(366);
       yield* appendLine(deliveredTo("r1", "term-own"));
       yield* appendLine(deliveredTo("r1", "term-shared"));
       yield* appendLine(deliveredTo("r2", "term-shared"));
 
-      yield* sweep([sweeper([ended])], rig.stateDir, "host");
+      yield* sweep([sweeper(archived)], rig.stateDir, "host");
       expect(yield* readLedger("term-own")).toEqual([]);
       expect(Arr.map(yield* deliveriesOf("r1"), (one) => one.incarnation)).toEqual(["term-shared"]);
       expect(yield* deliveriesOf("r2")).toHaveLength(1);
     }),
   ));
 
-test("a Task that ended 29 days ago is kept, saying when", () =>
+test("a Task archived 364 days ago is kept, saying when", () =>
   runEffect(
     Effect.gen(function* () {
-      const ended = yield* arranged(29);
-      const judged = yield* sweeper([ended]).judge;
-      expect(judged.keep).toEqual([
-        { kind: "task", target: "task-1", reason: "its last Run ended 29 day(s) ago" },
-      ]);
+      const archived = yield* arranged(364);
+      const judged = yield* sweeper(archived).judge;
+      expect(judged).toEqual({
+        remove: [],
+        keep: [{ kind: "task", target: "task-1", reason: "archived 364 day(s) ago" }],
+      });
     }),
   ));
 
 test("a plan a kept Run's input points into is kept, at any age", () =>
   runEffect(
     Effect.gen(function* () {
-      const ended = yield* arranged(400);
+      const archived = yield* arranged(400);
       const runs = [
         runFacts({ id: "r1", task: "task-1", state: "succeeded" }),
         runFacts({
@@ -158,7 +163,7 @@ test("a plan a kept Run's input points into is kept, at any age", () =>
           settled: { inputs: { plan: `${rig.stateDir}/runs/r1/plan` } },
         }),
       ];
-      const judged = yield* sweeper([ended], runs).judge;
+      const judged = yield* sweeper(archived, runs).judge;
       expect(judged.keep).toEqual([
         { kind: "task", target: "task-1", reason: "r2 still points into it" },
       ]);
@@ -168,7 +173,7 @@ test("a plan a kept Run's input points into is kept, at any age", () =>
 test("a Task with a checkout of its own still on disk is kept", () =>
   runEffect(
     Effect.gen(function* () {
-      const ended = yield* arranged(400);
+      const archived = yield* arranged(400);
       const runs = [
         runFacts({
           id: "r1",
@@ -188,7 +193,7 @@ test("a Task with a checkout of its own still on disk is kept", () =>
           },
         }),
       ];
-      const judged = yield* sweeper([ended], runs).judge;
+      const judged = yield* sweeper(archived, runs).judge;
       expect(judged.keep).toEqual([
         {
           kind: "task",
@@ -202,23 +207,21 @@ test("a Task with a checkout of its own still on disk is kept", () =>
 test("a Task one of whose agents core still has is kept", () =>
   runEffect(
     Effect.gen(function* () {
-      const ended = yield* arranged(400);
+      const archived = yield* arranged(400);
       yield* recordLaunch(launchOn("r1", yield* rig.addAgent("impl")));
-      const judged = yield* sweeper([ended]).judge;
+      const judged = yield* sweeper(archived).judge;
       expect(judged.keep).toEqual([
         { kind: "task", target: "task-1", reason: "an agent of it is alive" },
       ]);
     }),
   ));
 
-test("a Task that is not Finished is kept", () =>
+test("a Live Task is never judged, however long ago it was archived before", () =>
   runEffect(
     Effect.gen(function* () {
-      const ended = yield* arranged(400);
-      const waiting = { ...ended, landed: false };
-      expect((yield* sweeper([waiting]).judge).keep).toEqual([
-        { kind: "task", target: "task-1", reason: "waiting on you" },
-      ]);
+      yield* arranged(400);
+      const live = new Map<string, Archived>([["task-1", { archived: null, revived: 1 }]]);
+      expect(yield* sweeper(live).judge).toEqual({ remove: [], keep: [] });
     }),
   ));
 
@@ -228,7 +231,6 @@ test("one judgement of two Finished Tasks asks core what is live once, and keeps
       const fs = yield* FileSystem.FileSystem;
       const now = yield* Clock.currentTimeMillis;
       const ids = ["alive", "recent"];
-      const records = Arr.map(ids, (id) => ({ ...record, id: `task-${id}` }));
       const live = yield* rig.addAgent("impl");
       yield* fs.makeDirectory(`${rig.stateDir}/agents/r-alive`, { recursive: true });
       yield* recordLaunch(launchOn("r-alive", live));
@@ -238,9 +240,8 @@ test("one judgement of two Finished Tasks asks core what is live once, and keeps
         stateDir: rig.stateDir,
         sessions: [new Herdr(rig.pluginEnv())],
         facts: Effect.succeed({
-          tasks: records,
-          views: Arr.map(ids, (id) =>
-            view({ id: `task-${id}`, state: "done", landed: true, ended: now - 10 * DAY_MS }),
+          archived: new Map(
+            Arr.map(ids, (id) => [`task-${id}`, { archived: now - 10 * DAY_MS, revived: null }]),
           ),
           runs: Arr.map(ids, (id) =>
             runFacts({ id: `r-${id}`, task: `task-${id}`, state: "succeeded" }),
@@ -251,7 +252,7 @@ test("one judgement of two Finished Tasks asks core what is live once, and keeps
 
       expect(judged.keep).toEqual([
         { kind: "task", target: "task-alive", reason: "an agent of it is alive" },
-        { kind: "task", target: "task-recent", reason: "its last Run ended 10 day(s) ago" },
+        { kind: "task", target: "task-recent", reason: "archived 10 day(s) ago" },
       ]);
       const coreAsked = (yield* rig.cmds()).slice(asked);
       expect(Arr.filter(coreAsked, (cmd) => cmd === "terminal.list")).toHaveLength(1);

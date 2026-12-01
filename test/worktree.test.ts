@@ -30,7 +30,6 @@ import {
   renovateClonesSweeper,
   settlingOf,
   sweep,
-  tasksSweeper,
   worktreesSweeper,
 } from "../src/cleanup";
 import { buildBoard } from "../src/board";
@@ -3469,18 +3468,13 @@ const sharedCheckout = Effect.fn("worktreeTest.sharedCheckout")(function* (
 
     protect: [],
   });
-  const workspaces = tasksSweeper({
-    tasks: [SHARED_TASK],
-    views,
-    seen: new Map([[SHARED_TASK.id, (yield* Clock.currentTimeMillis) - 2 * 60 * 60_000]]),
-  });
-  return { at, workspaces };
+  return { at };
 });
 
-test("a follow-up's open merge request keeps the checkout and workspace its superseded predecessor shared", () =>
+test("a follow-up's open merge request keeps the checkout its superseded predecessor shared", () =>
   runOnPath(
     Effect.gen(function* () {
-      const { workspaces } = yield* sharedCheckout("open");
+      yield* sharedCheckout("open");
 
       const pruned = yield* prune();
       expect(pruned).toHaveLength(1);
@@ -3491,11 +3485,6 @@ test("a follow-up's open merge request keeps the checkout and workspace its supe
       expect(
         Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("branch -d"))),
       ).toBe(false);
-      const judged = yield* workspaces.judge;
-      expect(judged.remove).toEqual([]);
-      expect(judged.keep).toEqual([
-        { kind: "workspace", target: SHARED_TASK.id, reason: "waiting on you" },
-      ]);
     }),
   ));
 
@@ -3562,16 +3551,12 @@ for (const taskless of [false, true]) {
   }
 }
 
-test("a Task abandoned on its leading Run gives up its checkout and, after its hour, its workspace", () =>
+test("a Task abandoned on its leading Run gives up its checkout", () =>
   runOnPath(
     Effect.gen(function* () {
-      const { workspaces } = yield* sharedCheckout("open", true);
+      yield* sharedCheckout("open", true);
 
       expect(yield* prune()).toEqual(["♻ removed wt · abandoned, as recorded"]);
-      const judged = yield* workspaces.judge;
-      expect(judged.remove).toEqual([
-        { kind: "workspace", target: SHARED_TASK.id, bytes: 0, reason: "Finished 120 min ago" },
-      ]);
     }),
   ));
 

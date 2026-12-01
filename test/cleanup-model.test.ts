@@ -2,7 +2,6 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Clock, DateTime, Effect, FileSystem } from "effect";
-import type { TaskView } from "../src/board-model";
 import { buildBoard } from "../src/board";
 import { judge, retentionSweeper, settlingOf, stateSweeper, sweepingWith } from "../src/cleanup";
 import { writeMrStates } from "../src/merges";
@@ -14,7 +13,7 @@ import type { TaskRecord } from "../src/task";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import { madeRun } from "./support/records";
-import { task as view } from "./support/task";
+import type { Archived } from "../src/card-rows";
 
 const DAY_MS = 24 * 60 * 60_000;
 const RUNS = 500;
@@ -103,9 +102,8 @@ test("the sweep judges from the model as from disk, reading only the files of Ru
       const fs = yield* FileSystem.FileSystem;
       const dir = rig.stateDir;
       const now = yield* Clock.currentTimeMillis;
-      const tasks: Array<TaskRecord> = [];
       const runs: Array<RunFacts> = [];
-      const views: Array<TaskView> = [];
+      const archived = new Map<string, Archived>();
       for (const n of Arr.range(1, RUNS)) {
         const record: TaskRecord = {
           id: `task-${n}`,
@@ -121,16 +119,8 @@ test("the sweep judges from the model as from disk, reading only the files of Ru
         for (const at of [run.dir, agents, run.evidence]) {
           yield* fs.writeFileString(`${at}/notes.txt`, "kept\n");
         }
-        tasks.push(record);
         runs.push(run);
-        views.push(
-          view({
-            id: record.id,
-            state: "done",
-            landed: true,
-            ended: now - (n <= OLD ? 40 : 3) * DAY_MS,
-          }),
-        );
+        archived.set(record.id, { archived: now - (n <= OLD ? 400 : 3) * DAY_MS, revived: null });
       }
       const quiet = DateTime.toDateUtc(DateTime.makeUnsafe(now - 2 * DAY_MS));
       yield* fs.makeDirectory(`${dir}/runs/ghost`);
@@ -140,7 +130,7 @@ test("the sweep judges from the model as from disk, reading only the files of Ru
         retentionSweeper({
           stateDir: dir,
           sessions: [new Herdr(rig.pluginEnv())],
-          facts: Effect.succeed({ tasks, views, runs }),
+          facts: Effect.succeed({ archived, runs }),
           retire: Effect.succeed,
         }),
       ];

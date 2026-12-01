@@ -60,6 +60,7 @@ import { CHAT_TERMINAL, chatPath, HEARD_MAX, hear, writeChat } from "../src/chat
 import { connect as connectCore } from "../src/hc";
 import { selectionPath, writeSelection } from "../src/selection";
 import { newTask, writeTask } from "../src/task";
+import { CardRows } from "../src/card-rows";
 import { hosted, hostedRun, settledRun } from "./support/hosted";
 import { SETUP } from "./support/fake-hc";
 import type { FakeHc } from "./support/fake-hc";
@@ -2124,7 +2125,8 @@ export const register = (share: number) => {
         const open = yield* newTask({ workspace: null, label: "picker", cwd: project, herd: null });
         const gone = yield* newTask({ workspace: null, label: "closed", cwd: project, herd: null });
         yield* writeTask(open);
-        yield* writeTask({ ...gone, closed_at: "2026-11-16T00:00:00.000Z" });
+        yield* writeTask(gone);
+        yield* CardRows.use((rows) => rows.write([], [], [{ task: gone.id, at: 1 }]));
 
         const said = yield* call("collie_workspaces");
         expect(said).toContain(`- task ${open.id} (picker): ${project}`);

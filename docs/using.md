@@ -803,7 +803,9 @@ The day counts from when the Task's Runs last worked: opening a record, or recor
 became of the work, is not work, so a month-old Task marked abandoned today goes straight
 behind `older…`.
 Only landed work goes behind `older…`: a Task that still owes a merge request stays on the
-board however old it is.
+board however old it is. Going behind it archives the Task, once: the host does not work its
+card out again until a steer to one of its agents, a resume, a Follow-up, a new Run on its
+branch or merge request, or its merge request reopening puts it back on the board.
 An **Unseen** card — a Run that ended by itself with a report and nothing to land, which
 nobody has opened since — is drawn above that line, marked `● unseen`, and still counted in
 it, however old: it does not go behind `older…` until it is seen. Its sentence states how the Run ended and then quotes the report as the Run's own:
@@ -4195,8 +4197,8 @@ every ten minutes, whether or not a pane is open. A sweep removes:
   agent was closed: ended with SIGTERM, then SIGKILL. A live agent's processes, its open
   pane's own, and those of a Run this host does not know are kept
   ([internals](internals.md#agent-leftovers)).
-- **Tasks**, 30 days after their last Run ended, with every one of their Runs, once nothing
-  — an agent, a checkout, another Run — needs them.
+- **Tasks**, a year after they were archived, with every one of their Runs, once nothing
+  — an agent, a checkout, another Run — needs them. A Task still on the board is never judged.
 
 Finished Runs' idle agents are closed once idle for `idle_close_ms`. A Run with a
 Disposition counts as finished. A message you type into a Claude agent restarts its idle
