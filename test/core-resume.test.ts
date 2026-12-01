@@ -898,6 +898,11 @@ test.each([
     "home-file",
     "--session-id",
   ],
+  [
+    "an empty HOME its role holds in an environment file, with its conversation in the login home",
+    "home-empty",
+    "--resume",
+  ],
 ])("a Claude agent core lost with %s is started by what Claude keeps there", (_, form, flag) =>
   runEffect(
     Effect.gen(function* () {
@@ -905,7 +910,11 @@ test.each([
       const held = `${rig.root}/claude-dir.env`;
       yield* fs.writeFileString(
         held,
-        form === "home-file" ? `${rig.root}/role-home\n` : `${rig.root}/no-claude\n`,
+        form === "home-empty"
+          ? ""
+          : form === "home-file"
+            ? `${rig.root}/role-home\n`
+            : `${rig.root}/no-claude\n`,
       );
       yield* fs.chmod(held, 0o600);
       yield* fs.writeFileString(
@@ -918,7 +927,7 @@ test.each([
               env:
                 form === "home"
                   ? { HOME: `${rig.root}/role-home` }
-                  : form === "home-file"
+                  : form === "home-file" || form === "home-empty"
                     ? { HOME: { file: held } }
                     : { CLAUDE_CONFIG_DIR: form === "relative" ? ".claude-local" : { file: held } },
             },
@@ -940,6 +949,9 @@ test.each([
                 : `${rig.root}/role-home/.claude/projects/-p`;
             yield* fs.makeDirectory(project, { recursive: true });
             yield* fs.writeFileString(`${project}/${session}.jsonl`, "{}\n");
+          }
+          if (form === "home-empty") {
+            yield* claudeWrote(session);
           }
           const before = coreCalls(yield* rig.calls()).length;
           yield* core.lose;

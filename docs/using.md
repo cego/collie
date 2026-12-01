@@ -395,7 +395,7 @@ closes its exact terminal and starts the same step again in the same Run and che
 A recorded conversation is resumed; otherwise the replacement starts a fresh
 conversation with the original step. A Claude conversation is resumed only when Claude
 wrote it: Claude writes one on its first turn, so an agent stopped before that starts a
-fresh conversation under its recorded session id. Collie looks for it in, and starts Claude with, the role's `CLAUDE_CONFIG_DIR`, else the host's; with neither, Claude starts with the variable unset and its `HOME` set to the role's, else Collie's own, and its conversations are looked for in `.claude` under that `HOME`. Where the role holds `CLAUDE_CONFIG_DIR` in an environment file, or the directory cannot be read, Collie resumes without checking. An Output that arrives while the old worker stops
+fresh conversation under its recorded session id. Collie looks for it in, and starts Claude with, the role's `CLAUDE_CONFIG_DIR`, else the host's; with neither, Claude starts with the variable unset and its `HOME` set to the role's, else (when the role sets none or a blank one) Collie's own, and its conversations are looked for in `.claude` under that `HOME`. Where the role holds `CLAUDE_CONFIG_DIR` in an environment file, or the directory cannot be read, Collie resumes without checking. An Output that arrives while the old worker stops
 is collected without starting a replacement. A live server, an uncertain identity or an
 unanswered health probe never authorises a second worker. Where the platform cannot
 establish that an exited server's child processes have stopped, the Run parks with that

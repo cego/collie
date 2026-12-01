@@ -2639,6 +2639,9 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       }
     }
     Object.assign(launchEnv, profileEnv);
+    if (launchEnv.HOME === "") {
+      launchEnv.HOME = host.env.home;
+    }
     const claudeDir = isString(profile.env?.CLAUDE_CONFIG_DIR ?? "")
       ? (launchEnv.CLAUDE_CONFIG_DIR ?? `${launchEnv.HOME}/.claude`)
       : undefined;
