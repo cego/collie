@@ -67,6 +67,15 @@ test("--to names any role a launch records, not only the aliases", () => {
   expect(steerTarget(launches, { to: "healer" })).toBeUndefined();
 });
 
+test("--to builder skips an agent whose newest launch is no longer a builder's", () => {
+  const moved = [
+    { agent: "r1-a-r1", operation: "01-a.md", role: "implementer", done: true },
+    { agent: "r1-b-r1", operation: "02-b.md", role: "implementer", done: true },
+    { agent: "r1-b-r1", operation: "review-1", role: "reviewer", done: true },
+  ];
+  expect(steerTarget(moved, { to: "builder" })).toMatchObject({ agent: "r1-a-r1" });
+});
+
 test("--to reaches an agent by a role it was launched with before a later one", () => {
   const reused = [
     { agent: "r1-a-r1", operation: "investigate", role: "investigator", done: true },

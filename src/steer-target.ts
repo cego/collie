@@ -16,9 +16,17 @@ export const ROLES = {
   planner: ["planner"],
 } satisfies Record<string, ReadonlyArray<string>>;
 
+const aliasFor = (to: string) =>
+  Option.getOrUndefined(Arr.findFirst(Rec.toEntries(ROLES), ([name]) => name === to))?.[1];
+
 export const rolesFor = (to: string, launches: ReadonlyArray<Candidate>) =>
-  Option.getOrUndefined(Arr.findFirst(Rec.toEntries(ROLES), ([name]) => name === to))?.[1] ??
-  (Arr.some(launches, (one) => one.role === to) ? [to] : undefined);
+  aliasFor(to) ?? (Arr.some(launches, (one) => one.role === to) ? [to] : undefined);
+
+const newestPerAgent = <C extends Candidate>(launches: ReadonlyArray<C>) =>
+  Arr.filter(
+    launches,
+    (one, at) => !Arr.some(launches.slice(at + 1), (later) => later.agent === one.agent),
+  );
 
 export interface Asked {
   readonly to?: string | undefined;
@@ -46,12 +54,12 @@ export function steerTarget<C extends Candidate>(
   if (to !== undefined && roles === undefined) {
     return Option.getOrUndefined(Arr.findLast(launches, (one) => named(one, to)));
   }
-  const pool =
-    roles === undefined ? launches : Arr.filter(launches, (one) => roles.includes(one.role));
-  const among = Arr.filter(
-    pool,
-    (one, at) => !Arr.some(pool.slice(at + 1), (later) => later.agent === one.agent),
-  );
+  const among =
+    roles === undefined
+      ? newestPerAgent(launches)
+      : aliasFor(to ?? "") === undefined
+        ? newestPerAgent(Arr.filter(launches, (one) => roles.includes(one.role)))
+        : Arr.filter(newestPerAgent(launches), (one) => roles.includes(one.role));
   const active = Option.getOrUndefined(Arr.findLast(among, (one) => !one.done));
   if (active !== undefined || roles !== undefined) {
     return active ?? among.at(-1);
