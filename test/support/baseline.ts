@@ -5519,7 +5519,7 @@ scenario(
           `You start 01-first.md (ticket 01-first.md) of ${runId}; no agent of this Run came before you.`,
         );
         const handed = yield* asked(runId, "02-second.md");
-        expect(handed).toContain("## Hand-over (revision 1)");
+        expect(handed).toContain("## Hand-over (revision 2)");
         expect(handed).toContain("Accepted Slices:\n- 01-first.md — made the first");
         expect(handed).toContain("Checks: unit.");
         expect(handed).toContain(`head ${pipe(yield* revParse("HEAD"), Str.slice(0, 12))}`);
