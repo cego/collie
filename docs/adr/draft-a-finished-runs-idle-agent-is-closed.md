@@ -108,8 +108,8 @@ or `suspended` Run, such as:
 - an agent waiting on a question.
 
 Such an agent ends with its Run, as it does today. Since D9 of the Slice ADR, an agent named
-after its Operation is closed as soon as its Output is accepted, unless a person typed into
-it. That is not an idle close. run-4f8e87ed's dropped ticket 09 would
+after its Operation is closed once its Output is accepted and its Run starts another agent,
+unless a person typed into it. That is not an idle close. run-4f8e87ed's dropped ticket 09 would
 close one, with a successor and a hand-over. It stays dropped until a live Run's agents are
 seen holding memory.
 

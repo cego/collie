@@ -731,8 +731,9 @@ hook, restarts its idle time. Queued Deliveries and open questions also keep an 
 ends a Run's agents. Recovery of a lost core terminal resumes its recorded harness session.
 A closed agent stays closed: a steer to it is refused, and the Run's Follow-up is offered.
 A live Run's agents are not closed idle (ADR-draft-a-finished-runs-idle-agent-is-closed).
-An agent named after its Operation closes as soon as its Output is accepted, unless a person
-typed into it; an agent a Workflow names keeps its conversation until its Run ends.
+An agent named after its Operation closes once its Output is accepted and its Run starts
+another agent, unless a person typed into it. A Run's last agent is left to the idle close,
+and an agent a Workflow names keeps its conversation until its Run ends.
 
 **Renovate Run** — One execution of the `renovate` Workflow: one repository, from claiming
 it in Helle to checking it off in Linear. Its Worktree is detached and roams — it holds no

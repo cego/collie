@@ -179,9 +179,8 @@ export const register = (share: number) => {
 
   const SKIPPED = { verdict: "clean", note: "nothing to review" } as const;
 
-  // WARNING: named, so the agent outlives its Output for the tests that steer or stop it afterwards.
-  const reviewWork = (named = true) => {
-    const work = {
+  const reviewWork = () =>
+    agentWork({
       operation: "review",
       role: "reviewer",
       workflow: "agent-work",
@@ -190,9 +189,7 @@ export const register = (share: number) => {
       input: { target: "the diff" },
       output: Verdict,
       ...clearing,
-    };
-    return agentWork(named ? { ...work, agent: "review" } : work);
-  };
+    });
 
   const body = work.toLayer((payload) =>
     Effect.gen(function* () {
@@ -203,12 +200,30 @@ export const register = (share: number) => {
     }).pipe(asRun(payload)),
   );
 
-  const opScoped = enveloped({ name: "agent-work-scoped", input: {}, success: Verdict });
-  const opScopedBody = opScoped.toLayer((payload) =>
-    reviewWork(false).pipe(asRun(payload, "agent-work-scoped")),
-  );
-  const startedScoped = (runId: string) =>
-    opScoped.execute({ runId, input: {} }).pipe(Effect.result, Effect.provide(opScopedBody));
+  // WARNING: two parts, so the first agent's part is accepted while its Run goes on.
+  const twoParts = enveloped({ name: "agent-two-parts", input: {}, success: Verdict });
+  const twoPartsBody = (first?: string) =>
+    twoParts.toLayer((payload) =>
+      Effect.gen(function* () {
+        const ask = {
+          operation: "review",
+          cwd: rig.projectDir,
+          instructions: "Review it.",
+          output: Verdict,
+        };
+        yield* agentWork(first === undefined ? ask : { ...ask, agent: first });
+        return yield* agentWork({
+          operation: "summary",
+          cwd: rig.projectDir,
+          instructions: "Sum it up.",
+          output: Verdict,
+        });
+      }).pipe(asRun(payload, "agent-two-parts")),
+    );
+  const startedTwo = (first?: string) =>
+    twoParts
+      .execute({ runId: "r1", input: {} })
+      .pipe(Effect.result, Effect.provide(twoPartsBody(first)));
 
   const stepped = enveloped({
     name: "agent-work-stepped",
@@ -626,15 +641,21 @@ export const register = (share: number) => {
         Arr.findLast(launches, (one) => one.agent === agent).pipe(Option.getOrThrow).terminalId,
     );
 
-  test("an agent named after its operation closes once its Output is accepted", () =>
+  const summaryAgent = agentName("r1", "summary", null, 1);
+  const DONE = { verdict: "clean", note: "done" } as const;
+
+  test("an agent named after its operation closes once its part is accepted and its Run goes on", () =>
     runEffect(
       Effect.gen(function* () {
-        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
-        const result = yield* session(startedScoped("r1"));
+        yield* rig.queueOutputs([DONE, DONE]);
+        const result = yield* session(startedTwo());
         expect(result._tag).toBe("Success");
         expect(yield* killedTerminals).toEqual([yield* launchedTerminal(agentFor("r1"))]);
         expect(yield* read(`${dir}/agents/r1/agents.log`)).toContain(
           `${agentFor("r1")} ended: its part was accepted`,
+        );
+        expect(yield* launchedTerminal(summaryAgent)).not.toBe(
+          yield* launchedTerminal(agentFor("r1")),
         );
       }),
     ));
@@ -642,7 +663,7 @@ export const register = (share: number) => {
   test("an agent a person typed into stays after its part is accepted", () =>
     runEffect(
       Effect.gen(function* () {
-        yield* rig.queueOutputs([null]);
+        yield* rig.queueOutputs([null, DONE]);
         yield* Effect.gen(function* () {
           while (sent(yield* rig.calls(), "Your task for this step") === 0) {
             yield* TestClock.withLive(Effect.sleep("10 millis"));
@@ -652,9 +673,9 @@ export const register = (share: number) => {
             encodeJson({ hook_event_name: "UserPromptSubmit", session_id: "s1", prompt: "hi" }),
           );
           const fs = yield* FileSystem.FileSystem;
-          yield* fs.writeFileString(outputPath("r1"), `{"verdict":"clean","note":"done"}`);
+          yield* fs.writeFileString(outputPath("r1"), encodeJson(DONE));
         }).pipe(Effect.orDie, Effect.forkScoped);
-        const result = yield* session(startedScoped("r1"));
+        const result = yield* session(startedTwo());
         expect(result._tag).toBe("Success");
         expect(yield* killedTerminals).toEqual([]);
         expect(yield* read(`${dir}/agents/r1/agents.log`)).toContain(
@@ -663,24 +684,11 @@ export const register = (share: number) => {
       }).pipe(Effect.scoped),
     ));
 
-  const named = enveloped({ name: "agent-named", input: {}, success: Verdict });
-  const namedBody = named.toLayer((payload) =>
-    agentWork({
-      operation: "review",
-      agent: "keeper",
-      cwd: rig.projectDir,
-      instructions: "Review it.",
-      output: Verdict,
-    }).pipe(asRun(payload, "agent-named")),
-  );
-
   test("an agent the workflow names keeps its conversation for later work", () =>
     runEffect(
       Effect.gen(function* () {
-        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
-        const result = yield* session(
-          named.execute({ runId: "r1", input: {} }).pipe(Effect.result, Effect.provide(namedBody)),
-        );
+        yield* rig.queueOutputs([DONE, DONE]);
+        const result = yield* session(startedTwo("keeper"));
         expect(result._tag).toBe("Success");
         expect(yield* killedTerminals).toEqual([]);
       }),

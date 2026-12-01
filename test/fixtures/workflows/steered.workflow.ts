@@ -1,5 +1,6 @@
 // A builder and then a reviewer, both left alive once the Run succeeds: whom a steer that
-// names nobody reaches after a review round.
+// names nobody reaches after a review round. The builder is named, as implement's is, so it
+// is kept for later work; the reviewer is the Run's last agent.
 
 import { agentWork, defineWorkflow } from "collie";
 import { Effect, Schema } from "effect";
@@ -13,18 +14,13 @@ export default defineWorkflow({
   hints: { work: "goal" },
   run: ({ input }) =>
     Effect.gen(function* () {
-      for (const [operation, role] of [
-        ["build", "implementer"],
-        ["review", "reviewer"],
-      ] as const) {
-        yield* agentWork({
-          operation,
-          role,
-          instructions: "Do {{work}}.",
-          input: { work: input.work },
-          output: Schema.Struct({ verdict: Schema.String }),
-        });
-      }
+      const asked = {
+        instructions: "Do {{work}}.",
+        input: { work: input.work },
+        output: Schema.Struct({ verdict: Schema.String }),
+      };
+      yield* agentWork({ ...asked, operation: "build", agent: "build", role: "implementer" });
+      yield* agentWork({ ...asked, operation: "review", role: "reviewer" });
       return "steered";
     }),
 });

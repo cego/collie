@@ -4166,8 +4166,8 @@ every ten minutes, whether or not a pane is open. A sweep removes:
 Finished Runs' idle agents are closed once idle for `idle_close_ms`. A Run with a
 Disposition counts as finished. A message you type into a Claude agent restarts its idle
 time, and `collie cleanup` says so. Queued Deliveries and open questions also keep an agent.
-An agent named after its Operation closes as soon as its Output is accepted, unless you
-typed into it. A different terminal
+An agent named after its Operation closes once its Output is accepted and its Run starts
+another agent, unless you typed into it. A different terminal
 under the same name is never treated as the recorded Incarnation. Use an explicit
 **Stop** to end a Run's agents when you are finished with them. A closed agent stays
 closed; later steering offers the Run's Follow-up
