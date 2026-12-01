@@ -2061,6 +2061,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly reviewed?: string;
     /** The outgoing agent's last Output. */
     readonly said?: Outgoing;
+    /** One line per accepted Slice. */
+    readonly accepted?: ReadonlyArray<string>;
+    /** Render the trimmed Slice hand-over instead. */
+    readonly slice?: true;
   }
 
   /** A message handed to the live agent in this role of a Run this one came from, or null. */

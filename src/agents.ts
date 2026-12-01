@@ -4,7 +4,14 @@ import * as Cause from "effect/Cause";
 import { Foreground } from "./foreground";
 import { ParkCause } from "./park-cause";
 import { rememberNotQuiet, rememberStaleHandOver } from "./park-recheck";
-import { HandOver, atDispatch, buildHandOver, planRevision, renderHandOver } from "./hand-over";
+import {
+  HandOver,
+  atDispatch,
+  buildHandOver,
+  planRevision,
+  renderHandOver,
+  renderSliceHandOver,
+} from "./hand-over";
 import type { AtDispatch, CheckoutNow, HandOverGiven, HandOverState } from "./hand-over";
 import { readIntent } from "./intent";
 import { appendRunJournal, readRunJournal, runJournal } from "./journal";
@@ -166,7 +173,7 @@ import { agentName, launchedAs, legacyAgentName, reason, unsafePathComponent } f
 import { machineName } from "./peers";
 import type { MachineCatalogue } from "./harness-choice";
 import { askRouteTo } from "./handoff";
-import { TaskContext } from "./task-context";
+import { TaskContext, taskNotes } from "./task-context";
 import { epochMs, nowIso } from "./time";
 import { noteContext, noteReminder } from "./metrics";
 import type { RecoveryOutcome } from "./metrics";
@@ -389,7 +396,7 @@ export interface AgentsApi {
   readonly handOver: (
     about: Omit<
       HandOverState,
-      "revision" | "goal" | "constraints" | "plan" | "checkout" | "reports"
+      "revision" | "goal" | "constraints" | "plan" | "checkout" | "reports" | "notes"
     > & { readonly cwd: string },
   ) => Effect.Effect<HandOver>;
   readonly atCheckout: (cwd: string, plan: string | null) => Effect.Effect<AtDispatch>;
@@ -1056,6 +1063,8 @@ export const agentWork: <
         });
       });
     const plan = given.handOver?.plan ?? null;
+    const handing = (record: HandOver, why: string) =>
+      given.handOver?.slice === true ? renderSliceHandOver(record) : renderHandOver(record, why);
     // WARNING: the prompt is rebuilt once if the checkout moved; a second move parks.
     const dispatching = (
       handed: HandOver,
@@ -1085,8 +1094,8 @@ export const agentWork: <
           ...parts,
           handover:
             briefing === undefined
-              ? renderHandOver(dispatched, why)
-              : `${briefing}\n\n${renderHandOver(dispatched, why)}`,
+              ? handing(dispatched, why)
+              : `${briefing}\n\n${handing(dispatched, why)}`,
         }).text;
       });
     const takingOver = given.takesOver;
@@ -1226,7 +1235,7 @@ export const agentWork: <
         model: next.model,
         effort: next.effort,
         sequence,
-        prompt: renderPrompt({ ...parts, handover: renderHandOver(handed, ranOutWhy) }).text,
+        prompt: renderPrompt({ ...parts, handover: handing(handed, ranOutWhy) }).text,
         // WARNING: the chain's first agent, which a later ask for this agent may still name.
         from: currentAsk.from ?? on,
         why: out.why,
@@ -4564,6 +4573,11 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           const intent = yield* readIntent(`${host.dir}/runs/${about.run}`).pipe(
             Effect.orElseSucceed(() => null),
           );
+          const pin = yield* TaskContext.use((context) => context.pinned(about.run));
+          const posts =
+            pin === null
+              ? []
+              : yield* TaskContext.use((context) => context.posts(pin.task, 200, null));
           const record = buildHandOver({
             ...about,
             revision: earlier.length + 1,
@@ -4572,6 +4586,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             plan: yield* planOf(about.given.plan),
             checkout: yield* checkoutOf(about.cwd),
             reports: `${host.dir}/runs/${about.run}/handoffs`,
+            notes: pin === null ? [] : taskNotes(pin, posts),
           });
           yield* appendRunJournal(at, HandOverJson, record);
           return record;

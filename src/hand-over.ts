@@ -54,6 +54,9 @@ export const HandOver = Schema.Struct({
   reports: Schema.String,
   said: Schema.optionalKey(Outgoing),
   reviewed: Schema.optionalKey(Schema.String),
+  accepted: Schema.optionalKey(Strings),
+  checks: Schema.optionalKey(Strings),
+  notes: Schema.optionalKey(Strings),
 });
 export type HandOver = typeof HandOver.Type;
 
@@ -66,6 +69,8 @@ export interface HandOverGiven {
   readonly findings?: ReadonlyArray<Finding>;
   readonly reviewed?: string;
   readonly said?: Outgoing;
+  readonly accepted?: ReadonlyArray<string>;
+  readonly slice?: true;
 }
 
 export interface HandOverState {
@@ -85,6 +90,7 @@ export interface HandOverState {
   readonly asked: ReadonlyArray<AskedQuestion>;
   readonly transcript: string | null;
   readonly reports: string;
+  readonly notes?: ReadonlyArray<string>;
 }
 
 export interface CheckoutNow {
@@ -187,6 +193,13 @@ export const buildHandOver = (state: HandOverState) => {
   if (given.reviewed) {
     record.reviewed = given.reviewed;
   }
+  if (given.slice) {
+    record.accepted = given.accepted ?? [];
+    record.checks = Arr.dedupe([...state.checks, ...(given.checks ?? [])]);
+  }
+  if (state.notes !== undefined && state.notes.length > 0) {
+    record.notes = state.notes;
+  }
   const returned: HandOver = record;
   return returned;
 };
@@ -242,7 +255,26 @@ export const renderHandOver = (record: HandOver, why: string) =>
       ...(record.said?.next_action === undefined
         ? []
         : [`${record.agent}'s next action: ${record.said.next_action}`]),
+      ...listed("Task notes:", record.notes ?? []),
       `${record.transcript === null ? "" : `Its conversation is at ${record.transcript}. `}The Run's reports are in ${record.reports}.`,
+    ],
+    "\n",
+  );
+
+// WARNING: a Slice's agent reads facts only: no transcript, findings, questions or reports.
+export const renderSliceHandOver = (record: HandOver) =>
+  Arr.join(
+    [
+      `## Hand-over (revision ${record.revision})`,
+      `You take over ${record.step}${record.ticket === null ? "" : ` (ticket ${record.ticket})`} of ${record.run} from ${record.agent}.`,
+      ...listed("Accepted Slices:", record.accepted ?? []),
+      `Checks: ${(record.checks ?? []).length === 0 ? "none named" : Arr.join(record.checks ?? [], ", ")}.`,
+      `Checkout: branch ${record.branch ?? "none"}, head ${short(record.head)}.${
+        record.uncommitted === null
+          ? ""
+          : ` The uncommitted work is ${record.uncommitted}'s: read \`git status\` and \`git diff\` before you start.`
+      }`,
+      ...listed("Task notes:", record.notes ?? []),
     ],
     "\n",
   );
