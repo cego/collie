@@ -36,6 +36,26 @@ jobs:
           path: desktop/dist/artifacts/*
           if-no-files-found: error
 
+  macos-tests:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: true
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: 0.17.1
+          use-tool-cache: true
+      - run: rustup toolchain install
+        working-directory: desktop
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          workspaces: desktop
+      - run: cargo test -p collie-desktop-board --lib video::tests
+        working-directory: desktop
+      - run: cargo test --locked -p collie-desktop-terminal --test vt
+        working-directory: desktop
+
   # Signed with the Developer ID and notarised only where the Apple secrets are set; ad hoc
   # otherwise, as the release's desktop-macos job.
   macos:
@@ -57,8 +77,6 @@ jobs:
         with:
           bun-version: "1.4"
       - run: bun install --frozen-lockfile
-      - run: cargo test -p collie-desktop-board --lib video::tests
-        working-directory: desktop
       - run: |
           [ -n "$CERTIFICATE" ] || exit 0
           echo "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/developer-id.p12"
@@ -71,8 +89,6 @@ jobs:
         env:
           CERTIFICATE: ${{ secrets.APPLE_DEVELOPER_ID_P12 }}
           CERTIFICATE_PASSWORD: ${{ secrets.APPLE_DEVELOPER_ID_P12_PASSWORD }}
-      - run: cargo test --locked -p collie-desktop-terminal --test vt
-        working-directory: desktop
       - run: |
           [ -n "$API_KEY" ] || exit 0
           printf '%s\n' "$API_KEY" > "$RUNNER_TEMP/AuthKey.p8"
