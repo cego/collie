@@ -322,6 +322,8 @@ pub enum Cause {
     HandOverStale,
     #[serde(rename = "no-progress")]
     NoProgress,
+    #[serde(rename = "agent-not-ready")]
+    AgentNotReady,
     #[serde(rename = "unknown")]
     Unknown,
 }

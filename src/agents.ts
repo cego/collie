@@ -19,7 +19,6 @@ import { appendRunJournal, readRunJournal, runJournal } from "./journal";
 import * as Struct from "effect/Struct";
 import * as Num from "effect/Number";
 import * as Arr from "effect/Array";
-import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import type { Path } from "effect";
@@ -202,7 +201,7 @@ import {
   verifyIncarnation,
 } from "./registry";
 import type { AgentEntry, Incarnation } from "./registry";
-import { ROLES, steerTarget } from "./steer-target";
+import { rolesFor, steerTarget } from "./steer-target";
 import {
   jsonSchemaFor,
   AgentScopes,
@@ -241,6 +240,7 @@ import {
   newestById,
   readLedger,
   SENT_STATES,
+  alreadySent,
   toldLine,
 } from "./steering";
 import { rememberUnsettled } from "./park-recheck";
@@ -2304,20 +2304,18 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       if (delivery.kind !== "steer" && delivery.kind !== "correction") {
         return { sent: true, why: "", id };
       }
+      const observed = yield* observe(about, entry, draft, delivery.herdr);
       return {
         sent: true,
         why: "",
         id,
-        observed: yield* observe(about, entry, draft, delivery.herdr),
+        observed,
+        unconfirmed: outcome.submission === "unobserved" && observed === null,
         pane,
         kept: fitted.kept,
       };
     }
-    if (
-      outcome.reason === "blocked" &&
-      outcome.held !== undefined &&
-      SENT_STATES.has(outcome.held)
-    ) {
+    if (outcome.reason === "blocked" && outcome.sent === true) {
       return {
         sent: true,
         why: outcome.detail,
@@ -2331,6 +2329,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       sent: false,
       why: `${outcome.reason}: ${outcome.detail}`,
       refused: outcome.reason === "exhausted",
+      code: outcome.reason === "exhausted" ? outcome.code : undefined,
       gone: inactive(outcome.detail),
       blockedBy:
         outcome.reason === "blocked" && outcome.id != null && terminal !== undefined
@@ -3172,7 +3171,12 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           }
         }
         if (asked.refused) {
-          return yield* refusedWith(ask, `${agent} was not given its work (${asked.why})`, file);
+          return yield* refusedWith(
+            ask,
+            `${agent} was not given its work (${asked.why})`,
+            file,
+            asked.code === "unavailable",
+          );
         }
         if (!asked.sent) {
           return yield* unsettled(ask, `${agent} was not given its work (${asked.why})`);
@@ -3662,6 +3666,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             launched,
             `${launched.agent} was not asked to write ${launched.operation}.json again (${sent.why})`,
             file,
+            sent.code === "unavailable",
           );
         }
         return sent.sent;
@@ -4583,18 +4588,27 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         if (queued?.result != null) {
           return queued.result;
         }
-        const launched = steerTarget(
-          yield* candidatesOf(options.runId),
-          queued ?? { to, operation, agent },
-          launchedAs,
-        );
+        const candidates = yield* candidatesOf(options.runId);
+        const launched = steerTarget(candidates, queued ?? { to, operation, agent }, launchedAs);
         if (launched === undefined) {
           const named = agent ?? operation ?? to;
+          const forName = named === undefined ? "" : ` for "${named}"`;
+          if (candidates.length === 0) {
+            return {
+              agent: "",
+              delivered: false,
+              detail: `${options.runId} has launched no agent${forName}`,
+              gone: true,
+            };
+          }
+          const agents = Arr.map(
+            Arr.dedupeWith(Arr.reverse(candidates), (a, b) => a.agent === b.agent),
+            (one) => `${one.agent} (${one.role})`,
+          );
           return {
             agent: "",
             delivered: false,
-            detail: `${options.runId} has launched no agent${named === undefined ? "" : ` for "${named}"`}`,
-            gone: true,
+            detail: `${options.runId} has no agent${forName}; its agents are ${Arr.join(Arr.reverse(agents), ", ")}`,
           };
         }
         const out = stepsGoingOut.get(launched.agent);
@@ -4611,7 +4625,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         const named =
           agent ??
           operation ??
-          (Rec.has<string, ReadonlyArray<string>>(ROLES, to ?? "") ? undefined : to);
+          (to === undefined || rolesFor(to, candidates) !== undefined ? undefined : to);
         const pinned =
           agent !== undefined ||
           (named !== undefined &&
@@ -4630,6 +4644,35 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         if (options.actor !== undefined && queued === undefined) {
           pending.actor = Struct.omit(actorOf(options.actor, options.request), ["requestId"]);
         }
+        const found = fallback ? yield* entryFor(launched, launched.agent, null) : null;
+        // WARNING: read after discovery, so a reconciliation made while the terminal was looked up is seen.
+        if (fallback) {
+          const about = Arr.filter(
+            yield* deliveriesOf(options.runId),
+            (one) => one.cause.kind === "steer" && one.cause.ref === options.request,
+          );
+          const taken = Option.getOrUndefined(Arr.findFirst(about, alreadySent));
+          if (taken !== undefined) {
+            const result = receipt(taken.agent, {
+              id: taken.id,
+              observed: taken.state === "acknowledged" ? "taken when it was first sent" : null,
+            });
+            yield* keepQueued(dirFor(options.runId), { ...pending, result }).pipe(Effect.orDie);
+            return result;
+          }
+          const open = Option.getOrUndefined(
+            Arr.findFirst(about, (one) => !Arr.contains(["failed", "superseded"], one.state)),
+          );
+          if (open !== undefined) {
+            yield* keepQueued(dirFor(options.runId), pending).pipe(Effect.orDie);
+            return {
+              agent: open.agent,
+              delivered: false,
+              queued: true,
+              detail: `${open.id} is ${open.state}; reconcile before resending`,
+            };
+          }
+        }
         // WARNING: held for humans and agents alike; a message landing mid-Check moves the tree it proves.
         const fence = yield* fenceOf(launched);
         if (fence !== null) {
@@ -4641,8 +4684,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             detail: heldBehind(fence),
           };
         }
-        if (fallback) {
-          const found = yield* entryFor(launched, launched.agent, null);
+        if (found !== null) {
           if (found.entry === null) {
             return {
               agent: launched.agent,
@@ -4664,30 +4706,6 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
                 "Queued durably; the host will deliver when this agent is idle, without answering its Run's choices.",
             };
           }
-          const previous = Option.getOrUndefined(
-            Arr.findFirst(
-              yield* deliveriesOf(options.runId),
-              (one) =>
-                one.cause.kind === "steer" &&
-                one.cause.ref === options.request &&
-                !Arr.contains(["failed", "superseded"], one.state),
-            ),
-          );
-          if (previous !== undefined) {
-            const result = SENT_STATES.has(previous.state)
-              ? receipt(previous.agent, {
-                  id: previous.id,
-                  observed:
-                    previous.state === "acknowledged" ? "taken when it was first sent" : null,
-                })
-              : {
-                  agent: previous.agent,
-                  delivered: false,
-                  detail: `${previous.id} is ${previous.state}; reconcile before resending`,
-                };
-            yield* keepQueued(dirFor(options.runId), { ...pending, result }).pipe(Effect.orDie);
-            return result;
-          }
         }
         const sent = yield* deliver(launched, pending.text, {
           kind: "steer",
@@ -4703,6 +4721,14 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             ? toldLine(launched.agent, pending.text)
             : `${launched.agent}: could not be told "${firstLine(pending.text)}" (${sent.why})`,
         );
+        if (sent.sent && fallback && "unconfirmed" in sent && sent.unconfirmed) {
+          return {
+            agent: launched.agent,
+            delivered: false,
+            queued: true,
+            detail: `${sent.id} was submitted but core could not confirm it; reconcile before resending`,
+          };
+        }
         if (sent.sent) {
           const result = receipt(launched.agent, sent);
           if (fallback) {
@@ -5165,9 +5191,11 @@ const refusedWith = (
   about: { readonly runId: string; readonly operation: string },
   what: string,
   file: string,
+  notReady = false,
 ) =>
   new AgentParked({
     operation: about.operation,
+    ...(notReady && { cause: "agent-not-ready" as const }),
     reason: `${what}. It is alive and what it was to be told is in ${file}; \`collie run resume ${about.runId}\` hands that to it.`,
   });
 

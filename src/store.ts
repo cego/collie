@@ -1,18 +1,7 @@
 import * as Struct from "effect/Struct";
 import * as Arr from "effect/Array";
 import type { FileSystem, Path, Stream } from "effect";
-import {
-  Context,
-  Effect,
-  Layer,
-  Option,
-  Order,
-  Schedule,
-  Schema,
-  Semaphore,
-  flow,
-  Result,
-} from "effect";
+import { Context, Effect, Layer, Option, Order, Schema, Semaphore, flow, Result } from "effect";
 import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 import * as Migrator from "effect/sql/Migrator";
 import * as Reactivity from "effect/reactivity/Reactivity";
@@ -670,12 +659,8 @@ const migrations = (imports: {
   }),
 });
 
-const ELSEWHERE_EVERY = "250 millis";
-
-function makeStore(stateDir: string | undefined) {
-  return Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const reactivity = yield* Reactivity.Reactivity;
+export const migrate = (stateDir: string | undefined) =>
+  Effect.gen(function* () {
     const files = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
     const imported = (
       read: (
@@ -702,51 +687,34 @@ function makeStore(stateDir: string | undefined) {
       ),
       table: "collie_migrations",
     }).pipe(Effect.orDie);
-    // WARNING: SQLite moves data_version only for another connection's commits.
-    const dataVersion = sql<{ readonly data_version: number }>`PRAGMA data_version`.pipe(
-      Effect.map((rows) => rows[0]?.data_version ?? 0),
-      Effect.orElseSucceed(() => 0),
-    );
-    let seen = yield* dataVersion;
+  });
+
+function makeStore(stateDir: string | undefined) {
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const reactivity = yield* Reactivity.Reactivity;
+    yield* migrate(stateDir);
     let written = 0;
     let dirty: Set<string> | "all" = "all";
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
-    const wrote = (runs?: ReadonlyArray<string>) =>
+    const wrote = (runs: ReadonlyArray<string>) =>
       Effect.sync(() => {
         written++;
-        // WARNING: another connection's commit names no Run, and only the host writes a Run's row.
-        if (runs !== undefined) {
-          told?.(runs);
-        }
-        if (runs === undefined) {
-          dirty = "all";
-        } else if (dirty !== "all") {
+        told?.(runs);
+        if (dirty !== "all") {
           for (const run of runs) {
             dirty.add(run);
           }
         }
       });
-    const invalidate = Effect.andThen(wrote(), reactivity.invalidate(RUNS));
     const mutation = <A, E, R>(runs: ReadonlyArray<string>, effect: Effect.Effect<A, E, R>) =>
       reactivity.mutation(RUNS, Effect.ensuring(effect, wrote(runs)));
-    let elsewhere = 0;
     const decisions = new Map<string, number>();
     const decide = (run: string) =>
       Effect.sync(() => {
         decisions.set(run, (decisions.get(run) ?? 0) + 1);
         told?.([run]);
       });
-    yield* Effect.forkScoped(
-      Effect.gen(function* () {
-        const now = yield* dataVersion;
-        if (now === seen) {
-          return;
-        }
-        seen = now;
-        elsewhere++;
-        yield* invalidate;
-      }).pipe(Effect.repeat(Schedule.spaced(ELSEWHERE_EVERY))),
-    );
 
     const columns = sql`run, request, workflow, project, input, generation, execution, task, parent, provenance, options, checkout, asked, placing, report, admitted, accepted`;
 
@@ -1248,7 +1216,7 @@ function makeStore(stateDir: string | undefined) {
       watching: (read) => reactivity.stream(RUNS, read),
       changes: sql.reactive(RUNS, all),
       announce: reactivity.invalidate(RUNS),
-      decided: Effect.succeed((run: string) => elsewhere + (decisions.get(run) ?? 0)),
+      decided: Effect.succeed((run: string) => decisions.get(run) ?? 0),
       watch: (row) =>
         sql`
           INSERT INTO collie_watches (run, mr, name, cursor) VALUES (

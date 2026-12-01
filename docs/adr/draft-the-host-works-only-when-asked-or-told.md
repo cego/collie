@@ -1,0 +1,114 @@
+# The host works only when asked or told
+
+**Status: proposed** by cego/collie#583.
+
+**Amends:** [ADR-0038](0038-the-host-builds-and-serves-the-board.md) D3 (a build follows any
+write); [ADR-draft-the-board-is-a-projection-of-facts-the-host-syncs](draft-the-board-is-a-projection-of-facts-the-host-syncs.md)
+D1 and D2 (`collie_cards` holds Live Tasks only) and D4 (the 5-minute backstop stays, as a
+syncer); [ADR-draft-a-runs-record-is-read-from-its-hosts-run-model](draft-a-runs-record-is-read-from-its-hosts-run-model.md)
+(the Run model holds Live Runs only). **Extends:** [ADR-0040](0040-the-host-is-the-only-writer.md),
+from the only writer to one writer connection.
+
+## What was true before
+
+On vm-mk, the live 1.1.0 host over 10 minutes from 2026-12-01 09:39Z used 86.9 % of its main
+thread and 122.8 % of a core for the whole process (about 12 % of it garbage collection), with an
+RSS of 1.8 GB. Board builds ran back to back: 46 builds in 10 minutes, p50 5.3 s, p90 15.1 s,
+max 41 s, together 54 % of wall time. The board showed about 20 cards.
+
+What it was doing, read from 1.1.0:
+
+- Every board build read all 1,093 Runs (`registry.views(null, …)`, concurrency 1) and rebuilt
+  the card key of every Task group, including the 977 Runs of the 507 Tasks already folded off
+  the board, before its cache could answer.
+- The Merge watch built a whole board, with history and no card cache, every 10 s, and polled
+  every merge request not in production again every 5 minutes.
+- `Store` polled `PRAGMA data_version` every 250 ms. The only other writer was the host's own
+  second connection (`checkRecords`, about 2 writes per check), and each such write invalidated
+  every Run's kept view, so the next build viewed all 1,093 Runs again.
+- The engine swept every 500 ms and viewed every unfinished Run again every 30 s, including 164
+  stopped but suspended Runs. The host built the board again on a 5 s tick (to move ages), on
+  every Run model change and on every herdr event. Git sync ran every 2 s over every card.
+  Each agent was polled every 2 s.
+- The host loaded every Run there ever was at start: the Store's cache, the engine's `watched`,
+  KeptViews, the Run model, all 215 module generations, and the start-up passes (`recover`,
+  `reconcileAnswers`, `resumeLost`) over every Run.
+- A folded Task was never forgotten: retention judged only Tasks with a board view, and 428 Runs
+  from before November remained.
+
+The host is an RPC server with about 20 live cards. It should answer when it is asked and
+publish what changed.
+
+## Decision
+
+**D1. The host works only when asked or told.** It works for a front-door request, or for a
+fact that moved: a write through the host, a `wrote` notice, an agent's turn starting or
+ending, a herdr agent state change, or an engine write for a Run. The only clocks are the
+syncers of an outside world that cannot tell the host (the forge, the 5-minute git and module
+backstop, usage, peers), and one timer for the earliest card `due`.
+
+**D2. A Task is Live or archived.** A **Live Task** is one that is not archived: every Task on
+the board, in any section. A Task is **Archived** once it has been Finished for 24 hours and is
+not Unseen. That is recorded once, as `archived_at`, and never derived again. A steer to one of
+its agents, a resume, a Follow-up, a new Run on its branch or merge request, or its merge request
+reopening makes it Live again. **History** is the Runs of archived Tasks.
+
+**D3. The working set is the Live Tasks, whoever is viewing.** A client's filter or selection is
+applied when the host answers that client, and never changes what the host derives.
+
+**D4. History is read through SQL on request.** It is read through indexes (task, parent,
+requester, branch, merge request) and paged. No RPC hands out every Run. History search is FTS5,
+written when an artefact is written.
+
+**D5. Retention keeps History one year**, then forgets it.
+
+**D6. The Store, the engine, KeptViews, the Run model and start-up hold only Live Runs.** A
+History Run is loaded when something touches it, and a module generation when a Run needs it.
+
+**D7. `collie_cards` holds Live Tasks only.** Archiving a Task deletes its card row; its Runs'
+records stay.
+
+**D8. One writer connection.** Every write goes through the host's main connection and names
+what it moved. The `data_version` poll and its invalidate-everything path are gone.
+
+**D9. The Merge watch and Git sync read only Live Tasks**, from rows, moved by events and the
+5-minute backstop. An archived Task's merge request is never polled.
+
+**D10. Cards are derived incrementally.** A moved fact names the Task or Tasks it touches; only
+their cards are derived again, only changed rows are written, and an Upsert is published. A
+whole derivation happens only at host start. The 500 ms engine sweep and the 5 s board tick are
+gone. A card carries absolute times and its client renders ages.
+
+**D11. A publication is encoded once** and shared by every subscriber, through an outbox bounded
+in bytes.
+
+**D12. A card is its face, and its detail is read on demand.** Reports, Check tails and evidence
+are read by id and revision. Desktop adopts this as an additive protocol change under ADR-0038
+D5 (current plus previous), with no cutover.
+
+**D13. herdr's agent state events replace the per-agent polls.** Only an agent state change
+(working, idle, blocked, done, closed) moves that agent's Task's card. Other herdr events move
+nothing.
+
+**D14. Every host clock is accounted for.** A landmine rule fails lint on a clock outside a
+syncer module.
+
+**D15. A History-size gate.** `bench/history-size/` runs a host with 20 Live Tasks and 1,000 or
+10,000 History Runs under a pinned workload, and reports host CPU, idle CPU, build
+p99, first board, rows read, derivations, RSS and wake-ups. No host cost may grow with History,
+and an idle host schedules no wake-up but its syncers'.
+
+## Consequences
+
+- The design lands as eleven Changes, each measured with the bench against the one before:
+  the bench, one writer, archiving, History readers, History search, a Live-only engine,
+  syncers over Live Tasks, incremental cards, encode-once publication, face and detail, and
+  the clocks. The bench reports from the first; the last turns its numbers into a gate.
+- The bench reads the host's costs from counters the host keeps only when
+  `COLLIE_COSTS_FILE` names where to keep them (`src/costs.ts`): rows read from SQLite, card
+  derivations and timer firings in a file the bench maps and reads at its own cutoffs, and
+  board build times written on `SIGUSR2`.
+- Not carried from the unmerged `mk/relevant-board-performance`: its eligibility-index engine,
+  its protocol cutover, its "Waiting from the past week" relevance and its fallback liveness
+  polling. Its relation indexes, encode-once outbox, face and detail, ages as timestamps and
+  History-size evidence are carried.

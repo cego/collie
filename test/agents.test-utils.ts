@@ -67,6 +67,7 @@ import {
   runDir,
 } from "../src/engine";
 import { readStepLines } from "../src/steps";
+import { parkOf } from "../src/park-cause";
 import { readMetrics } from "../src/metrics";
 import { usageOf } from "../src/usage-ledger-model";
 import type { Source, UsageEntry } from "../src/usage-ledger-model";
@@ -3531,6 +3532,7 @@ export const register = (share: number) => {
         expect(why).toContain(promptPath("r1"));
         expect(why).toContain("collie run resume r1");
         expect(Arr.map(yield* steps("r1"), (one) => one.state)).toEqual(["failed"]);
+        expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("unknown");
 
         yield* core.report(agentFor("r1"), "idle");
         const result = yield* releasedInto("r1");
@@ -3538,6 +3540,42 @@ export const register = (share: number) => {
         expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.run")).toHaveLength(1);
         expect(Arr.map(yield* steps("r1"), (one) => one.state)).toEqual(["acknowledged"]);
         expect(yield* isSet(PARKED, "r1")).toBe(false);
+      }),
+    ));
+
+  test("a terminal still starting past the patience window parks agent-not-ready, and a resume once it settles sends the same delivery once", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([{ verdict: "clean", note: "settled" }]);
+        core.refuse(
+          "terminal.send",
+          "unavailable",
+          `${agentFor("r1")} is still starting: its output has not settled`,
+        );
+        yield* interrupted("r1", suspended("r1"), {
+          patience: { firstMs: 10, maxMs: 20, forMs: 100 },
+        });
+
+        expect(yield* statusNow("r1")).toBe("suspended");
+        const cause = yield* controlOf(PARK_CAUSE, "r1");
+        expect(cause).toBe("agent-not-ready");
+        expect(parkOf("agent-not-ready").kind).toBe("rechecks");
+        expect(yield* controlOf(PARKED, "r1")).toMatch(
+          /unavailable held for \d+s over \d+ attempts/,
+        );
+        const parkedSteps = yield* steps("r1");
+        expect(Arr.map(parkedSteps, (one) => one.state)).toEqual(["failed"]);
+        const refusedSends = sent(yield* rig.calls(), "Your task for this step");
+        expect(refusedSends).toBeGreaterThan(1);
+
+        core.restore("terminal.send");
+        const result = yield* releasedInto("r1");
+        expect(result._tag === "Success" && result.success.note).toBe("settled");
+        expect(sent(yield* rig.calls(), "Your task for this step")).toBe(refusedSends + 1);
+        const resumedSteps = yield* steps("r1");
+        expect(Arr.map(resumedSteps, (one) => [one.id, one.state])).toEqual([
+          [parkedSteps[0]!.id, "acknowledged"],
+        ]);
       }),
     ));
 
@@ -7861,6 +7899,24 @@ export const register = (share: number) => {
         expect(again.delivered).toBe(false);
         expect(again.detail).toContain("unknown");
         expect(prompts(yield* rig.calls())).not.toContain("keep this once");
+      }),
+    ));
+
+  test("a steer addressed to nobody the run launched names the agents it has, and does not call them gone", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+        yield* session(started("r1"));
+        const told = yield* session(
+          Agents.pipe(
+            Effect.flatMap((agents) =>
+              agents.steer({ runId: "r1", text: "hello", request: "steer-nobody", to: "nobody" }),
+            ),
+          ),
+        );
+        expect(told).toMatchObject({ agent: "", delivered: false });
+        expect(told.detail).toMatch(/its agents are r1-\S+ \(reviewer\)/);
+        expect(told.gone).toBeUndefined();
       }),
     ));
 
