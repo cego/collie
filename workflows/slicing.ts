@@ -761,6 +761,7 @@ export const slicePath = (ask: {
           yield* host.parked(
             runId,
             `not integrated: ${pipe(done.reason, Str.replace(/\.+$/, ""))}. Resume ${runId} once it can be read.`,
+            done.cause,
           );
           return yield* Workflow.suspend(yield* WorkflowInstance);
         }),

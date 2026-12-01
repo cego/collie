@@ -577,6 +577,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly sha: string;
     readonly files: ReadonlyArray<string>;
     readonly reason: string;
+    readonly cause?: "remote-unavailable";
   }
   export const IntegrationSchema: Schema.Codec<Integration, unknown, never, never>;
 

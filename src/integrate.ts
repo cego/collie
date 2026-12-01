@@ -15,6 +15,7 @@ export const IntegrationSchema = Schema.Struct({
   sha: Schema.String,
   files: Schema.Array(Schema.String),
   reason: Schema.String,
+  cause: Schema.optionalKey(Schema.Literal("remote-unavailable")),
 });
 export type Integration = typeof IntegrationSchema.Type;
 
@@ -51,6 +52,7 @@ export const integrateDefault = (
           status: "unavailable",
           branch,
           reason: `could not fetch ${branch} from origin: ${whatItSaid(fetched)}`,
+          cause: "remote-unavailable",
         } satisfies Integration;
       }
     }
