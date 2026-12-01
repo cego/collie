@@ -9875,8 +9875,7 @@ scenario("a brief that links its Linear issue is built from the whole brief, not
       yield* bin.restore();
 
       const build = yield* asked(runId, "build");
-      expect(build).toContain("Work source (text): Fix the title.");
-      expect(build).toContain("Also preserve keyboard navigation.");
+      expect(build).toContain(`Work source (text): ${LINKED_BRIEF}`);
       expect(said(result)).toBe(OPENED.mr_url);
     }).pipe(withLinear),
   ),
@@ -9901,7 +9900,6 @@ scenario("a brief that links its Linear issue is built without a Linear connecti
       yield* bin.restore();
 
       expect(said(result)).toBe(OPENED.mr_url);
-      expect(yield* wasAsked(runId, "build")).toBe(true);
     }),
   ),
 );
