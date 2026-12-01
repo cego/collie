@@ -179,7 +179,9 @@ with pending messages. The agents log records the eventual submission.
 
 Queued acceptance does not claim observation. A submitted or uncertain delivery is never
 automatically sent again, including after a harness switch. An uncertain result names the
-delivery to reconcile. Interrupts still require their own proven capability.
+delivery to reconcile. A queued message is one message to its Run, whichever terminal its
+agent is on: reconciled `sent` on any of them, it is settled and sent nowhere again, even
+to a terminal that replaced the one it went to; reconciled `not-sent`, it is sent once more. Interrupts still require their own proven capability.
 
 A steer, chat's `deliver` and a correction that name no agent reach the
 agent whose step is active — its newest launch has no Output yet — and with none active,

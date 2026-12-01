@@ -241,6 +241,7 @@ import {
   newestById,
   readLedger,
   SENT_STATES,
+  reconciledSent,
   toldLine,
 } from "./steering";
 import { rememberUnsettled } from "./park-recheck";
@@ -4639,21 +4640,22 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               (one) =>
                 one.cause.kind === "steer" &&
                 one.cause.ref === options.request &&
-                !Arr.contains(["failed", "superseded"], one.state),
+                (reconciledSent(one) || !Arr.contains(["failed", "superseded"], one.state)),
             ),
           );
           if (previous !== undefined) {
-            const result = SENT_STATES.has(previous.state)
-              ? receipt(previous.agent, {
-                  id: previous.id,
-                  observed:
-                    previous.state === "acknowledged" ? "taken when it was first sent" : null,
-                })
-              : {
-                  agent: previous.agent,
-                  delivered: false,
-                  detail: `${previous.id} is ${previous.state}; reconcile before resending`,
-                };
+            const result =
+              SENT_STATES.has(previous.state) || reconciledSent(previous)
+                ? receipt(previous.agent, {
+                    id: previous.id,
+                    observed:
+                      previous.state === "acknowledged" ? "taken when it was first sent" : null,
+                  })
+                : {
+                    agent: previous.agent,
+                    delivered: false,
+                    detail: `${previous.id} is ${previous.state}; reconcile before resending`,
+                  };
             yield* keepQueued(dirFor(options.runId), { ...pending, result }).pipe(Effect.orDie);
             return result;
           }

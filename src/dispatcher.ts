@@ -16,7 +16,9 @@ import {
   deferralsOf,
   isUnobserved,
   newestById,
+  reconciledSent,
   deliveriesAbout,
+  deliveriesOf,
   readLedger,
   readLedgerWhole,
   settleStaleReservations,
@@ -398,7 +400,22 @@ const send = Effect.fn("Dispatcher.send")(function* (
   }
   const line = deliveryOf(entry, terminalId, text, draft, at, "reserved");
   const id = line.id;
-  const inFlight = blocked(yield* deliveriesAbout(terminalId, key), key, id);
+  // WARNING: a steer is one message to its Run, so its settlement on any terminal counts, including one it was replaced from.
+  const about =
+    draft.cause.kind === "steer"
+      ? Arr.filter(yield* deliveriesOf(draft.run), (one) => one.causal_key === key)
+      : yield* deliveriesAbout(terminalId, key);
+  const sentBefore = Arr.findFirst(about, reconciledSent);
+  if (Option.isSome(sentBefore)) {
+    yield* deps.log(
+      `not sent to ${entry.agent}: delivery ${sentBefore.value.id} was reconciled as sent`,
+    );
+    return {
+      ...refuse(sentBefore.value.id, "blocked", `${sentBefore.value.id} was reconciled as sent`),
+      held: sentBefore.value.state,
+    };
+  }
+  const inFlight = blocked(about, key, id);
   if (inFlight) {
     yield* deps.log(
       `not sent to ${entry.agent}: ${inFlight.state} delivery ${inFlight.id} is already about this work`,

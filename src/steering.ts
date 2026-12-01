@@ -413,6 +413,10 @@ export const isUnobserved = (delivery: Delivery) =>
     ),
   ) === true;
 
+export const reconciledSent = (delivery: Delivery) =>
+  delivery.state === "superseded" &&
+  pipe_(delivery.note ?? "", Str.startsWith("reconciled as sent"));
+
 export const isSettledDelivery = (delivery: Delivery) =>
   delivery.state !== "reserved" &&
   delivery.state !== "deferred" &&
