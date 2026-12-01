@@ -245,7 +245,7 @@ import { budgetPath, herdOf, humanSubmits, machineHerd } from "./steering";
 import { hostDatabase, recordsLayer } from "./records";
 import type { Records } from "./records";
 import { ModuleRevisions, RevisionRows, onSyncedRevisions } from "./module-revisions";
-import { addressOf, PARKED, RunRecords } from "./run-records";
+import { addressOf, RunRecords } from "./run-records";
 import { featuresOf, recordFeatures } from "./run-features";
 import { Steered } from "./delivery-queue";
 import type { JudgementDeps } from "./drift";
@@ -3603,7 +3603,7 @@ export const forgetExecution = (name: string, execution: string) =>
 const HAND_OVER_TIMEOUT = "30 seconds";
 
 export { HOLD, STOP };
-export { PARKED };
+export const PARKED = "parked";
 // WARNING: read only beside PARKED; the host clears both together.
 export const PARK_CAUSE = "park-cause";
 const PARK_INFO = "park-info";

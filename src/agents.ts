@@ -245,7 +245,7 @@ import {
 } from "./steering";
 import { rememberUnsettled } from "./park-recheck";
 import type { Records } from "./records";
-import { PARKED, RELAUNCH, RunRecords } from "./run-records";
+import { RELAUNCH, RunRecords } from "./run-records";
 import { malformedIn, mentionedSkills, renderTemplate, skillMention, skillsIn } from "./template";
 import {
   quietSkills,
@@ -2963,9 +2963,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           yield* Deferred.await(back);
           return yield* launch(ask, false, note);
         }
-        if (live === undefined) {
-          yield* stillRefused(ask, agent);
-        }
+        yield* stillRefused(ask, null);
         if (alive) {
           yield* stepGoneOut(agent);
         }
@@ -3842,7 +3840,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     under(RunRecords.use((records) => records.setControl(RELAUNCH, runId, text, agent)));
 
   const comingBack = new Map<string, Deferred.Deferred<void>>();
-  const refusedStarts = new Map<string, { readonly reason: string; parked: boolean }>();
+  const refusedStarts = new Map<string, { readonly runId: string; readonly reason: string }>();
   const relaunched = new Map<string, { readonly terminal: string; readonly exits: number }>();
   const turnBegun = new Set<string>();
   const resuming = Semaphore.makeUnsafe(1);
@@ -3938,13 +3936,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               .pipe(Effect.orElseSucceed(() => null));
       const lived = end?.livedMs ?? null;
       const exits =
-        last === undefined
-          ? 0
-          : lived === null
-            ? last.exits
-            : lived <= QUICK_EXIT_MS
-              ? last.exits + 1
-              : 0;
+        last === undefined ? 0 : lived !== null && lived <= QUICK_EXIT_MS ? last.exits + 1 : 0;
       if (exits >= QUICK_EXITS) {
         relaunched.delete(agent);
         yield* host.herdr.untrackEnds(agent);
@@ -3960,7 +3952,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           : adapter.id === "pi" || adapter.id === "claude"
             ? { id: yield* (yield* SecureRandom.SecureRandom).uuidV4(), resumed: false }
             : null;
-      yield* host.herdr.trackEnds(agent).pipe(Effect.ignore);
+      yield* host.herdr.trackEnds(agent, QUICK_EXIT_MS).pipe(Effect.ignore);
       const opened = yield* Effect.uninterruptible(
         start(ask, agent, listed, atLaunch ? step : null, session),
       );
@@ -4108,10 +4100,8 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
                     Effect.catch((cause) =>
                       Effect.gen(function* () {
                         if (isParked(cause)) {
-                          const refusal = { reason: cause.reason, parked: false };
-                          refusedStarts.set(agent, refusal);
+                          refusedStarts.set(agent, { runId, reason: cause.reason });
                           yield* run.park(cause.reason);
-                          refusal.parked = (yield* parkedWith(runId)) === cause.reason;
                         }
                       }).pipe(
                         Effect.andThen(
@@ -4135,23 +4125,16 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         .pipe(withRecoveryGate(runId)),
     );
 
-  const parkedWith = (runId: string) =>
-    RunRecords.use((records) => records.control(PARKED, runId)).pipe(
-      Effect.orElseSucceed(() => null),
-    );
-  // WARNING: a refusal whose park was seen and has since cleared was resumed past, so it no longer holds.
-  const stillRefused = (ask: AgentAsk, agent: string) =>
+  const stillRefused = (ask: Pick<AgentAsk, "runId" | "operation">, agent: string | null) =>
     Effect.gen(function* () {
-      const refused = refusedStarts.get(agent);
-      if (refused === undefined) {
-        return;
+      for (const [refusedAgent, refused] of refusedStarts) {
+        if (refused.runId !== ask.runId || (agent !== null && agent !== refusedAgent)) {
+          continue;
+        }
+        refusedStarts.delete(refusedAgent);
+        yield* setStarted(ask.runId, refusedAgent, null);
+        return yield* new AgentParked({ operation: ask.operation, reason: refused.reason });
       }
-      refusedStarts.delete(agent);
-      if (refused.parked && (yield* parkedWith(ask.runId)) !== refused.reason) {
-        return;
-      }
-      yield* setStarted(ask.runId, agent, null);
-      return yield* new AgentParked({ operation: ask.operation, reason: refused.reason });
     });
 
   const uncertainStep = (ask: AgentAsk, agent: string) =>
@@ -4227,7 +4210,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           return false;
         }
         const agent = yield* nameFor(ask);
-        yield* stillRefused(ask, agent);
+        yield* stillRefused(ask, null);
         const lost = yield* lostServer(compactionDeps(host, ask.runId), agent);
         if (onlyDeadServer && lost === null) {
           return false;
@@ -4534,6 +4517,11 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         const stopped: Array<string> = [];
         const left: Array<string> = [];
         const launchedBefore = new Set(Arr.map(yield* launchesOf(runId), (one) => one.agent));
+        for (const name of launchedBefore) {
+          relaunched.delete(name);
+          refusedStarts.delete(name);
+          yield* host.herdr.untrackEnds(name);
+        }
         const found = yield* serversOfRun(host.env.stateDir, `${dirFor(runId)}/agents.log`).pipe(
           Effect.catch((cause) =>
             Effect.succeed({
@@ -5044,7 +5032,9 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       Effect.tap(collect(...args), (text) =>
         text === null
           ? Effect.void
-          : under(RunRecords.use((records) => records.touch(args[0].runId))),
+          : under(RunRecords.use((records) => records.touch(args[0].runId))).pipe(
+              Effect.andThen(under(stillRefused(args[0], null))),
+            ),
       ),
     peekOutput: (launched) =>
       under(

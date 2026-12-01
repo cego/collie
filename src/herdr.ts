@@ -161,12 +161,25 @@ const coreAgent: (terminal: HcTerminal) => AgentInfo = (terminal) => ({
   foregroundCwd: terminal.foreground?.cwd ?? null,
 });
 
-// WARNING: core may remove a terminal before its end is read, so a tracked name keeps its terminals' ends until it is tracked anew.
-const trackedEnds = new Map<string, Map<string, HcTerminal>>();
-const keepEnd = (terminal: HcTerminal | undefined) => {
-  const ends = trackedEnds.get(terminal?.name ?? "");
-  if (terminal !== undefined && ends !== undefined && terminal.state === "finished") {
-    ends.set(terminal.address, terminal);
+const livedOf = (terminal: HcTerminal) =>
+  terminal.finished_ms === null || terminal.finished_ms === undefined
+    ? null
+    : terminal.finished_ms - terminal.created_ms;
+// WARNING: core may remove a terminal before its end is read, so a tracked name keeps its quick ends until it is tracked anew or ends past the window.
+const trackedEnds = new Map<
+  string,
+  { readonly withinMs: number; readonly ends: Map<string, HcTerminal> }
+>();
+const keepEnd = (terminal: HcTerminal | undefined, ending = false) => {
+  const tracked = trackedEnds.get(terminal?.name ?? "");
+  if (terminal === undefined || tracked === undefined || terminal.state !== "finished") {
+    return;
+  }
+  const lived = livedOf(terminal);
+  if (lived !== null && lived <= tracked.withinMs) {
+    tracked.ends.set(terminal.address, terminal);
+  } else if (ending) {
+    trackedEnds.delete(terminal.name ?? "");
   }
 };
 
@@ -195,7 +208,7 @@ const watched = (socket: string) =>
             keepEnd(terminal);
           }
         } else if (note.method === "event" && note.params.type === "finished") {
-          keepEnd(view.current.terminals.get(note.params.terminal ?? ""));
+          keepEnd(view.current.terminals.get(note.params.terminal ?? ""), true);
         }
       }
     }).pipe(
@@ -285,12 +298,12 @@ export class Herdr {
     return returned;
   }
 
-  trackEnds(name: string) {
+  trackEnds(name: string, withinMs: number) {
     const returned: HerdrEffect<void> = this.onCore((socket) =>
       Effect.andThen(
         watched(socket),
         Effect.sync(() => {
-          trackedEnds.set(name, new Map());
+          trackedEnds.set(name, { withinMs, ends: new Map() });
         }),
       ),
     );
@@ -309,16 +322,19 @@ export class Herdr {
       readonly livedMs: number | null;
     } | null> = this.onCore((socket) =>
       Effect.gen(function* () {
-        const kept = Effect.sync(() => trackedEnds.get(name)?.get(address));
+        const kept = Effect.sync(() => ({
+          end: trackedEnds.get(name)?.ends.get(address),
+          tracked: trackedEnds.has(name),
+        }));
         // WARNING: recovery hears of an end on its own subscription, which can run ahead of this watcher's.
         const terminal =
           (yield* kept.pipe(
             Effect.repeat({
-              until: (end) => end !== undefined,
+              until: ({ end, tracked }) => end !== undefined || !tracked,
               times: 100,
               schedule: Schedule.spaced("50 millis"),
             }),
-          )) ??
+          )).end ??
           (yield* coreCall(socket, "terminal.get", { terminal: address }).pipe(
             Effect.orElseSucceed(() => null),
           ));
@@ -327,10 +343,7 @@ export class Herdr {
         }
         return {
           exitCode: terminal.exit_code ?? null,
-          livedMs:
-            terminal.finished_ms === null || terminal.finished_ms === undefined
-              ? null
-              : terminal.finished_ms - terminal.created_ms,
+          livedMs: livedOf(terminal),
         };
       }),
     );

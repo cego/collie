@@ -1396,7 +1396,7 @@ test("an agent ended while core's recovery is starting it again stays ended", ()
   ));
 
 const lostThenExiting = (
-  lives: ReadonlyArray<{ readonly ms: number; readonly code: number }>,
+  lives: ReadonlyArray<{ readonly ms: number | null; readonly code: number }>,
   workingAfter: "pi" | null = null,
 ) =>
   Effect.gen(function* () {
@@ -1451,7 +1451,24 @@ const lostThenExiting = (
           () => Effect.all({ why: parked(), launches: relaunches() }),
           ({ why, launches }) => exitsAtOnce(why) || launches.length > atLastExit,
         );
-        return { why: settled.why, startedAfter: settled.launches.length - atLastExit };
+        if (workingAfter === null) {
+          return { why: settled.why, startedAfter: settled.launches.length - atLastExit };
+        }
+        const fs = yield* FileSystem.FileSystem;
+        const working = Option.getOrThrow(
+          Arr.findLast(yield* readLaunches(runId), (one) => one.operation === workingAfter),
+        );
+        yield* fs.writeFileString(working.output, '{"verdict":"reviewed"}');
+        const registry = yield* Registry;
+        const afterWorking = yield* until(
+          () => registry.view(runId),
+          (view) => ["complete", "failed", "suspended"].includes(view?.status.status ?? ""),
+        );
+        return {
+          why: yield* parked(),
+          startedAfter: settled.launches.length - atLastExit,
+          afterWorking: afterWorking?.status.status,
+        };
       }),
     );
     return { agent, exitsAtOnce, ...outcome };
@@ -1475,7 +1492,7 @@ test("an agent that exits at once on each of 3 starts after core lost it is not 
 test("an agent whose Step is done and that exits at once on each of 3 starts parks its Run while another agent's Step is out", () =>
   runEffect(
     Effect.gen(function* () {
-      const { agent, why, startedAfter } = yield* lostThenExiting(
+      const { agent, why, startedAfter, afterWorking } = yield* lostThenExiting(
         [
           { ms: 0, code: 11 },
           { ms: 10_000, code: 22 },
@@ -1483,6 +1500,7 @@ test("an agent whose Step is done and that exits at once on each of 3 starts par
         ],
         "pi",
       );
+      expect(afterWorking).toBe("suspended");
       expect(startedAfter).toBe(0);
       expect(why).toContain(agent);
       expect(why).toContain("exited at once on each of its last 3 starts");
@@ -1498,6 +1516,20 @@ test("a start that lives past the quick-exit window resets the count of immediat
         { ms: 0, code: 1 },
         { ms: 11_000, code: 1 },
         { ms: 0, code: 1 },
+        { ms: 0, code: 1 },
+      ]);
+      expect(startedAfter).toBe(1);
+      expect(exitsAtOnce(why)).toBe(false);
+    }),
+  ));
+
+test("an end core reports without a lifetime breaks the run of immediate exits", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { why, exitsAtOnce, startedAfter } = yield* lostThenExiting([
+        { ms: 0, code: 1 },
+        { ms: 0, code: 1 },
+        { ms: null, code: 1 },
         { ms: 0, code: 1 },
       ]);
       expect(startedAfter).toBe(1);

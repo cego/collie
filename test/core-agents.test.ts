@@ -717,7 +717,7 @@ test("core's end of a tracked agent's terminal keeps its exit code after core re
     Effect.gen(function* () {
       const core = yield* rig.startCore();
       const herdr = new Herdr(rig.pluginEnv());
-      yield* herdr.trackEnds("quick");
+      yield* herdr.trackEnds("quick", 10_000);
       const address = yield* herdr.agentLaunch({
         name: "quick",
         argv: ["sh"],
@@ -742,7 +742,7 @@ test("core's end of a tracked agent's terminal keeps its exit code after core re
       });
       yield* core.exit("other", 1);
       yield* core.remove("other");
-      yield* herdr.trackEnds("probe");
+      yield* herdr.trackEnds("probe", 10_000);
       const probe = yield* herdr.agentLaunch({
         name: "probe",
         argv: ["sh"],
@@ -750,11 +750,30 @@ test("core's end of a tracked agent's terminal keeps its exit code after core re
         env: {},
         labels: {},
       });
-      yield* core.exit("probe", 0);
+      yield* core.exit("probe", 0, 0);
       yield* until(
         () => herdr.terminalEnd("probe", probe),
         (end) => end !== null,
       );
       expect(yield* herdr.terminalEnd("other", other)).toBeNull();
+    }),
+  ));
+
+test("a tracked agent's terminal that ends past the window is not kept once core removes it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      const herdr = new Herdr(rig.pluginEnv());
+      yield* herdr.trackEnds("long", 10_000);
+      const address = yield* herdr.agentLaunch({
+        name: "long",
+        argv: ["sh"],
+        cwd: rig.projectDir,
+        env: {},
+        labels: {},
+      });
+      yield* core.exit("long", 5, 11_000);
+      yield* core.remove("long");
+      expect(yield* herdr.terminalEnd("long", address)).toBeNull();
     }),
   ));

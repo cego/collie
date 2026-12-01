@@ -66,7 +66,6 @@ export const LEGACY_CONTROLS: ReadonlyArray<string> = [
 export const NOTIFIED = "notified";
 export const AWAITED = "awaited";
 export const RELAUNCH = "relaunch";
-export const PARKED = "parked";
 export const RUNNING_CHECK = "running-check";
 
 export const addressOf = (dir: string) => {
