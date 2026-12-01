@@ -453,6 +453,16 @@ export const pinRun = Effect.fn("TaskContext.pinRun")(function* (input: {
   return (yield* TaskContext.use((context_) => context_.pinned(input.run))) ?? pin;
 });
 
+// WARNING: only what a human said after the Run's pin; the pin's briefing already carries the rest.
+export const taskNotes = (pin: TaskPin, posts: ReadonlyArray<TaskPost>) =>
+  Arr.filterMap(posts, (post) =>
+    (post.kind === "comment" || post.kind === "decision") &&
+    post.actor.kind === "human" &&
+    post.at > pin.at
+      ? Result.succeed(`${post.text} (${post.id})`)
+      : Result.failVoid,
+  );
+
 export const pinOf = (run: string) => TaskContext.use((context) => context.pinned(run));
 
 export const briefingFor = (pin: TaskPin) => pin.briefing;

@@ -82,6 +82,8 @@ import { readDrift } from "../src/drift";
 import { FixOutputSchema, SynthesisSchema } from "../src/output";
 import { HandOver, OutgoingFields, buildHandOver } from "../src/hand-over";
 import type { HandOverGiven } from "../src/hand-over";
+import { TaskContext } from "../src/task-context";
+import type { TaskPost } from "../src/task-context";
 import { readRunJournal, runJournal } from "../src/journal";
 import { appendVerification } from "../src/verify";
 import type { Verification } from "../src/verify";
@@ -4610,6 +4612,67 @@ export const register = (share: number) => {
         expect(prompt).toContain("## Hand-over (revision 1)");
         expect(count("01-schema.md")).toBe(1);
         expect(count("unit")).toBe(1);
+      }).pipe(Effect.scoped),
+    ));
+
+  test("a Slice's agent is handed the trimmed hand-over: accepted Slices, Checks, checkout and the human notes posted since the pin", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const head = yield* committed;
+        const post = (id: string, at: string, kind: TaskPost["actor"]["kind"], text: string) =>
+          TaskContext.use((context) =>
+            context.add({
+              task: "t1",
+              seq: Number(Str.slice(1)(id)),
+              id,
+              kind: "comment",
+              at,
+              actor: { by: kind === "human" ? "mk" : "builder", kind },
+              text,
+              source: null,
+              about: [],
+              question: false,
+            }),
+          );
+        yield* Effect.gen(function* () {
+          yield* TaskContext.use((context) =>
+            context.pin({
+              run: "r1",
+              task: "t1",
+              revision: 1,
+              at: "2026-11-20T09:00:00.000Z",
+              digest: "d",
+              briefing: "Refund once.",
+            }),
+          );
+          yield* post("p1", "2026-11-20T08:00:00.000Z", "human", "said before the pin");
+          yield* post("p2", "2026-11-20T10:00:00.000Z", "human", "keep the ledger row");
+          yield* post("p3", "2026-11-20T10:01:00.000Z", "agent", "an agent's own post");
+        }).pipe(Effect.provide(recordsAt(dir)));
+        handOverGiven = {
+          slice: true,
+          ticket: "02-cache.md",
+          accepted: ["01-schema.md: accepted at abc123"],
+          checks: ["unit"],
+          findings: [
+            { id: "r1-F2", status: "fixed", severity: "minor", title: "a typo in the log line" },
+          ],
+        };
+        yield* rig.queueOutputs([null, { verdict: "clean", note: "finished on codex" }]);
+        yield* Effect.forkScoped(runsOut(agentFor("r1")));
+        yield* handsOver();
+
+        const prompt = yield* successorPrompt();
+        expect(prompt).toContain("Refund once.");
+        expect(prompt).toContain("Accepted Slices:\n- 01-schema.md: accepted at abc123");
+        expect(prompt).toContain("Checks: unit.");
+        expect(prompt).toContain(`head ${pipe(head, Str.slice(0, 12))}`);
+        expect(prompt).toContain("Task notes:\n- keep the ledger row (p2)");
+        expect(prompt).not.toContain("said before the pin");
+        expect(prompt).not.toContain("an agent's own post");
+        expect(prompt).not.toContain("a typo in the log line");
+        expect(prompt).not.toContain("Its conversation is at");
+        expect(prompt).not.toContain("reports are in");
       }).pipe(Effect.scoped),
     ));
 
