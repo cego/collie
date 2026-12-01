@@ -11,9 +11,15 @@ import {
   agentWork,
   contentOf,
   identityProblem,
+  PlanOutputSchema,
+  ROUNDS,
+  criteriaIn,
+  findingsIn,
+  isSingleRepo,
   noProgress,
   orderedTicketsOf,
   owedLocally,
+  planReposOf,
   renderApproved,
   step,
   stepFailed,
@@ -35,6 +41,14 @@ export const building = step({
   role: "implementer",
 });
 
+export const planning = step({
+  id: "plan",
+  title: "Plan",
+  description: "The implementer writes the work into the Run's plan before any of it is built.",
+  kind: "agent",
+  role: "implementer",
+});
+
 const BUILDER = "build";
 const text = Schema.String;
 const content = contentOf(markdown);
@@ -45,8 +59,93 @@ const Told = {
   ticket: Schema.Struct({ file: text, title: text }),
 };
 const prompts = {
+  plan: content.template("plan", {
+    inputs: Told.inputs,
+    run: Told.run,
+    verify: text,
+    source: text,
+    refusal: text,
+  }),
   slice: content.template("slice", { ...Told, criteria: text, conflict: text, deciding: text }),
+  recovery: content.template("slice.recovery", {
+    ...Told,
+    criteria: text,
+    conflict: text,
+    deciding: text,
+    parent: text,
+  }),
   fix: content.template("slice.fix", { ...Told, round: text, failures: text }),
+};
+
+export const sectionOf = (
+  section: string,
+  input: { readonly inputs: { readonly plan: string }; readonly run: { readonly dir: string } },
+) =>
+  pipe(
+    content.sections.get(section) ?? "",
+    Str.replaceAll("{{inputs.plan}}", input.inputs.plan),
+    Str.replaceAll("{{run.dir}}", input.run.dir),
+  );
+
+export const inlinePlanRefusal = (
+  plan: string,
+  root: string,
+  source: { readonly kind: string; readonly value: string },
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const stated = source.kind === "text" ? criteriaIn(source.value) : [];
+    const read = yield* planReposOf(plan, root);
+    if (read.refusal !== null) {
+      return read.refusal.message;
+    }
+    const tickets = yield* orderedTicketsOf(plan);
+    if (tickets.length === 0) {
+      return `${plan}/issues/ holds no ticket`;
+    }
+    if (!isSingleRepo(read)) {
+      return "its tickets name more than this checkout: give every ticket **Repo:** .";
+    }
+    const owned = new Set(Arr.flatMap(tickets, (one) => one.criteria));
+    const unowned = Arr.dedupe(
+      Arr.filter(
+        [...criteriaIn(yield* fs.readFileString(`${plan}/SPEC.md`)), ...stated],
+        (one) => !owned.has(one),
+      ),
+    );
+    if (unowned.length > 0) {
+      return `these criteria of SPEC.md or the work you were given are no ticket's: ${Arr.join(unowned, "; ")}. Copy each, word for word, into the ticket that answers it`;
+    }
+    if (source.kind !== "review") {
+      return null;
+    }
+    const texts = yield* Effect.forEach(tickets, (one) =>
+      fs.readFileString(`${plan}/issues/${one.file}`),
+    );
+    const dropped = Arr.filter(
+      yield* findingsIn(source.value),
+      (one) =>
+        one.status !== "fixed" &&
+        one.status !== "obsolete" &&
+        !Arr.some(texts, Str.includes(one.title)),
+    );
+    return dropped.length === 0
+      ? null
+      : `these findings of the review are no ticket's: ${Arr.join(
+          Arr.map(dropped, (one) => one.title),
+          "; ",
+        )}. Name each, word for word, in the ticket that fixes it`;
+  }).pipe(Effect.catch((cause) => Effect.succeed(`${plan} cannot be read: ${cause.message}`)));
+
+const RECOVERY: Slice = {
+  file: "recovery",
+  number: "",
+  title: "the follow-up",
+  blockedBy: [],
+  checks: [],
+  criteria: [],
+  benchmark: null,
+  prerequisites: [],
 };
 
 const SliceBuilt = Schema.Struct({
@@ -111,15 +210,17 @@ export const slicePath = (ask: {
   Effect.gen(function* () {
     const host = yield* Host;
     const runId = (yield* Run).id;
-    const { place, source } = ask;
+    const { place } = ask;
+    let source = ask.source;
     const cwd = place.cwd;
-    if (source.kind !== "plan-dir" || (ask.recovery ?? "") !== "") {
-      return yield* new WorkflowError({
-        reason:
-          "The Slice path builds only a plan directory so far. Set slice_path to off, then start the Run again.",
-      });
-    }
-    const told = {
+    // WARNING: an empty Input is one left out, so an empty recovery is new work.
+    const recovers = ask.recovery === "" ? undefined : ask.recovery;
+    const planned = source.kind !== "plan-dir" && recovers === undefined;
+    const parent =
+      recovers === undefined
+        ? ""
+        : (yield* host.place(Str.split(recovers, "/").at(-1) ?? recovers)).dir;
+    let told = {
       inputs: {
         plan: source.value,
         plan_kind: source.kind,
@@ -146,8 +247,59 @@ export const slicePath = (ask: {
         }),
       });
 
+    const planFirst = Effect.gen(function* () {
+      const planDir = `${place.dir}/plan`;
+      let refusal = "";
+      let last = "";
+      let tries = 0;
+      for (let n = 1; ; n++) {
+        const operation = n === 1 ? "plan" : `plan-${n}`;
+        yield* agentWork({
+          operation,
+          agent: BUILDER,
+          role: "implementer",
+          repairs: "until-no-progress",
+          instructions: prompts.plan,
+          input: {
+            ...told,
+            verify: yield* checksNow,
+            source: sectionOf(`plan.${source.kind}`, told),
+            refusal,
+          },
+          output: PlanOutputSchema,
+        });
+        const refused = yield* Activity.make({
+          name: `${operation}.check`,
+          success: Schema.NullOr(Schema.String),
+          execute: inlinePlanRefusal(planDir, cwd, source),
+        });
+        if (refused === null) {
+          return { kind: "plan-dir", value: planDir };
+        }
+        tries += 1;
+        if (refused === last || tries >= ROUNDS) {
+          yield* parks(
+            operation,
+            `the plan at ${planDir} cannot be built: ${refused}`,
+            "no-progress",
+          );
+          [last, tries] = ["", 0];
+        } else {
+          last = refused;
+        }
+        refusal = `The plan you wrote cannot be built: ${pipe(refused, Str.replace(/\.+$/, ""))}. Correct it in place.`;
+      }
+    });
+    if (planned) {
+      source = yield* planning(planFirst);
+      told = { ...told, inputs: { ...told.inputs, plan: source.value, plan_kind: source.kind } };
+    }
+
     let readings = 0;
     const ticketsNow = Effect.suspend(() => {
+      if (recovers !== undefined) {
+        return Effect.succeed([RECOVERY]);
+      }
       readings += 1;
       return Activity.make({
         name: `tickets.${readings}`,
@@ -345,8 +497,9 @@ export const slicePath = (ask: {
         const first = {
           ...doing,
           operation: ticket.file,
-          instructions: prompts.slice,
+          instructions: recovers === undefined ? prompts.slice : prompts.recovery,
           input: {
+            parent,
             ...told,
             ...about,
             verify: yield* checksNow,
@@ -364,17 +517,19 @@ export const slicePath = (ask: {
                 : ` and on the Task, where the agents that build it read it: \`collie_do\` with \`{"kind":"task_decision","task":"${place.task}","text":"<the assumption>"}\``,
           },
         };
+        const handOver = {
+          slice: true,
+          ticket: ticket.file,
+          accepted: [...accepted],
+          checks: ticket.checks,
+        } as const;
+        // WARNING: the agent that planned builds Slice 1; a plan written elsewhere goes to a fresh agent with the Hand-over.
         let built = yield* holder === null
-          ? agentWork(first)
+          ? agentWork(planned ? first : { ...first, handOver })
           : agentWork({
               ...first,
               takesOver: { agent: holder.agent, why: `finished ${holder.last}` },
-              handOver: {
-                slice: true,
-                ticket: ticket.file,
-                accepted: [...accepted],
-                checks: ticket.checks,
-              },
+              handOver,
             });
         let last = ticket.file;
         let rounds: Array<Round> = [];

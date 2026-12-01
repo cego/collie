@@ -5515,7 +5515,9 @@ scenario(
           ["02-second.md", second],
         ]);
         expect(yield* quietBefore(runId, build, second)).toBe(true);
-        expect(yield* asked(runId, "01-first.md")).not.toContain("## Hand-over");
+        expect(yield* asked(runId, "01-first.md")).toContain(
+          `You start 01-first.md (ticket 01-first.md) of ${runId}; no agent of this Run came before you.`,
+        );
         const handed = yield* asked(runId, "02-second.md");
         expect(handed).toContain("## Hand-over (revision 1)");
         expect(handed).toContain("Accepted Slices:\n- 01-first.md — made the first");
@@ -9407,6 +9409,69 @@ scenario(
         expect(operations).toContain("02-second.md");
       }),
     ),
+);
+
+scenario(
+  "slice path: words are planned on build, and the agent that planned them builds Slice 1",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-words";
+        const bin = yield* onSlices(runId);
+        yield* rig.queueOutputs([
+          plannedAs(runId, [
+            { file: "01-first.md", title: "the first one", blockedBy: "None" },
+            { file: "02-second.md", title: "the second one", blockedBy: "01" },
+          ]),
+          slicedAs("made the first"),
+          slicedAs("made the second"),
+        ]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan: "Count the registries, then merge them.", ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(
+          "2 Slice(s) accepted:\n- 01-first.md — made the first\n- 02-second.md — made the second",
+        );
+        const build = agentName(runId, "build", null, 1);
+        expect(yield* implementedOn(runId)).toEqual([
+          ["plan", build],
+          ["01-first.md", build],
+          ["02-second.md", agentName(runId, "build-02-second", null, 1)],
+        ]);
+        expect(yield* asked(runId, "plan")).toContain("The work in the human's own words.");
+        const first = yield* asked(runId, "01-first.md");
+        expect(first).toContain(`${runDir(dir, runId)}/plan/issues/01-first.md`);
+        expect(first).not.toContain("## Hand-over");
+      }),
+    ),
+);
+
+scenario("slice path: a follow-up builds one Slice, named recovery, on a fresh agent", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runId = "r-slices-followup";
+      const bin = yield* onSlices(runId);
+      yield* rig.queueOutputs([slicedAs("finished the registries")]);
+      const result = yield* ran({
+        entry: shipped("implement"),
+        runId,
+        input: { plan: "Count the registries.", recovery: "r-slices-parent", ...FINISH },
+      });
+      yield* bin.restore();
+
+      expect(said(result)).toBe("1 Slice(s) accepted:\n- recovery — finished the registries");
+      expect(yield* implementedOn(runId)).toEqual([
+        ["recovery", agentName(runId, "build", null, 1)],
+      ]);
+      const built = yield* asked(runId, "recovery");
+      expect(built).toContain(`follows up the Run at \`${runDir(dir, "r-slices-parent")}\``);
+      expect(built).toContain(`You start recovery (ticket recovery) of ${runId}`);
+    }),
+  ),
 );
 
 scenario(

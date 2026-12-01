@@ -415,7 +415,7 @@ verifications above are the gate's and never a ticket's criterion.
 
 Work that is one piece is one ticket, which you then build in one pass. Cut more only
 where each piece can be built, reviewed and committed before the next starts: once this
-step is done, Collie hands you the tickets one at a time, in the order their `Blocked by`
+step is done, Collie hands the tickets out one at a time, in the order their `Blocked by`
 lines allow.
 
 {{refusal}}
@@ -480,6 +480,37 @@ branch: none of them is someone else's to fix. Run what you touched through
 changes nothing a failure points at stops the Run for the human.
 
 Then write your Output as before: `changed`, `fixed_on_the_way`, `assumed` and the
+`head` you pushed.
+
+## slice.recovery
+
+This Run follows up the Run at `{{parent}}`, and its work is already on this branch. Finish
+it in one Slice: build what the work source above still asks for, and fix what is wrong in
+what that Run left. Its open findings are in `{{parent}}/findings.json` and its plan in
+`{{parent}}/plan`, where they exist; `git log` shows what it built.
+
+{{conflict}}
+
+Where the list of verifications at the top says no check is named, name them before you
+change anything: the commands that prove work in this repository, from what it says
+proves its work — `package.json` scripts, a Makefile, the CI config — each with
+`collie run intent verification {{run.id}} --name <name> [--cwd <dir>] -- <command>`.
+
+This checkout is on the branch this Run builds: never create or switch a branch. Install
+the project's dependencies before you run its tests for the first time, and run what you
+touched through `collie verify -- <command>`.
+
+A `collie verify` you started in the background is reported to you when it ends, so you may end your turn waiting on it. Never end a turn waiting on any other background job.
+
+Fix whatever you meet on the way, including a check that already failed before this
+branch: the Slice is accepted only when every check above passes on the head you pushed,
+and nobody else is coming to fix it. Where the work does not settle something, decide,
+carry on, and record the assumption under `assumed` in your Output{{deciding}}.
+
+Commit to this branch, then push: `collie run publish {{run.id}} --push-only --skip-ci --request-id <request>`.
+On a text refusal, reword your own unpushed commits and retry with a new request id.
+
+Then write your Output: `changed` in one line, `fixed_on_the_way`, `assumed`, and the
 `head` you pushed.
 
 ## review.pipeline

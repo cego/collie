@@ -1047,7 +1047,10 @@ export const agentWork: <
         }
         return launched;
       });
-    const handOverFrom = (outgoing: Launched, transcript: string | null) =>
+    const handOverFrom = (
+      outgoing: Pick<Launched, "agent" | "sequence">,
+      transcript: string | null,
+    ) =>
       Effect.gen(function* () {
         const evidence = yield* host.evidence(runId, work.cwd);
         return yield* agents.handOver({
@@ -1115,7 +1118,32 @@ export const agentWork: <
             }),
           });
     let current: Launched;
-    if (predecessor === null || takingOver === undefined) {
+    // WARNING: sequence 0 says no agent of this Run came before this one.
+    const starter = { agent: work.agent ?? work.operation, sequence: 0 };
+    const starting =
+      takingOver === undefined && given.handOver?.slice === true
+        ? yield* Activity.make({
+            name: `${work.operation}.hand-over`,
+            success: HandOver,
+            execute: handOverFrom(starter, null),
+          })
+        : null;
+    if (starting !== null) {
+      current = yield* Activity.make({
+        name: `${work.operation}.launch`,
+        success: Launched,
+        error: AgentUncertain,
+        execute: Effect.gen(function* () {
+          ask.prompt = yield* dispatching(
+            starting,
+            handOverFrom(starter, null),
+            starter.agent,
+            "it starts",
+          );
+          return yield* launching(ask);
+        }),
+      });
+    } else if (predecessor === null || takingOver === undefined) {
       current = yield* Activity.make({
         name: `${work.operation}.launch`,
         success: Launched,

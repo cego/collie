@@ -29,7 +29,6 @@ import {
   PlanOutputSchema,
   defineWorkflow,
   evidenceRoots,
-  findingsIn,
   formatFindings,
   identityProblem,
   isBlocking,
@@ -65,7 +64,7 @@ import { measuredBy } from "./measuring.ts";
 import { IMPLEMENTER, REVIEWER, ROUNDS, rally, reviewPass, reviewRound } from "./reviewing.ts";
 import type { Rallied } from "./reviewing.ts";
 import { Tree, deliver, gate, mergeRequest } from "./delivering.ts";
-import { building, slicePath } from "./slicing.ts";
+import { building, inlinePlanRefusal, planning, sectionOf, slicePath } from "./slicing.ts";
 
 const content = contentOf(markdown);
 const text = Schema.String;
@@ -77,63 +76,6 @@ const Implementing = Schema.Struct({
   run: Schema.Struct({ dir: text, id: text }),
   verify: text,
 });
-
-const sectionOf = (section: string, input: typeof Implementing.Type) =>
-  pipe_(
-    content.sections.get(section) ?? "",
-    Str.replaceAll("{{inputs.plan}}", input.inputs.plan),
-    Str.replaceAll("{{run.dir}}", input.run.dir),
-  );
-
-const inlinePlanRefusal = (
-  plan: string,
-  root: string,
-  source: { readonly kind: string; readonly value: string },
-) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const stated = source.kind === "text" ? criteriaIn(source.value) : [];
-    const read = yield* planReposOf(plan, root);
-    if (read.refusal !== null) {
-      return read.refusal.message;
-    }
-    const tickets = yield* orderedTicketsOf(plan);
-    if (tickets.length === 0) {
-      return `${plan}/issues/ holds no ticket`;
-    }
-    if (!isSingleRepo(read)) {
-      return "its tickets name more than this checkout: give every ticket **Repo:** .";
-    }
-    const owned = new Set(Arr.flatMap(tickets, (one) => one.criteria));
-    const unowned = Arr.dedupe(
-      Arr.filter(
-        [...criteriaIn(yield* fs.readFileString(`${plan}/SPEC.md`)), ...stated],
-        (one) => !owned.has(one),
-      ),
-    );
-    if (unowned.length > 0) {
-      return `these criteria of SPEC.md or the work you were given are no ticket's: ${Arr.join(unowned, "; ")}. Copy each, word for word, into the ticket that answers it`;
-    }
-    if (source.kind !== "review") {
-      return null;
-    }
-    const texts = yield* Effect.forEach(tickets, (one) =>
-      fs.readFileString(`${plan}/issues/${one.file}`),
-    );
-    const dropped = Arr.filter(
-      yield* findingsIn(source.value),
-      (one) =>
-        one.status !== "fixed" &&
-        one.status !== "obsolete" &&
-        !Arr.some(texts, Str.includes(one.title)),
-    );
-    return dropped.length === 0
-      ? null
-      : `these findings of the review are no ticket's: ${Arr.join(
-          Arr.map(dropped, (one) => one.title),
-          "; ",
-        )}. Name each, word for word, in the ticket that fixes it`;
-  }).pipe(Effect.catch((cause) => Effect.succeed(`${plan} cannot be read: ${cause.message}`)));
 
 const prompts = {
   build: content.template("build", {
@@ -280,13 +222,6 @@ const CRITERIA_OPTIONS = [
   { id: STOP, detail: "Ends the Run; no review starts." },
 ];
 
-const planning = step({
-  id: "plan",
-  title: "Plan",
-  description: "The implementer writes the work into the Run's plan before any of it is built.",
-  kind: "agent",
-  role: "implementer",
-});
 const next = step({
   id: "next",
   title: "What next",
