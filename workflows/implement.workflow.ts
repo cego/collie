@@ -65,7 +65,7 @@ import { measuredBy } from "./measuring.ts";
 import { IMPLEMENTER, REVIEWER, ROUNDS, rally, reviewPass, reviewRound } from "./reviewing.ts";
 import type { Rallied } from "./reviewing.ts";
 import { Tree, deliver, gate, mergeRequest } from "./delivering.ts";
-import { slicePath } from "./slicing.ts";
+import { building, slicePath } from "./slicing.ts";
 
 const content = contentOf(markdown);
 const text = Schema.String;
@@ -287,13 +287,6 @@ const planning = step({
   kind: "agent",
   role: "implementer",
 });
-const building = step({
-  id: "build",
-  title: "Build",
-  description: "The implementer builds a ticket, or the whole of the work where there is one.",
-  kind: "agent",
-  role: "implementer",
-});
 const next = step({
   id: "next",
   title: "What next",
@@ -353,7 +346,12 @@ export default defineWorkflow({
     ),
   }),
   output: Schema.String,
-  agents: { roles: { implementer: IMPLEMENTER, reviewer: REVIEWER } },
+  agents: {
+    roles: {
+      implementer: { ...IMPLEMENTER, otherwise: [{ harness: "codex", model: "gpt-6.2-sol" }] },
+      reviewer: REVIEWER,
+    },
+  },
   // oxlint-disable-next-line unicorn/no-thenable -- the Input is named `then`
   hints: { plan: "work-source", then: "reach" },
   path: [...delivery, next],
@@ -484,7 +482,7 @@ export default defineWorkflow({
         }
       }
       if (place.features?.slices === true) {
-        return yield* slicePath;
+        return yield* slicePath({ place, source, recovery: asked.recovery });
       }
       const unbuilt = (name: string, reason: string) =>
         Activity.make({
