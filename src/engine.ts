@@ -454,7 +454,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export const ReviewScope: Schema.Codec<ReviewScope, unknown, never, never>;
   export interface Recovery { readonly implementation: boolean; readonly reason: string; readonly previous: string; readonly commits: string; readonly review: SynthesisReport | null; readonly lineage?: ReadonlyArray<string> }
   export const Recovery: Schema.Codec<Recovery, unknown, never, never>;
-  import type { Context, Effect, FileSystem, Layer, Path, Schema } from "effect";
+  import type { Context, Effect, FileSystem, Layer, Path, Schedule, Schema } from "effect";
   import type { PlatformError } from "effect/PlatformError";
   import type { ChildProcessSpawner } from "effect/process";
   import type { Workflow } from "effect/workflow/Workflow";
@@ -2453,6 +2453,28 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly view: string;
     readonly checkout: string;
   } | null;
+
+  /** One failure of a Slice's round: what failed, and the files it names (null when none). */
+  export interface Failure {
+    readonly key: string;
+    readonly files: ReadonlyArray<string> | null;
+  }
+
+  /** One unaccepted round of a Slice: the head it ran on, what failed, and what changed since the last. */
+  export interface Round {
+    readonly head: string;
+    readonly failures: ReadonlyArray<Failure>;
+    readonly changedSinceLast: ReadonlyArray<string>;
+  }
+
+  /** How many unaccepted rounds a Slice gets before it stops on No progress. */
+  export const ROUNDS: number;
+
+  /** Why a Slice's rounds, oldest first, stop on No progress, or null to hand the failures back again. */
+  export function noProgress(rounds: ReadonlyArray<Round>): string | null;
+
+  /** Backoff for a failure that clears on its own: from 5 s, doubling, at most 5 min apart, for an hour. */
+  export const TRANSIENT: Schedule.Schedule<unknown>;
 
   /** A decoded review: the lists are the decoder's, not the reader's to change. */
   export interface ReviewReport extends Judgement {

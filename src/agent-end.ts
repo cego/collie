@@ -9,6 +9,7 @@ import type { AgentInfo, Herdr, HerdrError } from "./herdr";
 import { launchDir, readLaunches, stemOf, withRelaunchLock } from "./launches";
 import type { Launched } from "./launches";
 import { reason } from "./naming";
+import { endAgentLeftovers } from "./agent-leftovers";
 
 export interface EndDeps extends Pick<CompactionDeps, "ports" | "stateDir" | "log" | "account"> {
   readonly herdr: Pick<Herdr, "agentList" | "terminalKill" | "terminalRoot">;
@@ -190,6 +191,20 @@ const ending = Effect.fnUntraced(function* (
         .pipe(Effect.ignore);
     }
     yield* deps.log(endedLine(launched.agent, why)).pipe(Effect.ignore);
+  }
+  if (closes === "close" && launched.runId !== undefined) {
+    const reaped = yield* endAgentLeftovers({
+      stateDir: deps.stateDir,
+      run: launched.runId,
+      agent: launched.agent,
+    });
+    if (reaped > 0) {
+      yield* deps
+        .log(
+          `${launched.agent}: ended ${reaped} ${reaped === 1 ? "process" : "processes"} it left running outside its pane`,
+        )
+        .pipe(Effect.ignore);
+    }
   }
   return { _tag: "Closed", ended } satisfies Ended;
 });

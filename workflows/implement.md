@@ -454,6 +454,10 @@ This checkout is on the branch this Run builds: never create or switch a branch.
 the project's dependencies before you run its tests for the first time. Build it test first,
 with {{skill:tdd}}, and run what you touched through `collie verify -- <command>`.
 
+A `collie verify` you started in the background is reported to you when it ends,
+so you may end your turn waiting on it. Never end a turn waiting on any other
+background job.
+
 Fix whatever you meet on the way, whether or not this ticket names it, including a check
 that already failed before this branch: the Slice is accepted only when every check above
 passes on the head you pushed, and nobody else is coming to fix it. Where the spec does not

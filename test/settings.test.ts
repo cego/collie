@@ -196,9 +196,9 @@ describe("Claude Code's auto-compact window", () => {
   const RANGE =
     "claude_auto_compact_window has to be a whole number of tokens from 100000 to 1000000, or auto";
 
-  test("is 400000 tokens until set, and says it is Claude Code's alone", () => {
+  test("is 300000 tokens until set, and says it is Claude Code's alone", () => {
     const window = settingOf("claude_auto_compact_window")!;
-    expect(window).toMatchObject({ kind: "text", fallback: "400000", unit: "tokens" });
+    expect(window).toMatchObject({ kind: "text", fallback: "300000", unit: "tokens" });
     expect(window.label).toContain("Claude Code");
     expect(window.description).toContain("Claude Code");
     expect(window.description).toContain("auto");
