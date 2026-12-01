@@ -12,6 +12,7 @@ export const RunFeatures = Schema.Struct({
   inline_plan: Schema.optionalKey(Schema.Boolean),
   agent_sessions: Schema.optionalKey(Schema.Literals(["run", "ticket", "round"])),
   before_review: Schema.optionalKey(Schema.Boolean),
+  slices: Schema.optionalKey(Schema.Boolean),
 });
 export type RunFeatures = typeof RunFeatures.Type;
 
@@ -26,6 +27,7 @@ export const CURRENT_FEATURES: RunFeatures = {
 export const recordFeatures = Effect.fn("RunFeatures.record")(function* (
   run: string,
   userDir: string,
+  takesSlices: boolean,
 ) {
   const config = yield* readConfig(userDir).pipe(
     Effect.orElseSucceed(() => {
@@ -41,14 +43,18 @@ export const recordFeatures = Effect.fn("RunFeatures.record")(function* (
         ? config.agent_sessions
         : "run",
   };
-  const text = yield* Schema.encodeEffect(FeaturesJson)(features).pipe(Effect.orDie);
+  const recorded: RunFeatures =
+    takesSlices && config.slice_path === "on" ? { ...features, slices: true } : features;
+  const text = yield* Schema.encodeEffect(FeaturesJson)(recorded).pipe(Effect.orDie);
   yield* RunRecords.use((records) => records.put(run, FEATURES_FILE, text));
 });
+
+const NONE: RunFeatures = {};
 
 export const featuresOf = (run: string) =>
   RunRecords.use((records) => records.fact(run, FEATURES_FILE)).pipe(
     Effect.flatMap((text) =>
-      text === null ? Effect.succeed({}) : Schema.decodeEffect(FeaturesJson)(text),
+      text === null ? Effect.succeed(NONE) : Schema.decodeEffect(FeaturesJson)(text),
     ),
-    Effect.orElseSucceed(() => ({})),
+    Effect.orElseSucceed(() => NONE),
   );

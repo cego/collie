@@ -38,8 +38,8 @@ const planning = {
 };
 
 const prompts = {
-  grill: content.template("grill", planning),
-  spec: content.template("spec", planning),
+  grill: content.template("grill", { ...planning, linear: text, kinds: text }),
+  spec: content.template("spec", { ...planning, deciding: text }),
   tickets: content.template("tickets", { ...planning, checks: text }),
   unbuildable: content.template("unbuildable", { ...planning, refusal: text }),
   secondOpinion: content.template("second-opinion", planning),
@@ -73,6 +73,8 @@ const Spec = Schema.Struct({
   verdict: Schema.Literals(["clean", "findings"]),
   findings: Schema.optionalKey(Schema.Array(FindingSchema)),
   spec: Schema.String.annotate({ description: "the spec you wrote, as a path" }),
+  slug: Schema.optionalKey(Grilled.fields.slug),
+  outcome: Schema.optionalKey(Grilled.fields.outcome),
   decided: Decided,
 });
 
@@ -100,6 +102,20 @@ const launch = (options: Record<string, string>) =>
 
 const rootingOf = (options: Readonly<Record<string, string>>) =>
   options.workspace === "projects-root" ? (content.sections.get("projects-root") ?? "") : "";
+
+const section = (name: string) => content.sections.get(name) ?? "";
+
+const decidingOf = (task: string | null) =>
+  Arr.join(
+    [
+      section("linear"),
+      section("decide"),
+      section("kinds"),
+      ...(task === null ? [] : [pipe_(section("task-decision"), Str.replaceAll("{{task}}", task))]),
+      "",
+    ],
+    "\n\n",
+  );
 
 const IMPLEMENT = "Implement now";
 const ARCHITECTURE = "Architecture first";
@@ -188,6 +204,7 @@ const refine = step({
 
 export default defineWorkflow({
   id: "plan",
+  slices: true,
   connections: {
     uses: {
       linear: {
@@ -239,8 +256,14 @@ export default defineWorkflow({
       const run = yield* Run;
       const place = yield* host.place(run.id);
       const nobodyAsked = asked.then === "implement";
-      if (nobodyAsked) {
-        yield* forecast([grill, spec, tickets]);
+      const slices = place.features?.slices === true;
+      if (nobodyAsked || slices) {
+        yield* forecast([
+          ...(slices ? [] : [grill]),
+          spec,
+          tickets,
+          ...(nobodyAsked ? [] : [menu]),
+        ]);
       }
       const input = {
         inputs: { goal: asked.goal },
@@ -265,25 +288,28 @@ export default defineWorkflow({
         });
       const planner = { agent: PLANNER, role: "planner" };
 
-      const grilled = yield* grill(
-        agentWork({
-          ...planner,
-          operation: "grill",
-          instructions: prompts.grill,
-          input,
-          output: Grilled,
-        }),
-      );
-      yield* spec(
+      const grilled = slices
+        ? null
+        : yield* grill(
+            agentWork({
+              ...planner,
+              operation: "grill",
+              instructions: prompts.grill,
+              input: { ...input, linear: section("linear"), kinds: section("kinds") },
+              output: Grilled,
+            }),
+          );
+      const specced = yield* spec(
         agentWork({
           ...planner,
           operation: "spec",
           skill: "to-spec",
           instructions: prompts.spec,
-          input,
+          input: { ...input, deciding: slices ? decidingOf(place.task) : "" },
           output: Spec,
         }),
       );
+      const named = grilled ?? specced;
       const written = yield* tickets(
         Effect.gen(function* () {
           const done = yield* agentWork({
@@ -326,8 +352,10 @@ export default defineWorkflow({
 
       let opinions = 0;
       const linear = yield* connection("linear");
-      const choices =
-        linear.state === "ok" ? CHOICES : Arr.filter(CHOICES, (one) => one !== OFFLOAD);
+      const choices = Arr.filter(
+        CHOICES,
+        (one) => (one !== OFFLOAD || linear.state === "ok") && (one !== OPINION || !slices),
+      );
       for (let round = 1; round <= ROUNDS; round++) {
         const chosen = nobodyAsked
           ? IMPLEMENT
@@ -371,8 +399,8 @@ export default defineWorkflow({
                   { plan: planDir, then: "finish" }
                 : { plan: planDir },
             options: launch({
-              task: building ? grilled.slug : "",
-              outcome: building ? grilled.outcome : "",
+              task: building ? (named.slug ?? "") : "",
+              outcome: building ? (named.outcome ?? "") : "",
               workspace: !building && rootingOf(place.options) !== "" ? "projects-root" : "",
             }),
           });

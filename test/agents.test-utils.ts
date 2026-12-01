@@ -83,6 +83,8 @@ import { readDrift } from "../src/drift";
 import { FixOutputSchema, SynthesisSchema } from "../src/output";
 import { HandOver, OutgoingFields, buildHandOver } from "../src/hand-over";
 import type { HandOverGiven } from "../src/hand-over";
+import { TaskContext } from "../src/task-context";
+import type { TaskPost } from "../src/task-context";
 import { readRunJournal, runJournal } from "../src/journal";
 import { appendVerification } from "../src/verify";
 import type { Verification } from "../src/verify";
@@ -144,6 +146,7 @@ export const register = (share: number) => {
     readonly skill?: string;
     readonly claudeSubagents?: ClaudeSubagents;
     readonly role?: string;
+    readonly repairs?: "until-no-progress";
   }
   let clearing: Clearing = {};
 
@@ -1032,6 +1035,54 @@ export const register = (share: number) => {
         expect(yield* controlOf(PARKED, "r1")).toContain(`${outputPath("r1")} is still unusable`);
         expect(sent(yield* rig.calls(), "not usable")).toBe(2);
         expect(yield* starts()).toHaveLength(1);
+      }),
+    ));
+
+  test("a repair until no progress carries the decode error, and a new error buys another", () =>
+    runEffect(
+      Effect.gen(function* () {
+        clearing = { repairs: "until-no-progress" };
+        yield* rig.queueOutputs([
+          { verdict: "maybe" },
+          { verdict: "clean" },
+          { verdict: "clean", note: "third" },
+        ]);
+        const result = yield* session(started("r1"));
+        expect(result._tag === "Success" && result.success.note).toBe("third");
+        const repairs = Arr.filter(sentTexts(yield* rig.calls()), Str.includes("not usable"));
+        expect(repairs).toHaveLength(2);
+        expect(repairs[0]).toContain(`["verdict"]`);
+        expect(repairs[1]).not.toContain(`["verdict"]`);
+        expect(repairs[1]).toContain(`["note"]`);
+        expect(yield* starts()).toHaveLength(1);
+      }),
+    ));
+
+  test("a repair until no progress parks no-progress when the same error comes back", () =>
+    runEffect(
+      Effect.gen(function* () {
+        clearing = { repairs: "until-no-progress" };
+        yield* rig.queueOutputs([{ verdict: "maybe" }, { verdict: "perhaps" }]);
+        yield* parkedOnOutput("r1", 1);
+        expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("no-progress");
+        expect(yield* controlOf(PARKED, "r1")).toContain(`${outputPath("r1")} is still unusable`);
+        expect(sent(yield* rig.calls(), "not usable")).toBe(1);
+      }),
+    ));
+
+  test("a repair until no progress stops after three repairs, however the errors change", () =>
+    runEffect(
+      Effect.gen(function* () {
+        clearing = { repairs: "until-no-progress" };
+        yield* rig.queueOutputs([
+          { verdict: "maybe" },
+          { verdict: "clean" },
+          { note: "no verdict" },
+          { verdict: "clean", note: 1 },
+        ]);
+        yield* parkedOnOutput("r1", 3);
+        expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("no-progress");
+        expect(sent(yield* rig.calls(), "not usable")).toBe(3);
       }),
     ));
 
@@ -4707,6 +4758,67 @@ export const register = (share: number) => {
       }).pipe(Effect.scoped),
     ));
 
+  test("a Slice's agent is handed the trimmed hand-over: accepted Slices, Checks, checkout and the human notes posted since the pin", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const head = yield* committed;
+        const post = (id: string, at: string, kind: TaskPost["actor"]["kind"], text: string) =>
+          TaskContext.use((context) =>
+            context.add({
+              task: "t1",
+              seq: Number(Str.slice(1)(id)),
+              id,
+              kind: "comment",
+              at,
+              actor: { by: kind === "human" ? "mk" : "builder", kind },
+              text,
+              source: null,
+              about: [],
+              question: false,
+            }),
+          );
+        yield* Effect.gen(function* () {
+          yield* TaskContext.use((context) =>
+            context.pin({
+              run: "r1",
+              task: "t1",
+              revision: 1,
+              at: "2026-11-20T09:00:00.000Z",
+              digest: "d",
+              briefing: "Refund once.",
+            }),
+          );
+          yield* post("p1", "2026-11-20T08:00:00.000Z", "human", "said before the pin");
+          yield* post("p2", "2026-11-20T10:00:00.000Z", "human", "keep the ledger row");
+          yield* post("p3", "2026-11-20T10:01:00.000Z", "agent", "an agent's own post");
+        }).pipe(Effect.provide(recordsAt(dir)));
+        handOverGiven = {
+          slice: true,
+          ticket: "02-cache.md",
+          accepted: ["01-schema.md: accepted at abc123"],
+          checks: ["unit"],
+          findings: [
+            { id: "r1-F2", status: "fixed", severity: "minor", title: "a typo in the log line" },
+          ],
+        };
+        yield* rig.queueOutputs([null, { verdict: "clean", note: "finished on codex" }]);
+        yield* Effect.forkScoped(runsOut(agentFor("r1")));
+        yield* handsOver();
+
+        const prompt = yield* successorPrompt();
+        expect(prompt).toContain("Refund once.");
+        expect(prompt).toContain("Accepted Slices:\n- 01-schema.md: accepted at abc123");
+        expect(prompt).toContain("Checks: unit.");
+        expect(prompt).toContain(`head ${pipe(head, Str.slice(0, 12))}`);
+        expect(prompt).toContain("Task notes:\n- keep the ledger row (p2)");
+        expect(prompt).not.toContain("said before the pin");
+        expect(prompt).not.toContain("an agent's own post");
+        expect(prompt).not.toContain("a typo in the log line");
+        expect(prompt).not.toContain("Its conversation is at");
+        expect(prompt).not.toContain("reports are in");
+      }).pipe(Effect.scoped),
+    ));
+
   test("a criterion a criteria hand-back answered not met after an earlier met is handed over unclaimed", () => {
     const record = buildHandOver({
       revision: 1,
@@ -6812,6 +6924,48 @@ export const register = (share: number) => {
         expect(why).toContain("core is not answering");
         expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("herdr-unavailable");
         expect(why).toContain("Nothing here says the agent did no work.");
+        expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.run")).toHaveLength(0);
+      }),
+    ));
+
+  const onSlicePath = (runId: string) =>
+    RunRecords.use((records) => records.put(runId, "features.json", `{"slices":true}`));
+  const retries = (runId: string) =>
+    read(`${dir}/runs/${runId}/log.txt`).pipe(
+      Effect.map((log) => Str.split(log, "herdr-unavailable: retrying in").length - 1),
+    );
+
+  test("on the Slice path a core that cannot say what it has is retried, and one agent takes the work", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* onSlicePath("r1");
+        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+        const result = yield* session(started("r1"), {
+          herdr: new Refusing({ "terminal.list": "core is not answering" }, 2),
+        });
+        expect(result._tag === "Success" && result.success.note).toBe("done");
+        expect(yield* retries("r1")).toBe(2);
+        expect(yield* isSet(PARKED, "r1")).toBe(false);
+        expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.run")).toHaveLength(1);
+      }),
+    ));
+
+  test("on the Slice path a core unreachable for an hour parks herdr-unavailable", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* onSlicePath("r1");
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* until(retries("r1").pipe(Effect.map((n) => n > 0)));
+            yield* TestClock.adjust("1 hour");
+            yield* until(settled("r1"));
+          }),
+          { herdr: new Refusing({ "terminal.list": "core is not answering" }), collectMs: 30_000 },
+        );
+        expect(yield* statusNow("r1")).toBe("suspended");
+        expect(yield* controlOf(PARKED, "r1")).toContain("core cannot say which agents it has");
+        expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("herdr-unavailable");
         expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.run")).toHaveLength(0);
       }),
     ));

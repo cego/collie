@@ -39,6 +39,7 @@ const healsIn = (recoveries: ReadonlyArray<Metric>) =>
 export const passedOver = (facts: {
   readonly cause: ParkCause;
   readonly isHeal: boolean;
+  readonly slices: boolean;
   readonly on: boolean;
   readonly waitsOnYou: boolean;
   readonly recoveries: ReadonlyArray<Metric>;
@@ -51,6 +52,9 @@ export const passedOver = (facts: {
   }
   if (facts.isHeal) {
     return "it is itself a Heal";
+  }
+  if (facts.slices) {
+    return "the slice path never heals";
   }
   if (!facts.on) {
     return "recovery.heal is off";

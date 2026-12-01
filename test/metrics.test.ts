@@ -342,13 +342,15 @@ const trialRun = (
     usage: over.usage ?? spentOnly({ input: 1, cacheRead: 0, cacheCreation: 1, output: 1 }),
     audit:
       over.audit === undefined
-        ? { reviews: [[]], checks: null, interventions: 0, ended: null }
+        ? { reviews: [[]], checks: null, interventions: 0, ended: null, mr: null, path: "classic" }
         : over.audit,
     records: {
       reviews: [[]],
       checks: { passed: 1, of: 1 },
       interventions: 0,
       ended: "2026-11-18T10:30:00.000Z",
+      mr: null,
+      path: "classic",
       ...over.records,
     },
   }) satisfies TrialRun;
@@ -358,6 +360,8 @@ const audited = (...findings: ReadonlyArray<{ severity: string; title: string }>
   checks: null,
   interventions: 0,
   ended: null,
+  mr: null,
+  path: "classic" as const,
 });
 
 const firstSet = [
@@ -450,6 +454,7 @@ test("two sets of Runs are compared per case and per set, on tokens and quality 
   expect(a!.compare.runs).toEqual([
     {
       runId: "A1",
+      path: "classic",
       figures: {
         "startup.output": 50,
         "startup.cacheRead": 0,
@@ -474,6 +479,8 @@ test("two sets of Runs are compared per case and per set, on tokens and quality 
         sessions: 2,
         compactions: 1,
         peakContext: 125,
+        zeroTouch: 0,
+        merged: 0,
         accepted: 1,
         checksPassed: 1,
         defectsFound: 1,
@@ -503,6 +510,8 @@ test("two sets of Runs are compared per case and per set, on tokens and quality 
   });
   expect(a!.against.median).toMatchObject({ "total.output": 40, plantedCaught: 0 });
   expect(a!.direction).toEqual({
+    zeroTouch: "no worse",
+    merged: "no worse",
     accepted: "no worse",
     checksPassed: "no worse",
     escapedDefects: "no worse",
@@ -732,6 +741,8 @@ test("escaped defects are the audit's final review's blocking findings, not ever
             checks: null,
             interventions: 0,
             ended: null,
+            mr: null,
+            path: "classic",
           },
         }),
       },
@@ -740,4 +751,75 @@ test("escaped defects are the audit's final review's blocking findings, not ever
     planted: {},
   });
   expect(report.cases[0]!.compare.median.escapedDefects).toBe(1);
+});
+
+test("zero-touch needs an open or merged MR, CI green at its head and no intervention", () => {
+  const mr = (state: "open" | "merged" | "closed" | null, green = true) => ({ state, green });
+  const report = compareSets({
+    compare: [
+      { case: null, run: trialRun("none") },
+      { case: null, run: trialRun("open", { records: { mr: mr("open") } }) },
+      { case: null, run: trialRun("red", { records: { mr: mr("open", false) } }) },
+      { case: null, run: trialRun("touched", { records: { mr: mr("open"), interventions: 1 } }) },
+      { case: null, run: trialRun("merged", { records: { mr: mr("merged") } }) },
+      { case: null, run: trialRun("closed", { records: { mr: mr("closed") } }) },
+      { case: null, run: trialRun("unread", { records: { mr: mr(null) } }) },
+    ],
+    against: [],
+    planted: {},
+  });
+  const figures = Arr.map(report.cases, (one) => {
+    const [only] = one.compare.runs;
+    return [only!.runId, only!.figures.zeroTouch, only!.figures.merged];
+  });
+  expect(figures).toEqual([
+    ["none", 0, 0],
+    ["open", 1, 0],
+    ["red", 0, 0],
+    ["touched", 0, 0],
+    ["merged", 1, 1],
+    ["closed", 0, 0],
+    ["unread", null, null],
+  ]);
+});
+
+test("tokens per merged MR divide by the merged Runs, and a set with none merged says so", () => {
+  const merged = { mr: { state: "merged" as const, green: true } };
+  const report = compareSets({
+    compare: [
+      { case: null, run: trialRun("A1", { records: merged }) },
+      {
+        case: null,
+        run: trialRun("A2", {
+          records: { mr: { state: "open", green: true } },
+          usage: spentOnly({ input: 1, cacheRead: 0, cacheCreation: null, output: 3 }),
+        }),
+      },
+    ],
+    against: [{ case: null, run: trialRun("B1") }],
+    planted: {},
+  });
+  expect(report.sets.compare.perMergedChange).toMatchObject({
+    "total.output": 4,
+    "total.cacheCreation": null,
+  });
+  expect(report.sets.against.perMergedChange).toBe("no merged change");
+  const said = Arr.join(trialLines(report), "\n");
+  expect(said).toContain("zero-touch 2/2");
+  expect(said).toContain("zero-touch 0/1");
+  expect(said).toMatch(/tokens per merged MR: .*total\.output 4,/);
+  expect(said).toContain("tokens per merged MR: no merged change");
+});
+
+test("a Slice-path set as zero-touch and merged as the classic one is no worse, and each Run names its path", () => {
+  const shipped = { mr: { state: "merged" as const, green: true } };
+  const report = compareSets({
+    compare: [{ case: "x", run: trialRun("A1", { records: shipped }) }],
+    against: [{ case: "x", run: trialRun("B1", { records: { ...shipped, path: "slices" } }) }],
+    planted: {},
+  });
+  expect(report.cases[0]!.direction).toMatchObject({ zeroTouch: "no worse", merged: "no worse" });
+  const said = Arr.join(trialLines(report), "\n");
+  expect(said).toContain("compare A1 (classic):");
+  expect(said).toContain("against B1 (slices):");
 });
