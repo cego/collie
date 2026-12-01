@@ -235,6 +235,7 @@ const Launch = Schema.Struct({
   name: Schema.String,
   cwd: Schema.String,
   argv: Schema.Array(Schema.String),
+  env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 const launchesSince = (calls: ReadonlyArray<Call>, from: number) =>
   Effect.forEach(
@@ -826,6 +827,7 @@ test("a Claude agent core lost before Claude wrote its conversation starts again
       expect(again).toHaveLength(1);
       expect(again[0]!.argv).not.toContain("--resume");
       expect(after(again[0]!.argv, "--session-id")).toBe(session);
+      expect(again[0]!.env?.CLAUDE_CONFIG_DIR).toBe(`${rig.root}/host-claude`);
       const sent = sendsSince(calls, before);
       expect(sent).toHaveLength(1);
       expect(sent[0]!.text).toContain("claude.prompt.md");
@@ -868,6 +870,7 @@ test("a Claude agent its Step starts again before Claude wrote its conversation 
       expect(again).toHaveLength(1);
       expect(again[0]!.argv).not.toContain("--resume");
       expect(after(again[0]!.argv, "--session-id")).toBe(session);
+      expect(again[0]!.env?.CLAUDE_CONFIG_DIR).toBe(`${rig.root}/host-claude`);
       expect(log).toMatch(freshLine(session));
     }),
   ));
