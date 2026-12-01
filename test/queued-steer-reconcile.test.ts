@@ -13,12 +13,26 @@ import { nowIso } from "../src/time";
 import { Rig } from "./support/recorder";
 import { runEffect as runLive } from "./support/effect";
 import { installFakeSkills } from "./support/defs";
+import { FakeBin } from "./support/bin";
 import { fixtures } from "./support/host";
 import { ROOT, until, watching } from "./support/watching";
 import type { ForgeModel } from "./support/forge";
 
 class Discovering extends Herdr {
   private armed = false;
+  private unobserved = false;
+  unobserveNext() {
+    this.unobserved = true;
+  }
+  override agentPrompt(target: string, text: string) {
+    return Effect.suspend(() => {
+      if (!this.unobserved) {
+        return super.agentPrompt(target, text);
+      }
+      this.unobserved = false;
+      return Effect.succeed("unobserved" as const);
+    });
+  }
   readonly reached = Deferred.makeUnsafe<void>();
   readonly go = Deferred.makeUnsafe<void>();
   arm() {
@@ -96,6 +110,13 @@ const tendQueue = Effect.flatMap(Agents, (agents) =>
     () => Effect.succeed(new Map()),
   ),
 );
+
+const noCodex = Effect.gen(function* () {
+  const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/codex-bin`), (made) =>
+    made.restore(),
+  );
+  yield* bin.add("codex", "exit 1");
+});
 
 // WARNING: the original delivery is seeded `unknown` because the stand-in core cannot leave a send unanswered.
 const scene = (host: ReturnType<typeof watching>, request: string) =>
@@ -200,6 +221,7 @@ const queuedRace = (as: "sent" | "not-sent", busy = false) => {
   return host.runEffect(
     Effect.gen(function* () {
       const forge = yield* host.gitlab(NO_FORGE);
+      yield* noCodex;
       yield* rig.queueOutputs([{ verdict: "built" }]);
       return yield* host.session(
         forge,
@@ -268,6 +290,7 @@ test("a steer asked again after its delivery was reconciled sent is not sent to 
   return host.runEffect(
     Effect.gen(function* () {
       const forge = yield* host.gitlab(NO_FORGE);
+      yield* noCodex;
       yield* rig.queueOutputs([{ verdict: "built" }]);
       const { sends, told, delivery, onReplacement } = yield* host.session(
         forge,
@@ -320,6 +343,7 @@ test("a queued steer whose original delivery is unknown stays pending, and is se
   return host.runEffect(
     Effect.gen(function* () {
       const forge = yield* host.gitlab(NO_FORGE);
+      yield* noCodex;
       yield* rig.queueOutputs([{ verdict: "built" }]);
       const { sends, waiting, result } = yield* host.session(
         forge,
@@ -361,6 +385,7 @@ const acknowledgedBesideUnknown = (queued: boolean) => {
   return host.runEffect(
     Effect.gen(function* () {
       const forge = yield* host.gitlab(NO_FORGE);
+      yield* noCodex;
       yield* rig.queueOutputs([{ verdict: "built" }]);
       return yield* host.session(
         forge,
@@ -408,3 +433,47 @@ test("a direct steer acknowledged on its first terminal is not sent again despit
     expect(sends).toBe(0);
     expect(told).toMatchObject({ delivered: true, delivery, observed: true });
   }));
+
+test("a queued steer whose first send core could not observe stays pending, and is sent again once reconciled not-sent", () => {
+  const herdr = new Discovering(rig.pluginEnv({ COLLIE_ROOT: ROOT }));
+  const host = watching(rig, undefined, { herdr, harness: "codex", model: "default" });
+  return host.runEffect(
+    Effect.gen(function* () {
+      const forge = yield* host.gitlab(NO_FORGE);
+      yield* noCodex;
+      yield* rig.queueOutputs([{ verdict: "built" }]);
+      const { sends, waiting, result } = yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const request = "unobserved-first";
+          const at = yield* scene(host, request);
+          yield* at.core.report(at.original.name, "working");
+          yield* (yield* Agents).steer({
+            runId: at.runId,
+            request,
+            agent: at.original.name,
+            text: "keep the picker",
+            mode: "now",
+          });
+          const before = (yield* logLines).length;
+          yield* at.core.report(at.original.name, "idle");
+          herdr.unobserveNext();
+          const queue = readQueue(launchDir(host.dir(), at.runId)).pipe(Effect.orDie);
+          yield* tendQueue;
+          const waiting = (yield* queue)[0]?.result ?? null;
+          yield* at.settle("not-sent");
+          yield* tendQueue;
+          yield* tendQueue;
+          return {
+            sends: yield* sendsTo(at.original.name, before),
+            waiting,
+            result: (yield* queue)[0]?.result,
+          };
+        }),
+      );
+      expect(waiting).toBeNull();
+      expect(sends).toBe(1);
+      expect(result).toMatchObject({ delivered: true, observed: true });
+    }),
+  );
+});

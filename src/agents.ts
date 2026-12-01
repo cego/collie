@@ -2305,11 +2305,13 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       if (delivery.kind !== "steer" && delivery.kind !== "correction") {
         return { sent: true, why: "", id };
       }
+      const observed = yield* observe(about, entry, draft, delivery.herdr);
       return {
         sent: true,
         why: "",
         id,
-        observed: yield* observe(about, entry, draft, delivery.herdr),
+        observed,
+        unconfirmed: outcome.submission === "unobserved" && observed === null,
         pane,
         kept: fitted.kept,
       };
@@ -4673,6 +4675,14 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             ? toldLine(launched.agent, pending.text)
             : `${launched.agent}: could not be told "${firstLine(pending.text)}" (${sent.why})`,
         );
+        if (sent.sent && fallback && "unconfirmed" in sent && sent.unconfirmed) {
+          return {
+            agent: launched.agent,
+            delivered: false,
+            queued: true,
+            detail: `${sent.id} was submitted but core could not confirm it; reconcile before resending`,
+          };
+        }
         if (sent.sent) {
           const result = receipt(launched.agent, sent);
           if (fallback) {
