@@ -253,6 +253,14 @@ const sendsSince = (calls: ReadonlyArray<Call>, from: number, cmd = "terminal.se
 
 const after = (argv: ReadonlyArray<string>, flag: string) => argv[argv.indexOf(flag) + 1];
 
+const claudeWrote = (session: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    Effect.andThen(
+      fs.makeDirectory(`${rig.root}/.claude/projects/-elsewhere`, { recursive: true }),
+      fs.writeFileString(`${rig.root}/.claude/projects/-elsewhere/${session}.jsonl`, "{}\n"),
+    ),
+  ).pipe(Effect.orDie);
+
 test("a dead owned server on core resumes its conversation once despite competing recovery, and later stop reaches its replacement", () =>
   runEffect(
     Effect.gen(function* () {
@@ -462,6 +470,7 @@ test("a core holder loss mid-Run starts each agent of the Run again in its own s
             opencode: yield* recordedSession(runId, "opencode"),
             pi: yield* recordedSession(runId, "pi"),
           };
+          yield* claudeWrote(sessions.claude.value);
           const before = coreCalls(yield* rig.calls()).length;
 
           yield* core.lose;
@@ -542,6 +551,7 @@ test("a host started after core lost a running Run's agents starts each again in
         claude: yield* recordedSession(running, "claude"),
         pi: yield* recordedSession(running, "pi"),
       };
+      yield* claudeWrote(sessions.claude.value);
       yield* core.lose;
       const before = coreCalls(yield* rig.calls()).length;
 
@@ -723,6 +733,7 @@ for (const [hasSession, sessionOnlyAnchor, outcome] of [
           yield* runRecords.setControl(RELAUNCH, runId, null, latest.agent);
           yield* runRecords.setControl(RELAUNCH, runId, moved, collided);
           yield* runRecords.setControl(RELAUNCH, runId, null, earlier.agent);
+          yield* claudeWrote(latest.agentSession?.value ?? "");
           yield* core.lose;
           const before = coreCalls(yield* rig.calls()).length;
 
@@ -763,6 +774,99 @@ for (const [hasSession, sessionOnlyAnchor, outcome] of [
       }),
     ));
 }
+
+const unwrittenAsk = (runId: string) => ({
+  runId,
+  operation: "review",
+  agent: "review",
+  role: "reviewer",
+  workflow: "agent-work",
+  harness: "claude",
+  model: "opus",
+  effort: null,
+  permissions: "auto",
+  task: null,
+  cwd: rig.projectDir,
+  prompt: "Review this work.",
+  output: `${launchDir(dir(), runId)}/review.json`,
+  skill: null,
+});
+
+const withAgents = <A, E>(run: Effect.Effect<A, E, Agents | PlatformServices | HostServices>) =>
+  run.pipe(
+    Effect.provide(
+      agentsLayer(hostOf()).pipe(
+        Layer.provideMerge(foundationLayer({ dir: dir(), userDir: rig.userDir })),
+      ),
+    ),
+    Effect.scoped,
+  );
+
+test("a Claude agent core lost before Claude wrote its conversation starts again under its session id and is given its step afresh", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      yield* rig.queueOutputs([null, null]);
+      yield* withAgents(
+        Effect.gen(function* () {
+          const agents = yield* Agents;
+          const runId = "r-unwritten-lost";
+          const first = yield* agents.launch(unwrittenAsk(runId));
+          const session = first.agentSession?.value;
+          expect(first.agentSession?.kind).toBe("claude");
+          yield* core.lose;
+          const before = coreCalls(yield* rig.calls()).length;
+
+          yield* agents.resumeLost(runId, runningNow);
+          const calls = yield* rig.calls();
+          const again = yield* launchesSince(calls, before);
+          expect(again).toHaveLength(1);
+          expect(again[0]!.argv).not.toContain("--resume");
+          expect(after(again[0]!.argv, "--session-id")).toBe(session);
+          const sent = sendsSince(calls, before);
+          expect(sent).toHaveLength(1);
+          expect(sent[0]!.text).toContain("review.prompt.md");
+          expect(sent[0]!.text).not.toContain("You were restarted");
+          const log = yield* FileSystem.FileSystem.pipe(
+            Effect.flatMap((fs) => fs.readFileString(`${launchDir(dir(), runId)}/agents.log`)),
+          );
+          expect(log).toContain(`Claude had no conversation to resume under ${session}`);
+        }),
+      );
+    }),
+  ));
+
+test("a Claude agent launched again for its Step before Claude wrote its conversation starts under its session id, and one Claude wrote is resumed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      yield* rig.queueOutputs([null, null, null]);
+      yield* withAgents(
+        Effect.gen(function* () {
+          const agents = yield* Agents;
+          const runId = "r-unwritten-launch";
+          const first = yield* agents.launch(unwrittenAsk(runId));
+          const session = first.agentSession?.value ?? "";
+          yield* core.lose;
+          const before = coreCalls(yield* rig.calls()).length;
+          yield* agents.launch(unwrittenAsk(runId));
+          const fresh = yield* launchesSince(yield* rig.calls(), before);
+          expect(fresh).toHaveLength(1);
+          expect(fresh[0]!.argv).not.toContain("--resume");
+          expect(after(fresh[0]!.argv, "--session-id")).toBe(session);
+
+          yield* claudeWrote(session);
+          yield* core.lose;
+          const later = coreCalls(yield* rig.calls()).length;
+          yield* agents.launch(unwrittenAsk(runId));
+          const resumed = yield* launchesSince(yield* rig.calls(), later);
+          expect(resumed).toHaveLength(1);
+          expect(after(resumed[0]!.argv, "--resume")).toBe(session);
+          expect(resumed[0]!.argv).not.toContain("--session-id");
+        }),
+      );
+    }),
+  ));
 
 test("quota incident publication waits for an admitted core recovery", () =>
   runEffect(
@@ -1124,7 +1228,7 @@ test("an agent ended while core's recovery is starting it again stays ended", ()
           );
         }
       }
-      const { ended, left } = yield* hosted(
+      const { ended, recovered, left } = yield* hosted(
         Effect.gen(function* () {
           const runId = yield* started("pi", "r1");
           const agent = agentName(runId, "pi", null, 1);
@@ -1152,18 +1256,22 @@ test("an agent ended while core's recovery is starting it again stays ended", ()
           yield* TestClock.withLive(Effect.sleep("500 millis"));
           yield* Deferred.succeed(go, undefined);
           const ended = yield* Fiber.join(ending);
-          yield* until(
+          const log = yield* until(
             () =>
               fs
                 .readFileString(`${dir()}/agents/${runId}/agents.log`)
                 .pipe(Effect.orElseSucceed(() => "")),
             Str.includes("started again on core"),
           );
-          return { ended, left: yield* herdr.agentList() };
+          // WARNING: the Step still awaits its Output, so its own revive may start the agent anew once it is ended.
+          const recovered =
+            /core terminal (\S+), permissions [^\n]*\n[^\n]*started again on core/.exec(log)?.[1];
+          return { ended, recovered, left: yield* herdr.agentList() };
         }),
         { ...hostOf(), herdr: new HeldLaunch(env()) },
       );
       expect(ended).toEqual({ _tag: "Closed", ended: true });
-      expect(left).toEqual([]);
+      expect(recovered).toBeDefined();
+      expect(Arr.map(left, (one) => one.terminalId)).not.toContain(recovered);
     }),
   ));
