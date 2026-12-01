@@ -5492,7 +5492,7 @@ const SLICES_OPENED = { ...OPENED, mr_url: SLICES_MR };
 const deliveredAs = (
   forge: { readonly holding: (next: ForgeModel) => { path: string; text: string } },
   state: "passed" | "failed",
-  output: object = SLICES_OPENED,
+  output: Schema.Json = SLICES_OPENED,
   before = "",
 ) => {
   const write = forge.holding({
@@ -5549,6 +5549,7 @@ scenario(
         expect(yield* implementedOn(runId)).toEqual([
           ["01-first.md", build],
           ["02-second.md", second],
+          ["mr", agentName(runId, "deliver", null, 1)],
         ]);
         expect(yield* quietBefore(runId, build, second)).toBe(true);
         expect(yield* asked(runId, "01-first.md")).not.toContain("## Hand-over");
@@ -5589,6 +5590,7 @@ scenario(
         expect(yield* implementedOn(runId)).toEqual([
           ["01-first.md", build],
           ["01-first.round-2", build],
+          ["mr", agentName(runId, "deliver", null, 1)],
         ]);
         const fix = pipe(yield* asked(runId, "01-first.round-2"), Str.replaceAll(/\s+/g, " "));
         expect(fix).toContain("Check unit was fail (exit 1)");
