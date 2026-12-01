@@ -14940,6 +14940,7 @@ for (const name of ["gitlab", "github"] as const) {
                   yield* behind;
                   yield* polled(6);
                   expect(yield* status).not.toBe("complete");
+                  expect(yield* parkedWhy(`r-omit-${name}`)).toBe("");
                   expect(claimed).not.toContain(`release r-omit-${name}`);
                 }
                 yield* deployed(LATER, { ancestry: { [LATER]: [head] } });
@@ -14974,6 +14975,57 @@ for (const name of ["gitlab", "github"] as const) {
           yield* bin.restore();
           expect(empty).toBe("complete");
           expect(claimed.at(-1)).toBe(`release r-empty-jobs-${name}`);
+        }),
+      ),
+  );
+}
+
+for (const name of ["gitlab", "github"] as const) {
+  scenario(
+    `a renovation on ${name} whose forge lists no production environment parks as Needs you until one appears and carries the merge`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const url = RENOVATING[name].url;
+          const { bin, head, deployed } = yield* deploying(name, []);
+          claimed.length = 0;
+          const runId = `r-prod-none-${name}`;
+          const short = pipe(head, Str.slice(0, 8));
+          yield* rig.queueOutputs([...APPLICATION, { ...RELEASED, prod_jobs: [] }, RECORDED]);
+          const status = yield* running(
+            { entry: shipped("renovate"), runId, input: {}, host: holdingClaim },
+            (status) =>
+              Effect.gen(function* () {
+                expect(
+                  yield* until(
+                    () => parkedWhy(runId),
+                    (why) => why !== "",
+                  ),
+                ).toBe(
+                  `Waiting for production: the forge lists no production environment for ${url}, so nothing can show production carries \`${short}\`. The claim on \`project\` is held.`,
+                );
+                yield* deployed(OLDER);
+                expect(
+                  yield* until(
+                    () => parkedWhy(runId),
+                    (why) => why === "",
+                  ),
+                ).toBe("");
+                expect(yield* awaitingOn(runId)).toBe(
+                  `production to carry \`${short}\` of ${url}, holding the claim on \`project\``,
+                );
+                expect(claimed).toEqual([`claim ${runId}`]);
+                yield* deployed(head);
+                return yield* until(
+                  () => status,
+                  (got) => got === "complete",
+                );
+              }),
+          );
+          yield* bin.restore();
+          expect(status).toBe("complete");
+          expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+          expect(yield* parkedWhy(runId)).toBe("");
         }),
       ),
   );

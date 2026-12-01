@@ -647,7 +647,10 @@ waits, at no token cost and with no agent turn, until the
 forge shows production carries the default branch's head as it was right after the merge
 step, read through the same deployments a card's `in-prod` comes from. Whatever the Output
 names, an older deployment, a failed one, a forge that cannot be read and a repository with
-no production environment all keep it waiting. With a job left for you to play, the run
+no production environment all keep it waiting. A repository whose forge lists no production
+environment, with no job named, parks it as Needs you: "Waiting for production: the forge
+lists no production environment for `<url>`, so nothing can show production carries `<sha>`.
+The claim on `<slug>` is held." With a job left for you to play, the run
 parks as Needs you: "Waiting for production: play `<job>` at `<url>`. The claim on `<slug>`
 is held until the forge shows production carries `<sha>`." With no job named, nobody has to
 act, and the card stays under Working: "Waiting for production to carry `<sha>` of `<url>`,

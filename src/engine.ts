@@ -6751,9 +6751,18 @@ export const hostLayer: (options: {
             );
             const controlled = untilSet(asked.runId, HOLD, STOP).pipe(Effect.as(false));
             const carried = Effect.gen(function* () {
-              while (!(yield* productionCarries(asked.cwd, asked.sha, runShell, gitlabHost))) {
+              for (;;) {
+                const read = yield* productionCarries(asked.cwd, asked.sha, runShell, gitlabHost);
+                if (read === "carries") {
+                  break;
+                }
                 if (awaited !== null) {
-                  yield* awaited;
+                  yield* read === "none" && plays.length === 0
+                    ? host.parked(
+                        asked.runId,
+                        `Waiting for production: the forge lists no production environment for ${asked.url}, so nothing can show production carries \`${short}\`. ${held ?? "The Run waits"}.`,
+                      )
+                    : awaited;
                 }
                 yield* Effect.sleep(options.productionPoll ?? "5 minutes");
               }
