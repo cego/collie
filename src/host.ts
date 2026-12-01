@@ -477,6 +477,30 @@ const outcomeSaying: (removed: ReadonlyArray<string>, outcome: SteerOutcome) => 
     : { ...outcome, human: `${outcome.human}\n${notice}`, redacted: [...removed] };
 };
 
+const pinOf = (cwd: string) =>
+  Effect.gen(function* () {
+    const named = yield* shell("git", ["symbolic-ref", "-q", "HEAD"], cwd);
+    const ref = named.code === 0 ? Str.trim(named.stdout) : "HEAD";
+    const read = yield* shell("git", ["rev-parse", ref], cwd);
+    return read.code === 0
+      ? {
+          head: Str.trim(read.stdout),
+          branch: ref === "HEAD" ? "" : Str.slice("refs/heads/".length)(ref),
+        }
+      : null;
+  });
+
+const isCommitIn = (cwd: string, head: string) =>
+  Effect.gen(function* () {
+    const format = yield* shell("git", ["rev-parse", "--show-object-format"], cwd);
+    const length = Str.trim(format.stdout) === "sha256" ? 64 : 40;
+    if (head.length !== length || !/^[0-9a-f]+$/.test(head)) {
+      return false;
+    }
+    const read = yield* shell("git", ["rev-parse", "--verify", "-q", `${head}^{commit}`], cwd);
+    return read.code === 0 && Str.trim(read.stdout) === head;
+  });
+
 export const HostRpcs = RpcGroup.make(
   IdentityRpc,
   Rpc.make("linkNotice", {
@@ -499,6 +523,10 @@ export const HostRpcs = RpcGroup.make(
   }),
   // WARNING: A run whose module is missing is still returned, with its file to repair named, not an error.
   Rpc.make("run", { payload: { runId: Schema.String }, success: Schema.NullOr(RunView) }),
+  Rpc.make("runHead", {
+    payload: { runId: Schema.String },
+    success: Schema.NullOr(Schema.Struct({ head: Schema.String, branch: Schema.String })),
+  }),
   Rpc.make("runWork", {
     payload: { runId: Schema.String },
     success: Schema.NullOr(
@@ -1038,6 +1066,11 @@ const handlers = (
           ),
         status: ({ runId }) => registry.status(runId),
         run: ({ runId }) => registry.view(runId),
+        runHead: ({ runId }) =>
+          registry.view(runId).pipe(
+            Effect.flatMap((view) => (view === null ? Effect.succeed(null) : pinOf(view.cwd))),
+            Effect.provideContext(bun),
+          ),
         runWork: ({ runId }) =>
           Effect.gen(function* () {
             const view = yield* registry.view(runId);
@@ -3040,37 +3073,68 @@ export const frontDoorHandlers = (
               ),
             ),
           ),
-        publish: ({ runId, title, file, onto, pushOnly, skipCi, request }, { client }) =>
-          once(
-            runDir(dir, runId),
-            {
-              operation: "publish",
-              request,
-              ...whoOf(client),
-              asked: {
-                title,
-                file,
-                onto: onto ?? null,
-                pushOnly: pushOnly ?? false,
-                skipCi: skipCi ?? false,
+        publish: (
+          { runId, title, file, onto, pushOnly, skipCi, head, branch, request },
+          { client },
+        ) =>
+          Effect.gen(function* () {
+            const cwd = (yield* known(runId)).cwd;
+            if ((head === undefined) !== (branch === undefined)) {
+              return yield* new HostRefused({
+                reason: "a publish names its commit and its branch together, or neither",
+              });
+            }
+            const pin =
+              head === undefined || branch === undefined ? yield* pinOf(cwd) : { head, branch };
+            if (pin === null) {
+              return yield* new HostRefused({
+                reason: "the commit this Run's checkout is at could not be read",
+              });
+            }
+            if (!(yield* isCommitIn(cwd, pin.head))) {
+              return yield* new HostRefused({ reason: `${pin.head} is not a full commit id` });
+            }
+            return yield* once(
+              runDir(dir, runId),
+              {
+                operation: "publish",
+                request,
+                ...whoOf(client),
+                asked: {
+                  title,
+                  file,
+                  onto: onto ?? null,
+                  pushOnly: pushOnly ?? false,
+                  skipCi: skipCi ?? false,
+                  head: pin.head,
+                  branch: pin.branch,
+                },
+                result: Schema.Struct({ url: Schema.String }),
               },
-              result: Schema.Struct({ url: Schema.String }),
-            },
-            Effect.gen(function* () {
-              yield* known(runId);
-              const published = yield* (yield* Host)
-                .publish({ runId, title, file, onto, pushOnly, skipCi })
-                .pipe(Effect.mapError((error) => new HostRefused({ reason: error.reason })));
-              if (!pushOnly) {
-                yield* registry.mergeRequest(runId, published.url);
-              }
-              // WARNING: a push reaches its card on the forge syncer's next round, not its next minute.
-              if (published.url !== "") {
-                nudged.add(published.url);
-              }
-              return published;
-            }),
-          ).pipe(Effect.provideContext(hosted)),
+              Effect.gen(function* () {
+                const published = yield* (yield* Host)
+                  .publish({
+                    runId,
+                    title,
+                    file,
+                    onto,
+                    pushOnly,
+                    skipCi,
+                    head: pin.head,
+                    branch: pin.branch,
+                  })
+                  .pipe(Effect.mapError((error) => new HostRefused({ reason: error.reason })));
+                if (!pushOnly) {
+                  yield* registry.mergeRequest(runId, published.url);
+                }
+                // WARNING: a push reaches its card on the forge syncer's next round, not its next minute.
+                if (published.url !== "") {
+                  nudged.add(published.url);
+                }
+                return published;
+              }),
+            );
+          }).pipe(Effect.provideContext(hosted)),
         withdrawNote: ({ runId, note, request }, { client }) =>
           once(
             runDir(dir, runId),

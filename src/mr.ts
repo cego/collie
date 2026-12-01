@@ -328,6 +328,14 @@ export function productionCarries<R>(
   return returned;
 }
 
+const checkoutBranch = <R>(cwd: string, run: Runner<R>) =>
+  Effect.map(run("git", ["symbolic-ref", "-q", "HEAD"], cwd), (read) => {
+    const ref = Str.trim(read.stdout);
+    return pipe_(ref, Str.startsWith("refs/heads/"))
+      ? pipe_(ref, Str.slice("refs/heads/".length))
+      : "";
+  });
+
 // WARNING: a forge that cannot be read fails rather than answering none, since a push is safe only once it has said no.
 export function autoMergingHere<R>(cwd: string, run: Runner<R>, gitlabHost?: string) {
   const returned: Effect.Effect<string | null, string, R | ForgeHttp> = Effect.gen(function* () {
@@ -335,8 +343,8 @@ export function autoMergingHere<R>(cwd: string, run: Runner<R>, gitlabHost?: str
     if (!here.ok) {
       return null;
     }
-    const branch = Str.trim((yield* run("git", ["rev-parse", "--abbrev-ref", "HEAD"], cwd)).stdout);
-    if (branch === "HEAD" || branch === "") {
+    const branch = yield* checkoutBranch(cwd, run);
+    if (branch === "") {
       return null;
     }
     const found = yield* here.forge.forBranch(here.project, branch, cwd, run);
@@ -401,6 +409,7 @@ export function prepareMergeRequest<R>(
     readonly target?: string;
     readonly source?: { readonly value: string; readonly kind: string };
     readonly onto?: string | undefined;
+    readonly branch?: string | undefined;
     readonly assignees?: Partial<Record<MrForge, YamlValue>>;
     // WARNING: this host is GitLab whatever its name, so the forge is never read from the host name.
     readonly gitlabHost?: string;
@@ -445,12 +454,10 @@ export function prepareMergeRequest<R>(
     if (assignee === null && forge.name === "github") {
       return unavailable("gh did not report a GitHub login", "forge-unavailable");
     }
-    const branch = Str.trim(
-      (yield* run("git", ["rev-parse", "--abbrev-ref", "HEAD"], opts.cwd)).stdout,
-    );
+    const branch = opts.branch ?? (yield* checkoutBranch(opts.cwd, run));
     // WARNING: a detached checkout is on no branch, so it has no merge request.
     const found =
-      branch === "HEAD" || branch === ""
+      branch === ""
         ? { ok: true as const, open: null }
         : yield* forge.forBranch(project, branch, opts.cwd, run);
     if (!found.ok) {
@@ -472,7 +479,7 @@ export function prepareMergeRequest<R>(
       forge: forge.display,
       noun: forge.noun,
       url: forge.webUrl(project),
-      branch: branch === "HEAD" ? "" : branch,
+      branch,
       existing: found.open?.url ?? "",
       autoMerge: found.open?.autoMerge ?? false,
     };

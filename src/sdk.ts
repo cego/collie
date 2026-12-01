@@ -979,6 +979,8 @@ export interface HostApi {
     readonly source?: { readonly value: string; readonly kind: string };
     /** The branch a new merge request targets, where it is not the default branch. */
     readonly onto?: string | undefined;
+    /** The branch whose merge request is read, where not the one the checkout is on. */
+    readonly branch?: string | undefined;
   }) => Effect.Effect<MrReady>;
   readonly publish: (options: {
     readonly runId: string;
@@ -987,6 +989,10 @@ export interface HostApi {
     readonly onto?: string | undefined;
     readonly pushOnly?: boolean | undefined;
     readonly skipCi?: boolean | undefined;
+    /** The commit to push, where not the checkout's HEAD when it pushes. */
+    readonly head?: string | undefined;
+    /** The branch `head` was read on; a checkout since moved to another is refused. */
+    readonly branch?: string | undefined;
   }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
   /**
    * The URL of the checkout's branch's open merge request where it merges itself once
