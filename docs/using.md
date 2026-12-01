@@ -3007,17 +3007,20 @@ merge request by hand returns that Run.
 
 Paired Machines may use the same GitLab account, so only one of them takes review requests:
 the Machine whose host name **Machine that takes review requests** (`review.intake_machine`)
-gives, matched on the whole name first and then on its first label (`vm-mk` is
-`vm-mk.example.com`; where two share a first label, the first of them by name). When the
-setting is empty or names no Machine, it is the first of your paired Machines by host name.
+gives, ignoring case, matched on the whole name first and then on its first label (`VM-MK`
+is `vm-mk.example.com`; where two share a first label, the first of them by name). When the
+setting is empty or names no Machine, it is the first by host name of this Machine and your
+paired Machines.
 Every Machine works this out the same way once it has heard from every paired Machine, so
 a Machine newly paired while another is away waits until that one has been up once.
 
 The intake Machine asks every paired Machine that is up whether it already started a review
-and which Machine its setting names; if one did, names another or cannot answer, it waits
-for a later round. When the setting moves to another Machine, that Machine starts nothing
-until every paired Machine has been up and agrees, since one that is away may have started
-a review it cannot see. While the intake Machine is away the others start nothing: each
+and which Machine its setting names, and starts one only when none did and all name it. A
+paired Machine that is away or cannot answer holds back only the requests it has not answered
+for since the setting last moved; one that said it started a review holds that request back
+even once it is away or unpaired. When the setting moves to another Machine, or back, that
+Machine starts nothing until every paired Machine has been up and agrees, since one that is
+away may have started a review it cannot see. While the intake Machine is away the others start nothing: each
 names in its News, once per review request, the request that waits and why.
 
 Pairing does not share logins: sign in to GitLab on the intake Machine itself, or its

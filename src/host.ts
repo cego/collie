@@ -3,7 +3,7 @@ import { Artefacts } from "./artefacts";
 import { submitOutput } from "./output-submit";
 import { Artefact } from "./artefact-model";
 
-import { intakeNamed, requestedOver } from "./review-requests";
+import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
 import { branchMovement } from "./recovery";
@@ -3218,11 +3218,9 @@ export const frontDoorHandlers = (
               ),
           ),
         reviewIntake: ({ claim }) =>
-          Effect.all({
-            claimed: shared.requested.claimed(claim),
-            named: intakeNamed(env.userDir),
-            host: Effect.succeed(machineName()),
-          }).pipe(Effect.provideContext(bun)),
+          answerIntake(env, shared.requested.claimed, claim, machineName()).pipe(
+            Effect.provideContext(bun),
+          ),
         settings: () =>
           sharedSettings(env.userDir).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),

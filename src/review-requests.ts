@@ -3,7 +3,7 @@ import * as Option from "effect/Option";
 import * as Order from "effect/Order";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
-import { Effect, FileSystem, Result, Schema } from "effect";
+import { Effect, FileSystem, Result, Schema, Semaphore } from "effect";
 import type { Context } from "effect";
 import { recordAudit, readAudit } from "./audit";
 import { configValue, readConfig } from "./config";
@@ -65,8 +65,14 @@ export const intakeOwner = <M extends IntakeMachine>(named: string, machines: Re
 };
 
 const IntakeRecord = Schema.fromJsonString(
-  Schema.Struct({ hosts: Schema.Record(Schema.String, Schema.String), owner: Schema.String }),
+  Schema.Struct({
+    hosts: Schema.Record(Schema.String, Schema.String),
+    owner: Schema.String,
+    named: Schema.String,
+    seen: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Boolean)),
+  }),
 );
+const unconfirmed: Omit<typeof IntakeRecord.Type, "hosts"> = { owner: "", named: "", seen: {} };
 
 const intakeRecord = (env: PluginEnv) => `${env.stateDir}/review-intake.json`;
 
@@ -74,7 +80,7 @@ const readIntakeRecord = (env: PluginEnv) =>
   FileSystem.FileSystem.pipe(
     Effect.flatMap((fs) => fs.readFileString(intakeRecord(env))),
     Effect.flatMap(Schema.decodeUnknownEffect(IntakeRecord)),
-    Effect.orElseSucceed(() => ({ hosts: {}, owner: "" })),
+    Effect.orElseSucceed(() => ({ hosts: {}, ...unconfirmed })),
   );
 
 const writeIntakeRecord = (env: PluginEnv, record: typeof IntakeRecord.Type) =>
@@ -88,6 +94,32 @@ export const intakeNamed = (userDir: string) =>
     const named = configValue(config, INTAKE_SETTING);
     return Schema.is(Schema.String)(named) ? named : "";
   });
+
+const locks = new Map<string, Semaphore.Semaphore>();
+// WARNING: a Machine answers its peers and admits a review under one lock, so no answer misses an admission.
+const exclusive = (env: PluginEnv) => {
+  const lock = locks.get(env.stateDir) ?? Semaphore.makeUnsafe(1);
+  locks.set(env.stateDir, lock);
+  return lock.withPermits(1);
+};
+
+export const answerIntake = (
+  env: PluginEnv,
+  claimed: Requested["claimed"],
+  claim: string,
+  host: string,
+) =>
+  exclusive(env)(
+    Effect.gen(function* () {
+      const named = yield* intakeNamed(env.userDir);
+      const record = yield* readIntakeRecord(env);
+      if (record.owner !== "" && record.named !== named) {
+        yield* writeIntakeRecord(env, { ...record, ...unconfirmed });
+      }
+      const answer: IntakeAnswer = { claimed: yield* claimed(claim), named, host };
+      return answer;
+    }),
+  );
 
 export interface Requested {
   readonly claimed: (suffix: string) => Effect.Effect<boolean>;
@@ -154,22 +186,49 @@ const sayOnce = (env: PluginEnv, key: string, text: string) =>
     }
   }).pipe(Effect.ignore({ log: "Warn" }));
 
-const unclaimedElsewhere = (
-  intake: Intake,
-  peers: ReadonlyArray<IntakePeer>,
-  named: string,
-  claim: string,
-) =>
+const askLive = (intake: Intake, peers: ReadonlyArray<IntakePeer>, claim: string) =>
   Effect.forEach(
     Arr.filter(peers, (peer) => peer.state === "live"),
     (peer) =>
       intake.ask(peer.name, claim).pipe(
-        Effect.map((answer) => !answer.claimed && answer.named === named),
+        Effect.map((answer) => [{ peer, answer }]),
         Effect.catchCause((cause) =>
-          Effect.as(Effect.logWarning(`could not ask ${peer.name} about ${claim}`, cause), false),
+          Effect.as(Effect.logWarning(`could not ask ${peer.name} about review intake`, cause), []),
         ),
       ),
-  ).pipe(Effect.map(Arr.every(Boolean)));
+  ).pipe(Effect.map(Arr.flatten));
+
+type Answered = ReadonlyArray<{ readonly peer: IntakePeer; readonly answer: IntakeAnswer }>;
+
+const admissible = (
+  env: PluginEnv,
+  me: string,
+  peers: ReadonlyArray<IntakePeer>,
+  claim: string,
+  answered: Answered,
+) =>
+  Effect.gen(function* () {
+    const named = yield* intakeNamed(env.userDir);
+    const record = yield* readIntakeRecord(env);
+    if (
+      record.owner !== me ||
+      record.named !== named ||
+      !Arr.every(answered, ({ answer }) => answer.named === named)
+    ) {
+      return false;
+    }
+    const seen = {
+      ...record.seen[claim],
+      ...Rec.fromEntries(
+        Arr.map(answered, ({ peer, answer }) => [peer.installation, answer.claimed]),
+      ),
+    };
+    yield* writeIntakeRecord(env, { ...record, seen: { ...record.seen, [claim]: seen } });
+    return (
+      Arr.every(peers, (peer) => seen[peer.installation] === false) &&
+      !Arr.some(Rec.values(seen), Boolean)
+    );
+  });
 
 const names = (peers: ReadonlyArray<IntakePeer>) =>
   Arr.join(
@@ -213,63 +272,71 @@ const intakeHere = Effect.fn("ReviewRequests.intake")(function* (
   named: string,
   peers: ReadonlyArray<IntakePeer>,
 ) {
-  const answered = yield* Effect.forEach(
-    Arr.filter(peers, (peer) => peer.state === "live"),
-    (peer) =>
-      intake.ask(peer.name, "").pipe(
-        Effect.map((answer) => ({ peer, answer })),
-        Effect.option,
-      ),
-  ).pipe(Effect.map(Arr.getSomes));
-  const record = yield* readIntakeRecord(env);
-  const hosts = {
-    ...record.hosts,
-    ...Rec.fromEntries(Arr.map(answered, ({ peer, answer }) => [peer.installation, answer.host])),
-  };
-  const unknown = Arr.filter(peers, (peer) => hosts[peer.installation] === undefined);
-  if (unknown.length > 0) {
-    yield* writeIntakeRecord(env, { ...record, hosts });
-    return {
-      here: false as const,
-      waits: `Collie cannot tell which Machine takes your GitLab review requests until ${names(unknown)} has been up once`,
-    };
-  }
-  const owner = intakeOwner(named, [
-    intake.me,
-    ...Arr.map(peers, (peer) => ({
-      installation: peer.installation,
-      host: hosts[peer.installation]!,
-    })),
-  ]);
-  const confirmed =
-    record.owner === owner.installation ||
-    (answered.length === peers.length &&
-      Arr.every(answered, ({ answer }) => answer.named === named));
-  yield* writeIntakeRecord(env, { hosts, owner: confirmed ? owner.installation : record.owner });
-  if (owner.installation !== intake.me.installation) {
-    const away = Arr.findFirst(
-      peers,
-      (peer) => peer.installation === owner.installation && peer.state !== "live",
-    );
-    return {
-      here: false as const,
-      waits: Option.isSome(away)
-        ? `${away.value.name} takes your GitLab review requests and is away: it starts there when it is back`
-        : undefined,
-    };
-  }
-  if (!confirmed) {
-    const silent = Arr.filter(
-      peers,
-      (peer) => !Arr.some(answered, (one) => one.peer.installation === peer.installation),
-    );
-    return {
-      here: false as const,
-      waits: `this Machine takes your GitLab review requests now, and starts none until ${names(silent)} has been up, so none starts twice`,
-    };
-  }
-  return { here: true as const };
+  const answered = yield* askLive(intake, peers, "");
+  return yield* exclusive(env)(intakeDecided(env, intake, named, peers, answered));
 });
+
+const intakeDecided = (
+  env: PluginEnv,
+  intake: Intake,
+  named: string,
+  peers: ReadonlyArray<IntakePeer>,
+  answered: Answered,
+) =>
+  Effect.gen(function* () {
+    const record = yield* readIntakeRecord(env);
+    const hosts = {
+      ...record.hosts,
+      ...Rec.fromEntries(Arr.map(answered, ({ peer, answer }) => [peer.installation, answer.host])),
+    };
+    const unknown = Arr.filter(peers, (peer) => hosts[peer.installation] === undefined);
+    if (unknown.length > 0) {
+      yield* writeIntakeRecord(env, { ...record, hosts });
+      return {
+        here: false as const,
+        waits: `Collie cannot tell which Machine takes your GitLab review requests until ${names(unknown)} has been up once`,
+      };
+    }
+    const owner = intakeOwner(named, [
+      intake.me,
+      ...Arr.map(peers, (peer) => ({
+        installation: peer.installation,
+        host: hosts[peer.installation]!,
+      })),
+    ]);
+    const held = record.owner === owner.installation && record.named === named;
+    const agreeing = Arr.filter(answered, ({ answer }) => answer.named === named);
+    const confirmed = held || agreeing.length === peers.length;
+    yield* writeIntakeRecord(
+      env,
+      confirmed
+        ? { hosts, owner: owner.installation, named, seen: held ? record.seen : {} }
+        : { hosts, ...unconfirmed },
+    );
+    if (owner.installation !== intake.me.installation) {
+      const away = Arr.findFirst(
+        peers,
+        (peer) => peer.installation === owner.installation && peer.state !== "live",
+      );
+      return {
+        here: false as const,
+        waits: Option.isSome(away)
+          ? `${away.value.name} takes your GitLab review requests and is away: it starts there when it is back`
+          : undefined,
+      };
+    }
+    if (!confirmed) {
+      const behind = Arr.filter(
+        peers,
+        (peer) => !Arr.some(agreeing, (one) => one.peer.installation === peer.installation),
+      );
+      return {
+        here: false as const,
+        waits: `this Machine takes your GitLab review requests now, and starts none until ${names(behind)} has been up and names it too, so none starts twice`,
+      };
+    }
+    return { here: true as const };
+  });
 
 export const startRequested = Effect.fn("ReviewRequests.start")(function* (opts: {
   readonly env: PluginEnv;
@@ -303,9 +370,7 @@ export const startRequested = Effect.fn("ReviewRequests.start")(function* (opts:
     if (yield* opts.requested.claimed(claim)) {
       continue;
     }
-    if (!(yield* unclaimedElsewhere(opts.intake, peers, named, claim))) {
-      continue;
-    }
+    const answered = yield* askLive(opts.intake, peers, claim);
     const checkout = yield* repositoryCheckout(env, `https://${project}`);
     if (checkout === null || !("path" in checkout)) {
       yield* sayOnce(
@@ -320,7 +385,16 @@ export const startRequested = Effect.fn("ReviewRequests.start")(function* (opts:
       (entry) => entry.follows === FOLLOW_SETTING,
     );
     if (following.length === 1) {
-      yield* opts.requested.start(checkout.path, following[0]!.id, url, title);
+      yield* exclusive(env)(
+        Effect.gen(function* () {
+          if (
+            (yield* admissible(env, opts.intake.me.installation, peers, claim, answered)) &&
+            !(yield* opts.requested.claimed(claim))
+          ) {
+            yield* opts.requested.start(checkout.path, following[0]!.id, url, title);
+          }
+        }),
+      );
     } else if (following.length > 1) {
       yield* sayOnce(
         env,

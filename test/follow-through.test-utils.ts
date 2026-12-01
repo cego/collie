@@ -5,6 +5,7 @@ import * as Str from "effect/String";
 import { afterEach, beforeEach, expect } from "bun:test";
 import { shardedTest } from "./support/sharded";
 import { Effect, Exit, FileSystem, Result, Schema } from "effect";
+import type { Path } from "effect";
 import { TestClock } from "effect/testing";
 import { Rig } from "./support/recorder";
 import { runEffect as runLive } from "./support/effect";
@@ -471,6 +472,103 @@ export const register = (share: number) => {
             yield* round;
             const views = yield* runsHere;
             expect(Arr.map(views, (view) => view.input)).toEqual([{ target: `mr:${KEY}` }]);
+          }),
+        );
+      }),
+    ));
+
+  test("a Machine handed the intake back while the last intake Machine is away waits for it", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        yield* repository;
+        const head = yield* pushed("review this");
+        yield* intakeOn("vm-mk");
+        yield* rig.queueOutputs([review([F1])]);
+        let state: "live" | "away" = "live";
+        let answer: Effect.Effect<IntakeAnswer, HostRefused> = Effect.succeed({
+          claimed: false,
+          named: "vm-mk",
+          host: laptop.host,
+        });
+        yield* host.session(
+          yield* host.gitlab(requesting(head)),
+          Effect.gen(function* () {
+            yield* loaded;
+            const round = host.reviewRound({
+              me: vm,
+              peers: Effect.sync(() => [peer("a", "laptop", state)]),
+              ask: answering(() => answer),
+            });
+            yield* round;
+            yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
+            yield* intakeOn("mk-laptop");
+            yield* host.reviewAnswer("");
+            yield* intakeOn("vm-mk");
+            state = "away";
+            answer = Effect.fail(new HostRefused({ reason: "away" }));
+            yield* round;
+            expect(yield* runsHere).toEqual([]);
+          }),
+        );
+      }),
+    ));
+
+  test("the intake Machine starts nothing a peer said it started, once that peer is away or forgotten", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        yield* repository;
+        yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
+        const head = yield* pushed("review this");
+        yield* intakeOn("vm-mk");
+        yield* rig.queueOutputs([review([F1])]);
+        let peers = [peer("a", "laptop")];
+        yield* host.session(
+          yield* host.gitlab(requesting(head)),
+          Effect.gen(function* () {
+            yield* loaded;
+            const round = host.reviewRound({
+              me: vm,
+              peers: Effect.sync(() => peers),
+              ask: (_, claim) =>
+                Effect.succeed({ claimed: claim !== "", named: "vm-mk", host: laptop.host }),
+            });
+            yield* round;
+            peers = [peer("a", "laptop", "away")];
+            yield* round;
+            peers = [];
+            yield* round;
+            expect(yield* runsHere).toEqual([]);
+          }),
+        );
+      }),
+    ));
+
+  test("an intake Machine whose setting moves while it asks its peers starts nothing", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        yield* repository;
+        yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
+        const head = yield* pushed("review this");
+        yield* intakeOn("mk-laptop");
+        yield* rig.queueOutputs([review([F1])]);
+        yield* host.session(
+          yield* host.gitlab(requesting(head)),
+          Effect.gen(function* () {
+            yield* loaded;
+            const services = yield* Effect.context<FileSystem.FileSystem | Path.Path | Store>();
+            yield* host.reviewRound({
+              me: laptop,
+              peers: Effect.succeed([peer("b", "vm")]),
+              ask: (_, claim) =>
+                claim === ""
+                  ? Effect.succeed({ claimed: false, named: "mk-laptop", host: vm.host })
+                  : Effect.gen(function* () {
+                      yield* intakeOn("vm-mk");
+                      yield* host.reviewAnswer("");
+                      return { claimed: false, named: "mk-laptop", host: vm.host };
+                    }).pipe(Effect.provideContext(services)),
+            });
+            expect(yield* runsHere).toEqual([]);
           }),
         );
       }),
