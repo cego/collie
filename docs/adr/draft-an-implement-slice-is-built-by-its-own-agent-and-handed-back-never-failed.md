@@ -21,6 +21,7 @@
 **D4. Done.** A Run is done when its merge request is open with CI green. Launch reach decides the merge (Q4).
 
 **D5. Fix, don't fail.** Everything goes back to the Slice's agent (Q7):
+
 - an Output that does not decode, returned with the decode error (Q24);
 - Checks that already fail before the change (Q26);
 - review findings.
@@ -28,12 +29,14 @@
 A Run stops only on **No progress** (Q23) or on a decision only the user can make. Transient failures (rate limits, network, a harness crash, herdr not ready) are retried with backoff for up to an hour each and never count as a round (Q28).
 
 **D6. What agents hand back** (Q24):
+
 - the builder: a note (what changed, what it fixed on the way, what it assumed) and its pushed head;
 - the reviewer: findings, each blocking or not, with file:line and why.
 
 **D7. Disputes and questions.** A finding the builder disputes is settled by the Project Manager when one is running, otherwise by the user (Q25). A mid-Slice question goes to the Project Manager. Without one, the agent decides, records the assumption in **Task context** and its note, and carries on. It asks the user only for a decision that is theirs (Q31).
 
 **D8. The trimmed Hand-over** carries (Q27):
+
 - the Task's goal and Task context;
 - the Slice's ticket;
 - one line per accepted Slice;
@@ -45,6 +48,7 @@ No transcripts, resolved findings or workflow prose.
 **D9. Agent lifetime.** A loop agent always closes when its part is accepted. There is no takeover exception (Q8, Q21). The idle-agent verdict stops keeping agents only because core cannot say who views them.
 
 **D10. Humans talk to a Task chat, not a Run's agents** (Q12–Q15, Q20, Q21):
+
 - What a human says becomes a **Task note**, read at the next Hand-over. Nothing is typed into a pane mid-turn.
 - A **Task chat** is a fresh agent each time, seeded from Task context, with the same setup as **Project chat** (Q10, Q11). It opens from the board, a Desktop card, or `collie chat --task <id>`.
 - While a Slice is building, the chat acts through Collie. It edits code only when the Run is held, finished or parked.
@@ -56,6 +60,7 @@ No transcripts, resolved findings or workflow prose.
 **D13. Switch-over** (Q30). The new path runs beside the old one for 10 implement Runs. If it is at least as good on zero-touch rate (Runs that reached an open MR with CI green and no human) and on tokens per merged MR, it becomes the only implement path and the old code is deleted in the same change.
 
 **D14. Order** (Q22):
+
 1. Land project-boards.
 2. Build the new implement path and the agent-lifetime fix on master, in parallel.
 3. Build Task chat on top of project-boards.
