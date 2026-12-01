@@ -596,6 +596,71 @@ export const register = (share: number) => {
       ["plain.workflow.ts"],
     ));
 
+  test("a push of a new commit under an id the Run already pushed with is refused", () =>
+    proves(
+      "collie-receipt-scope-repush-",
+      (world) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* projectOn(world.project, "its own branch");
+          const setup = yield* published(world, `${world.home}/description.md`, {});
+          const runA = yield* started(world, { workflow: "plain", env: setup.env() });
+          const push = () =>
+            collie(
+              world,
+              ["run", "publish", runA, "--push-only", "--skip-ci", "--request-id", "push-reused"],
+              setup.env(),
+            );
+          expect((yield* push()).envelope).toMatchObject({ ok: true, data: { pushed: true } });
+          yield* commit(world.project, ["commit", "--allow-empty", "-m", "Expire cached results"]);
+          const again = yield* push();
+          expect(again.envelope).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+          expect(again.envelope.error?.message).toContain("push-reused");
+          expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
+            "push -u origin HEAD -o ci.skip\n",
+          );
+        }),
+      ["plain.workflow.ts"],
+    ));
+
+  test("a publish after a new commit under the id of the Run's earlier publish is refused", () =>
+    proves(
+      "collie-receipt-scope-republish-",
+      (world) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* projectOn(world.project, "its own branch");
+          const file = `${world.home}/description.md`;
+          yield* fs.writeFileString(file, "Retain results across reconnects.");
+          const setup = yield* published(world, file, {});
+          const runA = yield* started(world, { workflow: "plain", env: setup.env() });
+          const publish = () =>
+            collie(
+              world,
+              [
+                "run",
+                "publish",
+                runA,
+                "--title",
+                "Keep cached results",
+                "--file",
+                file,
+                "--request-id",
+                "publish-reused",
+              ],
+              setup.env(),
+            );
+          expect((yield* publish()).envelope).toMatchObject({ ok: true });
+          yield* commit(world.project, ["commit", "--allow-empty", "-m", "Expire cached results"]);
+          const again = yield* publish();
+          expect(again.envelope).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+          expect(again.envelope.error?.message).toContain("publish-reused");
+          expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe("push -u origin HEAD\n");
+          expect((yield* setup.fake.model()).mrs).toHaveLength(1);
+        }),
+      ["plain.workflow.ts"],
+    ));
+
   test("a request meeting another Run's in-progress receipt neither replays nor overwrites it", () =>
     proves(
       "collie-receipt-scope-progress-",

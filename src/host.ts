@@ -476,6 +476,11 @@ const outcomeSaying: (removed: ReadonlyArray<string>, outcome: SteerOutcome) => 
     : { ...outcome, human: `${outcome.human}\n${notice}`, redacted: [...removed] };
 };
 
+const headOf = (cwd: string) =>
+  Effect.map(shell("git", ["rev-parse", "HEAD"], cwd), (got) =>
+    got.code === 0 ? Str.trim(got.stdout) : null,
+  );
+
 export const HostRpcs = RpcGroup.make(
   IdentityRpc,
   Rpc.make("linkNotice", {
@@ -498,6 +503,7 @@ export const HostRpcs = RpcGroup.make(
   }),
   // WARNING: A run whose module is missing is still returned, with its file to repair named, not an error.
   Rpc.make("run", { payload: { runId: Schema.String }, success: Schema.NullOr(RunView) }),
+  Rpc.make("runHead", { payload: { runId: Schema.String }, success: Schema.NullOr(Schema.String) }),
   Rpc.make("runWork", {
     payload: { runId: Schema.String },
     success: Schema.NullOr(
@@ -1037,6 +1043,11 @@ const handlers = (
           ),
         status: ({ runId }) => registry.status(runId),
         run: ({ runId }) => registry.view(runId),
+        runHead: ({ runId }) =>
+          registry.view(runId).pipe(
+            Effect.flatMap((view) => (view === null ? Effect.succeed(null) : headOf(view.cwd))),
+            Effect.provideContext(bun),
+          ),
         runWork: ({ runId }) =>
           Effect.gen(function* () {
             const view = yield* registry.view(runId);
@@ -3040,36 +3051,39 @@ export const frontDoorHandlers = (
             ),
           ),
         publish: ({ runId, title, file, onto, pushOnly, skipCi, request }, { client }) =>
-          once(
-            runDir(dir, runId),
-            {
-              operation: "publish",
-              request,
-              ...whoOf(client),
-              asked: {
-                title,
-                file,
-                onto: onto ?? null,
-                pushOnly: pushOnly ?? false,
-                skipCi: skipCi ?? false,
+          Effect.gen(function* () {
+            const head = yield* headOf((yield* known(runId)).cwd);
+            return yield* once(
+              runDir(dir, runId),
+              {
+                operation: "publish",
+                request,
+                ...whoOf(client),
+                asked: {
+                  title,
+                  file,
+                  onto: onto ?? null,
+                  pushOnly: pushOnly ?? false,
+                  skipCi: skipCi ?? false,
+                  head,
+                },
+                result: Schema.Struct({ url: Schema.String }),
               },
-              result: Schema.Struct({ url: Schema.String }),
-            },
-            Effect.gen(function* () {
-              yield* known(runId);
-              const published = yield* (yield* Host)
-                .publish({ runId, title, file, onto, pushOnly, skipCi })
-                .pipe(Effect.mapError((error) => new HostRefused({ reason: error.reason })));
-              if (!pushOnly) {
-                yield* registry.mergeRequest(runId, published.url);
-              }
-              // WARNING: a push reaches its card on the forge syncer's next round, not its next minute.
-              if (published.url !== "") {
-                nudged.add(published.url);
-              }
-              return published;
-            }),
-          ).pipe(Effect.provideContext(hosted)),
+              Effect.gen(function* () {
+                const published = yield* (yield* Host)
+                  .publish({ runId, title, file, onto, pushOnly, skipCi })
+                  .pipe(Effect.mapError((error) => new HostRefused({ reason: error.reason })));
+                if (!pushOnly) {
+                  yield* registry.mergeRequest(runId, published.url);
+                }
+                // WARNING: a push reaches its card on the forge syncer's next round, not its next minute.
+                if (published.url !== "") {
+                  nudged.add(published.url);
+                }
+                return published;
+              }),
+            );
+          }).pipe(Effect.provideContext(hosted)),
         withdrawNote: ({ runId, note, request }, { client }) =>
           once(
             runDir(dir, runId),

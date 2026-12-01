@@ -1522,34 +1522,50 @@ const runPublish = Command.make(
     requestId: requestIdFlag,
   },
   ({ runId, title, file, onto, pushOnly, skipCi, requestId }) =>
-    runMutationCommand(
-      {
-        operation: "run-publish",
-        run: runId,
-        args: {
-          runId,
-          title,
-          file,
-          onto: Option.getOrNull(onto),
-          pushOnly,
-          skipCi,
-        },
-      },
-      requestId,
-      (env, request) =>
-        Effect.flatMap(cliDoor(env), (door) =>
-          publishRun(env, {
-            door,
-            runId,
-            title,
-            file,
-            onto: Option.getOrUndefined(onto),
-            pushOnly,
-            skipCi,
-            request,
-          }),
-        ),
-    ),
+    Effect.gen(function* () {
+      const global = yield* root;
+      yield* attempt(
+        Effect.gen(function* () {
+          const resolved = yield* context(global, false);
+          if (resolved._tag === "ContextFailure") {
+            return resolved.result;
+          }
+          const env = resolved.env;
+          const door = yield* cliDoor(env);
+          // WARNING: the commit it pushes is part of the request, so a reused id never replays an earlier push.
+          const head = yield* asksRun(env, runId, (client) => client.runHead({ runId }), door);
+          return yield* mutation(
+            env,
+            {
+              operation: "run-publish",
+              run: runId,
+              args: {
+                runId,
+                title,
+                file,
+                onto: Option.getOrNull(onto),
+                pushOnly,
+                skipCi,
+                head: head.ok ? head.value : null,
+              },
+            },
+            requestId,
+            (request) =>
+              publishRun(env, {
+                door,
+                runId,
+                title,
+                file,
+                onto: Option.getOrUndefined(onto),
+                pushOnly,
+                skipCi,
+                request,
+              }),
+          );
+        }),
+        global.json,
+      );
+    }),
 ).pipe(
   Command.withDescription(
     "Check public text, push the branch, and open or update its merge request",
