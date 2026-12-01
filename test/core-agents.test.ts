@@ -711,3 +711,50 @@ test("an agent that changed directory is listed where it is now as well as where
       });
     }),
   ));
+
+test("core's end of a tracked agent's terminal keeps its exit code after core removes it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      const herdr = new Herdr(rig.pluginEnv());
+      yield* herdr.trackEnds("quick");
+      const address = yield* herdr.agentLaunch({
+        name: "quick",
+        argv: ["sh"],
+        cwd: rig.projectDir,
+        env: {},
+        labels: {},
+      });
+      yield* core.exit("quick", 33, 0);
+      yield* core.remove("quick");
+      expect(
+        yield* until(
+          () => herdr.terminalEnd("quick", address),
+          (end) => end !== null,
+        ),
+      ).toEqual({ exitCode: 33, livedMs: 0 });
+      const other = yield* herdr.agentLaunch({
+        name: "other",
+        argv: ["sh"],
+        cwd: rig.projectDir,
+        env: {},
+        labels: {},
+      });
+      yield* core.exit("other", 1);
+      yield* core.remove("other");
+      yield* herdr.trackEnds("probe");
+      const probe = yield* herdr.agentLaunch({
+        name: "probe",
+        argv: ["sh"],
+        cwd: rig.projectDir,
+        env: {},
+        labels: {},
+      });
+      yield* core.exit("probe", 0);
+      yield* until(
+        () => herdr.terminalEnd("probe", probe),
+        (end) => end !== null,
+      );
+      expect(yield* herdr.terminalEnd("other", other)).toBeNull();
+    }),
+  ));

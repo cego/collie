@@ -245,7 +245,7 @@ import {
 } from "./steering";
 import { rememberUnsettled } from "./park-recheck";
 import type { Records } from "./records";
-import { RELAUNCH, RunRecords } from "./run-records";
+import { PARKED, RELAUNCH, RunRecords } from "./run-records";
 import { malformedIn, mentionedSkills, renderTemplate, skillMention, skillsIn } from "./template";
 import {
   quietSkills,
@@ -530,6 +530,7 @@ export interface RunNow {
   readonly running: Effect.Effect<boolean>;
   readonly authority: Effect.Effect<RunAuthority>;
   readonly questions: Questions;
+  readonly park: (why: string) => Effect.Effect<void>;
 }
 
 export type DeliveryMode = "boundary" | "now" | "interrupt";
@@ -2962,11 +2963,8 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           yield* Deferred.await(back);
           return yield* launch(ask, false, note);
         }
-        const refused = live === undefined ? refusedStarts.get(agent) : undefined;
-        if (refused !== undefined) {
-          refusedStarts.delete(agent);
-          yield* setStarted(ask.runId, agent, null);
-          return yield* new AgentParked({ operation: ask.operation, reason: refused });
+        if (live === undefined) {
+          yield* stillRefused(ask, agent);
         }
         if (alive) {
           yield* stepGoneOut(agent);
@@ -3844,7 +3842,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     under(RunRecords.use((records) => records.setControl(RELAUNCH, runId, text, agent)));
 
   const comingBack = new Map<string, Deferred.Deferred<void>>();
-  const refusedStarts = new Map<string, string>();
+  const refusedStarts = new Map<string, { readonly reason: string; parked: boolean }>();
   const relaunched = new Map<string, { readonly terminal: string; readonly exits: number }>();
   const turnBegun = new Set<string>();
   const resuming = Semaphore.makeUnsafe(1);
@@ -3935,13 +3933,21 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       const end =
         last === undefined
           ? null
-          : yield* host.herdr.terminalEnd(last.terminal).pipe(Effect.orElseSucceed(() => null));
+          : yield* host.herdr
+              .terminalEnd(agent, last.terminal)
+              .pipe(Effect.orElseSucceed(() => null));
+      const lived = end?.livedMs ?? null;
       const exits =
-        last !== undefined && end?.livedMs != null && end.livedMs < QUICK_EXIT_MS
-          ? last.exits + 1
-          : 0;
+        last === undefined
+          ? 0
+          : lived === null
+            ? last.exits
+            : lived <= QUICK_EXIT_MS
+              ? last.exits + 1
+              : 0;
       if (exits >= QUICK_EXITS) {
         relaunched.delete(agent);
+        yield* host.herdr.untrackEnds(agent);
         const code = end?.exitCode ?? null;
         return yield* new AgentParked({
           operation: latest.operation,
@@ -3954,6 +3960,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           : adapter.id === "pi" || adapter.id === "claude"
             ? { id: yield* (yield* SecureRandom.SecureRandom).uuidV4(), resumed: false }
             : null;
+      yield* host.herdr.trackEnds(agent).pipe(Effect.ignore);
       const opened = yield* Effect.uninterruptible(
         start(ask, agent, listed, atLaunch ? step : null, session),
       );
@@ -4099,9 +4106,12 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
                     relaunch(runId, agent, launches, { agents: listing.value, listedAt }, run),
                   ).pipe(
                     Effect.catch((cause) =>
-                      Effect.sync(() => {
+                      Effect.gen(function* () {
                         if (isParked(cause)) {
-                          refusedStarts.set(agent, cause.reason);
+                          const refusal = { reason: cause.reason, parked: false };
+                          refusedStarts.set(agent, refusal);
+                          yield* run.park(cause.reason);
+                          refusal.parked = (yield* parkedWith(runId)) === cause.reason;
                         }
                       }).pipe(
                         Effect.andThen(
@@ -4124,6 +4134,25 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         )
         .pipe(withRecoveryGate(runId)),
     );
+
+  const parkedWith = (runId: string) =>
+    RunRecords.use((records) => records.control(PARKED, runId)).pipe(
+      Effect.orElseSucceed(() => null),
+    );
+  // WARNING: a refusal whose park was seen and has since cleared was resumed past, so it no longer holds.
+  const stillRefused = (ask: AgentAsk, agent: string) =>
+    Effect.gen(function* () {
+      const refused = refusedStarts.get(agent);
+      if (refused === undefined) {
+        return;
+      }
+      refusedStarts.delete(agent);
+      if (refused.parked && (yield* parkedWith(ask.runId)) !== refused.reason) {
+        return;
+      }
+      yield* setStarted(ask.runId, agent, null);
+      return yield* new AgentParked({ operation: ask.operation, reason: refused.reason });
+    });
 
   const uncertainStep = (ask: AgentAsk, agent: string) =>
     Effect.gen(function* () {
@@ -4198,12 +4227,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           return false;
         }
         const agent = yield* nameFor(ask);
-        const refused = refusedStarts.get(agent);
-        if (refused !== undefined) {
-          refusedStarts.delete(agent);
-          yield* setStarted(ask.runId, agent, null);
-          return yield* new AgentParked({ operation: ask.operation, reason: refused });
-        }
+        yield* stillRefused(ask, agent);
         const lost = yield* lostServer(compactionDeps(host, ask.runId), agent);
         if (onlyDeadServer && lost === null) {
           return false;

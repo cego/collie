@@ -839,6 +839,7 @@ test("a restart beside a Codex turn that has not stopped parks, and starts its s
                   asked: Effect.succeed([]),
                   close: () => Effect.void,
                 },
+                park: () => Effect.void,
               }),
             )),
       );

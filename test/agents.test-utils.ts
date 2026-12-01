@@ -1346,6 +1346,7 @@ export const register = (share: number) => {
     running: Effect.succeed(true),
     authority: Effect.succeed({ created: null, roaming: false, started: null }),
     questions: { ask: () => Effect.void, asked: Effect.succeed([]), close: () => Effect.void },
+    park: () => Effect.void,
   };
 
   test("an agent idle past its budget parks the Run and is still collected, so its late Output needs no resume", () =>

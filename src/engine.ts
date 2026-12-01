@@ -245,7 +245,7 @@ import { budgetPath, herdOf, humanSubmits, machineHerd } from "./steering";
 import { hostDatabase, recordsLayer } from "./records";
 import type { Records } from "./records";
 import { ModuleRevisions, RevisionRows, onSyncedRevisions } from "./module-revisions";
-import { addressOf, RunRecords } from "./run-records";
+import { addressOf, PARKED, RunRecords } from "./run-records";
 import { featuresOf, recordFeatures } from "./run-features";
 import { Steered } from "./delivery-queue";
 import type { JudgementDeps } from "./drift";
@@ -3603,7 +3603,7 @@ export const forgetExecution = (name: string, execution: string) =>
 const HAND_OVER_TIMEOUT = "30 seconds";
 
 export { HOLD, STOP };
-export const PARKED = "parked";
+export { PARKED };
 // WARNING: read only beside PARKED; the host clears both together.
 export const PARK_CAUSE = "park-cause";
 const PARK_INFO = "park-info";
@@ -11063,6 +11063,7 @@ const makeRegistry: (
               Effect.provideContext(hosted),
             ),
             authority: host.place(run).pipe(Effect.map((place) => place.authority)),
+            park: (why) => host.parked(run, why),
             questions: {
               ask: (question, asker) => host.asking(run, question, asker),
               asked: host.asked(run),

@@ -42,7 +42,7 @@ export interface FakeHc {
   // WARNING: the program is hung up when the terminal is killed.
   readonly runsAs: (pid: number) => void;
   readonly print: (name: string, text: string) => Effect.Effect<void>;
-  readonly exit: (name: string, code: number) => Effect.Effect<void>;
+  readonly exit: (name: string, code: number, livedMs?: number) => Effect.Effect<void>;
   readonly lose: Effect.Effect<void>;
   readonly remove: (name: string) => Effect.Effect<void>;
   // WARNING: Core reports a program missing from its own PATH as spawn_failed, and the terminal it made for it as removed.
@@ -855,7 +855,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
           return pump(viewer);
         });
       }),
-    exit: (name, code) =>
+    exit: (name, code, livedMs) =>
       Effect.suspend(() => {
         const found = find({ terminal: name });
         if (found === undefined) {
@@ -866,7 +866,8 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
           yield* emit(found.address, "finished", {
             reason: "exited",
             exit_code: code,
-            finished_ms: yield* Clock.currentTimeMillis,
+            finished_ms:
+              livedMs === undefined ? yield* Clock.currentTimeMillis : found.createdMs + livedMs,
           });
           const closed = yield* encodeJson({
             exit_code: code,

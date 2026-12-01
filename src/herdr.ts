@@ -161,21 +161,16 @@ const coreAgent: (terminal: HcTerminal) => AgentInfo = (terminal) => ({
   foregroundCwd: terminal.foreground?.cwd ?? null,
 });
 
-interface Watched {
-  current: HcSnapshot;
-  readonly ends: Map<string, HcTerminal>;
-}
-
-// WARNING: core may remove a terminal before its end is read, so every finished one is kept for the host's life.
-const keepEnds = (view: Watched) => {
-  for (const terminal of view.current.terminals.values()) {
-    if (terminal.state === "finished") {
-      view.ends.set(terminal.address, terminal);
-    }
+// WARNING: core may remove a terminal before its end is read, so a tracked name keeps its terminals' ends until it is tracked anew.
+const trackedEnds = new Map<string, Map<string, HcTerminal>>();
+const keepEnd = (terminal: HcTerminal | undefined) => {
+  const ends = trackedEnds.get(terminal?.name ?? "");
+  if (terminal !== undefined && ends !== undefined && terminal.state === "finished") {
+    ends.set(terminal.address, terminal);
   }
 };
 
-const watching = new Map<string, Deferred.Deferred<Watched, HerdrError>>();
+const watching = new Map<string, Deferred.Deferred<{ current: HcSnapshot }, HerdrError>>();
 
 const watched = (socket: string) =>
   Effect.suspend(() => {
@@ -183,24 +178,24 @@ const watched = (socket: string) =>
     if (found !== undefined) {
       return Deferred.await(found);
     }
-    const ready = Deferred.makeUnsafe<Watched, HerdrError>();
+    const ready = Deferred.makeUnsafe<{ current: HcSnapshot }, HerdrError>();
     watching.set(socket, ready);
     const follow = Effect.gen(function* () {
       const hc = yield* connectCore(socket);
-      const view: Watched = {
-        current: snapshotOf(yield* hc.call("events.subscribe", {})),
-        ends: new Map(),
-      };
-      keepEnds(view);
+      const view = { current: snapshotOf(yield* hc.call("events.subscribe", {})) };
+      for (const terminal of view.current.terminals.values()) {
+        keepEnd(terminal);
+      }
       yield* Deferred.succeed(ready, view);
       for (;;) {
         const note = yield* Queue.take(hc.notes);
         view.current = applyNote(view.current, note);
-        if (
-          note.method === "missed" ||
-          (note.method === "event" && note.params.type === "finished")
-        ) {
-          keepEnds(view);
+        if (note.method === "missed") {
+          for (const terminal of view.current.terminals.values()) {
+            keepEnd(terminal);
+          }
+        } else if (note.method === "event" && note.params.type === "finished") {
+          keepEnd(view.current.terminals.get(note.params.terminal ?? ""));
         }
       }
     }).pipe(
@@ -290,14 +285,40 @@ export class Herdr {
     return returned;
   }
 
-  terminalEnd(address: string) {
+  trackEnds(name: string) {
+    const returned: HerdrEffect<void> = this.onCore((socket) =>
+      Effect.andThen(
+        watched(socket),
+        Effect.sync(() => {
+          trackedEnds.set(name, new Map());
+        }),
+      ),
+    );
+    return returned;
+  }
+
+  untrackEnds(name: string) {
+    return Effect.sync(() => {
+      trackedEnds.delete(name);
+    });
+  }
+
+  terminalEnd(name: string, address: string) {
     const returned: HerdrEffect<{
       readonly exitCode: number | null;
       readonly livedMs: number | null;
     } | null> = this.onCore((socket) =>
       Effect.gen(function* () {
+        const kept = Effect.sync(() => trackedEnds.get(name)?.get(address));
+        // WARNING: recovery hears of an end on its own subscription, which can run ahead of this watcher's.
         const terminal =
-          (yield* watched(socket)).ends.get(address) ??
+          (yield* kept.pipe(
+            Effect.repeat({
+              until: (end) => end !== undefined,
+              times: 100,
+              schedule: Schedule.spaced("50 millis"),
+            }),
+          )) ??
           (yield* coreCall(socket, "terminal.get", { terminal: address }).pipe(
             Effect.orElseSucceed(() => null),
           ));
