@@ -249,6 +249,112 @@ export const register = (share: number) => {
       }),
     ));
 
+  const otherMachine = Effect.gen(function* () {
+    const other = yield* Rig.scoped();
+    yield* git(["clone", "-q", `${rig.root}/origin.git`, other.projectDir], rig.root);
+    yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`], other.projectDir);
+    yield* git(
+      ["config", `url.${rig.root}/origin.git.insteadOf`, `https://${PROJECT}.git`],
+      other.projectDir,
+    );
+    yield* FileSystem.FileSystem.pipe(
+      Effect.flatMap((fs) =>
+        fs.writeFileString(
+          `${other.userDir}/config.json`,
+          stringifyJson({
+            review: { follow_through: true, intake_machine: "vm-mk" },
+            projects: { root: other.root },
+            gitlab_host: "gitlab.cego.dk",
+          }),
+        ),
+      ),
+      Effect.orDie,
+    );
+    return watching(other);
+  });
+
+  const intakeOn = (setting: string) =>
+    FileSystem.FileSystem.pipe(
+      Effect.flatMap((fs) =>
+        fs.writeFileString(
+          `${rig.userDir}/config.json`,
+          stringifyJson({
+            review: { follow_through: true, intake_machine: setting },
+            projects: { root: rig.root },
+            gitlab_host: "gitlab.cego.dk",
+          }),
+        ),
+      ),
+      Effect.orDie,
+    );
+
+  test("two paired Machines given one review request start one review, on the intake Machine", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        yield* repository;
+        yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
+        const head = yield* pushed("review this");
+        yield* intakeOn("vm-mk");
+        const laptop = yield* otherMachine;
+        yield* rig.queueOutputs([review([F1])]);
+        yield* laptop.session(
+          yield* laptop.gitlab(requesting(head)),
+          Effect.gen(function* () {
+            yield* loaded;
+            const round = laptop.reviewRound({
+              me: "mk-laptop",
+              peers: Effect.succeed([{ name: "vm-mk", state: "live" }]),
+            });
+            yield* round;
+            yield* round;
+            expect(yield* runsHere).toEqual([]);
+          }),
+        );
+        yield* host.session(
+          yield* host.gitlab(requesting(head)),
+          Effect.gen(function* () {
+            yield* loaded;
+            const round = host.reviewRound({
+              me: "vm-mk.cegohost.dk",
+              peers: Effect.succeed([{ name: "mk-laptop", state: "live" }]),
+            });
+            yield* round;
+            yield* round;
+            const views = yield* runsHere;
+            expect(Arr.map(views, (view) => view.input)).toEqual([{ target: `mr:${KEY}` }]);
+          }),
+        );
+      }),
+    ));
+
+  test("a review request waits for an away intake Machine and says so once", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        yield* repository;
+        yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
+        const head = yield* pushed("review this");
+        yield* intakeOn("vm-mk");
+        yield* host.session(
+          yield* host.gitlab(requesting(head)),
+          Effect.gen(function* () {
+            yield* loaded;
+            const round = host.reviewRound({
+              me: "mk-laptop",
+              peers: Effect.succeed([{ name: "vm-mk", state: "away" }]),
+            });
+            yield* round;
+            yield* round;
+            const news = yield* newsPath(host.dir(), yield* machineHerd(host.env()));
+            const notices = Arr.filter(yield* readNews(news), (line) => line.kind === "item");
+            expect(Arr.map(notices, (line) => line.text)).toEqual([
+              `${TARGET} asks you to review it, and vm-mk takes review requests and is away: it starts there when vm-mk is back.`,
+            ]);
+            expect(yield* runsHere).toEqual([]);
+          }),
+        );
+      }),
+    ));
+
   test("an unplaced or ambiguous review request says why once and starts after it is resolved", () =>
     host.runEffect(
       Effect.gen(function* () {

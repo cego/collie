@@ -2105,7 +2105,7 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
     }),
   );
 
-const sideJobsLayer = (panels: MrPanels) =>
+const sideJobsLayer = (panels: MrPanels, peers: Peers) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const {
@@ -2138,6 +2138,7 @@ const sideJobsLayer = (panels: MrPanels) =>
           stop,
           watches,
           requested,
+          intake: { me: machineName(), peers: peers.list },
           asking: Effect.map(runs, askingOf),
           sweepers,
           nudged,
@@ -5191,7 +5192,7 @@ const own = (
                   Ref.get(reconnects),
                   peers.userDirMoved,
                 ),
-                sideJobsLayer(panels),
+                sideJobsLayer(panels, peers),
                 doorFeedLayer(door, panels),
                 questionsLayer,
                 slowRpcsLayer,

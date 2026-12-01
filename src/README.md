@@ -144,7 +144,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `mr-watch-model.ts`     | What wakes a Run watching a merge request, judged from what the merge watch read: pure                                      |
 | `mr-watch.ts`           | Judges each watched merge request on the merge watch's round and wakes its Run                                              |
 | `follow-through.ts`     | The claim a followed merge request's start is made under: one Run per merge request and login                               |
-| `review-requests.ts`    | GitLab review requests as starts, placed in their checkout and claimed with manual starts                                   |
+| `review-requests.ts`    | GitLab review requests as starts on one intake Machine, placed in their checkout, claimed with manual starts                |
 | `review-slack.ts`       | A review's durable Slack message correlation and desired reactions; validates handed-in permalinks                          |
 | `forge/forge.ts`        | The forge interface, and which adapter a merge request is on (ADR-0050)                                                     |
 | `forge/issues.ts`       | Shared issue values and the created issue URL decoded from an adapter's answer                                              |

@@ -3004,6 +3004,14 @@ With the setting on, each merge-watch round also lists your GitLab review reques
 Each starts a Follow-through, except for merge requests you authored. Starting the same
 merge request by hand returns that Run.
 
+Paired Machines share your GitLab login, so only one of them takes review requests:
+the one **Machine that takes review requests** (`review.intake_machine`) names, or, when it
+is empty or names no paired Machine, the first of them by name. A name matches on its first
+label, so `vm-mk` names `vm-mk.example.com`. While that Machine is away the others start
+nothing: each says once in News that the request waits for it, and it starts the review when
+it is back. A review never moves to another Machine, since that Machine could not see that
+the away one had already started it.
+
 The repository must have one matching checkout under your [Projects root](../CONTEXT.md).
 If none matches, News names the repository to clone there; the next round tries again.
 Exactly one saved workflow in that checkout must declare that it follows this setting.

@@ -239,6 +239,7 @@ describe("Each setting explains itself", () => {
       "release.share_for_approval",
       "release.approval_channel",
       "review.follow_through",
+      "review.intake_machine",
       "inline_plan",
       "agent_sessions",
     ],
