@@ -7,8 +7,6 @@ import {
   bindingsOf,
   boundProcesses,
   groupMembers,
-  groupOf,
-  processAbsent,
   processOf,
   procExecutable,
   psStarts,
@@ -48,7 +46,11 @@ export const ownerOf = (env: Readonly<Record<string, string>>, own: AgentMark) =
         [OWNER_RUN]: env[OWNER_RUN] ?? "",
         [OWNER_AGENT]: env[OWNER_AGENT],
       }
-    : { [OWNER_STATE_DIR]: own.stateDir, [OWNER_RUN]: own.run, [OWNER_AGENT]: own.agent };
+    : {
+        [OWNER_STATE_DIR]: own.stateDir,
+        [OWNER_RUN]: own.run,
+        [OWNER_AGENT]: own.agent,
+      };
 
 const markOf = (
   bound: Readonly<Record<string, string>>,
@@ -77,11 +79,14 @@ const markersOf = Effect.fn("AgentLeftovers.markersOf")(function* (pid: number) 
   return (yield* darwinProcArgs(pid, MARKERS))?.bound ?? null;
 });
 
-// WARNING: a pid is kept only where its start is the same before and after its environment is read.
 const darwinBound = Effect.gen(function* () {
   const before = yield* psStarts;
   const read = yield* Effect.forEach([...before], ([pid, started]) =>
-    Effect.map(markersOf(pid), (bound) => ({ pid, started, bound: bound ?? {} })),
+    Effect.map(markersOf(pid), (bound) => ({
+      pid,
+      started,
+      bound: bound ?? {},
+    })),
   );
   const after = yield* psStarts;
   return Arr.filter(
@@ -122,7 +127,7 @@ export const markedProcesses = Effect.gen(function* () {
   });
 });
 
-// WARNING: the markers are read before the start is checked, so an exec that kept the pid is seen.
+// WARNING: the start is checked after the markers are read, so they cannot be a reused pid's.
 export const markedNow = Effect.fn("AgentLeftovers.markedNow")(function* (one: Proved) {
   const bound = yield* markersOf(one.pid);
   if (bound === null || !(yield* stillRunning(one))) {
@@ -132,77 +137,119 @@ export const markedNow = Effect.fn("AgentLeftovers.markedNow")(function* (one: P
   return returned;
 });
 
-export type LeftoverEnd = "ended" | "already gone" | "still running";
+export type LeftoverEnd = "ended" | "already gone" | "still running" | "kept";
 
 type Proved = Pick<MarkedProcess, "pid" | "started">;
 
-const kill = (target: number, name: NodeJS.Signals) =>
-  Effect.ignore(Effect.try(() => process.kill(target, name)));
+export type Eligible<R = never> = (one: MarkedProcess) => Effect.Effect<boolean, never, R>;
 
-// WARNING: a group outlives its leader, so its number is proved by the leader's start while the leader lives.
-const survivorsOf = (group: number, one: Proved, protect: ReadonlyArray<number>) =>
-  Effect.map(groupMembers(group), (members) =>
-    Arr.some(members, (member) => member.pid === group && member.started !== one.started)
+const sameMark = (one: AgentMark, other: AgentMark) =>
+  one.stateDir === other.stateDir && one.run === other.run && one.agent === other.agent;
+
+const kill = (target: Proved, name: NodeJS.Signals) =>
+  Effect.gen(function* () {
+    if (yield* stillRunning(target)) {
+      yield* Effect.ignore(Effect.try(() => process.kill(target.pid, name)));
+    }
+  });
+
+// WARNING: a group outlives its leader, so its number names the leftover's group only while no other process holds that pid.
+const membersOf = (one: Proved) =>
+  Effect.map(groupMembers(one.pid), (members) =>
+    Arr.some(members, (member) => member.pid === one.pid && member.started !== one.started)
       ? []
-      : Arr.filter(members, (member) => !protect.includes(member.pid)),
+      : Arr.filter(members, (member) => member.pid !== one.pid),
   );
 
-const settled = (one: Proved, group: number | null, within: number) =>
+const targetsOf = <R>(
+  one: Proved,
+  judging: Effect.Effect<Eligible<R>, never, R>,
+  protect: ReadonlyArray<number>,
+) =>
   Effect.gen(function* () {
-    const until = (yield* Clock.currentTimeMillis) + within;
-    return yield* Effect.gen(function* () {
-      return !(yield* stillRunning(one)) && (group === null || (yield* processAbsent(-group)));
-    }).pipe(
+    const eligible = yield* judging;
+    const judged = yield* Effect.forEach([one, ...(yield* membersOf(one))], (each) =>
+      Effect.gen(function* () {
+        const now = protect.includes(each.pid) ? null : yield* markedNow(each);
+        return now !== null && (yield* eligible(now)) ? [now] : [];
+      }),
+    );
+    const returned: ReadonlyArray<Proved> = Arr.flatten(judged);
+    return returned;
+  });
+
+const until = <E, R>(attempt: Effect.Effect<boolean, E, R>, within: number, tick: number) =>
+  Effect.gen(function* () {
+    const deadline = (yield* Clock.currentTimeMillis) + within;
+    return yield* attempt.pipe(
       Effect.repeat({
-        until: (gone) => gone,
-        schedule: Schedule.spaced("100 millis").pipe(Schedule.while(({ now }) => now < until)),
+        until: (done) => done,
+        schedule: Schedule.spaced(tick).pipe(Schedule.while(({ now }) => now < deadline)),
       }),
     );
   });
 
-export const endLeftover = Effect.fn("AgentLeftovers.end")(function* (
+export const endLeftover = Effect.fn("AgentLeftovers.end")(function* <R>(
   one: Proved,
-  { grace = 2000, protect = PROTECTED }: { grace?: number; protect?: ReadonlyArray<number> } = {},
+  {
+    judging,
+    grace = 2000,
+    tick = 100,
+    protect = PROTECTED,
+  }: {
+    judging: Effect.Effect<Eligible<R>, never, R>;
+    grace?: number;
+    tick?: number;
+    protect?: ReadonlyArray<number>;
+  },
 ) {
-  if (protect.includes(one.pid) || !(yield* stillRunning(one))) {
+  if (!(yield* stillRunning(one))) {
     return "already gone" satisfies LeftoverEnd;
   }
-  const leads = (yield* groupOf(one.pid)) === one.pid;
-  const shared = Arr.contains(yield* Effect.forEach(protect, groupOf), one.pid);
-  const group = leads && !shared ? one.pid : null;
-  if (yield* stillRunning(one)) {
-    yield* kill(group === null ? one.pid : -group, "SIGTERM");
+  const spared = yield* membersOf(one);
+  const terming = yield* targetsOf(one, judging, protect);
+  if (!Arr.some(terming, (each) => each.pid === one.pid)) {
+    const returned: LeftoverEnd = (yield* stillRunning(one)) ? "kept" : "already gone";
+    return returned;
   }
-  if (yield* settled(one, group, grace)) {
+  yield* Effect.forEach(terming, (each) => kill(each, "SIGTERM"), {
+    discard: true,
+  });
+  const left = (member: Proved) =>
+    !Arr.some(spared, (was) => was.pid === member.pid && was.started === member.started) ||
+    Arr.some(terming, (was) => was.pid === member.pid);
+  const quiet = Effect.gen(function* () {
+    return !(yield* stillRunning(one)) && !Arr.some(yield* membersOf(one), left);
+  });
+  if (yield* until(quiet, grace, tick)) {
     return "ended" satisfies LeftoverEnd;
   }
-  if (yield* stillRunning(one)) {
-    yield* kill(group === null ? one.pid : -group, "SIGKILL");
-  }
-  const survivors = group === null ? [] : yield* survivorsOf(group, one, protect);
-  for (const left of survivors) {
-    if (yield* stillRunning(left)) {
-      yield* kill(left.pid, "SIGKILL");
-    }
-  }
-  if (yield* settled(one, group, 1000)) {
-    return "ended" satisfies LeftoverEnd;
-  }
+  const killing = Effect.gen(function* () {
+    const left = yield* targetsOf(one, judging, protect);
+    yield* Effect.forEach(left, (each) => kill(each, "SIGKILL"), {
+      discard: true,
+    });
+    return left.length === 0;
+  });
   const returned: LeftoverEnd =
-    !(yield* stillRunning(one)) &&
-    (group === null || (yield* survivorsOf(group, one, protect)).length === 0)
+    (yield* until(killing, 1000, tick)) || (yield* targetsOf(one, judging, protect)).length === 0
       ? "ended"
       : "still running";
   return returned;
 });
 
+const closedWith: (mark: AgentMark) => Eligible = (mark) => (one) =>
+  Effect.succeed(one.marks.length === 0 || Arr.some(one.marks, (its) => sameMark(its, mark)));
+
+export const endAgentLeftover = (mark: AgentMark, one: Proved) =>
+  endLeftover(one, { judging: Effect.succeed(closedWith(mark)) });
+
 export const endAgentLeftovers = Effect.fn("AgentLeftovers.endAgent")(function* (mark: AgentMark) {
   const left = Arr.filter(yield* markedProcesses, (one) =>
-    Arr.some(
-      one.marks,
-      (its) => its.stateDir === mark.stateDir && its.run === mark.run && its.agent === mark.agent,
-    ),
+    Arr.some(one.marks, (its) => sameMark(its, mark)),
   );
-  const ends = yield* Effect.forEach(left, (one) => endLeftover(one), { concurrency: "unbounded" });
+  const ends = yield* Effect.forEach(left, (one) => endAgentLeftover(mark, one), {
+    concurrency: "unbounded",
+  });
   return Arr.filter(ends, (end) => end === "ended").length;
 });

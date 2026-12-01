@@ -1,5 +1,4 @@
 import { dlopen, FFIType, ptr } from "bun:ffi";
-import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
@@ -20,18 +19,20 @@ const open = () =>
 let opened: ReturnType<typeof open> | undefined;
 const libSystem = () => (opened ??= open());
 
-// WARNING: the kernel's KERN_PROCARGS2 is argc, the executable's path, padding, argv, then the environment, each NUL-ended.
+// WARNING: KERN_PROCARGS2 is argc, the executable's path NUL-padded to 8 bytes, then argv and the environment, each NUL-ended; argv[0] may be empty, so the padding is measured, never skipped.
 export const procArgsOf = (bytes: Uint8Array, names: ReadonlyArray<string>) => {
-  if (bytes.length < 4) {
+  const pathEnd = bytes.indexOf(0, 4);
+  if (bytes.length < 4 || pathEnd === -1) {
+    return null;
+  }
+  const argvAt = 4 + Math.ceil((pathEnd - 3) / 8) * 8;
+  if (argvAt > bytes.length || bytes.subarray(pathEnd, argvAt).some((byte) => byte !== 0)) {
     return null;
   }
   const argc = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getInt32(0, true);
-  const [executable, ...rest] = Str.split(new TextDecoder().decode(bytes.subarray(4)), "\0");
-  const first = Arr.findFirstIndex(rest, (one) => one !== "");
-  if (executable === undefined || Option.isNone(first)) {
-    return null;
-  }
-  const after = rest.slice(first.value + argc);
+  const decoder = new TextDecoder();
+  const executable = decoder.decode(bytes.subarray(4, pathEnd));
+  const after = Str.split(decoder.decode(bytes.subarray(argvAt)), "\0").slice(argc);
   const end = after.indexOf("");
   const bound: Record<string, string> = {};
   for (const entry of end === -1 ? after : after.slice(0, end)) {

@@ -3,7 +3,8 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem, Schedule } from "effect";
-import { endLeftover } from "../src/agent-leftovers";
+import { endAgentLeftover, endLeftover } from "../src/agent-leftovers";
+import type { Eligible } from "../src/agent-leftovers";
 import { procArgsOf } from "../src/darwin-processes";
 import { recordDisposition } from "../src/disposition";
 import { agentLeftoversSweeper, sweep } from "../src/cleanup";
@@ -208,7 +209,9 @@ test.skipIf(process.platform !== "linux")(
           stateDir: rig.stateDir,
           runs,
           sessions: [
-            { herdr: new Herdr(rig.pluginEnv({ HC_SOCKET: `${rig.stateDir}/no-core.sock` })) },
+            {
+              herdr: new Herdr(rig.pluginEnv({ HC_SOCKET: `${rig.stateDir}/no-core.sock` })),
+            },
           ],
         });
 
@@ -278,18 +281,21 @@ test.skipIf(process.platform !== "linux")(
           ),
         );
         yield* Effect.addFinalizer(() => signalProcess(child, "SIGKILL"));
-        const ignoring = { pid: child, started: (yield* startedOf(child)) ?? "" };
+        const ignoring = {
+          pid: child,
+          started: (yield* startedOf(child)) ?? "",
+        };
 
         expect(
-          yield* endLeftover(
-            { pid: leader, started: (yield* startedOf(leader)) ?? "" },
-            { grace: 300 },
-          ),
+          yield* endLeftover({ pid: leader, started: (yield* startedOf(leader)) ?? "" }, fast),
         ).toBe("ended");
         expect(yield* stillRunning(ignoring)).toBe(false);
       }),
     ),
 );
+
+const anyone: Eligible = () => Effect.succeed(true);
+const fast = { judging: Effect.succeed(anyone), grace: 30, tick: 10 };
 
 const childOf = (argv: ReadonlyArray<string>, childFile: string) =>
   Effect.gen(function* () {
@@ -321,11 +327,14 @@ test.skipIf(process.platform !== "linux")(
           childFile,
         );
 
-        expect(yield* endLeftover(leader, { grace: 300 })).toBe("ended");
+        expect(yield* endLeftover(leader, fast)).toBe("ended");
         const child = yield* readChild;
-        expect(yield* stillRunning({ pid: child, started: (yield* startedOf(child)) ?? "" })).toBe(
-          false,
-        );
+        expect(
+          yield* stillRunning({
+            pid: child,
+            started: (yield* startedOf(child)) ?? "",
+          }),
+        ).toBe(false);
       }),
     ),
 );
@@ -341,9 +350,12 @@ test.skipIf(process.platform !== "linux")(
           childFile,
         );
         const child = yield* readChild;
-        const protectedOne = { pid: child, started: (yield* startedOf(child)) ?? "" };
+        const protectedOne = {
+          pid: child,
+          started: (yield* startedOf(child)) ?? "",
+        };
 
-        expect(yield* endLeftover(leader, { grace: 300, protect: [child] })).toBe("ended");
+        expect(yield* endLeftover(leader, { ...fast, protect: [child] })).toBe("ended");
         expect(yield* stillRunning(protectedOne)).toBe(true);
       }),
     ),
@@ -388,7 +400,9 @@ test.skipIf(process.platform !== "linux")(
           Effect.filterOrFail((bound) => bound?.COLLIE_RUN === "r2"),
           Effect.retry(Schedule.spaced("20 millis")),
         );
-        expect(yield* swept.remove(item!)).toEqual({ kept: "its agent is running" });
+        expect(yield* swept.remove(item!)).toEqual({
+          kept: "its agent is running",
+        });
         expect(yield* stillRunning(left)).toBe(true);
       }),
     ),
@@ -409,6 +423,9 @@ test("macOS markers are read from the kernel's environment strings, whole and ne
         "/bin/sleep",
         "",
         "",
+        "",
+        "",
+        "",
         "sleep",
         "COLLIE_RUN=from-an-argument",
         "NOTE=a COLLIE_AGENT=evil",
@@ -423,6 +440,124 @@ test("macOS markers are read from the kernel's environment strings, whole and ne
     ),
   ).toEqual({
     executable: "/bin/sleep",
-    bound: { COLLIE_STATE_DIR: "/Users/m  k/state", COLLIE_RUN: "r1", COLLIE_AGENT: "impl" },
+    bound: {
+      COLLIE_STATE_DIR: "/Users/m  k/state",
+      COLLIE_RUN: "r1",
+      COLLIE_AGENT: "impl",
+    },
   });
 });
+
+test("macOS keeps the first environment entry after an empty argv[0]", () => {
+  expect(
+    procArgsOf(
+      procArgs(2, [
+        "/bin/sleep",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "120",
+        "COLLIE_STATE_DIR=/s",
+        "COLLIE_RUN=r1",
+        "COLLIE_AGENT=impl",
+        "",
+      ]),
+      MARKERS,
+    ),
+  ).toEqual({
+    executable: "/bin/sleep",
+    bound: { COLLIE_STATE_DIR: "/s", COLLIE_RUN: "r1", COLLIE_AGENT: "impl" },
+  });
+});
+
+test.skipIf(process.platform !== "linux")(
+  "a process listed for a closed agent is kept when core lists that agent again before its removal",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const left = yield* marked(agentOf(rig.stateDir, "r1", "impl"));
+        const swept = sweeper([runFacts({ id: "r1", state: "running" })]);
+        const [item] = ofKind((yield* swept.judge).remove);
+
+        yield* rig.addAgent("impl");
+        expect(yield* swept.remove(item!)).toEqual({
+          kept: "its agent is running",
+        });
+        expect(yield* stillRunning(left)).toBe(true);
+      }),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a group member Cleanup keeps for a running agent survives the removal of its group's leader",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const childFile = `${rig.stateDir}/live.pid`;
+        const live = "COLLIE_RUN=r2 COLLIE_AGENT=live COLLIE_OWNER_RUN=r2 COLLIE_OWNER_AGENT=live";
+        const leader = yield* marked(agentOf(rig.stateDir, "r1", "impl"), [
+          "bash",
+          "-c",
+          `env ${live} sleep 120 & echo $! > ${childFile}; wait`,
+        ]);
+        const child = Number(
+          Str.trim(
+            yield* fs.readFileString(childFile).pipe(
+              Effect.filterOrFail((text) => Str.endsWith("\n")(text)),
+              Effect.retry(Schedule.spaced("20 millis")),
+            ),
+          ),
+        );
+        yield* Effect.addFinalizer(() => signalProcess(child, "SIGKILL"));
+        const kept = { pid: child, started: (yield* startedOf(child)) ?? "" };
+        yield* bindingsOf(child, ["COLLIE_RUN"]).pipe(
+          Effect.filterOrFail((bound) => bound?.COLLIE_RUN === "r2"),
+          Effect.retry(Schedule.spaced("20 millis")),
+        );
+        yield* rig.addAgent("live");
+
+        yield* sweep(
+          [
+            sweeper([
+              runFacts({ id: "r1", state: "succeeded" }),
+              runFacts({ id: "r2", state: "running" }),
+            ]),
+          ],
+          rig.stateDir,
+          "host",
+        );
+        expect(yield* Effect.forEach([leader, kept], stillRunning)).toEqual([false, true]);
+      }),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a closed agent's leftover that has since become another agent's is kept",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const go = `${rig.stateDir}/exec-now`;
+        const live = "COLLIE_RUN=r2 COLLIE_AGENT=live COLLIE_OWNER_RUN=r2 COLLIE_OWNER_AGENT=live";
+        const left = yield* marked(agentOf(rig.stateDir, "r1", "impl"), [
+          "bash",
+          "-c",
+          `while [ ! -e ${go} ]; do sleep 0.05; done; exec env ${live} sleep 120`,
+        ]);
+
+        yield* fs.writeFileString(go, "");
+        yield* bindingsOf(left.pid, ["COLLIE_RUN"]).pipe(
+          Effect.filterOrFail((bound) => bound?.COLLIE_RUN === "r2"),
+          Effect.retry(Schedule.spaced("20 millis")),
+        );
+        expect(
+          yield* endAgentLeftover({ stateDir: rig.stateDir, run: "r1", agent: "impl" }, left),
+        ).toBe("kept");
+        expect(yield* stillRunning(left)).toBe(true);
+      }),
+    ),
+);

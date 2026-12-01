@@ -1436,13 +1436,15 @@ kept while its agent is running, while core cannot list its agents, while its Ru
 to this host, and while it is in the session of its agent's still-open pane, or that session
 cannot be read. A process of a
 nested host carries the outer agent only in its owner triple, so the outer host reaches the
-whole nested stack and the nested host leaves it alone. `endLeftover` sends SIGTERM, to the
-process's group where it leads one and neither the host nor its parent is in it, then
-SIGKILL to every member of that group still left after the grace, a member born during the
-SIGTERM too, re-proving pid and start time before each signal. A listed process's reason
+whole nested stack and the nested host leaves it alone. `endLeftover` signals each process
+on its own, never a whole group: SIGTERM to the process and to each member of the group it
+leads, then SIGKILL to those still left after the grace, a member born during the SIGTERM
+too. Before each round it re-reads every one's markers and re-judges it, so a member the
+sweep would keep, the host, its parent, or a process that has since become another agent's
+is never signalled. A listed process's reason
 names its executable from `/proc/<pid>/comm` or the kernel's executable path, never its
-arguments. Removing it re-reads its markers and re-judges only that process against the
-listing its sweep took. An agent `endAgent` closes — idle, by a Run's stop, by a Fallback's
+arguments. Removing it re-reads its markers and re-judges that process against a fresh
+core listing. An agent `endAgent` closes — idle, by a Run's stop, by a Fallback's
 retirement or as lost — has its own leftovers ended at once with `endAgentLeftovers`, and
 its Run's agents log says how many, rather than waiting for the next sweep.
 
