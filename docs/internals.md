@@ -951,6 +951,11 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   and `task`, its cwd and `no_parent`: it is the Run's agent, not a child of whatever
   started core. Its env includes the profile's file-held values and excludes every `HERDR_*` key.
   `collie` in that terminal knows itself by `COLLIE_AGENT`, which the host confirms against its Runs.
+  It also carries `COLLIE_OWNER_STATE_DIR`, `COLLIE_OWNER_RUN` and `COLLIE_OWNER_AGENT`, set
+  only where the launching host's own environment has none, after the profile's env so a
+  profile cannot replace them: a host an agent started, its
+  core and its agents all still name that outermost agent, so the outer host's
+  [agent-process sweep](#agent-leftovers) reaches the whole nested stack.
   Every `terminal.run` Collie sends, the board's and chat's too, carries the host's own
   `PATH` under that env: core finds the program on the `PATH` it is handed, and a core that
   another Machine's SSH dial started has a bare system one, without the harness.
@@ -1413,6 +1418,37 @@ an agent core no longer lists and keep a record that is not Quiet, with its reas
 the Run that launched the agent, in its agents log. Until a record is gone, `mayWrite`
 makes its directory in use, for a takeover and for Settled, while its server or anything
 its last stop left running is still alive.
+
+### Agent leftovers
+
+What an agent detaches (`setsid`, `nohup`, a `collie host` it starts) leaves its pane's
+process tree, so closing the pane does not end it. Every process an agent starts inherits
+`COLLIE_STATE_DIR`, `COLLIE_RUN` and `COLLIE_AGENT`, and the `COLLIE_OWNER_*` triple naming
+the outermost agent ([Agents on core](#agents-on-core)). `markedProcesses` in
+`src/agent-leftovers.ts` finds them, from `/proc/<pid>/environ` on Linux and on macOS from the
+kernel's `KERN_PROCARGS2` (`src/darwin-processes.ts`), whose environment strings keep their
+boundaries, so neither an argument nor another variable's value passes as a marker, and never
+names the host itself or its parent. The `agent-process` cleanup kind
+(`agentLeftoversSweeper` in `src/cleanup.ts`) judges each process by whichever of its two
+triples names this host's state directory: it goes when that Run has succeeded, failed,
+stopped or ended or its latest disposition is `superseded`, or when the Run is still live and core lists no agent of that name; it is
+kept while its agent is running, while core cannot list its agents, while its Run is unknown
+to this host, and while it is in the session of its agent's still-open pane, or that session
+cannot be read. A process of a
+nested host carries the outer agent only in its owner triple, so the outer host reaches the
+whole nested stack and the nested host leaves it alone. `endLeftover` signals each process
+on its own, never a whole group: SIGTERM to the process and to each member of the group it
+leads, then SIGKILL to those still left after the grace, a member born during the SIGTERM
+too. Before each round it re-reads every one's markers and re-judges it, so a member the
+sweep would keep, the host, its parent, or a process that has since become another agent's
+is never signalled. A member that has dropped its markers is judged by the leftover's, and the
+leftover itself only by its own, so a fresh verdict that keeps the leftover keeps its group too.
+A leftover still alive when no round may signal it is reported kept, not ended. A listed process's reason
+names its executable from `/proc/<pid>/comm` or the kernel's executable path, never its
+arguments. Removing it re-reads its markers and re-judges that process against a fresh
+core listing. An agent `endAgent` closes — idle, by a Run's stop, by a Fallback's
+retirement or as lost — has its own leftovers ended at once with `endAgentLeftovers`, and
+its Run's agents log says how many, rather than waiting for the next sweep.
 
 ## The registry and sessions
 
