@@ -20,7 +20,7 @@ export const board = Command.make("board", {}, () =>
         const tasks = read.value.tasks;
         return {
           ok: true as const,
-          data: { tasks },
+          data: { tasks, projects: read.value.projects ?? [] },
           human: tasks.length === 0 ? "nothing on the board" : Arr.join(Arr.map(tasks, line), "\n"),
         };
       }),

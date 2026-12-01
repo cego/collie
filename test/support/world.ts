@@ -5,6 +5,7 @@ import type { Scope } from "effect";
 import {
   Config,
   ConfigProvider,
+  Console,
   Effect,
   FileSystem,
   Option,
@@ -21,9 +22,9 @@ import { runEffect, suiteEnv } from "./effect";
 import { serveFakeHc } from "./fake-hc";
 import type { FakeHc } from "./fake-hc";
 import { armTripwire, untripped } from "./herdr-tripwire";
-import { fixtures, root, stopHost, until } from "./host";
+import { fixtures, hostLogTail, root, stopHost, until } from "./host";
 import { answering } from "./forwarding";
-import { marked } from "./sweep";
+import { kill, marked } from "./sweep";
 import { testBunfig } from "./packages";
 
 export interface World {
@@ -210,14 +211,21 @@ export const proves = <A, E>(
       };
       // WARNING: Stop the host before the directory goes, or a host left running can write it back.
       yield* Effect.addFinalizer(() =>
-        stopHost(world.state).pipe(
-          // WARNING: A forwarded call may outlive its host and write into this directory; let this world's finish before removing it.
+        Effect.ignore(stopHost(world.state)).pipe(
+          // WARNING: A host still starting holds no lock to stop by, so whatever runs for this state is ended; a forwarded call may outlive its host and write into this directory, so this world's finish before it goes.
           Effect.andThen(
             until(
               () =>
                 Effect.sync(() => {
                   const log = { HC_SOCKET: `${dir}/hc.sock` };
-                  return (marker === "" ? 0 : marked(marker, log).length) + answering(log);
+                  if (marker === "") {
+                    return answering(log);
+                  }
+                  const bound = marked(marker, { COLLIE_STATE_DIR: world.state });
+                  for (const one of bound) {
+                    kill(one.pid);
+                  }
+                  return bound.length + marked(marker, log).length + answering(log);
                 }),
               (left) => left === 0,
             ),
@@ -253,6 +261,12 @@ export const proves = <A, E>(
         Effect.tap(() => (modelOff ? neverModelled(world) : Effect.void)),
         Effect.tap(() => untripped(fakes.tripwire)),
         Effect.scoped,
+        // WARNING: a test stopped at its timeout says where its host was, before the directory goes.
+        Effect.onInterrupt(() =>
+          Effect.flatMap(hostLogTail(world.state), (lines) =>
+            lines.length === 0 ? Effect.void : Console.error(Arr.join(lines, "\n")),
+          ),
+        ),
         Effect.provide(
           ConfigProvider.layer(
             ConfigProvider.fromUnknown({

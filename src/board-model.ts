@@ -20,6 +20,8 @@ import { ScheduleChange, ScheduleChanged, ScheduleListing } from "./schedule-mod
 import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
+import { FilingSchema } from "./task";
+import { TaskContextRead } from "./task-context-model";
 
 export { PASSES, Pass } from "./verify-model";
 import { IntentChangeSchema, ChangedIntent } from "./intent-model";
@@ -455,8 +457,27 @@ export const TaskView = Schema.Struct({
   // WARNING: absent means confirmed, as an older host writes it.
   confirmed: Schema.optionalKey(Schema.Boolean),
   asOf: Schema.optionalKey(Schema.Finite),
+  // WARNING: a queued Task has no Run yet, so no field here stands for one.
+  queued: Schema.optionalKey(Schema.Boolean),
+  // WARNING: null is unassigned; `project` stays the display label the workspace gave it.
+  projectId: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+  ),
+  membershipSeq: Schema.optionalKey(Schema.Finite),
+  following: Schema.optionalKey(Schema.Boolean),
 });
 export type TaskView = typeof TaskView.Type;
+export const ProjectView = Schema.Struct({
+  installation: Schema.String,
+  id: Schema.String,
+  name: Schema.String,
+  starred: Schema.Boolean,
+  archived: Schema.Boolean,
+  tasks: Schema.Finite,
+  // WARNING: Tasks that need the operator, counted once each however many Runs or questions they carry.
+  needs: Schema.Finite,
+});
+export type ProjectView = typeof ProjectView.Type;
 
 export const Panel = Schema.Union([
   Schema.TaggedStruct("None", { reason: Schema.String }),
@@ -1000,6 +1021,7 @@ export const BoardSnapshot = Schema.TaggedStruct("Snapshot", {
   files: Schema.optionalKey(Schema.Boolean),
   artefacts: Schema.optionalKey(Schema.Boolean),
   herds: Schema.Array(Herd),
+  projects: Schema.optionalKey(Schema.Array(ProjectView)),
   tasks: Schema.Array(TaskView),
   seq: Schema.Int,
 });
@@ -1010,8 +1032,19 @@ export type TaskUpserted = typeof TaskUpserted.Type;
 
 export const TaskRemoved = Schema.TaggedStruct("Remove", { seq: Schema.Int, id: Schema.String });
 export type TaskRemoved = typeof TaskRemoved.Type;
+export const ProjectsChanged = Schema.TaggedStruct("Projects", {
+  seq: Schema.Int,
+  projects: Schema.Array(ProjectView),
+});
+export type ProjectsChanged = typeof ProjectsChanged.Type;
 
-const KNOWN_MESSAGES: ReadonlySet<string> = new Set(["Snapshot", "Upsert", "Remove", "Unknown"]);
+const KNOWN_MESSAGES: ReadonlySet<string> = new Set([
+  "Snapshot",
+  "Upsert",
+  "Remove",
+  "Projects",
+  "Unknown",
+]);
 
 export const UnknownMessage = Schema.Struct({
   _tag: Schema.String.pipe(Schema.check(Schema.makeFilter((tag) => !KNOWN_MESSAGES.has(tag)))),
@@ -1036,6 +1069,7 @@ export const BoardMessage = Schema.Union([
   BoardSnapshot,
   TaskUpserted,
   TaskRemoved,
+  ProjectsChanged,
   UnknownMessage,
 ]);
 export type BoardMessage = typeof BoardMessage.Type;
@@ -1183,6 +1217,11 @@ export const ActionResult = Schema.Struct({
   state: Schema.String,
   note: Schema.String,
   revision: Schema.optionalKey(RunRevision),
+  // WARNING: the Task a create_task queued, so its caller can start it without reading the board.
+  task: Schema.optionalKey(Schema.String),
+  project: Schema.optionalKey(Schema.String),
+  // WARNING: one entry per Task a filing was asked about, so a caller retries exactly the ones that did not land.
+  filed: Schema.optionalKey(Schema.Array(FilingSchema)),
 });
 export type ActionResult = typeof ActionResult.Type;
 
@@ -1632,6 +1671,18 @@ export const FrontDoorRpcs = RpcGroup.make(
   Rpc.make("workflows", {
     payload: { project: Schema.String },
     success: Schema.Array(Startable),
+    error: HostRefused,
+  }),
+  Rpc.make("taskContext", {
+    payload: {
+      task: Schema.String,
+      revision: Schema.optional(Schema.Int),
+      before: Schema.optional(Schema.Int),
+      limit: Schema.optional(Schema.Int),
+      compare: Schema.optional(Schema.Struct({ from: Schema.Int, to: Schema.Int })),
+    },
+    success: Schema.NullOr(TaskContextRead),
+    error: HostRefused,
   }),
   Rpc.make("definitions", { success: HostDefinitions, error: HostRefused }),
   Rpc.make("news", {
@@ -2509,6 +2560,11 @@ export function disposeLabel(action: DisposeAction) {
 }
 
 export function cardActions(view: TaskView) {
+  // WARNING: a queued Task has no Run to open, steer, hold or stop.
+  if (view.queued === true) {
+    const none: Array<CardAction> = [];
+    return none;
+  }
   const actions: Array<CardAction> = [{ kind: "go-to-tab" }];
   if (!isSettled(view.state)) {
     actions.push({ kind: "steer" }, { kind: "attach" });
@@ -2540,6 +2596,10 @@ export function cardActions(view: TaskView) {
 }
 
 export function primaryAction(view: TaskView) {
+  if (view.queued === true) {
+    const returned: CardAction | null = null;
+    return returned;
+  }
   if (view.decision !== null) {
     const returned: CardAction | null = null;
     return returned;
@@ -2618,7 +2678,7 @@ export function dispositionActions(view: TaskView) {
   return Arr.map(kinds, (kind) => dispose(view, kind));
 }
 
-export type Section = "needs-you" | "ready-to-ship" | "working" | "waiting" | "finished";
+export type Section = "needs-you" | "ready-to-ship" | "working" | "queued" | "waiting" | "finished";
 
 export function shippingLabel(view: Pick<TaskView, "shipping" | "offer">) {
   if (view.shipping == null) {
@@ -2630,7 +2690,10 @@ export function shippingLabel(view: Pick<TaskView, "shipping" | "offer">) {
   return view.shipping === "stage" ? "Stage: " : "Deploy: ";
 }
 
-export function sectionOf(view: Pick<TaskView, "state" | "landed" | "shipping">) {
+export function sectionOf(view: Pick<TaskView, "state" | "landed" | "shipping" | "queued">) {
+  if (view.queued === true) {
+    return "queued";
+  }
   if (view.state === "blocked") {
     return view.shipping == null ? "needs-you" : "ready-to-ship";
   }
@@ -2645,8 +2708,44 @@ export const SECTIONS: ReadonlyArray<readonly [Section, string]> = [
   ["ready-to-ship", "Ready to ship"],
   ["waiting", "Waiting on you"],
   ["working", "Working"],
+  ["queued", "Queued"],
   ["finished", "Finished"],
 ];
+export interface ProjectFacts {
+  readonly id: string;
+  readonly name: string;
+  readonly starred?: boolean;
+  readonly archived?: boolean;
+}
+// WARNING: counted per Task, so two questions on one Task add one to Needs you.
+export function projectViews(options: {
+  readonly installation: string;
+  readonly projects: ReadonlyArray<ProjectFacts>;
+  readonly views: ReadonlyArray<TaskView>;
+}) {
+  const tally = new Map<string, { tasks: number; needs: number }>();
+  for (const view of options.views) {
+    if (view.projectId?.installation !== options.installation) {
+      continue;
+    }
+    const counted = tally.get(view.projectId.id) ?? { tasks: 0, needs: 0 };
+    counted.tasks += 1;
+    counted.needs += sectionOf(view) === "needs-you" ? 1 : 0;
+    tally.set(view.projectId.id, counted);
+  }
+  return Arr.map(options.projects, (project) => {
+    const counted = tally.get(project.id) ?? { tasks: 0, needs: 0 };
+    return {
+      installation: options.installation,
+      id: project.id,
+      name: project.name,
+      starred: project.starred === true,
+      archived: project.archived === true,
+      tasks: counted.tasks,
+      needs: counted.needs,
+    } satisfies ProjectView;
+  });
+}
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));
 const STATE_RANK = new Map<TaskState, number>(Arr.map(STATE_ORDER, (state, at) => [state, at]));
 
@@ -2667,6 +2766,7 @@ export interface Sections {
   needs: Array<TaskView>;
   ready: Array<TaskView>;
   working: Array<TaskView>;
+  queued: Array<TaskView>;
   waiting: Array<TaskView>;
   finished: Array<TaskView>;
 }
@@ -2709,6 +2809,7 @@ export function sectionsOf(views: ReadonlyArray<TaskView>, query: string) {
     needs: Arr.filter(found, (view) => sectionOf(view) === "needs-you"),
     ready: Arr.filter(found, (view) => sectionOf(view) === "ready-to-ship"),
     working: Arr.filter(found, (view) => sectionOf(view) === "working"),
+    queued: Arr.filter(found, (view) => sectionOf(view) === "queued"),
     waiting: Arr.filter(found, (view) => sectionOf(view) === "waiting"),
     finished: Arr.filter(found, (view) => sectionOf(view) === "finished"),
   };

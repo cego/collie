@@ -162,4 +162,5 @@ jobs:
       # protocol/tests/core.rs starts Desktop's main process under Bun.
       - run: cargo test --workspace
         working-directory: desktop
-      - run: bun test test/rune-contract.test.ts test/rune-types.test.ts test/rune-shell.test.ts test/rune-media.test.ts
+      # The repo's runner, so these get the same per-test budget as every other suite.
+      - run: bun run test test/rune-contract.test.ts test/rune-types.test.ts test/rune-shell.test.ts test/rune-media.test.ts

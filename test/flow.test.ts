@@ -117,7 +117,11 @@ const flowOf = (world: World, runId: string) =>
       .runDetail({ runId, tail: false, pages: 1, refreshMr: false })
       .pipe(Stream.map(recordIn), Stream.runHead, Effect.timeout("30 seconds"));
     return Option.getOrNull(detail)?.flow ?? null;
-  }).pipe(Effect.orElseSucceed(() => null));
+  }).pipe(
+    // WARNING: a poll's door closes with the poll, or every poll holds a connection to the host until the test ends.
+    Effect.scoped,
+    Effect.orElseSucceed(() => null),
+  );
 
 const until_ = (world: World, runId: string, wanted: (flow: Flow) => boolean) =>
   until(

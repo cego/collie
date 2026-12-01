@@ -21,6 +21,7 @@ const { dirname, join, relative } = Effect.runSync(Path.Path.pipe(Effect.provide
 import { GIT_QUIET } from "./git-quiet";
 import { alive, kill, MARKER, marked, rootBase } from "./sweep";
 import { testBunfig } from "./packages";
+import { stopLeftover, testStarted } from "./running";
 
 // WARNING: Bun reads no default timeout from bunfig, and this overrides --timeout.
 setDefaultTimeout(30_000);
@@ -151,33 +152,37 @@ beforeAll(() => {
 
 let before = new Set<string>();
 beforeEach(() => {
+  testStarted();
   nameTestFile();
   before = new Set(entries());
 });
 
+// WARNING: a timed-out test's work is stopped first, or its late cleanup changes the next test's environment.
 afterEach(() =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const left = yield* settled(hosts);
-      for (const one of left) {
-        kill(one.pid);
-      }
-      const made = Arr.filter(entries(), (name) => !before.has(name));
-      for (const name of made) {
-        rmSync(join(root, name), { recursive: true, force: true });
-      }
-      const problems = [
-        ...Arr.map(left, (one) => `host pid ${one.pid} on ${one.dir}`),
-        ...Arr.map(made, (name) => `directory ${join(root, name)}`),
-      ];
-      if (problems.length > 0) {
-        return yield* Effect.die(
-          new Error(
-            `The test left ${problems.length} thing(s) behind: ${Arr.join(problems, "; ")}`,
-          ),
-        );
-      }
-    }),
+  stopLeftover().then(() =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const left = yield* settled(hosts);
+        for (const one of left) {
+          kill(one.pid);
+        }
+        const made = Arr.filter(entries(), (name) => !before.has(name));
+        for (const name of made) {
+          rmSync(join(root, name), { recursive: true, force: true });
+        }
+        const problems = [
+          ...Arr.map(left, (one) => `host pid ${one.pid} on ${one.dir}`),
+          ...Arr.map(made, (name) => `directory ${join(root, name)}`),
+        ];
+        if (problems.length > 0) {
+          return yield* Effect.die(
+            new Error(
+              `The test left ${problems.length} thing(s) behind: ${Arr.join(problems, "; ")}`,
+            ),
+          );
+        }
+      }),
+    ),
   ),
 );
 

@@ -1,7 +1,7 @@
 //! Builds libghostty-vt from vendor/ghostty with Zig and generates bindings from its headers.
 //! Adapted from herdr-app's `crates/ghostty-sys` (Apache-2.0; see THIRD-PARTY-NOTICES).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 // Zig builds for the machine it runs on unless told otherwise: its CPU's
@@ -18,6 +18,71 @@ fn zig_target(target: &str) -> &'static str {
     }
 }
 
+// Zig 0.17.1's build maker sometimes crashes (a general protection fault on an
+// undefined string) when it fetches packages itself, so they are fetched here
+// and `--system` keeps it from fetching, as PACKAGING-LIBGHOSTTY.md builds offline.
+fn fetch_packages(src: &Path, dir: &Path) -> PathBuf {
+    let read = |name: &str| std::fs::read_to_string(src.join("deps").join(name)).unwrap();
+    // deps/packages.json is generated and formatted: each package is a key
+    // indented by two spaces, followed by its "url" indented by four.
+    let index = read("packages.json");
+    let mut key = "";
+    let mut hashes = std::collections::HashMap::new();
+    for line in index.lines() {
+        if let Some(k) = line
+            .strip_prefix("  \"")
+            .and_then(|l| l.strip_suffix("\": {"))
+        {
+            key = k;
+        } else if let Some(url) = line
+            .strip_prefix("    \"url\": \"")
+            .map(|l| l.trim_end_matches(','))
+            .and_then(|l| l.strip_suffix('"'))
+        {
+            hashes.insert(url, key);
+        }
+    }
+    std::fs::create_dir_all(dir).unwrap();
+    for url in read("libghostty-vt.txt")
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+    {
+        let hash = hashes
+            .get(url.trim())
+            .unwrap_or_else(|| panic!("deps/packages.json has no hash for {url}"));
+        let package = dir.join(hash);
+        if package.exists() {
+            continue;
+        }
+        // Renamed into place, so an interrupted download never looks complete.
+        let partial = dir.join(format!(".{hash}.{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&partial);
+        std::fs::create_dir_all(partial.join("x")).unwrap();
+        let archive = partial.join("archive");
+        run(Command::new("curl")
+            .args(["-fsSL", "-o"])
+            .arg(&archive)
+            .arg(url.trim()));
+        run(Command::new("tar")
+            .arg("-xf")
+            .arg(&archive)
+            .args(["--strip-components=1", "-C"])
+            .arg(partial.join("x")));
+        if std::fs::rename(partial.join("x"), &package).is_err() && !package.exists() {
+            panic!("cannot move {hash} into {}", dir.display());
+        }
+        std::fs::remove_dir_all(&partial).unwrap();
+    }
+    dir.to_path_buf()
+}
+
+fn run(command: &mut Command) {
+    let status = command
+        .status()
+        .unwrap_or_else(|e| panic!("cannot run {command:?}: {e}"));
+    assert!(status.success(), "{command:?} failed: {status}");
+}
+
 fn main() {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let src = manifest
@@ -27,11 +92,16 @@ fn main() {
     // Windows' canonical form is `\\?\C:\...`, which clang can't resolve includes against.
     let src = PathBuf::from(src.to_string_lossy().trim_start_matches(r"\\?\").to_owned());
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap());
-    for path in ["src", "build.zig", "build.zig.zon", "include"] {
+    for path in ["src", "build.zig", "build.zig.zon", "include", "deps"] {
         println!("cargo:rerun-if-changed={}", src.join(path).display());
     }
     println!("cargo:rerun-if-env-changed=ZIG");
     println!("cargo:rerun-if-env-changed=ZIG_LOCAL_CACHE_DIR");
+
+    let cache = std::env::var_os("ZIG_LOCAL_CACHE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| out.join("zig-cache"));
+    let packages = fetch_packages(&src, &cache.join("ghostty-pkg"));
 
     let zig = std::env::var("ZIG").unwrap_or_else(|_| "zig".into());
     let status = Command::new(&zig)
@@ -51,11 +121,9 @@ fn main() {
         .arg("--prefix")
         .arg(out.join("zig-out"))
         .arg("--cache-dir")
-        .arg(
-            std::env::var_os("ZIG_LOCAL_CACHE_DIR")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| out.join("zig-cache")),
-        )
+        .arg(&cache)
+        .arg("--system")
+        .arg(&packages)
         .status()
         .unwrap_or_else(|e| panic!("cannot run {zig:?} (Zig 0.17 required): {e}"));
     assert!(

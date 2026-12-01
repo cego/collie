@@ -72,5 +72,7 @@ Effect.gen(function* () {
       );
     }
   });
+  // WARNING: the real bridge ends with its stdin; without this a killed test leaves the fixture running for good.
+  process.stdin.on("end", () => process.exit(0));
   return yield* Effect.never;
 }).pipe(Effect.provide(platformLayer), BunRuntime.runMain);

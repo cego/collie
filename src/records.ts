@@ -23,6 +23,10 @@ import { registeredLayer } from "./registry";
 import type { Registered } from "./registry";
 import { tasksLayer } from "./task";
 import type { Tasks } from "./task";
+import { taskContextLayer } from "./task-context";
+import type { TaskContext } from "./task-context";
+import { projectsLayer } from "./project";
+import type { Projects } from "./project";
 import { artefactsLayer } from "./artefacts";
 import type { Artefacts } from "./artefacts";
 import { runRecordsLayer } from "./run-records";
@@ -34,6 +38,8 @@ export type Records =
   | Proposals
   | Registered
   | Tasks
+  | TaskContext
+  | Projects
   | Artefacts
   | RunRecords
   | CardRows
@@ -50,6 +56,8 @@ export const recordsLayer = Layer.fresh(
     proposalsLayer,
     registeredLayer,
     tasksLayer,
+    taskContextLayer,
+    projectsLayer,
     artefactsLayer,
     runRecordsLayer,
     cardRowsLayer,

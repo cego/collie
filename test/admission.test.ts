@@ -303,11 +303,16 @@ const stranded = (
     yield* fs.remove(module).pipe(Effect.orDie);
     yield* fs.remove(gate).pipe(Effect.orDie);
     const host = yield* openHost(state);
+    const client = yield* connect(state).pipe(Effect.orDie);
+    // WARNING: a host registers its modules after it opens its socket; one restored before then is taken up at start.
+    yield* until(
+      () => client.registrations().pipe(Effect.orDie),
+      (held) => Arr.some(held.unavailable, Str.startsWith("held-wake@")),
+    );
     yield* fs.copyFile(`${fixtures}/held-wake.workflow.ts`, module).pipe(Effect.orDie);
     for (const runId of unaccepted) {
       yield* host.ask({ op: "poll", id: "held-wake", runId });
     }
-    const client = yield* connect(state).pipe(Effect.orDie);
     const idOf = (name: string) =>
       runDirOf(state, name).pipe(
         Effect.map((trail) =>

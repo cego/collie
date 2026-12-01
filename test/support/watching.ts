@@ -27,7 +27,7 @@ import { agentsLayer } from "../../src/agents";
 import { Registry, foundationLayer, registryLayer } from "../../src/engine";
 import type { Generation, HostServices } from "../../src/engine";
 import { Store } from "../../src/store";
-import { STOP } from "../../src/controls";
+import { HOLD, STOP } from "../../src/controls";
 import { Host } from "../../src/sdk";
 import { buildBoard } from "../../src/board";
 import { FrontDoorRpcs, mrId } from "../../src/board-model";
@@ -146,7 +146,7 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
           return false;
         }
         const view = yield* registry.view(run);
-        return !(view?.controls ?? []).includes(STOP);
+        return !Arr.some(view?.controls ?? [], (control) => control === HOLD || control === STOP);
       }).pipe(Effect.provideContext(hosted));
     const platform = yield* Effect.context<PlatformServices>();
     const panels: MrPanels = new Map();
@@ -165,7 +165,9 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
       mergeWatch({
         env: env(),
         board,
-        asking: Effect.map(board, ({ runs }) => askingOf(runs)),
+        asking: Effect.map(registry.views(null), (views) =>
+          askingOf(Arr.map(views, (view) => factsOfView(dir(), view))),
+        ),
         panels,
         record: () => Effect.void,
         stop: (runId) =>
@@ -299,13 +301,17 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
   );
 
   // WARNING: Every intervening timer still fires, so the fast clock steps over the five-minute poll.
-  const runEffect = <A, E>(effect: Effect.Effect<A, E, PlatformServices | Scope.Scope>) =>
+  const runEffect = <A, E>(
+    effect: Effect.Effect<A, E, PlatformServices | Scope.Scope>,
+    paced = true,
+  ) =>
     runLive(
       fastForward(
         Effect.scoped(
           Effect.suspend(() => ((toasts.length = 0), Effect.andThen(rig.startCore(), effect))),
         ),
         250,
+        paced,
       ),
     );
 

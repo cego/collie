@@ -147,6 +147,7 @@ import { runLog } from "./agent-end";
 import { hostLogger, rotateInPlace } from "./host-log";
 import { handoffsDir, handoffsIn } from "./handoffs";
 import { Catalogue, discover, searchPath } from "./discovery";
+import { readTaskContext } from "./task-record";
 import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
 import { DefinitionRefused, sharedDefinitions, takeDefinitions } from "./shared-definitions";
@@ -234,8 +235,17 @@ import {
   Started,
   SteerOutcome,
   Attachments,
+  projectViews,
 } from "./board-model";
-import type { RunRevision, Toasted, FrontDoor, OfferView, TaskView, Where } from "./board-model";
+import type {
+  RunRevision,
+  Toasted,
+  FrontDoor,
+  OfferView,
+  ProjectView,
+  TaskView,
+  Where,
+} from "./board-model";
 import {
   attachedLine,
   attachmentRefusal,
@@ -288,11 +298,20 @@ import {
   voiceOf,
 } from "./proposals";
 import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
-import { carryOut, carryOutAsked, followUpField } from "./run-actions";
+import { carryOut, carryOutAsked, followUpField, startIn } from "./run-actions";
+import { projectsRoot } from "./projects";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
 import { AgentEntrySchema, everyRegistered, REGISTERED } from "./registry";
 import { listTasks, readTask, TASKS, TaskSchema } from "./task";
+import {
+  hostInstallation,
+  isArchived,
+  isStarred,
+  listProjects,
+  ProjectSchema,
+  PROJECTS,
+} from "./project";
 import { epochMs, nowIso } from "./time";
 import { appendLog } from "./oversight";
 import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
@@ -328,7 +347,7 @@ import {
 } from "./launches";
 import { factsOfView, newestFirst, settled } from "./runs";
 import type { RunFacts } from "./runs";
-import { Store } from "./store";
+import { RUNS, Store } from "./store";
 import type { Woke } from "./mr-watch-model";
 import { SESSIONS_EVERY, agentsIn, focusPane, herdChanges, liveHerds } from "./herds";
 import {
@@ -545,6 +564,7 @@ export const HostRpcs = RpcGroup.make(
   }),
   Rpc.make("overridden", { success: Schema.Array(Schema.String) }),
   Rpc.make("tasks", { success: Schema.Array(TaskSchema) }),
+  Rpc.make("projects", { success: Schema.Array(ProjectSchema) }),
   Rpc.make("proposals", {
     payload: { herd: Schema.String },
     success: Schema.Array(ProposalLineSchema),
@@ -1093,6 +1113,7 @@ const handlers = (
           }),
         overridden: () => Effect.map(overriddenRuns, (runs) => [...runs]),
         tasks: () => listTasks,
+        projects: () => listProjects,
         registered: () => everyRegistered,
         launches: ({ run }) => readLaunches(run),
         proposals: ({ herd }) => readProposals(herd),
@@ -1363,7 +1384,25 @@ class SteerUnanswered extends Schema.TaggedError<
   outcome: SteerOutcome,
 }) {}
 
-const ACTED_KINDS = new Set<string>([...ASKED_KINDS, "hold"]);
+const ACTED_KINDS = new Set<string>([
+  ...ASKED_KINDS,
+  "hold",
+  "create_task",
+  "project_create",
+  "project_star",
+  "project_unstar",
+  "project_archive",
+  "project_restore",
+  "task_file",
+  "task_follow",
+  "task_unfollow",
+  "task_edit_spec",
+  "task_adopt_plan",
+  "task_post",
+  "task_decision",
+  "task_challenge",
+  "task_resolve",
+]);
 const ACT_REVISIONS_KEPT = 1024;
 
 const outcomeOf: (result: OpResult) => SteerOutcome = (result) =>
@@ -1451,6 +1490,25 @@ const hostBoard = (dir: string) =>
       return made;
     };
     const runs = registry.views(null, model?.reading, kept).pipe(Effect.map(Arr.map(factsOf)));
+    // WARNING: read with each board, so a star or an archive reaches the sidebar by itself.
+    const projectsOf = (views: ReadonlyArray<TaskView>) =>
+      Effect.gen(function* () {
+        const installation = yield* hostInstallation(env.stateDir);
+        if (installation === null) {
+          return [];
+        }
+        const projects = yield* listProjects;
+        return projectViews({
+          installation,
+          projects: Arr.map(projects, (one) => ({
+            id: one.id,
+            name: one.name,
+            starred: isStarred(one),
+            archived: isArchived(one),
+          })),
+          views,
+        });
+      });
     const idle: IdleSince = new Map();
     const finishedSince: FinishedSince = new Map();
     const cards: KeptCards | undefined =
@@ -1613,7 +1671,8 @@ const hostBoard = (dir: string) =>
           yield* model.observe(facts);
         }
         const views = yield* boardOf(facts, alive);
-        return { runs: facts, views, alive };
+        const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
+        return { runs: facts, views, alive, projects };
       });
     let filled = false;
     const listing = Effect.gen(function* () {
@@ -1759,6 +1818,7 @@ const hostBoard = (dir: string) =>
       bun,
       listing,
       projected: () => projected,
+      projectsOf,
       // WARNING: read on the forge syncer's next round, however recently it last read them.
       nudged: new Set<string>(),
       recover: (runId: string) => registry.syncRecovery(runId).pipe(Effect.provideContext(hosted)),
@@ -1803,29 +1863,29 @@ class SharedBoard extends Context.Service<
       readonly runs: ReadonlyArray<RunFacts>;
       readonly views: ReadonlyArray<TaskView>;
       readonly alive: ReadonlyArray<AgentInfo>;
+      readonly projects: ReadonlyArray<ProjectView>;
     }>;
     readonly listed: Effect.Success<ReturnType<typeof hostBoard>>["sweepers"];
+    readonly projectsOf: Effect.Success<ReturnType<typeof hostBoard>>["projectsOf"];
   }
 >()("collie/SharedBoard") {}
 
+const BOARD_TABLES = [
+  DELIVERIES,
+  LAUNCHES,
+  PROPOSALS,
+  REGISTERED,
+  TASKS,
+  PROJECTS,
+  RUN_RECORDS,
+  MERGE_REQUESTS,
+  MODULE_REVISIONS,
+  BRANCHES,
+  CONNECTIONS,
+];
+
 export const boardTableWrites = Stream.unwrap(
-  Effect.map(Reactivity.Reactivity, (reactivity) =>
-    reactivity.stream(
-      [
-        DELIVERIES,
-        LAUNCHES,
-        PROPOSALS,
-        REGISTERED,
-        TASKS,
-        RUN_RECORDS,
-        MERGE_REQUESTS,
-        MODULE_REVISIONS,
-        BRANCHES,
-        CONNECTIONS,
-      ],
-      Effect.void,
-    ),
-  ),
+  Effect.map(Reactivity.Reactivity, (reactivity) => reactivity.stream(BOARD_TABLES, Effect.void)),
 );
 
 export const sharedBoardLayer = (dir: string) =>
@@ -1852,6 +1912,11 @@ export const sharedBoardLayer = (dir: string) =>
         ],
         { concurrency: "unbounded" },
       ).pipe(Stream.share({ capacity: 1, strategy: "sliding" }));
+      let written = 0;
+      const unwatch = reactivity.registerUnsafe([...BOARD_TABLES, ...RUNS], () => {
+        written++;
+      });
+      yield* Effect.addFinalizer(() => Effect.sync(unwatch));
       const refresh = yield* Stream.tick(yield* boardTick).pipe(
         Stream.tap(() => herdrMoved),
         Stream.share({ capacity: 1, strategy: "sliding" }),
@@ -1861,6 +1926,7 @@ export const sharedBoardLayer = (dir: string) =>
         build: listing,
         changed: writes,
         refresh,
+        written: () => written,
       });
       const listed = board.sweepersOver({
         runs: Effect.map(latest, (built) => built.runs),
@@ -2173,11 +2239,24 @@ export const frontDoorHandlers = (
       const offerShared = Effect.asVoid(Effect.forkIn(userDirMoved, layerScope));
       const hosted = yield* Effect.context<HostServices>();
       const reliance = yield* Reliance;
-      const { env, herdr, bun, sweepers, listed, changed, writes, projected, nudged, ...shared } =
-        yield* SharedBoard;
+      const {
+        env,
+        herdr,
+        bun,
+        sweepers,
+        listed,
+        changed,
+        writes,
+        projected,
+        projectsOf,
+        nudged,
+        ...shared
+      } = yield* SharedBoard;
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
-      const boards = shared.boards.pipe(Stream.map((built) => built.views));
+      const boards = shared.boards.pipe(
+        Stream.map((built) => ({ tasks: built.views, projects: built.projects })),
+      );
       const usage = yield* Usage;
       const harnesses = yield* HarnessCatalogues;
       const schedules = yield* Schedules;
@@ -2663,7 +2742,10 @@ export const frontDoorHandlers = (
           if (view === null) {
             return null;
           }
-          const board = Option.getOrElse(yield* Stream.runHead(boards), () => []);
+          const board = Option.getOrElse(yield* Stream.runHead(boards), () => ({
+            tasks: [],
+            projects: [],
+          })).tasks;
           const card = Option.getOrUndefined(
             Arr.findFirst(board, (one) => one.runs.includes(runId)),
           );
@@ -2831,6 +2913,7 @@ export const frontDoorHandlers = (
                 options,
                 whoOf(client).from?.machine !== undefined &&
                   whoOf(client).from?.machine?.installation !== installation,
+                root,
               ).pipe(
                 Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
                 Effect.flatMap((placed) =>
@@ -2995,20 +3078,44 @@ export const frontDoorHandlers = (
           ),
         offers: ({ runId }) => serve(offersOn(runId)),
         workflows: ({ project }) =>
-          onSyncedRevisions(
-            discover(searchPath({ pluginRoot: env.pluginRoot, userDir: env.userDir, project })),
-          ).pipe(
-            Effect.map(({ entries }) =>
-              Arr.map(entries, ({ id, title, description, inputs }) => ({
-                id,
-                title,
-                description,
-                inputs: Arr.map(
-                  Arr.filter(inputs, (one) => one.strategy !== "internal"),
-                  ({ name, required, schema }) => ({ name, required, schema }),
-                ),
-              })),
+          Effect.gen(function* () {
+            const resolved = yield* startIn(env, project);
+            if ("error" in resolved) {
+              return yield* new HostRefused({ reason: resolved.error });
+            }
+            const where = resolved.where;
+            if (where !== null && "error" in where) {
+              return yield* new HostRefused({ reason: where.error });
+            }
+            const at = resolved.atRoot
+              ? (yield* projectsRoot(env)).path
+              : (where?.found.cwd ?? env.cwd);
+            return yield* onSyncedRevisions(
+              discover(
+                searchPath({ pluginRoot: env.pluginRoot, userDir: env.userDir, project: at }),
+              ),
+            ).pipe(
+              Effect.map(({ entries }) =>
+                Arr.map(entries, ({ id, title, description, inputs }) => ({
+                  id,
+                  title,
+                  description,
+                  inputs: Arr.map(
+                    Arr.filter(inputs, (one) => one.strategy !== "internal"),
+                    ({ name, required, schema }) => ({ name, required, schema }),
+                  ),
+                })),
+              ),
+            );
+          }).pipe(
+            Effect.mapError((cause) =>
+              Schema.is(HostRefused)(cause) ? cause : new HostRefused({ reason: reason(cause) }),
             ),
+            Effect.provideContext(bun),
+          ),
+        taskContext: ({ task, revision, before, limit, compare }) =>
+          readTaskContext({ task, revision, before, limit, compare }).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
         definitions: () =>
@@ -4600,9 +4707,13 @@ export const frontDoorHandlers = (
                     ),
                   },
                   boards: Stream.unwrap(
-                    Effect.sync(() => {
+                    Effect.gen(function* () {
                       const first = projected();
-                      return first === null ? boards : Stream.concat(Stream.make(first), boards);
+                      if (first === null) {
+                        return boards;
+                      }
+                      const projects = yield* projectsOf(first).pipe(Effect.provideContext(bun));
+                      return Stream.concat(Stream.make({ tasks: first, projects }), boards);
                     }),
                   ),
                 }),
