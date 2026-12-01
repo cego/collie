@@ -1183,6 +1183,35 @@ scenario(
     ),
 );
 
+scenario(
+  "slice path: plan skips grill and second opinion, and implements under the spec's slug",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-plan-slices";
+        const named = { ...SPEC, slug: "one-store", outcome: "refactor", decided: ["keep ids"] };
+        yield* rig.queueOutputs([named, TICKETS]);
+        yield* putFact(runId, "features.json", `{"slices":true}`);
+        const plan = { entry: shipped("plan"), runId, input: GOAL };
+        const rows = yield* parked({ ...plan, task: "t-slices", decision: "next-1" });
+
+        expect(yield* wasAsked(runId, "grill")).toBe(false);
+        expect(yield* prompts()).toHaveLength(2);
+        expect(optionsOf(rows, "next-1")).not.toContain("Second opinion");
+        const told = pipe(yield* asked(runId, "spec"), Str.replaceAll(/\s+/g, " "));
+        expect(told).toContain("decide rather than ask");
+        expect(told).toContain("Name the work with a short kebab-case `slug`");
+        expect(told).toContain(`{"kind":"task_decision","task":"t-slices",`);
+
+        yield* answered({ ...plan, decision: "next-1", value: "Implement now" });
+        expect(Arr.map(started, (one) => [one.workflow, one.options])).toEqual([
+          ["implement", { task: "one-store", outcome: "refactor" }],
+        ]);
+        expect(yield* wasAsked(runId, "second-opinion-1")).toBe(false);
+      }),
+    ),
+);
+
 scenario("architecture first starts the architect on the plan's own goal", () =>
   runEffect(
     Effect.gen(function* () {

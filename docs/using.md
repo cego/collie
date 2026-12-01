@@ -3370,8 +3370,10 @@ keeps the value it started with. See
 [Which agent does a Run's work](#which-agent-does-a-runs-work).
 
 `slice_path` says whether an implement Run takes the Slice path, where each Slice is built
-by an agent of its own and handed back until it passes: `off`, the default, or `on`. It is
-not built yet, so a Run started under `on` fails at once. A Run keeps the value it started
+by an agent of its own and handed back until it passes: `off`, the default, or `on`. Under
+`on`, a `plan` Run skips its Grill and Second opinion
+([`plan`](workflows.md#plan)). The implement path is not built yet, so an implement Run
+started under `on` fails at once. A Run keeps the value it started
 with, recorded as the feature `slices`; `collie run metrics` prints it as
 `path: slices` or `path: classic`. See
 [ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md).
