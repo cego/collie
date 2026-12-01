@@ -1628,13 +1628,13 @@ test("GitHub lists no production environment where only a removed one has deploy
       }),
     );
     return FORGES.github
-      .productionListed(ref("github"), "/w", fake.run)
+      .productionWait(ref("github"), "preview", "/w", fake.run)
       .pipe(Effect.provide(fake.layer));
   };
   return runEffect(
     Effect.gen(function* () {
-      expect(yield* listed(true)).toBe(false);
-      expect(yield* listed(false)).toBe(true);
+      expect(yield* listed(true)).toBe("none");
+      expect(yield* listed(false)).toBe("listed");
     }),
   );
 });
@@ -1663,6 +1663,21 @@ test("a GitHub production wait reads a removed production environment as none, t
       expect(yield* read(true, false)).toEqual(["production", "none"]);
       expect(yield* read(false, false)).toEqual(["production", "carries"]);
       expect(yield* read(false, true)).toEqual(["production", "carries"]);
+      const besideCurrent = fakeForge(
+        "github",
+        model("github", {
+          origin: "git@github.com:owner/repo.git",
+          environments: [
+            { name: "prod", tier: "production" },
+            { name: "production", tier: "production", deployed: MERGED, removed: true },
+          ],
+        }),
+      );
+      expect(
+        yield* productionCarries("/w", MERGED, besideCurrent.run).pipe(
+          Effect.provide(besideCurrent.layer),
+        ),
+      ).toBe("listed");
     }),
   );
 });
@@ -1683,8 +1698,8 @@ test("GitHub lists production found on an earlier page though a later page fails
       : fake.fetch(url, init),
   );
   return runEffect(
-    FORGES.github.productionListed(ref("github"), "/w", fake.run).pipe(
-      Effect.map((listed) => expect(listed).toBe(true)),
+    FORGES.github.productionWait(ref("github"), MERGED, "/w", fake.run).pipe(
+      Effect.map((listed) => expect(listed).toBe("listed")),
       Effect.provide(layer),
     ),
   );

@@ -12,6 +12,7 @@ import { failedTestsIn } from "../own-tests";
 import { epochMs } from "../time";
 import type {
   DeployTier,
+  ProductionWaitRead,
   DeployedRead,
   StagingEnvironment,
   StagingRead,
@@ -1425,8 +1426,19 @@ function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
     if (!listed.ok) {
       return null;
     }
+    return yield* liveAmong(repo, listed.value, mergedSha, cwd);
+  });
+}
+
+function liveAmong(
+  repo: string,
+  deployments: ReadonlyArray<typeof Deployment.Type>,
+  mergedSha: string,
+  cwd: string,
+) {
+  return Effect.gen(function* () {
     const live = new Map<string, { readonly sha: string; readonly tier: DeployTier }>();
-    for (const deployment of listed.value) {
+    for (const deployment of deployments) {
       const tier = tierOf(deployment.environment, deployment.production_environment === true);
       if (tier === null || live.has(deployment.environment)) {
         continue;
@@ -1497,13 +1509,14 @@ const EnvironmentPage = Schema.Struct({
   environments: Schema.Array(Schema.Struct({ name: Schema.String })),
 });
 
-function productionListed(ref: MrRef, cwd: string) {
-  const returned: Effect.Effect<boolean | null, never, ForgeHttp> = Effect.gen(function* () {
-    if (ref.project === null) {
-      return null;
+function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
+  const returned: Effect.Effect<ProductionWaitRead, never, ForgeHttp> = Effect.gen(function* () {
+    if (mergedSha === "" || ref.project === null) {
+      return "unread";
     }
     const repo = `repos/${mrPath(ref)}`;
     const names = new Set<string>();
+    let complete = true;
     for (let page = 1; ; page++) {
       const named = yield* rest(
         EnvironmentPage,
@@ -1511,29 +1524,36 @@ function productionListed(ref: MrRef, cwd: string) {
         `${repo}/environments?per_page=100&page=${page}`,
       );
       if (!named.ok) {
-        return null;
+        complete = false;
+        break;
       }
       for (const { name } of named.value.environments) {
-        if (tierOf(name, false) === "production") {
-          return true;
-        }
         names.add(name);
       }
       if (named.value.environments.length < 100) {
         break;
       }
     }
-    if (names.size === 0) {
-      return false;
+    if (complete && names.size === 0) {
+      return "none";
     }
+    const named = Arr.some([...names], (name) => tierOf(name, false) === "production");
     const listed = yield* pagesAs(Deployment, LOGIN, cwd, `${repo}/deployments`);
     if (!listed.ok) {
-      return null;
+      return named ? "listed" : "unread";
     }
-    return Arr.some(
-      listed.value,
-      (one) => names.has(one.environment) && one.production_environment === true,
-    );
+    const current = complete
+      ? Arr.filter(listed.value, (one) => names.has(one.environment))
+      : listed.value;
+    const production =
+      named || (complete && Arr.some(current, (one) => one.production_environment === true));
+    if (complete && !production) {
+      return "none";
+    }
+    if ((yield* liveAmong(repo, current, mergedSha, cwd)) === "production") {
+      return "carries";
+    }
+    return production ? "listed" : "unread";
   });
   return returned;
 }
@@ -1823,7 +1843,7 @@ export const github: Forge = {
   login,
   details,
   liveTier,
-  productionListed,
+  productionWait,
   deployed,
   stagingEnvironments,
   runStatus,

@@ -12,7 +12,7 @@ import type { Settled } from "./strategies";
 import { mrId, mrPath, mrTarget, parseMrTarget, readMrRef } from "./board-model";
 import type { MrForge, MrRef } from "./board-model";
 import { FORGES, forgeOf, forgeOfHost } from "./forge/forge";
-import type { Forge } from "./forge/forge";
+import type { Forge, ProductionWaitRead } from "./forge/forge";
 import type { ForgeHttp } from "./forge/http";
 import type { MrReady, Posted } from "./sdk";
 import { waitingForIO } from "./foreground";
@@ -310,29 +310,22 @@ export const forgeOfProject: (project: string | null, gitlabHost?: string) => Fo
     : { ok: true, forge: FORGES[name], project };
 };
 
-// WARNING: "none" only where the forge was read and lists no production environment.
 export function productionCarries<R>(
   cwd: string,
   sha: string,
   run: Runner<R>,
   gitlabHost?: string,
 ) {
-  const returned: Effect.Effect<"carries" | "listed" | "none" | "unread", never, R | ForgeHttp> =
-    Effect.gen(function* () {
+  const returned: Effect.Effect<ProductionWaitRead, never, R | ForgeHttp> = Effect.gen(
+    function* () {
       const here = yield* forgeHere(cwd, run, gitlabHost);
       if (!here.ok) {
         return "unread";
       }
       const ref = { project: here.project, iid: "" };
-      const listed = yield* here.forge.productionListed(ref, cwd, run);
-      if (listed === false) {
-        return "none";
-      }
-      if ((yield* here.forge.liveTier(ref, sha, cwd, run)) === "production") {
-        return "carries";
-      }
-      return listed === null ? "unread" : "listed";
-    });
+      return yield* here.forge.productionWait(ref, sha, cwd, run);
+    },
+  );
   return returned;
 }
 
