@@ -4,8 +4,6 @@ import { expect, test } from "bun:test";
 import { Effect, FileSystem, Schema, flow, Result } from "effect";
 import { readAudit } from "../src/audit";
 import { cliOrigin } from "../src/commands/shared";
-import { currentEnv } from "../src/env";
-import { stopRun } from "../src/flows";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { foundationLayer, runDir } from "../src/engine";
 import { Host } from "../src/sdk";
@@ -164,28 +162,6 @@ test("a channel that declares nothing is never a human's, and an offer is record
         expect(yield* startedOf(world.state, started.runId)).toBeNull();
       }).pipe(Effect.orDie),
     ["offered.workflow.ts", "graded.workflow.ts"],
-  ));
-
-test("the board's own stop goes through the operation, and is recorded as the board's", () =>
-  proves(
-    "collie-actor-tui-",
-    (world) =>
-      Effect.gen(function* () {
-        const started = yield* collie(world, ["run", "start", "proof", "--input", "note=x"]);
-        expect(started.envelope.ok).toBe(true);
-        const runId = yield* Schema.decodeUnknownEffect(Schema.Struct({ runId: Schema.String }))(
-          started.envelope.data,
-        ).pipe(Effect.map((data) => data.runId));
-        const env = yield* currentEnv.pipe(Effect.orDie);
-        expect(yield* stopRun(env, runId)).toMatch(/^Stop/);
-        const trail = yield* audited(world.state, runId);
-        yield* stopHost(world.state);
-        expect(Arr.map(trail, ([operation, origin]) => [operation, origin])).toEqual([
-          ["start", "cli"],
-          ["stop", "board"],
-        ]);
-      }),
-    ["proof.workflow.ts", "helper.ts", "notes.md"],
   ));
 
 test("an offer a human takes starts a Run recorded as theirs, and one a command takes does not", () =>

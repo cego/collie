@@ -30,7 +30,6 @@ import { Agents, agentsLayer } from "../src/agents";
 import { recordLaunch } from "../src/launches";
 import { Rig } from "./support/recorder";
 import type { RunFacts } from "../src/runs";
-import { sinceReview } from "../src/mr";
 import { appendVerification } from "../src/verify";
 import type { Runner } from "../src/mr";
 import { readEnv } from "../src/env";
@@ -1948,47 +1947,6 @@ test("green forge checks never stand in for Collie's own, which count only at th
       const [passed] = yield* buildBoard({ env, runs: [made], now });
       expect(passed!.checks).toEqual({ state: "passed", at: HEAD });
       expect(passed!.sentence).toContain("passed at 1a2b3c4.");
-    }),
-  ));
-
-test("a pull request's panel is read for the drawer as a merge request's is, and says whether it moved", () =>
-  runWithForge(
-    Effect.gen(function* () {
-      const reviewedAt = epochMs("2026-09-17T09:00:00Z");
-      for (const [target, run] of [
-        [MR, forge("gitlab", { mrs: [mr65({ head: HEAD, updatedAt: "2026-09-17T11:00:00Z" })] })],
-        [
-          PR,
-          forge("github", {
-            mrs: [
-              {
-                project: "github.com/cego/collie",
-                iid: "30",
-                state: "open",
-                title: "Cards",
-                head: HEAD,
-                updatedAt: "2026-09-17T11:00:00Z",
-              },
-            ],
-          }),
-        ],
-      ] as const) {
-        const panel = yield* watchedMr({
-          stateDir: yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
-            prefix: "detail-forge-",
-          }),
-          panels: new Map(),
-          target,
-          cwd: "/project",
-          run,
-          now: epochMs("2026-09-17T12:00:00Z"),
-          fresh: true,
-        });
-        expect(panel).toMatchObject({ _tag: "Details", title: "Cards", headSha: "1a2b3c4" });
-        expect(panel?._tag === "Details" ? sinceReview(panel, reviewedAt) : "").toBe(
-          "changed 2h after this review — head 1a2b3c4",
-        );
-      }
     }),
   ));
 

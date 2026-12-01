@@ -21,7 +21,6 @@ import type { PluginEnv } from "../src/env";
 import { connect } from "../src/hc";
 import { Herdr } from "../src/herdr";
 import { ownerOf } from "../src/host";
-import { BOARD_TERMINAL } from "../src/side-jobs";
 import { readIntent } from "../src/intent";
 import { recordsReadLayer } from "../src/records";
 import { confirmProposed, hostRunProposals, startRun } from "../src/lifecycle";
@@ -155,7 +154,7 @@ const live = Effect.fn("live.run")(function* (harness: string, keep: boolean) {
   const chosen = preferredHarness(yield* chatHarnessOf(userDir));
   const key = yield* machineHerd(env);
   const chatFile = yield* chatPath(stateDir, key);
-  // WARNING: the host goes first so the terminals it keeps are not started again once killed.
+  // WARNING: the host goes first so the terminal it keeps is not started again once killed.
   yield* Effect.addFinalizer(() =>
     keep
       ? Effect.log(`kept ${stateDir} and ${userDir}`)
@@ -165,9 +164,7 @@ const live = Effect.fn("live.run")(function* (harness: string, keep: boolean) {
             process.kill(owner.pid, "SIGTERM");
           }
           yield* Effect.sleep("2 seconds");
-          for (const name of [BOARD_TERMINAL, CHAT_TERMINAL]) {
-            yield* herdr.terminalKill(name).pipe(Effect.ignore);
-          }
+          yield* herdr.terminalKill(CHAT_TERMINAL).pipe(Effect.ignore);
         }).pipe(Effect.ignore),
   );
 

@@ -64,6 +64,8 @@ process.env.HC_SOCKET = "/nonexistent/collie-test/hc.sock";
 delete process.env.HC_SESSION;
 process.env.COLLIE_RELEASES = "http://127.0.0.1:9";
 delete process.env.COLLIE_CWD;
+// WARNING: the operator's projects root: doctor and collie_installation would walk every checkout under it.
+delete process.env.GITTE_CWD;
 delete process.env.XDG_CONFIG_HOME;
 process.env.BUN_INSTALL_CACHE_DIR = new URL(
   "../../.scratch/test-packages",

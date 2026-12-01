@@ -172,11 +172,7 @@ it with the human: from their own sessions, read only on their click in Desktop,
 fixed questions. The draft is kept only as text the human accepted
 ([ADR-draft-a-humans-standing-direction-outlives-the-chat](docs/adr/draft-a-humans-standing-direction-outlives-the-chat.md)).
 
-**Home** — Where a human works with the Herd from a terminal: two core terminals the
-Machine's host keeps. `collie-board` draws the board and
-`collie-chat` holds **Native chat**, both in the Herd's own directory, which has no
-checkout. The host starts each when it starts and once more, under the same name, whenever
-one ends; `hc attach collie-board` reaches it. Neither has a Run record.
+**Home** — The Herd's own place, which has no checkout: one core terminal the Machine's host keeps there, `collie-chat`, which holds **Native chat**. The host starts it when it starts and once more, under the same name, whenever it ends. It has no Run record.
 
 **Native chat** — The Herd's conversation, held in an ordinary Claude Code or Pi session in
 the Home's `collie-chat` terminal. The harness owns the editor, the streaming, the history and the
@@ -238,7 +234,7 @@ journal. A cause that holds again later is news again.
 
 **Collie tools** — What a chat may reach, over Collie's own shared operations. Most read — `collie_herd`, `collie_run`, `collie_workspaces`,
 `collie_receipts`, `collie_definitions`, `collie_installation`, `collie_report`, `collie_news` — Herd-wide,
-and never narrowed by the board's Filter or its Selection, which are what a human is
+and never narrowed by the board's Selection, which is what a human is
 looking at rather than what supervision may see; the Selection is told to chat with each
 prompt and stands in only where a tool was given no Run.
 Three write — `collie_hold`, `collie_do`, `collie_propose` — and every one carries out
@@ -467,7 +463,7 @@ belong to the Worktree.
 **TaskView** — One Task as the board draws it: name, project, state, a glyph per Run, one
 plain sentence about what is happening, its age, drift, hold, pending **Decision**, agents,
 children, branch, merge request and disposition. Built by one function from the Runs the
-host reports, the live agents and what each Run left in its directory, so the Home's cards, the one-screen text view and
+host reports, the live agents and what each Run left in its directory, so the Home's cards, `collie board` and
 `collie --json board` are the same model rather than three readings of it. A Run belonging
 to no Task is a TaskView of its own.
 
@@ -942,14 +938,6 @@ failed attempts that named each, so a test that keeps flaking can be found.
 
 **Deferred** — Architecture candidates the architect chose not to apply unattended, kept in the summary for the human.
 
-**View** — What the board's nav switches between, one at a time, each a projection of
-state Effect produces and none of them read until it is first shown. **Runs** is this
-Session's live work: agents, active Runs, finished Runs. **History** is every finished Run
-of this checkout whatever session it came from — where "review !123 again next week" comes
-from once the original Run is gone. **Workflows** is every Workflow and Persona with its
-layer, Inputs, decisions and whatever validation says is wrong with it. **Settings** is the
-defaults and remembered values in `config.json`, and whether the harness is trusted here.
-
 **Launch flow** — The two questions between "run a workflow" and a Run: which Workflow, and
 what the human wants, in their own words. The words fill the Workflow's launch Input — the
 one field it hints with `goal`, `work-source`, `diff-target` or `repository` — where
@@ -961,8 +949,7 @@ outside the Home it is the checkout the human is in, and from the Home it is the
 before the Run starts. It is the human's front door only: an agent's start is given
 everything explicitly (see **Input**). The one thing it says about the Run's questions is
 its **Reach**, chosen on the start row; the rest are asked when the Run reaches them, with
-the work they decide about in front of the human. It is asked inline on the board, for
-`＋ New run`; a question a Run answers is a file in its Run directory instead.
+the work they decide about in front of the human. It is asked on the board, for a start made there; a question a Run answers is a file in its Run directory instead.
 
 **Reach** — How far a Run goes before it asks what next: the Input a Workflow hints with
 `reach`, each value titled for the human (`plan`'s and `implement`'s `then`). The board's
@@ -994,21 +981,7 @@ record selects that card, and a click on the board's background, Escape outside 
 message sent clears it. A message sent with a Selection keeps it: the message shows that
 card's name as a pill for as long as the conversation is kept, and the pill opens its record.
 
-**Focus** — What the board is being looked at as: the showing View, every View shown
-at least once, the Selection, and whether the panel's log tail is open. It is what decides
-how much has to be read, so it is state rather than a render-local signal, and it is plain
-data: one function says where a focus command leaves it, and one says what a new one means
-for the reads behind it — whether the last board may be reused, and whether the merge
-request must be read past its cache.
-
-**Control Plane** — The board as a human works it: what is running, where it is heading and
-what needs them. A view over the run dirs and the register that holds no state of its own,
-so closing it loses nothing. It is drawn in the Home's `collie-board` terminal, and in
-**Desktop**. What it shows and what its keys do: `docs/using.md`.
-
-**Filter** — What the Home board shows: `all`, one workspace, or one Run. A view property
-and nothing more — supervision never reads it, so a Run outside the current filter is still
-driven, still checked and still corrected.
+**Control Plane** — The board as a human works it: what is running, where it is heading and what needs them. A view over the run dirs and the register that holds no state of its own, so closing it loses nothing. It is drawn in **Desktop**, and its actions and what they mean are in `docs/using.md`.
 
 **Work boundary** — The moment immediately before a reused agent that has finished its
 previous work is given the next piece: a Workflow's next operation on the same agent, a

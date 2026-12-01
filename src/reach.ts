@@ -67,8 +67,3 @@ export const reachKey = (workflow: string, project: string) =>
   `${REACH_SETTING}.${workflow}.${segment(project)}`;
 
 export const isReachKey = (key: string) => /^launch_reach\.[a-z][a-z0-9-]*\.[^.]+$/.test(key);
-
-export function savedFirst(reach: Reach, saved: string | null) {
-  const first = Arr.filter(reach.choices, (one) => one.value === saved);
-  return [...first, ...Arr.filter(reach.choices, (one) => one.value !== saved)];
-}

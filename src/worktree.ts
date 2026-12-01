@@ -1850,22 +1850,6 @@ export const judgeWorktrees = (opts: PruneOptions) =>
     Effect.map((round) => round ?? { lines: [], judged: [], busy: true }),
   );
 
-export const reportedWorktrees = Effect.fn("worktree.reportedWorktrees")(function* (
-  stateDir: string,
-) {
-  const path = yield* Path.Path;
-  const state = yield* (yield* FileSystem.FileSystem)
-    .readFileString(path.join(stateDir, PRUNE_FILE))
-    .pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(PruneStateJson)),
-      Effect.orElseSucceed(() => {
-        const returned: PruneState = {};
-        return returned;
-      }),
-    );
-  return reported(state, yield* Clock.currentTimeMillis);
-});
-
 // WARNING: each repository is asked from its own checkout: the Home is no repository and lists nothing.
 const sweep = Effect.fn("worktree.sweep")(function* (opts: PruneOptions) {
   const fs = yield* FileSystem.FileSystem;

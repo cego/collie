@@ -7,8 +7,6 @@ import { expect, test } from "bun:test";
 import { Effect, FileSystem, Schema, flow, Result } from "effect";
 import { recordDisposition } from "../src/disposition";
 import { currentEnv } from "../src/env";
-import { makeOffer } from "../src/flows";
-import type { FlowPrompts } from "../src/flows";
 import { carryOutAsked, followUpField } from "../src/run-actions";
 import { connect } from "../src/host";
 import type { HostClient } from "../src/host";
@@ -114,45 +112,6 @@ test("an offer carries its Run id as the next Run's previous review", () =>
           .pipe(Effect.orDie);
         const view = yield* client.run({ runId: next.runId }).pipe(Effect.orDie);
         expect(view?.options.previous).toBe(runId);
-        yield* stopHost(world.state);
-      }),
-    [],
-  ));
-
-test("the card's primary button asks for what its offer takes, as the offer menu does", () =>
-  proves(
-    "collie-actions-primary-",
-    (world) =>
-      Effect.gen(function* () {
-        const project = yield* projectOf(world);
-        const client = yield* connect(world.state).pipe(Effect.orDie);
-        const runId = yield* finished(client, project).pipe(Effect.orDie);
-        const asked: Array<string> = [];
-        const choices: Array<Array<string>> = [];
-        const answers = ["the diff"];
-        const prompts: FlowPrompts = {
-          menu: (items) => {
-            choices.push(Arr.map(items, (one) => one.title));
-            return Effect.succeed(
-              Option.getOrNull(Arr.findFirst(items, (one) => one.title === "pass")),
-            );
-          },
-          ask: (question) => {
-            asked.push(question);
-            return Effect.succeed(answers.shift() ?? null);
-          },
-        };
-
-        const note = yield* makeOffer(yield* currentEnv, prompts, runId, "grade-it");
-        expect(asked).toEqual(["note?"]);
-        expect(choices).toEqual([["pass", "fail"]]);
-        expect(note).toStartWith("Started run ");
-
-        asked.length = 0;
-        answers.push("again");
-        const again = yield* makeOffer(yield* currentEnv, prompts, runId, "look-again");
-        expect(asked).toEqual(["note?"]);
-        expect(again).toStartWith("Started run ");
         yield* stopHost(world.state);
       }),
     [],

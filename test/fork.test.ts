@@ -8,7 +8,7 @@ import { runEffect } from "./support/effect";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { forkDefinition } from "../src/fork";
 import { parseDocument } from "../src/yaml";
-import { contentHash, isStale, layers, loadDefinitions } from "../src/definitions";
+import { contentHash, layers, loadDefinitions } from "../src/definitions";
 import { Rig } from "./support/recorder";
 import { installBaseline } from "./support/engine";
 
@@ -89,26 +89,6 @@ test("a full copy is the whole file, and records what it copied", () =>
 
       const forked = (yield* loadDefinitions(yield* layers(env))).personas.get("reviewer")!;
       expect(forked.extends).toBeUndefined();
-      expect(isStale(forked)).toBe(false);
-    }),
-  ));
-
-test("a full copy whose original has changed since is stale", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const env = rig.pluginEnv();
-      const source = (yield* loadDefinitions(yield* layers(env))).personas.get("reviewer")!;
-
-      yield* forkDefinition(source.path, "personas", rig.userDir, { full: true });
-      expect(isStale((yield* loadDefinitions(yield* layers(env))).personas.get("reviewer")!)).toBe(
-        false,
-      );
-
-      yield* exec(["sh", "-c", `printf '\n<!-- a later change -->\n' >> ${source.path}`]);
-
-      expect(isStale((yield* loadDefinitions(yield* layers(env))).personas.get("reviewer")!)).toBe(
-        true,
-      );
     }),
   ));
 

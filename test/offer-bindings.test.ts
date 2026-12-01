@@ -1,14 +1,10 @@
 import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
 import * as Rec from "effect/Record";
-import * as Str from "effect/String";
 import { Effect, Schema } from "effect";
 import * as Option from "effect/Option";
 import { connect, frontDoor, socketOf } from "../src/host";
 import type { HostClient } from "../src/host";
-import { currentEnv } from "../src/env";
-import { makeOffer } from "../src/flows";
-import type { FlowPrompts } from "../src/flows";
 import { stopHost, until } from "./support/host";
 import { proves, save } from "./support/world";
 import type { World } from "./support/world";
@@ -154,97 +150,5 @@ test("what a project can start leaves out the inputs only another workflow's orc
         expect(Arr.map(target?.inputs ?? [], (one) => one.name)).toEqual(["mr", "ship", "notify"]);
         yield* stopHost(world.state);
       }).pipe(Effect.orDie),
-    [],
-  ));
-
-test("the TUI board asks again for what a field cannot take, and takes Merge only once its consequences are confirmed", () =>
-  proves(
-    "collie-offer-tui-",
-    (world) =>
-      Effect.gen(function* () {
-        const project = yield* projectOf(world);
-        const client = yield* connect(world.state).pipe(Effect.orDie);
-        const runId = yield* finished(client, project).pipe(Effect.orDie);
-        const asked: Array<string> = [];
-        const headers: Array<string> = [];
-        const answers = ["maybe", "false", "true"];
-        const picks = ["cancel", "take"];
-        const prompts: FlowPrompts = {
-          menu: (items, options) => {
-            headers.push(options?.header ?? "");
-            const id = picks.shift();
-            return Effect.succeed(Option.getOrNull(Arr.findFirst(items, (one) => one.id === id)));
-          },
-          ask: (question) => {
-            asked.push(question);
-            return Effect.succeed(answers.shift() ?? null);
-          },
-        };
-
-        expect(yield* makeOffer(yield* currentEnv, prompts, runId, "merge")).toBeNull();
-        expect(asked).toEqual(["notify? (optional)", "Notify must be yes or no. notify?"]);
-        expect(headers).toEqual(["Merges it and stops: nothing is tagged or deployed."]);
-        expect((yield* client.runs({ task: null }).pipe(Effect.orDie)).length).toBe(1);
-
-        const note = yield* makeOffer(yield* currentEnv, prompts, runId, "merge");
-        expect(note).toStartWith("Started run ");
-        const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
-        const child = Option.getOrUndefined(Arr.findFirst(runs, (one) => one.parent === runId));
-        expect(child?.input).toEqual({ mr: MR, notify: true, ship: "merge" });
-        yield* stopHost(world.state);
-      }),
-    [],
-  ));
-
-test("the TUI preserves an empty enum choice, distinguishes unset, and cancels without starting a Run", () =>
-  proves(
-    "collie-offer-tui-choice-",
-    (world) =>
-      Effect.gen(function* () {
-        const project = `${world.project}/work`;
-        yield* save(`${project}/.collie/workflows`, ["choice-offer.workflow.ts"]);
-        const client = yield* connect(world.state).pipe(Effect.orDie);
-        const runId = yield* finished(client, project, "choice-offer").pipe(Effect.orDie);
-        const env = yield* currentEnv;
-        for (const [title, expected, count] of [
-          // oxlint-disable-next-line unicorn/no-thenable -- the workflow Input is named `then`
-          ["(empty)", { mr: MR, then: "" }, 2],
-          ["Not set", { mr: MR }, 3],
-        ] as const) {
-          const choices: Array<Array<string>> = [];
-          const prompts: FlowPrompts = {
-            menu: (items) => {
-              choices.push(Arr.map(items, (one) => one.title));
-              return Effect.succeed(
-                Option.getOrNull(Arr.findFirst(items, (one) => one.title === title)),
-              );
-            },
-            ask: () => Effect.succeed(""),
-          };
-          const note = yield* makeOffer(env, prompts, runId, "choose");
-          expect(note).toStartWith("Started run ");
-          const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
-          expect(runs.length).toBe(count);
-          const child = Option.getOrUndefined(
-            Arr.findFirst(
-              runs,
-              (one) => note !== null && Str.startsWith(`Started run ${one.runId} `)(note),
-            ),
-          );
-          expect(child?.input).toEqual(expected);
-          expect(choices).toEqual([["Not set", "(empty)", "finish"]]);
-          yield* until(
-            () => client.run({ runId: child!.runId }).pipe(Effect.orDie),
-            (view) => view?.status.status === "complete",
-          );
-        }
-        const cancelled: FlowPrompts = {
-          menu: () => Effect.succeed(null),
-          ask: () => Effect.succeed(null),
-        };
-        expect(yield* makeOffer(env, cancelled, runId, "choose")).toBeNull();
-        expect((yield* client.runs({ task: null }).pipe(Effect.orDie)).length).toBe(3);
-        yield* stopHost(world.state);
-      }),
     [],
   ));

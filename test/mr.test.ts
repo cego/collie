@@ -18,7 +18,6 @@ import {
   projectFromRemote,
   resolveAssignee,
   shell,
-  sinceReview,
   whatItSaid,
 } from "../src/mr";
 import { parseMrUrl, parseMrTarget } from "../src/board-model";
@@ -455,28 +454,6 @@ test("no login and a dead merge request each come back as one stated line", () =
           "could not read gitlab.example.com/g/p!42: GitLab answered projects/g%2Fp/merge_requests/42 in a shape Collie does not read",
         transient: undefined,
       });
-    }),
-  ));
-
-test("a merge request that has not moved since a review says so, and one that has", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const glab = recorder({
-        ...READY,
-        [viewOf("42")]: { stdout: MR_JSON },
-      });
-      const details = yield* detailsOver({ project: "gitlab.example.com/g/p", iid: "42" }, glab);
-      if (details._tag !== "Details") {
-        throw new Error("expected details");
-      }
-
-      expect(sinceReview(details, epochMs("2026-09-02T12:00:00.000Z"))).toBe(
-        "nothing has moved since this review",
-      );
-      expect(sinceReview(details, epochMs("2026-09-02T09:00:00.000Z"))).toBe(
-        "changed 2h after this review — head 0123456",
-      );
-      expect(sinceReview(details, 0)).toBe("");
     }),
   ));
 

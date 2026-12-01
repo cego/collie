@@ -2,31 +2,15 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
-import {
-  Cause,
-  ConfigProvider,
-  Effect,
-  Fiber,
-  FileSystem,
-  Logger,
-  Option,
-  Queue,
-  Schedule,
-  Schema,
-  Stream,
-} from "effect";
+import { ConfigProvider, Effect, Fiber, FileSystem, Option, Schema, Stream } from "effect";
 import { startedBy } from "../src/audit";
 import type { AuditLine } from "../src/audit";
 import type { RunDetail } from "../src/board-model";
 import { recordIn } from "../src/board-model";
-import { evidenceDir, runDir } from "../src/engine";
+import { runDir } from "../src/engine";
 import { currentEnv, readEnv } from "../src/env";
-import { appState } from "../src/flows";
 import { forgeHttpLayer } from "../src/forge/http";
-import { Herdr } from "../src/herdr";
 import { frontDoor, socketOf } from "../src/host";
-import { followRunDetail } from "../src/lifecycle";
-import { scopeFor } from "../src/registry";
 import { recordReply } from "../src/replies";
 import { diffOf, fetchRef, keepDiffs, runDiff } from "../src/run-detail";
 import { recordFrames } from "../src/record";
@@ -35,14 +19,11 @@ import { makeRunModel } from "../src/run-model";
 import { buildRunDetail } from "../src/views";
 import type { PlanCache } from "../src/views";
 import { madeRun, recordsAt } from "./support/records";
-import { recordsReadLayer } from "../src/records";
-import { runRowId } from "../src/ui/state";
 import { exec } from "./support/command";
 import { runEffect } from "./support/effect";
 import { FakeBin } from "./support/bin";
 import { forgeOnPath, serveForges } from "./support/forge";
-import { focus } from "./support/focus";
-import { stopHost, until } from "./support/host";
+import { stopHost } from "./support/host";
 import { collie, proves } from "./support/world";
 import * as Layer from "effect/Layer";
 import { tellHost } from "../src/tell-host";
@@ -229,119 +210,6 @@ test("the drawer's merge request panel is what the host's merge watch read", () 
       }).pipe(Effect.orDie),
     ["targeted.workflow.ts"],
   ));
-
-test("the TUI drawer is what the host serves, and follows it", () =>
-  proves(
-    "collie-detail-tui-",
-    (world) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        const runId = yield* started(world, ["plain", "--input", "note=hi"]);
-        const env = yield* currentEnv.pipe(Effect.orDie);
-        const changes = yield* Queue.unbounded<void>();
-        let notifications = 0;
-        const detailOf = yield* followRunDetail(env, () => {
-          notifications++;
-          Queue.offerUnsafe(changes, undefined);
-        });
-        const app = appState(
-          {
-            herdr: new Herdr(env),
-            ...scopeFor(env.cwd),
-            stateDir: env.stateDir,
-            userDir: env.userDir,
-            pluginRoot: env.pluginRoot,
-            tasksOf: () => Effect.succeed({ tasks: [], unreadable: null }),
-            detailOf,
-          },
-          env,
-        );
-        const looking = focus({ selected: runRowId(runId), tail: true });
-        const load = () => app.load(looking).pipe(Effect.provide(recordsReadLayer(world.state)));
-        expect((yield* load()).detail?.id).toBe(runId);
-        yield* Queue.takeAll(changes);
-        const before = notifications;
-        yield* fs.writeFileString(`${runDir(world.state, runId)}/log.txt`, "from the host\n", {
-          flag: "a",
-        });
-        // WARNING: the host may send other parts first; load the app only once the updated log frame has arrived.
-        yield* Stream.fromQueue(changes).pipe(
-          Stream.mapEffect(() => detailOf({ runId, tail: true, pages: 1, refreshMr: false })),
-          Stream.filter(
-            (detail) =>
-              detail?.tail?._tag === "Text" &&
-              pipe_(detail.tail.text, Str.includes("from the host")),
-          ),
-          Stream.take(1),
-          Stream.runDrain,
-          Effect.timeout("20 seconds"),
-        );
-        expect(notifications).toBeGreaterThan(before);
-        const after = yield* load();
-        yield* stopHost(world.state);
-        expect(after.detail?.tail).toMatchObject({
-          _tag: "Text",
-          text: expect.stringContaining("from the host"),
-        });
-      }),
-    ["plain.workflow.ts"],
-  ));
-
-test.skipIf(process.getuid?.() === 0)(
-  "a defect in a drawer's stream is logged, and the stream follows the next details after it",
-  () =>
-    proves(
-      "collie-detail-dies-",
-      (world) =>
-        Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const runId = yield* started(world, ["plain", "--input", "note=hi"]);
-          const dir = runDir(world.state, runId);
-          const env = yield* currentEnv.pipe(Effect.orDie);
-          const defects: Array<string> = [];
-          const kept = Logger.make(({ logLevel, cause }) => {
-            if (Cause.hasDies(cause)) {
-              defects.push(`${logLevel} ${Cause.pretty(cause)}`);
-            }
-          });
-          yield* Effect.gen(function* () {
-            const detailOf = yield* followRunDetail(env);
-            const key = { runId, tail: true, pages: 1, refreshMr: false };
-            expect((yield* detailOf(key))?.id).toBe(runId);
-            yield* Effect.acquireRelease(fs.chmod(dir, 0o000), () =>
-              fs.chmod(dir, 0o755).pipe(Effect.ignore),
-            );
-            yield* fs.makeDirectory(evidenceDir(world.state, runId), { recursive: true });
-            yield* fs.writeFileString(`${evidenceDir(world.state, runId)}/poke`, "");
-            // WARNING: nothing is watched; a write the host did not make reaches it only when told.
-            yield* tellHost(world.state, [`${evidenceDir(world.state, runId)}/poke`]);
-            yield* until(
-              () => Effect.sync(() => defects.length),
-              (count) => count > 0,
-            );
-            yield* fs.chmod(dir, 0o755);
-            yield* fs.writeFileString(`${dir}/log.txt`, "after the defect\n", { flag: "a" });
-            yield* tellHost(world.state, [`${dir}/log.txt`]);
-            const after = yield* detailOf(key).pipe(
-              Effect.repeat({
-                until: (detail) =>
-                  detail?.tail?._tag === "Text" &&
-                  pipe_(detail.tail.text, Str.includes("after the defect")),
-                schedule: Schedule.spaced("250 millis"),
-                times: 80,
-              }),
-            );
-            expect(after?.tail).toMatchObject({
-              _tag: "Text",
-              text: expect.stringContaining("after the defect"),
-            });
-          }).pipe(Effect.provide(Logger.layer([kept])));
-          yield* stopHost(world.state);
-          expect(defects[0]).toStartWith("Error ");
-        }),
-      ["plain.workflow.ts"],
-    ),
-);
 
 const branched = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;

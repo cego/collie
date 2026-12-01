@@ -14,7 +14,6 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `operations.ts`         | Workspace resolution and Run mutations shared by both front doors                                                           |
 | `doctor.ts`             | Every prerequisite an installation needs, checked in one pass, each with its fix                                            |
 | `doctor-check.ts`       | What a doctor check is, shared by the doctor and each forge's own checks                                                    |
-| `flows.ts`              | What the board does: drawing it, and its pick, continue, resume and fork flows                                              |
 | `env.ts`                | Collie's environment, its stable state path, core settings and retired-variable removal                                     |
 | `herdr.ts`              | Collie's agent and Machine interface over herdr-core, through `hc.ts`                                                       |
 | `hc.ts`                 | The client for herdr-core: its JSON-RPC and frames, a decoder per method, and the events snapshot                           |
@@ -26,7 +25,6 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `inputs.ts`             | Input inference from branch, cwd, earlier runs and glab                                                                     |
 | `strategies.ts`         | Which Input carries which strategy, and how a settled Run is read through one                                               |
 | `workspace.ts`          | The Control Plane: what the board shows, and the text fallback that draws it                                                |
-| `ui/`                   | The board app: the card board and its drawer, plain state and commands, and the bridge                                      |
 | `views.ts`              | History, Workflows, Settings and a Run's detail, as state the app renders                                                   |
 | `board.ts`              | Builds the board from the files: one TaskView per Task and a card's sentence                                                |
 | `board-model.ts`        | The board's Schemas, `FrontDoorRpcs`, pure rules, and the one reading of a merge request reference                          |
@@ -88,7 +86,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `host-files.ts`         | A Machine's files for a front door: read in parts, glob, grep, write and edit, never into its state                         |
 | `uploads.ts`            | Files a front door sends this Machine, kept once by sha256, swept a week after last use                                     |
 | `host-log.ts`           | The host's own log file beside its state, bounded and rotated                                                               |
-| `run-detail.ts`         | One Run's diff against its merge base, items by reference, and a drawer's subscription                                      |
+| `run-detail.ts`         | One Run's diff against its merge base, items by reference, and a record's subscription                                      |
 | `run-waits.ts`          | One Run's Waits: its questions, pending proposals, blocked agent, park, hold, memory wait and awaiting                      |
 | `steps.ts`              | What a Step is as data, and the records the host keeps of a Run's work entering and leaving one                             |
 | `run-log.ts`            | Serialized log writes and a rebuildable line count, so Step markers and capped tails share absolute line numbers            |
@@ -115,7 +113,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `onboard.ts`            | A Machine from bare to a working host, one streamed step at a time, never with sudo                                         |
 | `in-terminal.ts`        | A login or a question in a terminal Bun gives it, on Linux and macOS alike, never through `script`                          |
 | `run-actions.ts`        | What a confirmed action does to a Run, and the one place each kind is carried out                                           |
-| `lifecycle.ts`          | A front door's side of every host operation, the board and a drawer's details                                               |
+| `lifecycle.ts`          | A front door's side of every host operation, the board and a record's details                                               |
 | `take-up.ts`            | The host's Resume: take a stopped Run up again unless its merge request landed                                              |
 | `signing.ts`            | The release key: signing a runner or Desktop's update in CI, and the check before either is installed                       |
 | `desktop.ts`            | `collie upgrade`'s Desktop step: a verified Desktop update, staged as Electrobun would                                      |
@@ -133,7 +131,6 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `task.ts`               | A Task, a row of the host's `collie_tasks`: its work, label, membership and closing time                                    |
 | `tasknames.ts`          | What a Task is called, from its work and the existing Task labels                                                           |
 | `naming.ts`             | Stable agent names, readable labels and ownership of labels a person may rename                                             |
-| `keys.ts`               | Raw keypresses, for the text board a pane falls back to when the renderer will not start                                    |
 | `fork.ts`               | Take a persona into a later layer: an `extends:` stub, or a full copy                                                       |
 | `trust.ts`              | Whether a harness will work in a directory, or stop and ask first                                                           |
 | `agent-start.ts`        | An agent's start names its checkout and every Input, or is refused with what fills each                                     |

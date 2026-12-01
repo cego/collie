@@ -9,25 +9,7 @@ import { parseSubagents } from "./subagents";
 import { isString } from "./schema";
 import { isReachKey } from "./reach";
 
-export type Scope = "local" | "all";
-
-export type Density = "comfortable" | "compact";
-export const DENSITIES: ReadonlyArray<Density> = ["comfortable", "compact"];
-export function isDensity(value: string): value is Density {
-  return Arr.some(DENSITIES, (density) => density === value);
-}
-export const SCOPES: ReadonlyArray<Scope> = ["local", "all"];
-
 export const WORKTREES_DIRECTORY = "~/.collie/worktrees";
-export function isScope(value: string): value is Scope {
-  return Arr.some(SCOPES, (scope) => scope === value);
-}
-
-export type Questions = "focus" | "notify";
-export const QUESTION_MODES: ReadonlyArray<Questions> = ["focus", "notify"];
-export function isQuestionMode(value: string): value is Questions {
-  return Arr.some(QUESTION_MODES, (mode) => mode === value);
-}
 
 // WARNING: auto is the default: an unwatched prompt would stop the Run rather than protect it.
 export const PERMISSION_MODES = ["auto", "bypass", "harness"] as const;
@@ -62,10 +44,7 @@ export interface Defaults {
   fallbacks: ReadonlyArray<string>;
   trust: "auto" | "never";
   permissions: string;
-  scope: Scope;
-  density: Density;
   notifications: Readonly<Record<string, boolean>>;
-  questions: Questions;
   // WARNING: changes what is said, never what may be done: a proactive turn's proposal takes the same authority path.
   proactive: boolean;
   gitlabHost: string;
@@ -88,10 +67,7 @@ export const FALLBACK_DEFAULTS: Defaults = {
   fallbacks: [],
   trust: "auto",
   permissions: "auto",
-  scope: "local",
-  density: "comfortable",
   notifications: {},
-  questions: "focus",
   proactive: true,
   gitlabHost: GITLAB_HOST,
   agentProfile: "",
@@ -350,18 +326,6 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     description:
       "The toasts you keep on also go to this Slack channel, posted as you. Empty keeps toasts only.",
   }),
-  choice("scope", SCOPES, D.scope, {
-    group: "Board",
-    label: "Board scope",
-    description:
-      "Whether the TUI's board opens on this workspace's Runs (local) or every workspace's (all). Desktop's board is not changed.",
-  }),
-  choice("density", DENSITIES, D.density, {
-    group: "Board",
-    label: "Card density",
-    description:
-      "How many cards the TUI's board fits across where its pane is wide enough. Desktop's board is not changed.",
-  }),
   of("board_quiet_ms", "number", String(D.boardQuietMs), {
     group: "Board",
     label: "Quiet Run",
@@ -396,12 +360,6 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     label: "Native chat speaks first",
     description:
       "Whether each Machine's Native chat starts a turn when a Run stops, asks or goes round. The Flock chat has its own switch.",
-  }),
-  choice("questions", QUESTION_MODES, D.questions, {
-    group: "Notifications",
-    label: "A new question",
-    description:
-      "Left over from the TUI's Collie tab, which a question once brought to the front; changes nothing.",
   }),
   ...Arr.map(NOTIFICATION_KINDS, (kind) =>
     of(`notifications.${kind}`, "boolean", "true", {

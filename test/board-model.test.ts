@@ -6,7 +6,6 @@ import { runInNewContext } from "node:vm";
 import { Effect, Schema, flow as Schemaflow, Result } from "effect";
 import {
   cardActions,
-  disposeLabel,
   dispositionActions,
   flowActions,
   givenOfferInput,
@@ -223,7 +222,7 @@ test("a Step's reused agent stays addressable under another Run of the Task", ()
 });
 
 const MODULE = new URL("../src/board-model.ts", import.meta.url).pathname;
-const RUNTIME_ONLY = /^(bun(:|$)|node:|@effect\/platform-bun|@opentui\/)/;
+const RUNTIME_ONLY = /^(bun(:|$)|node:|@effect\/platform-bun)/;
 
 const bundled = Effect.gen(function* () {
   const reached: Array<string> = [];
@@ -653,7 +652,6 @@ test("a card of several merge requests opens and disposes of each by its own MR 
     { kind: "dispose", disposition: "merged", ref: API7.id, named: "api!7" },
     { kind: "dispose", disposition: "abandoned", ref: API7.id, named: "api!7" },
   ]);
-  expect(disposeLabel(disposals[2]!)).toBe("Mark merged api!7");
 });
 
 test("the primary action of several merge requests is about the first one waiting on the human", () => {
@@ -715,11 +713,6 @@ test("a card of one merge request has the actions and labels it always had", () 
     { kind: "dispose", disposition: "merged", ref: "app!12" },
     { kind: "dispose", disposition: "abandoned", ref: "" },
     { kind: "dispose", disposition: "superseded", ref: "app!12" },
-  ]);
-  expect(Arr.map(disposals, disposeLabel)).toEqual([
-    "Mark merged",
-    "Mark abandoned",
-    "Mark superseded",
   ]);
 });
 

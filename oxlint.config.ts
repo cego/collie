@@ -47,10 +47,6 @@ const unfit = {
   "oxc/no-accumulating-spread": "off",
   // WARNING: Effect's modules are namespaces by design, imported whole as `import * as`.
   "import/no-namespace": "off",
-  // WARNING: the terminal UI is Solid on OpenTUI, whose JSX props and reactive stores React's rules misread.
-  "react/immutability": "off",
-  "react/no-unknown-property": "off",
-  "react/refs": "off",
   // WARNING: it reads a service's `.use(...)`, such as the SQL client's, as React's `use` hook.
   "react-hooks/rules-of-hooks": "off",
 } as const;

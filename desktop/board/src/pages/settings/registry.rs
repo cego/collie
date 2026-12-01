@@ -446,26 +446,6 @@ pub fn settings() -> Vec<Setting> {
                 "The toasts you keep on also go to this Slack channel, posted as you. Empty keeps toasts only.",
             ),
         ),
-        choice(
-            "scope",
-            &["local", "all"],
-            "local",
-            words(
-                "Board",
-                "Board scope",
-                "Whether the TUI's board opens on this workspace's Runs (local) or every workspace's (all). Desktop's board is not changed.",
-            ),
-        ),
-        choice(
-            "density",
-            &["comfortable", "compact"],
-            "comfortable",
-            words(
-                "Board",
-                "Card density",
-                "How many cards the TUI's board fits across where its pane is wide enough. Desktop's board is not changed.",
-            ),
-        ),
         of(
             "board_quiet_ms",
             Number,
@@ -525,16 +505,6 @@ pub fn settings() -> Vec<Setting> {
                 "Chat",
                 "Native chat speaks first",
                 "Whether each Machine's Native chat starts a turn when a Run stops, asks or goes round. The Flock chat has its own switch.",
-            ),
-        ),
-        choice(
-            "questions",
-            &["focus", "notify"],
-            "focus",
-            words(
-                "Notifications",
-                "A new question",
-                "Left over from the TUI's Collie tab, which a question once brought to the front; changes nothing.",
             ),
         ),
     ]);

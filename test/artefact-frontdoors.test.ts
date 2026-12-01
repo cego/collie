@@ -3,9 +3,6 @@ import { Effect, FileSystem, Schema, Stream } from "effect";
 import { withArtefacts } from "../src/artefact-client";
 import { frontDoor, socketOf } from "../src/host";
 import { artefactsOn, artefactReadOn, artefactSeenOn } from "../desktop/src/bun/machine";
-import { runCommand } from "../src/flows";
-import { readEnv } from "../src/env";
-import { Herdr } from "../src/herdr";
 import { collie, proves } from "./support/world";
 import { runEffect } from "./support/effect";
 
@@ -169,28 +166,6 @@ test("CLI, tools, terminal board and Desktop use one catalogue and the inspected
         expect(Buffer.from(old.content, "base64").toString()).toBe("# First\n");
         const seen = yield* artefactSeenOn(door, runId, item.id, 1, "desktop-old");
         expect(seen).toMatchObject({ revision: 2, seen: { revision: 1 } });
-        const env = readEnv({
-          HOME: world.home,
-          COLLIE_ROOT: world.install,
-          COLLIE_STATE_DIR: world.state,
-          COLLIE_USER_DIR: world.user,
-          COLLIE_CWD: world.project,
-        });
-        const note = yield* runCommand(
-          {
-            herdr: new Herdr(env),
-            session: null,
-            workspaceId: null,
-            cwd: world.project,
-            stateDir: world.state,
-            pluginRoot: world.install,
-            userDir: world.user,
-          },
-          env,
-          { _tag: "SeeArtefact", runId, id: item.id, revision: null },
-          { menu: () => Effect.succeed(null), ask: () => Effect.succeed(null) },
-        );
-        expect(note).toContain("unseen");
         const data = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Json))({
           actions: [{ kind: "artefact_seen", run: runId, id: item.id, revision: 2 }],
         });
