@@ -105,8 +105,9 @@ and an idle host schedules no wake-up but its syncers'.
   syncers over Live Tasks, incremental cards, encode-once publication, face and detail, and
   the clocks. The bench reports from the first; the last turns its numbers into a gate.
 - The bench reads the host's costs from counters the host keeps only when
-  `COLLIE_COSTS_FILE` names where to write them on `SIGUSR2` (`src/costs.ts`): rows read
-  from SQLite, card derivations, board build times and timer firings.
+  `COLLIE_COSTS_FILE` names where to keep them (`src/costs.ts`): rows read from SQLite, card
+  derivations and timer firings in a file the bench maps and reads at its own cutoffs, and
+  board build times written on `SIGUSR2`.
 - Not carried from the unmerged `mk/relevant-board-performance`: its eligibility-index engine,
   its protocol cutover, its "Waiting from the past week" relevance and its fallback liveness
   polling. Its relation indexes, encode-once outbox, face and detail, ages as timestamps and

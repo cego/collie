@@ -10,6 +10,8 @@ import { runEffect } from "../../test/support/effect";
 import { serveFakeHc } from "../../test/support/fake-hc";
 import type { Held } from "../../test/support/fake-hc";
 import { stopHost } from "../../test/support/host";
+import { buildTimes, countsIn } from "../../src/costs";
+import type { Build } from "../../src/costs";
 import { measuring, refusal, userStateDir } from "../record-open/guards";
 import { boardNow, mismatches } from "./seed";
 import type { Expected, Seeded } from "./seed";
@@ -53,23 +55,19 @@ const hostPid = () => {
   return Number(found[1]);
 };
 
-interface Costs {
-  readonly rows_read: number;
-  readonly derivations: number;
-  readonly wakeups: number;
-  readonly builds: ReadonlyArray<number>;
-  readonly building: ReadonlyArray<number>;
-}
 const costsFile = `${world.live}/costs.json`;
-const costs = (pid: number) =>
+const builtSince = (pid: number) =>
   Effect.gen(function* () {
     rmSync(costsFile, { force: true });
     process.kill(pid, "SIGUSR2");
     while (!existsSync(costsFile)) {
       yield* Effect.sleep("20 millis");
     }
-    const read: Costs = parseJson(Schema.Unknown, readFileSync(costsFile, "utf8"));
-    return read;
+    const read: { readonly builds: ReadonlyArray<Build> } = parseJson(
+      Schema.Unknown,
+      readFileSync(costsFile, "utf8"),
+    );
+    return read.builds;
   }).pipe(Effect.timeout("30 seconds"));
 
 const say = (line: string) => Effect.sync(() => console.error(line));
@@ -240,8 +238,10 @@ const sample = Effect.gen(function* () {
     Order.mapInput(Order.Number, ([at]: readonly [number, unknown]) => at),
   );
 
+  const counts = countsIn(`${costsFile}.counts`);
   const cpuBefore = cpuMs(pid);
-  const costsBefore = yield* costs(pid);
+  const costsBefore = counts();
+  const startedAt = Date.now();
   const started = performance.now();
   const fibers: Array<Fiber.Fiber<void>> = [];
   for (const [at, act] of workload) {
@@ -251,11 +251,12 @@ const sample = Effect.gen(function* () {
   const until = (at: number) => Effect.sleep(Math.max(0, at - (performance.now() - started)));
   yield* until(WORKLOAD_MS);
   const cpuWorked = cpuMs(pid);
-  const costsWorked = yield* costs(pid);
+  const costsWorked = counts();
   yield* say(`quiet until ${(WORKLOAD_MS + QUIET_MS) / 1000} s`);
   yield* until(WORKLOAD_MS + QUIET_MS);
   const ended = [...published.values()];
-  const quietTo = { cpu: cpuMs(pid), costs: yield* costs(pid) };
+  const quietTo = { cpu: cpuMs(pid), costs: counts() };
+  const builds = buildTimes(yield* builtSince(pid), startedAt, startedAt + WORKLOAD_MS + QUIET_MS);
   yield* Fiber.joinAll(fibers);
 
   const after: ReadonlyArray<Expected> = [
@@ -267,13 +268,7 @@ const sample = Effect.gen(function* () {
     const view = yield* client.run({ runId: id });
     yield* say(`the asked Run ${id} is ${view?.status.status ?? "not found"}`);
   }
-  const builds = [
-    ...quietTo.costs.builds.slice(costsBefore.builds.length),
-    ...quietTo.costs.building,
-  ];
-  yield* say(
-    `board builds, ms: ${stringifyJson(builds)}, of them still running: ${quietTo.costs.building.length}`,
-  );
+  yield* say(`board builds, ms: ${stringifyJson(builds)}`);
   for (const wrong of [...seededWrong, ...endedWrong, ...errors]) {
     yield* say(wrong);
   }

@@ -57,7 +57,7 @@ export interface Opened {
         readonly installation: string;
       }
     | undefined;
-  readonly costs?: ArrayBufferLike | undefined;
+  readonly costs?: string | undefined;
 }
 
 export type Asked =

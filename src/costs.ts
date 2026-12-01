@@ -1,16 +1,22 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A signal handler writes its reading synchronously.
-import { renameSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import type { Statement } from "bun:sqlite";
 import { Clock, Config, Duration, Effect, Option } from "effect";
+import * as Arr from "effect/Array";
 import { stringifyJson } from "./json";
 
 const ROWS = 0;
 const DERIVATIONS = 1;
 const WAKEUPS = 2;
 let counts: BigInt64Array | undefined;
-const builds: Array<number> = [];
-const building = new Set<{ readonly began: number }>();
+let countsPath: string | undefined;
+export interface Build {
+  readonly began: number;
+  readonly ended?: number;
+}
+const builds: Array<Build> = [];
+const building = new Set<Build>();
 
 const add = (at: number, n: number) => {
   if (counts !== undefined && n > 0) {
@@ -99,14 +105,42 @@ export const syncer = <A, E, R>(work: Effect.Effect<A, E, R>) =>
         }),
   );
 
-export const costsBuffer = () => counts?.buffer;
+// WARNING: a file both threads and the bench map, so the bench reads the counters at its own cutoffs while the host is busy.
+const mapped = (path: string) => {
+  const bytes = Bun.mmap(path);
+  return new BigInt64Array(bytes.buffer, bytes.byteOffset, 3);
+};
 
-export const adoptCosts = (buffer: SharedArrayBuffer | ArrayBufferLike | undefined) => {
-  if (buffer !== undefined && counts === undefined) {
-    counts = new BigInt64Array(buffer);
+export const costsPath = () => countsPath;
+
+export const adoptCosts = (path: string | undefined) => {
+  if (path !== undefined && counts === undefined) {
+    counts = mapped(path);
+    countsPath = path;
     instrument();
   }
 };
+
+export const keepCosts = (path: string) => {
+  if (!existsSync(path)) {
+    writeFileSync(path, new Uint8Array(3 * BigInt64Array.BYTES_PER_ELEMENT));
+  }
+  adoptCosts(path);
+};
+
+export const countsIn = (path: string) => {
+  const read = mapped(path);
+  return () => ({
+    rows_read: Number(read[ROWS]),
+    derivations: Number(read[DERIVATIONS]),
+    wakeups: Number(read[WAKEUPS]),
+  });
+};
+
+export const buildTimes = (all: ReadonlyArray<Build>, from: number, to: number) =>
+  Arr.flatMap(all, ({ began, ended = to }) =>
+    began < to && ended > from ? [Math.min(ended, to) - began] : [],
+  );
 
 export const derived = () => add(DERIVATIONS, 1);
 
@@ -115,14 +149,14 @@ export const timedBuild = <A, E, R>(build: Effect.Effect<A, E, R>) =>
     if (counts === undefined) {
       return build;
     }
-    const started = { began: clock.currentTimeMillisUnsafe() };
+    const started: Build = { began: clock.currentTimeMillisUnsafe() };
     building.add(started);
     return build.pipe(
       Effect.onExit((exit) =>
         Effect.sync(() => {
           building.delete(started);
           if (exit._tag === "Success") {
-            builds.push(clock.currentTimeMillisUnsafe() - started.began);
+            builds.push({ ...started, ended: clock.currentTimeMillisUnsafe() });
           }
         }),
       ),
@@ -134,21 +168,10 @@ export const countCosts = Effect.gen(function* () {
   if (file === undefined || counts !== undefined) {
     return;
   }
-  adoptCosts(new SharedArrayBuffer(3 * BigInt64Array.BYTES_PER_ELEMENT));
-  const clock = yield* Clock.Clock;
+  keepCosts(`${file}.counts`);
   yield* Effect.sync(() =>
     process.on("SIGUSR2", () => {
-      const read = counts!;
-      writeFileSync(
-        `${file}.part`,
-        stringifyJson({
-          rows_read: Number(read[ROWS]),
-          derivations: Number(read[DERIVATIONS]),
-          wakeups: Number(read[WAKEUPS]),
-          builds,
-          building: Array.from(building, ({ began }) => clock.currentTimeMillisUnsafe() - began),
-        }),
-      );
+      writeFileSync(`${file}.part`, stringifyJson({ builds: [...builds, ...building] }));
       renameSync(`${file}.part`, file);
     }),
   );

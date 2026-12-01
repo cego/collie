@@ -2231,13 +2231,15 @@ every 10 s, a question asked at 15 s and answered at 25 s, a check at 30 s, a st
 `build_p99_ms` (whole-board builds that ended during the workload and the quiet, and those still
 running at its end at the time they had taken), `first_board_ms` (spawn to first Snapshot), `rows_read`, `derivations`,
 `rss_kb`, `wakeups` (timer firings with a delay during the quiet, except the syncers' own:
-merge watch, Git sync, the module backstop and peers) and `board_mismatches`, the cards the
+merge watch, Git sync, connection sync, the module backstop and peers) and `board_mismatches`, the cards the
 bench seeded and played that the host's board disagrees with once it has filled and on the
 board stream at the pinned end of the quiet. The workload and the quiet are timed from the
 workload's start, however long the host takes to answer. A mismatch is a reading, so a
 Measurement keeps it; a workload step that failed, or whose reply says its work was not done,
 exits 1. The host keeps those counters only under
-`COLLIE_COSTS_FILE` and writes them on `SIGUSR2` (`src/costs.ts`).
+`COLLIE_COSTS_FILE`, in a file beside it that the bench maps and reads at each window's end
+however busy the host is, and writes its board builds' start and end times on `SIGUSR2`
+once the quiet is over (`src/costs.ts`).
 
 The baseline the host's next Changes are measured against, on vm-mk with 1.1.0's host
 architecture, 1 December 2026:

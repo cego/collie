@@ -68,7 +68,7 @@ import type { RecordSources } from "./record";
 import { markFirst } from "./record-marks";
 import { doorThread, engineEnd } from "./door";
 import type { EngineEnd, Listed, Opened } from "./door";
-import { costsBuffer, countCosts, syncer } from "./costs";
+import { costsPath, countCosts, syncer } from "./costs";
 import { SLOW_RPC_MS, firstValueTimed } from "./first-value";
 import { TurnScheduler } from "./turns";
 import {
@@ -5144,7 +5144,7 @@ const own = (
         installation,
       },
       model,
-      costs: costsBuffer(),
+      costs: costsPath(),
     });
     const usage = yield* Usage;
     const harnesses = yield* HarnessCatalogues;
