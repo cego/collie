@@ -215,11 +215,17 @@ const sayOnce = (env: PluginEnv, key: string, text: string) =>
     }
   }).pipe(Effect.ignore({ log: "Warn" }));
 
-const askLive = (intake: Intake, peers: ReadonlyArray<IntakePeer>, claim: string) =>
+const askLive = <R = never>(
+  intake: Intake,
+  peers: ReadonlyArray<IntakePeer>,
+  claim: string,
+  heard: (one: Answered[number]) => Effect.Effect<void, never, R> = () => Effect.void,
+) =>
   Effect.forEach(
     Arr.filter(peers, (peer) => peer.state === "live"),
     (peer) =>
       intake.ask(peer.name, claim).pipe(
+        Effect.tap((answer) => heard({ peer, answer })),
         Effect.map((answer) => [{ peer, answer }]),
         Effect.catchCause((cause) =>
           Effect.as(Effect.logWarning(`could not ask ${peer.name} about review intake`, cause), []),
@@ -229,16 +235,15 @@ const askLive = (intake: Intake, peers: ReadonlyArray<IntakePeer>, claim: string
 
 type Answered = ReadonlyArray<{ readonly peer: IntakePeer; readonly answer: IntakeAnswer }>;
 
-const remember = (env: PluginEnv, claim: string, answered: Answered) =>
+const remember = (env: PluginEnv, claim: string, { peer, answer }: Answered[number]) =>
   Effect.gen(function* () {
     const record = yield* readIntakeRecord(env);
-    const seen = {
-      ...record.seen[claim],
-      ...Rec.fromEntries(
-        Arr.map(answered, ({ peer, answer }) => [peer.installation, answer.claimed]),
-      ),
-    };
-    yield* writeIntakeRecord(env, { ...record, seen: { ...record.seen, [claim]: seen } });
+    const seen = record.seen[claim] ?? {};
+    const started = answer.claimed || seen[peer.installation] === true;
+    yield* writeIntakeRecord(env, {
+      ...record,
+      seen: { ...record.seen, [claim]: { ...seen, [peer.installation]: started } },
+    });
   });
 
 const admissible = (env: PluginEnv, intake: Intake, claim: string, answered: Answered) =>
@@ -411,8 +416,9 @@ export const startRequested = Effect.fn("ReviewRequests.start")(function* (opts:
     if (yield* opts.requested.claimed(claim)) {
       continue;
     }
-    const answered = yield* askLive(opts.intake, peers, claim);
-    yield* exclusive(env)(remember(env, claim, answered));
+    const answered = yield* askLive(opts.intake, peers, claim, (one) =>
+      exclusive(env)(remember(env, claim, one)),
+    );
     const checkout = yield* repositoryCheckout(env, `https://${project}`);
     if (checkout === null || !("path" in checkout)) {
       yield* sayOnce(
@@ -430,8 +436,8 @@ export const startRequested = Effect.fn("ReviewRequests.start")(function* (opts:
       yield* exclusive(env)(
         Effect.gen(function* () {
           if (
-            (yield* admissible(env, opts.intake, claim, answered)) &&
-            !(yield* opts.requested.claimed(claim))
+            !(yield* opts.requested.claimed(claim)) &&
+            (yield* admissible(env, opts.intake, claim, answered))
           ) {
             yield* opts.requested.start(checkout.path, following[0]!.id, url, title);
           }
