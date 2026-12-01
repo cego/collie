@@ -32,9 +32,11 @@ const gate = (gates: string, name: string) =>
     );
   });
 
+// WARNING: named, so each stays for later work rather than closing once the Run moves on.
 const agent = (operation: string) =>
   agentWork({
     operation,
+    agent: operation,
     role: "implementer",
     instructions: `Do ${operation}.`,
     input: {},
