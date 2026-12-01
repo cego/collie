@@ -174,13 +174,15 @@ export const deliveriesLayer = Layer.effect(Deliveries)(
       append: (line) =>
         Effect.gen(function* () {
           const ledger = incarnationKey(line.incarnation);
-          yield* sql`INSERT INTO collie_deliveries (ledger, line) VALUES (${ledger}, ${encodeLedgerLine(line)})`;
-          if (isDelivery(line)) {
-            yield* markWorked(line.run).pipe(Effect.provideService(SqlClient.SqlClient, sql));
-            yield* (SENT_STATES.has(line.state) ? reviveCardsOf : touchCardsOf)([line.run]).pipe(
-              Effect.provideService(SqlClient.SqlClient, sql),
-            );
-          }
+          yield* Effect.gen(function* () {
+            yield* sql`INSERT INTO collie_deliveries (ledger, line) VALUES (${ledger}, ${encodeLedgerLine(line)})`;
+            if (isDelivery(line)) {
+              yield* markWorked(line.run).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+              yield* (SENT_STATES.has(line.state) ? reviveCardsOf : touchCardsOf)([line.run]).pipe(
+                Effect.provideService(SqlClient.SqlClient, sql),
+              );
+            }
+          }).pipe(sql.withTransaction);
           const runs = isDelivery(line)
             ? [line.run]
             : Arr.map(

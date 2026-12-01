@@ -169,6 +169,17 @@ const sample = Effect.gen(function* () {
   const report = (at: number, state: "idle" | "working") =>
     core.report(manifest.working[at]!.agent, state);
   const asked: Array<string> = [];
+  const questioned = yield* Deferred.make<string>();
+  const openQuestion = (runId: string) =>
+    Effect.scoped(Effect.flatMap(connect(world.state), (sent) => sent.run({ runId }))).pipe(
+      Effect.flatMap((view) =>
+        view?.status.status === "suspended"
+          ? Effect.succeed(runId)
+          : Effect.fail("the question is not open yet"),
+      ),
+      Effect.retry({ schedule: RECONNECT }),
+      Effect.timeout("3 minutes"),
+    );
   const finished = manifest.finished;
   const step = <A, E>(name: string, act: Effect.Effect<A, E>) =>
     act.pipe(
@@ -210,17 +221,34 @@ const sample = Effect.gen(function* () {
                 input: { on: "ask", mr: "" },
               }),
             ),
-          ).pipe(Effect.tap(({ runId }) => Effect.sync(() => void asked.push(runId)))),
+          ).pipe(
+            Effect.tap(({ runId }) =>
+              Effect.andThen(
+                Effect.sync(() => void asked.push(runId)),
+                Deferred.succeed(questioned, runId),
+              ),
+            ),
+          ),
         ),
       ),
       Tuple.make(
         25_000,
         step(
           "the question is answered",
-          Effect.suspend(() =>
-            Effect.flatMap(request, (id) =>
-              reaching("the answer", (sent) =>
-                sent.answer({ runId: asked[0]!, decision: null, value: "yes", request: id }),
+          Deferred.await(questioned).pipe(
+            Effect.timeout("3 minutes"),
+            Effect.flatMap(openQuestion),
+            Effect.tapError((error) =>
+              Effect.sync(() => {
+                unsure.push("the answer");
+                lost.push(`the answer never found its question open: ${stringifyJson(error)}`);
+              }),
+            ),
+            Effect.flatMap((runId) =>
+              Effect.flatMap(request, (id) =>
+                reaching("the answer", (sent) =>
+                  sent.answer({ runId, decision: null, value: "yes", request: id }),
+                ),
               ),
             ),
           ),

@@ -714,13 +714,19 @@ function makeStore(stateDir: string | undefined) {
             dirty.add(run);
           }
         }
-      }).pipe(
-        Effect.andThen(touchCardsOf(runs)),
-        Effect.provideService(SqlClient.SqlClient, sql),
-        Effect.orDie,
-      );
+      });
     const mutation = <A, E, R>(runs: ReadonlyArray<string>, effect: Effect.Effect<A, E, R>) =>
-      reactivity.mutation(RUNS, Effect.ensuring(effect, wrote(runs)));
+      reactivity.mutation(
+        RUNS,
+        Effect.ensuring(
+          sql.withTransaction(
+            Effect.tap(effect, () =>
+              touchCardsOf(runs).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+            ),
+          ),
+          wrote(runs),
+        ),
+      );
     const decisions = new Map<string, number>();
     const decide = (run: string) =>
       Effect.sync(() => {

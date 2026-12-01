@@ -9094,8 +9094,8 @@ const makeRegistry: (
     const attach = (task: string | null) =>
       store.place(row.run, { checkout: encodePlaced(placement.placed), task });
     const joined = placement.task;
-    if (joined === null) {
-      return yield* attach(null);
+    if (joined === null || joined === row.task) {
+      return yield* attach(joined);
     }
     // WARNING: retention forgets a Task under its lock, so a Task found before then is read again under it.
     return yield* withTaskLock(

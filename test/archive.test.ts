@@ -19,6 +19,7 @@ import type { RunFacts } from "../src/runs";
 import { markSeenSince } from "../src/seen";
 import { appendLine } from "../src/steering";
 import { Store, migrate, storeLayer } from "../src/store";
+import { StoreWrites } from "../src/store-writes";
 import type { Admission } from "../src/store";
 import { epochMs } from "../src/time";
 import { stringifyJson } from "../src/json";
@@ -194,6 +195,14 @@ const archivedTask = Effect.fn("archive.archivedTask")(function* (dir: string, t
   return { run, board };
 });
 
+const afterCommit = { wrote: (_runs: ReadonlyArray<string>) => {} };
+const watchedRecords = recordsLayer.pipe(
+  Layer.provideMerge(storeLayer()),
+  Layer.provide(Layer.succeed(StoreWrites, (runs) => afterCommit.wrote(runs))),
+  Layer.provide(Layer.orDie(SqliteClient.layer({ filename: ":memory:" }))),
+  Layer.provide(Reactivity.layer),
+);
+
 const inStore = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.provide(effect, memoryRecords);
 
 test("a steer delivered to an archived Task's agent makes it Live, and its card is drawn again; one that failed does not", () =>
@@ -277,6 +286,36 @@ test("a check started on a Task's Run while a pass reads keeps it Live, though t
         expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
         expect(yield* rowsNow).toEqual(["task-1"]);
       }),
+    ),
+  ));
+
+test("a check that makes a Task Live outranks an older pass archiving it the moment the check commits", () =>
+  runEffect(
+    Effect.provide(
+      Effect.gen(function* () {
+        const { dir, env } = yield* scratch();
+        yield* (yield* Store).admit(admission({}));
+        const run = yield* finishedRun(dir);
+        yield* projector(env).pass([run], epochMs(FINISHED) + HOUR_MS);
+        const moved = yield* CardRows.use((rows) => rows.moved);
+        const olderPassArchives = Effect.runSyncWith(yield* Effect.context<CardRows>());
+        afterCommit.wrote = (runs) => {
+          if (runs.includes("r1")) {
+            afterCommit.wrote = () => {};
+            olderPassArchives(
+              CardRows.use((rows) =>
+                rows.write([], [], [{ task: "task-1", at: A_DAY_LATER, moved }]),
+              ),
+            );
+          }
+        };
+
+        yield* RunRecords.use((records) =>
+          records.setControl(RUNNING_CHECK, "", "{}", "check-1", "r1"),
+        );
+        expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
+      }),
+      watchedRecords,
     ),
   ));
 
