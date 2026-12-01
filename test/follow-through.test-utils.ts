@@ -4,7 +4,7 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect } from "bun:test";
 import { shardedTest } from "./support/sharded";
-import { Deferred, Effect, Exit, FileSystem, Result, Schema } from "effect";
+import { Deferred, Effect, Exit, Fiber, FileSystem, Result, Schema } from "effect";
 import type { Path } from "effect";
 import { TestClock } from "effect/testing";
 import { Rig } from "./support/recorder";
@@ -21,6 +21,7 @@ import { Store } from "../src/store";
 import { HostRefused, sectionOf } from "../src/board-model";
 import { readMetrics } from "../src/metrics";
 import { append as appendNews, newsPath, read as readNews } from "../src/news";
+import { answerIntake } from "../src/review-requests";
 import type { IntakeAnswer } from "../src/review-requests";
 import { machineHerd } from "../src/steering";
 import { fakeSlack, signedInToSlack } from "./support/slack";
@@ -715,6 +716,126 @@ export const register = (share: number) => {
                     }).pipe(Effect.provideContext(services)),
             });
             expect(yield* runsHere).toEqual([]);
+          }),
+        );
+      }),
+    ));
+
+  test("a peer's started answer is kept though the poll is stopped while it waits to record it", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        yield* repository;
+        yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
+        const head = yield* pushed("review this");
+        yield* intakeOn("vm-mk");
+        yield* rig.queueOutputs([review([F1])]);
+        let peers = [peer("a", "laptop")];
+        const locked = yield* Deferred.make<void>();
+        const hold = yield* Deferred.make<boolean>();
+        const asked = yield* Deferred.make<void>();
+        yield* host.session(
+          yield* host.gitlab(requesting(head)),
+          Effect.gen(function* () {
+            yield* loaded;
+            const services = yield* Effect.context<FileSystem.FileSystem | Path.Path | Store>();
+            const round = host.reviewRound({
+              me: vm,
+              peers: Effect.sync(() => peers),
+              ask: (_, claim) =>
+                claim === ""
+                  ? Effect.succeed({ claimed: false, named: "vm-mk", host: laptop.host })
+                  : Effect.gen(function* () {
+                      yield* Effect.forkDetach(
+                        answerIntake(
+                          host.env(),
+                          () =>
+                            Effect.andThen(
+                              Deferred.succeed(locked, undefined),
+                              Deferred.await(hold),
+                            ),
+                          "",
+                          "here",
+                        ).pipe(Effect.provideContext(services)),
+                      );
+                      yield* Deferred.await(locked);
+                      yield* Deferred.succeed(asked, undefined);
+                      return { claimed: true, named: "vm-mk", host: laptop.host };
+                    }),
+            });
+            const first = yield* Effect.forkChild(round);
+            yield* Deferred.await(asked);
+            for (const _ of Arr.range(1, 10)) {
+              yield* Effect.yieldNow;
+            }
+            const stopping = yield* Effect.forkChild(Fiber.interrupt(first));
+            yield* Effect.yieldNow;
+            yield* Deferred.succeed(hold, false);
+            yield* Fiber.join(stopping);
+            peers = [];
+            yield* round;
+            expect(yield* runsHere).toEqual([]);
+          }),
+        );
+      }),
+    ));
+
+  test("an intake Machine whose setting moves while it prepares a start starts nothing", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        yield* repository;
+        yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
+        const head = yield* pushed("review this");
+        yield* intakeOn("vm-mk");
+        yield* rig.queueOutputs([review([F1])]);
+        yield* host.session(
+          yield* host.gitlab(requesting(head)),
+          Effect.gen(function* () {
+            yield* loaded;
+            const services = yield* Effect.context<FileSystem.FileSystem | Path.Path | Store>();
+            yield* host.reviewRound(
+              {
+                me: vm,
+                peers: Effect.succeed([peer("a", "laptop")]),
+                ask: () => Effect.succeed({ claimed: false, named: "vm-mk", host: laptop.host }),
+              },
+              Effect.void,
+              intakeOn("mk-laptop").pipe(Effect.provideContext(services)),
+            );
+            expect(yield* runsHere).toEqual([]);
+          }),
+        );
+      }),
+    ));
+
+  test("an intake Machine whose roster changes while it prepares a start starts it on the next round", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        yield* repository;
+        yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
+        const head = yield* pushed("review this");
+        yield* intakeOn("vm-mk");
+        yield* rig.queueOutputs([review([F1])]);
+        let peers = [peer("a", "laptop")];
+        yield* host.session(
+          yield* host.gitlab(requesting(head)),
+          Effect.gen(function* () {
+            yield* loaded;
+            const round = host.reviewRound(
+              {
+                me: vm,
+                peers: Effect.sync(() => peers),
+                ask: () => Effect.succeed({ claimed: false, named: "vm-mk", host: laptop.host }),
+              },
+              Effect.void,
+              Effect.sync(() => {
+                peers = [];
+              }),
+            );
+            yield* round;
+            expect(yield* runsHere).toEqual([]);
+            yield* round;
+            const views = yield* runsHere;
+            expect(Arr.map(views, (view) => view.input)).toEqual([{ target: `mr:${KEY}` }]);
           }),
         );
       }),

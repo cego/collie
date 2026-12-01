@@ -157,6 +157,7 @@ export interface Requested {
     id: string,
     target: string,
     title: string,
+    admits: Effect.Effect<boolean, never, PlatformServices>,
   ) => Effect.Effect<void, never, PlatformServices>;
 }
 
@@ -167,10 +168,18 @@ export const requestedOver: (
   hosted: Context.Context<HostServices>,
 ) => Requested = (claimed, registry, env, hosted) => ({
   claimed,
-  start: (project, id, target, title) =>
+  start: (project, id, target, title, admits) =>
     Effect.gen(function* () {
       const request = `review-requested:${mrId(target) ?? target}`;
       const generation = yield* registry.resolve({ project, id });
+      const taskLabel = yield* freshTaskLabel(
+        { ...env, cwd: project },
+        { workflow: id, inputs: { target }, goal: undefined, title },
+        false,
+      );
+      if (!(yield* admits)) {
+        return;
+      }
       const admitted = yield* registry.start({
         generation,
         request,
@@ -178,11 +187,7 @@ export const requestedOver: (
         input: { target },
         text: {},
         task: null,
-        taskLabel: yield* freshTaskLabel(
-          { ...env, cwd: project },
-          { workflow: id, inputs: { target }, goal: undefined, title },
-          false,
-        ),
+        taskLabel,
       });
       const trail = runDir(env.stateDir, admitted.runId);
       if (!Arr.some(yield* readAudit(trail), (line) => line.request === request)) {
@@ -224,8 +229,9 @@ const askLive = <R = never>(
   Effect.forEach(
     Arr.filter(peers, (peer) => peer.state === "live"),
     (peer) =>
-      intake.ask(peer.name, claim).pipe(
-        Effect.tap((answer) => heard({ peer, answer })),
+      Effect.uninterruptibleMask((restore) =>
+        Effect.tap(restore(intake.ask(peer.name, claim)), (answer) => heard({ peer, answer })),
+      ).pipe(
         Effect.map((answer) => [{ peer, answer }]),
         Effect.catchCause((cause) =>
           Effect.as(Effect.logWarning(`could not ask ${peer.name} about review intake`, cause), []),
@@ -433,13 +439,16 @@ export const startRequested = Effect.fn("ReviewRequests.start")(function* (opts:
       (entry) => entry.follows === FOLLOW_SETTING,
     );
     if (following.length === 1) {
+      const admits = Effect.gen(function* () {
+        return (
+          !(yield* opts.requested.claimed(claim)) &&
+          (yield* admissible(env, opts.intake, claim, answered))
+        );
+      });
       yield* exclusive(env)(
         Effect.gen(function* () {
-          if (
-            !(yield* opts.requested.claimed(claim)) &&
-            (yield* admissible(env, opts.intake, claim, answered))
-          ) {
-            yield* opts.requested.start(checkout.path, following[0]!.id, url, title);
+          if (yield* admits) {
+            yield* opts.requested.start(checkout.path, following[0]!.id, url, title, admits);
           }
         }),
       );

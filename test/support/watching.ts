@@ -204,7 +204,11 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
     );
     return { board };
   });
-  const reviewRound = (intake: Intake, checking: Effect.Effect<void> = Effect.void) =>
+  const reviewRound = (
+    intake: Intake,
+    checking: Effect.Effect<void> = Effect.void,
+    resolving: Effect.Effect<void> = Effect.void,
+  ) =>
     Effect.gen(function* () {
       const registry = yield* Registry;
       const store = yield* Store;
@@ -220,7 +224,10 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
               checking,
               Effect.map(store.requestedEnding(suffix), (row) => row !== null),
             ),
-          registry,
+          {
+            ...registry,
+            resolve: (options) => Effect.andThen(resolving, registry.resolve(options)),
+          },
           env(),
           hosted,
         ),
