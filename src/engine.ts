@@ -4224,9 +4224,14 @@ export const hostLayer: (options: {
             Effect.orElseSucceed(() => []),
           );
           const questions = yield* askedQuestions(yield* store.asked(runId), audit);
+          const features = yield* featuresOf(runId).pipe(
+            Effect.provideService(RunRecords, runRecords),
+          );
           const passed = passedOver({
             cause,
             isHeal: placing?.heals !== undefined,
+            // WARNING: every Run records slices, but only implement takes the Slice path.
+            slices: features.slices === true && row?.workflow === "implement",
             on: yield* under(healOn(userDir)).pipe(Effect.orElseSucceed(() => true)),
             waitsOnYou:
               (yield* anySet(runId, HOLD, STOP)) ||

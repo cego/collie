@@ -340,6 +340,7 @@ test("a Pi agent whose terminal leaves a child that will not stop is not Quiet, 
         passedOver({
           cause: "predecessor-not-quiet",
           isHeal: false,
+          slices: false,
           on: true,
           waitsOnYou: false,
           recoveries: [],

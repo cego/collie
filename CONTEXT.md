@@ -532,7 +532,8 @@ needs you: its agent may only message the parked Run's own agents and resume it.
 the parked Run's facts, never its Output, and it always records a finding for everyone who
 runs Collie. One per park's identity, and another only when the last said its diagnosis is
 incomplete; three per Run, one at a time per Machine; never for a Run with a
-**Decision**, **Hold** or **Stop**, or for a Heal (ADR-draft-a-run-recovers-where-it-parks).
+**Decision**, **Hold** or **Stop**, for a Heal, or for an implement Run on the **Slice** path
+(ADR-draft-a-run-recovers-where-it-parks).
 
 **Wait** — What holds a Run up at a moment: a **Decision** on it, **Stalled**, a **Hold**,
 **Short of memory**, **Short of disk**, or something it awaits that ends by itself. A Check Collie runs for it

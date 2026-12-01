@@ -558,7 +558,14 @@ test("a ci-failed park whose three resumes ran out needs you and is still never 
   const park = parkWithRecovery({ ...parkOf("ci-failed"), id: "4" }, recoveries);
   expect(park.kind).toBe("needs-you");
   expect(
-    passedOver({ cause: park.cause, isHeal: false, on: true, waitsOnYou: false, recoveries }),
+    passedOver({
+      cause: park.cause,
+      isHeal: false,
+      slices: false,
+      on: true,
+      waitsOnYou: false,
+      recoveries,
+    }),
   ).toBe("only what its recheck reads can clear its cause");
 });
 
@@ -593,12 +600,63 @@ test("a park whose Heal started is not owed another, and its next one is the sec
   expect(healNth("p", recoveries)).toBe(2);
 });
 
+test("a park on the slice path is passed over, and a classic Run's is not", () => {
+  const facts = { cause: "unknown" as const, isHeal: false, on: true, waitsOnYou: false };
+  expect(passedOver({ ...facts, slices: true, recoveries: [] })).toBe("the slice path never heals");
+  expect(passedOver({ ...facts, slices: false, recoveries: [] })).toBeNull();
+});
+
+test("an implement Run on the Slice path needs you at once, while another workflow's Run under the same setting still heals", () =>
+  proves(
+    "collie-heal-slices-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const source = yield* fs
+          .readFileString(`${import.meta.dir}/fixtures/workflows/parks-on-cue.workflow.ts`)
+          .pipe(Effect.orDie);
+        yield* fs
+          .writeFileString(
+            `${world.user}/implement.workflow.ts`,
+            Str.replace('id: "parks-on-cue"', 'id: "implement"')(source),
+          )
+          .pipe(Effect.orDie);
+        expect((yield* collie(world, ["settings", "set", "slice_path", "on"])).envelope.ok).toBe(
+          true,
+        );
+        const healed = (id: string) =>
+          Effect.gen(function* () {
+            const cue = `${world.home}/${id}`;
+            const { runId, client } = yield* started(world, id, {
+              cue,
+              cause: "unknown",
+              asks: "no",
+            });
+            yield* fs.writeFileString(cue, "now").pipe(Effect.orDie);
+            const lines = yield* until(
+              () => client.runMetrics({ runId }).pipe(Effect.orDie),
+              (lines) => Arr.some(lines, (line) => line.action === "healed"),
+            );
+            return Arr.findFirst(lines, (line) => line.action === "healed");
+          });
+        expect(yield* healed("implement")).toEqual(
+          Option.some(
+            expect.objectContaining({ outcome: "skipped", note: "the slice path never heals" }),
+          ),
+        );
+        const other = yield* healed("parks-on-cue");
+        expect(Option.map(other, (line) => line.outcome)).not.toEqual(Option.some("skipped"));
+      }),
+    ["parks-on-cue.workflow.ts", "mender.workflow.ts"],
+  ));
+
 test("a hand-over-stale park is rechecked and never healed", () => {
   expect(parkOf("hand-over-stale").kind).toBe("rechecks");
   expect(
     passedOver({
       cause: "hand-over-stale",
       isHeal: false,
+      slices: false,
       on: true,
       waitsOnYou: false,
       recoveries: [],
@@ -622,7 +680,14 @@ test("a herdr-unavailable park whose three resumes ran out needs you and is neve
   const park = parkWithRecovery({ ...parkOf("herdr-unavailable"), id: "4" }, recoveries);
   expect(park.kind).toBe("needs-you");
   expect(
-    passedOver({ cause: park.cause, isHeal: false, on: true, waitsOnYou: false, recoveries }),
+    passedOver({
+      cause: park.cause,
+      isHeal: false,
+      slices: false,
+      on: true,
+      waitsOnYou: false,
+      recoveries,
+    }),
   ).toBe("only what its recheck reads can clear its cause");
 });
 
