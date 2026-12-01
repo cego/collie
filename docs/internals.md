@@ -308,7 +308,8 @@ names one of its Runs as parent or points an input into one of its run directori
 execution's messages and replies, through `MessageStorage.clearAddress`, then its decisions,
 its own records and its `collie_runs` row; a row the engine never accepted is left for recovery. Then its
 `runs/`, `agents/` and `evidence/` directories, its markers, the steering ledgers that name
-only its Runs, and the Task's record. A file a failure leaves behind has no row any more,
+only its Runs, and the Task's record. A start that found the Task before then attaches its Run
+under the same lock, and opens a Task of its own if the record has gone. A file a failure leaves behind has no row any more,
 and the next sweep's no-row rule removes it.
 
 <!-- prettier-ignore -->
@@ -1014,7 +1015,8 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   a missing session never borrows one from an earlier generation with the same name.
 - **A Task** is its record and the `task` label: placement opens no workspace, and a
   Task's `workspace` is null. A start on a branch one of its Runs was placed on joins it,
-  archived or not, and makes it Live again. Its checkout is removable an hour after it is
+  archived or not, and makes it Live again; once Cleanup has removed that Run's checkout, its
+  branch is read in the repository it was started from. Its checkout is removable an hour after it is
   Finished, seen or not. Rename, focus and close update no terminal layout. A Run that asked for a workspace of
   its own gets a git checkout (`checkoutFor` in `src/worktree.ts`).
 

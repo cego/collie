@@ -138,7 +138,7 @@ export const cardRowsLayer = Layer.effect(CardRows)(
       ),
       moved: sql<{
         readonly moved: number | null;
-      }>`SELECT max(moved) AS moved FROM collie_archive`.pipe(
+      }>`SELECT n AS moved FROM collie_archive_moves`.pipe(
         Effect.map((rows) => rows[0]?.moved ?? 0),
         Effect.orDie,
       ),

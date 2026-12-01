@@ -12,6 +12,7 @@ import type { Written } from "../src/card-rows";
 import { readEnv } from "../src/env";
 import type { ProposalLine } from "../src/proposals";
 import { recordsLayer } from "../src/records";
+import { RUNNING_CHECK, RunRecords } from "../src/run-records";
 import type { Records } from "../src/records";
 import type { PlatformServices } from "../src/platform";
 import type { RunFacts } from "../src/runs";
@@ -259,6 +260,46 @@ test("a Run admitted into a Task while a pass reads keeps it Live, though that p
     ),
   ));
 
+test("a check started on a Task's Run while a pass reads keeps it Live, though that pass found it folded", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const { dir, env } = yield* scratch();
+        yield* (yield* Store).admit(admission({}));
+        const run = yield* finishedRun(dir);
+        const board = projector(env);
+        const started = RunRecords.use((records) =>
+          records.setControl(RUNNING_CHECK, "", "{}", "check-1", "r1"),
+        );
+        yield* board.pass([run], epochMs(FINISHED) + HOUR_MS);
+
+        expect(yield* board.pass([run], A_DAY_LATER, {}, started)).toEqual([]);
+        expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
+        expect(yield* rowsNow).toEqual(["task-1"]);
+      }),
+    ),
+  ));
+
+test("a pass that read before a revival does not archive over it, though the card moved last since was forgotten", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const { dir, env } = yield* scratch();
+        const store = yield* Store;
+        yield* store.admit(admission({}));
+        yield* store.admit(admission({ run: "r-lone", task: null }));
+        const run = yield* finishedRun(dir);
+        const board = projector(env);
+        const revivedAfterForgetting = CardRows.use((rows) =>
+          Effect.andThen(rows.forget(["r-lone"]), rows.revive(["task-1"])),
+        );
+
+        expect(yield* board.pass([run], A_DAY_LATER, {}, revivedAfterForgetting)).toEqual([]);
+        expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
+      }),
+    ),
+  ));
+
 test("a Run admitted into an archived Task, or as a Follow-up of one of its Runs, makes it Live", () =>
   runEffect(
     inStore(
@@ -278,7 +319,7 @@ test("a Run admitted into an archived Task, or as a Follow-up of one of its Runs
     ),
   ));
 
-test("the first start of this version archives every folded card at its last Run's end, not its later activity", () =>
+test("the first start of this version archives every folded card at its last Run's recorded finish, not its last step or later activity", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -295,14 +336,20 @@ test("the first start of this version archives every folded card at its last Run
         yield* store.admit(admission({}));
         yield* store.admit(admission({ run: "r2", task: "task-2" }));
         yield* store.admit(admission({ run: "r-alone", task: null }));
-        const ended = "2026-09-20T10:00:00.000Z";
-        for (const [seq, line] of [
-          { kind: "enter", key: "build", at: "2026-09-20T09:00:00.000Z" },
-          { kind: "leave", key: "build", at: ended },
-        ].entries()) {
+        const ended = "2026-09-20T10:20:00.000Z";
+        for (const [journal, seq, line] of [
+          ["steps.jsonl", 0, { kind: "enter", key: "build", at: "2026-09-20T09:00:00.000Z" }],
+          ["steps.jsonl", 1, { kind: "leave", key: "build", at: "2026-09-20T10:00:00.000Z" }],
+          [
+            "steering/cards.jsonl",
+            0,
+            { kind: "checkpoint", step: "build", at: "2026-09-20T09:30:00.000Z" },
+          ],
+          ["steering/cards.jsonl", 1, { kind: "final", step: "finish", at: ended }],
+        ] as const) {
           yield* sql`
             INSERT INTO collie_run_lines (run, journal, seq, line)
-            VALUES ('r1', 'steps.jsonl', ${seq}, ${stringifyJson(line)})
+            VALUES ('r1', ${journal}, ${seq}, ${stringifyJson(line)})
           `;
         }
         const steered = epochMs("2026-09-25T10:00:00Z");

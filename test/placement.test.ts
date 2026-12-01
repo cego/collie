@@ -1,4 +1,6 @@
 import { Herdr, HerdrError } from "../src/herdr";
+import { finishedOnRecord } from "../src/cards";
+import { epochMs } from "../src/time";
 import { recordsAt } from "./support/records";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
@@ -11,6 +13,7 @@ import {
   ConfigProvider,
   Duration,
   Effect,
+  Fiber,
   FileSystem,
   Layer,
   Result,
@@ -39,7 +42,7 @@ import { factsOfView } from "../src/runs";
 import type * as MessageStorage from "effect/cluster/MessageStorage";
 import { SqlClient } from "effect/sql";
 import { approvedIn } from "../src/verify-spec";
-import { readTask, writeTask } from "../src/task";
+import { readTask, removeTask, withTaskLock, writeTask } from "../src/task";
 import type { TaskRecord } from "../src/task";
 import type { MrState } from "../src/board-model";
 import { HELLE_URL } from "../src/helle-url";
@@ -2680,6 +2683,60 @@ const archive = (task: string) => CardRows.use((rows) => rows.write([], [], [{ t
 const archivedAt = (task: string) =>
   CardRows.use((rows) => Effect.map(rows.archive, (archive) => archive.get(task)?.archived));
 
+test("a start that found a Task retention forgets before it is placed opens a Task of its own", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* rig.queueOutputs([{ verdict: "clean" }]);
+      const review = { target: `branch:master...${LOGIN}/add-a-picker` };
+      const seen = yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const store = yield* Store;
+          const [builds, targeted] = yield* loaded(registry, [
+            `${fixtures}/builds.workflow.ts`,
+            `${fixtures}/targeted.workflow.ts`,
+          ]);
+          const first = yield* start(builds!, {
+            request: "r1",
+            text: { work: "Add a picker" },
+            taskLabel: "Project | Picker",
+          });
+          if (first._tag === "Failure") {
+            return yield* Effect.die(first.failure);
+          }
+          const done = yield* finished(first.success.runId);
+          const forgotten = done?.task ?? "";
+          yield* archive(forgotten);
+          const joining = yield* withTaskLock(
+            forgotten,
+            Effect.gen(function* () {
+              const joining = yield* Effect.forkChild(
+                start(targeted!, { request: "r2", text: review, taskLabel: "Project | Review" }),
+              );
+              yield* until(
+                () => store.runs,
+                (rows) => Arr.some(rows, (row) => row.run !== done?.runId && row.checkout !== null),
+              ).pipe(Effect.timeoutOption("3 seconds"));
+              yield* registry.retire([done?.runId ?? ""]);
+              yield* removeTask(forgotten);
+              yield* CardRows.use((rows) => rows.forget([forgotten]));
+              return joining;
+            }),
+          );
+          const second = yield* Fiber.join(joining);
+          if (second._tag === "Failure") {
+            return yield* Effect.die(second.failure);
+          }
+          const view = yield* finished(second.success.runId);
+          return { forgotten, task: view?.task ?? "", record: yield* readTask(view?.task ?? "") };
+        }),
+      );
+
+      expect(seen.task).not.toBe(seen.forgotten);
+      expect(seen.record).toMatchObject({ id: seen.task, label: "Project | Review" });
+    }).pipe(Effect.provide(recordsAt(dir()))),
+  ));
+
 test("the first start of this version archives a folded Task, and run show still reads its Run", () =>
   runEffect(
     Effect.gen(function* () {
@@ -2710,7 +2767,8 @@ test("the first start of this version archives a folded Task, and run show still
 
       yield* migrate(undefined);
 
-      expect(yield* archivedAt(task)).toBeGreaterThan(0);
+      const finishedAt = yield* finishedOnRecord(`${dir()}/runs/${runId}`);
+      expect(yield* archivedAt(task)).toBe(epochMs(finishedAt ?? ""));
       const cards = yield* sql<{ readonly task: string }>`SELECT task FROM collie_cards`;
       expect(Arr.map(cards, (row) => row.task)).not.toContain(task);
       expect(
@@ -3412,9 +3470,11 @@ test("a mutating Run works in a checkout git made under the worktrees directory,
     }).pipe(Effect.provide(recordsAt(dir()))),
   ));
 
-test("a start on the branch of an archived Task joins it and makes it Live again", () =>
+test("a start on the branch of an archived Task joins it and makes it Live again, though Cleanup removed its checkout", () =>
   runEffect(
     Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* withOrigin;
       yield* rig.queueOutputs([{ verdict: "clean" }]);
       const taskOf = (workflow: string, request: string, text: Record<string, string>) =>
         hosted(
@@ -3436,9 +3496,60 @@ test("a start on the branch of an archived Task joins it and makes it Live again
       const review = { target: `branch:master...${LOGIN}/add-a-picker` };
 
       const first = yield* taskOf("builds", "r1", { work: "Add a picker" });
+      yield* committing(rig.projectDir, "push", "--quiet", "origin", `${LOGIN}/add-a-picker`);
+      yield* committing(rig.projectDir, "merge", "--quiet", "--ff-only", `${LOGIN}/add-a-picker`);
+      yield* committing(rig.projectDir, "push", "--quiet", "origin", "master");
+      yield* committing(
+        rig.projectDir,
+        "push",
+        "--quiet",
+        "origin",
+        "--delete",
+        `${LOGIN}/add-a-picker`,
+      );
       expect(yield* taskOf("targeted", "r2", review)).toBe(first);
 
       yield* archive(first);
+      const runs = yield* hosted(
+        Effect.map(
+          Effect.flatMap(Registry, (registry) => registry.views(null)),
+          (views) => Arr.map(views, (view) => factsOfView(dir(), view)),
+        ),
+      );
+      const checkout = Option.getOrUndefined(
+        Arr.findFirst(runs, (run) => run.worktree?.created_by_collie === true),
+      )?.worktree?.path;
+      for (const call of yield* rig.calls()) {
+        const launched = Schema.decodeUnknownOption(
+          Schema.Struct({ name: Schema.String, cwd: Schema.String }),
+        )(call.params);
+        if (
+          call.cmd === "terminal.run" &&
+          Option.isSome(launched) &&
+          launched.value.cwd === checkout
+        ) {
+          yield* rig.dropAgent(launched.value.name);
+        }
+      }
+      const swept = yield* sweep(
+        [
+          worktreesSweeper({
+            herdr: new Herdr(env()),
+            stateDir: dir(),
+            runs,
+            registered: [],
+            cwd: rig.projectDir,
+          }),
+        ],
+        dir(),
+        "host",
+      );
+      expect([checkout, swept.keep, yield* fs.exists(checkout ?? "")]).toEqual([
+        expect.any(String),
+        [],
+        false,
+      ]);
+      yield* committing(rig.projectDir, "branch", `${LOGIN}/add-a-picker`);
       expect(yield* archivedAt(first)).not.toBeNull();
       expect(yield* taskOf("targeted", "r3", review)).toBe(first);
       expect(yield* archivedAt(first)).toBeNull();

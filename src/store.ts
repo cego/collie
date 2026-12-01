@@ -21,7 +21,7 @@ import { StoreWrites } from "./store-writes";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
 import { RUN_RECORDS_MIGRATION } from "./run-records";
-import { archiveMigration, reviveCards, reviveCardsOf } from "./archive";
+import { archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
 import { RequestConflict, RunReport } from "./board-model";
 import type { Solution } from "./board-model";
@@ -714,7 +714,11 @@ function makeStore(stateDir: string | undefined) {
             dirty.add(run);
           }
         }
-      });
+      }).pipe(
+        Effect.andThen(touchCardsOf(runs)),
+        Effect.provideService(SqlClient.SqlClient, sql),
+        Effect.orDie,
+      );
     const mutation = <A, E, R>(runs: ReadonlyArray<string>, effect: Effect.Effect<A, E, R>) =>
       reactivity.mutation(RUNS, Effect.ensuring(effect, wrote(runs)));
     const decisions = new Map<string, number>();

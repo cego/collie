@@ -5,6 +5,7 @@ import { Clock, Context, Effect, Layer, Option } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { StoreWrites } from "./store-writes";
+import { touchCardsOf } from "./archive";
 
 export const RUN_RECORDS_MIGRATION_ID = 25;
 export const RUN_RECORDS_MIGRATION = `${RUN_RECORDS_MIGRATION_ID}_run_records`;
@@ -285,6 +286,13 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
       Effect.andThen(
         Effect.sync(() => told?.(run === "" ? [] : [run])),
         reactivity.invalidate([RUN_RECORDS]),
+      ).pipe(
+        Effect.andThen(
+          touchCardsOf(run === "" ? [] : [run]).pipe(
+            Effect.provideService(SqlClient.SqlClient, sql),
+            Effect.orDie,
+          ),
+        ),
       );
     const worked = (run: string, topic: string) =>
       BOOKKEEPING.has(topic)

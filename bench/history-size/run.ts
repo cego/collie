@@ -104,6 +104,27 @@ const sample = Effect.gen(function* () {
         ),
       ),
     );
+  // WARNING: a change that never reached the host leaves its board unknown, so that board is not compared.
+  const unsure: Array<string> = [];
+  const reaching = <A, E extends { readonly _tag: string }>(
+    name: string,
+    act: (client: Effect.Success<ReturnType<typeof connect>>) => Effect.Effect<A, E>,
+  ) =>
+    Effect.scoped(Effect.flatMap(connect(world.state), act)).pipe(
+      Effect.retry({
+        schedule: RECONNECT,
+        times: RECONNECTS,
+        while: (error) => error._tag === "RpcClientError" || error._tag === "HostUnavailable",
+      }),
+      Effect.tapError((error) =>
+        error._tag === "RpcClientError" || error._tag === "HostUnavailable"
+          ? Effect.sync(() => {
+              unsure.push(name);
+              lost.push(`${name} never reached the host: ${stringifyJson(error)}`);
+            })
+          : Effect.void,
+      ),
+    );
   const boardRead = (when: string) =>
     boardNow(world.state).pipe(
       Effect.retry({ schedule: RECONNECT, times: RECONNECTS }),
@@ -181,12 +202,14 @@ const sample = Effect.gen(function* () {
         step(
           "a question is asked",
           Effect.flatMap(request, (id) =>
-            client.start({
-              project: world.project,
-              id: "bench-live",
-              request: id,
-              input: { on: "ask", mr: "" },
-            }),
+            reaching("the question", (sent) =>
+              sent.start({
+                project: world.project,
+                id: "bench-live",
+                request: id,
+                input: { on: "ask", mr: "" },
+              }),
+            ),
           ).pipe(Effect.tap(({ runId }) => Effect.sync(() => void asked.push(runId)))),
         ),
       ),
@@ -196,7 +219,9 @@ const sample = Effect.gen(function* () {
           "the question is answered",
           Effect.suspend(() =>
             Effect.flatMap(request, (id) =>
-              client.answer({ runId: asked[0]!, decision: null, value: "yes", request: id }),
+              reaching("the answer", (sent) =>
+                sent.answer({ runId: asked[0]!, decision: null, value: "yes", request: id }),
+              ),
             ),
           ),
         ),
@@ -229,7 +254,9 @@ const sample = Effect.gen(function* () {
         step(
           "a steer is delivered",
           Effect.flatMap(request, (id) =>
-            client.steer({ runId: manifest.working[1]!.run, text: "Carry on.", request: id }),
+            reaching("the steer", (sent) =>
+              sent.steer({ runId: manifest.working[1]!.run, text: "Carry on.", request: id }),
+            ),
           ).pipe(
             Effect.flatMap((steered) =>
               steered.delivered
@@ -275,13 +302,22 @@ const sample = Effect.gen(function* () {
     ...manifest.live,
     ...asked.map((id) => ({ id, section: "finished" as const, unseen: true, mr: null })),
   ];
-  const endedWrong = Option.match(ended, {
-    onNone: () => [],
-    onSome: (tasks) => mismatches(after, tasks),
-  });
+  if (unsure.length > 0) {
+    lost.push(`the final board is not compared: ${unsure.join(", ")} never reached the host`);
+  }
+  const endedWrong =
+    unsure.length > 0
+      ? []
+      : Option.match(ended, {
+          onNone: () => [],
+          onSome: (tasks) => mismatches(after, tasks),
+        });
   for (const id of asked) {
-    const view = yield* client.run({ runId: id });
-    yield* say(`the asked Run ${id} is ${view?.status.status ?? "not found"}`);
+    const status = yield* client.run({ runId: id }).pipe(
+      Effect.map((view) => view?.status.status ?? "not found"),
+      Effect.catchCause((cause) => Effect.succeed(`unread: ${String(cause)}`)),
+    );
+    yield* say(`the asked Run ${id} is ${status}`);
   }
   yield* say(`board builds, ms: ${stringifyJson(builds)}`);
   for (const wrong of [...seededWrong, ...endedWrong, ...errors, ...lost]) {
