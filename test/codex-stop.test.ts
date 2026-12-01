@@ -1,4 +1,4 @@
-import { hostRecords, hostRunRecords, recordsAt } from "./support/records";
+import { harnessOf, hostRecords, hostRunRecords, recordsAt } from "./support/records";
 import { RunRecords } from "../src/run-records";
 import { nowIso } from "../src/time";
 import * as Str from "effect/String";
@@ -751,7 +751,7 @@ const agentStarts = () =>
       Effect.map((calls) =>
         Arr.filterMap(calls, (call) =>
           call.cmd === "terminal.run" && Arr.isArray(call.params?.argv)
-            ? Result.succeed(call.params.argv[0])
+            ? Result.succeed(harnessOf(Arr.filter(call.params.argv, isString)))
             : Result.failVoid,
         ),
       ),

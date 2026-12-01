@@ -2633,10 +2633,15 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     const profileEnv = yield* envValues(profile.env ?? {}, host.env.home);
     const claudeDir = claudeDirOf(profile, host.env);
     const launchEnv: Record<string, string> = {};
-    if (adapter.id === "claude" && isString(claudeDir)) {
-      launchEnv.CLAUDE_CONFIG_DIR = claudeDir;
+    if (adapter.id === "claude" && isString(host.env.raw.CLAUDE_CONFIG_DIR)) {
+      launchEnv.CLAUDE_CONFIG_DIR = host.env.raw.CLAUDE_CONFIG_DIR;
     }
     Object.assign(launchEnv, profileEnv);
+    // WARNING: core gives a child its own CLAUDE_CONFIG_DIR, and Claude reads ~/.claude.json only when none is set.
+    const unsetClaudeDir =
+      adapter.id === "claude" && launchEnv.CLAUDE_CONFIG_DIR === undefined
+        ? ["env", "-u", "CLAUDE_CONFIG_DIR"]
+        : [];
     const conversation =
       adapter.id === "claude" && opening?.resumed === true && isString(claudeDir)
         ? yield* claudeConversation(
@@ -2798,6 +2803,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           .agentLaunch({
             name: agent,
             argv: [
+              ...unsetClaudeDir,
               adapter.kind,
               ...(opened?.lead ?? []),
               ...args,

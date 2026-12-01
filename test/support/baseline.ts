@@ -62,7 +62,7 @@ import type { FlowLane, MrForge } from "../../src/board-model";
 import { CONFLICTS } from "../../src/review-wait";
 import { laneFor } from "../../src/flow-read";
 import type { RunState } from "../../src/runs";
-import { registeredAt, runFacts } from "./records";
+import { harnessOf, registeredAt, runFacts } from "./records";
 import { readReplies } from "../../src/replies";
 import { disputesIn } from "../../src/proactive";
 import { AwaitingJson, awaitingLine } from "../../src/awaiting";
@@ -2144,7 +2144,7 @@ const launched = () =>
         (call) =>
           Schema.decodeUnknownEffect(Schema.Array(Schema.String))(call.params?.argv).pipe(
             Effect.map((argv) => ({
-              kind: Option.getOrElse(Arr.last(Str.split(argv[0] ?? "", "/")), () => ""),
+              kind: Option.getOrElse(Arr.last(Str.split(harnessOf(argv) ?? "", "/")), () => ""),
               args: Arr.join(argv, " "),
             })),
           ),

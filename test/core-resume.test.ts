@@ -499,7 +499,8 @@ test("a core holder loss mid-Run starts each agent of the Run again in its own s
       }
       expect(after(of("claude").argv, "--resume")).toBe(sessions.claude.value);
       expect(of("claude").argv).not.toContain("--session-id");
-      expect(of("claude").env?.CLAUDE_CONFIG_DIR).toBe(`${rig.root}/.claude`);
+      expect(of("claude").argv.slice(0, 4)).toEqual(["env", "-u", "CLAUDE_CONFIG_DIR", "claude"]);
+      expect(of("claude").env?.CLAUDE_CONFIG_DIR).toBeUndefined();
       expect(of("codex").argv.slice(0, 3)).toEqual(["codex", "resume", THREAD]);
       // WARNING: Codex refuses permission overrides on a remote resume; the thread keeps its own.
       expect(of("codex").argv).not.toContain("--approve-for-me");
@@ -829,6 +830,7 @@ test("a Claude agent core lost before Claude wrote its conversation starts again
       expect(again[0]!.argv).not.toContain("--resume");
       expect(after(again[0]!.argv, "--session-id")).toBe(session);
       expect(again[0]!.env?.CLAUDE_CONFIG_DIR).toBe(`${rig.root}/host-claude`);
+      expect(again[0]!.argv[0]).toBe("claude");
       const sent = sendsSince(calls, before);
       expect(sent).toHaveLength(1);
       expect(sent[0]!.text).toContain("claude.prompt.md");
@@ -872,6 +874,7 @@ test("a Claude agent its Step starts again before Claude wrote its conversation 
       expect(again[0]!.argv).not.toContain("--resume");
       expect(after(again[0]!.argv, "--session-id")).toBe(session);
       expect(again[0]!.env?.CLAUDE_CONFIG_DIR).toBe(`${rig.root}/host-claude`);
+      expect(again[0]!.argv[0]).toBe("claude");
       expect(log).toMatch(freshLine(session));
     }),
   ));
