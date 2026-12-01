@@ -2,6 +2,8 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { Effect, FileSystem, Schema } from "effect";
 import { evidenceDir, runDir } from "./engine";
+import { MergeRequests } from "./merge-requests";
+import { featuresOf } from "./run-features";
 import { readAudit } from "./audit";
 import { readFinalCard, REVIEW_ROLE } from "./cards";
 import { checkProof } from "./check-proof";
@@ -18,6 +20,7 @@ const ReviewedOutput = Schema.fromJsonString(
 export const trialRecordsOf = Effect.fn("Trial.records")(function* (
   stateDir: string,
   runId: string,
+  mr: string | null,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const dir = runDir(stateDir, runId);
@@ -44,6 +47,7 @@ export const trialRecordsOf = Effect.fn("Trial.records")(function* (
       const { state } = checkProof({ verifications, final, approved: required }, check.name);
       return state === "passed" || state === "proved";
     }).length;
+  const entry = mr === null ? undefined : (yield* MergeRequests.use((one) => one.entries)).get(mr);
   return {
     reviews: Arr.getSomes(reviews),
     checks: final === undefined ? null : { passed: passedOn(final.revision), of: required.length },
@@ -52,5 +56,10 @@ export const trialRecordsOf = Effect.fn("Trial.records")(function* (
       yield* readAudit(dir).pipe(Effect.orElseSucceed(() => [])),
     ),
     ended: final?.at ?? null,
+    mr:
+      mr === null
+        ? null
+        : { state: entry?.state ?? null, green: entry?.checks?.state === "passed" },
+    path: (yield* featuresOf(runId)).slices === true ? "slices" : "classic",
   } satisfies TrialRecords;
 });

@@ -48,10 +48,12 @@ export const recordFeatures = Effect.fn("RunFeatures.record")(function* (
   yield* RunRecords.use((records) => records.put(run, FEATURES_FILE, text));
 });
 
+const NONE: RunFeatures = {};
+
 export const featuresOf = (run: string) =>
   RunRecords.use((records) => records.fact(run, FEATURES_FILE)).pipe(
     Effect.flatMap((text) =>
-      text === null ? Effect.succeed({}) : Schema.decodeEffect(FeaturesJson)(text),
+      text === null ? Effect.succeed(NONE) : Schema.decodeEffect(FeaturesJson)(text),
     ),
-    Effect.orElseSucceed(() => ({})),
+    Effect.orElseSucceed(() => NONE),
   );

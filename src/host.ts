@@ -1061,7 +1061,22 @@ const handlers = (
         runIntent: ({ runId }) => record(runId, readIntent(runDir(dir, runId))),
         runDispositions: ({ runId }) => record(runId, readDispositions(runDir(dir, runId))),
         runOutcomes: ({ runId }) => record(runId, outcomeRecordsOf(dir, runId)),
-        runTrial: ({ runId }) => record(runId, trialRecordsOf(dir, runId)),
+        runTrial: ({ runId }) =>
+          record(
+            runId,
+            registry.view(runId).pipe(
+              Effect.flatMap((view) =>
+                Effect.gen(function* () {
+                  const ref = view === null ? null : mrOf(factsOfView(dir, view));
+                  const id =
+                    view === null || ref === null
+                      ? null
+                      : yield* mrIdIn(ref, view.cwd, shell).pipe(Effect.provideContext(bun));
+                  return yield* trialRecordsOf(dir, runId, ref === null ? null : (id ?? ref));
+                }),
+              ),
+            ),
+          ),
         runUsage: ({ runId }) => record(runId, readUsage(evidenceDir(dir, runId))),
         runOutputs: ({ runId }) => record(runId, outputsOf(dir, runId)),
         runChecks: ({ runId }) =>
