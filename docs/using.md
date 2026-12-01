@@ -3225,7 +3225,7 @@ the claims ([`stage`](workflows.md#stage)).
   "board_quiet_ms": 300000,
   "run_model": true,
   "compact_at_tokens": 150000,
-  "claude_auto_compact_window": 400000,
+  "claude_auto_compact_window": 300000,
   "notifications": { "run-done": false },
   "proactive": true,
   "models": { "opencode": ["mycorp/local-model"] },
@@ -3344,7 +3344,7 @@ reads every Run from disk again on each change, as before the model, and takes e
 the host next starts. It is there to turn the model off if it misbehaves, for one release.
 
 `compact_at_tokens` is where compaction between pieces of work kicks in, and
-`claude_auto_compact_window` is where Claude Code compacts by itself: 400000 tokens until
+`claude_auto_compact_window` is where Claude Code compacts by itself: 300000 tokens until
 set, `auto` for the model's own window, or a whole number from 100000 to 1000000. It is
 Claude Code's alone; Codex, OpenCode and Pi are passed nothing. See
 [Compaction between pieces of work](#compaction-between-pieces-of-work).
@@ -3678,7 +3678,7 @@ So two compactions are at work, and they are set apart:
 - Claude Code's own compaction happens whenever a conversation fills its auto-compact
   window, which is `claude_auto_compact_window` ("Claude Code's auto-compact window" under
   Settings). Collie starts every Claude Code agent of a Run, and the Home's native chat
-  on Claude Code, with it as `--autocompact <value>`: 400000 until set, or `auto` for the
+  on Claude Code, with it as `--autocompact <value>`: 300000 until set, or `auto` for the
   model's own tuned window, which on a 1M model is about 967K. The flag is for that launch
   alone, outranks your `~/.claude/settings.json` and managed settings, and writes nothing
   to `~/.claude`. It is
@@ -3691,7 +3691,7 @@ look there first if an agent ignores it. Whether the installed `claude` takes
 Run's log, or the chat's, says so. A value in `config.json` Claude Code would not take —
 hand-edited to `50000`, say — stops that launch, naming the setting and the value (the
 native chat is then unavailable, the board unaffected), rather than being
-replaced by 400000. A window below `compact_at_tokens` only means Claude compacts first,
+replaced by 300000. A window below `compact_at_tokens` only means Claude compacts first,
 which is fine.
 
 If a harness is too old for Collie's compaction controls, or its version cannot be

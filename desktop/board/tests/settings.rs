@@ -89,7 +89,7 @@ fn every_setting_shows_under_its_group_with_its_value_and_its_default_in_its_uni
     );
     assert_eq!(
         row(&held, "claude_auto_compact_window").default_said,
-        "Default: 400000 tokens"
+        "Default: 300000 tokens"
     );
     assert_eq!(row(&held, "models.claude").value, "claude-x");
     assert_eq!(row(&held, "proactive").default_said, "Default: on");
