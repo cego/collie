@@ -874,7 +874,9 @@ It answers with an `Integration` (`IntegrationSchema` journals it):
 - `waiting`: the checkout had uncommitted changes, untracked files among them, and was left
   alone.
 - `unavailable`: nothing was merged, with the `reason`: no default branch, a fetch that
-  failed, one that cannot be read, or a merge git refused without a conflict.
+  failed, one that cannot be read, or a merge git refused without a conflict. A fetch that
+  failed also carries `cause: "remote-unavailable"`, the **Park cause** to park it under so
+  the host rechecks origin and resumes the Run once it answers.
 
 `ref` and `sha` are what the branch is measured against from then on, so a reviewer's diff
 is `<sha>...HEAD`. Each merge is recorded in the Run log as `integrated <branch>@<sha>`.
