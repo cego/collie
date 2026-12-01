@@ -968,7 +968,9 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   start was `removed`, and retrying on that is a start a few milliseconds, for good.
 - **Delivery** is `terminal.send`. One that answers `started: false` gets one Enter
   (`terminal.keys`), and the Run's log says so. Core's `blocked` refusal maps to Collie's
-  `agent_blocked`, so the Dispatcher holds the send.
+  `agent_blocked`, and its `unavailable` (a terminal still starting) stays `unavailable`;
+  the Dispatcher holds a step's send on either. A refused Enter, or either call left
+  unanswered for two minutes, is `unknown`: the text may already be typed.
 - **Status** is read from one `events.subscribe` per socket, kept for the host's life.
   OpenCode reports none of its own, so its launch adds Collie's reporter plugin
   (`opencodeReporter` in `src/harness.ts`) to `OPENCODE_CONFIG_CONTENT`, after the

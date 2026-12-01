@@ -367,7 +367,7 @@ const verdict =
   went with the stop again on the work.
 - **A busy agent is waited out, then parked.** Where core answers that the agent
   cannot take a prompt yet (`agent_blocked`: a dialog is up, or a question it asked is open
-  on its Run), the prompt and its repair are
+  on its Run; `unavailable`: its terminal is still starting), the prompt and its repair are
   tried again, under the same delivery, for up to ten minutes. Past that the Run is
   `suspended` rather than failed, `run show` says what held and for how long, and
   `collie run resume` hands the same prompt to the same agent.

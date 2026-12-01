@@ -33,6 +33,7 @@ export interface FakeHc {
   readonly hold: (method: string) => () => void;
   readonly answer: (method: string, reply: Schema.Json) => void;
   readonly refuse: (method: string, kind: string, message: string) => void;
+  readonly refuseOnce: (method: string, kind: string, message: string) => void;
   readonly restore: (method: string) => void;
   readonly report: (name: string, state: string) => Effect.Effect<void>;
   readonly stallNextSend: () => void;
@@ -153,6 +154,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
   const terminals = new Map<string, Terminal>();
   const answers = new Map<string, Schema.Json>();
   const refusals = new Map<string, { code: number; message: string; kind: string }>();
+  const refusedOnce = new Set<string>();
   const holds = new Map<string, Promise<void>>();
   const subscribers = new Set<(line: string) => Effect.Effect<void>>();
   let made = 0;
@@ -367,6 +369,9 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
     Effect.gen(function* () {
       const refused = refusals.get(method);
       if (refused !== undefined) {
+        if (refusedOnce.delete(method)) {
+          refusals.delete(method);
+        }
         return { failure: refused };
       }
       const canned = answers.get(method);
@@ -761,6 +766,10 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
     },
     refuse: (method, kind, message) => {
       refusals.set(method, { code: -32_000, kind, message });
+    },
+    refuseOnce: (method, kind, message) => {
+      refusals.set(method, { code: -32_000, kind, message });
+      refusedOnce.add(method);
     },
     restore: (method) => {
       refusals.delete(method);

@@ -77,6 +77,25 @@ const coreCall = <M extends HcMethod>(socket: string, method: M, params: Schema.
     Effect.mapError(coreFailure),
   );
 
+const CORE_ANSWER = Duration.minutes(2);
+
+// WARNING: a connected core can stay silent, and an unanswered send must settle unknown rather than wait forever.
+const answeredWithin =
+  (method: string) =>
+  <A, R>(call: Effect.Effect<A, HerdrError, R>) =>
+    call.pipe(
+      Effect.timeoutOrElse({
+        duration: CORE_ANSWER,
+        orElse: () =>
+          Effect.fail(
+            new HerdrError({
+              message: `core ${method} did not answer`,
+              detail: `no reply within ${Duration.format(CORE_ANSWER)}`,
+            }),
+          ),
+      }),
+    );
+
 const rosterEntry: (machine: HcMachine) => HerdrMachine = (machine) => ({
   id: machine.name,
   label: machine.name,
@@ -242,7 +261,9 @@ export class Herdr {
   agentPrompt(target: string, text: string) {
     const returned: HerdrEffect<Submission> = this.onCore((socket) =>
       Effect.gen(function* () {
-        const sent = yield* coreCall(socket, "terminal.send", { terminal: target, text });
+        const sent = yield* coreCall(socket, "terminal.send", { terminal: target, text }).pipe(
+          answeredWithin("terminal.send"),
+        );
         if (sent.started === true) {
           return "observed";
         }
@@ -254,6 +275,7 @@ export class Herdr {
           Effect.mapError(
             (cause) => new HerdrError({ message: cause.message, detail: cause.detail }),
           ),
+          answeredWithin("terminal.keys"),
         );
         return "pressed";
       }),

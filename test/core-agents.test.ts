@@ -5,6 +5,7 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Clock, Effect, Fiber, FileSystem, Layer, Option, Schema } from "effect";
+import type { Duration } from "effect";
 import { TestClock } from "effect/testing";
 import type * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import type { PlatformServices } from "../src/platform";
@@ -23,7 +24,7 @@ import { asRun, enveloped } from "./support/enveloped";
 import { forgeHttpOnPath } from "./support/forge";
 import type { FakeHc } from "./support/fake-hc";
 import { until } from "./support/host";
-import { deliveredTo } from "./support/records";
+import { deliveredTo, ledgerOf } from "./support/records";
 import { focusPane, liveHerds } from "../src/herds";
 import { connect } from "../src/hc";
 import { askWith, piTools } from "./support/pi";
@@ -520,46 +521,57 @@ test("a send core refuses while its terminal is still starting is held, and goes
       const core = yield* rig.startCore();
       yield* quietConfig;
       yield* rig.queueOutputs([{ verdict: "clean" }]);
-      core.refuse(
+      core.refuseOnce(
         "terminal.send",
         "unavailable",
         "t1 is still starting: its output has not settled",
       );
-      const running = yield* Effect.forkChild(
-        session(work.execute({ runId: "r1", input: {} }).pipe(Effect.result), coreOnly(core)),
+      const result = yield* session(
+        work.execute({ runId: "r1", input: {} }).pipe(Effect.result),
+        coreOnly(core),
       );
-      const held = yield* until(
-        () => deliveredTo(dir, "r1"),
-        (found) => Arr.some(found, (delivery) => delivery.state === "deferred"),
-      );
-      expect(Arr.map(held, (delivery) => [delivery.state, delivery.code])).toEqual([
-        ["deferred", "unavailable"],
-      ]);
-      core.restore("terminal.send");
-      const result = yield* Fiber.join(running);
       expect(result._tag === "Success" && result.success).toEqual({ verdict: "clean" });
-      expect(
-        Arr.map(yield* deliveredTo(dir, "r1"), (delivery) => [delivery.id, delivery.state]),
-      ).toEqual([[held[0]!.id, "acknowledged"]]);
+      const [delivered] = yield* deliveredTo(dir, "r1");
+      const lines = Arr.filter(
+        yield* ledgerOf(dir, delivered!.incarnation),
+        (line) => "state" in line,
+      );
+      expect(Arr.map(lines, (line) => [line.id, line.state, line.code ?? null])).toEqual([
+        [lines[0]!.id, "reserved", null],
+        [lines[0]!.id, "deferred", "unavailable"],
+        [lines[0]!.id, "reserved", null],
+        [lines[0]!.id, "submitted", null],
+        [lines[0]!.id, "acknowledged", null],
+      ]);
+      const onCore = coreCalls(yield* rig.calls());
+      expect(Arr.filter(onCore, (call) => call.cmd === "terminal.send").length).toBe(2);
+      expect(Arr.filter(onCore, (call) => call.cmd === "terminal.keys")).toEqual([]);
     }),
   ));
 
-const sentOnce = (core: FakeHc, refused: string, kind: string, stall: boolean) =>
+const sentOnce = (
+  core: FakeHc,
+  stall: boolean,
+  silence: () => () => void,
+  silentFor: Duration.Input = 0,
+) =>
   Effect.gen(function* () {
     yield* quietConfig;
     yield* rig.queueOutputs([{ verdict: "clean" }]);
     if (stall) {
       core.stallNextSend();
     }
-    core.refuse(refused, kind, "refused");
+    const release = silence();
     const running = yield* Effect.forkChild(
       session(work.execute({ runId: "r1", input: {} }).pipe(Effect.result), coreOnly(core)),
     );
+    yield* Effect.sleep(silentFor);
     const lines = yield* until(
       () => deliveredTo(dir, "r1"),
       (found) => Arr.some(found, (delivery) => delivery.state !== "reserved"),
     );
     yield* Fiber.interrupt(running);
+    release();
     const sends = Arr.filter(coreCalls(yield* rig.calls()), (call) => call.cmd === "terminal.send");
     return { states: Arr.map(lines, (delivery) => delivery.state), sends: sends.length };
   });
@@ -568,7 +580,23 @@ test("a send core never answers is unknown and is not sent again", () =>
   runEffect(
     Effect.gen(function* () {
       const core = yield* rig.startCore();
-      expect(yield* sentOnce(core, "terminal.send", "unreachable", false)).toEqual({
+      expect(
+        yield* sentOnce(core, false, () => {
+          core.refuse("terminal.send", "unreachable", "refused");
+          return () => {};
+        }),
+      ).toEqual({
+        states: ["unknown"],
+        sends: 1,
+      });
+    }),
+  ));
+
+test("a send a connected core stays silent on is unknown after its deadline and is not sent again", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      expect(yield* sentOnce(core, false, () => core.hold("terminal.send"), "2 minutes")).toEqual({
         states: ["unknown"],
         sends: 1,
       });
@@ -579,7 +607,23 @@ test("an Enter core refuses after the text went in is unknown, never retried as 
   runEffect(
     Effect.gen(function* () {
       const core = yield* rig.startCore();
-      expect(yield* sentOnce(core, "terminal.keys", "unavailable", true)).toEqual({
+      expect(
+        yield* sentOnce(core, true, () => {
+          core.refuse("terminal.keys", "unavailable", "refused");
+          return () => {};
+        }),
+      ).toEqual({
+        states: ["unknown"],
+        sends: 1,
+      });
+    }),
+  ));
+
+test("an Enter a connected core stays silent on is unknown after its deadline, never retried as a send", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      expect(yield* sentOnce(core, true, () => core.hold("terminal.keys"), "2 minutes")).toEqual({
         states: ["unknown"],
         sends: 1,
       });
