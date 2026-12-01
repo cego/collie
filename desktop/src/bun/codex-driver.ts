@@ -713,21 +713,18 @@ export const codexDriver: (
           approvalPolicy: "never",
           sandbox: "danger-full-access",
           developerInstructions: `${systemPrompt(hostname())}\n\n${codexConnections(servers)}`,
-          config: servers.config,
+          config: {
+            mcp_servers: {
+              ...servers.config.mcp_servers,
+              [SERVER]: { url, bearer_token_env_var: TOKEN_ENV, tool_timeout_sec: TOOL_TIMEOUT },
+            },
+          },
         };
-        const server = yield* appServer(
-          command,
-          context.dir,
-          [
-            "-c",
-            `mcp_servers.${SERVER}.url=${encodeLine(url)}`,
-            "-c",
-            `mcp_servers.${SERVER}.bearer_token_env_var=${encodeLine(TOKEN_ENV)}`,
-            "-c",
-            `mcp_servers.${SERVER}.tool_timeout_sec=${TOOL_TIMEOUT}`,
-          ],
-          { ...childEnv(), [TOKEN_ENV]: token },
-        );
+        const server = yield* appServer(command, context.dir, [], {
+          ...childEnv(),
+          ...servers.env,
+          [TOKEN_ENV]: token,
+        });
         kill = server.kill;
         yield* Effect.forkScoped(pump(server));
         const { account, requiresOpenaiAuth } = yield* server

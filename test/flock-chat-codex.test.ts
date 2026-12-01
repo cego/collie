@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { platformLayer } from "../src/platform";
@@ -18,6 +19,7 @@ import { changeSettings } from "../desktop/src/bun/settings";
 import { NO_FLOCK_SETTINGS } from "../desktop/src/shared/flock-settings";
 import type { UserMcpServers } from "../desktop/src/bun/session";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { stringifyJson } from "../src/json";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
 const FIXTURE = ["bun", `${import.meta.dir}/fixtures/codex-app-server.ts`];
@@ -141,6 +143,14 @@ const Inspected = Schema.fromJsonString(
     turn: Schema.Record(Schema.String, Schema.Json),
   }),
 );
+const threadServers = flow(
+  (details: { readonly start: Readonly<Record<string, Schema.Json>> }) => details.start.config,
+  Schema.decodeUnknownResult(
+    Schema.Struct({ mcp_servers: Schema.Record(Schema.String, Schema.Json) }),
+  ),
+  Result.getOrThrow,
+  (config) => config.mcp_servers,
+);
 const inspected = (events: ReadonlyArray<AguiEvent>) => {
   const text = Option.getOrUndefined(
     Arr.findFirst(events, (event) => event.type === "TEXT_MESSAGE_CONTENT"),
@@ -222,13 +232,15 @@ test("Codex runs in Desktop's directory unasked and unsandboxed, with Collie's p
       expect(details.cwd).toBe(context.dir);
       expect(details.hasToken).toBe(true);
       expect(details.args[0]).toBe("app-server");
-      expect(details.args).toContain(
-        'mcp_servers.collie_desktop.bearer_token_env_var="COLLIE_CHAT_MCP_TOKEN"',
-      );
-      expect(details.args).toContain("mcp_servers.collie_desktop.tool_timeout_sec=86400");
-      expect(Arr.join(details.args, " ")).toMatch(
-        /mcp_servers\.collie_desktop\.url="http:\/\/127\.0\.0\.1:\d+\/mcp"/,
-      );
+      expect(details.start.config).toEqual({
+        mcp_servers: {
+          collie_desktop: {
+            url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/mcp$/),
+            bearer_token_env_var: "COLLIE_CHAT_MCP_TOKEN",
+            tool_timeout_sec: 86_400,
+          },
+        },
+      });
       expect(details.start).toMatchObject({
         cwd: context.dir,
         approvalPolicy: "never",
@@ -483,7 +495,7 @@ const toolRows = (events: ReadonlyArray<AguiEvent>) =>
 const texts = (events: ReadonlyArray<AguiEvent>) =>
   Arr.flatMap(events, (event) => (event.type === "TEXT_MESSAGE_CONTENT" ? [event.delta] : []));
 
-test("Codex lists and calls the tools of an HTTP server the human added to Claude Code, its header on neither Codex's command line nor its environment", () =>
+test("Codex lists and calls the tools of an HTTP server the human added to Claude Code, its header through Codex's environment, on neither its command line nor its thread's config", () =>
   withCodex(
     (driver) =>
       Effect.gen(function* () {
@@ -496,7 +508,8 @@ test("Codex lists and calls the tools of an HTTP server the human added to Claud
         yield* session.offer("inspect");
         const details = inspected(yield* turn(session));
         expect(Arr.join(details.args, " ")).not.toContain("s3cr3t");
-        expect(Arr.join(details.environment, " ")).not.toContain("s3cr3t");
+        expect(stringifyJson(details.start.config)).not.toContain("s3cr3t");
+        expect(details.environment).toContain("Bearer s3cr3t");
         expect(details.start.developerInstructions).toEqual(
           expect.stringContaining("this chat has linear-server"),
         );
@@ -562,9 +575,7 @@ test("A server Codex already has, by name or by URL, is Codex's own, which works
         ]);
         yield* session.offer("inspect");
         const details = inspected(yield* turn(session));
-        expect(details.start.config).toEqual({
-          mcp_servers: { "linear-server": { url: expect.any(String) } },
-        });
+        expect(Rec.keys(threadServers(details))).toEqual(["linear-server", "collie_desktop"]);
         const told = Str.isString(details.start.developerInstructions)
           ? details.start.developerInstructions
           : "";

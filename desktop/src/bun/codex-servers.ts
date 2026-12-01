@@ -16,6 +16,7 @@ export interface CodexServers {
   readonly given: ReadonlyArray<string>;
   readonly left: ReadonlyArray<{ readonly name: string; readonly why: string }>;
   readonly config: { readonly mcp_servers: Readonly<Record<string, CodexServer>> };
+  readonly env: Readonly<Record<string, string>>;
 }
 
 const decodeStdio = Schema.decodeUnknownOption(
@@ -48,9 +49,15 @@ export const readCodexOwnServers = (dir: string) => {
 
 const CODEX_NAME = /^[A-Za-z0-9_-]+$/;
 const OWN_NAMES = new Set(["collie", "collie_desktop"]);
-const NONE: CodexServers = { given: [], left: [], config: { mcp_servers: {} } };
+const NONE: CodexServers = { given: [], left: [], config: { mcp_servers: {} }, env: {} };
 
-const asCodex: (server: UserMcpServer) => Result.Result<CodexServer, string> = (server) => {
+const asCodex: (
+  server: UserMcpServer,
+  firstVariable: number,
+) => Result.Result<
+  { readonly codex: CodexServer; readonly env: Record<string, string> },
+  string
+> = (server, firstVariable) => {
   if ("headersHelper" in server) {
     return Result.fail("its headersHelper runs only in Claude Code");
   }
@@ -58,15 +65,26 @@ const asCodex: (server: UserMcpServer) => Result.Result<CodexServer, string> = (
     return Result.fail("Codex does not speak SSE");
   }
   if (server.type === "http") {
+    const headers = Arr.map(Rec.toEntries(server.headers ?? {}), ([header, value], at) => ({
+      header,
+      value,
+      variable: `COLLIE_CHAT_MCP_TOKEN_${firstVariable + at}`,
+    }));
     const http: CodexServer =
-      server.headers === undefined
+      headers.length === 0
         ? { url: server.url }
-        : { url: server.url, http_headers: server.headers };
-    return Result.succeed(http);
+        : {
+            url: server.url,
+            env_http_headers: Rec.fromEntries(Arr.map(headers, (h) => [h.header, h.variable])),
+          };
+    return Result.succeed({
+      codex: http,
+      env: Rec.fromEntries(Arr.map(headers, (h) => [h.variable, h.value])),
+    });
   }
   return Option.match(decodeStdio(server), {
     onNone: () => Result.fail("Codex cannot read its configuration"),
-    onSome: (stdio) => Result.succeed(stdio),
+    onSome: (stdio) => Result.succeed({ codex: stdio, env: {} }),
   });
 };
 
@@ -93,12 +111,13 @@ export const codexServers = (servers: UserMcpServers, own: CodexOwnServers) =>
     if (Option.isSome(sameUrl)) {
       return leave(`Codex has its own ${sameUrl.value[0]} at that URL`);
     }
-    return Result.match(asCodex(server), {
+    return Result.match(asCodex(server, Rec.size(so.env)), {
       onFailure: leave,
-      onSuccess: (codex) => ({
+      onSuccess: ({ codex, env }) => ({
         ...so,
         given: [...so.given, name],
         config: { mcp_servers: { ...so.config.mcp_servers, [name]: codex } },
+        env: { ...so.env, ...env },
       }),
     });
   });

@@ -2325,8 +2325,9 @@ On Codex, Desktop starts `codex app-server` on its login PATH, in Desktop's stat
 and speaks to it over stdio; your Codex configuration loads as Codex loads it, so its MCP
 servers, sign-in and `~/.codex/AGENTS.md` apply. The chat has your Claude Code user MCP
 servers too, the ones in `~/.claude.json` that Pi gets, given to each thread Codex starts or
-resumes beside its own, as JSON over stdio: a header's value, such as a bearer token, or a stdio
-server's `env` reaches that server alone, never Codex's command line, its environment or a file.
+resumes beside its own, as JSON over stdio, never on Codex's command line or in a file. A stdio
+server's `env` reaches that server alone; a header's value, such as a bearer token, is set in
+Codex's environment as `COLLIE_CHAT_MCP_TOKEN_<n>`, which the thread's `env_http_headers` names.
 A server Codex's own `config.toml` (under `$CODEX_HOME`, by default `~/.codex` as when it is
 empty; a relative one is from Desktop's state directory, as Codex reads it) already has, by name
 or at the same URL under another name, is Codex's: Desktop leaves its copy out, so the server
@@ -2336,7 +2337,7 @@ name with characters other than letters, digits, `_` and `-`, and the names `col
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
 other harnesses, and Collie's system prompt goes in as developer instructions. Collie's tools,
 the five Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint
-as Pi's, under the private server name `collie_desktop`, with the token in the child's
+as Pi's, under the private server name `collie_desktop`, given to each thread with the others, with the token in the child's
 environment and the 24-hour tool timeout. Unset, the model is Codex's own configured one, at
 its own effort; a set model runs at `medium` or the effort set, as on Claude Code, passed with
 each message, and a model's levels are the ones Codex's own list gives it. Desktop reads that list with the App Server's `model/list`,

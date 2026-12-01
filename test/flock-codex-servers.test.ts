@@ -63,7 +63,7 @@ test("each server reaches Codex's thread by its declared transport, with its hea
       "linear-server": { url: "https://mcp.linear.app/mcp" },
       docs: {
         url: "https://docs.example/mcp",
-        http_headers: { Authorization: "Bearer docs-secret" },
+        env_http_headers: { Authorization: "COLLIE_CHAT_MCP_TOKEN_0" },
       },
       files: { command: "npx", args: ["-y", "files-mcp"], env: { ROOT: "/srv" } },
       "typed-http": { url: "https://typed.example/mcp" },
@@ -71,6 +71,10 @@ test("each server reaches Codex's thread by its declared transport, with its hea
       dashed: { command: "tool", env: { "NOT-A-NAME": "x" } },
     },
   });
+});
+
+test("a header's value is set in Codex's environment under the variable its server names", () => {
+  expect(translated().env).toEqual({ COLLIE_CHAT_MCP_TOKEN_0: "Bearer docs-secret" });
 });
 
 const withCodexHome = (home: string, body: (dir: string) => Promise<void>) =>

@@ -48,7 +48,7 @@ const ServerConfig = Schema.Struct({
   bearer_token_env_var: Schema.optionalKey(Schema.String),
 });
 const ownToml = `${childEnv().CODEX_HOME ?? ""}/config.toml`;
-const servers: Record<string, Record<string, Schema.Json>> = (await Bun.file(ownToml).exists())
+const own: Record<string, Record<string, Schema.Json>> = (await Bun.file(ownToml).exists())
   ? (flow(
       Schema.decodeUnknownResult(
         Schema.Struct({
@@ -60,6 +60,7 @@ const servers: Record<string, Record<string, Schema.Json>> = (await Bun.file(own
       Result.getOrThrow,
     )(Bun.TOML.parse(await Bun.file(ownToml).text())).mcp_servers ?? {})
   : {};
+let servers = { ...own };
 for (const [key, value] of config) {
   const [root, name, ...rest] = Str.split(key, ".");
   if (root === "mcp_servers" && name !== undefined) {
@@ -71,6 +72,7 @@ const ThreadConfig = Schema.Struct({
 });
 const configure = (params: JsonObject) =>
   Option.map(Schema.decodeUnknownOption(ThreadConfig)(params.config), ({ mcp_servers }) => {
+    servers = { ...own };
     for (const [name, given] of Rec.toEntries(mcp_servers)) {
       servers[name] = { ...servers[name], ...given };
     }
@@ -235,13 +237,7 @@ const play = async (turn: Turn, params: JsonObject) => {
       error: null,
     };
     item(turn, call);
-    const client = new Client({ name: "codex-stand-in", version: "1" });
-    const url = config.get(`mcp_servers.${server}.url`);
-    await client.connect(
-      new StreamableHTTPClientTransport(new URL(Str.isString(url) ? url : ""), {
-        requestInit: { headers: { Authorization: `Bearer ${childEnv().COLLIE_CHAT_MCP_TOKEN}` } },
-      }),
-    );
+    const client = await connected(server);
     const result = await client.callTool({ name: "AskUserQuestion", arguments: questions });
     await client.close();
     completed(turn, {
