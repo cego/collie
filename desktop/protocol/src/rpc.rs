@@ -52,8 +52,8 @@ pub enum FromCore {
     Restart,
 }
 
-/// A notification the main process asks the shell to post, as Electrobun's `showNotification`
-/// takes it.
+/// A notification the main process asks the shell to post, shaped as the old webview shell's
+/// `showNotification` took it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Notice {
     pub title: String,

@@ -163,6 +163,7 @@ export const withoutLauncher = (
   env: Readonly<Record<string, string | undefined>>,
   bin?: string,
 ) => {
+  // WARNING: the old webview launcher sets these; installs from before the cutover still do.
   const {
     ELECTROBUN_LAUNCHER_PID: _pid,
     ELECTROBUN_INSTALL_ROOT_NAME: _root,

@@ -2,17 +2,12 @@ const has = (env: Record<string, string | undefined>, ...names: Array<string>) =
   names.every((name) => (env[name] ?? "") !== ""); // oxlint-disable-line effecttsgo/prefer-effect-array
 
 export const macSigning = (env: Record<string, string | undefined>) => {
-  const codesign = has(env, "ELECTROBUN_DEVELOPER_ID");
+  const codesign = has(env, "COLLIE_DEVELOPER_ID");
   const notarize =
     codesign &&
-    env.ELECTROBUN_DEVELOPER_ID !== "-" &&
-    (has(env, "ELECTROBUN_APPLEID", "ELECTROBUN_APPLEIDPASS", "ELECTROBUN_TEAMID") ||
-      has(
-        env,
-        "ELECTROBUN_APPLEAPIKEY",
-        "ELECTROBUN_APPLEAPIISSUER",
-        "ELECTROBUN_APPLEAPIKEYPATH",
-      ));
+    env.COLLIE_DEVELOPER_ID !== "-" &&
+    (has(env, "COLLIE_APPLEID", "COLLIE_APPLEIDPASS", "COLLIE_TEAMID") ||
+      has(env, "COLLIE_APPLEAPIKEY", "COLLIE_APPLEAPIISSUER", "COLLIE_APPLEAPIKEYPATH"));
   return { codesign, notarize };
 };
 

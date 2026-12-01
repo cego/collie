@@ -4,7 +4,7 @@
 #
 #   curl -fsSL https://github.com/cego/collie/releases/latest/download/install-desktop.sh | sh
 #
-# It downloads the latest release's Electrobun installer and runs it once the download
+# It downloads the latest release's installer and runs it once the download
 # verifies against Collie's release key; one that does not is never run. Desktop keeps
 # itself up to date from then on.
 set -eu

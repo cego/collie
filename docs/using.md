@@ -1317,7 +1317,7 @@ environment (`$SHELL -ilc`), including its PATH, finding `hc`, `collie`, `claude
 Desktop runs local scripts and `collie` in a plain `/bin/sh -c`, since a login shell's
 profile may reset PATH. If the shell fails or does not answer within five seconds, Desktop
 keeps the environment it was given, runs them in a login shell as before, and logs why.
-Children never get what Electrobun's launcher sets for Desktop itself.
+Children never get what the old launcher set for Desktop itself.
 
 The SSH agent is the one exception. An rc file may start an agent of its own, such as
 `eval $(keychain --eval id_rsa)`, that holds a key only once a terminal has asked for its
@@ -1342,7 +1342,7 @@ than refusing the update. **Settings**, under **About**, shows
 Desktop's own version with **Check for updates**, which checks now and says what it found: "Collie 0.34.0
 is up to date", "Downloading 0.35.0", the ready notice below, or why the check failed. A
 check asked for while one runs joins it rather than downloading twice. It installs nothing until the
-tar it would install verifies against the same key, because Electrobun's bundle hash is
+tar it would install verifies against the same key, because the updater's bundle hash is
 not authentication. An update that is unsigned or does not match is thrown away and said
 so. One that verifies is announced above whichever page is open, the board, a record or
 Settings, with the chat open or not: "Collie 0.33.0 is ready", with **Restart now** and
@@ -3315,7 +3315,7 @@ its host restarts Its title is the repository and what the task is called —
 `collie · Offer banner fix finished` — or the run's id where it belongs to no task.
 The host sends each toast to every Desktop connected to it, over a paired link too, and
 Desktop shows it as an OS notification whose body starts with the Machine and the Run
-(`vm-mk · run-1a2b3c4d`). Clicking it does nothing: Electrobun reports no click. With no
+(`vm-mk · run-1a2b3c4d`). Clicking it does nothing: the shell reports no click. With no
 Desktop connected the toast is dropped, not kept for one that connects later; Slack, where
 it is set up, still gets it.
 

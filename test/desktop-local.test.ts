@@ -153,12 +153,7 @@ test("Desktop's main process never reaches Collie's own host client", () =>
         Bun.build({
           entrypoints: [`${root}desktop/src/bun/index.ts`],
           target: "bun",
-          external: [
-            "electrobun",
-            "electrobun/*",
-            "@anthropic-ai/claude-agent-sdk",
-            "@modelcontextprotocol/sdk/*",
-          ],
+          external: ["@anthropic-ai/claude-agent-sdk", "@modelcontextprotocol/sdk/*"],
           plugins: [
             {
               name: "host-client",

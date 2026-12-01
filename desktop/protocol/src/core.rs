@@ -52,6 +52,7 @@ pub fn channel_root(
     }
     candidates
         .iter()
+        // WARNING: the old updater's uninstall record; its installs still write this name.
         .find(|p| p.join(".electrobun-uninstall.json").is_file())
         .cloned()
         .unwrap_or_else(|| candidates[0].clone())

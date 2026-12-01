@@ -18,7 +18,7 @@ const SIZES = [
 ] as const;
 
 const program = Effect.gen(function* () {
-  const os = yield* Config.String("ELECTROBUN_OS").pipe(Config.withDefault(""));
+  const os = yield* Config.String("COLLIE_OS").pipe(Config.withDefault(""));
   if (os !== "macos") {
     return;
   }

@@ -20,8 +20,8 @@ import { applyAtLaunch, restartToUpdate, updatesOf } from "../desktop/src/bun/up
 import type { Prepared, UpdaterPort } from "../desktop/src/bun/updates";
 import type { UpdateNews } from "../desktop/src/shared/flock";
 import { fastForward } from "./support/effect";
-import { electrobunUpdater } from "../desktop/src/bun/electrobun-updater";
-import type { ElectrobunUpdaterApi } from "../desktop/src/bun/electrobun-updater";
+import { bundleUpdater } from "../desktop/src/bun/bundle-updater";
+import type { BundleUpdaterApi } from "../desktop/src/bun/bundle-updater";
 
 const pair = () => {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
@@ -182,7 +182,7 @@ const upstreamUpdater = (dir: string) => {
   const checked = { error: "", updateAvailable: true, version: "0.33.0" };
   const downloaded = { error: "" };
   const history: Array<{ message: string }> = [];
-  const api: ElectrobunUpdaterApi = {
+  const api: BundleUpdaterApi = {
     getLocalInfo: () =>
       Promise.resolve({ channel: "stable", hash: "old", baseUrl: "https://updates.example.com" }),
     appDataFolder: () => Promise.resolve(dir),
@@ -210,11 +210,11 @@ const upstreamUpdater = (dir: string) => {
   return { api, calls, checked, downloaded, history };
 };
 
-test("the Electrobun adapter keeps SDK refusals and the latest apply message as string failures", () =>
+test("the bundle updater adapter keeps SDK refusals and the latest apply message as string failures", () =>
   run((dir) =>
     Effect.gen(function* () {
       const sdk = upstreamUpdater(dir);
-      const port = yield* electrobunUpdater(sdk.api);
+      const port = yield* bundleUpdater(sdk.api);
       expect(yield* port.channel).toBe("stable");
       expect(yield* port.hash).toBe("old");
       expect(yield* port.check).toEqual({ available: true, version: "0.33.0" });
@@ -227,7 +227,7 @@ test("the Electrobun adapter keeps SDK refusals and the latest apply message as 
       sdk.history.push({ message: "earlier" }, { message: "restart cancelled" });
       expect(yield* port.apply.pipe(Effect.flip)).toBe("restart cancelled");
       sdk.history.length = 0;
-      expect(yield* port.apply.pipe(Effect.flip)).toBe("Electrobun did not install it");
+      expect(yield* port.apply.pipe(Effect.flip)).toBe("the updater did not install it");
       expect(sdk.calls).toEqual([
         "check",
         "check",
@@ -243,11 +243,11 @@ test("the Electrobun adapter keeps SDK refusals and the latest apply message as 
     }),
   ));
 
-test("the Electrobun adapter keeps rejected SDK operations in the port's string error channel", () =>
+test("the bundle updater adapter keeps rejected SDK operations in the port's string error channel", () =>
   run((dir) =>
     Effect.gen(function* () {
       const sdk = upstreamUpdater(dir);
-      const port = yield* electrobunUpdater({
+      const port = yield* bundleUpdater({
         ...sdk.api,
         checkForUpdate: () => Promise.reject(new Error("check offline")),
         downloadUpdate: () => Promise.reject(new Error("download offline")),
@@ -260,11 +260,11 @@ test("the Electrobun adapter keeps rejected SDK operations in the port's string 
     }),
   ));
 
-test("the Electrobun adapter validates JavaScript SDK fields before failing with them", () =>
+test("the bundle updater adapter validates JavaScript SDK fields before failing with them", () =>
   run((dir) =>
     Effect.gen(function* () {
       const sdk = upstreamUpdater(dir);
-      const port = yield* electrobunUpdater(sdk.api);
+      const port = yield* bundleUpdater(sdk.api);
       Object.defineProperty(sdk.checked, "error", { value: 42 });
       expect(yield* port.check.pipe(Effect.flip)).toContain("string");
       Object.defineProperty(sdk.downloaded, "error", { value: false });
@@ -445,7 +445,7 @@ test("a Desktop run from a checkout never checks for an update, says so, and nev
   );
 });
 
-test("Restart Desktop applies the update once its tar verifies again, and says why when Electrobun would not", () => {
+test("Restart Desktop applies the update once its tar verifies again, and says why when the updater would not", () => {
   const key = pair();
   return run((dir) =>
     Effect.gen(function* () {

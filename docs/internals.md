@@ -85,8 +85,8 @@ replaces it. A client starts the host in its state directory, and the host `chdi
 itself as it starts, so a host started from any directory outlives that directory: one
 left in a deleted directory could not start `claude`, `git` or Bun's shell. Neither can begin
 in a directory already deleted — a compiled Bun program refuses to start there — which is
-why each is started somewhere that lasts. Electrobun's
-launcher variables (`ELECTROBUN_*` and CEF's `LD_PRELOAD`) are stripped from what Desktop
+why each is started somewhere that lasts. The old
+launcher's variables (`ELECTROBUN_*` and CEF's `LD_PRELOAD`) are stripped from what Desktop
 gives a child, again from what a client gives a host, and from the host's own environment
 as it starts (`withoutLauncher` and `leaveLauncher` in `src/env.ts`), so neither the host
 nor anything it starts preloads CEF. Without Desktop's `bin` to match, a host keeps
@@ -1682,11 +1682,11 @@ and metadata the old app's updater accepts, so its next update replaces the webv
 place. Credentials, saved Machines, conversations and settings keep their existing paths.
 See [the cutover decision](adr/0067-collie-replaces-the-webview-desktop-in-place.md).
 
-On macOS the bundle is signed with `ELECTROBUN_DEVELOPER_ID` (ad hoc without one) and
+On macOS the bundle is signed with `COLLIE_DEVELOPER_ID` (ad hoc without one) and
 notarised when the Apple credentials are complete. `desktop/scripts/mac-signing.ts` owns
 that policy. `tools/verify-mac-app.sh` checks both the built app and the update archive's
-app with `codesign --verify --deep --strict`. The legacy environment variable names are
-retained for the release's existing secrets.
+app with `codesign --verify --deep --strict`. The release's existing secrets keep their `ELECTROBUN_`
+names; the workflow maps them to these variables.
 
 `tools/sign.ts` signs the installers, update manifests, compressed archives and the
 decompressed update tar. The one-line installer verifies its signed download; both the

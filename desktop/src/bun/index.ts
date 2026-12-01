@@ -27,7 +27,7 @@ import { CommandLine } from "effect/process";
 import type * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as RpcServer from "effect/rpc/RpcServer";
-import Electrobun, { BrowserView, BrowserWindow, Utils, Updater } from "../../core/platform";
+import NativeShell, { BrowserView, BrowserWindow, Utils, Updater } from "../../core/platform";
 import { heldUntilListened, serverProtocol } from "../shared/channel";
 import type { Channel, ToMain, ToView } from "../shared/channel";
 import type { Skippable } from "../shared/flock";
@@ -169,7 +169,7 @@ import {
 import { isHostName, tokenPage } from "../../../src/gitlab-token";
 import { HELLE_URL } from "../../../src/helle-url";
 import { platformLayer } from "../../../src/platform";
-import { electrobunUpdater } from "./electrobun-updater";
+import { bundleUpdater } from "./bundle-updater";
 import {
   dropBoardsOf,
   dropOnboarding,
@@ -257,7 +257,7 @@ const StateDir = Config.String("COLLIE_DESKTOP_STATE_HOME").pipe(
 const main = Effect.gen(function* () {
   // WARNING: before anything is spawned, so every child starts with the shell's PATH and variables.
   const tookLoginEnv = yield* takeLoginEnv;
-  const updater = yield* electrobunUpdater(Updater);
+  const updater = yield* bundleUpdater(Updater);
   yield* applyAtLaunch(updater).pipe(
     Effect.catch((reason) => Effect.logWarning(`Desktop update not installed: ${reason}`)),
   );
@@ -1665,11 +1665,11 @@ const main = Effect.gen(function* () {
 
 // WARNING: a Mac sends Cmd+C, Cmd+V, Cmd+Q and the rest through its menu bar, which is empty until set.
 if (process.platform === "darwin") {
-  Electrobun.ApplicationMenu.setApplicationMenu(applicationMenu(process.platform));
+  NativeShell.ApplicationMenu.setApplicationMenu(applicationMenu(process.platform));
 }
 
 // WARNING: quitting may end the process before any scope closes, and an SSH master would outlive it.
-Electrobun.events.on("before-quit", endChildren);
+NativeShell.events.on("before-quit", endChildren);
 process.on("exit", endChildren);
 
 BunRuntime.runMain(main);

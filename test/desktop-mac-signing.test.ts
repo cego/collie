@@ -2,17 +2,17 @@
 import { expect, test } from "bun:test";
 import { macSigning } from "../desktop/scripts/mac-signing";
 
-const ID = { ELECTROBUN_DEVELOPER_ID: "Developer ID Application: CEGO (AB12C3D4E5)" };
-const AD_HOC = { ELECTROBUN_DEVELOPER_ID: "-" };
+const ID = { COLLIE_DEVELOPER_ID: "Developer ID Application: CEGO (AB12C3D4E5)" };
+const AD_HOC = { COLLIE_DEVELOPER_ID: "-" };
 const APPLE_ID = {
-  ELECTROBUN_APPLEID: "release@cego.dk",
-  ELECTROBUN_APPLEIDPASS: "xxxx-xxxx-xxxx-xxxx",
-  ELECTROBUN_TEAMID: "AB12C3D4E5",
+  COLLIE_APPLEID: "release@cego.dk",
+  COLLIE_APPLEIDPASS: "xxxx-xxxx-xxxx-xxxx",
+  COLLIE_TEAMID: "AB12C3D4E5",
 };
 const API_KEY = {
-  ELECTROBUN_APPLEAPIKEY: "ABC123DEFG",
-  ELECTROBUN_APPLEAPIISSUER: "01234567-89ab-cdef-0123-456789abcdef",
-  ELECTROBUN_APPLEAPIKEYPATH: "/tmp/AuthKey.p8",
+  COLLIE_APPLEAPIKEY: "ABC123DEFG",
+  COLLIE_APPLEAPIISSUER: "01234567-89ab-cdef-0123-456789abcdef",
+  COLLIE_APPLEAPIKEYPATH: "/tmp/AuthKey.p8",
 };
 
 test.each<[string, Record<string, string>, { codesign: boolean; notarize: boolean }]>([
@@ -29,12 +29,12 @@ test.each<[string, Record<string, string>, { codesign: boolean; notarize: boolea
   ["notarization without an identity", APPLE_ID, { codesign: false, notarize: false }],
   [
     "an Apple ID with no team",
-    { ...ID, ...APPLE_ID, ELECTROBUN_TEAMID: "" },
+    { ...ID, ...APPLE_ID, COLLIE_TEAMID: "" },
     { codesign: true, notarize: false },
   ],
   [
     "an API key with no issuer",
-    { ...ID, ELECTROBUN_APPLEAPIKEY: "ABC123DEFG" },
+    { ...ID, COLLIE_APPLEAPIKEY: "ABC123DEFG" },
     { codesign: true, notarize: false },
   ],
 ])("%s", (_, env, signing) => {
