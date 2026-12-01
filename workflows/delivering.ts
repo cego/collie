@@ -98,7 +98,7 @@ type Needs =
   | FileSystem.FileSystem
   | ChildProcessSpawner.ChildProcessSpawner;
 
-const remoteHead = (cwd: string, branch: string) =>
+export const remoteHead = (cwd: string, branch: string) =>
   Effect.gen(function* () {
     if (branch === "") {
       return { ok: true, head: null } as const;
