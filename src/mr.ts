@@ -324,11 +324,14 @@ export function productionCarries<R>(
         return "unread";
       }
       const ref = { project: here.project, iid: "" };
+      const listed = yield* here.forge.productionListed(ref, cwd, run);
+      if (listed === false) {
+        return "none";
+      }
       if ((yield* here.forge.liveTier(ref, sha, cwd, run)) === "production") {
         return "carries";
       }
-      const listed = yield* here.forge.productionListed(ref, cwd, run);
-      return listed === null ? "unread" : listed ? "listed" : "none";
+      return listed === null ? "unread" : "listed";
     });
   return returned;
 }
