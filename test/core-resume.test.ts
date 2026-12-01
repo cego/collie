@@ -778,11 +778,11 @@ for (const [hasSession, sessionOnlyAnchor, outcome] of [
 const unwrittenClaude = (session: string) =>
   Effect.flatMap(FileSystem.FileSystem, (fs) =>
     Effect.gen(function* () {
-      yield* fs.makeDirectory(`${rig.root}/.claude/projects/-p/${session}.jsonl`, {
+      yield* fs.makeDirectory(`${rig.root}/host-claude/projects/-p/${session}.jsonl`, {
         recursive: true,
       });
-      yield* fs.makeDirectory(`${rig.root}/host-claude/projects/-p`, { recursive: true });
-      yield* fs.writeFileString(`${rig.root}/host-claude/projects/-p/${session}.jsonl`, "{}\n");
+      yield* fs.writeFileString(`${rig.root}/host-claude/projects/.DS_Store`, "");
+      yield* claudeWrote(session);
     }),
   ).pipe(Effect.orDie);
 
@@ -871,6 +871,54 @@ test("a Claude agent its Step starts again before Claude wrote its conversation 
       expect(log).toMatch(freshLine(session));
     }),
   ));
+
+test.each([
+  ["a relative CLAUDE_CONFIG_DIR its role sets, read from where Claude starts", "relative"],
+  ["a CLAUDE_CONFIG_DIR its role holds in an environment file", "file"],
+])("a Claude agent core lost with %s is resumed", (_, form) =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const held = `${rig.root}/claude-dir.env`;
+      yield* fs.writeFileString(held, `${rig.root}/no-claude\n`);
+      yield* fs.chmod(held, 0o600);
+      yield* fs.writeFileString(
+        `${rig.userDir}/config.json`,
+        asJson({
+          compact_at_tokens: 0,
+          trust: "never",
+          agent_profile: asJson({
+            "*": {
+              env: { CLAUDE_CONFIG_DIR: form === "relative" ? ".claude-local" : { file: held } },
+            },
+          }),
+        }),
+      );
+      const core = yield* rig.startCore();
+      yield* rig.queueOutputs([null, null, null, { verdict: "fixed" }]);
+      const { session, before, view } = yield* hosted(
+        Effect.gen(function* () {
+          const runId = yield* started("claude", "r1");
+          yield* remindersSpent(runId);
+          const session = (yield* recordedSession(runId, "claude")).value;
+          if (form === "relative") {
+            const [first] = yield* launchesSince(yield* rig.calls(), 0);
+            const project = `${first!.cwd}/.claude-local/projects/-p`;
+            yield* fs.makeDirectory(project, { recursive: true });
+            yield* fs.writeFileString(`${project}/${session}.jsonl`, "{}\n");
+          }
+          const before = coreCalls(yield* rig.calls()).length;
+          yield* core.lose;
+          return { session, before, view: yield* finished(runId) };
+        }),
+      );
+      expect(view?.status.status).toBe("complete");
+      const again = yield* launchesSince(yield* rig.calls(), before);
+      expect(again).toHaveLength(1);
+      expect(after(again[0]!.argv, "--resume")).toBe(session);
+    }),
+  ),
+);
 
 test("quota incident publication waits for an admitted core recovery", () =>
   runEffect(

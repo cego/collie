@@ -2523,10 +2523,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       );
       return {};
     }
-    const claudeDir =
-      profile.env?.CLAUDE_CONFIG_DIR ??
-      host.env.raw.CLAUDE_CONFIG_DIR ??
-      `${host.env.home}/.claude`;
+    const claudeDir = claudeDirOf(profile, host.env);
     if (!isString(claudeDir)) {
       yield* log(
         ask.runId,
@@ -2634,10 +2631,11 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       });
     }
     const profileEnv = yield* envValues(profile.env ?? {}, host.env.home);
+    const claudeDir = claudeDirOf(profile, host.env);
     const conversation =
-      adapter.id === "claude" && opening?.resumed === true
+      adapter.id === "claude" && opening?.resumed === true && isString(claudeDir)
         ? yield* claudeConversation(
-            profileEnv.CLAUDE_CONFIG_DIR ?? `${host.env.home}/.claude`,
+            Str.startsWith("/")(claudeDir) ? claudeDir : `${ask.cwd}/${claudeDir}`,
             opening.id,
           )
         : "written";
@@ -5109,6 +5107,10 @@ const claudeConversation = Effect.fn("Agents.claudeConversation")(function* (
     return projects.failure.reason._tag === "NotFound" ? "absent" : "unknown";
   }
   for (const project of projects.success) {
+    const entry = yield* fs.stat(`${dir}/projects/${project}`).pipe(Effect.result);
+    if (entry._tag === "Success" && entry.success.type !== "Directory") {
+      continue;
+    }
     const found = yield* fs.stat(`${dir}/projects/${project}/${session}.jsonl`).pipe(Effect.result);
     if (found._tag === "Success" && found.success.type === "File") {
       return "written";
@@ -5120,6 +5122,10 @@ const claudeConversation = Effect.fn("Agents.claudeConversation")(function* (
   return "absent";
 });
 
+const claudeDirOf = (
+  profile: RoleProfile,
+  env: { raw: Readonly<Record<string, string | undefined>>; home: string },
+) => profile.env?.CLAUDE_CONFIG_DIR ?? env.raw.CLAUDE_CONFIG_DIR ?? `${env.home}/.claude`;
 const conversationNote = (conversation: "written" | "absent" | "unknown", session?: string) =>
   conversation === "absent"
     ? `, in a new conversation: Claude had no conversation to resume under ${session}`
