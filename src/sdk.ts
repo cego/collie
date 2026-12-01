@@ -94,6 +94,11 @@ export { SOURCES, SOURCE_NAMES, isSource, type Source } from "./offers";
  */
 export { targetKind } from "./mr";
 export { ParkCause } from "./park-cause";
+/**
+ * Why a Slice's unaccepted rounds, oldest first, stop on No progress, or null to hand the
+ * failures back again. A failure's `files` is null when it names none.
+ */
+export { noProgress, ROUNDS, type Failure, type Round } from "./no-progress";
 export { repoArgs } from "./forge/gitlab";
 export { mrForgeFacts } from "./forge/forge";
 /** How much of a Subscription is used, as the host reads it (ADR-0049). */

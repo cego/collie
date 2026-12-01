@@ -320,6 +320,8 @@ pub enum Cause {
     PredecessorNotQuiet,
     #[serde(rename = "hand-over-stale")]
     HandOverStale,
+    #[serde(rename = "no-progress")]
+    NoProgress,
     #[serde(rename = "unknown")]
     Unknown,
 }
