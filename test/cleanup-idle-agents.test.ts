@@ -14,6 +14,7 @@ import { Herdr } from "../src/herdr";
 import type { AgentInfo } from "../src/herdr";
 import type { CompactionPorts, Stopped } from "../src/compaction";
 import { appendLine } from "../src/steering";
+import { recordDisposition } from "../src/disposition";
 import type { RunFacts } from "../src/runs";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
@@ -84,7 +85,6 @@ const sweeper = (
     idleCloseMs?: number;
     ports?: CompactionPorts;
     finishedSince?: FinishedSince;
-    unattended?: () => Effect.Effect<boolean>;
   } = {},
 ) =>
   idleAgentsSweeper({
@@ -100,7 +100,6 @@ const sweeper = (
     finishedSince: opts.finishedSince ?? new Map(),
     idleCloseMs: opts.idleCloseMs ?? HOUR_MS,
     ports: opts.ports,
-    unattended: "unattended" in opts ? opts.unattended : () => Effect.succeed(true),
   });
 
 const closes = Effect.map(
@@ -137,6 +136,19 @@ const runLog = Effect.gen(function* () {
 });
 
 const kept = (reason: string) => [{ kind: "idle-agent", target: TARGET, reason }];
+
+const typedInto = (agent: string, msAgo: number, reason = "external") =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = `${rig.stateDir}/compaction/${agent}`;
+    yield* fs.makeDirectory(dir, { recursive: true });
+    const at = yield* ago(msAgo);
+    yield* fs.writeFileString(
+      `${dir}/events.jsonl`,
+      `${asJson({ at, session: "s1", kind: "session" })}\n${asJson({ at, session: "s1", kind: "submit", reason })}\n`,
+      { flag: "a" },
+    );
+  });
 
 test("a finished Run's agent idle for an hour is closed, and the Run's log says so", () =>
   runEffect(
@@ -409,43 +421,91 @@ test("a question it asked that is open on its Run keeps it", () =>
     }),
   ));
 
-test("an agent typed into since it went idle is kept; one typed into before is not", () =>
+test("a person who typed into it keeps it for the whole idle time after; earlier typing does not", () =>
   runEffect(
     Effect.gen(function* () {
       yield* arranged();
-      const override = (at: string) =>
-        appendLine({ kind: "manual_override", at, incarnation: TERMINAL, by: "mk" });
       const run = yield* finished(3 * HOUR_MS);
 
-      yield* override(yield* isoAgo(3 * HOUR_MS));
+      yield* typedInto("impl", 3 * HOUR_MS);
       const before = yield* sweeper([run], yield* idleFor(2 * HOUR_MS)).judge;
       expect(Arr.map(before.remove, (item) => item.target)).toEqual([TARGET]);
 
-      yield* override(yield* isoAgo(MIN_MS));
+      yield* typedInto("impl", 5 * MIN_MS);
       const since = yield* sweep(
         [sweeper([run], yield* idleFor(2 * HOUR_MS))],
         rig.stateDir,
         "host",
       );
-      expect(since.keep).toEqual(kept("typed into since it went idle"));
+      expect(since.keep).toEqual(kept("a person typed into it 5 min ago"));
       expect(yield* closes).toBe(0);
     }),
   ));
 
-test("a finished Run's idle agent is kept while core cannot say whether a person is at its terminal", () =>
+test("Collie's own prompts and the harness's are not a person typing", () =>
   runEffect(
     Effect.gen(function* () {
       yield* arranged();
-      const run = yield* finished(3 * HOUR_MS);
-      const judged = yield* sweep(
-        [sweeper([run], yield* idleFor(2 * HOUR_MS), { unattended: undefined })],
+      yield* typedInto("impl", MIN_MS, "collie");
+      yield* typedInto("impl", MIN_MS, "harness");
+      const judged = yield* sweeper([yield* finished(3 * HOUR_MS)], yield* idleFor(2 * HOUR_MS))
+        .judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual([TARGET]);
+    }),
+  ));
+
+test.each(["succeeded", "ended", "failed", "stopped"] as const)(
+  "an idle agent of a %s Run is closed: core not knowing who views it keeps nothing",
+  (state) =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* arranged();
+        const judged = yield* sweep(
+          [sweeper([yield* finished(3 * HOUR_MS, { state })], yield* idleFor(2 * HOUR_MS))],
+          rig.stateDir,
+          "host",
+        );
+        expect(Arr.map(judged.remove, (item) => item.reason)).toEqual(["idle for 120 min"]);
+        expect(yield* closes).toBe(1);
+      }),
+    ),
+);
+
+test("a parked Run's agents go once a Disposition settles it, and not before", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* arranged();
+      const run = yield* madeRun(rig.stateDir, { state: "waiting", finished: null });
+      const finishedSince: FinishedSince = new Map();
+      const parked = yield* sweep(
+        [sweeper([run], yield* idleFor(30 * HOUR_MS), { finishedSince })],
         rig.stateDir,
         "host",
       );
-      expect(judged.keep).toEqual(
-        kept("core cannot say whether a person is viewing or typing into it"),
+      expect(parked).toEqual({ remove: [], keep: [], bytes: 0 });
+
+      yield* recordDisposition(run.dir, {
+        at: yield* isoAgo(0),
+        by: "mk",
+        kind: "superseded",
+        ref: "run-r2",
+        note: null,
+      });
+      const just = yield* sweep(
+        [sweeper([run], yield* idleFor(30 * HOUR_MS), { finishedSince })],
+        rig.stateDir,
+        "host",
       );
-      expect(yield* closes).toBe(0);
+      expect(just.keep).toEqual(kept("idle 0 of 60 min"));
+
+      finishedSince.set("r1", yield* ago(61 * MIN_MS));
+      const hour = yield* sweep(
+        [sweeper([run], yield* idleFor(30 * HOUR_MS), { finishedSince })],
+        rig.stateDir,
+        "host",
+      );
+      expect(Arr.map(hour.remove, (item) => item.reason)).toEqual(["idle for 61 min"]);
+      expect(yield* closes).toBe(1);
     }),
   ));
 

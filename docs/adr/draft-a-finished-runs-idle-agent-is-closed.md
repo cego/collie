@@ -2,7 +2,10 @@
 
 **Status: accepted, to be built.** Amended by
 [ADR-draft-collie-runs-its-agents-in-herdr-core](draft-collie-runs-its-agents-in-herdr-core.md)
-D12: while core cannot say a terminal is unattended, every agent is kept. Amends
+D12: while core cannot say a terminal is unattended, every agent is kept. That amendment is
+withdrawn by D9 of the draft ADR "An implement Slice is built by an agent of its own and
+handed back, never failed" (2026-11-30): who views a pane keeps no agent, and a Run with a
+Disposition counts as finished. Amends
 [ADR-0045](0045-collie-removes-what-it-made-once-nothing-needs-it.md) D1 (how a pane is
 proved) and D6 (which processes go with what owns them). Builds on
 [ADR-0041](0041-a-finished-run-still-takes-steering.md) D4 and
@@ -47,7 +50,8 @@ ran short.
 - No Delivery to it is queued on the Dispatcher's ledger.
 - No question it asked is open on its Run.
 - Its pane is not focused.
-- No Manual override has been recorded on it since it went idle.
+- No person has typed into it for `idle_close_ms`, as its harness's UserPromptSubmit hook
+  records. Only Claude reports this.
 
 The host keeps when each agent last went idle, from herdr's statuses. Its idle time counts
 from then or from its Run's finish, whichever is later, so the time a builder sat idle
@@ -103,7 +107,9 @@ or `suspended` Run, such as:
 - a planner while its implement child runs;
 - an agent waiting on a question.
 
-Such an agent ends with its Run, as it does today. run-4f8e87ed's dropped ticket 09 would
+Such an agent ends with its Run, as it does today. Since D9 of the Slice ADR, an agent named
+after its Operation is closed as soon as its Output is accepted, unless a person typed into
+it. That is not an idle close. run-4f8e87ed's dropped ticket 09 would
 close one, with a successor and a hand-over. It stays dropped until a live Run's agents are
 seen holding memory.
 
