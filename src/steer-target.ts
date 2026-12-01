@@ -16,8 +16,9 @@ export const ROLES = {
   planner: ["planner"],
 } satisfies Record<string, ReadonlyArray<string>>;
 
-const rolesFor = (to: string) =>
-  Option.getOrUndefined(Arr.findFirst(Rec.toEntries(ROLES), ([name]) => name === to))?.[1];
+export const rolesFor = (to: string, launches: ReadonlyArray<Candidate>) =>
+  Option.getOrUndefined(Arr.findFirst(Rec.toEntries(ROLES), ([name]) => name === to))?.[1] ??
+  (Arr.some(launches, (one) => one.role === to) ? [to] : undefined);
 
 export interface Asked {
   readonly to?: string | undefined;
@@ -41,7 +42,7 @@ export function steerTarget<C extends Candidate>(
   if (operation !== undefined) {
     return Option.getOrUndefined(Arr.findLast(launches, (one) => named(one, operation)));
   }
-  const roles = to === undefined ? undefined : rolesFor(to);
+  const roles = to === undefined ? undefined : rolesFor(to, launches);
   if (to !== undefined && roles === undefined) {
     return Option.getOrUndefined(Arr.findLast(launches, (one) => named(one, to)));
   }

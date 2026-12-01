@@ -19,7 +19,6 @@ import { appendRunJournal, readRunJournal, runJournal } from "./journal";
 import * as Struct from "effect/Struct";
 import * as Num from "effect/Number";
 import * as Arr from "effect/Array";
-import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import type { Path } from "effect";
@@ -202,7 +201,7 @@ import {
   verifyIncarnation,
 } from "./registry";
 import type { AgentEntry, Incarnation } from "./registry";
-import { ROLES, steerTarget } from "./steer-target";
+import { rolesFor, steerTarget } from "./steer-target";
 import {
   jsonSchemaFor,
   AgentScopes,
@@ -4552,18 +4551,27 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         if (queued?.result != null) {
           return queued.result;
         }
-        const launched = steerTarget(
-          yield* candidatesOf(options.runId),
-          queued ?? { to, operation, agent },
-          launchedAs,
-        );
+        const candidates = yield* candidatesOf(options.runId);
+        const launched = steerTarget(candidates, queued ?? { to, operation, agent }, launchedAs);
         if (launched === undefined) {
           const named = agent ?? operation ?? to;
+          const forName = named === undefined ? "" : ` for "${named}"`;
+          if (candidates.length === 0) {
+            return {
+              agent: "",
+              delivered: false,
+              detail: `${options.runId} has launched no agent${forName}`,
+              gone: true,
+            };
+          }
+          const agents = Arr.map(
+            Arr.dedupeWith(Arr.reverse(candidates), (a, b) => a.agent === b.agent),
+            (one) => `${one.agent} (${one.role})`,
+          );
           return {
             agent: "",
             delivered: false,
-            detail: `${options.runId} has launched no agent${named === undefined ? "" : ` for "${named}"`}`,
-            gone: true,
+            detail: `${options.runId} has no agent${forName}; its agents are ${Arr.join(Arr.reverse(agents), ", ")}`,
           };
         }
         const out = stepsGoingOut.get(launched.agent);
@@ -4580,7 +4588,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         const named =
           agent ??
           operation ??
-          (Rec.has<string, ReadonlyArray<string>>(ROLES, to ?? "") ? undefined : to);
+          (to === undefined || rolesFor(to, candidates) !== undefined ? undefined : to);
         const pinned =
           agent !== undefined ||
           (named !== undefined &&

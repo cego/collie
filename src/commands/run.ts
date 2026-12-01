@@ -1445,7 +1445,7 @@ const runSteer = Command.make(
     ),
     to: Flag.String("to").pipe(
       Flag.withDescription(
-        "builder, reviewer, planner or an agent's name; by default the agent whose step is active, else the builder",
+        "builder, reviewer, planner, any role a launch records, or an agent's name; by default the agent whose step is active, else the builder",
       ),
       Flag.optional,
     ),

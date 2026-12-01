@@ -186,8 +186,9 @@ agent whose step is active — its newest launch has no Output yet — and with 
 the Run's builder (its `implementer`), else whoever was launched last — a Run with no
 implementer, such as an investigation, has no builder, and `--to builder` there says no
 agent was launched for it. A busy builder is reached even when an idle reviewer was
-launched after it. `--to builder|reviewer|planner` names a role, `--to <agent>` an agent or
-an operation, and `--operation` still works; where both are given, an agent's name wins,
+launched after it. `--to builder|reviewer|planner`, or any role a launch records such as
+`implementer` or `healer`, names a role, `--to <agent>` an agent or an operation; a steer
+that reaches nobody is refused with the Run's agents and their roles, and `--operation` still works; where both are given, an agent's name wins,
 then `--operation`, then `--to`. An agent is also named by the short name it was launched
 under, such as `build` for `run-…-build-r1`, which reaches it in a Run whose operations are
 its tickets, finished or not.

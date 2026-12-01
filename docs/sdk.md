@@ -1965,7 +1965,8 @@ None of it is yours to implement, but it decides where your workflow can be inte
   keeps its own tab. When the Run resumes, work whose agent has gone and whose Output never
   came is given to a new one with the same prompt. Steering — `run steer`, and `Agents.steer`
   from a module — says something to a live agent through the one sender: `to` names a role
-  (`builder`, `reviewer`, `planner`) or an agent, and with none it reaches the agent whose
+  (`builder`, `reviewer`, `planner`, or any role a launch records) or an agent, a refusal
+  lists the Run's agents, and with none it reaches the agent whose
   step is active, else the builder. It answers whether it was delivered, and with `observed`
   and `how`, whether the agent was seen to take it;
   `handOffWork` does the same from a workflow to the live agent in a role of a Run this one

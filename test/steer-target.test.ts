@@ -52,6 +52,21 @@ test("--to names a role, an agent or an operation", () => {
   expect(steerTarget(both, { to: "planner" })).toBeUndefined();
 });
 
+test("--to names any role a launch records, not only the aliases", () => {
+  const investigator = {
+    agent: "r1-investigate-r1",
+    operation: "investigate",
+    role: "investigator",
+    done: false,
+  };
+  const launches = [builder(false), reviewer(true), investigator];
+  expect(steerTarget(launches, { to: "implementer" })).toMatchObject({ agent: "r1-build-r1" });
+  expect(steerTarget(launches, { to: "investigator" })).toMatchObject({
+    agent: "r1-investigate-r1",
+  });
+  expect(steerTarget(launches, { to: "healer" })).toBeUndefined();
+});
+
 test("--operation and an agent's name behave as before", () => {
   const both = [builder(false), reviewer(true)];
   expect(steerTarget(both, { operation: "review-1" })).toMatchObject({ agent: "r1-review-r1" });

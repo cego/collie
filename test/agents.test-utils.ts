@@ -7864,6 +7864,24 @@ export const register = (share: number) => {
       }),
     ));
 
+  test("a steer addressed to nobody the run launched names the agents it has, and does not call them gone", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+        yield* session(started("r1"));
+        const told = yield* session(
+          Agents.pipe(
+            Effect.flatMap((agents) =>
+              agents.steer({ runId: "r1", text: "hello", request: "steer-nobody", to: "nobody" }),
+            ),
+          ),
+        );
+        expect(told).toMatchObject({ agent: "", delivered: false });
+        expect(told.detail).toMatch(/its agents are r1-\S+ \(reviewer\)/);
+        expect(told.gone).toBeUndefined();
+      }),
+    ));
+
   test("a run that has launched no agent is told so rather than told its message landed", () =>
     runEffect(
       Effect.gen(function* () {
