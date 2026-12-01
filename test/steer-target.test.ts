@@ -67,6 +67,15 @@ test("--to names any role a launch records, not only the aliases", () => {
   expect(steerTarget(launches, { to: "healer" })).toBeUndefined();
 });
 
+test("--to reaches an agent by a role it was launched with before a later one", () => {
+  const reused = [
+    { agent: "r1-a-r1", operation: "investigate", role: "investigator", done: true },
+    { agent: "r1-a-r1", operation: "review-1", role: "reviewer", done: false },
+  ];
+  expect(steerTarget(reused, { to: "investigator" })).toMatchObject({ operation: "investigate" });
+  expect(steerTarget(reused, { to: "reviewer" })).toMatchObject({ operation: "review-1" });
+});
+
 test("--operation and an agent's name behave as before", () => {
   const both = [builder(false), reviewer(true)];
   expect(steerTarget(both, { operation: "review-1" })).toMatchObject({ agent: "r1-review-r1" });
