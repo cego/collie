@@ -1,3 +1,4 @@
+import { TRANSIENT } from "./transient";
 import * as Cause from "effect/Cause";
 
 // WARNING: launch is external and no Activity is exactly-once, so replay reconciles by the derived agent name rather than launching again (ADR-0020).
@@ -1540,11 +1541,6 @@ export const handOffWork: (given: {
       Effect.fail(new WorkflowError({ reason: `${cause.operation}: ${cause.reason}` })),
     ),
   );
-
-export const TRANSIENT = Schedule.min([
-  Schedule.exponential("5 seconds"),
-  Schedule.spaced("5 minutes"),
-]).pipe(Schedule.upTo({ duration: "1 hour" }));
 
 const TRANSIENT_CAUSES: ReadonlySet<ParkCause> = new Set([
   "herdr-unavailable",
