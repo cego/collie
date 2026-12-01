@@ -15107,18 +15107,18 @@ scenario(
           { ...RELEASED, prod_jobs: [{ name: "deploy-prod" }] },
           RECORDED,
         ]);
-        const [status, on, why] = yield* running(
-          { entry: shipped("renovate"), runId, input: {}, host: holdingClaim },
-          (status) =>
-            until(
-              () => Effect.all([status, awaitingOn(runId), parkedWhy(runId)]),
-              ([got, waiting, parked]) => got === "complete" || waiting !== "" || parked !== "",
-            ),
-        );
+        const result = yield* ran({
+          entry: shipped("renovate"),
+          runId,
+          input: {},
+          host: holdingClaim,
+        });
         yield* bin.restore();
-        expect(why).toBe("");
-        expect(on).toBe("");
-        expect(status).toBe("complete");
+        expect(said(result)).toBe(
+          "REN-1: renovated 1.2.0; production jobs left to play: `deploy-prod`",
+        );
+        expect(yield* parkedWhy(runId)).toBe("");
+        expect(yield* awaitingOn(runId)).toBe("");
         expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
         expect(
           Arr.some(forge.requests(), (request) => pipe(request.url, Str.includes("environments"))),
