@@ -296,6 +296,8 @@ pub enum Cause {
     TargetRed,
     #[serde(rename = "forge-unavailable")]
     ForgeUnavailable,
+    #[serde(rename = "remote-unavailable")]
+    RemoteUnavailable,
     #[serde(rename = "herdr-unavailable")]
     HerdrUnavailable,
     #[serde(rename = "delivery-unsettled")]

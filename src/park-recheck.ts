@@ -17,6 +17,7 @@ import { isSettledDelivery, newestById, readLedger } from "./steering";
 import { keptFor, readControl } from "./compaction";
 import { stillRunning } from "./processes";
 import { planRevision } from "./hand-over";
+import { defaultBase } from "./inputs";
 
 const CiTarget = Schema.fromJsonString(
   Schema.Struct({
@@ -358,6 +359,23 @@ export const recheckPark = (
         return now === undefined || !isSettledDelivery(now)
           ? reply(false, `delivery ${held.delivery} is ${now?.state ?? "not in its ledger"}`)
           : reply(true, `delivery ${held.delivery} is ${now.state}`);
+      }
+      case "remote-unavailable": {
+        const branch = yield* defaultBase(shell, view.cwd);
+        if (branch === null) {
+          return reply(false, "no default branch found");
+        }
+        const listed = yield* shell(
+          "git",
+          ["ls-remote", "--exit-code", "origin", branch],
+          view.cwd,
+        );
+        if (listed.code === 2) {
+          return reply(false, `origin does not list ${branch}`);
+        }
+        return listed.code === 0
+          ? reply(true, `origin lists ${branch}`)
+          : reply(false, whatItSaid(listed), true);
       }
       case "herdr-unavailable": {
         const read = yield* herdr.agentList().pipe(Effect.result);

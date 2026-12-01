@@ -518,7 +518,9 @@ reminder held behind an earlier delivery nobody can settle; it rechecks and neve
 **Quiet** within the stop's wait: it rechecks that nothing it left is still running, and never
 starts a Heal. `hand-over-stale` is a **Hand-over** whose checkout moved again after it was
 rebuilt: it rechecks that the head and plan revision hold still between two readings, and never
-starts a Heal. `no-progress` is a **Slice** stopped by **No progress**: it needs you and never
+starts a Heal. `remote-unavailable` is a fetch of the default branch that origin refused while
+integrating: it rechecks that origin lists that branch again, since the forge's API can answer
+while git over SSH is refused. `no-progress` is a **Slice** stopped by **No progress**: it needs you and never
 starts a Heal. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
 
 **Recovery** — What the host does about a park, without being asked: an **Output reminder**

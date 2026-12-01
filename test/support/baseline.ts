@@ -8180,9 +8180,39 @@ scenario("a default branch that cannot be fetched parks the Run before any revie
       );
 
       expect(log).toContain("not integrated: could not fetch master from origin");
+      expect(yield* parkedCause("r-unfetched")).toBe("remote-unavailable");
       expect(yield* prompts()).not.toContainEqual(expect.stringContaining("review-1"));
     }),
   ),
+);
+
+scenario(
+  "slice path: a default branch that cannot be fetched parks the Run as remote-unavailable before its first Slice",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const runId = "r-slices-unfetched";
+        const { bin } = yield* onSlices(runId);
+        yield* exec(["git", "remote", "set-url", "origin", `${rig.root}/gone.git`], {
+          cwd: rig.projectDir,
+        });
+        const plan = yield* planOf(ONE_SLICE);
+        const running = yield* Effect.forkChild(
+          ran({ entry: shipped("implement"), runId, input: { plan, ...FINISH } }),
+        );
+        yield* until(
+          () =>
+            fs.readFileString(`${runDir(dir, runId)}/log.txt`).pipe(Effect.orElseSucceed(() => "")),
+          (said) => pipe(said, Str.includes("not integrated: could not fetch")),
+        );
+        yield* Fiber.interrupt(running);
+        yield* bin.restore();
+
+        expect(yield* parkedCause(runId)).toBe("remote-unavailable");
+        expect(yield* prompts()).not.toContainEqual(expect.stringContaining("01-first.md"));
+      }),
+    ),
 );
 
 scenario(

@@ -1119,7 +1119,8 @@ Delivery reconciliation remains explicit: `not-sent` permits one resend, while `
 for Output. An unresolved delivery stays uncertain.
 
 A park whose cause rechecks can resume automatically. The host checks for the named CI job
-at the parked head, an answering forge, core listing its agents as a launch asks it to, a
+at the parked head, an answering forge, origin listing the default branch (`git ls-remote
+--exit-code`) after a fetch it refused while integrating, core listing its agents as a launch asks it to, a
 clean Collie checkout, a delivery that has settled, or, for `predecessor-not-quiet`, that
 nothing the agent a Fallback replaces left is still running, or, for `hand-over-stale`, that
 the checkout's head and plan revision held still since they were last read. `delivery-unsettled` is set when an
