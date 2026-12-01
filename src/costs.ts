@@ -136,14 +136,19 @@ export const countsIn = (path: string) => {
   });
 };
 
-export const buildTimes = (all: ReadonlyArray<Build>, from: number, to: number) =>
-  Arr.flatMap(all, ({ began, ended = to }) =>
-    began < to && ended > from ? [Math.min(ended, to) - began] : [],
+export interface Dump {
+  readonly at: number;
+  readonly builds: ReadonlyArray<Build>;
+}
+
+export const buildTimes = ({ at, builds: all }: Dump, windowMs: number) =>
+  Arr.flatMap(all, ({ began, ended = at }) =>
+    began < at && ended > at - windowMs ? [Math.min(ended, at) - began] : [],
   );
 
 export const derived = () => add(DERIVATIONS, 1);
 
-// oxlint-disable-next-line no-restricted-globals -- the bench compares it with its own, and Effect's monotonic clock starts with each process.
+// oxlint-disable-next-line no-restricted-globals -- builds are timed on one clock with the dump that reads them.
 export const monotonicMs = () => performance.timeOrigin + performance.now();
 
 export const timedBuild = <A, E, R>(build: Effect.Effect<A, E, R>) =>
@@ -171,7 +176,10 @@ export const countCosts = Effect.gen(function* () {
   keepCosts(`${file}.counts`);
   yield* Effect.sync(() =>
     process.on("SIGUSR2", () => {
-      writeFileSync(`${file}.part`, stringifyJson({ builds: [...builds, ...building] }));
+      writeFileSync(
+        `${file}.part`,
+        stringifyJson({ at: monotonicMs(), builds: [...builds, ...building] }),
+      );
       renameSync(`${file}.part`, file);
     }),
   );

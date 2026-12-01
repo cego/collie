@@ -40,30 +40,34 @@ test("a board build that fails is still dumped with its end", () =>
       const dumped = yield* fs
         .readFileString(path)
         .pipe(Effect.retry(Schedule.spaced("10 millis")), Effect.timeout("5 seconds"));
-      const { builds } = parseJson(
+      const { builds, at } = parseJson(
         Schema.Struct({
+          at: Schema.Finite,
           builds: Schema.Array(Schema.Struct({ began: Schema.Finite, ended: Schema.Finite })),
         }),
         dumped,
       );
       expect(builds).toHaveLength(1);
       expect(builds[0]!.ended).toBeGreaterThanOrEqual(builds[0]!.began);
+      expect(at).toBeGreaterThanOrEqual(builds[0]!.ended);
     }),
   ));
 
-test("a board build counts its time inside the window, and one still running at its end until then", () => {
+test("a board build counts its time inside the window ending at the dump, on its host's clock, and one still running until then", () => {
+  const host = 120_000;
   expect(
     buildTimes(
-      [
-        { began: -100, ended: -10 },
-        { began: -20, ended: 30 },
-        { began: 0, ended: 50 },
-        { began: 90, ended: 180 },
-        { began: 150 },
-        { began: 190, ended: 260 },
-        { began: 400, ended: 420 },
-      ],
-      0,
+      {
+        at: host + 200,
+        builds: [
+          { began: host - 100, ended: host - 10 },
+          { began: host - 20, ended: host + 30 },
+          { began: host, ended: host + 50 },
+          { began: host + 90, ended: host + 180 },
+          { began: host + 150 },
+          { began: host + 190, ended: host + 260 },
+        ],
+      },
       200,
     ),
   ).toEqual([50, 50, 90, 50, 10]);
