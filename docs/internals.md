@@ -1441,7 +1441,9 @@ on its own, never a whole group: SIGTERM to the process and to each member of th
 leads, then SIGKILL to those still left after the grace, a member born during the SIGTERM
 too. Before each round it re-reads every one's markers and re-judges it, so a member the
 sweep would keep, the host, its parent, or a process that has since become another agent's
-is never signalled. A listed process's reason
+is never signalled. A member that has dropped its markers is judged by the leftover's, and the
+leftover itself only by its own, so a fresh verdict that keeps the leftover keeps its group too.
+A leftover still alive when no round may signal it is reported kept, not ended. A listed process's reason
 names its executable from `/proc/<pid>/comm` or the kernel's executable path, never its
 arguments. Removing it re-reads its markers and re-judges that process against a fresh
 core listing. An agent `endAgent` closes — idle, by a Run's stop, by a Fallback's

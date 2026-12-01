@@ -1872,6 +1872,7 @@ export const agentLeftoversSweeper: (opts: {
   sessions: ReadonlyArray<{
     readonly herdr: Pick<Herdr, "agentList" | "terminalRoot">;
   }>;
+  ending?: { grace?: number; tick?: number };
 }) => Sweeper = (opts) => {
   const kind = "agent-process";
   const targetOf = (pid: number, mark: AgentMark) => `pid ${pid} of ${mark.agent} of ${mark.run}`;
@@ -1974,9 +1975,6 @@ export const agentLeftoversSweeper: (opts: {
     verdicts,
     (judgeOne) => (one: MarkedProcess) =>
       Effect.gen(function* () {
-        if (one.marks.length === 0) {
-          return true;
-        }
         const own = ownMarks(one)[0];
         return own !== undefined && "over" in (yield* judgeOne(own)).verdict;
       }),
@@ -2032,7 +2030,7 @@ export const agentLeftoversSweeper: (opts: {
         if ("keep" in verdict) {
           return { kept: verdict.keep };
         }
-        const end = yield* endLeftover(one, { judging: eligible });
+        const end = yield* endLeftover(one, { judging: eligible, ...opts.ending });
         return end === "still running"
           ? { kept: "still running after SIGKILL" }
           : end === "kept"

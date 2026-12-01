@@ -61,11 +61,14 @@ const agentOf = (stateDir: string, run: string, agent: string) => ({
   COLLIE_OWNER_AGENT: agent,
 });
 
-const sweeper = (runs: ReadonlyArray<RunFacts>) =>
+const quick = { grace: 30, tick: 10 };
+
+const sweeper = (runs: ReadonlyArray<RunFacts>, ending?: typeof quick) =>
   agentLeftoversSweeper({
     stateDir: rig.stateDir,
     runs,
     sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+    ending,
   });
 
 const ofKind = <A extends { readonly kind: string }>(items: ReadonlyArray<A>) =>
@@ -269,7 +272,7 @@ test.skipIf(process.platform !== "linux")(
         const leader = yield* startDetached([
           "bash",
           "-c",
-          `(trap '' TERM; exec sleep 120) & echo $! > ${childFile}; wait`,
+          `(trap '' TERM; echo $BASHPID > ${childFile}; exec sleep 120) & wait`,
         ]);
         yield* Effect.addFinalizer(() => signalProcess(leader, "SIGKILL"));
         const child = Number(
@@ -287,7 +290,14 @@ test.skipIf(process.platform !== "linux")(
         };
 
         expect(
-          yield* endLeftover({ pid: leader, started: (yield* startedOf(leader)) ?? "" }, fast),
+          yield* endLeftover(
+            {
+              pid: leader,
+              started: (yield* startedOf(leader)) ?? "",
+              marks: [],
+            },
+            fast,
+          ),
         ).toBe("ended");
         expect(yield* stillRunning(ignoring)).toBe(false);
       }),
@@ -295,6 +305,22 @@ test.skipIf(process.platform !== "linux")(
 );
 
 const anyone: Eligible = () => Effect.succeed(true);
+const nobody: Eligible = () => Effect.succeed(false);
+
+const appeared = (path: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs.readFileString(path).pipe(
+      Effect.filterOrFail((text) => Str.endsWith("\n")(text)),
+      Effect.retry(Schedule.spaced("20 millis")),
+      Effect.map((text) => Number(Str.trim(text))),
+    ),
+  );
+
+const unmarked = (pid: number) =>
+  bindingsOf(pid, MARKERS).pipe(
+    Effect.filterOrFail((bound) => bound !== null && Rec.keys(bound).length === 0),
+    Effect.retry(Schedule.spaced("20 millis")),
+  );
 const fast = { judging: Effect.succeed(anyone), grace: 30, tick: 10 };
 
 const childOf = (argv: ReadonlyArray<string>, childFile: string) =>
@@ -309,7 +335,7 @@ const childOf = (argv: ReadonlyArray<string>, childFile: string) =>
       Effect.map((text) => Number(Str.trim(text))),
       Effect.tap((child) => Effect.addFinalizer(() => signalProcess(child, "SIGKILL"))),
     );
-    return { leader: { pid: leader, started }, readChild };
+    return { leader: { pid: leader, started, marks: [] }, readChild };
   });
 
 test.skipIf(process.platform !== "linux")(
@@ -318,14 +344,16 @@ test.skipIf(process.platform !== "linux")(
     runEffect(
       Effect.gen(function* () {
         const childFile = `${rig.stateDir}/born.pid`;
+        const ready = `${rig.stateDir}/born.ready`;
         const { leader, readChild } = yield* childOf(
           [
             "bash",
             "-c",
-            `trap '(trap "" TERM; exec sleep 120) & echo $! > ${childFile}; exit' TERM; sleep 120 & wait`,
+            `trap '(trap "" TERM; exec sleep 120) & echo $! > ${childFile}; exit' TERM; echo > ${ready}; sleep 120 & wait`,
           ],
           childFile,
         );
+        yield* appeared(ready);
 
         expect(yield* endLeftover(leader, fast)).toBe("ended");
         const child = yield* readChild;
@@ -522,10 +550,13 @@ test.skipIf(process.platform !== "linux")(
 
         yield* sweep(
           [
-            sweeper([
-              runFacts({ id: "r1", state: "succeeded" }),
-              runFacts({ id: "r2", state: "running" }),
-            ]),
+            sweeper(
+              [
+                runFacts({ id: "r1", state: "succeeded" }),
+                runFacts({ id: "r2", state: "running" }),
+              ],
+              quick,
+            ),
           ],
           rig.stateDir,
           "host",
@@ -558,6 +589,91 @@ test.skipIf(process.platform !== "linux")(
           yield* endAgentLeftover({ stateDir: rig.stateDir, run: "r1", agent: "impl" }, left),
         ).toBe("kept");
         expect(yield* stillRunning(left)).toBe(true);
+      }),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "an unmarked member of a finished Run's group is kept when core stops listing agents before SIGKILL",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const link = `${rig.stateDir}/core-link.sock`;
+        const childFile = `${rig.stateDir}/unmarked.pid`;
+        yield* fs.symlink((yield* rig.startCore()).socketPath, link);
+        const clear = Arr.join(
+          Arr.flatMap(MARKERS, (name) => ["-u", name]),
+          " ",
+        );
+        yield* marked(agentOf(rig.stateDir, "r1", "impl"), [
+          "bash",
+          "-c",
+          `trap 'rm -f ${link}; exit' TERM; (trap '' TERM; echo $BASHPID > ${childFile}; exec env ${clear} sleep 120) & wait`,
+        ]);
+        const child = yield* appeared(childFile);
+        yield* Effect.addFinalizer(() => signalProcess(child, "SIGKILL"));
+        yield* unmarked(child);
+        const member = { pid: child, started: (yield* startedOf(child)) ?? "" };
+        const swept = agentLeftoversSweeper({
+          stateDir: rig.stateDir,
+          runs: [runFacts({ id: "r1", state: "succeeded" })],
+          sessions: [{ herdr: new Herdr(rig.pluginEnv({ HC_SOCKET: link })) }],
+          ending: quick,
+        });
+
+        yield* sweep([swept], rig.stateDir, "host");
+        expect(yield* stillRunning(member)).toBe(true);
+      }),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a closed agent's leftover that has dropped every marker is kept",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const go = `${rig.stateDir}/exec-now`;
+        const clear = Arr.join(
+          Arr.flatMap(MARKERS, (name) => ["-u", name]),
+          " ",
+        );
+        const left = yield* marked(agentOf(rig.stateDir, "r1", "impl"), [
+          "bash",
+          "-c",
+          `while [ ! -e ${go} ]; do sleep 0.05; done; exec env ${clear} sleep 120`,
+        ]);
+
+        yield* fs.writeFileString(go, "");
+        yield* unmarked(left.pid);
+        expect(
+          yield* endAgentLeftover({ stateDir: rig.stateDir, run: "r1", agent: "impl" }, left),
+        ).toBe("kept");
+        expect(yield* stillRunning(left)).toBe(true);
+      }),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a leftover still alive but no longer eligible at SIGKILL is reported kept, never ended",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const ready = `${rig.stateDir}/ignoring.ready`;
+        const pid = yield* startDetached([
+          "bash",
+          "-c",
+          `trap '' TERM; echo $$ > ${ready}; exec sleep 120`,
+        ]);
+        yield* Effect.addFinalizer(() => signalProcess(pid, "SIGKILL"));
+        yield* appeared(ready);
+        const one = { pid, started: (yield* startedOf(pid)) ?? "", marks: [] };
+        let judged = 0;
+        const judging = Effect.sync(() => (judged++ === 0 ? anyone : nobody));
+
+        expect(yield* endLeftover(one, { ...fast, judging })).toBe("kept");
+        expect(yield* stillRunning(one)).toBe(true);
       }),
     ),
 );

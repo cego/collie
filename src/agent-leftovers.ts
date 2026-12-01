@@ -7,6 +7,7 @@ import {
   bindingsOf,
   boundProcesses,
   groupMembers,
+  groupOf,
   processOf,
   procExecutable,
   psStarts,
@@ -154,24 +155,32 @@ const kill = (target: Proved, name: NodeJS.Signals) =>
   });
 
 // WARNING: a group outlives its leader, so its number names the leftover's group only while no other process holds that pid.
-const membersOf = (one: Proved) =>
-  Effect.map(groupMembers(one.pid), (members) =>
-    Arr.some(members, (member) => member.pid === one.pid && member.started !== one.started)
-      ? []
-      : Arr.filter(members, (member) => member.pid !== one.pid),
-  );
+const membersOf = (one: Proved, leads: boolean) =>
+  leads
+    ? Effect.map(groupMembers(one.pid), (members) =>
+        Arr.some(members, (member) => member.pid === one.pid && member.started !== one.started)
+          ? []
+          : Arr.filter(members, (member) => member.pid !== one.pid),
+      )
+    : Effect.succeed([]);
 
+// WARNING: a member that dropped its markers is judged by the leftover's, never by its own lack of them.
 const targetsOf = <R>(
-  one: Proved,
+  one: MarkedProcess,
+  members: ReadonlyArray<Proved>,
   judging: Effect.Effect<Eligible<R>, never, R>,
   protect: ReadonlyArray<number>,
 ) =>
   Effect.gen(function* () {
     const eligible = yield* judging;
-    const judged = yield* Effect.forEach([one, ...(yield* membersOf(one))], (each) =>
+    const judged = yield* Effect.forEach([one, ...members], (each) =>
       Effect.gen(function* () {
         const now = protect.includes(each.pid) ? null : yield* markedNow(each);
-        return now !== null && (yield* eligible(now)) ? [now] : [];
+        if (now === null) {
+          return [];
+        }
+        const judgedAs = now.marks.length > 0 || each === one ? now : { ...now, marks: one.marks };
+        return (yield* eligible(judgedAs)) ? [now] : [];
       }),
     );
     const returned: ReadonlyArray<Proved> = Arr.flatten(judged);
@@ -190,7 +199,7 @@ const until = <E, R>(attempt: Effect.Effect<boolean, E, R>, within: number, tick
   });
 
 export const endLeftover = Effect.fn("AgentLeftovers.end")(function* <R>(
-  one: Proved,
+  one: MarkedProcess,
   {
     judging,
     grace = 2000,
@@ -206,8 +215,9 @@ export const endLeftover = Effect.fn("AgentLeftovers.end")(function* <R>(
   if (!(yield* stillRunning(one))) {
     return "already gone" satisfies LeftoverEnd;
   }
-  const spared = yield* membersOf(one);
-  const terming = yield* targetsOf(one, judging, protect);
+  const leads = (yield* groupOf(one.pid)) === one.pid;
+  const spared = yield* membersOf(one, leads);
+  const terming = yield* targetsOf(one, spared, judging, protect);
   if (!Arr.some(terming, (each) => each.pid === one.pid)) {
     const returned: LeftoverEnd = (yield* stillRunning(one)) ? "kept" : "already gone";
     return returned;
@@ -219,30 +229,35 @@ export const endLeftover = Effect.fn("AgentLeftovers.end")(function* <R>(
     !Arr.some(spared, (was) => was.pid === member.pid && was.started === member.started) ||
     Arr.some(terming, (was) => was.pid === member.pid);
   const quiet = Effect.gen(function* () {
-    return !(yield* stillRunning(one)) && !Arr.some(yield* membersOf(one), left);
+    return !(yield* stillRunning(one)) && !Arr.some(yield* membersOf(one, leads), left);
   });
   if (yield* until(quiet, grace, tick)) {
     return "ended" satisfies LeftoverEnd;
   }
+  const remaining = Effect.flatMap(membersOf(one, leads), (members) =>
+    targetsOf(one, members, judging, protect),
+  );
   const killing = Effect.gen(function* () {
-    const left = yield* targetsOf(one, judging, protect);
+    const left = yield* remaining;
     yield* Effect.forEach(left, (each) => kill(each, "SIGKILL"), {
       discard: true,
     });
     return left.length === 0;
   });
-  const returned: LeftoverEnd =
-    (yield* until(killing, 1000, tick)) || (yield* targetsOf(one, judging, protect)).length === 0
-      ? "ended"
-      : "still running";
+  const settled = (yield* until(killing, 1000, tick)) || (yield* remaining).length === 0;
+  const returned: LeftoverEnd = !settled
+    ? "still running"
+    : (yield* stillRunning(one))
+      ? "kept"
+      : "ended";
   return returned;
 });
 
 const closedWith: (mark: AgentMark) => Eligible = (mark) => (one) =>
-  Effect.succeed(one.marks.length === 0 || Arr.some(one.marks, (its) => sameMark(its, mark)));
+  Effect.succeed(Arr.some(one.marks, (its) => sameMark(its, mark)));
 
 export const endAgentLeftover = (mark: AgentMark, one: Proved) =>
-  endLeftover(one, { judging: Effect.succeed(closedWith(mark)) });
+  endLeftover({ ...one, marks: [mark] }, { judging: Effect.succeed(closedWith(mark)) });
 
 export const endAgentLeftovers = Effect.fn("AgentLeftovers.endAgent")(function* (mark: AgentMark) {
   const left = Arr.filter(yield* markedProcesses, (one) =>
