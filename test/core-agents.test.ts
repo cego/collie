@@ -4,8 +4,7 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Clock, Effect, Fiber, FileSystem, Layer, Option, Schema } from "effect";
-import type { Duration } from "effect";
+import { Clock, Duration, Effect, Fiber, FileSystem, Layer, Option, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import type * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import type { PlatformServices } from "../src/platform";
@@ -18,7 +17,7 @@ import { hostLockOf } from "../src/lock";
 import { agentName } from "../src/naming";
 import { Rig } from "./support/recorder";
 import type { Call } from "./support/recorder";
-import { Herdr } from "../src/herdr";
+import { CoreAnswerDeadline, Herdr } from "../src/herdr";
 import { fastForward, runEffect as runLive } from "./support/effect";
 import { asRun, enveloped } from "./support/enveloped";
 import { forgeHttpOnPath } from "./support/forge";
@@ -553,7 +552,7 @@ const sentOnce = (
   core: FakeHc,
   stall: boolean,
   silence: () => () => void,
-  silentFor: Duration.Input = 0,
+  deadline: Duration.Duration = Duration.minutes(2),
 ) =>
   Effect.gen(function* () {
     yield* quietConfig;
@@ -563,9 +562,10 @@ const sentOnce = (
     }
     const release = silence();
     const running = yield* Effect.forkChild(
-      session(work.execute({ runId: "r1", input: {} }).pipe(Effect.result), coreOnly(core)),
+      session(work.execute({ runId: "r1", input: {} }).pipe(Effect.result), coreOnly(core)).pipe(
+        Effect.provideService(CoreAnswerDeadline, deadline),
+      ),
     );
-    yield* Effect.sleep(silentFor);
     const lines = yield* until(
       () => deliveredTo(dir, "r1"),
       (found) => Arr.some(found, (delivery) => delivery.state !== "reserved"),
@@ -596,7 +596,9 @@ test("a send a connected core stays silent on is unknown after its deadline and 
   runEffect(
     Effect.gen(function* () {
       const core = yield* rig.startCore();
-      expect(yield* sentOnce(core, false, () => core.hold("terminal.send"), "2 minutes")).toEqual({
+      expect(
+        yield* sentOnce(core, false, () => core.hold("terminal.send"), Duration.seconds(1)),
+      ).toEqual({
         states: ["unknown"],
         sends: 1,
       });
@@ -623,7 +625,9 @@ test("an Enter a connected core stays silent on is unknown after its deadline, n
   runEffect(
     Effect.gen(function* () {
       const core = yield* rig.startCore();
-      expect(yield* sentOnce(core, true, () => core.hold("terminal.keys"), "2 minutes")).toEqual({
+      expect(
+        yield* sentOnce(core, true, () => core.hold("terminal.keys"), Duration.seconds(1)),
+      ).toEqual({
         states: ["unknown"],
         sends: 1,
       });
