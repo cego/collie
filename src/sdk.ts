@@ -979,6 +979,8 @@ export interface HostApi {
     readonly source?: { readonly value: string; readonly kind: string };
     /** The branch a new merge request targets, where it is not the default branch. */
     readonly onto?: string | undefined;
+    /** The branch whose merge request is read, where not the one the checkout is on. */
+    readonly branch?: string | undefined;
   }) => Effect.Effect<MrReady>;
   readonly publish: (options: {
     readonly runId: string;

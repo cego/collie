@@ -1123,6 +1123,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly source?: { readonly value: string; readonly kind: string };
       /** The branch a new merge request targets, where it is not the default branch. */
       readonly onto?: string | undefined;
+      readonly branch?: string | undefined;
     }) => Effect.Effect<MrReady>;
     readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined; readonly head?: string | undefined; readonly branch?: string | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
     /**
@@ -5868,7 +5869,7 @@ export const hostLayer: (options: {
             Effect.gen(function* () {
               const place = yield* host.place(asked.runId);
               const cwd = place.cwd;
-              const ready = yield* host.mr({ cwd, onto: asked.onto });
+              const ready = yield* host.mr({ cwd, onto: asked.onto, branch: asked.branch });
               const fail = (reason: string) => new WorkflowError({ reason });
               if (asked.skipCi && !asked.pushOnly) {
                 return yield* fail("--skip-ci requires --push-only");
@@ -5983,7 +5984,7 @@ export const hostLayer: (options: {
                   "push",
                   ...(asked.head === undefined
                     ? ["-u", "origin", "HEAD"]
-                    : ["origin", `${asked.head}:refs/heads/${branch}`]),
+                    : ["origin", `${asked.head}^{commit}:refs/heads/${branch}`]),
                   ...(asked.skipCi && here.forge.name === "gitlab" ? ["-o", "ci.skip"] : []),
                 ],
                 cwd,

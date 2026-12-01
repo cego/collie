@@ -492,7 +492,7 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
   const pushOf = (cwd: string) =>
     Effect.map(
       exec(["git", "rev-parse", "HEAD"], { cwd }),
-      (read) => `push origin ${Str.trim(read.stdout)}:refs/heads/fix/cache`,
+      (read) => `push origin ${Str.trim(read.stdout)}^{commit}:refs/heads/fix/cache`,
     );
 
   const projectOn = Effect.fn("receiptScope.projectOn")(function* (dir: string, forge: string) {
@@ -701,7 +701,7 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
           const moved = yield* exec(["git", "rev-parse", "HEAD"], { cwd: world.project });
           expect(Str.trim(moved.stdout)).not.toBe(asked);
           expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
-            `push origin ${asked}:refs/heads/fix/cache -o ci.skip\n`,
+            `push origin ${asked}^{commit}:refs/heads/fix/cache -o ci.skip\n`,
           );
           const again = yield* push();
           expect(again.envelope).toMatchObject({ ok: false, error: { code: "invalid_input" } });
@@ -796,6 +796,74 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
           expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
             `${yield* pushOf(world.project)} -o ci.skip\n`,
           );
+        }),
+      ["plain.workflow.ts"],
+    ));
+
+  test("a push sends its pinned commit though a branch is named for it", () =>
+    proves(
+      "collie-receipt-scope-namesake-",
+      (world) =>
+        Effect.gen(function* () {
+          yield* projectOn(world.project, "its own branch");
+          const head = Str.trim(
+            (yield* exec(["git", "rev-parse", "HEAD"], { cwd: world.project })).stdout,
+          );
+          yield* commit(world.project, ["branch", head, "HEAD~1"]);
+          const remote = `${world.home}/remote.git`;
+          yield* exec(["git", "init", "-q", "--bare", remote], { cwd: world.home });
+          yield* commit(remote, ["config", "receive.advertisePushOptions", "true"]);
+          const setup = yield* published(
+            world,
+            `${world.home}/description.md`,
+            {},
+            `shift 2; '${Bun.which("git")}' push '${remote}' "$@" || exit 1`,
+          );
+          const runA = yield* started(world, { workflow: "plain", env: setup.env() });
+          const pushed = yield* collie(
+            world,
+            ["run", "publish", runA, "--push-only", "--skip-ci", "--request-id", "push-namesake"],
+            setup.env(),
+          );
+          expect(pushed.envelope).toMatchObject({ ok: true, data: { pushed: true } });
+          const landed = yield* exec(["git", "rev-parse", "refs/heads/fix/cache"], { cwd: remote });
+          expect(Str.trim(landed.stdout)).toBe(head);
+        }),
+      ["plain.workflow.ts"],
+    ));
+
+  test("a tagged branch's merge request that merges itself still stops a publish", () =>
+    proves(
+      "collie-receipt-scope-tagged-mr-",
+      (world) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* projectOn(world.project, "its own branch");
+          yield* commit(world.project, ["tag", "fix/cache"]);
+          const setup = yield* published(world, `${world.home}/description.md`, {});
+          const runA = yield* started(world, { workflow: "plain", env: setup.env() });
+          yield* setup.fake.set({
+            ...(yield* setup.fake.model()),
+            mrs: [
+              {
+                project: PROJECT.gitlab,
+                iid: "7",
+                state: "open",
+                sourceBranch: "fix/cache",
+                autoMerge: true,
+              },
+            ],
+          });
+          const pushed = yield* collie(
+            world,
+            ["run", "publish", runA, "--push-only", "--skip-ci", "--request-id", "push-tagged-mr"],
+            setup.env(),
+          );
+          expect(pushed.envelope).toMatchObject({
+            ok: false,
+            error: { message: expect.stringContaining("merges automatically") },
+          });
+          expect(yield* fs.exists(`${world.home}/pushes`)).toBe(false);
         }),
       ["plain.workflow.ts"],
     ));

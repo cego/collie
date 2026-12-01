@@ -104,7 +104,7 @@ test.each(["github", "gitlab"] as const)(
               .exitCode,
           ).toBe(0);
           const full = Str.trim((yield* git(["rev-parse", "HEAD"])).stdout);
-          const pinned = `push origin ${full}:refs/heads/fix/cache`;
+          const pinned = `push origin ${full}^{commit}:refs/heads/fix/cache`;
           const earlyPushed = yield* push("early-clean");
           expect(earlyPushed.envelope).toMatchObject({ ok: true, data: { pushed: true } });
           expect((yield* push("early-clean")).envelope).toEqual(earlyPushed.envelope);
