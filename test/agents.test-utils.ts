@@ -4347,7 +4347,16 @@ export const register = (share: number) => {
     readonly registerCommand: () => void;
   }
 
-  const stopsOnError = (agent: string, error: string, after = "Your task for this step") =>
+  const stopsOnError = (
+    agent: string,
+    errors: string | ReadonlyArray<string>,
+    after = "Your task for this step",
+    {
+      session = "one",
+      settles = true,
+      apart = 1,
+    }: { readonly session?: string; readonly settles?: boolean; readonly apart?: number } = {},
+  ) =>
     Effect.gen(function* () {
       while (!(yield* prompted(after))) {
         yield* TestClock.withLive(Effect.sleep("10 millis"));
@@ -4369,16 +4378,22 @@ export const register = (share: number) => {
         registerCommand: () => {},
       });
       const ctx: PiContext = {
-        sessionManager: { getSessionFile: () => "/home/mk/.pi/sessions/one.jsonl" },
+        sessionManager: { getSessionFile: () => `/home/mk/.pi/sessions/${session}.jsonl` },
         getContextUsage: () => ({ tokens: 1 }),
       };
       // WARNING: the extension stamps wall time, which this Run's fast clock runs ahead of.
-      setSystemTime(yield* Clock.currentTimeMillis);
+      const now = yield* Clock.currentTimeMillis;
       try {
-        handlers.get("turn_end")!({ message: { stopReason: "error", errorMessage: error } }, ctx);
-        handlers.get("agent_settled")!({ aborted: false }, ctx);
+        for (const [index, error] of Arr.ensure(errors).entries()) {
+          setSystemTime(now + index * apart);
+          handlers.get("turn_end")!({ message: { stopReason: "error", errorMessage: error } }, ctx);
+          handlers.get("agent_settled")!({ aborted: false }, ctx);
+        }
       } finally {
         setSystemTime();
+      }
+      if (settles) {
+        yield* core.report(agent, "idle");
       }
     }).pipe(Effect.orDie);
 
@@ -4405,6 +4420,7 @@ export const register = (share: number) => {
             expect(sent).toHaveLength(1);
             expect(sent[0]).toContain(FILTERED);
             expect(sent[0]).toContain(`OUTPUT_PATH: ${outputPath("r1")}`);
+            expect(yield* reminders).toHaveLength(0);
             expect(yield* isSet(PARKED, "r1")).toBe(false);
           }),
           piOver,
@@ -4412,36 +4428,70 @@ export const register = (share: number) => {
       }),
     ));
 
-  test("a turn its harness will not retry after its carry-on parks the Run as output-absent, quoting the harness", () =>
+  test("a turn its harness will not retry after its carry-on parks the Run as output-absent, quoting the harness, and is not reminded", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const midTurn = { writes: [], output: null, status: "working" };
+        yield* rig.queueOutputs([midTurn, midTurn]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* until(prompted(CARRY_ON));
+            yield* spend(1000);
+            yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON);
+            yield* until(parkedSays(FILTERED));
+            yield* spend(30_000);
+            expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("output-absent");
+            const why = yield* controlOf(PARKED, "r1");
+            expect(why).toContain(FILTERED);
+            expect(why).toContain("after it was told to carry on");
+            expect(why).toContain("pi/openai-codex/gpt-5.5");
+            expect(why).toContain(outputPath("r1"));
+            expect(why).not.toContain("minutes idle");
+            expect(yield* carryOns).toHaveLength(1);
+            expect(yield* reminders).toHaveLength(0);
+          }),
+          { ...piOver, herdr: new Herdr(rig.pluginEnv()) },
+        );
+      }),
+    ));
+
+  test("two stops logged before the carry-on goes out get one carry-on and no park", () =>
     runEffect(
       Effect.gen(function* () {
         yield* rig.queueOutputs([null]);
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
-            yield* stopsOnError(agentFor("r1"), EXPIRED);
-            yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON);
-            yield* until(parkedSays(FILTERED));
-            expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("output-absent");
-            const why = yield* controlOf(PARKED, "r1");
-            expect(why).toContain("after it was told to carry on");
-            expect(why).toContain("pi/openai-codex/gpt-5.5");
-            expect(why).toContain(outputPath("r1"));
-            expect(why).not.toContain("minutes idle");
+            yield* stopsOnError(agentFor("r1"), [EXPIRED, FILTERED]);
+            yield* until(prompted(CARRY_ON));
+            yield* spend(5000);
             expect(yield* carryOns).toHaveLength(1);
+            expect(yield* isSet(PARKED, "r1")).toBe(false);
           }),
           piOver,
         );
       }),
     ));
 
-  class RefusesCarryOn extends Herdr {
-    override agentPrompt(target: string, text: string) {
-      return pipe(text, Str.includes(CARRY_ON))
-        ? Effect.fail(new HerdrError({ message: "herdr went away mid-prompt", detail: "" }))
-        : super.agentPrompt(target, text);
-    }
-  }
+  test("each of two stops in the same millisecond after the carry-on is seen, the later one quoted", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([null]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* stopsOnError(agentFor("r1"), FILTERED);
+            yield* stopsOnError(agentFor("r1"), [FILTERED, EXPIRED], CARRY_ON, { apart: 0 });
+            yield* until(parkedSays(EXPIRED));
+            expect(yield* controlOf(PARKED, "r1")).toContain("after it was told to carry on");
+            expect(yield* carryOns).toHaveLength(1);
+          }),
+          piOver,
+        );
+      }),
+    ));
 
   test("a carry-on that cannot be delivered parks the Run at once, saying why it could not", () =>
     runEffect(
@@ -4450,29 +4500,24 @@ export const register = (share: number) => {
         yield* session(
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* until(prompted("Your task for this step"));
+            yield* spend(1000);
+            core.refuse("terminal.send", "unreachable", "core is down");
             yield* stopsOnError(agentFor("r1"), FILTERED);
             yield* until(parkedSays(FILTERED));
             expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("output-absent");
-            expect(yield* controlOf(PARKED, "r1")).toContain("could not be told to carry on");
-            expect(yield* carryOns).toHaveLength(0);
+            const why = yield* controlOf(PARKED, "r1");
+            expect(why).toContain("could not be told to carry on");
+            expect(why).toContain("core is down");
           }),
-          { ...piOver, herdr: new RefusesCarryOn(rig.pluginEnv()) },
+          piOver,
         );
       }),
     ));
 
-  class Waking extends Herdr {
-    status: "working" | "unknown" | null = null;
-    override agentStatus(target: string) {
-      const status = this.status;
-      return status === null ? super.agentStatus(target) : Effect.succeed(status);
-    }
-  }
-
   test("a Run parked on a harness stop is unparked when its agent's next turn starts, and parks again on the next stop", () =>
     runEffect(
       Effect.gen(function* () {
-        const herdr = new Waking(rig.pluginEnv());
         yield* rig.queueOutputs([null]);
         yield* session(
           Effect.gen(function* () {
@@ -4480,19 +4525,70 @@ export const register = (share: number) => {
             yield* stopsOnError(agentFor("r1"), EXPIRED);
             yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON);
             yield* until(parked("r1"));
-            herdr.status = "unknown";
             yield* spend(3000);
             expect(yield* isSet(PARKED, "r1")).toBe(true);
-            herdr.status = "working";
+            yield* core.report(agentFor("r1"), "working");
             yield* until(Effect.map(parked("r1"), (still) => !still));
             expect(yield* read(outputPath("r1"))).toBe("");
-            herdr.status = "unknown";
             yield* stopsOnError(agentFor("r1"), EXPIRED, CARRY_ON);
             yield* until(parkedSays(EXPIRED));
             expect(yield* carryOns).toHaveLength(1);
           }),
-          { ...piOver, herdr },
+          piOver,
         );
+      }),
+    ));
+
+  test("a Run parked on a harness stop is unparked when core already reports the next turn at its first look", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([null]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* until(prompted(CARRY_ON));
+            yield* spend(1000);
+            yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON, { settles: false });
+            yield* core.report(agentFor("r1"), "working");
+            yield* until(
+              Effect.map(halts("r1"), (parks) =>
+                Arr.some(parks, (park) => pipe(park.note ?? "", Str.includes(FILTERED))),
+              ),
+            );
+            yield* until(Effect.map(parked("r1"), (still) => !still));
+          }),
+          piOver,
+        );
+      }),
+    ));
+
+  test("a replay whose telemetry now binds a later pi session sends no second carry-on, and parks on the stop after it", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* rig.queueOutputs([null]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* until(prompted(CARRY_ON));
+          }),
+          piOver,
+        );
+        yield* stopsOnError(agentFor("r1"), FILTERED, CARRY_ON, { session: "two" });
+        const result = yield* session(
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(started("r1"));
+            yield* until(parkedSays(FILTERED));
+            expect(yield* controlOf(PARKED, "r1")).toContain("after it was told to carry on");
+            yield* fs.writeFileString(outputPath("r1"), `{"verdict":"clean","note":"carried on"}`);
+            return yield* Fiber.join(fiber);
+          }),
+          piOver,
+        );
+        expect(result._tag === "Success" && result.success.note).toBe("carried on");
+        expect(yield* carryOns).toHaveLength(1);
       }),
     ));
 

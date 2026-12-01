@@ -398,9 +398,10 @@ const verdict =
   the harness reports that it stopped the turn (a content-filter refusal, an expired login, an
   API error it gives up on), Collie sends the agent one carry-on naming that error, and keeps
   collecting. Only a stop after the carry-on parks the Run as `output-absent`, quoting the
-  harness; a carry-on that cannot be delivered parks it at once. The park clears by itself
-  when core next reports the agent `working`, and a further stop parks it again. A restart
-  sends no second carry-on for the same stop.
+  harness; a carry-on that cannot be delivered parks it at once. A turn that ended on such a
+  stop gets no Output reminder. The park clears by itself when core next reports the agent
+  `working`, and a further stop parks it again. A restart sends no second carry-on for the
+  same collection, however the harness's log has changed since.
 - **`cwd` is where the host placed the Run** unless you name another checkout.
 - **`role`** defaults to the operation's name. The role is injected as a persona, and where
   `personas/<role>.md` exists in the project, on this machine or in the installation, that
