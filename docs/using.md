@@ -3004,16 +3004,20 @@ With the setting on, each merge-watch round also lists your GitLab review reques
 Each starts a Follow-through, except for merge requests you authored. Starting the same
 merge request by hand returns that Run.
 
-Paired Machines share your GitLab login, so only one of them lists and takes review
-requests: the one **Machine that takes review requests** (`review.intake_machine`) names by
-its host name, matched on the first label (`vm-mk` is `vm-mk.example.com`), or, when the
-setting is empty, the same one of them on every Machine. If the name is no Machine's host
-name, no review request starts, and each other Machine says so once in News. Before
-starting, the intake Machine asks every paired Machine that is up whether it already started
-that review and which Machine its setting names; if one did, names another or cannot answer,
-it waits for a later round. While the intake Machine is away the others list nothing and say
-once in News that review requests wait for it. A review never moves to another Machine, since
-that Machine could not see that the away one had already started it.
+Paired Machines may use the same GitLab account, so only one of them takes review requests:
+the Machine whose host name **Machine that takes review requests** (`review.intake_machine`)
+gives, matched on the whole name first and then on its first label (`vm-mk` is
+`vm-mk.example.com`; where two share a first label, the first of them by name). When the
+setting is empty or names no Machine, it is the first of your paired Machines by host name.
+Every Machine works this out the same way once it has heard from every paired Machine, so
+a Machine newly paired while another is away waits until that one has been up once.
+
+The intake Machine asks every paired Machine that is up whether it already started a review
+and which Machine its setting names; if one did, names another or cannot answer, it waits
+for a later round. When the setting moves to another Machine, that Machine starts nothing
+until every paired Machine has been up and agrees, since one that is away may have started
+a review it cannot see. While the intake Machine is away the others start nothing: each
+names in its News, once per review request, the request that waits and why.
 
 Pairing does not share logins: sign in to GitLab on the intake Machine itself, or its
 review requests wait unseen. `collie doctor` there shows whether it is signed in.

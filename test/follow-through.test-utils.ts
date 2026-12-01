@@ -289,15 +289,21 @@ export const register = (share: number) => {
       Effect.orDie,
     );
 
-  const vm = { installation: "a", host: "vm-mk.cegohost.dk" };
-  const laptop = { installation: "b", host: "mk-laptop" };
+  const vm = { installation: "b", host: "vm-mk.cegohost.dk" };
+  const laptop = { installation: "a", host: "mk-laptop" };
   const peer = (installation: string, name: string, state: "live" | "away" = "live") => ({
     installation,
     name,
     state,
-    since: state === "away" ? "2026-12-01T10:00:00.000Z" : null,
+    since: state === "away" ? `2026-12-01T10:0${name.length}:00.000Z` : null,
   });
   const answering = (answer: () => Effect.Effect<IntakeAnswer, HostRefused>) => () => answer();
+  const notices = Effect.gen(function* () {
+    const news = yield* newsPath(host.dir(), yield* machineHerd(host.env()));
+    return Arr.filterMap(yield* readNews(news), (line) =>
+      line.kind === "item" && line.text !== "filler" ? Result.succeed(line.text) : Result.failVoid,
+    );
+  });
 
   test("two paired Machines given one review request start one review, on the intake Machine", () =>
     host.runEffect(
@@ -315,8 +321,10 @@ export const register = (share: number) => {
             yield* loaded;
             const round = other.reviewRound({
               me: laptop,
-              peers: Effect.succeed([peer("a", "vm")]),
-              ask: answering(() => Effect.succeed({ claimed: false, named: "vm-mk" })),
+              peers: Effect.succeed([peer("b", "vm")]),
+              ask: answering(() =>
+                Effect.succeed({ claimed: false, named: "vm-mk", host: vm.host }),
+              ),
             });
             yield* round;
             yield* round;
@@ -330,8 +338,10 @@ export const register = (share: number) => {
             yield* loaded;
             const round = host.reviewRound({
               me: vm,
-              peers: Effect.succeed([peer("b", "laptop")]),
-              ask: answering(() => Effect.succeed({ claimed: false, named: "vm-mk" })),
+              peers: Effect.succeed([peer("a", "laptop")]),
+              ask: answering(() =>
+                Effect.succeed({ claimed: false, named: "vm-mk", host: laptop.host }),
+              ),
             });
             yield* round;
             yield* round;
@@ -359,16 +369,16 @@ export const register = (share: number) => {
             yield* loaded;
             const round = host.reviewRound({
               me: vm,
-              peers: Effect.succeed([peer("b", "laptop")]),
+              peers: Effect.succeed([peer("a", "laptop")]),
               ask: answering(() => answer),
             });
             yield* round;
-            answer = Effect.succeed({ claimed: true, named: "vm-mk" });
+            answer = Effect.succeed({ claimed: true, named: "vm-mk", host: laptop.host });
             yield* round;
-            answer = Effect.succeed({ claimed: false, named: "" });
+            answer = Effect.succeed({ claimed: false, named: "", host: laptop.host });
             yield* round;
             expect(yield* runsHere).toEqual([]);
-            answer = Effect.succeed({ claimed: false, named: "vm-mk" });
+            answer = Effect.succeed({ claimed: false, named: "vm-mk", host: laptop.host });
             yield* round;
             const views = yield* runsHere;
             expect(Arr.map(views, (view) => view.input)).toEqual([{ target: `mr:${KEY}` }]);
@@ -377,7 +387,7 @@ export const register = (share: number) => {
       }),
     ));
 
-  test("while the intake Machine is away the others list nothing and say so once, however much News follows", () =>
+  test("while the intake Machine is away another names each waiting request once, however often the link drops", () =>
     host.runEffect(
       Effect.gen(function* () {
         yield* repository;
@@ -389,56 +399,78 @@ export const register = (share: number) => {
           forge,
           Effect.gen(function* () {
             yield* loaded;
-            const round = host.reviewRound({
+            const away = (name: string) =>
+              host.reviewRound({
+                me: laptop,
+                peers: Effect.succeed([peer("b", name, "away")]),
+                ask: answering(() => Effect.fail(new HostRefused({ reason: "away" }))),
+              });
+            yield* host.reviewRound({
               me: laptop,
-              peers: Effect.succeed([peer("a", "vm-mk", "away")]),
-              ask: answering(() => Effect.fail(new HostRefused({ reason: "away" }))),
-            });
-            const news = yield* newsPath(host.dir(), yield* machineHerd(host.env()));
-            const notices = Effect.map(readNews(news), (lines) =>
-              Arr.filterMap(lines, (line) =>
-                line.kind === "item" && line.text !== "filler"
-                  ? Result.succeed(line.text)
-                  : Result.failVoid,
+              peers: Effect.succeed([peer("b", "vm")]),
+              ask: answering(() =>
+                Effect.succeed({ claimed: false, named: "vm-mk", host: vm.host }),
               ),
-            );
-            yield* round;
-            yield* round;
-            expect(yield* notices).toEqual([
-              "vm-mk takes your GitLab review requests and is away: they start there when it is back.",
-            ]);
+            });
+            expect(listings(forge)).toEqual([]);
+            yield* away("vm");
+            yield* away("vm-mk");
+            const said = yield* notices;
+            expect(said).toHaveLength(1);
+            expect(said[0]).toContain("merge_requests/7");
+            expect(said[0]).toContain("takes your GitLab review requests and is away");
+            const news = yield* newsPath(host.dir(), yield* machineHerd(host.env()));
             for (const n of Arr.range(1, 201)) {
               yield* appendNews(news, { key: `filler:${n}`, run: "", text: "filler" });
             }
-            yield* round;
+            yield* away("vm");
             expect(yield* notices).toEqual([]);
-            expect(listings(forge)).toEqual([]);
             expect(yield* runsHere).toEqual([]);
           }),
         );
       }),
     ));
 
-  test("a Machine that is not the named intake Machine says once which one takes review requests", () =>
+  test("a Machine named the intake Machine while the last one is away waits for it, then starts only what it did not", () =>
     host.runEffect(
       Effect.gen(function* () {
         yield* repository;
+        yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
+        const head = yield* pushed("review this");
         yield* intakeOn("vm-mk");
+        yield* rig.queueOutputs([review([F1])]);
+        let answer: Effect.Effect<IntakeAnswer, HostRefused> = Effect.succeed({
+          claimed: false,
+          named: "vm-mk",
+          host: vm.host,
+        });
+        let state: "live" | "away" = "live";
         yield* host.session(
-          yield* host.gitlab(requesting(yield* pushed("review this"))),
+          yield* host.gitlab(requesting(head)),
           Effect.gen(function* () {
+            yield* loaded;
             const round = host.reviewRound({
               me: laptop,
-              peers: Effect.succeed([peer("a", "vm", "away")]),
-              ask: answering(() => Effect.fail(new HostRefused({ reason: "away" }))),
+              peers: Effect.sync(() => [peer("b", "vm", state)]),
+              ask: answering(() => answer),
             });
             yield* round;
+            state = "away";
+            answer = Effect.fail(new HostRefused({ reason: "away" }));
+            yield* intakeOn("mk-laptop");
             yield* round;
-            const news = yield* newsPath(host.dir(), yield* machineHerd(host.env()));
-            const notices = Arr.filter(yield* readNews(news), (line) => line.kind === "item");
-            expect(Arr.map(notices, (line) => line.text)).toEqual([
-              "review.intake_machine names vm-mk: GitLab review requests start only on the Machine whose host name is vm-mk, and none is paired here by that name.",
-            ]);
+            expect(yield* runsHere).toEqual([]);
+            const said = yield* notices;
+            expect(said).toHaveLength(1);
+            expect(said[0]).toContain("merge_requests/7");
+            state = "live";
+            answer = Effect.succeed({ claimed: true, named: "mk-laptop", host: vm.host });
+            yield* round;
+            expect(yield* runsHere).toEqual([]);
+            answer = Effect.succeed({ claimed: false, named: "mk-laptop", host: vm.host });
+            yield* round;
+            const views = yield* runsHere;
+            expect(Arr.map(views, (view) => view.input)).toEqual([{ target: `mr:${KEY}` }]);
           }),
         );
       }),

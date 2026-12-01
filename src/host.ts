@@ -3198,6 +3198,7 @@ export const frontDoorHandlers = (
           Effect.all({
             claimed: shared.requested.claimed(claim),
             named: intakeNamed(env.userDir),
+            host: Effect.succeed(machineName()),
           }).pipe(Effect.provideContext(bun)),
         settings: () =>
           sharedSettings(env.userDir).pipe(

@@ -1741,7 +1741,7 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   Rpc.make("reviewIntake", {
     payload: { claim: Schema.String },
-    success: Schema.Struct({ claimed: Schema.Boolean, named: Schema.String }),
+    success: Schema.Struct({ claimed: Schema.Boolean, named: Schema.String, host: Schema.String }),
     error: HostRefused,
   }),
   Rpc.make("claimedInHelle", {
