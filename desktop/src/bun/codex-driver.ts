@@ -91,6 +91,7 @@ const appServer = Effect.fnUntraced(function* (
   const heard = yield* Queue.unbounded<Heard, CodexError | Cause.Done>();
   const pending = new Map<number, Deferred.Deferred<Schema.Json, CodexError>>();
   let next = 0;
+  let ended: CodexError | undefined;
   const send = (message: JsonObject) =>
     Effect.tryPromise(() => Promise.resolve(child.stdin.write(`${encodeLine(message)}\n`))).pipe(
       Effect.andThen(Effect.tryPromise(() => Promise.resolve(child.stdin.flush()))),
@@ -127,6 +128,7 @@ const appServer = Effect.fnUntraced(function* (
         const why = new CodexError({
           message: Str.trim(yield* Fiber.join(said)) || `Codex ended its session (exit ${code}).`,
         });
+        ended = why;
         for (const waiting of pending.values()) {
           yield* Deferred.fail(waiting, why);
         }
@@ -138,6 +140,9 @@ const appServer = Effect.fnUntraced(function* (
   );
   const call = (method: string, params?: JsonObject) =>
     Effect.gen(function* () {
+      if (ended !== undefined) {
+        return yield* ended;
+      }
       const id = ++next;
       const answered = yield* Deferred.make<Schema.Json, CodexError>();
       pending.set(id, answered);
@@ -830,6 +835,9 @@ export const codexDriver: (
             }),
           ),
           Effect.catch(({ message }) => Queue.fail(output, message)),
+          Effect.ensuring(
+            Effect.forEach(startups.values(), (startup) => Deferred.succeed(startup, undefined)),
+          ),
         );
       const connect = Effect.gen(function* () {
         if (command === null) {

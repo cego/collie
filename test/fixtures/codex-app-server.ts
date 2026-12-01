@@ -121,6 +121,10 @@ const startup = async (threadId: string) => {
     if (name === server) {
       continue;
     }
+    if (childEnv().FAKE_CODEX_EXIT_IN_STARTUP === "1") {
+      process.stderr.write("codex: exited while its servers were starting\n");
+      process.exit(3);
+    }
     try {
       await (await connected(name)).close();
       runtime.set(name, "connected");

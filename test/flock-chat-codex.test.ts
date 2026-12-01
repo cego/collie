@@ -458,6 +458,30 @@ test("A Codex that exits ends the session with what it said", () =>
     }),
   ));
 
+let stalled: IssueServers["stalled"] = { url: "", release: () => undefined };
+const slowServer = (issues: IssueServers) => {
+  stalled = issues.stalled;
+  const servers: UserMcpServers = { slow: { type: "http", url: issues.stalled.url } };
+  return servers;
+};
+
+test("A Codex that exits while its servers are starting lets the waiting message go and ends the session with what it said", () =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        Bun.env.FAKE_CODEX_EXIT_IN_STARTUP = "1";
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => delete Bun.env.FAKE_CODEX_EXIT_IN_STARTUP),
+        );
+        const session = yield* driver.open("codex-exit-starting", "default", null);
+        yield* Effect.addFinalizer(() => session.close);
+        yield* session.offer("hello");
+        const ended = yield* session.events.pipe(Stream.runDrain, Effect.flip);
+        expect(String(ended)).toBe("codex: exited while its servers were starting");
+      }),
+    { servers: slowServer },
+  ));
+
 test("Without codex on PATH the driver is not installed", () =>
   withCodex((_, context) =>
     Effect.gen(function* () {
@@ -720,13 +744,6 @@ test.each([
       },
     ),
 );
-
-let stalled: IssueServers["stalled"] = { url: "", release: () => undefined };
-const slowServer = (issues: IssueServers) => {
-  stalled = issues.stalled;
-  const servers: UserMcpServers = { slow: { type: "http", url: issues.stalled.url } };
-  return servers;
-};
 
 test("An interrupt while a message waits for its servers ends the turn, and the message never reaches Codex", () =>
   withCodex(
