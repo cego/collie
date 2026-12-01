@@ -435,9 +435,11 @@ export interface AgentsApi {
   ) => Effect.Effect<
     { readonly sentAt: number; readonly already: boolean } | { readonly refused: string }
   >;
-  readonly turn: (
-    launched: Launched,
-  ) => Effect.Effect<{ readonly working: boolean; readonly turn: number } | null>;
+  readonly turn: (launched: Launched) => Effect.Effect<{
+    readonly working: boolean;
+    readonly turn: number;
+    readonly since: number | null;
+  } | null>;
   // WARNING: retire parks the Run unless the pane is gone.
   readonly retire: (
     launched: Launched,
@@ -873,10 +875,14 @@ export const agentWork: <
         yield* Effect.sleep(Duration.millis(agents.pollMs * 3));
         return yield* held;
       });
-    const latestTurn = (on: Launched) =>
-      Effect.map(agents.turn(on), (now) =>
-        now === null ? null : now.working ? now.turn : now.turn - 1,
-      );
+    const turnOf = (on: Launched, stop: { readonly at: number }) =>
+      Effect.map(agents.turn(on), (now) => {
+        if (now === null) {
+          return null;
+        }
+        const stillTheStoppedTurn = now.working && (now.since === null || now.since < stop.at);
+        return stillTheStoppedTurn ? now.turn : now.turn - 1;
+      });
     const untilTurnAfter = (on: Launched, stopped: number | null) =>
       Effect.gen(function* () {
         for (;;) {
@@ -892,24 +898,27 @@ export const agentWork: <
     const parksOnStop = (on: Launched, watch: StopWatch) =>
       Effect.gen(function* () {
         const first = yield* stopAfter(on, watch);
-        let stoppedTurn = yield* latestTurn(on);
         const carried = yield* agents.carryOn(on, first.why, watch.collection);
-        let why: string | null = null;
+        let parkOn: { readonly stop: { readonly at: number }; readonly why: string } | null = null;
         if ("refused" in carried) {
-          why = `${on.agent} stopped before writing ${output}, and could not be told to carry on (${carried.refused}): ${harnessSaid(on, first.why)}`;
+          parkOn = {
+            stop: first,
+            why: `${on.agent} stopped before writing ${output}, and could not be told to carry on (${carried.refused}): ${harnessSaid(on, first.why)}`,
+          };
         } else {
-          if (carried.already || carried.sentAt > watch.at) {
+          if (carried.already ? watch.at !== carried.sentAt : carried.sentAt > watch.at) {
             watch.at = carried.sentAt;
             watch.skip = 0;
           }
-          stoppedTurn = yield* latestTurn(on);
           watch.held = false;
         }
         for (;;) {
-          if (why === null) {
-            why = stoppedAgain(on, (yield* stopAfter(on, watch)).why);
+          if (parkOn === null) {
+            const stop = yield* stopAfter(on, watch);
+            parkOn = { stop, why: stoppedAgain(on, stop.why) };
           }
-          yield* host.parked(runId, why, "output-absent");
+          yield* host.parked(runId, parkOn.why, "output-absent");
+          const stoppedTurn = yield* turnOf(on, parkOn.stop);
           const next = yield* Effect.raceFirst(
             untilTurnAfter(on, stoppedTurn).pipe(Effect.as(null)),
             stopAfter(on, watch),
@@ -917,10 +926,9 @@ export const agentWork: <
           if (next === null) {
             watch.held = false;
             yield* host.parked(runId, null);
-            stoppedTurn = yield* latestTurn(on);
-            why = null;
+            parkOn = null;
           } else {
-            why = stoppedAgain(on, next.why);
+            parkOn = { stop: next, why: stoppedAgain(on, next.why) };
           }
         }
       });
@@ -5041,7 +5049,11 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     turn: (launched) =>
       under(
         host.herdr.agentTurn(launched.agent).pipe(
-          Effect.map((now) => ({ working: now.status === "working", turn: now.turn })),
+          Effect.map((now) => ({
+            working: now.status === "working",
+            turn: now.turn,
+            since: now.since,
+          })),
           Effect.orElseSucceed(() => null),
         ),
       ),

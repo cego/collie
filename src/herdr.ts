@@ -371,10 +371,15 @@ export class Herdr {
   }
 
   agentTurn(target: string) {
-    return Effect.map(this.liveTerminal(target), (terminal) => ({
-      status: coreStatus(terminal),
-      turn: terminal.turn ?? 0,
-    }));
+    return Effect.flatMap(this.liveTerminal(target), (live) =>
+      this.onCore((socket) => coreCall(socket, "terminal.get", { terminal: live.address })).pipe(
+        Effect.map((terminal) => ({
+          status: coreStatus(terminal),
+          turn: terminal.turn ?? 0,
+          since: terminal.status_ms ?? null,
+        })),
+      ),
+    );
   }
 
   terminalRoot(address: string) {

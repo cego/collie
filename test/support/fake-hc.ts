@@ -104,6 +104,7 @@ interface Terminal {
   readonly pid: number | null;
   state: "live" | "finished";
   status: string | null;
+  statusMs: number | null;
   turn: number;
   prompts: number;
   screen: string;
@@ -127,6 +128,7 @@ const view: (terminal: Terminal) => Schema.JsonObject = (terminal) => ({
       ? { pid: terminal.pid ?? 0, name: "sh", argv: [], cwd: terminal.foregroundCwd }
       : null,
   status: terminal.status === null ? null : { state: terminal.status },
+  status_ms: terminal.statusMs,
   turn: terminal.turn,
 });
 
@@ -255,6 +257,9 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
       if (terminal.status === "working" && state !== "working") {
         terminal.turn += 1;
         yield* emit(terminal.address, "turn", { turn: terminal.turn, state });
+      }
+      if (terminal.status !== state) {
+        terminal.statusMs = yield* Clock.currentTimeMillis;
       }
       terminal.status = state;
       const entry = yield* encodeJson({
@@ -423,6 +428,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
             pid: runsAs,
             state: "live",
             status: null,
+            statusMs: null,
             turn: 0,
             prompts: 0,
             screen: "",
