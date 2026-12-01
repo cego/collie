@@ -16,36 +16,20 @@ as the Run is.
 
 ## grill
 
-If the goal above is a Linear issue id or a Linear URL, fetch it first with the Linear
-MCP and treat what it says as the goal.
+{{linear}}
 
 Read the goal and the repository first. Ask only when a missing decision changes what
 you should build. When the goal is clear, proceed without an interview or approval of
 a summary. Do not ask me to invoke another skill or to confirm that you may write the plan.
 For larger work, break it into manageable pieces yourself.
 
-Choose the result kind from the task; this is metadata, not another question. Each one
-decides what the build has to prove before it opens its merge request:
-
-- `feature` — every ticket built, and a reviewer saying the agreed scope was met.
-- `bug` — a `regression` verification that fails before the fix and passes after it.
-- `refactor` — a reviewer saying behaviour was preserved. Not for a change that alters
-  behaviour on purpose.
-- `investigation` — a conclusion with evidence inside the run, and a reviewer saying it
-  holds; there may be no patch.
-- `docs` — every documented command run and passing, and a reviewer saying the
-  instructions are accurate.
-- `migration` — passing `migrate-up` and `migrate-down` (or `rollback`) verifications, and
-  a reviewer saying it is compatible both ways.
-
-Leave it empty if none fits: then only the run's checks have to pass. A wrong kind can be
-changed later with `collie run intent set-outcome`.
+{{kinds}}
 
 Then write your Output, with what we settled under `decided`.
 
 ## spec
 
-You were started with {{skill:to-spec}}. Write the spec to `{{run.dir}}/plan/SPEC.md`. It opens with an
+{{deciding}}You were started with {{skill:to-spec}}. Write the spec to `{{run.dir}}/plan/SPEC.md`. It opens with an
 `## Objective`: one paragraph saying what the plan's Runs are to achieve, which each of them
 takes as its goal. It has the problem in one paragraph, what is explicitly out of scope, the ordered work with the seams that want
 tests, and how we will know the whole thing works. The tickets carry each piece's detail
@@ -141,6 +125,44 @@ the contract first, and prefer one ticket per Change per wave. A Change blocked 
 in its own repository is stacked on it: its merge request builds on the blocker's branch.
 
 Then write your Output, naming the directory you wrote them to.
+
+## linear
+
+If the goal above is a Linear issue id or a Linear URL, fetch it first with the Linear
+MCP and treat what it says as the goal.
+
+## kinds
+
+Choose the result kind from the task; this is metadata, not another question. Each one
+decides what the build has to prove before it opens its merge request:
+
+- `feature` — every ticket built, and a reviewer saying the agreed scope was met.
+- `bug` — a `regression` verification that fails before the fix and passes after it.
+- `refactor` — a reviewer saying behaviour was preserved. Not for a change that alters
+  behaviour on purpose.
+- `investigation` — a conclusion with evidence inside the run, and a reviewer saying it
+  holds; there may be no patch.
+- `docs` — every documented command run and passing, and a reviewer saying the
+  instructions are accurate.
+- `migration` — passing `migrate-up` and `migrate-down` (or `rollback`) verifications, and
+  a reviewer saying it is compatible both ways.
+
+Leave it empty if none fits: then only the run's checks have to pass. A wrong kind can be
+changed later with `collie run intent set-outcome`.
+
+## decide
+
+Read the goal and the repository first, then decide rather than ask: settle each open
+question the way the goal and the code most plausibly mean it, and write the spec from
+that. Ask only for a decision that is mine alone. Record each assumption under `decided`
+in your Output.
+
+Name the work with a short kebab-case `slug`, and choose its `outcome`.
+
+## task-decision
+
+Record each assumption on the Task too, where the agents that build it read it:
+`collie_do` with `{"kind":"task_decision","task":"{{task}}","text":"<the assumption>"}`.
 
 ## unbuildable
 

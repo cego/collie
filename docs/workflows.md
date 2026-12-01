@@ -89,6 +89,13 @@ Refine are drawn off the path, each after the Step before it. Started with `then
 it forecasts Grill, Spec and Tickets alone: End menu is never asked, so it is not drawn. The
 implement or architecture Run it starts is a row of its own.
 
+**On the Slice path** (the `slice_path` setting, recorded on the Run as the feature
+`slices`) there is no Grill and no Second opinion. The Spec step reads the goal and the
+repository and decides rather than asks: it records each assumption under `decided` and as a
+decision on the Task, and names the work's slug and outcome, which **Implement now** starts
+`implement` under. Its Flow forecasts Spec, Tickets and End menu
+([ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md)).
+
 Module: [`workflows/plan.workflow.ts`](../workflows/plan.workflow.ts), with its prompts in
 [`workflows/plan.md`](../workflows/plan.md).
 
