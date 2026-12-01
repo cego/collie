@@ -19,6 +19,7 @@ import { lastAudit, readAudit } from "./audit";
 import { resumesIn } from "./outcomes";
 import { planDirOf } from "./run-detail";
 import { readAhead, RunRecords } from "./run-records";
+import { derived, timedBuild } from "./costs";
 import type { RunRecordsApi } from "./run-records";
 import { openReports, readDrift } from "./drift";
 import { describeAction } from "./lines";
@@ -1229,20 +1230,23 @@ const nextChange = (then: number, now: number) => {
 };
 
 // WARNING: Herd-wide on purpose: one board per Herd, and a workspace is a filter over it.
-export const buildBoard = Effect.fn("Board.build")(function* (opts: BoardOptions) {
-  const runs = newestFirst(opts.runs ?? (yield* listRuns(opts.env)));
-  const records = yield* RunRecords;
-  return yield* drawBoard({ ...opts, runs }, records).pipe(
-    withSyncedBranches,
-    Effect.provideService(
-      RunRecords,
-      readAhead(
-        records,
-        Arr.map(runs, (run) => run.id),
+export const buildBoard = Effect.fn("Board.build")(
+  function* (opts: BoardOptions) {
+    const runs = newestFirst(opts.runs ?? (yield* listRuns(opts.env)));
+    const records = yield* RunRecords;
+    return yield* drawBoard({ ...opts, runs }, records).pipe(
+      withSyncedBranches,
+      Effect.provideService(
+        RunRecords,
+        readAhead(
+          records,
+          Arr.map(runs, (run) => run.id),
+        ),
       ),
-    ),
-  );
-});
+    );
+  },
+  (build, opts) => (opts.only === undefined ? timedBuild(build) : build),
+);
 
 interface BoardOptions {
   env: PluginEnv;
@@ -1456,6 +1460,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             return again.view;
           }
         }
+        derived();
         const offersFor = Effect.fnUntraced(function* (runId: string) {
           const run = runsById.get(runId);
           if (cards === undefined || run === undefined) {

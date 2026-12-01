@@ -68,6 +68,7 @@ import type { RecordSources } from "./record";
 import { markFirst } from "./record-marks";
 import { doorThread, engineEnd } from "./door";
 import type { EngineEnd, Listed, Opened } from "./door";
+import { costsBuffer, countCosts } from "./costs";
 import { SLOW_RPC_MS, firstValueTimed } from "./first-value";
 import { TurnScheduler } from "./turns";
 import {
@@ -4789,6 +4790,7 @@ export const serve: (
       Effect.gen(function* () {
         // WARNING: No process can carry an id this host has yet to make.
         const fresh = !(yield* fs.exists(`${dir}/installation`));
+        yield* countCosts;
         const installation = yield* installationOf(dir);
         yield* markSeenSince(dir, yield* nowIso);
         const handedOver = yield* fs
@@ -5117,6 +5119,7 @@ const own = (
         installation,
       },
       model,
+      costs: costsBuffer(),
     });
     const usage = yield* Usage;
     const harnesses = yield* HarnessCatalogues;

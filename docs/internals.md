@@ -2163,6 +2163,52 @@ the same isolated host fixture. `bench/record-open/` holds the fixture, statisti
 comparison and log analysis; browser measurements taken before the native app are not
 measurements of it.
 
+### Measuring what History costs the host
+
+`bench/history-size/` measures the host with a fixed Live board and growing History
+([ADR-draft-the-host-works-only-when-asked-or-told](adr/draft-the-host-works-only-when-asked-or-told.md) D15):
+
+```sh
+bun bench/history-size/prepare.ts [1000 10000]
+bun bench/history-size/run.ts --history 10000
+```
+
+`prepare.ts` builds `bin/collie` when the tree moved and seeds one state directory per size,
+kept under `.scratch/history-size/` until the tree or the bench changes. Each holds 20 Live
+Tasks, five each of Needs you, Waiting on you with a merge request, Working with a fake agent
+and Finished and Unseen, seeded through a real host on the suite's fake core with refusing
+forge and harness commands. Its History is one Task of two Runs, an agent's and its child's,
+with journals, deliveries, a launch and an artefact, moved a month back and copied in SQL to
+the size asked. A state directory keeps absolute paths, so a sample runs where its fixture was
+seeded, in a short directory under `TMPDIR`.
+
+`run.ts` copies the fixture, starts the binary on it with `COLLIE_COSTS_FILE` set, waits for
+its first board, then plays the same 60 s workload every time: agent turns ending and starting
+every 10 s, a question asked at 15 s and answered at 25 s, a check at 30 s, a steer at 35 s, a
+`wrote` notice at 40 s, a board and a Desktop-shaped subscriber, and `run list` and
+`run show` every 5 s. Then nothing happens for 30 s. Its last line is one JSON object:
+`host_cpu_ms` and `idle_cpu_ms` (the host's utime and stime over the workload and the quiet),
+`build_p99_ms` (whole-board builds that ended during the workload and the quiet, and those still
+running at its end at the time they had taken), `first_board_ms` (spawn to first Snapshot), `rows_read`, `derivations`,
+`rss_kb`, `wakeups` (timer firings with a delay during the quiet) and `board_mismatches`,
+the cards the bench seeded and played that the host's board disagrees with once it has filled
+and when the quiet ends. A
+mismatch or a failed workload step exits 1. The host keeps those counters only under
+`COLLIE_COSTS_FILE` and writes them on `SIGUSR2` (`src/costs.ts`).
+
+The baseline the host's next Changes are measured against, on vm-mk with 1.1.0's host
+architecture, 1 December 2026:
+
+| History | host_cpu_ms | idle_cpu_ms | build_p99_ms | first_board_ms | rows_read | derivations |  rss_kb | wakeups | board_mismatches |
+| ------: | ----------: | ----------: | -----------: | -------------: | --------: | ----------: | ------: | ------: | ---------------: |
+|   1,000 |      56,450 |      11,500 |        2,253 |            651 |   609,595 |       5,281 | 394,516 |   1,352 |                0 |
+|  10,000 |      72,230 |      35,090 |   none ended |            617 |   323,403 |           0 | 620,308 |   1,265 |                1 |
+
+At 10,000 the host finished no whole-board build in the 90 s, so the Task asked at 15 s
+never reached the board; a later run that waited found builds of 20 s, 44 s and 58 s. The
+10,000 row was taken before a build still running counted; its 0 derivations are the same
+stall.
+
 ### Test-suite measurements, 26 October 2026
 
 Measured on vm-mk (24 cores, Bun 1.4.4) on ef9b4555, under the Machine budget of 16 with 4
