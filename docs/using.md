@@ -275,9 +275,8 @@ Run ended, `bodil remote down <name>` takes the instance down once you are done 
 
 ## Start a run
 
-1. Press `＋ New run` on the board (`hc attach collie-board`), or run `collie run start
-   <workflow>` from the checkout you want to work on.
-2. On the board, pick a workflow (type to filter, Enter). See
+1. Start it from Desktop's board, or run `collie run start <workflow>` from the checkout you want to work on.
+2. Pick the workflow in Desktop, or name it to `collie run start`. See
    [Workflows](workflows.md) for what each one is for.
 3. One question: **What do you want?** Your words fill the workflow's one launch Input
    where they are a value of its kind — any words for `plan`'s goal or `implement`'s work
@@ -287,7 +286,7 @@ Run ended, `bodil remote down <name>` takes the instance down once you are done 
    left empty; nothing else is asked. A start still missing a required Input is refused
    with the reason. A workflow that takes no Input starts from the menu alone.
 4. Where anything was inferred, one row says where the run starts and each Input as
-   `name = value (inferred from …)` or `(given)`: Enter starts it, Esc starts nothing. A
+   `name = value (inferred from …)` or `(given)`: confirm it to start it, or cancel to start nothing. A
    start with nothing inferred starts at once. The run records which Inputs were inferred,
    and `collie run show` lists each with where it came from. A workflow with a
    [Reach](../CONTEXT.md) — how far it goes before it asks, `plan`'s and `implement`'s
@@ -356,7 +355,7 @@ The laptop finds its own repository under its Projects root and fetches the bran
 One investigator runs there. The host sends the result to the requesting agent without
 polling, records whether it arrived, then closes the investigator. It also closes the
 Task record when no other Run needs it. A stale local branch or local
-changes are refused, preserving that work. `run show` and the drawer say who started it
+changes are refused, preserving that work. `run show` and the record say who started it
 and whether its report was delivered. Start another investigation to ask again.
 
 Once Schedules are implemented,
@@ -598,22 +597,15 @@ is left.
 
 ## The Control Plane
 
-**One board per Herd**, in the **Home**: two herdr-core terminals the Machine's host keeps
-in the Herd's own directory
-([ADR-0009](adr/0009-the-collie-tab-is-the-herds.md)). `collie-board` draws the board and
-`collie-chat` holds [native chat](#talking-to-collie-about-a-herd); `hc attach
-collie-board` opens the board in any terminal. The host starts each when it starts and once
-more, under the same name, whenever one ends — a crash, a rebuilt binary, or you quitting
-it. No workspace layout is needed.
-Desktop draws the same board, and its own Flock chat.
+**One board per Herd**, drawn by [Desktop](#collie-desktop) and printed as plain text by `collie board`
+([ADR-0009](adr/0009-the-collie-tab-is-the-herds.md)). The host keeps one core terminal in the Herd's own directory, `collie-chat`, which holds [native chat](#talking-to-collie-about-a-herd); it starts it when it starts and once more, under the same name, whenever it ends. No workspace layout is needed.
 
 One core session is one **Herd**, and one Herd has one board: two boards would be two
 views disagreeing about the same Runs. There is no per-workspace board and no view to
 switch to: one workspace's work is its own cards on this one, and the search is what narrows
-to it. The host builds the board and the Home follows what it serves, as the text view,
-chat and `collie --json board` do
+to it. The host builds the board, and Desktop, chat and `collie --json board` all read what it serves
 ([ADR-0038](adr/0038-the-host-builds-and-serves-the-board.md)), so none of them can show a
-card the others do not. `collie board --draw` draws it in the terminal you are in. Your work
+card the others do not. Your work
 stays in its recorded checkout, with its agents and hand-offs grouped under its Task.
 
 Each card carries a strip of its Task's [**Flow**](../CONTEXT.md): the Steps its leading
@@ -624,12 +616,12 @@ When a finished Run's pushed branch advances, its card shows the commit count, n
 and the head it finished on. A failed record is marked stale; the Run still says failed.
 A succeeded Run can show the same movement. Missing branches, unavailable history, and
 force-pushed or divergent history are named without counting them as forward progress.
-Chat, the CLI, Desktop, and the terminal board read the same facts. The recovery offer
+Chat, the CLI and Desktop read the same facts. The recovery offer
 names where its [implement follow-up enters](workflows.md#implement); taking it reads the
 branch and review evidence again. Sending a message to the old agent starts no follow-up.
 
 It is a board, not an engine: it draws the Runs the host holds, the register of live agents
-and the steering journals, so closing it loses nothing — the host starts it again. The run
+and the steering journals, so closing it loses nothing. The run
 itself is executed by the host, which has no pane at all.
 
 The Home has no checkout of its own, and a start from it never asks for one
@@ -643,21 +635,20 @@ Projects root. A merge request or repository URL is matched to the checkout whos
 or `upstream` remote is that project, with no model asked. Otherwise one small model call
 (`haiku`, low effort, recorded in the Herd's `budget.jsonl` like task naming) is shown the
 checkouts and your words and names one of them, several, or none. One checkout is shown as
-**Starting in** that path — Enter starts there, Esc cancels — and the run records its
+**Starting in** that path — confirm to start there, or cancel — and the run records its
 checkout as inferred. Several, none, or a model that could not answer offers **Plan it
 instead**: a `plan` at the Projects root with your words as its goal. Where the run lands,
 its Input follows: a repository Input is that checkout, a review target is inferred there
 (or refused with the reason), and a work source keeps your words. A `renovate` URL that
 matches a checkout runs there; one that matches none is cloned, as before.
 
-It is an application ([ADR-0005](adr/0005-collie-tab-is-an-application.md)), and it is a
-**board of Tasks, not a table of Runs**
+It is a **board of Tasks, not a table of Runs**
 ([ADR-0013](adr/0013-the-board-is-cards-of-tasks.md)): one card per
 [Task](../CONTEXT.md), whatever Runs that Task took. A header sentence, then six sections:
 **Needs you**, **Ready to ship**, **Waiting on you**, **Working**, **Queued** (a Task queued
 from one instruction before any Run exists), and **Finished**. A decision beats liveness, liveness beats history, and history is
-split by whether the work **landed**. The order is the board model's own, and the text
-board and chat's `collie_herd` list the sections the same way.
+split by whether the work **landed**. The order is the board model's own, and `collie board`,
+chat's `collie_herd` and Desktop list the sections the same way.
 
 A **Queued** card is a Task with no Run yet: its name opens the instruction exactly as it
 was given, with the Workflows its **Checkout** can start — `projects-root`
@@ -697,7 +688,7 @@ Entering Ready to ship raises no notification. Cards here show the most recent c
 on the card, or an agent waiting for you in its own pane — a harness dialog Collie cannot
 answer, or a run that parked because its agent's pane would not take a prompt. The second kind has nothing to
 answer under the card and says where to go instead (`Waiting for you in build-r7's pane.`);
-Enter on the card gets you there. Either way the work has stopped, which is what the
+Go to pane on the card gets you there. Either way the work has stopped, which is what the
 section is for. The workflow of a Run that ended — stopped included — asks nothing: a question it was
 stopped at comes back only if it is resumed, so it never keeps its Task here. Only an agent
 you steered after its Run finished can still ask, and not once the Run is stopped, since a
@@ -718,7 +709,7 @@ where a person does — it parks, and the card goes to Needs you. A parked card 
 more line naming its [**Park cause**](../CONTEXT.md) and what that cause lets Collie do —
 `Parked: ci-job-absent · Collie rechecks`,
 `Parked: target-red · Collie rechecks` for a CI failure its target branch shares too,
-or `· needs you` — and the drawer's **parked**
+or `· needs you` — and the record's **parked**
 section adds why a person is needed; `collie run show` gives the same as `park` with its
 `cause` and `kind`. A Release whose merge-request pipeline went red and whose CI fix round
 could not move its head reads `Parked: ci-failed · Collie rechecks`. Collie rechecks the
@@ -735,7 +726,7 @@ the parked Run's own agents and resume it. While it runs the line reads
 `run-healed` when it got the Run moving, or `needs-you` with its diagnosis, what it tried and
 why a person is needed when it could not. A Run with a Decision, Hold or Stop, a cause only a
 person can act on such as a missing login, and a Heal's own park go to you at once.
-`collie settings set recovery.heal false` sends every such park to you at once. A card keeps its latest two recovery actions, and the drawer's
+`collie settings set recovery.heal false` sends every such park to you at once. A card keeps its latest two recovery actions, and the record's
 **recovery** section keeps the latest 20, including after the Run moves on. A park that needs
 you is notified once per cause. You can turn automatic resume off with
 `collie settings set recovery.resume false`; rechecks continue. See
@@ -748,10 +739,10 @@ which check, which pass and why, how long it has run against the median of its l
 runs in this repository, and how many other checks this host is running —
 `Running test where the branch left master, to see whether it failed before this Run, 12
 min of a usual 20. 3 other checks are running.` With nothing to compare against it says
-only how long; over the usual it says `longer than the usual 20`. The drawer, `collie_run`,
+only how long; over the usual it says `longer than the usual 20`. The record, `collie_run`,
 `collie_herd` and `collie run checks` say the same
 ([ADR-0042](adr/0042-a-check-collie-runs-is-seen-while-it-runs.md)). The check's output is
-written to a log as it arrives: the drawer's Summary shows its last lines under the
+written to a log as it arrives: the record's Summary shows its last lines under the
 sentence, and **Open check output** in the card's menu opens a pane in the Task's workspace
 following it live (`collie run checks <run> --follow`) until the check ends. A finished Run is
 **Reopened** when one of its agents took something you told it after the Run ended
@@ -838,14 +829,14 @@ whatever its Runs' Dispositions say, so a merge while a Run is busy or parked is
 too, and a closed one that is reopened is owed again; only one settled by `abandoned` is not
 asked about — unless a Run is still watching it, because a Review Run's own watch is demand
 of its own. That watch is a durable registration, so a Review keeps polling unattended
-however its Task's board reads: with no drawer, panel or detail view open, and after a
+however its Task's board reads: with no record, panel or detail view open, and after a
 restart, from the head it already saw. A held Run asks for nothing until its hold is
 released, and a stopped one until it is resumed; both keep the registration, so a Resume
 picks the same watch up rather than waiting to be read into life. A forge that cannot be read changes nothing the board says. One
 that merged gets its `merged` disposition recorded as that forge's word and its card moves
 to Finished. Each branch of a Task's Runs on which none recorded a merge request takes the
 one opened from it, even where another Change run's is already recorded, whoever opened it — you on the forge, or a builder you told to in its pane — and
-it is recorded as the newest Run on that branch's own, so the drawer, offers, Ready to
+it is recorded as the newest Run on that branch's own, so the record, offers, Ready to
 release and Cleanup all see it. The forge is the one the branch's checkout pushes to, and
 it is asked about each branch at most once every 5 minutes. A merge request that merged or
 closed before the Task's first Run began is an older branch's and is ignored; of several,
@@ -883,7 +874,7 @@ card says the first thing missing: `cego/collie#30 is open and its checks passed
 1a2b3c4, but the forge says it cannot merge: conflicting.` No `gh`, or one nobody logged in to, leaves
 the card `its checks have not been read` and says nothing about why. A pull request's details —
 title, state, author and assignees, branches, checks, approval, comments, head and
-whether it moved since the review — show in the drawer and Desktop's record as a merge
+whether it moved since the review — show in the record and Desktop's record as a merge
 request's do.
 
 A merged one is followed as far as its deploys go, on either forge: its card says "On
@@ -908,10 +899,8 @@ waiting on you. 1 ready to release, 2 waiting on you. 4 working, 1 gone quiet.` 
 middle counts being this week's endings, the older ones sitting behind the fold — amber while anything needs
 you and muted otherwise. After it, each Subscription's busiest window in a few characters —
 `claude 31% · chatgpt 2%`, naming the model where a model's own window is the busiest
-(`claude Opus out`) — amber at 90% or more and `out` once one is Exhausted; it is
-the first thing to give way on a narrow pane ([Usage](#usage)). Beside it, a search field (`/`) matching a task's name, its project, its branch
-and what its agents are called and are doing, and **New run**. The `collie` wordmark
-stands at the left.
+(`claude Opus out`) — amber at 90% or more and `out` once one is Exhausted; see [Usage](#usage). Beside it, a search field matching a task's name, its project, its branch
+and what its agents are called and are doing, and **New run**.
 
 ```
 collie  One task is waiting on you. 1 ready to release. 2 working, 1 gone quiet.   ⌕ find a task   + New run
@@ -934,14 +923,14 @@ WORKING · 2
 ┌─────────────────────────────────────────┐┌────────────────────────────────────┐
 │● Strapi prod seeder        content   58m││● Docs run          collie       5h │
 │Fixing the review findings, round 2 of 5.││Building, but silent for 3 hours.   │
-│↯ editing src/ui/App.tsx, outside the    ││                                    │
+│↯ editing src/board.ts, outside the      ││                                    │
 │✓●○  review  2 agents                    ││●○○  build  1 agent                 │
 └─────────────────────────────────────────┘└────────────────────────────────────┘
 ▸ 1 finished today
 ```
 
 A held Task carries one more line under its sentence — `⏸ Held until 14:00.`, on your own
-clock rather than UTC — and the drawer says who held it and why. See [Hold and release](cli.md#hold-and-release).
+clock rather than UTC — and the record says who held it and why. See [Hold and release](cli.md#hold-and-release).
 
 **A decision is answered on its own card**, with nothing to select first. A question's
 options are buttons, the first one filled; clicking one answers that question and no
@@ -964,41 +953,24 @@ for a question or a gate, red for a proposal or a failure, purple for one that h
 quiet. A [plan that spans repositories](workflows.md#plans-that-span-repositories) is one
 card, whose sentence names the wave and which repository is next.
 
-Two cards fit across at the comfortable density and three at the compact one (`density` in
-[your defaults](#your-defaults)); a pane under 80 columns shows one. Mouse reporting is on
-only while the pane has focus, so clicking another pane gives you your terminal's own text
-selection back immediately.
-
-**Click a card** and its whole record slides over the board as a drawer — intent, the steps
-with their durations, the agents, the branch and merge request, and the latest card — with
-`close` and Esc to dismiss it. It is an overlay: the board behind it keeps every other card
+**Click a card** and its whole record slides over the board — intent, the steps
+with their durations, the agents, the branch and merge request, and the latest card. It closes from its own control. It is an overlay: the board behind it keeps every other card
 where it was, so reading one Task never costs you the overview. Everything in it comes from
-the host and follows the Run while the drawer is open, the log tail included; the merge
-request is what the host's merge watch last read, and `R` asks it again.
+the host and follows the Run while the record is open, the log tail included; the merge
+request is what the host's merge watch last read.
 
-**Point at a card** and, where its age was, `go to tab` and `⋯` appear; the card does not
-move or grow. `⋯` opens that Task's menu, and so does a right-click anywhere on the card —
-use `⋯` in a terminal that keeps the right button for its own menu. Clicking anywhere else
-closes it, as does Esc. Use `↑↓` to choose an item and Enter to select it.
-The key beside an item selects it directly. When several Offers share a card, choose
-each with the arrow keys:
+**The card's menu** lists the Task's actions, each with its own condition:
 
-|         |                    |                                                          |
-| ------- | ------------------ | -------------------------------------------------------- |
-| `enter` | Open record        | always                                                   |
-| `g`     | Go to its tab      | always                                                   |
-| `s`     | Steer…             | while something is still driving it                      |
-| `a`     | Attach files…      | while something is still driving it                      |
-| `w`     | Open merge request | when there is one; with several, asks which, keyed 1–9   |
-| `y`     | Copy its link…     | with several merge requests: asks which, keyed 1–9       |
-| `i`     | its first offer    | a plan that is ready, by its title                       |
-| `o`     | What it offers…    | always: the workflow's own offers, each MR's own too     |
-| `u`     | Resume run         | failed or stopped                                        |
-| `x`     | Follow-up run      | finished                                                 |
-| `h`     | Hold run           | working, quiet or waiting on you; Release hold once held |
-| `k`     | Stop run           | working, quiet or waiting on you                         |
-
-Past nine merge requests, `9` is More…, which asks the same of the rest.
+- **Open record**, **Go to pane** — always.
+- **Steer…** and **Attach files…** — while something is still driving it.
+- **Open merge request** — when there is one; with several, each is named for its merge request.
+- **Copy its link…** — with several merge requests, asks which.
+- **Its first offer** — a plan that is ready, by its title.
+- **What it offers…** — always: the workflow's own offers, and each merge request's own too.
+- **Resume run** — failed or stopped.
+- **Follow-up run** — finished.
+- **Hold run** — working, quiet or waiting on you; **Release hold** once held.
+- **Stop run** — working, quiet or waiting on you.
 
 Only what that Task can be asked for is listed: an item that would come back "this run has
 already finished" is not offered at all. Nothing is offered on one board and withheld on
@@ -1011,7 +983,7 @@ reason. If the Run is already running, finished, failed, or still missing its mo
 Collie shows the refusal. Desktop does not announce “Resumed” for that refusal.
 See [Stop and resume](cli.md#stop-and-resume) for recovery and delivery reconciliation.
 
-The drawer's header carries the same as buttons, without the one that opens what is already
+The record's header carries the same as buttons, without the one that opens what is already
 open, and adds **Mark merged** and **Mark abandoned** once the work is over — recorded
 [beside the run's status, never over it](cli.md#what-became-of-the-work), with its merge request
 as the reference where the board knows one. A Task with several merge requests has one of
@@ -1027,11 +999,10 @@ optional field left alone is not sent. What an offer's workflow sets for itself,
 offer binds, is never asked for.
 Its first button is about the first one waiting on you: one closed with nobody saying why,
 then one ready to release. Nothing on the card acts on all of them at once. A Task with a
-decision open shows **Answer above** instead, which closes the drawer to the card whose
+decision open shows **Answer above** instead, which closes the record to the card whose
 buttons answer it.
 
-**Steer…** opens the record with the keyboard in the field at its foot; type and press
-Enter, and Collie answers with a proposal on that Task's card. The field is not there for a
+**Steer…** opens the record with the keyboard in the field at its foot; type and send, and Collie answers with a proposal on that Task's card. The field is not there for a
 run nothing is driving.
 
 **Attach files…** asks which files to give the Run: paths separated by spaces, quoted as a
@@ -1044,9 +1015,7 @@ agent left is told so, with the follow-up that would carry the files on instead.
 Every action says what it did in one line at the foot of the board, which goes when you do
 anything else.
 
-A pane with no terminal, a dumb `TERM` or one too narrow to render in prints the
-one-screen text view instead, with one line saying why: the same five sections, with the
-same sentence on every line.
+`collie board` prints the same six sections as plain text, with the same sentence on every line.
 
 ```sh
 collie --json board   # the same model, for an agent reading the CLI
@@ -1060,22 +1029,9 @@ board; its agent list says what each agent is doing.
 
 ### Workflows, Settings and what came before
 
-`≡` at the header's right is everything that is not the board. **Workflows** is every
-workflow with its layer, inputs, decisions and whatever validation says is wrong with it —
-workflows only, because a persona is instructions rather than something to run; `f` is
-where personas are acted on. **Settings** is the defaults and remembered values in
-`config.json`, and whether the harness is trusted here. The defaults are every setting
+**Workflows** is every workflow with its layer, inputs, decisions and whatever validation says is wrong with it — workflows only, because a persona is instructions rather than something to run; `collie --json workflow list` prints the same. **Settings** is the defaults and remembered values in `config.json`, and whether the harness is trusted here. The defaults are every setting
 `src/settings.ts` lists — `proactive`, `models.<harness>` and `notifications.<kind>` among
-them — and once a Desktop shares them with its Flock each says "shared with the Flock by"
-that Desktop's computer: an edit here then reaches every Machine. Each fills the pane, `close` or
-Esc brings the board back exactly as you left it, and neither is read until it is first
-opened.
-
-Clicking a workflow runs it. Clicking a setting you may change opens a field on its own
-row, beside the value it would replace: type the new one and press Enter, or Esc to leave
-it. The field starts empty rather than holding the old value — these are short values, and
-Enter on an empty field is what unsets one. `density` is a setting: `comfortable` draws two
-cards across and `compact` three, and the board redraws as soon as it is written.
+them — and once a Desktop shares them with its Flock each says "shared with the Flock by" that Desktop's computer: an edit here then reaches every Machine.
 
 **What came before** is the foot of the expanded Finished section. `older…` reads this
 checkout's earlier finished runs — every session that ran here, which is where "review
@@ -1083,13 +1039,11 @@ checkout's earlier finished runs — every session that ran here, which is where
 a time, as lines rather than cards: they are a record, not work in hand. Nothing of it is
 read until the link is pressed.
 
-`Tab` moves the keyboard on: the board, the record over it, then `≡`, and round again.
-
 ### The record: Summary, Review, Plan, Cards, Log
 
 Clicking a card opens that task's **record** over the right-hand side of the board — over
 it, never instead of it, because reading one task must not cost the overview of every
-other. `close` or Esc puts it away. Under the name and the buttons are five tabs, and one
+other. Closing it puts it away. Under the name and the buttons are five tabs, and one
 is showing at a time:
 
 - **Summary** — what it is for and where it has got to: who started it ("Started from
@@ -1116,12 +1070,7 @@ is showing at a time:
   A run with nothing to say there says so, because its agents' panes are its record. It is
   read only while this tab is showing it, because a log can be any size.
 
-The review and the plan's spec are capped and paged: `… truncated` says so, and `m` reads
-another cap of it. They are markdown, drawn through [Comark](https://comark.dev)'s
-terminal renderer: headings, emphasis, lists, tables and fenced code are styled, even
-when `NO_COLOR` disables CLI colour. OpenTUI draws those styles in the board's palette, and
-Comark's security plugin drops scripts and embedded content first, because what an agent
-writes is untrusted. Tables and rules are drawn to the drawer's width. The log is shown as plain text.
+The review and the plan's spec are capped and paged: `… truncated` says so, and the rest is read on request. They are markdown: headings, emphasis, lists, tables and fenced code are styled, and scripts and embedded content are dropped first, because what an agent writes is untrusted. The log is shown as plain text.
 
 Desktop keeps the last records you opened, and one whose card you rest on, up to date in
 the background, so opening one again shows it at once. A record whose Machine's connection
@@ -1140,12 +1089,12 @@ actually reached shows up under **Cards**, as `→ implementer acknowledged`.
 
 ### Stopping, and stopping several
 
-**Stop run** — from a card's menu, from the record, or `k` — does not reach the host
+**Stop run** — from a card's menu or from the record — does not reach the host
 straight away. The card says `■ stopping…`, the foot of the pane says `Stopped <name>` with
 an **Undo** button, and only when five seconds have passed is anything sent. Nothing is
 signalled and nothing is written in the meantime, so Undo takes back a decision rather than
 racing one, and a run that ended by itself inside those five seconds is left alone — the
-board says it finished on its own. Closing the tab inside the grace is the same as undoing
+board says it finished on its own. Closing the record inside the grace is the same as undoing
 it: nothing was sent.
 
 **Shift-click** picks cards out. With two or more picked, a bar at the foot says
@@ -1183,52 +1132,19 @@ one.
 
 ### Confirming a proposal on the board
 
-There is no composer here and no mode to enter: talking to Collie is the pane beside this
-one. What the board is for is the other half — **confirming**. A **proposal** is drawn as
+There is no composer here and no mode to enter: talking to Collie is the chat beside this one. What the board is for is the other half — **confirming**. A **proposal** is drawn as
 soon as it arrives: what Collie understood, and
 every action it would take, each marked `allowed now` where that Run's own authority already
-grants it or `needs your yes` where it does not, with the proposal's id and hash. Enter
-carries it out; Esc declines it. Those two keys are the only ones the proposal takes — a
-human reading what they are being asked to consent to cannot stop a run by pressing `k` at
-it. The yes names the id and the hash, so it is consent to that payload rather than to a
+grants it or `needs your yes` where it does not, with the proposal's id and hash. **Confirm** carries it out and **Decline** declines it. Those are the only two things a proposal takes, so the consent it asks for cannot be used to stop a run instead. The yes names the id and the hash, so it is consent to that payload rather than to a
 summary of it. `collie steer`, `collie confirm` and `collie decline` are the same thing on
 the command line ([docs/cli.md](cli.md)). Nothing else can answer for you: chat may carry
 out what you asked for, but no tool of its own confirms a proposal — a model cannot consent
 to its own, however it asks.
 
-### Keys
-
-The board is a mouse-first surface: everything it does is a button, a card or a menu item,
-and the keys are shortcuts for what is already on screen. There is no footer of keys —
-`?` puts the whole list over the pane instead, and any key closes it again.
-
-| Key   | What it does                                                  |
-| ----- | ------------------------------------------------------------- |
-| `Tab` | Move the keyboard on: the board, the record over it, then `≡` |
-| `/`   | Search, and narrow all five sections as you type              |
-| `Esc` | Close the record; with none open, clear the search            |
-| `m`   | Read another page of a review or plan the record cut short    |
-| `r`   | Re-read what is on screen, and the merge request behind it    |
-| `?`   | Every key with what it does, over the whole pane              |
-| `q`   | Close the tab                                                 |
-
-A card's menu takes the key beside each of its items — the table
-[above](#the-control-plane), and the second half of what `?` lists. Use `↑↓` to choose
-an item and Enter to select it; `Esc` closes the menu. A field takes its own keys and nothing
-else, because every other key is being typed rather than pressed: an answer, a steer and a
-Settings value send with Enter, the search hands the keys back and keeps what you typed,
-and Esc leaves any of them — clearing the search, which is what it is for. A proposal takes
-exactly two, Enter to carry it out and Esc to decline. The launch flow adds `↑↓` to move
-and `ctrl+u` to clear the line.
-
-Anywhere the tab takes text — an answer, the launch flow's filter, `/`, a Settings value —
-a paste is accepted as typed text. The newline a copied line brings with it is dropped
-rather than delivered, so a pasted value can be read before Enter sends it.
-
 ### Questions
 
-A question is answered on its own card, and what you press goes to the host, which holds
-the run waiting on it. That is what makes it durable: closing this tab, reopening it or
+A question is answered on its own card, and what you send goes to the host, which holds
+the run waiting on it. That is what makes it durable: closing Desktop, reopening it or
 resuming the run later brings you the same question rather than losing it, and it is the
 same question `collie run answer` and chat answer. A proposal is kept the same way, for
 the same reason.
@@ -1237,7 +1153,7 @@ Questions appear on the board while you carry on. The board does not move an ext
 workspace or tab into focus.
 
 What you have half-typed or half-chosen against a question is kept per run and per question
-for as long as the tab is open, so moving between waiting runs costs nobody their answer.
+for as long as Desktop is open, so moving between waiting runs costs nobody their answer.
 It is dropped when that question is answered or replaced by a new one, and never written to
 a run directory: an unsent answer is yours, not the run's.
 
@@ -1410,7 +1326,7 @@ passphrase, and an SSH connection Desktop opens has no terminal to ask in: it wo
 Desktop was started with — your desktop session's, such as GNOME Keyring's — holds none;
 otherwise it keeps its own, and logs that it did.
 
-It shows up as **Collie**, with the Collie mark — the dog on the white tile the TUI board
+It shows up as **Collie**, with the Collie mark — the dog on the white tile the board
 shows, which reads on a dark taskbar too — in your app launcher, on its window, in the
 taskbar and at the top left of the board.
 
@@ -1516,7 +1432,7 @@ saves each Machine's last board on this computer, at most once a second, under
 dimmed, marked "as of", until each Machine's connection is live; a board saved through a
 Machine no longer reached or listed is not shown.
 
-Every Decision and action the TUI board has is on Desktop's cards, and goes to the Machine
+Every Decision and action a card has is on Desktop's cards, and goes to the Machine
 the card is on. A question card shows the first two lines of the question and one button,
 **Answer…**, or **Answer 3 questions…** where the Task's Runs have three open. It opens a
 dialog that takes you through them one at a time: "Question 1 of 3" with the Workflow and
@@ -1533,12 +1449,12 @@ again; trying again after a lost connection sends the same request, which the ho
 once. Back and Next move between them without answering. A question that arrives while it
 is open joins it, and one answered elsewhere stays, marked "No longer open". Esc closes it
 at any time and keeps your pick and your words. The record's Flow shows its open question
-the same way. A proposal is read in a drawer whose Confirm stays off until all of it has been on
+the same way. A proposal is read in a record whose Confirm stays off until all of it has been on
 screen, then sent with its id
-and content hash. Each card's `⋯` menu offers what the TUI menu does, by the same rules —
+and content hash. Each card's `⋯` menu offers the card's items, by the same rules —
 Steer…, the Run's offers (asked of its host when opened, with a field for each argument),
 Resume, Follow-up, Hold or Release, Stop, and Mark merged, abandoned or superseded — and
-the card's first action is the TUI card's own. Following a check's output is not on Desktop
+its first action is the one the board's card leads with. Following a check's output is not on Desktop
 yet. Open merge request — Open pull request on GitHub — opens it in your browser.
 
 A finished delivery's menu lists Release and Stage for each merge request, on its owning
@@ -1547,7 +1463,7 @@ Facts tab lists these offers, their owning Runs, and any refusal, even while its
 
 Each card names its merge request as its forge does: "merge request `group/app!42`" and
 "its pipeline" on GitLab, "pull request `cego/collie#30`" and "its checks" on GitHub. The
-same words are in the drawer, the record's **Merge request** or **Pull request** tab, a
+same words are in the record, the record's **Merge request** or **Pull request** tab, a
 link card (`!42` or `#30`), the "opened" notification, chat's line for a Run and
 `collie run show`. Marking one merged or superseded records its short label, `collie!151`
 or `collie#30`.
@@ -1801,7 +1717,7 @@ page Desktop opens, the GitLab a token is checked against and logged in to, and 
 is that host's. A change applies at once, without a restart, and every Machine is doctored
 again. It also forgets the GitLab token Desktop kept, since a token is made for one GitLab:
 make a new one on the new host's page and save it. The GitLab host is given to every
-Machine but never taken from one: an edit of `gitlab_host` in a Machine's TUI stays that
+Machine but never taken from one: an edit of `gitlab_host` on a Machine stays that
 Machine's.
 
 #### Slack
@@ -1894,14 +1810,14 @@ Flock's settings each time it opens. Scope is its structure, and a legend states
 scope's rule once:
 
 - **Every Machine** holds every row but one: the Flock's settings, where the latest edit of
-  a key wins, wherever it was made. It is laid out in the TUI's groups, **Agents**, **Runs**,
+  a key wins, wherever it was made. It is laid out in groups, **Agents**, **Runs**,
   **Board**, **Chat** and **Notifications**. Agents is split into **Who does the work**,
   **What agents may do**, **Context and patience**, and **Advanced**, which is collapsed and
   holds `models.<harness>`, `agent_profile` and `claude_subagents`. Runs keeps **Release
   approvals** apart, and the ten notification switches sit in a two-column grid. Chat holds
   the Flock chat's **Machine rule** (`machine_rule`) and **Flock chat speaks first**
   (`flock_chat.proactive`) beside each Machine's **Native chat speaks first**
-  (`proactive`), so every Desktop routes work the same way, and the TUI shows them too.
+  (`proactive`), so every Desktop routes work the same way.
   Beside the Machine rule is your **Standing direction** (`standing_direction`): how you
   like to work, in your own words, up to 4,000 characters, which every chat is given with
   each message. It is shared like the rest, and a Run's agent cannot set it.
@@ -1911,7 +1827,7 @@ scope's rule once:
   its message box ([The Flock chat](#the-flock-chat)).
 - **Each Machine's own** is a read-only table: the Machine and where it is, its settings
   sync state, `projects.root`, `chat_harness`, harnesses found, and remembered answers such
-  as `linear.team` and `gitlab.assignee`. Change these in that Machine's TUI Settings.
+  as `linear.team` and `gitlab.assignee`. Change these with `collie settings set` on that Machine.
   Every agent runs on core. When core loses an agent (`hc server stop`, a reboot), the
   host starts each agent of a running Run again in its recorded conversation; one stopped
   mid-step is told to carry on. Explicitly ended agents stay ended. `worktrees_directory`
@@ -1948,9 +1864,8 @@ waits for the reset. These controls write the existing `harness`, `model`, `effo
 `fallbacks` settings.
 
 Each setting has a plain name with its config key in small print, a sentence or two on what
-it changes (what 0 or unset means where that matters, and that `scope`, `density` and
-`questions` change the TUI's board, not Desktop's), a control that fits it, its default, and
-the same refusals as the TUI. A choice of six options or fewer is a row of radio buttons, so
+it changes (what 0 or unset means where that matters), a control that fits it, its default, and
+the same refusals as the CLI. A choice of six options or fewer is a row of radio buttons, so
 every option shows; a boolean is a switch; a number carries its unit in its field; JSON, the
 Machine rule and the Standing direction are typed over several lines. Durations — `quiet_ms`, `idle_close_ms`,
 `handoff_timeout_ms` and `board_quiet_ms` — are shown and typed in minutes, decimals where a
@@ -1977,14 +1892,12 @@ from Desktop at that moment, where the Flock has none yet, and then drops its ow
 Flock chat left speaking first, the default, carries nothing.
 
 The groups, names, descriptions and units live with each key in the one list of settings
-(`src/settings.ts`) that the TUI's Settings reads too, so a new setting shows up in both,
-except Zoom's and Record timing's, which are in `DESKTOP_SETTINGS` (`desktop/src/shared/flock-settings.ts`); the TUI
-does not show the names, descriptions or minutes yet. Desktop keeps the Flock's in
+(`src/settings.ts`) that `collie settings` reads too, so a new setting shows up in both,
+except Zoom's and Record timing's, which are in `DESKTOP_SETTINGS` (`desktop/src/shared/flock-settings.ts`). Desktop keeps the Flock's in
 `flock-settings.json` beside its chat, and gives them to every Machine through that
 Machine's host, never by editing a file over SSH. A Machine is synced each time it
 connects and after every edit in Settings, so one out of reach gets an edit when it is
-back, the way upgrades reach it. An edit on one Machine's own TUI Settings counts the
-same. Paired hosts share edits when their link comes up and after a local edit, even
+back, the way upgrades reach it. An edit on one Machine's own settings counts the same. Paired hosts share edits when their link comes up and after a local edit, even
 with Desktop closed. Desktop also takes edits when it sees a Machine or Settings opens.
 Each key is decided by whichever edit was made last, wherever it was made
 ([ADR-0043](adr/0043-a-shared-setting-is-its-latest-edit.md)); on the first sync a key set
@@ -2039,16 +1952,15 @@ open](internals.md#measuring-a-record-open)). It also logs Desktop's launch, its
 board, a terminal key and its echo, a chat chunk and its draw, and each frame of a scroll
 (`desktop/README.md`, Desktop's marks).
 
-**Settings** also holds **Collie**: every setting the TUI's Settings offers — each default a
+**Settings** also holds **Collie**: every setting `collie settings list` prints — each default a
 Run reads, `proactive`, the extra `models.<harness>` and each `notifications.<kind>` — with
 a control that fits it (a choice, a number, a switch, or text), its default beside it, and
-the same refusals as the TUI. Both read one list of settings (`src/settings.ts`), so a new
+the same refusals as the CLI. Both read one list of settings (`src/settings.ts`), so a new
 setting shows up in both. These are the Flock's: Desktop keeps them in
 `flock-settings.json` beside its chat, and gives them to every Machine through that
 Machine's host, never by editing a file over SSH. A Machine is synced each time it
 connects and after every edit in Settings, so one out of reach gets an edit when it is
-back, the way upgrades reach it. An edit on one Machine's own TUI Settings counts the
-same. Paired hosts share edits when their link comes up and after a local edit, even
+back, the way upgrades reach it. An edit on one Machine's own settings counts the same. Paired hosts share edits when their link comes up and after a local edit, even
 with Desktop closed. Desktop also takes edits when it sees a Machine or Settings opens.
 Each key is decided by whichever edit was made last, wherever it was made
 ([ADR-0043](adr/0043-a-shared-setting-is-its-latest-edit.md)); on the first sync a key set
@@ -3320,9 +3232,6 @@ the claims ([`stage`](workflows.md#stage)).
   "fallbacks": ["codex", "pi/openai-codex/gpt-5.6-sol"],
   "trust": "auto",
   "permissions": "auto",
-  "scope": "local",
-  "density": "comfortable",
-  "questions": "focus",
   "gitlab_host": "gitlab.cego.dk",
   "chat_harness": "claude"
 }
@@ -3351,16 +3260,6 @@ channel, it says so on its log and shares nothing.
 independent of `harness`, which is what runs your work, and it is a preference for the
 **next** launch rather than a switch: see
 [Talking to Collie](#talking-to-collie-about-a-herd).
-
-`scope` is left over from the board of views and changes nothing you can see: the board is
-the whole Herd's whichever workspace you opened it from, and the search is what narrows it.
-
-`density` is how many cards the board fits across — `comfortable` for two, `compact` for
-three. A pane under 80 columns shows one whatever this says.
-
-`questions` is left over from the Collie tab, which `focus` brought to the front when a run
-asked you something, and changes nothing now: a question waits on the board, with its
-count, until you go to it.
 
 Before an agent opens a pane, its model and effort are checked against its Machine's
 [Harness catalogue](cli.md#models). A refusal names the Machine, what was asked, and the
@@ -3485,7 +3384,7 @@ An agent Collie launches is a fresh harness in a pane, so it would otherwise pic
 everything your own sessions do: every plugin and persona, every connector, your global
 `CLAUDE.md`. `agent_profile` says what a managed agent gets instead, per role, without
 touching your own sessions or config files. It is one shared setting, edited as JSON under
-Settings in the TUI (Alt+Enter for a new line) and in Desktop, or with
+Settings in Desktop, or with
 `collie settings set agent_profile '<json>'`, and the latest edit reaches every Machine.
 Empty, which is the default, launches agents exactly as before.
 
@@ -4317,7 +4216,7 @@ needs an agent launched waits like any other launch.
 
 A Run that waits says so: its card reads
 `Waiting for memory on vm-mk: 2.1 of 62.0 GB available.`, naming the pressure too where
-that is high, and so do the drawer, `collie run show`, `collie_run` and `collie_herd`. The
+that is high, and so do the record, `collie run show`, `collie_run` and `collie_herd`. The
 Run's log gets a line when each wait begins, naming what waits and the reading, and another
 when it ends, saying how long it waited. `collie verify` prints the same line before it
 runs the command, and its result is the command's. A `collie verify` an agent asked for

@@ -3,8 +3,6 @@ import { Effect, FileSystem, Logger } from "effect";
 
 const MAX_BYTES = 1024 * 1024;
 
-export const isHostLog = (path: string) => /^host\.(log|out)(\.\d+)?$/.test(path);
-
 export const hostLogger = (file: string, maxBytes: number = MAX_BYTES) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;

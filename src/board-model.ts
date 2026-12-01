@@ -934,9 +934,6 @@ export type RunDetail = typeof RunDetail.Type;
 export const RecordUnchanged = Schema.TaggedStruct("Unchanged", { revision: RunRevision });
 export type RecordUnchanged = typeof RecordUnchanged.Type;
 
-export const recordIn = (value: RunDetail | RecordUnchanged | null) =>
-  value === null || "_tag" in value ? null : value;
-
 export const OfferView = Schema.Struct({
   textField: Schema.optionalKey(Schema.String),
   id: Schema.String,
@@ -2553,12 +2550,6 @@ export function openMrLabel(mr: MrRef, primary: boolean, named?: string) {
   return github ? "Open pull request" : "Open merge request";
 }
 
-export function disposeLabel(action: DisposeAction) {
-  return action.named === undefined
-    ? `Mark ${action.disposition}`
-    : `Mark ${action.disposition} ${action.named}`;
-}
-
 export function cardActions(view: TaskView) {
   // WARNING: a queued Task has no Run to open, steer, hold or stop.
   if (view.queued === true) {
@@ -2815,11 +2806,6 @@ export function sectionsOf(views: ReadonlyArray<TaskView>, query: string) {
   };
 }
 
-export interface HeaderSentence {
-  text: string;
-  urgent: boolean;
-}
-
 // WARNING: counted over every Task, so a decision the search hides is still counted.
 export function headerSentence(views: ReadonlyArray<TaskView>, now?: number) {
   const needs = Arr.filter(views, (view) => sectionOf(view) === "needs-you").length;
@@ -2850,3 +2836,6 @@ export function mrLabel(mr: string) {
   const host = /^[^/!]+\.[^/!]+\/(.+)$/.exec(bare);
   return host ? host[1]! : bare;
 }
+
+export const recordIn = (value: RunDetail | RecordUnchanged | null) =>
+  value === null || "_tag" in value ? null : value;

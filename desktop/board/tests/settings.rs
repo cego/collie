@@ -49,20 +49,20 @@ fn row(flock: &FlockSettingsSuccess, key: &str) -> model::Row {
 #[test]
 fn every_setting_shows_under_its_group_with_its_value_and_its_default_in_its_unit() {
     let held = flock(json!({
-        "scope": edit(json!("all"), "2026-11-11T09:30:00.000Z", "vm-a"),
+        "trust": edit(json!("never"), "2026-11-11T09:30:00.000Z", "vm-a"),
         "models.claude": edit(json!(["claude-x"]), "2026-11-11T09:30:00.000Z", "vm-a"),
         "quiet_ms": edit(json!(90000), "2026-10-22T12:31:00.000Z", "mk-laptop"),
     }));
     let sections = model::sections(&held, &desktop(), now(), 0);
     let groups: Vec<&str> = sections.iter().map(|s| s.group).collect();
     assert_eq!(groups, ["Agents", "Runs", "Board", "Chat", "Notifications"]);
-    let scope = row(&held, "scope");
+    let trust = row(&held, "trust");
     assert_eq!(
-        (scope.value.as_str(), scope.fallback.as_str(), scope.set),
-        ("all", "local", true)
+        (trust.value.as_str(), trust.fallback.as_str(), trust.set),
+        ("never", "auto", true)
     );
-    assert_eq!(scope.choices, ["local", "all"]);
-    assert_eq!(scope.edit.as_deref(), Some("Last edit: vm-a · 09:30"));
+    assert_eq!(trust.choices, ["auto", "never"]);
+    assert_eq!(trust.edit.as_deref(), Some("Last edit: vm-a · 09:30"));
     let iterations = row(&held, "max_iterations");
     assert_eq!(
         (
@@ -871,7 +871,7 @@ fn opening_settings_asks_the_core_for_everything_it_shows_and_draws_it() {
     );
     assert_eq!(
         said(&runtime, "settings-count").as_deref(),
-        Some("49 settings")
+        Some("46 settings")
     );
     assert!(element(&runtime, "connection-gitlab").is_some());
 }
@@ -1178,7 +1178,7 @@ fn the_search_keeps_the_rows_it_names_and_says_how_many() {
     type_text(&mut runtime, "quiet", 1100.0);
     assert_eq!(
         said(&runtime, "settings-count").as_deref(),
-        Some("2 of 49 settings shown")
+        Some("2 of 46 settings shown")
     );
     assert!(element(&runtime, "setting-flock-quiet_ms").is_some());
     assert!(element(&runtime, "setting-flock-trust").is_none());
@@ -1186,7 +1186,7 @@ fn the_search_keeps_the_rows_it_names_and_says_how_many() {
     tap(&mut runtime, "settings-only-set", 1300.0);
     assert_eq!(
         said(&runtime, "settings-count").as_deref(),
-        Some("1 of 49 settings shown")
+        Some("1 of 46 settings shown")
     );
 }
 

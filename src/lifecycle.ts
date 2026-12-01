@@ -13,20 +13,7 @@ import type { Recorded } from "./report";
 import { metricsOf } from "./metrics";
 import { descendantsOf, usageOf, withChildren } from "./usage-ledger-model";
 import type { OutcomeRecords } from "./outcomes";
-import {
-  Cause,
-  Deferred,
-  Effect,
-  Fiber,
-  FileSystem,
-  Option,
-  Path,
-  Predicate,
-  Result,
-  Schedule,
-  Schema,
-  Stream,
-} from "effect";
+import { Effect, FileSystem, Option, Path, Predicate, Result, Schema, Stream } from "effect";
 import type { Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import type * as RpcClientError from "effect/rpc/RpcClientError";
@@ -55,20 +42,16 @@ import { openConnection } from "./ssh-connection";
 import { MachineUnreachable } from "./peers-model";
 import type { HerdrMachine, RelayHeader } from "./peers-model";
 import {
-  sortBoard,
   leftSaid,
   FrontDoor,
   HostRefused,
-  recordIn,
   givenOfferInput,
   holdPath,
   holdReason,
   solutionTitle,
 } from "./board-model";
 import type {
-  BoardMessage,
   BoardSnapshot,
-  RunDetail,
   Controlled,
   Disposition,
   Seen,
@@ -77,7 +60,6 @@ import type {
   RequestConflict,
   ActionResult,
   SteerOutcome,
-  TaskView,
   NewsReceipt,
   Metrics,
 } from "./board-model";
@@ -100,7 +82,6 @@ import type { Change, IntentSeed } from "./intent";
 import { scopeFor, scopeKey } from "./registry";
 import type { AgentEntry } from "./registry";
 import { PROJECTS_ROOT_OPTION, projectsRoot } from "./projects";
-import { reason } from "./naming";
 import { attachmentRefusal } from "./attachments";
 import { isUnanswered } from "./store";
 import type { ScheduleChange } from "./schedule-model";
@@ -448,12 +429,6 @@ export const hostLaunches: (
   run: string,
 ) => Effect.Effect<ReadonlyArray<Launched>, HostUnread, Client> = (env, run) =>
   hostRead(env, (client) => client.launches({ run }));
-
-export const hostProposals: (
-  env: PluginEnv,
-  herd: string,
-) => Effect.Effect<ReadonlyArray<ProposalLine>, HostUnread, Client> = (env, herd) =>
-  hostRead(env, (client) => client.proposals({ herd }));
 
 export const hostRunProposals: (
   env: PluginEnv,
@@ -927,180 +902,6 @@ export const boardSnapshot: (
       return err("operation_failed", "The workflow host sent no board.");
     }).pipe(Effect.catch((cause: HostFailure) => Effect.succeed(refusal(cause)))),
   );
-
-export interface BoardRead {
-  readonly tasks: ReadonlyArray<TaskView>;
-  readonly unreadable: string | null;
-}
-
-const FIRST_BOARD_WAIT = "10 seconds";
-
-export const followBoard = Effect.fn("Lifecycle.followBoard")(function* (
-  env: PluginEnv,
-  changed?: () => void,
-) {
-  const tasks = new Map<string, TaskView>();
-  const first = yield* Deferred.make<void>();
-  let waited = false;
-  let live = false;
-  let lost: string | null = null;
-  const notice = Effect.sync(() => changed?.());
-  const apply = (message: BoardMessage) =>
-    Effect.suspend(() => {
-      switch (message._tag) {
-        case "Snapshot":
-          tasks.clear();
-          for (const task of message.tasks) {
-            tasks.set(task.id, task);
-          }
-          live = true;
-          lost = null;
-          return Deferred.succeed(first, undefined).pipe(Effect.andThen(notice));
-        case "Upsert":
-          tasks.set(message.task.id, message.task);
-          return notice;
-        case "Remove":
-          tasks.delete(message.id);
-          return notice;
-        default:
-          return Effect.void;
-      }
-    });
-  const follow = Effect.scoped(
-    Effect.flatMap(boardStream(env), (stream) => Stream.runForEach(stream, apply)),
-  ).pipe(
-    Effect.catchCause((cause) =>
-      Effect.sync(() => {
-        const next = Cause.hasInterruptsOnly(cause)
-          ? null
-          : Str.split(reason(Cause.squash(cause)), "\n")[0];
-        if (lost !== next) {
-          lost = next;
-          changed?.();
-        }
-      }),
-    ),
-    Effect.ensuring(
-      Effect.sync(() => {
-        if (live) {
-          live = false;
-          changed?.();
-        }
-      }),
-    ),
-  );
-  yield* Effect.forkScoped(follow.pipe(Effect.repeat(Schedule.spaced("1 second"))));
-  return () => {
-    const returned: Effect.Effect<BoardRead> = Deferred.await(first).pipe(
-      Effect.timeoutOption(waited ? 0 : FIRST_BOARD_WAIT),
-      Effect.map((arrived) => {
-        waited = true;
-        const why = lost === null ? "" : ` (${lost})`;
-        return {
-          tasks: sortBoard([...tasks.values()]),
-          unreadable:
-            arrived._tag === "None"
-              ? `the workflow host has not sent its board${why}`
-              : live
-                ? null
-                : `reconnecting to the workflow host${why}; these cards may be out of date`,
-        };
-      }),
-    );
-    return returned;
-  };
-});
-
-export interface DetailKey {
-  readonly runId: string;
-  readonly tail: boolean;
-  readonly pages: number;
-  readonly refreshMr: boolean;
-}
-
-const detailStream = (env: PluginEnv, key: DetailKey) =>
-  Effect.gen(function* () {
-    if (env.machine !== undefined) {
-      return (yield* reach(env, env.machine)).runDetail({ ...key }).pipe(Stream.map(recordIn));
-    }
-    yield* connect(env.stateDir);
-    return (yield* frontDoor(socketOf(env.stateDir)))
-      .runDetail({ ...key })
-      .pipe(Stream.map(recordIn));
-  });
-
-export const runDetailNow: (
-  env: PluginEnv,
-  key: DetailKey,
-) => Effect.Effect<RunDetail | null, never, Client> = (env, key) =>
-  Effect.scoped(
-    Effect.flatMap(detailStream(env, key), Stream.runHead).pipe(
-      Effect.map(Option.getOrNull),
-      Effect.orElseSucceed(() => null),
-    ),
-  );
-
-const FIRST_DETAIL_WAIT = "5 seconds";
-
-export const followRunDetail = Effect.fn("Lifecycle.followRunDetail")(function* (
-  env: PluginEnv,
-  changed?: () => void,
-) {
-  const scope = yield* Effect.scope;
-  const services = yield* Effect.context<Client>();
-  let open: {
-    readonly key: string;
-    readonly first: Deferred.Deferred<void>;
-    readonly fiber: Fiber.Fiber<unknown>;
-    latest: RunDetail | null;
-  } | null = null;
-  return (key: DetailKey | null) => {
-    const returned: Effect.Effect<RunDetail | null> = Effect.gen(function* () {
-      if (key === null) {
-        if (open !== null) {
-          yield* Fiber.interrupt(open.fiber);
-        }
-        open = null;
-        return null;
-      }
-      const showingKey = `${key.runId}|${key.tail}|${key.pages}`;
-      if (open === null || open.key !== showingKey || key.refreshMr) {
-        if (open !== null) {
-          yield* Fiber.interrupt(open.fiber);
-        }
-        const first = yield* Deferred.make<void>();
-        let refreshMr = key.refreshMr;
-        const follow = Effect.scoped(
-          Effect.flatMap(
-            Effect.suspend(() => detailStream(env, { ...key, refreshMr })),
-            (stream) =>
-              Stream.runForEach(stream, (detail) =>
-                Effect.sync(() => {
-                  refreshMr = false;
-                  if (open?.key === showingKey) {
-                    open.latest = detail;
-                    changed?.();
-                  }
-                }).pipe(Effect.andThen(Deferred.succeed(first, undefined))),
-              ),
-          ),
-        ).pipe(
-          // WARNING: A host going away ends the stream interrupted, which the retry answers.
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logError(cause),
-          ),
-          Effect.repeat(Schedule.spaced("1 second")),
-        );
-        const fiber = yield* Effect.forkIn(follow, scope);
-        open = { key: showingKey, first, fiber, latest: null };
-      }
-      const showing = open;
-      yield* Deferred.await(showing.first).pipe(Effect.timeoutOption(FIRST_DETAIL_WAIT));
-      return showing.latest;
-    }).pipe(Effect.provideContext(services));
-    return returned;
-  };
-});
 
 // WARNING: A file put back is picked up here, not by restarting the host.
 export const recoverRun: (

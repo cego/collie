@@ -6,9 +6,6 @@ import type { Scope } from "effect";
 import { Config, ConfigProvider, Effect, FileSystem, Option, Schema, flow, Result } from "effect";
 import type { PlatformServices } from "../src/platform";
 import { currentEnv } from "../src/env";
-import { pickFlow } from "../src/flows";
-import type { FlowPrompts } from "../src/flows";
-import { Herdr } from "../src/herdr";
 import { connect } from "../src/host";
 import { runViews } from "../src/lifecycle";
 import { exec } from "./support/command";
@@ -369,26 +366,7 @@ test("what a module declares reaches a front door: its fields, their schemas and
     }),
   ));
 
-const answering = (script: ReadonlyArray<string>) => {
-  const answers = [...script];
-  const asked: Array<string> = [];
-  const prompts: FlowPrompts = {
-    menu: (items, options) => {
-      asked.push(options.header);
-      const wanted = answers.shift();
-      return Effect.succeed(
-        Option.getOrUndefined(Arr.findFirst(items, (item) => item.id === wanted)) ?? null,
-      );
-    },
-    ask: (question) => {
-      asked.push(question);
-      return Effect.succeed(answers.shift() ?? null);
-    },
-  };
-  return { prompts, asked };
-};
-
-test("the command line settles typed values, and the picker refuses what it cannot infer", () =>
+test("the command line settles typed values", () =>
   proves("collie-typed-doors-", (world) =>
     Effect.gen(function* () {
       const env = yield* currentEnv;
@@ -428,11 +406,6 @@ test("the command line settles typed values, and the picker refuses what it cann
         }),
       ]);
       expect(started.exit).toBe(0);
-
-      const { prompts, asked } = answering(["typed", "the spec"]);
-      expect(yield* pickFlow(new Herdr(env), env, prompts)).toBe(0);
-      expect(asked.slice(1, 2)).toEqual(["What do you want?"]);
-      expect(asked.at(-1)).toContain('typed needs "note"');
 
       const listed = (yield* runViews(env, null)).runs;
       expect(Arr.map(listed, (run) => run.input.count)).toEqual([2]);

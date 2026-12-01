@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Effect, Fiber, FileSystem, Option, Schedule } from "effect";
-import { replacedOnDisk } from "../src/flows";
+import { replacedOnDisk } from "../src/mcp";
 import { answering } from "../src/mcp";
 import { runEffect } from "./support/effect";
 

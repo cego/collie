@@ -24,8 +24,6 @@ import { carryOutAsked } from "../src/run-actions";
 import { DELIVERY_TOKEN } from "../src/dispatcher";
 import { runDir } from "../src/engine";
 import { readAudit } from "../src/audit";
-import { attachFiles } from "../src/flows";
-import type { FlowPrompts } from "../src/flows";
 import { appendLine, readLedger } from "../src/steering";
 import { deliveredTo, recordsAt } from "./support/records";
 import { capabilitiesOf } from "../src/steering-caps";
@@ -811,58 +809,6 @@ test("a stopped Run's closed agent is not told, and the request is routed on", (
         expect(held.envelope.error?.message).toContain("a finished Run has no step left to hold");
       }),
     [],
-  ));
-
-const typing: (typed: string) => FlowPrompts = (typed) => ({
-  menu: () => Effect.succeed(null),
-  ask: () => Effect.succeed(typed),
-});
-
-test("the board's Attach files… hands the typed files to the Run's live agent", () =>
-  steerable("collie-attach-board-", (world) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const { env, runId } = yield* finishedWithAgent(world);
-      yield* fs.writeFileString(`${world.project}/my shot.png`, "png").pipe(Effect.orDie);
-      yield* fs.writeFileString(`${world.project}/log.txt`, "log").pipe(Effect.orDie);
-
-      const note = yield* attachFiles(
-        { ...env, cwd: world.project },
-        typing(`'my shot.png' ${world.project}/log.txt`),
-        runId,
-      );
-      expect(note).toStartWith("Delivered to ");
-      const dir = `${runDir(world.state, runId)}/attachments`;
-      expect(yield* fs.readFileString(`${dir}/my shot.png`).pipe(Effect.orDie)).toBe("png");
-      const told = Option.getOrUndefined(
-        Arr.findLast(
-          Arr.map(yield* typed, (one) => one.text),
-          (text) => pipe_(text, Str.includes("Their message is in")),
-        ),
-      );
-      const kept = /Their message is in (\S+)\./.exec(told ?? "")?.[1] ?? "";
-      expect(yield* fs.readFileString(kept).pipe(Effect.orDie)).toBe(
-        `Attached: ${dir}/my shot.png\nAttached: ${dir}/log.txt`,
-      );
-
-      expect(yield* attachFiles(env, typing("/nowhere/at-all.png"), runId)).toContain(
-        "attachment /nowhere/at-all.png does not exist",
-      );
-    }),
-  ));
-
-test("the board's Attach files… on a Run with no live agent says to use Follow up", () =>
-  steerable("collie-attach-board-gone-", (world) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const { env, runId, agent } = yield* finishedWithAgent(world);
-      yield* coreHerdr().terminalKill(agent.address).pipe(Effect.orDie);
-      yield* fs.writeFileString(`${world.project}/shot.png`, "png").pipe(Effect.orDie);
-
-      const note = yield* attachFiles(env, typing(`${world.project}/shot.png`), runId);
-      expect(note).toContain("Nothing was delivered");
-      expect(note).toContain('follow-up offer "carry-on"');
-    }),
   ));
 
 test("a steer that names nobody reaches a finished Run's builder, not the reviewer launched after it, and says it was observed", () =>

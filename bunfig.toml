@@ -1,10 +1,6 @@
 [test]
 # The budget's first: hosts.ts points TMPDIR, where the budget's store is, at the file's own root.
-preload = [
-  "./test/support/solid-preload.ts",
-  "./test/support/budget-preload.ts",
-  "./test/support/hosts.ts",
-]
+preload = ["./test/support/budget-preload.ts", "./test/support/hosts.ts"]
 # Desktop's own tests drive its built app, and run from desktop/.
 root = "."
 pathIgnorePatterns = [

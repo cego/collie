@@ -7,9 +7,7 @@ import { readyRuns } from "./board";
 import { CHAT_TERMINAL, startChat } from "./chat";
 import { gitlabHostOf, loadDefaults } from "./config";
 import { currentReports, readDrift } from "./drift";
-import { selfCommand } from "./env";
 import type { PluginEnv } from "./env";
-import { coreSocket } from "./hc";
 import type { Herdr } from "./herdr";
 import { SESSIONS_EVERY, liveHerds } from "./herds";
 import type { LiveHerd } from "./herds";
@@ -245,8 +243,6 @@ export const sweepEvery = <E, R>(
     Effect.andThen(every(SWEEP_EVERY, sweeping.withPermit(sweep(sweepers, stateDir, "host")))),
   );
 
-export const BOARD_TERMINAL = "collie-board";
-
 export const keepAgainAfter = (failures: number) =>
   Math.min(1000 * 2 ** Math.max(failures - 1, 0), 5 * 60_000);
 
@@ -286,22 +282,6 @@ const keepRound = (env: PluginEnv, herdr: Herdr) =>
     const key = yield* machineHerd(env);
     const cwd = yield* herdDir(env.stateDir, key);
     yield* (yield* FileSystem.FileSystem).makeDirectory(cwd, { recursive: true });
-    if (!(yield* herdr.terminalLive(BOARD_TERMINAL))) {
-      yield* herdr.agentLaunch({
-        name: BOARD_TERMINAL,
-        argv: [...selfCommand(), "board", "--draw"],
-        cwd,
-        env: {
-          COLLIE_ROOT: env.pluginRoot,
-          COLLIE_DIR: env.collieDir,
-          COLLIE_USER_DIR: env.userDir,
-          COLLIE_STATE_DIR: env.stateDir,
-          HC_SOCKET: yield* coreSocket(env.raw),
-          COLLIE_CWD: cwd,
-        },
-        labels: {},
-      });
-    }
     if (!(yield* herdr.terminalLive(CHAT_TERMINAL))) {
       return (
         (yield* startChat(herdr, env, key, (line) => Effect.logInfo(line))).kind === "launched"
@@ -310,9 +290,7 @@ const keepRound = (env: PluginEnv, herdr: Herdr) =>
     return true;
   }).pipe(
     Effect.catchCause((cause) =>
-      Effect.logWarning("could not keep the board and chat terminals", cause).pipe(
-        Effect.as(false),
-      ),
+      Effect.logWarning("could not keep the chat terminal", cause).pipe(Effect.as(false)),
     ),
   );
 

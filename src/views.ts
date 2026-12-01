@@ -9,24 +9,18 @@ import { attachmentsDir, listAttachments } from "./attachments";
 import { handoffsIn } from "./handoffs";
 import { readReplies } from "./replies";
 import { attentionFor } from "./attention";
-import { configValue, readConfig, readSettingsSet } from "./config";
-import { settingOf, SETTINGS } from "./settings";
+import { configValue, readConfig } from "./config";
+import { SETTINGS } from "./settings";
 import { readIntent } from "./intent";
-import { savedModules } from "./discovery";
-import { checkModules, readModule } from "./authoring";
 import type { PluginEnv } from "./env";
 import { runTitle } from "./naming";
-import { REVIEW_FILE, findingsIn, openFindingsIn } from "./output";
+import { REVIEW_FILE, findingsIn } from "./output";
 import { findRun, settled } from "./runs";
-import type { RunFacts, RunState } from "./runs";
-import { diffTargetOf } from "./strategies";
+import type { RunFacts } from "./runs";
 import { isString } from "./schema";
-import { took, epochMs } from "./time";
-import { claudeTrust } from "./trust";
+import { epochMs } from "./time";
 import { isYamlMap } from "./yaml";
 import type { YamlMap, YamlValue } from "./yaml";
-import { NO_OUTCOME } from "./workspace";
-import type { RunRow } from "./workspace";
 import { latest, readDispositions } from "./disposition";
 import { readLaunches, runAgents } from "./launches";
 import { metricsOf, readMetrics } from "./metrics";
@@ -55,96 +49,6 @@ import type { MachineOwn } from "./board-model";
 import { isReachKey } from "./reach";
 import type { Mutable } from "effect/Types";
 import { stringifyJson } from "./json";
-
-const HISTORY = 200;
-
-function ranFor(run: RunFacts) {
-  if (!run.finished) {
-    const returned: string | null = null;
-    return returned;
-  }
-  const ms = epochMs(run.finished) - epochMs(run.created);
-  if (!Number.isFinite(ms) || ms <= 0) {
-    const returned: string | null = null;
-    return returned;
-  }
-  const returned: string | null = took(ms);
-  return returned;
-}
-
-export const buildHistory = Effect.fn("Views.buildHistory")(function* (opts: {
-  cwd: string;
-  runs: ReadonlyArray<RunFacts>;
-}) {
-  const runs = Arr.filter(opts.runs, (r) => r.project === opts.cwd && settled(r)).slice(0, HISTORY);
-
-  const rows: Array<RunRow> = [];
-  for (const run of runs) {
-    const parts: Array<string> = [run.state];
-    const open = yield* openFindingsIn(run.dir);
-    if (open > 0) {
-      parts.push(`${open} finding(s) open`);
-    }
-    const duration = ranFor(run);
-    if (duration) {
-      parts.push(duration);
-    }
-    if (run.mr) {
-      parts.push(run.mr);
-    }
-    rows.push({
-      id: run.id,
-      dir: run.dir,
-      glyph: glyphOf(run.state),
-      title: runTitle(run),
-      detail: Arr.join(parts, " · "),
-      at: run.finished ? epochMs(run.finished) : 0,
-      target: diffTargetOf(run.settled)?.value ?? null,
-      children: [],
-      fixable: open > 0,
-      choice: null,
-      needsYou: false,
-      ...NO_OUTCOME,
-    });
-  }
-  return rows;
-});
-
-function glyphOf(state: RunState) {
-  return state === "succeeded" ? "✓" : state === "failed" ? "✗" : "⚠";
-}
-
-export interface DefinitionRow {
-  name: string;
-  title: string;
-  layer: string;
-  path: string;
-  inputs: Array<string>;
-  problems: Array<string>;
-}
-
-// WARNING: a module that fails validation keeps its row: errors are collected per row, not aborting the view.
-export const buildWorkflows = Effect.fn("Views.buildWorkflows")(function* (env: PluginEnv) {
-  const saved = yield* savedModules(env);
-  const described = yield* Effect.forEach(saved.entries, readModule);
-  const checked = yield* checkModules(
-    Arr.map(saved.entries, (one) => ({ layer: one.layer, path: one.path })),
-  );
-  const problemsOf = new Map(Arr.map(checked, (one) => [one.path, one.problems]));
-  const workflows: Array<DefinitionRow> = Arr.map(described, (one) => ({
-    name: one.id,
-    title: one.title,
-    layer: one.layer,
-    path: one.path,
-    inputs: Arr.map(one.inputs, (input) => input.name),
-    problems: [...(problemsOf.get(one.path) ?? []), ...(one.broken === null ? [] : [one.broken])],
-  })).sort((a, b) => pipe(a.name, Str.localeCompare(b.name)));
-
-  return {
-    workflows,
-    errors: Arr.map(saved.problems, (one) => `${one.path}: ${one.message}`),
-  };
-});
 
 export function truncated(panel: Panel | null | undefined) {
   return panel?._tag === "Text" && panel.truncated;
@@ -614,14 +518,6 @@ export const buildRunDetail = Effect.fn("Views.buildRunDetail")(function* (opts:
   return shown;
 });
 
-export interface SettingsView {
-  configPath: string;
-  defaults: Array<{ key: string; value: string; multiline: boolean }>;
-  remembered: Array<{ key: string; value: string }>;
-  trust: { cwd: string; state: string };
-  flock: string | null;
-}
-
 function flatten(raw: YamlMap, prefix = "") {
   const out: Array<{ key: string; value: string }> = [];
   for (const [key, value] of Rec.toEntries(raw)) {
@@ -653,30 +549,6 @@ function scalar(value: YamlValue | undefined) {
   const returned: string = isString(value) ? value : stringifyJson(value);
   return returned;
 }
-
-export const buildSettings = Effect.fn("Views.buildSettings")(function* (env: PluginEnv) {
-  const path = yield* Path.Path;
-  const raw = yield* readConfig(env.userDir);
-  const state = yield* claudeTrust(env.home, env.stateDir)
-    .state(env.cwd)
-    .pipe(Effect.orElseSucceed(() => "unknown" as const));
-
-  const returned: SettingsView = {
-    configPath: path.join(env.userDir, "config.json"),
-    defaults: Arr.map(SETTINGS, ({ key, kind, fallback }) => {
-      const written = configValue(raw, key);
-      return {
-        key,
-        value: written === undefined ? fallback : scalar(written),
-        multiline: kind === "json",
-      };
-    }),
-    remembered: Arr.filter(flatten(raw), (entry) => settingOf(entry.key) === undefined),
-    trust: { cwd: env.cwd, state },
-    flock: (yield* readSettingsSet(env.userDir)).flock?.by ?? null,
-  };
-  return returned;
-});
 
 export const buildMachineOwn = Effect.fn("Views.buildMachineOwn")(function* (env: PluginEnv) {
   const raw = yield* readConfig(env.userDir);

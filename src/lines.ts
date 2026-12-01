@@ -1,13 +1,9 @@
 // WARNING: The discipline is in the lines: `claimed:` keeps a claim from reading as a pass, and `missing` is always emitted.
-import * as Struct from "effect/Struct";
 import * as Str from "effect/String";
-import { pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import { CommandLine } from "effect/process";
-import type { Card } from "./cards";
-import type { Delivery } from "./steering";
-import type { DriftReport, Ref } from "./evaluator";
+import type { Ref } from "./evaluator";
 import { recipientOf } from "./actions";
 import type { Action } from "./actions";
 
@@ -18,10 +14,6 @@ export interface Line {
   tone: Tone;
   depth: number;
 }
-
-const line = (text: string, tone: Tone = "dim", depth = 0) => ({ text, tone, depth });
-
-const short = (sha: string) => pipe(sha, Str.slice(0, 7));
 
 export function refText(ref: Ref) {
   const where = Arr.join(
@@ -34,112 +26,6 @@ export function refText(ref: Ref) {
     Arr.filter([ref.kind, where === "" ? (ref.sha ?? "") : where], (part) => part !== ""),
     " ",
   );
-}
-
-function resultTone(result: Card["verifications"][number]["result"]) {
-  if (result === "fail") {
-    return "bad";
-  }
-  return result === "pass" ? "plain" : "dim";
-}
-
-function resultNote(result: Card["verifications"][number]["result"]) {
-  if (result === "stale") {
-    return " (against an older tree)";
-  }
-  return result === "unstable" ? " (not repeatable)" : "";
-}
-
-export function cardLines(card: Card) {
-  const lines: Array<Line> = [
-    line(
-      `${card.kind} · ${card.step} · ${short(card.revision.head_sha)} · ${card.significance}`,
-      "accent",
-    ),
-  ];
-  if (card.requested.goal !== null) {
-    lines.push(line(`asked for: ${card.requested.goal}`));
-  }
-  for (const constraint of card.requested.constraints) {
-    lines.push(line(`constraint: ${constraint}`, "dim", 1));
-  }
-  if (card.changes.files.length > 0) {
-    lines.push(line(`changed: ${Arr.join(card.changes.files, " ")}`));
-  }
-  for (const check of card.verifications) {
-    lines.push(
-      line(
-        `${check.name} ${check.result}${resultNote(check.result)} · ${check.ref}`,
-        resultTone(check.result),
-        1,
-      ),
-    );
-  }
-  for (const claim of card.claims) {
-    lines.push(line(`claimed: ${claim.text} · ${claim.ref}`, "dim", 1));
-  }
-  lines.push(
-    line(
-      `missing: ${card.missing.length === 0 ? "nothing was left unchecked" : Arr.join(card.missing, "; ")}`,
-      "dim",
-      1,
-    ),
-  );
-  for (const entry of card.inspect) {
-    lines.push(
-      line(`look at ${entry.what}: ${entry.how}${entry.note ? ` (${entry.note})` : ""}`, "dim", 1),
-    );
-  }
-  for (const [name, where] of Arr.map(
-    Struct.keys(card.links),
-    (key) => [key, card.links[key]] as const,
-  )) {
-    lines.push(line(`${name}: ${String(where)}`, "dim", 1));
-  }
-  if (card.narrative !== null) {
-    lines.push(line(`Collie: ${card.narrative}`, "dim", 1));
-  }
-  return lines;
-}
-
-// WARNING: Never written to the Run's inbox: a report on a finished Run has no consumer, so it shows as undelivered.
-export function driftLines(report: DriftReport, undelivered = false) {
-  const lines = [
-    line(
-      `${undelivered ? "pending report (undelivered) · " : ""}${report.severity} ${report.constraint} · ${report.resolution}`,
-      report.severity === "block" ? "bad" : "plain",
-    ),
-  ];
-  for (const ref of report.evidence) {
-    lines.push(line(refText(ref), "dim", 2));
-  }
-  if (report.evidence_truncated) {
-    lines.push(line("(the evidence was cut to its bound)", "dim", 2));
-  }
-  return lines;
-}
-
-export function deliveryLine(delivery: Delivery) {
-  return line(
-    `→ ${delivery.agent} ${delivery.state} · ${delivery.mode} · ${delivery.cause.kind}`,
-    "dim",
-    1,
-  );
-}
-
-export function newsLines(news: { waiting: number; uncertain: number }) {
-  if (news.waiting === 0) {
-    return [];
-  }
-  return [
-    line(
-      `${news.waiting} development(s) Collie has noticed and not yet told the conversation.`,
-      "accent",
-    ),
-    ...(news.uncertain === 0
-      ? []
-      : [line(`${news.uncertain} of them nobody can account for having sent.`, "bad", 1)]),
-  ];
 }
 
 // oxlint-disable-next-line effecttsgo/prefer-effect-string -- Effect repeat would remove RangeError validation for negative indentation.
@@ -226,44 +112,4 @@ export interface RunMarks {
   proposal: boolean;
 }
 
-export const NO_MARKS: RunMarks = {
-  tryIt: false,
-  drift: false,
-  held: false,
-  override: false,
-  unattributed: false,
-  proposal: false,
-};
-
-const MARKS: ReadonlyArray<readonly [keyof RunMarks, string]> = [
-  ["drift", "↯"],
-  ["override", "⚠ manual"],
-  ["unattributed", "⚠ unattributed"],
-  ["held", "⏸"],
-  ["proposal", "!"],
-  ["tryIt", "▶"],
-];
-
-export function marksOf(marks: RunMarks) {
-  return Arr.join(
-    Arr.map(
-      Arr.filter(MARKS, ([key]) => marks[key]),
-      ([, glyph]) => glyph,
-    ),
-    " ",
-  );
-}
-
-export function worstOf(marks: ReadonlyArray<RunMarks>) {
-  for (const [key, glyph] of MARKS) {
-    if (Arr.some(marks, (mark) => mark[key])) {
-      return glyph;
-    }
-  }
-  return "";
-}
-
 export type Marks = Readonly<Record<string, RunMarks>>;
-
-export const markFor = (marks: Marks | undefined, runId: string | null) =>
-  (runId === null ? undefined : marks?.[runId]) ?? NO_MARKS;

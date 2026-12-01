@@ -7,17 +7,7 @@ import { expect, test } from "bun:test";
 import type { Path } from "effect";
 import { Clock, DateTime, Effect, Fiber, FileSystem, Schema } from "effect";
 import { TestClock } from "effect/testing";
-import {
-  boardLines,
-  buildBoard,
-  checksAt,
-  withForge,
-  finishedLabel,
-  heldLine,
-  sentenceFor,
-  whereItIs,
-  workingLabel,
-} from "../src/board";
+import { buildBoard, checksAt, withForge, heldLine, sentenceFor } from "../src/board";
 import type { Sentence } from "../src/board";
 import { mrLabel } from "../src/board-model";
 import type { Flow, ForgeChecks, Mergeability, MrState, OfferView } from "../src/board-model";
@@ -613,69 +603,6 @@ test("a filter narrows the rows that are drawn and never what is supervised", ()
     text: "One task is waiting on you. 0 working.",
     urgent: true,
   });
-});
-
-test("Finished is one line until it is opened", () => {
-  const finished = [task({ state: "done" }), task({ id: "t2", state: "failed" })];
-  expect(finishedLabel(finished, false)).toBe("2 finished today, 1 failed");
-  expect(finishedLabel(finished, true)).toBe("Finished · 2");
-  expect(finishedLabel([task({ state: "done" })], false)).toBe("1 finished today");
-  const now = epochMs("2026-09-17T08:00:00.000Z");
-  const fresh = Arr.map(finished, (view) => ({ ...view, ended: now - 60 * 60 * 1000 }));
-  const old = task({ id: "t3", state: "abandoned", ended: now - 14 * 24 * 60 * 60 * 1000 });
-  expect(finishedLabel([...fresh, old], false, now)).toBe("2 finished today, 1 failed, 1 older");
-});
-
-test("Working says how many are working", () => {
-  expect(workingLabel([task(), task({ id: "t2" })])).toBe("Working · 2");
-});
-
-test("where a Task is, is the step it has got to", () => {
-  expect(whereItIs(task())).toBe("review");
-  expect(whereItIs(task({ steps: [{ name: "mr", state: "done" }] }))).toBe("done");
-  expect(whereItIs(task({ steps: [] }))).toBe("");
-});
-
-test("the text board says the three sections and the sentence on every card", () => {
-  const lines = boardLines([
-    task({
-      id: "t0",
-      name: "RUM sourcemap upload",
-      project: "frontend-core",
-      state: "blocked",
-      decision: QUESTION,
-      sentence: "Waiting on your answer about the upload cap.",
-    }),
-    task({ drift: "editing src/ui/App.tsx, which is outside the slice" }),
-    task({ id: "t2", name: "Docs run", state: "quiet", sentence: "Building, but silent for 3h." }),
-    task({ id: "t3", name: "Typecheck to zero", state: "done", sentence: "Merged as !151." }),
-  ]);
-
-  expect(lines).toEqual([
-    "",
-    "Needs you",
-    "  ◆ RUM sourcemap upload · frontend-core — Waiting on your answer about the upload cap.",
-    "",
-    "Working · 2",
-    "  ● Strapi prod seeder · content — Fixing the review findings, round 2 of 5.",
-    "    ↯ editing src/ui/App.tsx, which is outside the slice",
-    "  ● Docs run · content — Building, but silent for 3h.",
-    "",
-    "Finished · 1",
-    "  ✓ Typecheck to zero · content — Merged as !151.",
-  ]);
-});
-
-test("the text board says a held task is held, and an empty section says so", () => {
-  expect(boardLines([task({ held: "⏸ Held until 14:00." })])).toContain("    ⏸ Held until 14:00.");
-  expect(boardLines([])).toEqual([
-    "",
-    "Needs you",
-    "  (nothing)",
-    "",
-    "Working · 0",
-    "  (nothing)",
-  ]);
 });
 
 test("a step nobody named a verb for says what it is doing, never its id", () => {
@@ -2147,7 +2074,6 @@ test("an owed Task discloses a removed checkout and refreshes when it is restore
       expect(yield* fs.exists(path)).toBe(false);
       const encoded = yield* Schema.encodeEffect(Schema.fromJsonString(TaskView))(missing!);
       const received = yield* Schema.decodeEffect(Schema.fromJsonString(TaskView))(encoded);
-      expect(Arr.join(boardLines([received]), "\n")).toContain("no checkout");
       expect(herdLines([received], epochMs("2026-09-14T10:05:00Z"))).toContain("no checkout");
       yield* fs.makeDirectory(path);
       const [restored] = yield* read();
@@ -2248,7 +2174,6 @@ test("Ready to ship takes the offer that declares it releases before one that on
         kind: "offer",
         offer: { id: "deliver", title: "Release", run: second.id },
       });
-      expect(Arr.join(boardLines([both!]), "\n")).toContain(`Release: ${both!.sentence}`);
       expect(herdLines([both!], 0)).toContain(`Release: ${both!.sentence}`);
       const [alone] = yield* read([merge]);
       expect(primaryAction(alone!)).toEqual({
@@ -2323,14 +2248,9 @@ test("fresh green work preserves its declared Release title, revoked by a moved 
         kind: "offer",
         offer: { id: "release", title: "Release after review", run: "r-second" },
       });
-      const text = Arr.join(boardLines([received]), "\n");
-      expect(text).toContain("Ready to ship · 1");
       const chat = herdLines([received], epochMs("2026-09-14T10:05:00Z"));
       expect(chat).toContain("## Ready to ship · 1");
-      expect([text, chat]).toEqual([
-        expect.stringContaining("Release after review: Ready to release: mk/support!279"),
-        expect.stringContaining("Release after review: Ready to release: mk/support!279"),
-      ]);
+      expect(chat).toContain("Release after review: Ready to release: mk/support!279");
       const cards = { revision: () => 1, kept: new Map() };
       const cached = (now: string) =>
         board(env, [second], {
@@ -3215,7 +3135,6 @@ test("Finished is today's work, and older finished Runs are History's", () =>
       const finished = Arr.filter(views, (view) => sectionOf(view) === "finished");
 
       expect(Arr.map(finished, (view) => view.run)).toEqual([today.id]);
-      expect(finishedLabel(finished, false)).toBe("1 finished today");
     }),
   ));
 
