@@ -1,5 +1,6 @@
 // One agent of each harness, one after another, so a Run has agents whose work is done
-// and one whose work is still out when they are lost.
+// and one whose work is still out when they are lost. Each is named, so it is kept for
+// later work rather than closed once its part is accepted.
 
 import { agentWork, defineWorkflow } from "collie";
 import * as Str from "effect/String";
@@ -21,6 +22,7 @@ export default defineWorkflow({
     Effect.forEach(Str.split(input.harnesses, ","), (harness) =>
       agentWork({
         operation: harness,
+        agent: harness,
         role: "reviewer",
         harness,
         instructions: `Work as ${harness}.`,

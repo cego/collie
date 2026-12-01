@@ -5,9 +5,11 @@ const first = step({ id: "a", title: "A", kind: "agent", role: "implementer" });
 const second = step({ id: "b", title: "B", kind: "agent", role: "implementer" });
 const third = step({ id: "c", title: "C", kind: "check" });
 const question = step({ id: "question", title: "Question", kind: "question" });
+// WARNING: named, so A is still there to steer after B starts.
 const agent = (operation: string) =>
   agentWork({
     operation,
+    agent: operation,
     role: "implementer",
     instructions: "Do {{goal}}",
     input: { goal: operation },
