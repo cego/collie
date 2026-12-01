@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, setSystemTime } from "bun:test";
 import { shardedTest } from "./support/sharded";
 import { IGNORES_TERM, SURVIVES_HANGUP, paneTree } from "./support/pane-tree";
 import { processOf } from "../src/processes";
+import { currentEnv } from "../src/env";
 import type { PlatformServices } from "../src/platform";
 import {
   Clock,
@@ -6576,7 +6577,7 @@ export const register = (share: number) => {
       yield* fs.writeFileString(`${userDir}/config.json`, json);
     });
 
-  test("a Claude Code agent is started with a 400000 auto-compact window when none is set, and the log says so", () =>
+  test("a Claude Code agent is started with a 300000 auto-compact window when none is set, and the log says so", () =>
     runEffect(
       Effect.gen(function* () {
         yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
@@ -6585,9 +6586,9 @@ export const register = (share: number) => {
         const args = launchArgs(yield* rig.calls());
         expect(
           args.slice(args.indexOf("--autocompact"), args.indexOf("--autocompact") + 2),
-        ).toEqual(["--autocompact", "400000"]);
+        ).toEqual(["--autocompact", "300000"]);
         expect(yield* read(`${dir}/agents/r1/agents.log`)).toContain(
-          "permissions auto, auto-compact window 400000",
+          "permissions auto, auto-compact window 300000",
         );
       }),
     ));
@@ -6622,7 +6623,7 @@ export const register = (share: number) => {
         );
 
         const windows = Arr.map(everyLaunch(yield* rig.calls()), windowOf);
-        expect(windows).toEqual(["400000", "500000"]);
+        expect(windows).toEqual(["300000", "500000"]);
       }),
     ));
 
@@ -9299,6 +9300,70 @@ export const register = (share: number) => {
         expect(args).not.toContain("--strict-mcp-config");
         expect(env.COLLIE_RUN).toBe("r1");
         expect(env.COLLIE_TOOLS_ROLE).toBeUndefined();
+      }),
+    ));
+
+  const OWNER_KEYS = new Set(["COLLIE_OWNER_STATE_DIR", "COLLIE_OWNER_RUN", "COLLIE_OWNER_AGENT"]);
+  const envWithOwner = (owner: Readonly<Record<string, string>>) =>
+    Effect.gen(function* () {
+      const env = rig.pluginEnv();
+      const inherited = yield* currentEnv.pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(owner))),
+      );
+      return {
+        ...env,
+        raw: { ...Rec.filter(env.raw, (_, key) => !OWNER_KEYS.has(key)), ...inherited.raw },
+      };
+    });
+
+  test("an agent launched by a host no agent started names itself as its owner", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+        yield* session(started("r1"), { env: yield* envWithOwner({}) });
+        expect(launchEnv(yield* rig.calls())).toMatchObject({
+          COLLIE_OWNER_STATE_DIR: hostOf().env.stateDir,
+          COLLIE_OWNER_RUN: "r1",
+          COLLIE_OWNER_AGENT: agentFor("r1"),
+        });
+      }),
+    ));
+
+  test("an agent launched by a host an agent started keeps that agent as its owner", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const outer = {
+          COLLIE_OWNER_STATE_DIR: "/outer/state",
+          COLLIE_OWNER_RUN: "run-outer",
+          COLLIE_OWNER_AGENT: "run-outer-build-r1",
+        };
+        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+        yield* session(started("r1"), { env: yield* envWithOwner(outer) });
+        const env = launchEnv(yield* rig.calls());
+        expect(env).toMatchObject({ ...outer, COLLIE_RUN: "r1", COLLIE_AGENT: agentFor("r1") });
+      }),
+    ));
+
+  test("an agent's launch profile cannot replace the owner its host inherited", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const outer = {
+          COLLIE_OWNER_STATE_DIR: "/outer/state",
+          COLLIE_OWNER_RUN: "run-outer",
+          COLLIE_OWNER_AGENT: "run-outer-build-r1",
+        };
+        yield* withProfile({
+          "*": {
+            env: {
+              COLLIE_OWNER_STATE_DIR: "/profile/state",
+              COLLIE_OWNER_RUN: "run-profile",
+              COLLIE_OWNER_AGENT: "run-profile-build-r1",
+            },
+          },
+        });
+        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+        yield* session(started("r1"), { env: yield* envWithOwner(outer) });
+        expect(launchEnv(yield* rig.calls())).toMatchObject(outer);
       }),
     ));
 

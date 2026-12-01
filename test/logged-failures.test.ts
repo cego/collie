@@ -40,6 +40,7 @@ test("a Run whose final card cannot be written still completes, and the host log
       yield* host.ask({ op: "start", id: "echo", runId: "e1", input: { text: "hi", times: 1 } });
       yield* host.until({ op: "poll", id: "echo", runId: "e1" }, suspended);
       const db = new Database(`${state}/host.db`);
+      db.exec("PRAGMA busy_timeout = 5000");
       db.run(
         `CREATE TRIGGER no_cards BEFORE INSERT ON collie_run_lines
            WHEN NEW.journal = 'steering/cards.jsonl'

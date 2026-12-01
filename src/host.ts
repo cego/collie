@@ -167,6 +167,7 @@ import type * as MessageStorage from "effect/cluster/MessageStorage";
 import {
   collieCache,
   checksSweeper,
+  agentLeftoversSweeper,
   compactionSweeper,
   desktopSweeper,
   renovateClonesSweeper,
@@ -1753,6 +1754,7 @@ const hostBoard = (dir: string) =>
           compactionSweeper(env.stateDir, sessions),
           runnersSweeper(`${collieCache()}/runners`, BUILD),
           checksSweeper(checks),
+          agentLeftoversSweeper({ stateDir: env.stateDir, runs: all, sessions: herds }),
           renovateClonesSweeper(env.stateDir, all),
           measurementTreesSweeper(env.stateDir, all),
           buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => []))),
