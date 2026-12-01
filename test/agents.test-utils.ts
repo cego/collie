@@ -4621,7 +4621,7 @@ export const register = (share: number) => {
       }),
     ));
 
-  test("a stop logged while its carry-on waits to be sent does not park the Run", () =>
+  test("a stop logged after the carry-on went to core but before core answered parks the Run", () =>
     runEffect(
       Effect.gen(function* () {
         yield* rig.queueOutputs([null]);
@@ -4636,10 +4636,9 @@ export const register = (share: number) => {
             yield* stopsOnError(agentFor("r1"), FILTERED);
             yield* spend(1000);
             release();
-            yield* until(prompted(CARRY_ON));
-            yield* spend(5000);
+            yield* until(parkedSays(FILTERED));
+            expect(yield* controlOf(PARKED, "r1")).toContain("after it was told to carry on");
             expect(yield* carryOns).toHaveLength(1);
-            expect(yield* halts("r1")).toEqual([]);
           }),
           piOver,
         );

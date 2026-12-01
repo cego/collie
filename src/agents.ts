@@ -3839,12 +3839,17 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         }
         const ledger =
           launched.terminalId === undefined ? [] : yield* readLedger(launched.terminalId);
-        const firstSent = Arr.reduce(ledger, yield* Clock.currentTimeMillis, (earliest, line) =>
-          "cause" in line &&
-          line.cause.kind === "repair" &&
-          line.cause.ref === ref &&
-          SENT_STATES.has(line.state) &&
-          epochMs(line.at) < earliest
+        const ours = Arr.filter(
+          ledger,
+          (line) => "cause" in line && line.cause.kind === "repair" && line.cause.ref === ref,
+        );
+        const delivered = new Set(
+          Arr.flatMap(ours, (line) =>
+            "cause" in line && SENT_STATES.has(line.state) ? [line.id] : [],
+          ),
+        );
+        const firstSent = Arr.reduce(ours, yield* Clock.currentTimeMillis, (earliest, line) =>
+          "cause" in line && delivered.has(line.id) && epochMs(line.at) < earliest
             ? epochMs(line.at)
             : earliest,
         );
