@@ -1541,6 +1541,16 @@ export const handOffWork: (given: {
     ),
   );
 
+export const TRANSIENT = Schedule.min([
+  Schedule.exponential("5 seconds"),
+  Schedule.spaced("5 minutes"),
+]).pipe(Schedule.upTo({ duration: "1 hour" }));
+
+const TRANSIENT_CAUSES: ReadonlySet<ParkCause> = new Set([
+  "herdr-unavailable",
+  "forge-unavailable",
+]);
+
 // WARNING: the Activity is left unfinished so a resume runs it again: the launch finds its agent and the same delivery goes out.
 const parkedWhenStuck: <A>(
   sending: Effect.Effect<A, AgentUncertain | AgentParked>,
@@ -1552,6 +1562,28 @@ const parkedWhenStuck: <A>(
   runId: string,
 ) =>
   sending.pipe(
+    Effect.retry(
+      TRANSIENT.pipe(
+        Schedule.setInputType<AgentUncertain | AgentParked>(),
+        Schedule.while(({ input }) =>
+          input._tag === "AgentParked" &&
+          input.cause !== undefined &&
+          TRANSIENT_CAUSES.has(input.cause)
+            ? Effect.zipWith(
+                host.place(runId),
+                host.stopRequested(runId),
+                (place, stopped) => place.features?.slices === true && !stopped,
+              )
+            : Effect.succeed(false),
+        ),
+        Schedule.tap(({ input, duration }) =>
+          host.record(
+            runId,
+            `${input._tag === "AgentParked" ? input.cause : "transient"}: retrying in ${Duration.format(duration)}: ${input.reason}`,
+          ),
+        ),
+      ),
+    ),
     Effect.tap(() => host.parked(runId, null)),
     Effect.catchTag("AgentParked", (parked) =>
       Effect.gen(function* () {
