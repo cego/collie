@@ -3418,25 +3418,6 @@ export const register = (share: number) => {
   }
   const busyPane = (times = 0) => new BusyPane(times);
 
-  class StillStarting extends Herdr {
-    settled = false;
-    constructor() {
-      super(rig.pluginEnv());
-    }
-    override agentPrompt(target: string, text: string) {
-      return this.settled
-        ? super.agentPrompt(target, text)
-        : Effect.fail(
-            new HerdrError({
-              message: `${target} is still starting: its output has not settled`,
-              detail: "nothing was typed",
-              code: "unavailable",
-              answered: true,
-            }),
-          );
-    }
-  }
-
   class Refusing extends Herdr {
     private readonly left = new Map<string, number>();
     constructor(
@@ -3566,9 +3547,12 @@ export const register = (share: number) => {
     runEffect(
       Effect.gen(function* () {
         yield* rig.queueOutputs([{ verdict: "clean", note: "settled" }]);
-        const starting = new StillStarting();
+        core.refuse(
+          "terminal.send",
+          "unavailable",
+          `${agentFor("r1")} is still starting: its output has not settled`,
+        );
         yield* interrupted("r1", suspended("r1"), {
-          herdr: starting,
           patience: { firstMs: 10, maxMs: 20, forMs: 100 },
         });
 
@@ -3581,12 +3565,13 @@ export const register = (share: number) => {
         );
         const parkedSteps = yield* steps("r1");
         expect(Arr.map(parkedSteps, (one) => one.state)).toEqual(["failed"]);
-        expect(sent(yield* rig.calls(), "Your task for this step")).toBe(0);
+        const refusedSends = sent(yield* rig.calls(), "Your task for this step");
+        expect(refusedSends).toBeGreaterThan(1);
 
-        starting.settled = true;
-        const result = yield* releasedInto("r1", { herdr: starting });
+        core.restore("terminal.send");
+        const result = yield* releasedInto("r1");
         expect(result._tag === "Success" && result.success.note).toBe("settled");
-        expect(sent(yield* rig.calls(), "Your task for this step")).toBe(1);
+        expect(sent(yield* rig.calls(), "Your task for this step")).toBe(refusedSends + 1);
         const resumedSteps = yield* steps("r1");
         expect(Arr.map(resumedSteps, (one) => [one.id, one.state])).toEqual([
           [parkedSteps[0]!.id, "acknowledged"],

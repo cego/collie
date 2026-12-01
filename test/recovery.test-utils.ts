@@ -37,8 +37,8 @@ import {
   rememberStaleHandOver,
 } from "../src/park-recheck";
 import { processOf, startedOf } from "../src/processes";
-import { HerdrError } from "../src/herdr";
-import type { Herdr } from "../src/herdr";
+import { Herdr } from "../src/herdr";
+import { Rig } from "./support/recorder";
 import { SURVIVES_HANGUP, paneTree } from "./support/pane-tree";
 
 export const SHARES = 3;
@@ -1534,30 +1534,33 @@ export const register = (share: number) => {
 
   test("an agent-not-ready park clears once core lists its agents, and stays parked with an error while it cannot", () =>
     runEffect(
-      Effect.gen(function* () {
-        const recheck = (agentList: Pick<Herdr, "agentList">["agentList"]) =>
-          recheckPark(
-            {
-              runId: "r1",
-              cwd: "/nowhere",
-              branch: null,
-              mr: null,
-              park: { cause: "agent-not-ready", kind: "rechecks" },
-            },
-            "/nowhere",
-            { agentList },
-          );
-        expect(yield* recheck(() => Effect.succeed([]))).toEqual({
-          cleared: true,
-          note: "core listed its agents",
-          error: false,
-        });
-        expect(
-          yield* recheck(() =>
-            Effect.fail(new HerdrError({ message: "core is not answering", detail: "" })),
-          ),
-        ).toMatchObject({ cleared: false, error: true });
-      }).pipe(Effect.provide(forgeHttpOnPath)),
+      Effect.acquireUseRelease(
+        Rig.make(),
+        (rig) =>
+          Effect.gen(function* () {
+            const core = yield* rig.startCore();
+            const recheck = recheckPark(
+              {
+                runId: "r1",
+                cwd: rig.projectDir,
+                branch: null,
+                mr: null,
+                park: { cause: "agent-not-ready", kind: "rechecks" },
+              },
+              rig.root,
+              new Herdr(rig.pluginEnv()),
+            );
+            core.refuse("terminal.list", "unavailable", "core is starting");
+            expect(yield* recheck).toMatchObject({ cleared: false, error: true });
+            core.restore("terminal.list");
+            expect(yield* recheck).toEqual({
+              cleared: true,
+              note: "core listed its agents",
+              error: false,
+            });
+          }),
+        (rig) => rig.close(),
+      ).pipe(Effect.provide(forgeHttpOnPath)),
     ));
 
   const MENDED = {
