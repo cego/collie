@@ -362,6 +362,17 @@ test("what the human types is classified as a plan dir, a Linear issue or free t
       expect(
         yield* classifyWorkSource("https://linear.app/cego/issue/FRO-149/prmpt-modal-skal-rettes"),
       ).toMatchObject({ kind: "linear", value: "FRO-149" });
+      expect(
+        yield* classifyWorkSource(
+          " https://linear.app/example/issue/eng-123/example-title?utm_source=x#comment \n",
+        ),
+      ).toMatchObject({ kind: "linear", value: "ENG-123" });
+      const brief =
+        "Fix the title. Tracking issue https://linear.app/example/issue/ENG-123/example-title\nAlso preserve keyboard navigation.";
+      expect(yield* classifyWorkSource(`\n${brief}\n`)).toMatchObject({
+        kind: "text",
+        value: brief,
+      });
       expect(yield* classifyWorkSource(spec)).toMatchObject({ kind: "plan-dir", value: spec });
       expect(yield* classifyWorkSource("make the picker remember the last workflow")).toMatchObject(
         {

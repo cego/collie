@@ -521,7 +521,10 @@ export function classifyGivenSet(typed: string, ctx: InferContext) {
 
 export function linearIssueOf(typed: string) {
   const text = Str.trim(typed);
-  const url = /linear\.app\/[^/\s]+\/issue\/([A-Za-z][A-Za-z0-9]*-\d+)/.exec(text);
+  const url =
+    /^(?:https?:\/\/)?(?:www\.)?linear\.app\/[^/\s]+\/issue\/([A-Za-z][A-Za-z0-9]*-\d+)(?:[/?#]\S*)?$/.exec(
+      text,
+    );
   if (url) {
     const returned: string | null = Str.toUpperCase(url[1]!);
     return returned;

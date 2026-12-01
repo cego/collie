@@ -9850,6 +9850,35 @@ scenario(
     ),
 );
 
+scenario("a brief that links its Linear issue is built from the whole brief, not the issue", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runId = "r-brief-linear-url";
+      const bin = yield* FakeBin.make(`${rig.root}/bin`);
+      yield* noGitlabMrs(bin);
+      yield* repository();
+      yield* approve(runId, ["unit"]);
+      yield* putFact(runId, "features.json", `{"review_delta":true,"inline_plan":false}`);
+      yield* rig.queueOutputs([BUILT, CLEAN_SYNTHESIS, OPENED]);
+
+      const result = yield* ran({
+        entry: shipped("implement"),
+        runId,
+        input: {
+          plan: "Fix the title. Tracking issue https://linear.app/example/issue/ENG-123/example-title\nAlso preserve keyboard navigation.",
+          ...FINISH,
+        },
+      });
+      yield* bin.restore();
+
+      expect(said(result)).toBe(OPENED.mr_url);
+      const build = yield* asked(runId, "build");
+      expect(build).toContain("Work source (text): Fix the title.");
+      expect(build).toContain("Also preserve keyboard navigation.");
+    }),
+  ),
+);
+
 scenario(
   "an implement Run from words started on the release before inline plans resumes mid-build with inline_plan on and plans nothing",
   () =>
