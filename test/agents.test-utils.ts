@@ -111,7 +111,7 @@ import { everyRegistered, lineageAgent, registerAgent, scopeFor } from "../src/r
 import { Herdr, HerdrError } from "../src/herdr";
 import type { AgentStatus } from "../src/herdr";
 import { retitleGenericTasks } from "../src/tasknames";
-import { runFacts } from "./support/records";
+import { harnessArgv, runFacts } from "./support/records";
 import { updateApproved } from "../src/verify-spec";
 import { VERIFYING, encodeVerifying } from "../src/verify";
 import { agentName } from "../src/naming";
@@ -3875,7 +3875,7 @@ export const register = (share: number) => {
     Arr.filterMap(calls, (call) => {
       const argv = call.params?.argv;
       return call.cmd === "terminal.run" && Arr.isArray(argv)
-        ? Result.succeed(Arr.filter(argv, isString))
+        ? Result.succeed(harnessArgv(Arr.filter(argv, isString)))
         : Result.failVoid;
     });
 
