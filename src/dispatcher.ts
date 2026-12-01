@@ -10,6 +10,7 @@ import type { Herdr, Submission } from "./herdr";
 import { verifyIncarnation } from "./registry";
 import type { AgentEntry, Incarnation } from "./registry";
 import {
+  alreadySent,
   appendLine,
   blocked,
   causalKey,
@@ -17,8 +18,10 @@ import {
   isUnobserved,
   newestById,
   deliveriesAbout,
+  deliveriesOf,
   readLedger,
   readLedgerWhole,
+  SENT_STATES,
   settleStaleReservations,
   textHash,
 } from "./steering";
@@ -174,6 +177,7 @@ export type SubmitOutcome =
       readonly reason: Refusal;
       readonly detail: string;
       readonly held?: string;
+      readonly sent?: boolean;
       readonly code?: string;
     };
 
@@ -401,7 +405,21 @@ const send = Effect.fn("Dispatcher.send")(function* (
   }
   const line = deliveryOf(entry, terminalId, text, draft, at, "reserved");
   const id = line.id;
-  const inFlight = blocked(yield* deliveriesAbout(terminalId, key), key, id);
+  // WARNING: a steer is one message to its Run, so its settlement on any terminal counts, including one it was replaced from.
+  const steer = draft.cause.kind === "steer";
+  const about = steer
+    ? Arr.filter(yield* deliveriesOf(draft.run), (one) => one.causal_key === key)
+    : yield* deliveriesAbout(terminalId, key);
+  const sentBefore = steer ? Arr.findFirst(about, alreadySent) : Option.none();
+  if (Option.isSome(sentBefore)) {
+    yield* deps.log(`not sent to ${entry.agent}: delivery ${sentBefore.value.id} was already sent`);
+    return {
+      ...refuse(sentBefore.value.id, "blocked", `${sentBefore.value.id} was already sent`),
+      held: sentBefore.value.state,
+      sent: true,
+    };
+  }
+  const inFlight = blocked(about, key, id);
   if (inFlight) {
     yield* deps.log(
       `not sent to ${entry.agent}: ${inFlight.state} delivery ${inFlight.id} is already about this work`,
@@ -409,6 +427,7 @@ const send = Effect.fn("Dispatcher.send")(function* (
     return {
       ...refuse(inFlight.id, "blocked", `${inFlight.id} is ${inFlight.state}`),
       held: inFlight.state,
+      sent: !steer && SENT_STATES.has(inFlight.state),
     };
   }
   const reserved: Delivery = draft.note === undefined ? line : { ...line, note: draft.note };
