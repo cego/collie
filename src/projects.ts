@@ -34,6 +34,7 @@ export const projectsRoot = Effect.fn("Projects.projectsRoot")(function* (env: P
 
 const DEPTH = 5;
 const SKIPPED = "node_modules";
+const WALK_AT_ONCE = 32;
 
 // WARNING: a .git file is a worktree, not a checkout, and nothing below a checkout is searched.
 export const checkoutsUnder = Effect.fn("Projects.checkoutsUnder")(function* (root: string) {
@@ -45,27 +46,32 @@ export const checkoutsUnder = Effect.fn("Projects.checkoutsUnder")(function* (ro
       Effect.result,
       Effect.map((info) => Result.isSuccess(info) && info.success.type === "Directory"),
     );
-  const visit: (dir: string, depth: number) => Effect.Effect<void> = (dir, depth) =>
-    Effect.gen(function* () {
-      if (yield* isDirectory(path.join(dir, ".git"))) {
-        found.push(dir);
-        return;
-      }
-      if (depth === DEPTH) {
-        return;
-      }
-      const names = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
-      for (const name of names) {
-        if (pipe_(name, Str.startsWith(".")) || name === SKIPPED) {
-          continue;
-        }
-        const child = path.join(dir, name);
-        if (yield* isDirectory(child)) {
-          yield* visit(child, depth + 1);
-        }
-      }
-    });
-  yield* visit(root, 0);
+  // WARNING: a level at a time, its directories read together: one stat after another took seconds over a projects root of dozens of checkouts.
+  let level = [root];
+  for (let depth = 0; level.length > 0; depth += 1) {
+    const at = depth;
+    const below = yield* Effect.forEach(
+      level,
+      (dir) =>
+        Effect.gen(function* () {
+          if (yield* isDirectory(path.join(dir, ".git"))) {
+            found.push(dir);
+            return [];
+          }
+          if (at === DEPTH) {
+            return [];
+          }
+          const names = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
+          const children = Arr.map(
+            Arr.filter(names, (name) => !pipe_(name, Str.startsWith(".")) && name !== SKIPPED),
+            (name) => path.join(dir, name),
+          );
+          return yield* Effect.filter(children, isDirectory, { concurrency: WALK_AT_ONCE });
+        }),
+      { concurrency: WALK_AT_ONCE },
+    );
+    level = Arr.flatten(below);
+  }
   return found.sort();
 });
 

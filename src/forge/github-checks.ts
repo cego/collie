@@ -1,3 +1,4 @@
+import * as Arr from "effect/Array";
 import { Effect } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { gitlabHostOf } from "../config";
@@ -16,13 +17,13 @@ export const githubChecks = Effect.fn("Doctor.githubChecks")(function* (
   run: Runner<ChildProcessSpawner.ChildProcessSpawner>,
 ) {
   const gitlabHost = yield* gitlabHostOf(env);
-  let used = 0;
-  for (const checkout of yield* checkoutsUnder((yield* projectsRoot(env)).path)) {
-    const here = yield* forgeHere(checkout, run, gitlabHost);
-    if (here.ok && here.forge.name === "github") {
-      used += 1;
-    }
-  }
+  // WARNING: asked together: one git after another is a second per few dozen checkouts, on every doctor and every chat collie_installation.
+  const forges = yield* Effect.forEach(
+    yield* checkoutsUnder((yield* projectsRoot(env)).path),
+    (checkout) => forgeHere(checkout, run, gitlabHost),
+    { concurrency: 8 },
+  );
+  const used = Arr.filter(forges, (here) => here.ok && here.forge.name === "github").length;
   if (used === 0) {
     return [];
   }
