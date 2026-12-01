@@ -144,13 +144,17 @@ ignored look the same from here, and the note is what tells a later reader that.
 The terminal states are `failed` (core refused) and `superseded` (a human reconciled it).
 `unknown` (core never answered, so nobody can say) blocks further deliveries about the
 same work until a human reconciles it, and Collie never retries out of it on its own.
+Core that stays connected but silent counts as never answering once two minutes pass. So
+does a refused Enter after a send that started no turn: the text is already typed, so a
+retry would type a second copy.
 A step's prompt or repair left `unobserved` with nothing to show it was taken parks its
 Run the same way, and is reconciled the same way; `not-sent` has the resume send it again.
 
 `deferred` is the one refusal that is retried, because it is the one that proves the prompt
 was not delivered and says why the next try may land. Which refusals count is decided by
-core's code, recorded on the line as `code` — today only `agent_blocked`, an agent with a
-dialog up — and never by its message. A step's prompt or repair to an agent whose question is
+core's code, recorded on the line as `code` — `agent_blocked`, an agent with a dialog up,
+and `unavailable`, a terminal still starting whose output has not settled — and never by
+its message. A step's prompt or repair to an agent whose question is
 open on a Run is refused by the Dispatcher itself with the same code, before core is asked,
 so the answers reach the agent first. A step's prompt and its repair are tried again with
 a backoff from two seconds to thirty, each try reserved again under the same id, so every

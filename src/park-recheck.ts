@@ -359,7 +359,8 @@ export const recheckPark = (
           ? reply(false, `delivery ${held.delivery} is ${now?.state ?? "not in its ledger"}`)
           : reply(true, `delivery ${held.delivery} is ${now.state}`);
       }
-      case "herdr-unavailable": {
+      case "herdr-unavailable":
+      case "agent-not-ready": {
         const read = yield* herdr.agentList().pipe(Effect.result);
         return read._tag === "Success"
           ? reply(true, "core listed its agents")
