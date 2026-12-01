@@ -14981,13 +14981,16 @@ for (const name of ["gitlab", "github"] as const) {
 }
 
 for (const name of ["gitlab", "github"] as const) {
+  const url = RENOVATING[name].url;
+  const absent = (short: string, play = "") =>
+    `Waiting for production: the forge lists no production environment for ${url}, so nothing can show production carries \`${short}\`.${play} The claim on \`project\` is held.`;
+
   scenario(
     `a renovation on ${name} whose forge lists no production environment parks as Needs you until one appears and carries the merge`,
     () =>
       runEffect(
         Effect.gen(function* () {
-          const url = RENOVATING[name].url;
-          const { bin, head, deployed } = yield* deploying(name, []);
+          const { bin, forge, head, deployed } = yield* deploying(name, []);
           claimed.length = 0;
           const runId = `r-prod-none-${name}`;
           const short = pipe(head, Str.slice(0, 8));
@@ -15001,10 +15004,24 @@ for (const name of ["gitlab", "github"] as const) {
                     () => parkedWhy(runId),
                     (why) => why !== "",
                   ),
-                ).toBe(
-                  `Waiting for production: the forge lists no production environment for ${url}, so nothing can show production carries \`${short}\`. The claim on \`project\` is held.`,
+                ).toBe(absent(short));
+                expect(yield* parkedCause(runId)).toBe("production-absent");
+                yield* deployed(OLDER, { environments: [], deploysDown: true });
+                const before = forge.requests().length;
+                yield* until(
+                  () => Effect.sync(forge.requests),
+                  (requests) => requests.length >= before + 4,
                 );
-                yield* deployed(OLDER);
+                expect(yield* parkedWhy(runId)).toBe(absent(short));
+                yield* deployed(OLDER, {
+                  environments: [
+                    {
+                      name: "production",
+                      tier: "production",
+                      deployments: [{ sha: head, status: "running" }],
+                    },
+                  ],
+                });
                 expect(
                   yield* until(
                     () => parkedWhy(runId),
@@ -15025,6 +15042,44 @@ for (const name of ["gitlab", "github"] as const) {
           yield* bin.restore();
           expect(status).toBe("complete");
           expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+          expect(yield* parkedWhy(runId)).toBe("");
+        }),
+      ),
+  );
+
+  scenario(
+    `a renovation on ${name} naming its production job, whose forge lists no production environment, says both`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, head, deployed } = yield* deploying(name, []);
+          claimed.length = 0;
+          const runId = `r-prod-none-job-${name}`;
+          const short = pipe(head, Str.slice(0, 8));
+          yield* rig.queueOutputs([
+            ...APPLICATION,
+            { ...RELEASED, prod_jobs: [{ name: "deploy-prod", url: `${url}/jobs/9` }] },
+            RECORDED,
+          ]);
+          const status = yield* running(
+            { entry: shipped("renovate"), runId, input: {}, host: holdingClaim },
+            (status) =>
+              Effect.gen(function* () {
+                expect(
+                  yield* until(
+                    () => parkedWhy(runId),
+                    (why) => why !== "" && pipe(why, Str.includes("lists no production")),
+                  ),
+                ).toBe(absent(short, ` Play \`deploy-prod\` at ${url}/jobs/9.`));
+                yield* deployed(head);
+                return yield* until(
+                  () => status,
+                  (got) => got === "complete",
+                );
+              }),
+          );
+          yield* bin.restore();
+          expect(status).toBe("complete");
           expect(yield* parkedWhy(runId)).toBe("");
         }),
       ),

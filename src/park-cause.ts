@@ -23,6 +23,7 @@ export const ParkCause = Schema.Literals([
   "predecessor-not-quiet",
   "hand-over-stale",
   "no-progress",
+  "production-absent",
   "unknown",
 ]);
 export type ParkCause = typeof ParkCause.Type;
@@ -96,6 +97,12 @@ export const PARK_CAUSES: Readonly<Record<ParkCause, Entry>> = {
   "no-progress": {
     kind: "needs-you",
     reason: "its Slice's rounds stopped making progress on what failed",
+    neverHeals: true,
+  },
+  "production-absent": {
+    kind: "needs-you",
+    reason:
+      "its forge lists no production environment, and only you can add one or give the claim back",
     neverHeals: true,
   },
   unknown: { kind: "needs-you", reason: "nothing names why it parked" },

@@ -112,7 +112,8 @@ As of `cego/collie@c3005804` (0.123.1), on vm-mk:
   - **`never heals`:** set on a cause only a person can act on, such as a missing login, a
     force-push, a human's dirty checkout, or a Review wait held by requested changes or a
     forge that will not merge (`review-blocked`), whose own poll leaves the park once that is
-    repaired. That park goes straight to you, without a Heal (D7). It is also set on
+    repaired, or a production wait whose forge lists no production environment
+    (`production-absent`). That park goes straight to you, without a Heal (D7). It is also set on
     `herdr-unavailable`: a Heal launches its agent through core too, so it cannot run while
     core cannot list agents. And it is set on `predecessor-not-quiet` and `hand-over-stale`,
     whose rechecks clear them.

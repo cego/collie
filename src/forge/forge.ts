@@ -222,6 +222,11 @@ export interface Forge {
     cwd: string,
     run: Runner<R>,
   ) => Effect.Effect<DeployTier | null, never, R | ForgeHttp>;
+  readonly productionListed: <R>(
+    ref: MrRef,
+    cwd: string,
+    run: Runner<R>,
+  ) => Effect.Effect<boolean | null, never, R | ForgeHttp>;
   readonly deployed: <R>(
     ref: MrRef,
     tier: DeployTier,

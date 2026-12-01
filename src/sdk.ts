@@ -1433,8 +1433,9 @@ export interface HostApi {
    * tokens, and says on the card meanwhile what it waits for: `jobs` are the production
    * jobs, and they and `slug` word the line only. Jobs left for a person to play park the
    * Run as Needs you; `played` jobs, or none, are awaited. A forge that cannot say is
-   * waited on too. With no job named, a forge that lists no production environment parks the
-   * Run as Needs you, saying so, until one appears. Answers true once production carries it, false where the Run was
+   * waited on too. A forge that lists no production environment parks the Run as Needs you
+   * under `production-absent`, saying so, until it lists one; a forge that cannot be read
+   * leaves that park as it is. Answers true once production carries it, false where the Run was
    * stopped or held first.
    */
   readonly awaitProduction: (options: {

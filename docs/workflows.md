@@ -648,9 +648,11 @@ forge shows production carries the default branch's head as it was right after t
 step, read through the same deployments a card's `in-prod` comes from. Whatever the Output
 names, an older deployment, a failed one, a forge that cannot be read and a repository with
 no production environment all keep it waiting. A repository whose forge lists no production
-environment, with no job named, parks it as Needs you: "Waiting for production: the forge
-lists no production environment for `<url>`, so nothing can show production carries `<sha>`.
-The claim on `<slug>` is held." With a job left for you to play, the run
+environment parks it as Needs you, under `production-absent`, which never heals: "Waiting for
+production: the forge lists no production environment for `<url>`, so nothing can show
+production carries `<sha>`. The claim on `<slug>` is held.", naming any job left to play
+too. The park lasts while the forge cannot be read, and goes once the forge lists a
+production environment, deployed or not. With a job left for you to play, the run
 parks as Needs you: "Waiting for production: play `<job>` at `<url>`. The claim on `<slug>`
 is held until the forge shows production carries `<sha>`." With no job named, nobody has to
 act, and the card stays under Working: "Waiting for production to carry `<sha>` of `<url>`,

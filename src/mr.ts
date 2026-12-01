@@ -310,27 +310,26 @@ export const forgeOfProject: (project: string | null, gitlabHost?: string) => Fo
     : { ok: true, forge: FORGES[name], project };
 };
 
-// WARNING: "waiting" where the forge cannot say; "none" only where it was read and deploys nothing to production.
+// WARNING: "none" only where the forge was read and lists no production environment.
 export function productionCarries<R>(
   cwd: string,
   sha: string,
   run: Runner<R>,
   gitlabHost?: string,
 ) {
-  const returned: Effect.Effect<"carries" | "waiting" | "none", never, R | ForgeHttp> = Effect.gen(
-    function* () {
+  const returned: Effect.Effect<"carries" | "listed" | "none" | "unread", never, R | ForgeHttp> =
+    Effect.gen(function* () {
       const here = yield* forgeHere(cwd, run, gitlabHost);
       if (!here.ok) {
-        return "waiting";
+        return "unread";
       }
       const ref = { project: here.project, iid: "" };
       if ((yield* here.forge.liveTier(ref, sha, cwd, run)) === "production") {
         return "carries";
       }
-      const production = yield* here.forge.deployed(ref, "production", cwd, run);
-      return production.ok && production.sha === null ? "none" : "waiting";
-    },
-  );
+      const listed = yield* here.forge.productionListed(ref, cwd, run);
+      return listed === null ? "unread" : listed ? "listed" : "none";
+    });
   return returned;
 }
 

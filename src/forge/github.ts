@@ -1497,6 +1497,40 @@ const EnvironmentPage = Schema.Struct({
   environments: Schema.Array(Schema.Struct({ name: Schema.String })),
 });
 
+function productionListed(ref: MrRef, cwd: string) {
+  const returned: Effect.Effect<boolean | null, never, ForgeHttp> = Effect.gen(function* () {
+    if (ref.project === null) {
+      return null;
+    }
+    const repo = `repos/${mrPath(ref)}`;
+    for (let page = 1; ; page++) {
+      const named = yield* rest(
+        EnvironmentPage,
+        cwd,
+        `${repo}/environments?per_page=100&page=${page}`,
+      );
+      if (!named.ok) {
+        return null;
+      }
+      if (Arr.some(named.value.environments, ({ name }) => tierOf(name, false) === "production")) {
+        return true;
+      }
+      if (named.value.environments.length < 100) {
+        break;
+      }
+    }
+    const listed = yield* pagesAs(Deployment, LOGIN, cwd, `${repo}/deployments`);
+    if (!listed.ok) {
+      return null;
+    }
+    return Arr.some(
+      listed.value,
+      (one) => tierOf(one.environment, one.production_environment === true) === "production",
+    );
+  });
+  return returned;
+}
+
 const isStaging = (name: string) => /^(?:.+[-_/ ])?(?:stage|staging)(?:[-_/ ].+)?$/i.test(name);
 
 function stagingEnvironments<R>(
@@ -1782,6 +1816,7 @@ export const github: Forge = {
   login,
   details,
   liveTier,
+  productionListed,
   deployed,
   stagingEnvironments,
   runStatus,

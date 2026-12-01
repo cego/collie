@@ -438,6 +438,28 @@ export function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
   });
 }
 
+function productionListed(ref: MrRef, cwd: string) {
+  const returned: Effect.Effect<boolean | null, never, ForgeHttp> = Effect.gen(function* () {
+    const reached = projectRest(ref, cwd);
+    if (!reached.ok) {
+      return null;
+    }
+    for (let page = 1; ; page++) {
+      const listed = yield* reached.rest(Environments, `environments?per_page=100&page=${page}`);
+      if (!listed.ok) {
+        return null;
+      }
+      if (Arr.some(listed.value, (env) => env.tier === "production")) {
+        return true;
+      }
+      if (listed.value.length < 100) {
+        return false;
+      }
+    }
+  });
+  return returned;
+}
+
 function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
   const returned: Effect.Effect<DeployedRead, never, ForgeHttp> = Effect.gen(function* () {
     const reached = projectRest(ref, cwd);
@@ -1671,6 +1693,7 @@ export const gitlab: Forge = {
   login: glabLogin,
   details: mrDetails,
   liveTier,
+  productionListed,
   deployed,
   stagingEnvironments,
   readReview,
