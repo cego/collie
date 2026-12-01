@@ -543,6 +543,58 @@ export const register = (share: number) => {
       }),
     ));
 
+  test("a peer's claim on a request not yet placed still holds it back once that peer is forgotten", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        yield* repository;
+        const head = yield* pushed("review this");
+        yield* intakeOn("vm-mk");
+        yield* rig.queueOutputs([review([F1])]);
+        let peers = [peer("a", "laptop")];
+        yield* host.session(
+          yield* host.gitlab(requesting(head)),
+          Effect.gen(function* () {
+            yield* loaded;
+            const round = host.reviewRound({
+              me: vm,
+              peers: Effect.sync(() => peers),
+              ask: (_, claim) =>
+                Effect.succeed({ claimed: claim !== "", named: "vm-mk", host: laptop.host }),
+            });
+            yield* round;
+            peers = [];
+            yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
+            yield* round;
+            expect(yield* runsHere).toEqual([]);
+          }),
+        );
+      }),
+    ));
+
+  test("an intake Machine paired with an earlier-named Machine while it polls starts nothing", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        yield* repository;
+        yield* git(["remote", "add", "upstream", `https://${PROJECT}.git`]);
+        const head = yield* pushed("review this");
+        yield* intakeOn("");
+        yield* rig.queueOutputs([review([F1])]);
+        let rosters = 0;
+        yield* host.session(
+          yield* host.gitlab(requesting(head)),
+          Effect.gen(function* () {
+            yield* loaded;
+            yield* host.reviewRound({
+              me: vm,
+              peers: Effect.sync(() => (rosters++ === 0 ? [] : [peer("a", "laptop")])),
+              ask: () => Effect.succeed({ claimed: false, named: "", host: laptop.host }),
+            });
+            expect(yield* runsHere).toEqual([]);
+          }),
+        );
+      }),
+    ));
+
   test("an intake Machine whose setting moves while it asks its peers starts nothing", () =>
     host.runEffect(
       Effect.gen(function* () {

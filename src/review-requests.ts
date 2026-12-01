@@ -69,10 +69,39 @@ const IntakeRecord = Schema.fromJsonString(
     hosts: Schema.Record(Schema.String, Schema.String),
     owner: Schema.String,
     named: Schema.String,
+    roster: Schema.Array(Schema.String),
     seen: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Boolean)),
   }),
 );
-const unconfirmed: Omit<typeof IntakeRecord.Type, "hosts"> = { owner: "", named: "", seen: {} };
+type Seen = (typeof IntakeRecord.Type)["seen"];
+
+const claimedOnly = (seen: Seen) =>
+  Rec.filter(
+    Rec.map(seen, (answers) => Rec.filter(answers, Boolean)),
+    (answers) => !Rec.isEmptyRecord(answers),
+  );
+
+const unheld = (record: typeof IntakeRecord.Type) => ({
+  ...record,
+  owner: "",
+  named: "",
+  roster: [],
+  seen: claimedOnly(record.seen),
+});
+
+const rosterOf = (peers: ReadonlyArray<IntakePeer>) =>
+  Arr.sort(
+    Arr.map(peers, (peer) => peer.installation),
+    Order.String,
+  );
+
+const noRecord: typeof IntakeRecord.Type = {
+  hosts: {},
+  owner: "",
+  named: "",
+  roster: [],
+  seen: {},
+};
 
 const intakeRecord = (env: PluginEnv) => `${env.stateDir}/review-intake.json`;
 
@@ -80,7 +109,7 @@ const readIntakeRecord = (env: PluginEnv) =>
   FileSystem.FileSystem.pipe(
     Effect.flatMap((fs) => fs.readFileString(intakeRecord(env))),
     Effect.flatMap(Schema.decodeUnknownEffect(IntakeRecord)),
-    Effect.orElseSucceed(() => ({ hosts: {}, ...unconfirmed })),
+    Effect.orElseSucceed(() => noRecord),
   );
 
 const writeIntakeRecord = (env: PluginEnv, record: typeof IntakeRecord.Type) =>
@@ -114,7 +143,7 @@ export const answerIntake = (
       const named = yield* intakeNamed(env.userDir);
       const record = yield* readIntakeRecord(env);
       if (record.owner !== "" && record.named !== named) {
-        yield* writeIntakeRecord(env, { ...record, ...unconfirmed });
+        yield* writeIntakeRecord(env, unheld(record));
       }
       const answer: IntakeAnswer = { claimed: yield* claimed(claim), named, host };
       return answer;
@@ -200,23 +229,9 @@ const askLive = (intake: Intake, peers: ReadonlyArray<IntakePeer>, claim: string
 
 type Answered = ReadonlyArray<{ readonly peer: IntakePeer; readonly answer: IntakeAnswer }>;
 
-const admissible = (
-  env: PluginEnv,
-  me: string,
-  peers: ReadonlyArray<IntakePeer>,
-  claim: string,
-  answered: Answered,
-) =>
+const remember = (env: PluginEnv, claim: string, answered: Answered) =>
   Effect.gen(function* () {
-    const named = yield* intakeNamed(env.userDir);
     const record = yield* readIntakeRecord(env);
-    if (
-      record.owner !== me ||
-      record.named !== named ||
-      !Arr.every(answered, ({ answer }) => answer.named === named)
-    ) {
-      return false;
-    }
     const seen = {
       ...record.seen[claim],
       ...Rec.fromEntries(
@@ -224,6 +239,22 @@ const admissible = (
       ),
     };
     yield* writeIntakeRecord(env, { ...record, seen: { ...record.seen, [claim]: seen } });
+  });
+
+const admissible = (env: PluginEnv, intake: Intake, claim: string, answered: Answered) =>
+  Effect.gen(function* () {
+    const named = yield* intakeNamed(env.userDir);
+    const record = yield* readIntakeRecord(env);
+    const peers = yield* intake.peers;
+    if (
+      record.owner !== intake.me.installation ||
+      record.named !== named ||
+      Arr.join(record.roster, " ") !== Arr.join(rosterOf(peers), " ") ||
+      !Arr.every(answered, ({ answer }) => answer.named === named)
+    ) {
+      return false;
+    }
+    const seen: Readonly<Record<string, boolean>> = record.seen[claim] ?? {};
     return (
       Arr.every(peers, (peer) => seen[peer.installation] === false) &&
       !Arr.some(Rec.values(seen), Boolean)
@@ -304,14 +335,24 @@ const intakeDecided = (
         host: hosts[peer.installation]!,
       })),
     ]);
-    const held = record.owner === owner.installation && record.named === named;
+    const roster = rosterOf(peers);
+    const held =
+      record.owner === owner.installation &&
+      record.named === named &&
+      Arr.join(record.roster, " ") === Arr.join(roster, " ");
     const agreeing = Arr.filter(answered, ({ answer }) => answer.named === named);
     const confirmed = held || agreeing.length === peers.length;
     yield* writeIntakeRecord(
       env,
       confirmed
-        ? { hosts, owner: owner.installation, named, seen: held ? record.seen : {} }
-        : { hosts, ...unconfirmed },
+        ? {
+            hosts,
+            owner: owner.installation,
+            named,
+            roster,
+            seen: held ? record.seen : claimedOnly(record.seen),
+          }
+        : unheld({ ...record, hosts }),
     );
     if (owner.installation !== intake.me.installation) {
       const away = Arr.findFirst(
@@ -371,6 +412,7 @@ export const startRequested = Effect.fn("ReviewRequests.start")(function* (opts:
       continue;
     }
     const answered = yield* askLive(opts.intake, peers, claim);
+    yield* exclusive(env)(remember(env, claim, answered));
     const checkout = yield* repositoryCheckout(env, `https://${project}`);
     if (checkout === null || !("path" in checkout)) {
       yield* sayOnce(
@@ -388,7 +430,7 @@ export const startRequested = Effect.fn("ReviewRequests.start")(function* (opts:
       yield* exclusive(env)(
         Effect.gen(function* () {
           if (
-            (yield* admissible(env, opts.intake.me.installation, peers, claim, answered)) &&
+            (yield* admissible(env, opts.intake, claim, answered)) &&
             !(yield* opts.requested.claimed(claim))
           ) {
             yield* opts.requested.start(checkout.path, following[0]!.id, url, title);
