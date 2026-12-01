@@ -5479,12 +5479,43 @@ const committing = (file: string) =>
 const onSlices = (runId: string, checks: ReadonlyArray<string> = ["unit"]) =>
   Effect.gen(function* () {
     const bin = yield* FakeBin.make(`${rig.root}/bin`);
-    yield* noGitlabMrs(bin);
+    const forge = yield* noGitlabMrs(bin);
     yield* repository();
     yield* approve(runId, checks);
     yield* putFact(runId, "features.json", `{"slices":true}`);
-    return bin;
+    return { bin, forge };
   });
+const SLICES_MR = `https://${PROJECT.gitlab}/-/merge_requests/31`;
+const SLICES_PIPELINE = `https://${PROJECT.gitlab}/-/pipelines/3100`;
+const SLICES_OPENED = { ...OPENED, mr_url: SLICES_MR };
+// WARNING: DELIVERED_AT becomes the head the agent pushed, so the pipeline is read on it.
+const deliveredAs = (
+  forge: { readonly holding: (next: ForgeModel) => { path: string; text: string } },
+  state: "passed" | "failed",
+  output: Schema.Json = SLICES_OPENED,
+  before = "",
+) => {
+  const write = forge.holding({
+    installed: true,
+    loggedIn: [FORGE_HOST.gitlab],
+    login: "tester",
+    mrs: [
+      {
+        project: PROJECT.gitlab,
+        iid: "31",
+        state: "open",
+        head: "DELIVERED_AT",
+        checks: [{ name: "test", state }],
+        checksUrl: SLICES_PIPELINE,
+      },
+    ],
+  });
+  return {
+    writes: [write],
+    sh: `cd '${rig.projectDir}' && ${before}git push -q origin HEAD && sed -i "s/DELIVERED_AT/$(git rev-parse HEAD)/" '${write.path}'`,
+    output,
+  };
+};
 const fixedOnlyBy = (runId: string, file: string) =>
   freeze(runId, [{ name: "unit", executable: "test", argv: ["-f", file], cwd: rig.projectDir }]);
 const ONE_SLICE = [{ file: "01-first.md", title: "the first one", checks: "unit" }];
@@ -5495,9 +5526,13 @@ scenario(
     runEffect(
       Effect.gen(function* () {
         const runId = "r-slices-two";
-        const bin = yield* onSlices(runId);
+        const { bin, forge } = yield* onSlices(runId);
         const plan = yield* planOf(THREE_TICKETS.slice(0, 2));
-        yield* rig.queueOutputs([slicedAs("made the first"), slicedAs("made the second")]);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          slicedAs("made the second"),
+          deliveredAs(forge, "passed"),
+        ]);
         const result = yield* ran({
           entry: shipped("implement"),
           runId,
@@ -5505,14 +5540,16 @@ scenario(
         });
         yield* bin.restore();
 
-        expect(said(result)).toBe(
-          "2 Slice(s) accepted:\n- 01-first.md — made the first\n- 02-second.md — made the second",
+        expect(said(result)).toBe(SLICES_MR);
+        expect(yield* asked(runId, "mr")).toContain(
+          "- 01-first.md — made the first\n- 02-second.md — made the second",
         );
         const build = agentName(runId, "build", null, 1);
         const second = agentName(runId, "build-02-second", null, 1);
         expect(yield* implementedOn(runId)).toEqual([
           ["01-first.md", build],
           ["02-second.md", second],
+          ["mr", agentName(runId, "deliver", null, 1)],
         ]);
         expect(yield* quietBefore(runId, build, second)).toBe(true);
         expect(yield* asked(runId, "01-first.md")).toContain(
@@ -5534,12 +5571,13 @@ scenario(
     runEffect(
       Effect.gen(function* () {
         const runId = "r-slices-base";
-        const bin = yield* onSlices(runId);
+        const { bin, forge } = yield* onSlices(runId);
         yield* fixedOnlyBy(runId, "fixed");
         const plan = yield* planOf(ONE_SLICE);
         yield* rig.queueOutputs([
           slicedAs("made the first"),
           slicedAs("fixed the old failure", committing("fixed")),
+          deliveredAs(forge, "passed"),
         ]);
         const result = yield* ran({
           entry: shipped("implement"),
@@ -5548,11 +5586,13 @@ scenario(
         });
         yield* bin.restore();
 
-        expect(said(result)).toBe("1 Slice(s) accepted:\n- 01-first.md — fixed the old failure");
+        expect(said(result)).toBe(SLICES_MR);
+        expect(yield* asked(runId, "mr")).toContain("- 01-first.md — fixed the old failure");
         const build = agentName(runId, "build", null, 1);
         expect(yield* implementedOn(runId)).toEqual([
           ["01-first.md", build],
           ["01-first.round-2", build],
+          ["mr", agentName(runId, "deliver", null, 1)],
         ]);
         const fix = pipe(yield* asked(runId, "01-first.round-2"), Str.replaceAll(/\s+/g, " "));
         expect(fix).toContain("Check unit was fail (exit 1)");
@@ -5571,16 +5611,18 @@ scenario("slice path: a head left unpushed is handed back to be pushed", () =>
   runEffect(
     Effect.gen(function* () {
       const runId = "r-slices-unpushed";
-      const bin = yield* onSlices(runId);
+      const { bin, forge } = yield* onSlices(runId);
       const plan = yield* planOf(ONE_SLICE);
       yield* rig.queueOutputs([
         { ...SLICE_BUILT, changed: "made the first" },
         slicedAs("pushed it"),
+        deliveredAs(forge, "passed"),
       ]);
       const result = yield* ran({ entry: shipped("implement"), runId, input: { plan, ...FINISH } });
       yield* bin.restore();
 
-      expect(said(result)).toBe("1 Slice(s) accepted:\n- 01-first.md — pushed it");
+      expect(said(result)).toBe(SLICES_MR);
+      expect(yield* asked(runId, "mr")).toContain("- 01-first.md — pushed it");
       expect(yield* asked(runId, "01-first.round-2")).toContain("is not what origin has");
     }),
   ),
@@ -5592,7 +5634,7 @@ scenario(
     runEffect(
       Effect.gen(function* () {
         const runId = "r-slices-stuck";
-        const bin = yield* onSlices(runId);
+        const { bin } = yield* onSlices(runId);
         yield* fixedOnlyBy(runId, "fixed");
         const plan = yield* planOf(ONE_SLICE);
         yield* rig.queueOutputs([slicedAs("made the first"), slicedAs("changed nothing")]);
@@ -5616,7 +5658,7 @@ scenario(
     runEffect(
       Effect.gen(function* () {
         const runId = "r-slices-budget";
-        const bin = yield* onSlices(runId);
+        const { bin, forge } = yield* onSlices(runId);
         yield* fixedOnlyBy(runId, "fixed");
         const plan = yield* planOf(ONE_SLICE);
         yield* rig.queueOutputs([
@@ -5624,6 +5666,7 @@ scenario(
           slicedAs("made b", committing("b")),
           slicedAs("made c", committing("c")),
           slicedAs("fixed it", committing("fixed")),
+          deliveredAs(forge, "passed"),
         ]);
         const options = { entry: shipped("implement"), runId, input: { plan, ...FINISH } };
         const why = yield* parkedOn(options);
@@ -5631,9 +5674,8 @@ scenario(
         expect(why).toContain("3 rounds ended without the Slice accepted");
         expect(yield* parkedCause(runId)).toBe("no-progress");
         expect(yield* prompts()).toHaveLength(3);
-        expect(said(yield* resumed(options))).toBe(
-          "1 Slice(s) accepted:\n- 01-first.md — fixed it",
-        );
+        expect(said(yield* resumed(options))).toBe(SLICES_MR);
+        expect(yield* asked(runId, "mr")).toContain("- 01-first.md — fixed it");
         yield* bin.restore();
         expect(yield* parkedWhy(runId)).toBe("");
         expect(yield* asked(runId, "01-first.round-4")).toContain("Round 4 of 01-first.md");
@@ -5645,19 +5687,20 @@ scenario("slice path: an Output that does not decode goes back to its agent with
   runEffect(
     Effect.gen(function* () {
       const runId = "r-slices-malformed";
-      const bin = yield* onSlices(runId);
+      const { bin, forge } = yield* onSlices(runId);
       const plan = yield* planOf(ONE_SLICE);
       const { head: _, ...headless } = SLICE_BUILT;
       yield* rig.queueOutputs([
         { writes: [], output: { ...headless, changed: "made the first" } },
         slicedAs("made the first"),
+        deliveredAs(forge, "passed"),
       ]);
       const result = yield* ran({ entry: shipped("implement"), runId, input: { plan, ...FINISH } });
       yield* bin.restore();
 
-      expect(said(result)).toBe("1 Slice(s) accepted:\n- 01-first.md — made the first");
+      expect(said(result)).toBe(SLICES_MR);
       const messages = yield* prompts();
-      expect(messages).toHaveLength(2);
+      expect(messages).toHaveLength(3);
       expect(messages[1]).toContain("head");
     }),
   ),
@@ -5687,9 +5730,9 @@ scenario(
       fastForward(
         Effect.gen(function* () {
           const runId = "r-slices-herdr";
-          const bin = yield* onSlices(runId);
+          const { bin, forge } = yield* onSlices(runId);
           const plan = yield* planOf(ONE_SLICE);
-          yield* rig.queueOutputs([slicedAs("made the first")]);
+          yield* rig.queueOutputs([slicedAs("made the first"), deliveredAs(forge, "passed")]);
           const result = yield* ran({
             entry: shipped("implement"),
             runId,
@@ -5702,13 +5745,13 @@ scenario(
           });
           yield* bin.restore();
 
-          expect(said(result)).toBe("1 Slice(s) accepted:\n- 01-first.md — made the first");
+          expect(said(result)).toBe(SLICES_MR);
           const log = yield* FileSystem.FileSystem.pipe(
             Effect.flatMap((fs) => fs.readFileString(`${runDir(dir, runId)}/log.txt`)),
           );
           expect(Str.split(log, "herdr-unavailable: retrying in")).toHaveLength(3);
           expect(yield* parkedWhy(runId)).toBe("");
-          expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.run")).toHaveLength(1);
+          expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.run")).toHaveLength(2);
         }),
       ),
     ),
@@ -5720,13 +5763,13 @@ scenario(
     runEffect(
       Effect.gen(function* () {
         const runId = "r-slices-fallback";
-        const bin = yield* onSlices(runId);
+        const { bin, forge } = yield* onSlices(runId);
         const plan = yield* planOf(ONE_SLICE);
         hostOver = {
           help: () => Effect.succeed(""),
           ports: Struct.omit(COMPACTION_PORTS, ["codex"]),
         };
-        yield* rig.queueOutputs([null, slicedAs("made the first")]);
+        yield* rig.queueOutputs([null, slicedAs("made the first"), deliveredAs(forge, "passed")]);
         const running = yield* Effect.forkChild(
           ran({ entry: shipped("implement"), runId, input: { plan, ...FINISH } }),
         );
@@ -5761,11 +5804,149 @@ scenario(
         const result = yield* Fiber.join(running);
         yield* bin.restore();
 
-        expect(said(result)).toBe("1 Slice(s) accepted:\n- 01-first.md — made the first");
+        expect(said(result)).toBe(SLICES_MR);
         const [first, second] = yield* launched();
         expect(first?.kind).toBe("claude");
         expect(second?.kind).toBe("codex");
         expect(second?.args).toContain("gpt-6.2-sol");
+      }),
+    ),
+);
+
+const runLogOf = (runId: string) =>
+  FileSystem.FileSystem.pipe(
+    Effect.flatMap((fs) => fs.readFileString(`${runDir(dir, runId)}/log.txt`)),
+  );
+
+scenario(
+  "slice path: a red pipeline goes back to the deliverer, and the Run ends at the merge request once it is green",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-red";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          deliveredAs(forge, "failed"),
+          deliveredAs(forge, "passed", SLICES_OPENED, committing("ci-fixed")),
+        ]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(SLICES_MR);
+        const build = agentName(runId, "build", null, 1);
+        const deliverer = agentName(runId, "deliver", null, 1);
+        expect(yield* implementedOn(runId)).toEqual([
+          ["01-first.md", build],
+          ["mr", deliverer],
+          ["mr.round-2", deliverer],
+        ]);
+        expect(yield* quietBefore(runId, build, deliverer)).toBe(true);
+        const opening = yield* asked(runId, "mr");
+        expect(opening).toContain("Accepted Slices:\n- 01-first.md — made the first");
+        expect(opening).not.toContain("Its conversation is at");
+        expect(yield* asked(runId, "mr.round-2")).toContain(
+          `failed: ${SLICES_PIPELINE}. Read its failed jobs`,
+        );
+        expect(yield* runLogOf(runId)).toContain(
+          `pipeline: green on ${pipe(yield* revParse("HEAD"), Str.slice(0, 12))}`,
+        );
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a merge request the host refused to word goes back, and is never parked",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-refused";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          {
+            writes: [],
+            output: {
+              verdict: "findings",
+              findings: [
+                {
+                  severity: "blocker",
+                  title: "the host refused the description",
+                  detail: "it names an internal path",
+                },
+              ],
+              mr_url: null,
+              pushed: false,
+            },
+          },
+          deliveredAs(forge, "passed"),
+        ]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(SLICES_MR);
+        const back = yield* asked(runId, "mr.round-2");
+        expect(back).toContain("- the host refused the description: it names an internal path");
+        expect(back).toContain("No merge request URL was reported");
+        expect(yield* parkedWhy(runId)).toBe("");
+      }),
+    ),
+);
+
+scenario("slice path: a pipeline red twice with nothing changed parks no-progress", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runId = "r-slices-red-stuck";
+      const { bin, forge } = yield* onSlices(runId);
+      const plan = yield* planOf(ONE_SLICE);
+      yield* rig.queueOutputs([
+        slicedAs("made the first"),
+        deliveredAs(forge, "failed"),
+        deliveredAs(forge, "failed"),
+      ]);
+      const why = yield* parkedOn({
+        entry: shipped("implement"),
+        runId,
+        input: { plan, ...FINISH },
+      });
+      yield* bin.restore();
+
+      expect(why).toContain("delivery: pipeline failed again at");
+      expect(yield* parkedCause(runId)).toBe("no-progress");
+      expect(yield* prompts()).toHaveLength(3);
+    }),
+  ),
+);
+
+scenario(
+  "slice path: then finish ends at the merge request once its pipeline is green, asking nothing",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-finish";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([slicedAs("made the first"), deliveredAs(forge, "passed")]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(SLICES_MR);
+        expect(yield* questions(runId)).toEqual([]);
+        expect(yield* runLogOf(runId)).toContain(`pipeline: waiting on ${SLICES_MR}`);
       }),
     ),
 );
@@ -9417,7 +9598,7 @@ scenario(
     runEffect(
       Effect.gen(function* () {
         const runId = "r-slices-words";
-        const bin = yield* onSlices(runId);
+        const { bin, forge } = yield* onSlices(runId);
         yield* rig.queueOutputs([
           plannedAs(runId, [
             { file: "01-first.md", title: "the first one", blockedBy: "None" },
@@ -9425,6 +9606,7 @@ scenario(
           ]),
           slicedAs("made the first"),
           slicedAs("made the second"),
+          deliveredAs(forge, "passed"),
         ]);
         const result = yield* ran({
           entry: shipped("implement"),
@@ -9433,14 +9615,13 @@ scenario(
         });
         yield* bin.restore();
 
-        expect(said(result)).toBe(
-          "2 Slice(s) accepted:\n- 01-first.md — made the first\n- 02-second.md — made the second",
-        );
+        expect(said(result)).toBe(SLICES_MR);
         const build = agentName(runId, "build", null, 1);
         expect(yield* implementedOn(runId)).toEqual([
           ["plan", build],
           ["01-first.md", build],
           ["02-second.md", agentName(runId, "build-02-second", null, 1)],
+          ["mr", agentName(runId, "deliver", null, 1)],
         ]);
         expect(yield* asked(runId, "plan")).toContain("The work in the human's own words.");
         const first = yield* asked(runId, "01-first.md");
@@ -9454,8 +9635,8 @@ scenario("slice path: a follow-up builds one Slice, named recovery, on a fresh a
   runEffect(
     Effect.gen(function* () {
       const runId = "r-slices-followup";
-      const bin = yield* onSlices(runId);
-      yield* rig.queueOutputs([slicedAs("finished the registries")]);
+      const { bin, forge } = yield* onSlices(runId);
+      yield* rig.queueOutputs([slicedAs("finished the registries"), deliveredAs(forge, "passed")]);
       const result = yield* ran({
         entry: shipped("implement"),
         runId,
@@ -9463,9 +9644,11 @@ scenario("slice path: a follow-up builds one Slice, named recovery, on a fresh a
       });
       yield* bin.restore();
 
-      expect(said(result)).toBe("1 Slice(s) accepted:\n- recovery — finished the registries");
+      expect(said(result)).toBe(SLICES_MR);
+      expect(yield* asked(runId, "mr")).toContain("- recovery — finished the registries");
       expect(yield* implementedOn(runId)).toEqual([
         ["recovery", agentName(runId, "build", null, 1)],
+        ["mr", agentName(runId, "deliver", null, 1)],
       ]);
       const built = yield* asked(runId, "recovery");
       expect(built).toContain(`follows up the Run at \`${runDir(dir, "r-slices-parent")}\``);

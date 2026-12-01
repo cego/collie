@@ -517,6 +517,30 @@ On a text refusal, reword your own unpushed commits and retry with a new request
 Then write your Output: `changed` in one line, `fixed_on_the_way`, `assumed`, and the
 `head` you pushed.
 
+## deliver.fix
+
+Round {{round}} of delivering this branch. Collie read its merge request, and it is not done
+yet:
+
+{{failures}}
+
+Fix each one, whatever its cause, including a failure that was there before this branch:
+none of them is someone else's to fix. Run what you touched through
+`collie verify -- <command>`, commit, and push with
+`collie run publish {{run.id}} --push-only --request-id <request>`, so its pipeline runs.
+
+A `collie verify` you started in the background is reported to you when it ends,
+so you may end your turn waiting on it. Never end a turn waiting on any other
+background job.
+
+Where no merge request is open yet, write its description to a file in `{{run.dir}}` and
+open it with `{{publish}} --title "<title>" --file <file> --request-id <request>`. On a text
+refusal, reword the named text, amending only your own unpushed commits, and retry with a
+new request id. A round that changes nothing a failure points at stops the Run for the human.
+
+Then write your Output as before: `mr_url`, `pushed`, and `clean` once the merge request
+is open at the head you pushed.
+
 ## review.pipeline
 
 A pipeline on this change's final head is not yours to require: the Merge request step

@@ -941,6 +941,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly head: string;
     readonly author: string;
     readonly pipeline: string;
+    readonly pipelineUrl?: string;
     readonly comments: ReadonlyArray<string>;
     readonly replies?: ReadonlyArray<{
       readonly id: string;
@@ -6413,7 +6414,9 @@ export const hostLayer: (options: {
               pipeline: read.pipeline,
               comments: Arr.map(replies ?? read.comments, (one) => one.id),
             };
-            return replies === undefined ? reading : { ...reading, replies };
+            const url = panel.checks?.url;
+            const shown = url === undefined ? reading : { ...reading, pipelineUrl: url };
+            return replies === undefined ? shown : { ...shown, replies };
           }),
         approvedAt: (asked) =>
           Effect.gen(function* () {

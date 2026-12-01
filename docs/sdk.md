@@ -1239,7 +1239,7 @@ A workflow that declares `follows: "<setting>"` follows the merge requests it is
 on while that boolean setting is on: the start is claimed by the merge request and the
 forge login, so every door's second start answers the first Run with `followed`. The
 host gives such a workflow what a round needs without an agent:
-`host.mrReading({ target, cwd })` (state, head, author, pipeline and comment ids, as a
+`host.mrReading({ target, cwd })` (state, head, author, pipeline, its `pipelineUrl` where the forge gives one, and comment ids, as a
 watch's cursor wants them), `host.approvedAt({ target, cwd, head })` (whether your login's
 approval stands at that head), and `host.pinHead({ runId, target, head })`, a detached
 checkout of the merge request's own ref at `head` that is the Run's, or `moved` when the
