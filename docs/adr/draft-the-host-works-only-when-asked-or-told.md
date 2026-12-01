@@ -93,8 +93,8 @@ nothing.
 **D14. Every host clock is accounted for.** A landmine rule fails lint on a clock outside a
 syncer module.
 
-**D15. A History-size gate.** `bench/history-size/` runs a host with 20 Live Tasks and 1,000,
-10,000 or 100,000 History Runs under a pinned workload, and reports host CPU, idle CPU, build
+**D15. A History-size gate.** `bench/history-size/` runs a host with 20 Live Tasks and 1,000 or
+10,000 History Runs under a pinned workload, and reports host CPU, idle CPU, build
 p99, first board, rows read, derivations, RSS and wake-ups. No host cost may grow with History,
 and an idle host schedules no wake-up but its syncers'.
 

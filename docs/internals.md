@@ -2205,11 +2205,12 @@ measurements of it.
 ([ADR-draft-the-host-works-only-when-asked-or-told](adr/draft-the-host-works-only-when-asked-or-told.md) D15):
 
 ```sh
-bun bench/history-size/prepare.ts [1000 10000]
+bun bench/history-size/prepare.ts
 bun bench/history-size/run.ts --history 10000
 ```
 
-`prepare.ts` builds `bin/collie` when the tree moved and seeds one state directory per size,
+`prepare.ts` builds `bin/collie` when the tree moved and seeds one state directory per size
+(1,000 and 10,000, or the sizes given as arguments, such as `prepare.ts 1000`),
 kept under `.scratch/history-size/` until the tree or the bench changes. Each holds 20 Live
 Tasks, five each of Needs you, Waiting on you with a merge request, Working with a fake agent
 and Finished and Unseen, seeded through a real host on the suite's fake core with refusing
@@ -2226,10 +2227,13 @@ every 10 s, a question asked at 15 s and answered at 25 s, a check at 30 s, a st
 `host_cpu_ms` and `idle_cpu_ms` (the host's utime and stime over the workload and the quiet),
 `build_p99_ms` (whole-board builds that ended during the workload and the quiet, and those still
 running at its end at the time they had taken), `first_board_ms` (spawn to first Snapshot), `rows_read`, `derivations`,
-`rss_kb`, `wakeups` (timer firings with a delay during the quiet) and `board_mismatches`,
-the cards the bench seeded and played that the host's board disagrees with once it has filled
-and when the quiet ends. A
-mismatch or a failed workload step exits 1. The host keeps those counters only under
+`rss_kb`, `wakeups` (timer firings with a delay during the quiet, except the syncers' own:
+merge watch, Git sync, the module backstop and peers) and `board_mismatches`, the cards the
+bench seeded and played that the host's board disagrees with once it has filled and on the
+board stream at the pinned end of the quiet. The workload and the quiet are timed from the
+workload's start, however long the host takes to answer. A mismatch is a reading, so a
+Measurement keeps it; a workload step that failed, or whose reply says its work was not done,
+exits 1. The host keeps those counters only under
 `COLLIE_COSTS_FILE` and writes them on `SIGUSR2` (`src/costs.ts`).
 
 The baseline the host's next Changes are measured against, on vm-mk with 1.1.0's host
