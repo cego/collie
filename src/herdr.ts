@@ -249,7 +249,12 @@ export class Herdr {
         if (sent.started !== false) {
           return "unobserved";
         }
-        yield* coreCall(socket, "terminal.keys", { terminal: target, keys: ["enter"] });
+        // WARNING: the text is already typed, so a refused Enter is unanswered: retrying it as a send would type a second copy.
+        yield* coreCall(socket, "terminal.keys", { terminal: target, keys: ["enter"] }).pipe(
+          Effect.mapError(
+            (cause) => new HerdrError({ message: cause.message, detail: cause.detail }),
+          ),
+        );
         return "pressed";
       }),
     );

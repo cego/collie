@@ -514,6 +514,78 @@ test("a send core refuses because its agent is blocked is held as herdr's agent_
     }),
   ));
 
+test("a send core refuses while its terminal is still starting is held, and goes once as one delivery when it settles", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      yield* quietConfig;
+      yield* rig.queueOutputs([{ verdict: "clean" }]);
+      core.refuse(
+        "terminal.send",
+        "unavailable",
+        "t1 is still starting: its output has not settled",
+      );
+      const running = yield* Effect.forkChild(
+        session(work.execute({ runId: "r1", input: {} }).pipe(Effect.result), coreOnly(core)),
+      );
+      const held = yield* until(
+        () => deliveredTo(dir, "r1"),
+        (found) => Arr.some(found, (delivery) => delivery.state === "deferred"),
+      );
+      expect(Arr.map(held, (delivery) => [delivery.state, delivery.code])).toEqual([
+        ["deferred", "unavailable"],
+      ]);
+      core.restore("terminal.send");
+      const result = yield* Fiber.join(running);
+      expect(result._tag === "Success" && result.success).toEqual({ verdict: "clean" });
+      expect(
+        Arr.map(yield* deliveredTo(dir, "r1"), (delivery) => [delivery.id, delivery.state]),
+      ).toEqual([[held[0]!.id, "acknowledged"]]);
+    }),
+  ));
+
+const sentOnce = (core: FakeHc, refused: string, kind: string, stall: boolean) =>
+  Effect.gen(function* () {
+    yield* quietConfig;
+    yield* rig.queueOutputs([{ verdict: "clean" }]);
+    if (stall) {
+      core.stallNextSend();
+    }
+    core.refuse(refused, kind, "refused");
+    const running = yield* Effect.forkChild(
+      session(work.execute({ runId: "r1", input: {} }).pipe(Effect.result), coreOnly(core)),
+    );
+    const lines = yield* until(
+      () => deliveredTo(dir, "r1"),
+      (found) => Arr.some(found, (delivery) => delivery.state !== "reserved"),
+    );
+    yield* Fiber.interrupt(running);
+    const sends = Arr.filter(coreCalls(yield* rig.calls()), (call) => call.cmd === "terminal.send");
+    return { states: Arr.map(lines, (delivery) => delivery.state), sends: sends.length };
+  });
+
+test("a send core never answers is unknown and is not sent again", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      expect(yield* sentOnce(core, "terminal.send", "unreachable", false)).toEqual({
+        states: ["unknown"],
+        sends: 1,
+      });
+    }),
+  ));
+
+test("an Enter core refuses after the text went in is unknown, never retried as a send", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      expect(yield* sentOnce(core, "terminal.keys", "unavailable", true)).toEqual({
+        states: ["unknown"],
+        sends: 1,
+      });
+    }),
+  ));
+
 test("a send core says did not start gets one Enter, and the Run's log says so", () =>
   runEffect(
     Effect.gen(function* () {

@@ -441,6 +441,26 @@ test("a refusal core does not call momentary is not retried, and neither is a se
     }),
   ));
 
+test("a steer core refuses while its terminal is still starting fails at once, without waiting", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const starting = fake({
+        fail: new HerdrError({
+          message: "core terminal.send failed",
+          detail: "t1 is still starting: its output has not settled",
+          code: "unavailable",
+          answered: true,
+        }),
+      });
+      expect(
+        yield* transaction(starting.deps, entry, (channel) =>
+          channel.submit("hello", { ...draft, cause: { kind: "steer", ref: "req-1" } }),
+        ),
+      ).toMatchObject({ ok: false, reason: "failed" });
+      expect(yield* states()).toEqual(["req-1-1 reserved", "req-1-1 failed"]);
+    }),
+  ));
+
 test("a pane that stays busy past the deadline is given up on, and says what held and for how long", () =>
   runEffect(
     Effect.gen(function* () {

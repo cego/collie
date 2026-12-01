@@ -148,7 +148,9 @@ export interface DeliveryDraft {
 
 // WARNING: matched by herdr's error code, never its message text.
 const AGENT_BLOCKED = "agent_blocked";
-const TRANSIENT_REFUSALS: ReadonlySet<string> = new Set([AGENT_BLOCKED]);
+// WARNING: core answers unavailable to a send only when nothing was typed, such as a terminal still starting.
+const TERMINAL_STARTING = "unavailable";
+const TRANSIENT_REFUSALS: ReadonlySet<string> = new Set([AGENT_BLOCKED, TERMINAL_STARTING]);
 
 type Refusal =
   | "blocked"
