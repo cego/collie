@@ -506,6 +506,7 @@ test("a core holder loss mid-Run starts each agent of the Run again in its own s
         "claude",
       ]);
       expect(of("claude").env?.CLAUDE_CONFIG_DIR).toBeUndefined();
+      expect(of("claude").env?.HOME).toBe(rig.root);
       expect(of("codex").argv.slice(0, 3)).toEqual(["codex", "resume", THREAD]);
       // WARNING: Codex refuses permission overrides on a remote resume; the thread keeps its own.
       expect(of("codex").argv).not.toContain("--approve-for-me");
@@ -885,15 +886,27 @@ test("a Claude agent its Step starts again before Claude wrote its conversation 
   ));
 
 test.each([
-  ["a relative CLAUDE_CONFIG_DIR its role sets, read from where Claude starts", "relative"],
-  ["a CLAUDE_CONFIG_DIR its role holds in an environment file", "file"],
-  ["a HOME its role sets and no CLAUDE_CONFIG_DIR", "home"],
-])("a Claude agent core lost with %s is resumed", (_, form) =>
+  [
+    "a relative CLAUDE_CONFIG_DIR its role sets, read from where Claude starts",
+    "relative",
+    "--resume",
+  ],
+  ["a CLAUDE_CONFIG_DIR its role holds in an environment file", "file", "--resume"],
+  ["a HOME its role sets and no CLAUDE_CONFIG_DIR", "home", "--resume"],
+  [
+    "a HOME its role holds in an environment file, with no conversation there",
+    "home-file",
+    "--session-id",
+  ],
+])("a Claude agent core lost with %s is started by what Claude keeps there", (_, form, flag) =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const held = `${rig.root}/claude-dir.env`;
-      yield* fs.writeFileString(held, `${rig.root}/no-claude\n`);
+      yield* fs.writeFileString(
+        held,
+        form === "home-file" ? `${rig.root}/role-home\n` : `${rig.root}/no-claude\n`,
+      );
       yield* fs.chmod(held, 0o600);
       yield* fs.writeFileString(
         `${rig.userDir}/config.json`,
@@ -905,7 +918,9 @@ test.each([
               env:
                 form === "home"
                   ? { HOME: `${rig.root}/role-home` }
-                  : { CLAUDE_CONFIG_DIR: form === "relative" ? ".claude-local" : { file: held } },
+                  : form === "home-file"
+                    ? { HOME: { file: held } }
+                    : { CLAUDE_CONFIG_DIR: form === "relative" ? ".claude-local" : { file: held } },
             },
           }),
         }),
@@ -917,12 +932,12 @@ test.each([
           const runId = yield* started("claude", "r1");
           yield* remindersSpent(runId);
           const session = (yield* recordedSession(runId, "claude")).value;
-          if (form !== "file") {
+          if (form === "relative" || form === "home") {
             const [first] = yield* launchesSince(yield* rig.calls(), 0);
             const project =
-              form === "home"
-                ? `${rig.root}/role-home/.claude/projects/-p`
-                : `${first!.cwd}/.claude-local/projects/-p`;
+              form === "relative"
+                ? `${first!.cwd}/.claude-local/projects/-p`
+                : `${rig.root}/role-home/.claude/projects/-p`;
             yield* fs.makeDirectory(project, { recursive: true });
             yield* fs.writeFileString(`${project}/${session}.jsonl`, "{}\n");
           }
@@ -934,7 +949,7 @@ test.each([
       expect(view?.status.status).toBe("complete");
       const again = yield* launchesSince(yield* rig.calls(), before);
       expect(again).toHaveLength(1);
-      expect(after(again[0]!.argv, "--resume")).toBe(session);
+      expect(after(again[0]!.argv, flag)).toBe(session);
     }),
   ),
 );

@@ -2631,13 +2631,18 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       });
     }
     const profileEnv = yield* envValues(profile.env ?? {}, host.env.home);
-    const claudeDir = claudeDirOf(profile, host.env);
     const launchEnv: Record<string, string> = {};
-    if (adapter.id === "claude" && isString(host.env.raw.CLAUDE_CONFIG_DIR)) {
-      launchEnv.CLAUDE_CONFIG_DIR = host.env.raw.CLAUDE_CONFIG_DIR;
+    if (adapter.id === "claude") {
+      launchEnv.HOME = host.env.home;
+      if (isString(host.env.raw.CLAUDE_CONFIG_DIR)) {
+        launchEnv.CLAUDE_CONFIG_DIR = host.env.raw.CLAUDE_CONFIG_DIR;
+      }
     }
     Object.assign(launchEnv, profileEnv);
-    // WARNING: core gives a child its own CLAUDE_CONFIG_DIR, and Claude reads ~/.claude.json only when none is set.
+    const claudeDir = isString(profile.env?.CLAUDE_CONFIG_DIR ?? "")
+      ? (launchEnv.CLAUDE_CONFIG_DIR ?? `${launchEnv.HOME}/.claude`)
+      : undefined;
+    // WARNING: core gives a child its own HOME and CLAUDE_CONFIG_DIR, and Claude reads ~/.claude.json only when no CLAUDE_CONFIG_DIR is set.
     const unsetClaudeDir =
       adapter.id === "claude" && launchEnv.CLAUDE_CONFIG_DIR === undefined
         ? ["/usr/bin/env", "-u", "CLAUDE_CONFIG_DIR"]
