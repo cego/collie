@@ -195,6 +195,7 @@ function fake(
     failing?: number;
     saw?: "observed" | "unobserved";
     onPrompt?: Effect.Effect<void, never, PlatformServices>;
+    connecting?: Effect.Effect<void>;
   } = {},
 ) {
   const calls: Array<string> = [];
@@ -212,9 +213,11 @@ function fake(
           Effect.sync(() => {
             calls.push(`agentSendKeys ${target} ${Arr.join(keys, "+")}`);
           }),
-        agentPrompt: (target: string, text: string) =>
+        agentPrompt: (target: string, text: string, handing: Effect.Effect<void> = Effect.void) =>
           Effect.gen(function* () {
             calls.push(`agentPrompt ${target} ${text}`);
+            yield* options.connecting ?? Effect.void;
+            yield* handing;
             if (options.onPrompt) {
               yield* options.onPrompt;
             }
@@ -376,17 +379,17 @@ const ledgerLines = Effect.fn("test.ledgerLines")(function* () {
 const prompted = (calls: ReadonlyArray<string>) =>
   Arr.filter(calls, (call) => pipe_(call, Str.startsWith("agentPrompt"))).length;
 
-test("a sent delivery records when its prompt was handed to herdr, after every write and check", () =>
+test("a sent delivery records when core was handed its prompt, after herdr connected to it", () =>
   runEffect(
     Effect.gen(function* () {
       let handed = 0;
       const h = fake({
+        connecting: Effect.sleep("200 millis"),
         onPrompt: Effect.map(Clock.currentTimeMillis, (now) => {
           handed = now;
         }),
       });
-      const slowAsking = { ...h.deps, asking: () => Effect.as(Effect.sleep("200 millis"), null) };
-      expect((yield* submitPatiently(slowAsking, entry, "hello", draft, quick)).ok).toBe(true);
+      expect((yield* submitPatiently(h.deps, entry, "hello", draft, quick)).ok).toBe(true);
       const submitted = Arr.findFirst(yield* ledgerLines(), (line) => line.state === "submitted");
       const ahead = Option.map(
         Option.flatMapNullishOr(submitted, (line) => line.handed_at),

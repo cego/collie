@@ -72,10 +72,15 @@ const coreFailure = (cause: HcError) => {
     : new HerdrError({ ...failed, answered: true });
 };
 
-const coreCall = <M extends HcMethod>(socket: string, method: M, params: Schema.JsonObject) =>
-  Effect.scoped(Effect.flatMap(connectCore(socket), (hc) => hc.call(method, params))).pipe(
-    Effect.mapError(coreFailure),
-  );
+const coreCall = <M extends HcMethod>(
+  socket: string,
+  method: M,
+  params: Schema.JsonObject,
+  connected: Effect.Effect<void> = Effect.void,
+) =>
+  Effect.scoped(
+    Effect.flatMap(connectCore(socket), (hc) => Effect.andThen(connected, hc.call(method, params))),
+  ).pipe(Effect.mapError(coreFailure));
 
 const rosterEntry: (machine: HcMachine) => HerdrMachine = (machine) => ({
   id: machine.name,
@@ -239,10 +244,10 @@ export class Herdr {
   }
 
   // WARNING: A send that started no turn gets one Enter, never the text again: the work would run twice.
-  agentPrompt(target: string, text: string) {
+  agentPrompt(target: string, text: string, handing: Effect.Effect<void> = Effect.void) {
     const returned: HerdrEffect<Submission> = this.onCore((socket) =>
       Effect.gen(function* () {
-        const sent = yield* coreCall(socket, "terminal.send", { terminal: target, text });
+        const sent = yield* coreCall(socket, "terminal.send", { terminal: target, text }, handing);
         if (sent.started === true) {
           return "observed";
         }
