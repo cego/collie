@@ -243,6 +243,7 @@ export interface StoreApi {
   ) => Effect.Effect<RunRow>;
   readonly recordPlacing: (run: string, placing: string) => Effect.Effect<void>;
   readonly forget: (run: string) => Effect.Effect<void>;
+  readonly forgotten: (task: string) => Effect.Effect<boolean>;
   // WARNING: a row the engine never accepted is left, for recovery to hand over; null is a card made Live since `still` was read.
   readonly retire: <E>(
     runs: ReadonlyArray<string>,
@@ -1222,6 +1223,13 @@ function makeStore(stateDir: string | undefined) {
             }),
           ),
         ).pipe(Effect.catchTag("SqlError", Effect.die)),
+      forgotten: (task: string) =>
+        sql<{
+          readonly task: string;
+        }>`SELECT task FROM collie_forgotten_tasks WHERE task = ${task}`.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.orDie,
+        ),
       pending: unaccepted().pipe(Effect.orDie),
       reportsPending: reportsPending().pipe(Effect.orDie),
       reported: (run, report) =>

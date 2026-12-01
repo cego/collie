@@ -9094,14 +9094,17 @@ const makeRegistry: (
     const attach = (task: string | null) =>
       store.place(row.run, { checkout: encodePlaced(placement.placed), task });
     const joined = placement.task;
-    if (joined === null || joined === row.task) {
-      return yield* attach(joined);
+    if (joined === null) {
+      return yield* attach(null);
     }
-    // WARNING: retention forgets a Task under its lock, so a Task found before then is read again under it.
+    // WARNING: retention forgets a Task under its lock, so a Task found or carried before then is read again under it; a carried Task may have no record yet.
     return yield* withTaskLock(
       joined,
       Effect.gen(function* () {
-        if ((yield* readTask(joined)) !== null) {
+        if (
+          (yield* readTask(joined)) !== null ||
+          (joined === row.task && !(yield* store.forgotten(joined)))
+        ) {
           return yield* attach(joined);
         }
         const made = yield* newTask({

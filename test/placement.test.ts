@@ -2737,6 +2737,56 @@ test("a start that found a Task retention forgets before it is placed opens a Ta
     }).pipe(Effect.provide(recordsAt(dir()))),
   ));
 
+test("a start carrying a Task that retention forgets before it is placed opens a Task of its own", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* rig.queueOutputs([{ verdict: "clean" }, { verdict: "clean" }]);
+      const seen = yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const store = yield* Store;
+          const [builds] = yield* loaded(registry, [`${fixtures}/builds.workflow.ts`]);
+          const first = yield* start(builds!, {
+            request: "r1",
+            text: { work: "Add a picker" },
+            taskLabel: "Project | Picker",
+          });
+          if (first._tag === "Failure") {
+            return yield* Effect.die(first.failure);
+          }
+          const done = yield* finished(first.success.runId);
+          const forgotten = done?.task ?? "";
+          yield* archive(forgotten);
+          const following = yield* withTaskLock(
+            forgotten,
+            Effect.gen(function* () {
+              const following = yield* Effect.forkChild(
+                start(builds!, { request: "r2", text: { work: "Follow up" }, task: forgotten }),
+              );
+              yield* until(
+                () => store.runs,
+                (rows) => Arr.some(rows, (row) => row.run !== done?.runId && row.checkout !== null),
+              ).pipe(Effect.timeoutOption("3 seconds"));
+              yield* registry.retire([done?.runId ?? ""]);
+              yield* removeTask(forgotten);
+              yield* CardRows.use((rows) => rows.forget([forgotten]));
+              return following;
+            }),
+          );
+          const second = yield* Fiber.join(following);
+          if (second._tag === "Failure") {
+            return yield* Effect.die(second.failure);
+          }
+          const view = yield* finished(second.success.runId);
+          return { forgotten, task: view?.task ?? "", record: yield* readTask(view?.task ?? "") };
+        }),
+      );
+
+      expect(seen.task).not.toBe(seen.forgotten);
+      expect(seen.record).toMatchObject({ id: seen.task });
+    }).pipe(Effect.provide(recordsAt(dir()))),
+  ));
+
 test("the first start of this version archives a folded Task, and run show still reads its Run", () =>
   runEffect(
     Effect.gen(function* () {

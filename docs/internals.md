@@ -308,8 +308,10 @@ names one of its Runs as parent or points an input into one of its run directori
 execution's messages and replies, through `MessageStorage.clearAddress`, then its decisions,
 its own records and its `collie_runs` row; a row the engine never accepted is left for recovery. Then its
 `runs/`, `agents/` and `evidence/` directories, its markers, the steering ledgers that name
-only its Runs, and the Task's record. A start that found the Task before then attaches its Run
-under the same lock, and opens a Task of its own if the record has gone. A file a failure leaves behind has no row any more,
+only its Runs, and the Task's record, and the Task's id is kept in `collie_forgotten_tasks`. A start
+that found or carried the Task before then attaches its Run under the same lock, and opens a Task
+of its own if the record has gone; a carried Task with no record is still joined unless it was
+forgotten. A file a failure leaves behind has no row any more,
 and the next sweep's no-row rule removes it.
 
 <!-- prettier-ignore -->
@@ -2228,7 +2230,7 @@ seeded, in a short directory under `TMPDIR`.
 
 `run.ts` copies the fixture, starts the binary on it with `COLLIE_COSTS_FILE` set, waits for
 its first board, then plays the same 60 s workload every time: agent turns ending and starting
-every 10 s, a question asked at 15 s and answered at 25 s, a check at 30 s, a steer at 35 s, a
+every 10 s, a question asked at 15 s and answered once the asked Run is waiting on it, a check at 30 s, a steer at 35 s, a
 `wrote` notice at 40 s, a board and a Desktop-shaped subscriber, and `run list` and
 `run show` every 5 s. Then nothing happens for 30 s. Its last line is one JSON object:
 `host_cpu_ms` and `idle_cpu_ms` (the host's utime and stime over the workload and the quiet),
@@ -2238,8 +2240,9 @@ running at its end at the time they had taken), `first_board_ms` (spawn to first
 merge watch, Git sync, connection sync, the module backstop and peers) and `board_mismatches`, the cards the
 bench seeded and played that the host's board disagrees with once it has filled and in a
 fresh board read at the pinned end of the quiet. A subscriber whose socket a slow host drops
-subscribes again; one that gives up, or a board that cannot be read, counts in
-`harness_losses` and never in `board_mismatches`. The workload and the quiet are timed from the
+subscribes again; one that gives up, a board that cannot be read, or an asked Run that is not
+answered and complete by the workload's end, counts in `harness_losses` and never in
+`board_mismatches`, and the final board is then not compared. The workload and the quiet are timed from the
 workload's start, however long the host takes to answer. A mismatch is a reading, so a
 Measurement keeps it; a workload step that failed, or whose reply says its work was not done,
 or a harness loss, exits 1. The host keeps those counters only under

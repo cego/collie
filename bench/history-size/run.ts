@@ -170,15 +170,14 @@ const sample = Effect.gen(function* () {
     core.report(manifest.working[at]!.agent, state);
   const asked: Array<string> = [];
   const questioned = yield* Deferred.make<string>();
-  const openQuestion = (runId: string) =>
+  const reachedStatus = (runId: string, status: string) =>
     Effect.scoped(Effect.flatMap(connect(world.state), (sent) => sent.run({ runId }))).pipe(
       Effect.flatMap((view) =>
-        view?.status.status === "suspended"
+        view?.status.status === status
           ? Effect.succeed(runId)
-          : Effect.fail("the question is not open yet"),
+          : Effect.fail(`the asked Run is not ${status} yet`),
       ),
       Effect.retry({ schedule: RECONNECT }),
-      Effect.timeout("3 minutes"),
     );
   const finished = manifest.finished;
   const step = <A, E>(name: string, act: Effect.Effect<A, E>) =>
@@ -235,20 +234,25 @@ const sample = Effect.gen(function* () {
         25_000,
         step(
           "the question is answered",
-          Deferred.await(questioned).pipe(
-            Effect.timeout("3 minutes"),
-            Effect.flatMap(openQuestion),
-            Effect.tapError((error) =>
-              Effect.sync(() => {
-                unsure.push("the answer");
-                lost.push(`the answer never found its question open: ${stringifyJson(error)}`);
-              }),
-            ),
-            Effect.flatMap((runId) =>
-              Effect.flatMap(request, (id) =>
-                reaching("the answer", (sent) =>
-                  sent.answer({ runId, decision: null, value: "yes", request: id }),
+          Effect.suspend(() =>
+            Deferred.await(questioned).pipe(
+              Effect.flatMap((runId) => reachedStatus(runId, "suspended")),
+              Effect.tap((runId) =>
+                Effect.flatMap(request, (id) =>
+                  reaching("the answer", (sent) =>
+                    sent.answer({ runId, decision: null, value: "yes", request: id }),
+                  ),
                 ),
+              ),
+              Effect.flatMap((runId) => reachedStatus(runId, "complete")),
+              Effect.timeout(Math.max(0, WORKLOAD_MS - (performance.now() - started))),
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  unsure.push("the answer");
+                  lost.push(
+                    `the question was not answered and settled within the workload: ${stringifyJson(error)}`,
+                  );
+                }),
               ),
             ),
           ),

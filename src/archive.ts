@@ -58,6 +58,7 @@ export const archiveMigration = Effect.gen(function* () {
     ) WITHOUT ROWID
   `;
   yield* sql`CREATE INDEX IF NOT EXISTS collie_archive_moved ON collie_archive (moved)`;
+  yield* sql`CREATE TABLE IF NOT EXISTS collie_forgotten_tasks (task TEXT PRIMARY KEY) WITHOUT ROWID`;
   yield* sql`
     CREATE TABLE IF NOT EXISTS collie_archive_moves (
       one INTEGER PRIMARY KEY CHECK (one = 1),
