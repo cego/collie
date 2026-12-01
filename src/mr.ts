@@ -12,7 +12,7 @@ import type { Settled } from "./strategies";
 import { mrId, mrPath, mrTarget, parseMrTarget, readMrRef } from "./board-model";
 import type { MrForge, MrRef } from "./board-model";
 import { FORGES, forgeOf, forgeOfHost } from "./forge/forge";
-import type { Forge } from "./forge/forge";
+import type { Forge, ProductionWaitRead } from "./forge/forge";
 import type { ForgeHttp } from "./forge/http";
 import type { MrReady, Posted } from "./sdk";
 import { waitingForIO } from "./foreground";
@@ -310,21 +310,22 @@ export const forgeOfProject: (project: string | null, gitlabHost?: string) => Fo
     : { ok: true, forge: FORGES[name], project };
 };
 
-// WARNING: false where the forge cannot say.
 export function productionCarries<R>(
   cwd: string,
   sha: string,
   run: Runner<R>,
   gitlabHost?: string,
 ) {
-  const returned: Effect.Effect<boolean, never, R | ForgeHttp> = Effect.gen(function* () {
-    const here = yield* forgeHere(cwd, run, gitlabHost);
-    if (!here.ok) {
-      return false;
-    }
-    const ref = { project: here.project, iid: "" };
-    return (yield* here.forge.liveTier(ref, sha, cwd, run)) === "production";
-  });
+  const returned: Effect.Effect<ProductionWaitRead, never, R | ForgeHttp> = Effect.gen(
+    function* () {
+      const here = yield* forgeHere(cwd, run, gitlabHost);
+      if (!here.ok) {
+        return "unread";
+      }
+      const ref = { project: here.project, iid: "" };
+      return yield* here.forge.productionWait(ref, sha, cwd, run);
+    },
+  );
   return returned;
 }
 

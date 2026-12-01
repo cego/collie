@@ -6756,32 +6756,44 @@ export const hostLayer: (options: {
               (job) => `\`${job.name}\` at ${job.url ?? asked.url}`,
             );
             const held = asked.slug === undefined ? null : `The claim on \`${asked.slug}\` is held`;
-            const awaited =
-              plays.length > 0 && asked.played !== true
-                ? null
-                : waitOn(asked.runId, {
-                    on: `production to carry \`${short}\` of ${asked.url}${plays.length === 0 ? "" : `, from ${Arr.join(plays, ", ")}`}${asked.slug === undefined ? "" : `, holding the claim on \`${asked.slug}\``}`,
-                    who: null,
-                  });
-            yield* (
-              awaited ??
-                host.parked(
-                  asked.runId,
-                  `Waiting for production: play ${Arr.join(plays, ", ")}. ${held ?? "The Run waits"} until the forge shows production carries \`${short}\`.`,
-                )
-            );
+            const play = plays.length > 0 && asked.played !== true ? Arr.join(plays, ", ") : null;
+            const playWhy = `Waiting for production: play ${play}. ${held ?? "The Run waits"} until the forge shows production carries \`${short}\`.`;
+            const absentWhy = `Waiting for production: the forge lists no production environment for ${asked.url}, so nothing can show production carries \`${short}\`.${play === null ? "" : ` Play ${play}.`} ${held ?? "The Run waits"}.`;
+            const awaited = waitOn(asked.runId, {
+              on: `production to carry \`${short}\` of ${asked.url}${plays.length === 0 ? "" : `, from ${Arr.join(plays, ", ")}`}${asked.slug === undefined ? "" : `, holding the claim on \`${asked.slug}\``}`,
+              who: null,
+            });
+            let absent = false;
+            let shown: string | null = null;
+            const show = Effect.suspend(() => {
+              const why = absent ? absentWhy : play === null ? null : playWhy;
+              if (why === null) {
+                shown = null;
+                return awaited;
+              }
+              if (why === shown) {
+                return Effect.void;
+              }
+              shown = why;
+              return host.parked(asked.runId, why, absent ? "production-absent" : undefined);
+            });
+            yield* show;
             const { gitlabHost } = yield* loadDefaults(options.userDir ?? dir).pipe(
               Effect.orElseSucceed(() => ({ gitlabHost: undefined })),
             );
             const controlled = untilSet(asked.runId, HOLD, STOP).pipe(Effect.as(false));
             const carried = Effect.gen(function* () {
-              while (!(yield* productionCarries(asked.cwd, asked.sha, runShell, gitlabHost))) {
-                if (awaited !== null) {
-                  yield* awaited;
+              for (;;) {
+                const read = yield* productionCarries(asked.cwd, asked.sha, runShell, gitlabHost);
+                if (read === "carries") {
+                  return true;
                 }
+                if (read !== "unread") {
+                  absent = read === "none";
+                }
+                yield* show;
                 yield* Effect.sleep(options.productionPoll ?? "5 minutes");
               }
-              return true;
             });
             const carries = yield* Effect.raceFirst(controlled, carried);
             yield* waitOn(asked.runId, null);
