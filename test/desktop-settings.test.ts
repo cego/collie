@@ -200,9 +200,9 @@ test("Settings shows every setting with its control, its value and its default",
     group: "Agents",
     kind: "text",
     value: "",
-    fallback: "400000",
+    fallback: "300000",
     unit: "tokens",
-    defaultSaid: "Default: 400000 tokens",
+    defaultSaid: "Default: 300000 tokens",
   });
   expect(editSetting(flock, "claude_auto_compact_window", "50000", at(12))).toEqual({
     refused:

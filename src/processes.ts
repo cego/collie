@@ -83,6 +83,26 @@ const ps = (args: ReadonlyArray<string>) => readPs(args).pipe(Effect.orElseSucce
 
 const PS_COLUMNS = "pid=,ppid=,stat=,lstart=,command=";
 
+export const psStarts = Effect.map(
+  ps(["-A", "-o", "pid=,lstart="]),
+  (text) =>
+    new Map(
+      Arr.flatMap(Str.split(text, "\n"), (line) => {
+        const words = Str.split(Str.trim(line), /\s+/);
+        return words.length < 6
+          ? []
+          : [[Number(words[0]), Arr.join(words.slice(1, 6), " ")] as const];
+      }),
+    ),
+);
+
+export const procExecutable = (pid: number) =>
+  FileSystem.FileSystem.pipe(
+    Effect.flatMap((fs) => fs.readFileString(`${PROC}/${pid}/comm`)),
+    Effect.map(Str.trim),
+    Effect.orElseSucceed(() => ""),
+  );
+
 const psRows = (text: string) =>
   Arr.map(
     Arr.filter(
@@ -172,6 +192,32 @@ export const groupOf = Effect.fn("Processes.groupOf")(function* (pid: number) {
       )
     : Str.trim(yield* ps(["-o", "pgid=", "-p", String(pid)]));
   return group === "" ? null : Number(group);
+});
+
+export const groupMembers = Effect.fn("Processes.groupMembers")(function* (group: number) {
+  if (!(yield* readsSessions)) {
+    return Arr.flatMap(Str.split(yield* ps(["-A", "-o", "pid=,pgid=,lstart="]), "\n"), (line) => {
+      const words = Str.split(Str.trim(line), /\s+/);
+      return words.length < 7 || Number(words[1]) !== group
+        ? []
+        : [{ pid: Number(words[0]), started: Arr.join(words.slice(2, 7), " ") }];
+    });
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const looked = yield* Effect.forEach(
+    yield* fs.readDirectory(PROC).pipe(Effect.orElseSucceed(() => [])),
+    (name) =>
+      statFields(Number(name)).pipe(
+        Effect.map((fields) =>
+          fields[0] === "Z" || Number(fields[2]) !== group
+            ? null
+            : { pid: Number(name), started: fields[STARTED] ?? "" },
+        ),
+        Effect.orElseSucceed(() => null),
+      ),
+    { concurrency: 32 },
+  );
+  return Arr.filter(looked, (one) => one !== null);
 });
 
 const readBindings = Effect.fnUntraced(function* (pid: number, names: ReadonlyArray<string>) {

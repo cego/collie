@@ -273,7 +273,7 @@ pub fn settings() -> Vec<Setting> {
         of(
             "claude_auto_compact_window",
             Text,
-            "400000",
+            "300000",
             words(
                 "Agents",
                 "Claude Code's auto-compact window",

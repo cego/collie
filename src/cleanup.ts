@@ -44,7 +44,9 @@ import { CONTROL_DIR, keptFor, putDownControl, readControl } from "./compaction"
 import type { CompactionPorts } from "./compaction";
 import type { Launched } from "./launches";
 import { launchDir, launchesOf, readLaunches, stemOf } from "./launches";
-import { endAgent, runLog } from "./agent-end";
+import { endAgent, rootOf, runLog } from "./agent-end";
+import { endLeftover, executableOf, inPaneOf, markedNow, markedProcesses } from "./agent-leftovers";
+import type { AgentMark, MarkedProcess } from "./agent-leftovers";
 import { COMPACTION_PORTS, transcriptOf } from "./compactors";
 import { uploadsDir } from "./uploads";
 import { finishedOnRecord } from "./cards";
@@ -235,18 +237,28 @@ export const sweep = <E = never, R = never>(
         for (const item of [...judged.remove, ...(judged.retry ?? [])]) {
           const outcome = yield* sweeper.remove(item);
           if ("kept" in outcome) {
-            keep.push({ kind: item.kind, target: item.target, reason: outcome.kept });
+            keep.push({
+              kind: item.kind,
+              target: item.target,
+              reason: outcome.kept,
+            });
             continue;
           }
           const gone = { ...item, bytes: outcome.freed };
           removed.push(gone);
-          yield* appendJournal(journal, JournalJson, { at: yield* nowIso, by, ...gone }).pipe(
-            Effect.ignore,
-          );
+          yield* appendJournal(journal, JournalJson, {
+            at: yield* nowIso,
+            by,
+            ...gone,
+          }).pipe(Effect.ignore);
         }
       }
       yield* trimJournal(journal);
-      const returned: CleanupReport = { remove: removed, keep, bytes: total(removed) };
+      const returned: CleanupReport = {
+        remove: removed,
+        keep,
+        bytes: total(removed),
+      };
       return returned;
     }),
   );
@@ -318,13 +330,28 @@ export const generationsSweeper: (dir: string) => Sweeper = (dir) => {
           continue;
         }
         if (unused < GENERATION_UNUSED_MS) {
-          keep.push({ kind, target, reason: `used ${days(unused)} day(s) ago` });
+          keep.push({
+            kind,
+            target,
+            reason: `used ${days(unused)} day(s) ago`,
+          });
         } else {
-          remove.push({ kind, target, bytes: 0, reason: `unused for ${days(unused)} days` });
+          remove.push({
+            kind,
+            target,
+            bytes: 0,
+            reason: `unused for ${days(unused)} days`,
+          });
         }
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
-      return { remove: Arr.map(remove, (item, at) => ({ ...item, bytes: sizes[at] ?? 0 })), keep };
+      return {
+        remove: Arr.map(remove, (item, at) => ({
+          ...item,
+          bytes: sizes[at] ?? 0,
+        })),
+        keep,
+      };
     }),
     remove: (item) =>
       Effect.gen(function* () {
@@ -408,7 +435,10 @@ export const settlingOf = (opts: {
         null;
       const landed: Landed | null =
         state !== undefined && state !== "open"
-          ? { why: `${state === "closed" ? "closed" : "merged"} in ${label}`, heads }
+          ? {
+              why: `${state === "closed" ? "closed" : "merged"} in ${label}`,
+              heads,
+            }
           : settledBy === null
             ? null
             : { why: `${settledBy}, as recorded`, heads };
@@ -474,7 +504,11 @@ export const worktreesSweeper: (opts: {
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
       if (round.busy) {
-        keep.push({ kind, target: opts.stateDir, reason: "another sweep is judging worktrees" });
+        keep.push({
+          kind,
+          target: opts.stateDir,
+          reason: "another sweep is judging worktrees",
+        });
       }
       for (const one of round.judged) {
         if (one.why !== undefined) {
@@ -494,14 +528,20 @@ export const worktreesSweeper: (opts: {
       Effect.gen(function* () {
         const bytes = yield* sizeOf(item.target);
         const settling = opts.settling === undefined ? undefined : yield* opts.settling;
-        const round = yield* judgeWorktrees({ ...opts, settling, only: item.target });
+        const round = yield* judgeWorktrees({
+          ...opts,
+          settling,
+          only: item.target,
+        });
         const one = Option.getOrUndefined(
           Arr.findFirst(round.judged, (judged) => judged.path === item.target),
         );
         if (one?.removed === true) {
           return { freed: bytes };
         }
-        return { kept: one?.keep ?? (round.busy ? "another sweep is removing it" : "gone") };
+        return {
+          kept: one?.keep ?? (round.busy ? "another sweep is removing it" : "gone"),
+        };
       }),
   };
 };
@@ -672,7 +712,13 @@ export const stateSweeper: (stateDir: string, rows: ReadonlySet<string>) => Swee
         }
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
-      return { remove: Arr.map(remove, (item, at) => ({ ...item, bytes: sizes[at] ?? 0 })), keep };
+      return {
+        remove: Arr.map(remove, (item, at) => ({
+          ...item,
+          bytes: sizes[at] ?? 0,
+        })),
+        keep,
+      };
     }),
     remove: (item) => removeIf(item.target, verdict(item.target)),
   };
@@ -706,7 +752,12 @@ export const uploadsSweeper: (stateDir: string) => Sweeper = (stateDir) => {
         const target = `${root}/${name}`;
         const judged = yield* verdict(target);
         if (judged !== null) {
-          remove.push({ kind, target, bytes: yield* sizeOf(target), reason: judged.remove });
+          remove.push({
+            kind,
+            target,
+            bytes: yield* sizeOf(target),
+            reason: judged.remove,
+          });
         }
       }
       return { remove, keep: [] };
@@ -767,7 +818,11 @@ export const compactionSweeper: (
       for (const name of names) {
         const target = `${root}/${name}`;
         if (live === null) {
-          keep.push({ kind, target, reason: "could not ask core what is live" });
+          keep.push({
+            kind,
+            target,
+            reason: "could not ask core what is live",
+          });
         } else if (!live.has(name)) {
           const record = yield* readControl(stateDir, name).pipe(Effect.orElseSucceed(() => null));
           const kept = record === null ? null : yield* keptFor(record);
@@ -775,13 +830,21 @@ export const compactionSweeper: (
             keep.push({ kind, target, reason: kept });
             retry.push({ kind, target, bytes: 0, reason: kept });
           } else {
-            remove.push({ kind, target, bytes: 0, reason: "core no longer lists its agent" });
+            remove.push({
+              kind,
+              target,
+              bytes: 0,
+              reason: "core no longer lists its agent",
+            });
           }
         }
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
       return {
-        remove: Arr.map(remove, (item, at) => ({ ...item, bytes: sizes[at] ?? 0 })),
+        remove: Arr.map(remove, (item, at) => ({
+          ...item,
+          bytes: sizes[at] ?? 0,
+        })),
         keep,
         retry,
       };
@@ -841,7 +904,13 @@ export const runnersSweeper: (dir: string, running: string) => Sweeper = (dir, r
         "keep" in one ? [{ kind, target: one.target, reason: one.keep! }] : [],
       );
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
-      return { remove: Arr.map(remove, (item, at) => ({ ...item, bytes: sizes[at] ?? 0 })), keep };
+      return {
+        remove: Arr.map(remove, (item, at) => ({
+          ...item,
+          bytes: sizes[at] ?? 0,
+        })),
+        keep,
+      };
     }),
     remove: (item) =>
       removeIf(
@@ -894,7 +963,10 @@ export const tasksSweeper: (opts: {
       }
       const since = opts.seen.get(task.id) ?? now;
       opts.seen.set(task.id, since);
-      return { ms: now - since, said: `Finished ${Math.floor((now - since) / 60_000)} min ago` };
+      return {
+        ms: now - since,
+        said: `Finished ${Math.floor((now - since) / 60_000)} min ago`,
+      };
     });
 
   const closing = (task: TaskRecord) =>
@@ -925,7 +997,12 @@ export const tasksSweeper: (opts: {
         if ("keep" in judged) {
           keep.push({ kind, target: task.id, reason: judged.keep });
         } else {
-          remove.push({ kind, target: task.id, bytes: 0, reason: judged.remove });
+          remove.push({
+            kind,
+            target: task.id,
+            bytes: 0,
+            reason: judged.remove,
+          });
         }
       }
       return { remove, keep };
@@ -996,7 +1073,10 @@ const QUEUED: ReadonlySet<string> = new Set(["reserved", "deferred"]);
 
 export const idleAgentsSweeper: (opts: {
   stateDir: string;
-  sessions: ReadonlyArray<{ readonly herd: string | null; readonly herdr: Herdr }>;
+  sessions: ReadonlyArray<{
+    readonly herd: string | null;
+    readonly herdr: Herdr;
+  }>;
   runs: ReadonlyArray<RunFacts>;
   idle: IdleSince;
   finishedSince: FinishedSince;
@@ -1102,7 +1182,9 @@ export const idleAgentsSweeper: (opts: {
         one.run.finished === null ? yield* lastFinished(one.run, now) : epochMs(one.run.finished);
       const idleFor = now - Math.max(since, finished);
       if (idleFor < opts.idleCloseMs) {
-        return { keep: `idle ${minutes(idleFor)} of ${minutes(opts.idleCloseMs)} min` };
+        return {
+          keep: `idle ${minutes(idleFor)} of ${minutes(opts.idleCloseMs)} min`,
+        };
       }
       const ledger = yield* readLedger(one.at.terminalId);
       if (Arr.some([...newestById(ledger).values()], (delivery) => QUEUED.has(delivery.state))) {
@@ -1138,7 +1220,9 @@ export const idleAgentsSweeper: (opts: {
         return { keep: "typed into since it went idle" };
       }
       if (!(yield* unattended(one.at))) {
-        return { keep: "core cannot say whether a person is viewing or typing into it" };
+        return {
+          keep: "core cannot say whether a person is viewing or typing into it",
+        };
       }
       return { idleFor };
     });
@@ -1285,7 +1369,13 @@ export const renovateClonesSweeper: (stateDir: string, runs: ReadonlyArray<RunFa
         }
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
-      return { remove: Arr.map(remove, (item, at) => ({ ...item, bytes: sizes[at] ?? 0 })), keep };
+      return {
+        remove: Arr.map(remove, (item, at) => ({
+          ...item,
+          bytes: sizes[at] ?? 0,
+        })),
+        keep,
+      };
     }),
     remove: (item) => removeIf(item.target, verdict(item.target)),
   };
@@ -1347,7 +1437,13 @@ export const measurementTreesSweeper: (
         }
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
-      return { remove: Arr.map(remove, (item, at) => ({ ...item, bytes: sizes[at] ?? 0 })), keep };
+      return {
+        remove: Arr.map(remove, (item, at) => ({
+          ...item,
+          bytes: sizes[at] ?? 0,
+        })),
+        keep,
+      };
     }),
     // WARNING: a Measurement holds the lock from before its tree is made until it ends.
     remove: (item) =>
@@ -1463,7 +1559,13 @@ export const buildCachesSweeper: (
         }
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
-      return { remove: Arr.map(remove, (item, at) => ({ ...item, bytes: sizes[at] ?? 0 })), keep };
+      return {
+        remove: Arr.map(remove, (item, at) => ({
+          ...item,
+          bytes: sizes[at] ?? 0,
+        })),
+        keep,
+      };
     }),
     remove: (item) => removeIf(item.target, verdict(item.target)),
   };
@@ -1562,7 +1664,9 @@ export const retentionSweeper: (opts: {
           run.worktree?.created_by_collie === true &&
           (yield* fs.exists(run.worktree.path).pipe(Effect.orElseSucceed(() => true)))
         ) {
-          return { keep: `a checkout it made is on disk (${run.worktree.path})` };
+          return {
+            keep: `a checkout it made is on disk (${run.worktree.path})`,
+          };
         }
       }
       const dirs = Arr.map(ids, (id) => `${opts.stateDir}/runs/${id}`);
@@ -1678,7 +1782,10 @@ export const retentionSweeper: (opts: {
 };
 
 const DesktopInstalled = Schema.fromJsonString(
-  Schema.Struct({ version: Schema.String, hash: Schema.optionalKey(Schema.String) }),
+  Schema.Struct({
+    version: Schema.String,
+    hash: Schema.optionalKey(Schema.String),
+  }),
 );
 
 // WARNING: a tar is kept wherever the running bundle is not known.
@@ -1696,8 +1803,14 @@ export const desktopSweeper: (root: string, state: string, installedPath: string
     const returned: DesktopOwn = {
       root,
       state,
-      hash: Option.match(installed, { onNone: () => null, onSome: (one) => one.hash ?? null }),
-      version: Option.match(installed, { onNone: () => null, onSome: (one) => one.version }),
+      hash: Option.match(installed, {
+        onNone: () => null,
+        onSome: (one) => one.hash ?? null,
+      }),
+      version: Option.match(installed, {
+        onNone: () => null,
+        onSome: (one) => one.version,
+      }),
     };
     return returned;
   });
@@ -1713,7 +1826,11 @@ export const desktopSweeper: (root: string, state: string, installedPath: string
       }
       const found = yield* verdicts;
       const sizes = yield* sizesOf(Arr.map(found.remove, (one) => one.target));
-      const remove = Arr.map(found.remove, (one, at) => ({ kind, ...one, bytes: sizes[at] ?? 0 }));
+      const remove = Arr.map(found.remove, (one, at) => ({
+        kind,
+        ...one,
+        bytes: sizes[at] ?? 0,
+      }));
       if (found.usage !== null) {
         remove.push({
           kind,
@@ -1739,6 +1856,186 @@ export const desktopSweeper: (root: string, state: string, installedPath: string
           return { kept: "Desktop keeps it now" };
         }
         return yield* removeIf(item.target, Effect.succeed({ remove: now.reason }));
+      }),
+  };
+};
+
+const OVER: ReadonlySet<RunFacts["state"]> = new Set(["succeeded", "failed", "stopped", "ended"]);
+
+type Verdict = { readonly keep: string } | { readonly over: string };
+const spare: (why: string) => Verdict = (why) => ({ keep: why });
+const reap: (why: string) => Verdict = (why) => ({ over: why });
+
+export const agentLeftoversSweeper: (opts: {
+  stateDir: string;
+  runs: ReadonlyArray<RunFacts>;
+  sessions: ReadonlyArray<{
+    readonly herdr: Pick<Herdr, "agentList" | "terminalRoot">;
+  }>;
+  ending?: { grace?: number; tick?: number };
+}) => Sweeper = (opts) => {
+  const kind = "agent-process";
+  const targetOf = (pid: number, mark: AgentMark) => `pid ${pid} of ${mark.agent} of ${mark.run}`;
+
+  const ownMarks = (one: MarkedProcess) => {
+    const marks = Arr.filter(one.marks, (mark) => mark.stateDir === opts.stateDir);
+    const returned: ReadonlyArray<MarkedProcess> = marks.length === 0 ? [] : [{ ...one, marks }];
+    return returned;
+  };
+  const ours = Effect.map(markedProcesses, Arr.flatMap(ownMarks));
+
+  const verdicts = Effect.gen(function* () {
+    const listings = yield* Effect.forEach(opts.sessions, (session) =>
+      Effect.option(session.herdr.agentList()).pipe(
+        Effect.map((agents) => ({ herdr: session.herdr, agents })),
+      ),
+    );
+    const listed = Arr.every(listings, (one) => Option.isSome(one.agents));
+    const open = Arr.flatMap(listings, ({ herdr, agents }) =>
+      Arr.map(
+        Option.getOrElse(agents, () => []),
+        (at) => ({ herdr, at }),
+      ),
+    );
+    const roots = new Map<string, number | null>();
+    const rootFor = (found: (typeof open)[number]) =>
+      Effect.gen(function* () {
+        const known = roots.get(found.at.paneId);
+        if (known !== undefined) {
+          return known;
+        }
+        const root = (yield* rootOf(found.herdr, found.at.paneId))?.pid ?? null;
+        roots.set(found.at.paneId, root);
+        return root;
+      });
+    const overs = new Map<string, string | null>();
+    const overOf = (run: RunFacts) =>
+      Effect.gen(function* () {
+        const known = overs.get(run.id);
+        if (known !== undefined) {
+          return known;
+        }
+        const superseded =
+          latest(yield* readDispositions(run.dir).pipe(Effect.orElseSucceed(() => [])))?.kind ===
+          "superseded";
+        const over = OVER.has(run.state)
+          ? `its Run ${run.state}`
+          : superseded
+            ? "its Run was superseded"
+            : null;
+        overs.set(run.id, over);
+        return over;
+      });
+    const verdictOf = (pid: number, mark: AgentMark) =>
+      Effect.gen(function* () {
+        const run = Arr.findFirst(opts.runs, (one) => one.id === mark.run);
+        if (Option.isNone(run)) {
+          return spare("its Run is not known to this host");
+        }
+        if (!listed) {
+          return spare("core could not say which agents are open");
+        }
+        const at = Option.getOrUndefined(Arr.findFirst(open, (one) => one.at.name === mark.agent));
+        const over = yield* overOf(run.value);
+        if (over === null) {
+          return at === undefined ? reap("its agent was closed") : spare("its agent is running");
+        }
+        if (at !== undefined) {
+          const root = yield* rootFor(at);
+          const inPane =
+            root === null
+              ? null
+              : yield* inPaneOf(root, pid).pipe(Effect.orElseSucceed(() => null));
+          if (inPane === null) {
+            return spare("its agent's open pane could not be read");
+          }
+          if (inPane) {
+            return spare("it is in its agent's open pane");
+          }
+        }
+        return reap(over);
+      });
+    return (one: MarkedProcess) =>
+      Effect.gen(function* () {
+        const judged = yield* Effect.forEach(one.marks, (mark) =>
+          Effect.map(verdictOf(one.pid, mark), (verdict) => ({
+            mark,
+            verdict,
+          })),
+        );
+        const kept = Arr.findFirst(judged, ({ verdict }) => "keep" in verdict);
+        return {
+          one,
+          ...Option.getOrThrow(Option.orElse(kept, () => Arr.head(judged))),
+        };
+      });
+  });
+
+  const eligible = Effect.map(
+    verdicts,
+    (judgeOne) => (one: MarkedProcess) =>
+      Effect.gen(function* () {
+        const own = ownMarks(one)[0];
+        return own !== undefined && "over" in (yield* judgeOne(own)).verdict;
+      }),
+  );
+
+  const listed = new Map<string, MarkedProcess>();
+
+  return {
+    kind,
+    judge: Effect.gen(function* () {
+      listed.clear();
+      const found = yield* ours;
+      const judgeOne = found.length === 0 ? undefined : yield* verdicts;
+      const remove: Array<CleanupItem> = [];
+      const keeping = new Map<string, { target: string; reason: string; count: number }>();
+      for (const each of found) {
+        const { one, mark, verdict } = yield* judgeOne!(each);
+        if ("keep" in verdict) {
+          const target = `${mark.agent} of ${mark.run}`;
+          const key = `${target}\n${verdict.keep}`;
+          const known = keeping.get(key) ?? {
+            target,
+            reason: verdict.keep,
+            count: 0,
+          };
+          keeping.set(key, { ...known, count: known.count + 1 });
+          continue;
+        }
+        listed.set(targetOf(one.pid, mark), one);
+        remove.push({
+          kind,
+          target: targetOf(one.pid, mark),
+          bytes: 0,
+          reason: `${yield* executableOf(one.pid)}; ${verdict.over}`,
+        });
+      }
+      const keep = Arr.map([...keeping.values()], ({ target, reason, count }) => ({
+        kind,
+        target,
+        reason: `${reason}; ${count} process(es)`,
+      }));
+      return { remove, keep };
+    }),
+    remove: (item) =>
+      Effect.gen(function* () {
+        const was = listed.get(item.target);
+        const now = was === undefined ? null : yield* markedNow(was);
+        const one = now === null ? undefined : ownMarks(now)[0];
+        if (one === undefined) {
+          return { kept: "already gone" };
+        }
+        const { verdict } = yield* (yield* verdicts)(one);
+        if ("keep" in verdict) {
+          return { kept: verdict.keep };
+        }
+        const end = yield* endLeftover(one, { judging: eligible, ...opts.ending });
+        return end === "still running"
+          ? { kept: "still running after SIGKILL" }
+          : end === "kept"
+            ? { kept: "it is no longer a leftover" }
+            : { freed: 0 };
       }),
   };
 };

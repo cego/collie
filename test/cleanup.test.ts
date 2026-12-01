@@ -1,5 +1,6 @@
 import * as Str from "effect/String";
 import * as Arr from "effect/Array";
+import * as Rec from "effect/Record";
 import { expect, test } from "bun:test";
 import {
   Clock,
@@ -531,6 +532,37 @@ test.skipIf(process.platform !== "linux")(
             bytes: 0,
           });
           expect(checkItems(yield* collie(world, ["cleanup"])).remove).toEqual([]);
+        }),
+      [],
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "cleanup lists a process an agent of this state directory left, kept while its Run is unknown",
+  () =>
+    proves(
+      "collie-cleanup-agent-process-",
+      (world) =>
+        Effect.gen(function* () {
+          yield* collie(world, ["cleanup"]);
+          const marks = {
+            COLLIE_STATE_DIR: world.state,
+            COLLIE_RUN: "run-forgotten",
+            COLLIE_AGENT: "gone",
+          };
+          const left = yield* leftRunning(
+            Arr.map(Rec.toEntries(marks), ([name, value]) => `${name}=${value}`),
+          );
+          const listed = Listed((yield* collie(world, ["cleanup"])).envelope.data);
+          expect(Arr.filter(listed.keep, (item) => item.kind === "agent-process")).toEqual([
+            {
+              kind: "agent-process",
+              target: "gone of run-forgotten",
+              reason: "its Run is not known to this host; 1 process(es)",
+            },
+          ]);
+          yield* collie(world, ["cleanup", "--apply", "--request-id", "c-agent"]);
+          expect(yield* stillRunning(left)).toBe(true);
         }),
       [],
     ),
