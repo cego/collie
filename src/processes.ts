@@ -85,6 +85,9 @@ const PS_COLUMNS = "pid=,ppid=,stat=,lstart=,command=";
 
 // WARNING: -E appends each process's environment to its command, so a reader takes only NAME=value words.
 export const psEnvironments = ps(["-A", "-ww", "-E", "-o", "pid=,lstart=,command="]);
+export const psCommands = ps(["-A", "-ww", "-o", "pid=,lstart=,command="]);
+export const psTerminals = (pids: ReadonlyArray<number>) =>
+  ps(["-o", "pid=,tty=", "-p", Arr.join(Arr.map(pids, String), ",")]);
 
 const psRows = (text: string) =>
   Arr.map(
@@ -175,6 +178,32 @@ export const groupOf = Effect.fn("Processes.groupOf")(function* (pid: number) {
       )
     : Str.trim(yield* ps(["-o", "pgid=", "-p", String(pid)]));
   return group === "" ? null : Number(group);
+});
+
+export const groupMembers = Effect.fn("Processes.groupMembers")(function* (group: number) {
+  if (!(yield* readsSessions)) {
+    return Arr.flatMap(Str.split(yield* ps(["-A", "-o", "pid=,pgid=,lstart="]), "\n"), (line) => {
+      const words = Str.split(Str.trim(line), /\s+/);
+      return words.length < 7 || Number(words[1]) !== group
+        ? []
+        : [{ pid: Number(words[0]), started: Arr.join(words.slice(2, 7), " ") }];
+    });
+  }
+  const fs = yield* FileSystem.FileSystem;
+  const looked = yield* Effect.forEach(
+    yield* fs.readDirectory(PROC).pipe(Effect.orElseSucceed(() => [])),
+    (name) =>
+      statFields(Number(name)).pipe(
+        Effect.map((fields) =>
+          fields[0] === "Z" || Number(fields[2]) !== group
+            ? null
+            : { pid: Number(name), started: fields[STARTED] ?? "" },
+        ),
+        Effect.orElseSucceed(() => null),
+      ),
+    { concurrency: 32 },
+  );
+  return Arr.filter(looked, (one) => one !== null);
 });
 
 const readBindings = Effect.fnUntraced(function* (pid: number, names: ReadonlyArray<string>) {

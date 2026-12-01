@@ -2,8 +2,9 @@ import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect } from "effect";
-import { boundInPs } from "../src/agent-leftovers";
+import { Effect, FileSystem, Schedule } from "effect";
+import { boundInPs, endLeftover, terminalSession } from "../src/agent-leftovers";
+import { recordDisposition } from "../src/disposition";
 import { agentLeftoversSweeper, sweep } from "../src/cleanup";
 import { Herdr } from "../src/herdr";
 import { signalProcess } from "../src/lock";
@@ -80,7 +81,7 @@ test.skipIf(process.platform !== "linux")(
             kind: "agent-process",
             target: `pid ${left.pid} of impl of r1`,
             bytes: 0,
-            reason: "sleep 120; its Run succeeded",
+            reason: "sleep; its Run succeeded",
           },
         ]);
 
@@ -193,14 +194,126 @@ test.skipIf(process.platform !== "linux")(
     ),
 );
 
-test("a marker is read from ps's environment words, after any argument that looks like one", () => {
-  const line =
-    "  4242 Tue Dec  1 09:00:00 2026 bun run dev COLLIE_RUN=from-an-argument TERM=xterm COLLIE_STATE_DIR=/s COLLIE_RUN=r1 COLLIE_AGENT=impl";
-  expect(boundInPs(`${line}\n`, MARKERS)).toEqual([
+test.skipIf(process.platform !== "linux")(
+  "a finished Run's processes are kept while core cannot say which agents are open",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const left = yield* marked(agentOf(rig.stateDir, "r1", "impl"));
+        const runs = [runFacts({ id: "r1", state: "succeeded" })];
+        const unreachable = agentLeftoversSweeper({
+          stateDir: rig.stateDir,
+          runs,
+          sessions: [
+            { herdr: new Herdr(rig.pluginEnv({ HC_SOCKET: `${rig.stateDir}/no-core.sock` })) },
+          ],
+        });
+
+        const listed = yield* unreachable.judge;
+        expect(ofKind(listed.remove)).toEqual([]);
+        expect(ofKind(listed.keep)).toEqual([
+          {
+            kind: "agent-process",
+            target: "impl of r1",
+            reason: "core could not say which agents are open; 1 process(es)",
+          },
+        ]);
+        yield* sweep([unreachable], rig.stateDir, "host");
+        expect(yield* stillRunning(left)).toBe(true);
+      }),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a Run superseded by another loses what its still-open agent detached",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const marks = agentOf(rig.stateDir, "r1", "impl");
+        const pane = yield* marked(marks);
+        const detached = yield* marked(marks);
+        (yield* rig.startCore()).runsAs(pane.pid);
+        yield* rig.addAgent("impl");
+        const run = runFacts({ id: "r1", state: "running" });
+        yield* recordDisposition(run.dir, {
+          at: "2026-12-01T09:00:00Z",
+          by: "mk",
+          kind: "superseded",
+          ref: "run-next",
+          note: null,
+        });
+
+        const listed = yield* sweeper([run]).judge;
+        expect(Arr.map(ofKind(listed.remove), (item) => item.reason)).toEqual([
+          "sleep; its Run was superseded",
+        ]);
+        yield* sweep([sweeper([run])], rig.stateDir, "host");
+        expect(yield* Effect.forEach([pane, detached], stillRunning)).toEqual([true, false]);
+      }),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a group member that ignores SIGTERM is killed after its leader has gone",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const childFile = `${rig.stateDir}/child.pid`;
+        const leader = yield* startDetached([
+          "bash",
+          "-c",
+          `(trap '' TERM; exec sleep 120) & echo $! > ${childFile}; wait`,
+        ]);
+        yield* Effect.addFinalizer(() => signalProcess(leader, "SIGKILL"));
+        const child = Number(
+          Str.trim(
+            yield* fs.readFileString(childFile).pipe(
+              Effect.filterOrFail((text) => Str.endsWith("\n")(text)),
+              Effect.retry(Schedule.spaced("20 millis")),
+            ),
+          ),
+        );
+        yield* Effect.addFinalizer(() => signalProcess(child, "SIGKILL"));
+        const ignoring = { pid: child, started: (yield* startedOf(child)) ?? "" };
+
+        expect(yield* endLeftover({ pid: leader, started: (yield* startedOf(leader)) ?? "" })).toBe(
+          "ended",
+        );
+        expect(yield* stillRunning(ignoring)).toBe(false);
+      }),
+    ),
+);
+
+test("a marker is read from ps's environment, never from an argument that looks like one", () => {
+  const plain = Arr.join(
+    [
+      "  4242 Tue Dec  1 09:00:00 2026 bun run dev COLLIE_RUN=from-an-argument",
+      "  4343 Tue Dec  1 09:00:00 2026 echo COLLIE_RUN=r1 COLLIE_AGENT=impl",
+      "",
+    ],
+    "\n",
+  );
+  const withEnv = Arr.join(
+    [
+      "  4242 Tue Dec  1 09:00:00 2026 bun run dev COLLIE_RUN=from-an-argument TERM=xterm COLLIE_STATE_DIR=/Users/m k/state COLLIE_RUN=r1 COLLIE_AGENT=impl",
+      "  4343 Tue Dec  1 09:00:00 2026 echo COLLIE_RUN=r1 COLLIE_AGENT=impl COLLIE_STATE_DIR=/s HOME=/h",
+      "",
+    ],
+    "\n",
+  );
+  expect(boundInPs(plain, withEnv, MARKERS)).toEqual([
     {
       pid: 4242,
       started: "Tue Dec 1 09:00:00 2026",
-      bound: { COLLIE_STATE_DIR: "/s", COLLIE_RUN: "r1", COLLIE_AGENT: "impl" },
+      bound: { COLLIE_STATE_DIR: "/Users/m k/state", COLLIE_RUN: "r1", COLLIE_AGENT: "impl" },
     },
+    { pid: 4343, started: "Tue Dec 1 09:00:00 2026", bound: { COLLIE_STATE_DIR: "/s" } },
   ]);
+});
+
+test("where no session can be read, a pane's session is the processes on its terminal", () => {
+  const listing = "   10 ttys003\n   11 ttys003\n   12 ??\n   13 ttys004\n";
+  expect(terminalSession(listing, 10)).toEqual(new Set([10, 11]));
+  expect(terminalSession("   10 ??\n   12 ??\n", 10)).toBeNull();
 });

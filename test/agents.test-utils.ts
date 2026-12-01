@@ -9344,6 +9344,29 @@ export const register = (share: number) => {
       }),
     ));
 
+  test("an agent's launch profile cannot replace the owner its host inherited", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const outer = {
+          COLLIE_OWNER_STATE_DIR: "/outer/state",
+          COLLIE_OWNER_RUN: "run-outer",
+          COLLIE_OWNER_AGENT: "run-outer-build-r1",
+        };
+        yield* withProfile({
+          "*": {
+            env: {
+              COLLIE_OWNER_STATE_DIR: "/profile/state",
+              COLLIE_OWNER_RUN: "run-profile",
+              COLLIE_OWNER_AGENT: "run-profile-build-r1",
+            },
+          },
+        });
+        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+        yield* session(started("r1"), { env: yield* envWithOwner(outer) });
+        expect(launchEnv(yield* rig.calls())).toMatchObject(outer);
+      }),
+    ));
+
   test("under role_tools: role a reviewer's Claude launch names its role to the Collie server, with no strict MCP config", () =>
     runEffect(
       Effect.gen(function* () {

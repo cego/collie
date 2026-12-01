@@ -2733,8 +2733,8 @@ it running, because a check's result is thrown away
 A check this host is collecting is kept, with "this host is collecting it".
 
 The `agent-process` kind is a process an agent left running outside its pane. Its target is
-`pid <pid> of <agent> of <run>`, and its reason is the process's command and why it goes:
-`its Run <state>` or `its agent was closed`; it frees 0 bytes. What is kept is listed once
+`pid <pid> of <agent> of <run>`, and its reason is the process's executable name (never its arguments) and why it goes:
+`its Run <state>`, `its Run was superseded` or `its agent was closed`; it frees 0 bytes. What is kept is listed once
 per agent, as `<agent> of <run>`, with the reason and how many processes it covers. A
 sweep ends it with SIGTERM, then SIGKILL ([internals](internals.md#agent-leftovers)).
 
