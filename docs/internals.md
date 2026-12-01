@@ -2246,11 +2246,12 @@ architecture, 1 December 2026:
 
 | History | host_cpu_ms | idle_cpu_ms | build_p99_ms | first_board_ms | rows_read | derivations |  rss_kb | wakeups | board_mismatches |
 | ------: | ----------: | ----------: | -----------: | -------------: | --------: | ----------: | ------: | ------: | ---------------: |
-|   1,000 |      55,590 |      14,200 |        3,406 |            634 |   597,802 |       4,259 | 427,812 |   1,314 |                0 |
-|  10,000 |      78,110 |      41,230 |       43,851 |            507 |   458,293 |       6,236 | 779,360 |   1,477 |                0 |
+|   1,000 |      54,840 |      14,560 |        2,081 |            492 |   610,869 |       4,265 | 418,804 |   1,320 |                0 |
+|  10,000 |      85,830 |      39,700 |       40,173 |            512 |   477,995 |       5,919 | 783,348 |   1,424 |                0 |
 
-At 10,000 the host finished three whole-board builds in the 90 s (18.6 s, 43.9 s and 34.0 s),
-against 1,000's sixty, so it read fewer rows because it got less done. Its idle CPU is three
+At 10,000 four whole-board builds fell in the 90 s (16.9 s, 40.2 s, 4.3 s and 0.06 s, one
+still running at the end counted until it), against 1,000's sixty, so it read fewer rows
+because it got less done. Its idle CPU is three
 times 1,000's and its memory nearly twice.
 
 ### Test-suite measurements, 26 October 2026
