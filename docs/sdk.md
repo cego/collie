@@ -358,6 +358,10 @@ const verdict =
   again and goes on if it decodes now; if not, the agent gets one more repair, and the Step
   parks again where that is unusable too
   ([ADR-draft-a-fixable-failure-parks-its-step](adr/draft-a-fixable-failure-parks-its-step.md)).
+  `agentWork` with `repairs: "until-no-progress"` keeps repairing while each rewrite fails
+  on a problem the last one did not, up to three repairs, then parks `no-progress` naming the
+  problem; a resume gives three more
+  ([ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md)).
   A stop while the
   rewrite is awaited parks the wait, as it does the first; the resume starts an agent that
   went with the stop again on the work.

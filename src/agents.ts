@@ -581,6 +581,7 @@ interface Doing<Output extends OutputContract> {
   readonly handOver?: HandOverGiven;
   // WARNING: set only where `agent` has not yet run in this Run; the agent it names is ended and found Quiet first.
   readonly takesOver?: { readonly agent: string; readonly why: string };
+  readonly repairs?: "until-no-progress";
 }
 
 // WARNING: suspending inside the Activity leaves it unrecorded, so a resume asks the forge again; once it has said no, a replay does not.
@@ -1381,15 +1382,39 @@ export const agentWork: <
               ),
             });
         if (again === null) {
-          return { ok: false as const, problem: `did not write ${output} again: ${problem}` };
+          return {
+            ok: false as const,
+            problem: `did not write ${output} again: ${problem}`,
+            issue: problem,
+          };
         }
         latest = again;
         const repaired = decodeOutput(work.output, again, plain);
         return repaired.ok
           ? repaired
-          : { ok: false as const, problem: `${output} is still unusable: ${repaired.problem}` };
+          : {
+              ok: false as const,
+              problem: `${output} is still unusable: ${repaired.problem}`,
+              issue: repaired.problem,
+            };
       });
-    let repaired = yield* repairing(1, first, read.problem);
+    let repairs = 1;
+    const persisting = (failed: Effect.Success<ReturnType<typeof repairing>>, before: string) =>
+      Effect.gen(function* () {
+        let now = failed;
+        let last = before;
+        for (
+          let n = 1;
+          given.repairs === "until-no-progress" && !now.ok && now.issue !== last && n < REPAIRS;
+          n++
+        ) {
+          last = now.issue;
+          repairs += 1;
+          now = yield* repairing(repairs, latest, now.issue);
+        }
+        return now;
+      });
+    let repaired = yield* persisting(yield* repairing(1, first, read.problem), read.problem);
     for (let round = 1; !repaired.ok; round++) {
       const why = `${current.agent} ${repaired.problem}. Correct it, then resume ${runId}.`;
       const now = yield* Activity.make({
@@ -1401,13 +1426,25 @@ export const agentWork: <
             return resumed;
           }
           yield* stepFailed(why);
-          yield* host.parked(runId, why, "step-failed");
+          yield* host.parked(
+            runId,
+            why,
+            given.repairs === "until-no-progress" ? "no-progress" : "step-failed",
+          );
           return yield* Workflow.suspend(yield* WorkflowEngine.WorkflowInstance);
         }),
       });
       latest = now;
       const reread = decodeOutput(work.output, now, plain);
-      repaired = reread.ok ? reread : yield* repairing(round + 1, now, reread.problem);
+      if (reread.ok) {
+        repaired = reread;
+      } else {
+        repairs += 1;
+        repaired = yield* persisting(
+          yield* repairing(repairs, now, reread.problem),
+          reread.problem,
+        );
+      }
     }
     yield* outputCollected(runId, current.agent, latest);
     yield* recovered();
@@ -5054,6 +5091,8 @@ const renderedPersona = Effect.fn("Agents.renderedPersona")(function* (
 const roleBody = (role: string) => `You are the ${role}.`;
 
 const OUTPUT_REMINDERS = 2;
+
+const REPAIRS = 3;
 
 const reminderText: (output: string) => string = (output) =>
   `${REMINDER_OPENING} A chat message is not the Output: write ${output}, the JSON the contract described and nothing else.\nOUTPUT_PATH: ${output}`;
