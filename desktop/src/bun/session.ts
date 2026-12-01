@@ -169,10 +169,9 @@ export const userMcpServers: (claudeJson: string) => UserMcpServers = (claudeJso
     ),
   );
 
-export const readUserMcpServers = () =>
-  Bun.file(`${childEnv().CLAUDE_CONFIG_DIR ?? homedir()}/.claude.json`)
-    .text()
-    .then(userMcpServers);
+export const userMcpServersPath = () => `${childEnv().CLAUDE_CONFIG_DIR ?? homedir()}/.claude.json`;
+
+export const readUserMcpServers = () => Bun.file(userMcpServersPath()).text().then(userMcpServers);
 
 export interface Placement {
   readonly rule: string;

@@ -2334,7 +2334,17 @@ empty; a relative one is from Desktop's state directory, as Codex reads it) alre
 or at the same URL under another name, is Codex's: Desktop leaves its copy out, so the server
 appears once with Codex's own settings and sign-in. An SSE server, one using `headersHelper`, a
 name with characters other than letters, digits, `_` and `-`, and the names `collie` and
-`collie_desktop` are left out too, and the chat is told which and why. Its threads run with no approval prompts and
+`collie_desktop` are left out too, and the chat is told which and why.
+Codex keeps its own MCP sign-in, apart from Claude Code's, so a server such as Linear is signed in to
+once through Codex. When a server Desktop gave fails to start because it needs sign-in, Desktop
+asks Codex to start one, and the note with your next message has
+`<server>: needs sign-in, open <url>`, which the chat relays: open the link in a browser and sign
+in. Once Codex says the sign-in completed, Desktop has it reload its servers, the tools work in the
+same conversation, and the next note has `<server>: connected after sign-in`. A server that fails
+for another reason is reported as `<server>: could not connect: <Codex's error>` with the
+`~/.claude.json` its entry is in, to fix there. `codex mcp login` in a terminal does not sign in to
+it, since the server is not in Codex's own config; a server Codex's config has is Codex's to report.
+Its threads run with no approval prompts and
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
 other harnesses, and Collie's system prompt goes in as developer instructions. Collie's tools,
 the five Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint

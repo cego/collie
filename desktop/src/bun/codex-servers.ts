@@ -168,6 +168,7 @@ export const codexConnections = ({ given, left }: CodexServers) =>
             )}.`,
           ]),
       "claude.ai's connectors, such as Slack, reach only this chat's Claude harness: say so when one is asked for rather than claim a tool you do not have.",
+      "When a server's tools are missing, tell the human what Desktop's note reported about it, such as the sign-in link to open or why it could not connect, rather than start a Run to do what the tool would.",
     ],
     " ",
   );

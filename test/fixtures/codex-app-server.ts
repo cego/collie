@@ -8,7 +8,10 @@ import * as Option from "effect/Option";
 import { Schema, flow, Result } from "effect";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import {
+  StreamableHTTPClientTransport,
+  StreamableHTTPError,
+} from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { childEnv } from "../../desktop/src/bun/login-env";
 import type { JsonObject } from "../../src/schema";
 
@@ -85,6 +88,7 @@ const connected = async (name: string) => {
     const headers = {
       ...Rec.map(given.env_http_headers ?? {}, (variable) => env[variable] ?? ""),
       ...given.http_headers,
+      ...(tokens.get(name)?.active === true && { Authorization: `Bearer ${OAUTH_TOKEN}` }),
     };
     await client.connect(
       new StreamableHTTPClientTransport(new URL(given.url), {
@@ -106,6 +110,57 @@ const connected = async (name: string) => {
     );
   }
   return client;
+};
+
+const OAUTH_TOKEN = "codex-oauth-token";
+const tokens = new Map<string, { readonly active: boolean }>();
+const reloaded: Array<() => void> = [];
+const runtime = new Map<string, string>();
+const startup = async (threadId: string) => {
+  for (const [name, given] of Rec.toEntries(servers)) {
+    if (name === server || !Str.isString(given.url)) {
+      continue;
+    }
+    try {
+      await (await connected(name)).close();
+      runtime.set(name, "connected");
+      notify("mcpServer/startupStatus/updated", { threadId, name, status: "ready" });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      const unauthorized = error instanceof StreamableHTTPError && error.code === 401;
+      const expired = unauthorized && childEnv().FAKE_CODEX_REAUTH === "1";
+      runtime.set(name, unauthorized && !expired ? "authenticationRequired" : "failed");
+      notify("mcpServer/startupStatus/updated", {
+        threadId,
+        name,
+        status: "failed",
+        error: `handshaking with MCP server failed: ${message}`,
+        failureReason: expired ? "reauthenticationRequired" : null,
+      });
+    }
+  }
+};
+const signIn = (name: string, threadId: Schema.Json | undefined) => {
+  const callback = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () => {
+      tokens.set(name, { active: false });
+      notify("mcpServer/oauthLogin/completed", {
+        name,
+        success: true,
+        threadId: threadId ?? null,
+        loginId: `login-${name}`,
+      });
+      return new Promise<Response>((resolve) => {
+        reloaded.push(() => {
+          resolve(new Response("Signed in"));
+          void callback.stop();
+        });
+      });
+    },
+  });
+  return `http://127.0.0.1:${callback.port}/authorize?server=${name}`;
 };
 
 const JsonObject = Schema.Record(Schema.String, Schema.Json);
@@ -412,6 +467,7 @@ for await (const chunk of Bun.stdin.stream()) {
         configure(params);
         threads[id] = loaded;
         await save();
+        await startup(id);
         answer({ thread: { id } });
         break;
       }
@@ -429,6 +485,7 @@ for await (const chunk of Bun.stdin.stream()) {
         }
         loaded = known;
         configure(params);
+        await startup(known.id);
         answer({ thread: { id: known.id } });
         break;
       }
@@ -482,6 +539,44 @@ for await (const chunk of Bun.stdin.stream()) {
         });
         break;
       }
+      case "mcpServerStatus/list":
+        answer({
+          data: Arr.map(
+            Arr.filter(
+              Rec.keys(servers),
+              (name) => params.serverName === undefined || params.serverName === name,
+            ),
+            (name) => ({
+              name,
+              authStatus: tokens.has(name)
+                ? "oAuth"
+                : runtime.get(name) === "authenticationRequired"
+                  ? "notLoggedIn"
+                  : "unsupported",
+              runtimeStatus: runtime.get(name) ?? null,
+              tools: {},
+              resources: [],
+              resourceTemplates: [],
+            }),
+          ),
+          nextCursor: null,
+        });
+        break;
+      case "mcpServer/oauth/login":
+        answer({
+          authorizationUrl: signIn(Str.isString(params.name) ? params.name : "", params.threadId),
+          loginId: `login-${Str.isString(params.name) ? params.name : ""}`,
+        });
+        break;
+      case "config/mcpServer/reload":
+        for (const [name] of tokens) {
+          tokens.set(name, { active: true });
+        }
+        answer({});
+        for (const release of reloaded.splice(0)) {
+          release();
+        }
+        break;
       case "model/list":
         answer({
           data: [

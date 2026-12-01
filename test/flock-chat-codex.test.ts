@@ -2,6 +2,9 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
+import { pipe } from "effect/Function";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
 import { expect, test } from "bun:test";
 import { platformLayer } from "../src/platform";
 import type { Path, Scope } from "effect";
@@ -32,6 +35,7 @@ interface Configured {
 interface IssueServers {
   readonly signedIn: string;
   readonly open: string;
+  readonly oauth: string;
 }
 
 const issueServer = (answer: string, token?: string) =>
@@ -79,6 +83,7 @@ const withCodex = <A, E>(
       const issues: IssueServers = {
         signedIn: yield* issueServer("LIN-1: Fix the gate", "s3cr3t"),
         open: yield* issueServer("Codex's own issues"),
+        oauth: yield* issueServer("LIN-2: Sign in first", "codex-oauth-token"),
       };
       const home = "codex-home";
       yield* fs.makeDirectory(`${dir}/${home}`);
@@ -591,5 +596,78 @@ test("A server Codex already has, by name or by URL, is Codex's own, which works
         "docs-copy": { type: "http", url: open },
         "linear-server": { type: "http", url: signedIn },
       }),
+    },
+  ));
+
+const noteOf = (details: { readonly turn: Readonly<Record<string, Schema.Json>> }) =>
+  Arr.join(
+    Arr.flatMap(Arr.isArray(details.turn.input) ? details.turn.input : [], (part) =>
+      isTextPart(part) && pipe(part.text, Str.startsWith("[Desktop:")) ? [part.text] : [],
+    ),
+    "\n",
+  );
+const isTextPart = Schema.is(Schema.Struct({ text: Schema.String }));
+
+test.each([
+  ["Codex has not signed in to", undefined],
+  ["Codex's sign-in expired for", "1"],
+])(
+  "A server the human gave that %s is reported with the link Codex's sign-in gives, and once signed in its tools work in the same chat",
+  (_, expired) =>
+    withCodex(
+      (driver) =>
+        Effect.gen(function* () {
+          if (expired !== undefined) {
+            Bun.env.FAKE_CODEX_REAUTH = expired;
+            yield* Effect.addFinalizer(() => Effect.sync(() => delete Bun.env.FAKE_CODEX_REAUTH));
+          }
+          const session = yield* driver.open("codex-sign-in", "default", null);
+          yield* Effect.addFinalizer(() => session.close);
+          yield* session.offer("inspect");
+          const first = inspected(yield* turn(session));
+          const url = /linear-server: needs sign-in, open (\S+)/.exec(noteOf(first))?.[1] ?? "";
+          expect(url).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/authorize\?server=linear-server$/);
+          expect(first.start.developerInstructions).toEqual(
+            expect.stringContaining("rather than start a Run"),
+          );
+          const signedIn = yield* HttpClient.get(url).pipe(
+            Effect.flatMap((response) => response.text),
+            Effect.provide(FetchHttpClient.layer),
+          );
+          expect(signedIn).toBe("Signed in");
+          yield* session.offer("inspect");
+          const after = noteOf(inspected(yield* turn(session)));
+          expect(after).toContain("linear-server: connected after sign-in");
+          expect(after).not.toContain("needs sign-in");
+          yield* session.offer("mcp linear-server read_issue");
+          expect(toolRows(yield* turn(session))).toEqual([
+            "mcp__linear-server__read_issue",
+            "LIN-2: Sign in first",
+          ]);
+        }),
+      {
+        servers: ({ oauth }) => ({ "linear-server": { type: "http", url: oauth } }),
+      },
+    ),
+);
+
+test("A server the human gave that fails to connect otherwise is reported with Codex's error and where its entry is; one Codex has of its own is not", () =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        const session = yield* driver.open("codex-unreachable", "default", null);
+        yield* Effect.addFinalizer(() => session.close);
+        yield* session.offer("inspect");
+        const note = noteOf(inspected(yield* turn(session)));
+        expect(note).toMatch(
+          /gone: could not connect: handshaking with MCP server failed: .+\.claude\.json/,
+        );
+        expect(note).not.toContain("broken");
+        yield* session.offer("inspect");
+        expect(noteOf(inspected(yield* turn(session)))).not.toContain("gone");
+      }),
+    {
+      codexConfig: () => `[mcp_servers.broken]\nurl = "http://127.0.0.1:2/mcp"\n`,
+      servers: () => ({ gone: { type: "http", url: "http://127.0.0.1:1/mcp" } }),
     },
   ));

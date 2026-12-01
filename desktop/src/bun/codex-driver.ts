@@ -32,7 +32,7 @@ import type { ChatDriver, ContentBlock, DriverContext, TurnCost } from "./driver
 import { listedIn } from "./harness-lists";
 import { childEnv, which } from "./login-env";
 import { codexConnections, codexServers, readCodexOwnServers } from "./codex-servers";
-import { noticedContext, placementContext, systemPrompt } from "./session";
+import { noticedContext, placementContext, systemPrompt, userMcpServersPath } from "./session";
 import type { UserMcpServers } from "./session";
 import { transcriptOf } from "./transcript";
 
@@ -136,12 +136,12 @@ const appServer = Effect.fnUntraced(function* (
     ),
     Effect.forkScoped,
   );
-  const call = (method: string, params: JsonObject) =>
+  const call = (method: string, params?: JsonObject) =>
     Effect.gen(function* () {
       const id = ++next;
       const answered = yield* Deferred.make<Schema.Json, CodexError>();
       pending.set(id, answered);
-      yield* send({ jsonrpc: "2.0", id, method, params });
+      yield* send({ jsonrpc: "2.0", id, method, ...(params !== undefined && { params }) });
       return yield* Deferred.await(answered);
     });
   yield* call("initialize", { clientInfo: CLIENT_INFO });
@@ -579,6 +579,102 @@ const decodeRead = decoded(
   }),
 );
 const decodeModels = decoded(CodexModelList);
+const decodeStartup = Schema.decodeUnknownOption(
+  Schema.Struct({
+    name: Schema.String,
+    status: Schema.String,
+    error: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    failureReason: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    threadId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  }),
+);
+const decodeSignedIn = Schema.decodeUnknownOption(
+  Schema.Struct({
+    name: Schema.String,
+    success: Schema.Boolean,
+    error: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  }),
+);
+const decodeStatuses = decoded(
+  Schema.Struct({
+    data: Schema.Array(
+      Schema.Struct({
+        name: Schema.String,
+        authStatus: Schema.String,
+        runtimeStatus: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  }),
+);
+const decodeLogin = decoded(Schema.Struct({ authorizationUrl: Schema.String }));
+
+const couldNotConnect = (name: string, error: string) =>
+  `${name}: could not connect: ${error}; its entry is under mcpServers in ${userMcpServersPath()}`;
+
+const reported = (lines: ReadonlyArray<string>) =>
+  `Codex reported, while nobody was asking (data):\n${Arr.join(
+    Arr.map(lines, (line) => `- ${line}`),
+    "\n",
+  )}`;
+
+const serverReports = (
+  server: AppServer,
+  given: ReadonlySet<string>,
+  method: string,
+  params: Schema.Json | undefined,
+) => {
+  if (method === "mcpServer/startupStatus/updated") {
+    const failed = Option.getOrUndefined(
+      Option.filter(decodeStartup(params), (s) => s.status === "failed" && given.has(s.name)),
+    );
+    if (failed === undefined) {
+      return undefined;
+    }
+    const { name, threadId = null } = failed;
+    return Effect.gen(function* () {
+      const needsSignIn =
+        failed.failureReason === "reauthenticationRequired" ||
+        Arr.some(
+          (yield* server
+            .call("mcpServerStatus/list", {
+              serverName: name,
+              threadId,
+              detail: "toolsAndAuthOnly",
+            })
+            .pipe(Effect.flatMap(decodeStatuses))).data,
+          (status) =>
+            status.name === name &&
+            (status.authStatus === "notLoggedIn" ||
+              status.runtimeStatus === "authenticationRequired"),
+        );
+      if (!needsSignIn) {
+        return couldNotConnect(name, failed.error ?? "Codex gave no reason");
+      }
+      const { authorizationUrl } = yield* server
+        .call("mcpServer/oauth/login", { name, threadId })
+        .pipe(Effect.flatMap(decodeLogin));
+      return `${name}: needs sign-in, open ${authorizationUrl}`;
+    }).pipe(Effect.catch(({ message }) => Effect.succeed(couldNotConnect(name, message))));
+  }
+  if (method === "mcpServer/oauthLogin/completed") {
+    const done = Option.getOrUndefined(
+      Option.filter(decodeSignedIn(params), (s) => given.has(s.name)),
+    );
+    if (done === undefined) {
+      return undefined;
+    }
+    if (!done.success) {
+      return Effect.succeed(
+        `${done.name}: sign-in did not complete: ${done.error ?? "Codex gave no reason"}`,
+      );
+    }
+    return server.call("config/mcpServer/reload").pipe(
+      Effect.as(`${done.name}: connected after sign-in`),
+      Effect.catch(({ message }) => Effect.succeed(couldNotConnect(done.name, message))),
+    );
+  }
+  return undefined;
+};
 
 // WARNING: Codex 0.170.0 refuses to resume a thread it has no rollout of.
 const unknownThread = (cause: CodexError) =>
@@ -664,12 +760,24 @@ export const codexDriver: (
       let kill = () => {};
       let started = 0;
       let lastTurn: TurnCost | undefined;
-      const pump = (server: AppServer) =>
+      const reports: Array<string> = [];
+      const settling: Array<Fiber.Fiber<void>> = [];
+      const pump = (server: AppServer, given: ReadonlySet<string>) =>
         Stream.fromQueue(server.heard).pipe(
           Stream.runForEach(({ id: asked, method, params }) =>
             Effect.gen(function* () {
               if (asked !== undefined) {
                 return yield* server.refuse(asked, method);
+              }
+              const reporting = serverReports(server, given, method, params);
+              if (reporting !== undefined) {
+                settling.push(
+                  yield* reporting.pipe(
+                    Effect.map((line) => void reports.push(line)),
+                    Effect.forkScoped,
+                  ),
+                );
+                return;
               }
               if (method === "item/started") {
                 const item = Option.getOrUndefined(decodeItem(params))?.item;
@@ -727,7 +835,7 @@ export const codexDriver: (
           [TOKEN_ENV]: token,
         });
         kill = server.kill;
-        yield* Effect.forkScoped(pump(server));
+        yield* Effect.forkScoped(pump(server, new Set(servers.given)));
         const { account, requiresOpenaiAuth } = yield* server
           .call("account/read", {})
           .pipe(Effect.flatMap(decodeAccount));
@@ -765,6 +873,7 @@ export const codexDriver: (
               placement === undefined ? "" : placementContext(placement),
               standingDirectionContext(context.flock.standingDirection()) ?? "",
               noticed === undefined ? "" : noticedContext(noticed),
+              reports.length === 0 ? "" : reported(reports.splice(0)),
             ],
             (text) => text !== "",
           ),
@@ -782,6 +891,10 @@ export const codexDriver: (
             if (Option.isNone(on)) {
               return;
             }
+            yield* Fiber.awaitAll(settling.splice(0)).pipe(
+              Effect.timeout("5 seconds"),
+              Effect.ignore,
+            );
             const asked = yield* on.value.server
               .call("turn/start", {
                 threadId: on.value.thread,
