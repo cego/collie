@@ -265,6 +265,22 @@ export class Herdr {
     return returned;
   }
 
+  lastExit(name: string) {
+    const returned: HerdrEffect<number | null> = this.onCore((socket) =>
+      Effect.map(
+        watched(socket),
+        (view) =>
+          Option.getOrUndefined(
+            Arr.findLast(
+              [...view.current.terminals.values()],
+              (one) => one.name === name && one.state !== "live",
+            ),
+          )?.exit_code ?? null,
+      ),
+    );
+    return returned;
+  }
+
   terminalLive(name: string) {
     const returned: HerdrEffect<boolean> = this.onCore((socket) =>
       coreCall(socket, "terminal.list", {}).pipe(

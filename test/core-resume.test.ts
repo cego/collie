@@ -20,7 +20,7 @@ import { endAgent } from "../src/agent-end";
 import { readControl } from "../src/compaction";
 import { processAbsent } from "../src/processes";
 import { launchDir, readLaunches, recordLaunch, stemOf } from "../src/launches";
-import { PARK_CAUSE, Registry, foundationLayer, registryLayer } from "../src/engine";
+import { PARKED, PARK_CAUSE, Registry, foundationLayer, registryLayer } from "../src/engine";
 import type { Generation, HostServices } from "../src/engine";
 import type { Store } from "../src/store";
 import { agentName } from "../src/naming";
@@ -1391,5 +1391,68 @@ test("an agent ended while core's recovery is starting it again stays ended", ()
       expect(ended).toEqual({ _tag: "Closed", ended: true });
       expect(recovered).toBeDefined();
       expect(Arr.map(left, (one) => one.terminalId)).not.toContain(recovered);
+    }),
+  ));
+
+const lostThenExiting = (host: AgentHost, livesMs: number) =>
+  Effect.gen(function* () {
+    const core = yield* rig.startCore();
+    yield* rig.queueOutputs([null]);
+    const { runId, agent } = yield* hosted(
+      Effect.gen(function* () {
+        const runId = yield* started("claude", "r1");
+        const agent = agentName(runId, "claude", null, 1);
+        yield* idleAfterItsStep(agent);
+        yield* recordedSession(runId, "claude");
+        return { runId, agent };
+      }),
+    );
+    yield* core.lose;
+    const before = coreCalls(yield* rig.calls()).length;
+    const relaunches = () => Effect.flatMap(rig.calls(), (calls) => launchesSince(calls, before));
+    const parked = () =>
+      hostRecords(
+        dir(),
+        RunRecords.use((records) => records.control(PARKED, runId)),
+      ).pipe(Effect.orElseSucceed(() => null));
+    const exitsAtOnce = (text: string | null) => text !== null && Str.includes("at once")(text);
+    const why = yield* hosted(
+      Effect.gen(function* () {
+        for (let start = 1; start <= (livesMs === 0 ? 3 : 4); start++) {
+          yield* until(relaunches, (launches) => launches.length >= start);
+          yield* TestClock.adjust(livesMs);
+          yield* core.exit(agent, 1);
+        }
+        if (livesMs === 0) {
+          return yield* until(parked, exitsAtOnce);
+        }
+        yield* until(relaunches, (launches) => launches.length > 4);
+        return yield* parked();
+      }),
+      host,
+    );
+    return { agent, why, exitsAtOnce, launches: (yield* relaunches()).length };
+  });
+
+test("an agent that exits at once on each of 3 starts after core lost it is not started again, and its Run parks naming its exit", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { agent, why, launches } = yield* lostThenExiting(
+        { ...hostOf(), quickExitMs: 600_000 },
+        0,
+      );
+      expect(launches).toBe(3);
+      expect(why).toContain(agent);
+      expect(why).toContain("exited at once on each of its last 3 starts");
+      expect(why).toContain("exit code 1");
+    }),
+  ));
+
+test("an agent that lived past the quick-exit window before core lost it is started again each time", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { why, exitsAtOnce, launches } = yield* lostThenExiting(hostOf(), 11_000);
+      expect(launches).toBeGreaterThan(4);
+      expect(exitsAtOnce(why)).toBe(false);
     }),
   ));

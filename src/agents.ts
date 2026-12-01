@@ -1806,6 +1806,7 @@ export interface AgentHost {
   readonly collectMs?: number;
   readonly version?: typeof installedVersion;
   readonly readyMs?: number;
+  readonly quickExitMs?: number;
   readonly compactionWaitMs?: number;
   readonly confirmGraceMs?: number;
   readonly observeMs?: number;
@@ -1820,6 +1821,8 @@ export interface AgentHost {
 type AgentServices = FileSystem.FileSystem | Path.Path | PlatformServices | ForgeHttp | Records;
 
 const DEFAULT_POLL_MS = 2000;
+const QUICK_EXIT_MS = 10_000;
+const QUICK_EXITS = 3;
 const READING_EVERY_MS = 60_000;
 
 const choiceOfLaunch: (launched: Launched) => AgentChoice = (launched) => {
@@ -3836,6 +3839,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
 
   const comingBack = new Map<string, Deferred.Deferred<void>>();
   const refusedStarts = new Map<string, string>();
+  const quickExits = new Map<string, { at: number; exits: number }>();
   const turnBegun = new Set<string>();
   const resuming = Semaphore.makeUnsafe(1);
 
@@ -3921,6 +3925,21 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         { ...ask, operation: latest.operation, sequence: latest.sequence },
         agent,
       );
+      const previous = quickExits.get(agent);
+      const exits =
+        previous !== undefined &&
+        (yield* Clock.currentTimeMillis) - previous.at < (host.quickExitMs ?? QUICK_EXIT_MS)
+          ? previous.exits + 1
+          : 0;
+      if (previous !== undefined && exits >= QUICK_EXITS) {
+        quickExits.delete(agent);
+        const code = yield* host.herdr.lastExit(agent).pipe(Effect.orElseSucceed(() => null));
+        return yield* new AgentParked({
+          operation: latest.operation,
+          reason: `${agent}: exited at once on each of its last ${QUICK_EXITS} starts after core lost it, so it is not started again; core reported ${code === null ? "no exit code" : `exit code ${code}`} for its last terminal`,
+        });
+      }
+      quickExits.set(agent, { at: yield* Clock.currentTimeMillis, exits });
       const session: StartSession | null =
         had !== null
           ? { id: had, resumed: true }
