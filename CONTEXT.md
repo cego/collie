@@ -179,6 +179,15 @@ the Home's `collie-chat` terminal. The harness owns the editor, the streaming, t
 compaction; Collie owns which harness, which session, and what the model may reach. Each start
 is a new session Collie mints, never whichever session ran last in a directory. Its whole reach is **Collie tools**.
 
+**No progress** — What stops a Run on the new implement path. Two rounds in a row on a **Slice** end with the same failing **Check** or blocking finding, and the commits between them change nothing it points at; or a Slice has had three rounds without being accepted. Transient failures never count.
+_Avoid_: stuck, failed, gave up.
+
+**Task note** — What a human says about a **Task** while its Run works. It is read by the next agent at its **Hand-over**, never typed into a running agent's pane.
+_Avoid_: steering a pane, injecting a message.
+
+**Task chat** — A conversation about one **Task**, held by a fresh agent opened on demand in the Task's worktree, seeded from its **Task context** and given the same setup as **Project chat**. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed.
+_Avoid_: takeover, resuming a Run's agent, loop agent.
+
 **Flock chat** — Desktop's conversation about the **Flock**: one live per Desktop (earlier
 ones can be reopened, never two at once), a session of the harness Desktop's Settings name
 for it — the user's own Claude Code (the default), Pi or Codex — driven from Desktop's main
@@ -912,7 +921,7 @@ failed attempts that named each, so a test that keeps flaking can be found.
 
 **Obstacle** — What is identifiably in a Run's way, in one sentence: a command failing several times in a row the same way. It is shown to the human and given to the next prompt so the approach can change. It stops nothing.
 
-**Slice** — One item of a list of work — a ticket's build — known by its name, never by where it sits. It has its own prompt and its own Output, runs on the list's one agent (under `agent_sessions: ticket` or `round`, each later ticket on an agent of its own, given the **Hand-over**), and is handed only its ticket and a few lines of fact about the items before it — their commits and what they verified, never their transcripts. A replayed or resumed Run reuses the items already done and does only what is left. `run metrics` counts each Slice once, by its name, at its latest status, and the tokens its agent used on it under its name as the step.
+**Slice** — One item of a list of work — a ticket's build — known by its name, never by where it sits. It has its own prompt and its own Output, is built by an agent of its own, given the **Hand-over**, and is accepted when the Run's **Checks** pass on its pushed head and one fresh reviewer reports nothing blocking, and is handed only its ticket and a few lines of fact about the items before it — their commits and what they verified, never their transcripts. A replayed or resumed Run reuses the items already done and does only what is left. `run metrics` counts each Slice once, by its name, at its latest status, and the tokens its agent used on it under its name as the step.
 
 **Choice** — A question a Run asks the human with `ask`, from a closed set of options. Each option is a solution: an id, a title, a one-line detail, and whether it is the **Recommended solution**, which every front door lists first. What the answer does next — start another Workflow, prompt an agent, post a review, stop — is the Workflow's own code. An answer names a solution's id or its title; one outside the options, or a second answer to one already answered, is refused and starts nothing. A Workflow that recommends none, or more than one, is not stopped: the Choice is posted unmarked with a shortfall. One of fewer than three options also offers **Hold the Run**, which holds the Run with reason `held at question <name>` and answers nothing. Its **Steering entry** supersedes it rather than answering it, and it is asked again once that work ends (**Superseded question**) (ADR-draft-a-runs-question-is-a-questionnaire).
 
