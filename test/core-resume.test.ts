@@ -499,6 +499,7 @@ test("a core holder loss mid-Run starts each agent of the Run again in its own s
       }
       expect(after(of("claude").argv, "--resume")).toBe(sessions.claude.value);
       expect(of("claude").argv).not.toContain("--session-id");
+      expect(of("claude").env?.CLAUDE_CONFIG_DIR).toBe(`${rig.root}/.claude`);
       expect(of("codex").argv.slice(0, 3)).toEqual(["codex", "resume", THREAD]);
       // WARNING: Codex refuses permission overrides on a remote resume; the thread keeps its own.
       expect(of("codex").argv).not.toContain("--approve-for-me");

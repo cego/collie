@@ -2631,12 +2631,12 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       });
     }
     const profileEnv = yield* envValues(profile.env ?? {}, host.env.home);
+    const claudeDir = claudeDirOf(profile, host.env);
     const launchEnv: Record<string, string> = {};
-    if (adapter.id === "claude" && isString(host.env.raw.CLAUDE_CONFIG_DIR)) {
-      launchEnv.CLAUDE_CONFIG_DIR = host.env.raw.CLAUDE_CONFIG_DIR;
+    if (adapter.id === "claude" && isString(claudeDir)) {
+      launchEnv.CLAUDE_CONFIG_DIR = claudeDir;
     }
     Object.assign(launchEnv, profileEnv);
-    const claudeDir = claudeDirOf(profile, host.env);
     const conversation =
       adapter.id === "claude" && opening?.resumed === true && isString(claudeDir)
         ? yield* claudeConversation(
