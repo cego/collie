@@ -115,7 +115,7 @@ export {
   type MrRef,
 } from "./board-model";
 export type { WatchChange, WatchCursor, Woke } from "./mr-watch-model";
-import { AuthoredSolution } from "./board-model";
+import { AuthoredSolution, Mergeability } from "./board-model";
 import type { Solution } from "./board-model";
 /** What merging the default branch into a Run's branch did (`HostApi.integrate`). */
 export { IntegrationSchema, type Integration } from "./integrate";
@@ -139,6 +139,7 @@ export {
   AnswerSchema,
   ReviewHeadSchema,
   CONFLICTS,
+  conflictsWithTarget,
   ReviewStandingSchema,
   SettledAnswersSchema,
   settleAnswers,
@@ -979,6 +980,8 @@ export interface HostApi {
     readonly source?: { readonly value: string; readonly kind: string };
     /** The branch a new merge request targets, where it is not the default branch. */
     readonly onto?: string | undefined;
+    /** The branch whose merge request is read, where not the one the checkout is on. */
+    readonly branch?: string | undefined;
   }) => Effect.Effect<MrReady>;
   readonly publish: (options: {
     readonly runId: string;
@@ -987,6 +990,10 @@ export interface HostApi {
     readonly onto?: string | undefined;
     readonly pushOnly?: boolean | undefined;
     readonly skipCi?: boolean | undefined;
+    /** The commit to push, where not the checkout's HEAD when it pushes. */
+    readonly head?: string | undefined;
+    /** The branch `head` was read on; a checkout since moved to another is refused. */
+    readonly branch?: string | undefined;
   }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
   /**
    * The URL of the checkout's branch's open merge request where it merges itself once
@@ -1433,7 +1440,9 @@ export interface HostApi {
    * tokens, and says on the card meanwhile what it waits for: `jobs` are the production
    * jobs, and they and `slug` word the line only. Jobs left for a person to play park the
    * Run as Needs you; `played` jobs, or none, are awaited. A forge that cannot say is
-   * waited on too. Answers true once production carries it, false where the Run was
+   * waited on too. A forge that lists no production environment parks the Run as Needs you
+   * under `production-absent`, saying so, until it lists one; a forge that cannot be read
+   * leaves that park as it is. Answers true once production carries it, false where the Run was
    * stopped or held first.
    */
   readonly awaitProduction: (options: {
@@ -1536,6 +1545,8 @@ export const MrRead = Schema.Struct({
   pipeline: Schema.String,
   /** Where the forge shows that pipeline, where it gives an address. */
   pipelineUrl: Schema.optionalKey(Schema.String),
+  /** Whether the forge says the head merges into its target. */
+  mergeable: Schema.optionalKey(Mergeability),
   /** The ids of the comments on it now. */
   comments: Schema.Array(Schema.String),
   replies: Schema.optionalKey(

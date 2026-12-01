@@ -1,0 +1,329 @@
+import { existsSync, readFileSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { parseArgs } from "node:util";
+import { Deferred, Effect, Fiber, Order, Schema, Stream, Tuple } from "effect";
+import * as Arr from "effect/Array";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import { connect, frontDoor, socketOf } from "../../src/host";
+import { parseJson, stringifyJson } from "../../src/json";
+import { runEffect } from "../../test/support/effect";
+import { serveFakeHc } from "../../test/support/fake-hc";
+import type { Held } from "../../test/support/fake-hc";
+import { stopHost } from "../../test/support/host";
+import { buildTimes, countsIn } from "../../src/costs";
+import type { Dump } from "../../src/costs";
+import { measuring, refusal, userStateDir } from "../record-open/guards";
+import { boardNow, mismatches } from "./seed";
+import type { Expected, Seeded } from "./seed";
+import type { TaskView } from "../../src/board-model";
+import { enter, keptOf, liveOf, waitFilled, worldOf } from "./world";
+
+const WORKLOAD_MS = 60_000;
+const QUIET_MS = 30_000;
+
+const { values } = parseArgs({ args: Bun.argv.slice(2), options: { history: { type: "string" } } });
+const history = Number(values.history);
+const kept = keptOf(history);
+if (!Number.isInteger(history) || !existsSync(`${kept}/manifest.json`)) {
+  console.error(
+    `history-size: no fixture for --history ${values.history}; run bench/history-size/prepare.ts ${values.history} first`,
+  );
+  process.exit(2);
+}
+const world = worldOf(liveOf(history));
+const manifest: Seeded & { readonly history: number; readonly terminals: ReadonlyArray<Held> } =
+  parseJson(Schema.Unknown, readFileSync(`${kept}/manifest.json`, "utf8"));
+
+const ticksPerSecond = Number(Bun.spawnSync(["getconf", "CLK_TCK"]).stdout.toString());
+const cpuMs = (pid: number) => {
+  const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+  const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  // WARNING: /proc stat fields 14 and 15 are utime and stime, here at 11 and 12.
+  return ((Number(fields[11]) + Number(fields[12])) * 1000) / ticksPerSecond;
+};
+const rssKb = (pid: number) =>
+  Number(/VmRSS:\s+(\d+)/.exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1]);
+const nearest = (samples: ReadonlyArray<number>, q: number) =>
+  [...samples].sort((a, b) => a - b)[Math.max(0, Math.ceil(q * samples.length) - 1)] ?? 0;
+const hostPid = () => {
+  const found = [
+    ...readFileSync(`${world.state}/host.log`, "utf8").matchAll(/host started, pid (\d+)/g),
+  ].at(-1);
+  if (found === undefined) {
+    throw new Error("the host logged no pid");
+  }
+  return Number(found[1]);
+};
+
+const costsFile = `${world.live}/costs.json`;
+const builtSince = (pid: number) =>
+  Effect.gen(function* () {
+    rmSync(costsFile, { force: true });
+    process.kill(pid, "SIGUSR2");
+    while (!existsSync(costsFile)) {
+      yield* Effect.sleep("20 millis");
+    }
+    const read: Dump = parseJson(
+      Schema.Struct({
+        at: Schema.Finite,
+        builds: Schema.Array(
+          Schema.Struct({ began: Schema.Finite, ended: Schema.optional(Schema.Finite) }),
+        ),
+      }),
+      readFileSync(costsFile, "utf8"),
+    );
+    return read;
+  }).pipe(Effect.timeout("30 seconds"));
+
+const say = (line: string) => Effect.sync(() => console.error(line));
+
+const sample = Effect.gen(function* () {
+  const random = yield* SecureRandom.SecureRandom;
+  const core = yield* serveFakeHc(
+    world.core,
+    `${world.live}/core-calls.jsonl`,
+    yield* Effect.scope,
+    world.queue,
+  );
+  core.adopt(manifest.terminals);
+  yield* Effect.addFinalizer(() => stopHost(world.state));
+  const errors: Array<string> = [];
+  const drain = <A, E>(stream: Stream.Stream<A, E>) =>
+    Effect.forkScoped(
+      Stream.runDrain(stream).pipe(
+        Effect.catchCause((cause) =>
+          Effect.sync(() => void errors.push(`a subscriber: ${String(cause)}`)),
+        ),
+      ),
+    );
+
+  const began = performance.now();
+  const client = yield* connect(world.state);
+  const board = yield* frontDoor(socketOf(world.state));
+  const shown = yield* Deferred.make<void>();
+  const published = new Map<string, TaskView>();
+  yield* drain(
+    board.board().pipe(
+      Stream.tap((frame) => {
+        if (frame._tag === "Snapshot") {
+          published.clear();
+          for (const task of frame.tasks) {
+            published.set(task.id, task);
+          }
+          return Deferred.succeed(shown, undefined);
+        }
+        if (frame._tag === "Upsert") {
+          published.set(frame.task.id, frame.task);
+        } else if (frame._tag === "Remove") {
+          published.delete(frame.id);
+        }
+        return Effect.void;
+      }),
+    ),
+  );
+  yield* Deferred.await(shown).pipe(Effect.timeout("10 minutes"));
+  const firstBoardMs = Math.round(performance.now() - began);
+  yield* waitFilled(world);
+  yield* say(
+    [...readFileSync(`${world.state}/host.log`, "utf8").matchAll(/the Run model holds .*/g)].at(
+      -1,
+    )?.[0] ?? "",
+  );
+  const desktop = yield* frontDoor(socketOf(world.state));
+  yield* desktop.declare({ frontDoor: "desktop" });
+  yield* drain(desktop.board());
+  yield* drain(desktop.toasts());
+  const seededWrong = mismatches(manifest.live, yield* boardNow(world.state));
+
+  const pid = hostPid();
+  const request = random.uuidV4();
+  const report = (at: number, state: "idle" | "working") =>
+    core.report(manifest.working[at]!.agent, state);
+  const asked: Array<string> = [];
+  const finished = manifest.finished;
+  const step = <A, E>(name: string, act: Effect.Effect<A, E>) =>
+    act.pipe(
+      Effect.asVoid,
+      Effect.catchCause((cause) =>
+        Effect.sync(() => void errors.push(`${name}: ${String(cause)}`)),
+      ),
+    );
+  const reads = Arr.map(Arr.range(0, 11), (at) =>
+    Tuple.make(
+      at * 5000,
+      step(
+        "run list and run show",
+        Effect.all([
+          client.runs({ task: null }),
+          client.run({ runId: manifest.live[at % manifest.live.length]!.id }),
+        ]),
+      ),
+    ),
+  );
+  const turns = Arr.flatMap(Arr.range(0, 5), (at) => [
+    Tuple.make(2000 + at * 10_000, step("a turn ends", report(at % 5, "idle"))),
+    Tuple.make(5000 + at * 10_000, step("a turn starts", report(at % 5, "working"))),
+  ]);
+  const workload = Arr.sort(
+    [
+      ...reads,
+      ...turns,
+      Tuple.make(
+        15_000,
+        step(
+          "a question is asked",
+          Effect.flatMap(request, (id) =>
+            client.start({
+              project: world.project,
+              id: "bench-live",
+              request: id,
+              input: { on: "ask", mr: "" },
+            }),
+          ).pipe(Effect.tap(({ runId }) => Effect.sync(() => void asked.push(runId)))),
+        ),
+      ),
+      Tuple.make(
+        25_000,
+        step(
+          "the question is answered",
+          Effect.suspend(() =>
+            Effect.flatMap(request, (id) =>
+              client.answer({ runId: asked[0]!, decision: null, value: "yes", request: id }),
+            ),
+          ),
+        ),
+      ),
+      Tuple.make(
+        30_000,
+        step(
+          "a check runs",
+          client
+            .verify({
+              runId: finished[0]!,
+              name: "bench-check",
+              executable: "true",
+              argv: [],
+              expect: "pass",
+            })
+            .pipe(
+              Stream.runCollect,
+              Effect.flatMap((events) => {
+                const ended = events.find((event) => event._tag === "Result");
+                return ended?.verification.result === "pass" && ended.ran !== false
+                  ? Effect.void
+                  : Effect.fail(`the check did not run and pass: ${stringifyJson(ended ?? null)}`);
+              }),
+            ),
+        ),
+      ),
+      Tuple.make(
+        35_000,
+        step(
+          "a steer is delivered",
+          Effect.flatMap(request, (id) =>
+            client.steer({ runId: manifest.working[1]!.run, text: "Carry on.", request: id }),
+          ).pipe(
+            Effect.flatMap((steered) =>
+              steered.delivered
+                ? Effect.void
+                : Effect.fail(`the steer was not delivered: ${stringifyJson(steered)}`),
+            ),
+          ),
+        ),
+      ),
+      Tuple.make(38_000, step("the steered turn starts", report(1, "working"))),
+      Tuple.make(
+        40_000,
+        step(
+          "a wrote notice",
+          board.wrote({ paths: [`${world.state}/runs/${finished[1]}/log.txt`] }),
+        ),
+      ),
+    ],
+    Order.mapInput(Order.Number, ([at]: readonly [number, unknown]) => at),
+  );
+
+  const counts = countsIn(`${costsFile}.counts`);
+  const cpuBefore = cpuMs(pid);
+  const costsBefore = counts();
+  const started = performance.now();
+  const fibers: Array<Fiber.Fiber<void>> = [];
+  for (const [at, act] of workload) {
+    yield* Effect.sleep(Math.max(0, at - (performance.now() - started)));
+    fibers.push(yield* Effect.forkScoped(act));
+  }
+  const until = (at: number) => Effect.sleep(Math.max(0, at - (performance.now() - started)));
+  yield* until(WORKLOAD_MS);
+  const cpuWorked = cpuMs(pid);
+  const costsWorked = counts();
+  yield* say(`quiet until ${(WORKLOAD_MS + QUIET_MS) / 1000} s`);
+  yield* until(WORKLOAD_MS + QUIET_MS);
+  const ended = [...published.values()];
+  const quietTo = { cpu: cpuMs(pid), costs: counts() };
+  const builds = buildTimes(yield* builtSince(pid), performance.now() - started);
+  yield* Fiber.joinAll(fibers);
+
+  const after: ReadonlyArray<Expected> = [
+    ...manifest.live,
+    ...asked.map((id) => ({ id, section: "finished" as const, unseen: true, mr: null })),
+  ];
+  const endedWrong = mismatches(after, ended);
+  for (const id of asked) {
+    const view = yield* client.run({ runId: id });
+    yield* say(`the asked Run ${id} is ${view?.status.status ?? "not found"}`);
+  }
+  yield* say(`board builds, ms: ${stringifyJson(builds)}`);
+  for (const wrong of [...seededWrong, ...endedWrong, ...errors]) {
+    yield* say(wrong);
+  }
+  return {
+    history: manifest.history,
+    host_cpu_ms: Math.round(cpuWorked - cpuBefore),
+    idle_cpu_ms: Math.round(quietTo.cpu - cpuWorked),
+    build_p99_ms: Math.round(nearest(builds, 0.99)),
+    first_board_ms: firstBoardMs,
+    rows_read: costsWorked.rows_read - costsBefore.rows_read,
+    derivations: costsWorked.derivations - costsBefore.derivations,
+    rss_kb: rssKb(pid),
+    wakeups: quietTo.costs.wakeups - costsWorked.wakeups,
+    board_mismatches: seededWrong.length + endedWrong.length,
+    workload_errors: errors.length,
+  };
+});
+
+const refused = await runEffect(
+  refusal(
+    { state: world.state, socket: `${world.state}/host.sock` },
+    { home: homedir(), env: Bun.env },
+  ),
+);
+if (refused !== null) {
+  console.error(refused);
+  process.exit(2);
+}
+const lock = `${userStateDir(homedir(), Bun.env)}/measurements/machine.lock`;
+const numbers = await runEffect(
+  measuring(
+    lock,
+    say,
+    Effect.gen(function* () {
+      rmSync(world.live, { recursive: true, force: true });
+      const copied = Bun.spawnSync(["cp", "-a", kept, world.live], {
+        stdio: ["ignore", "inherit", "inherit"],
+      });
+      if (copied.exitCode !== 0) {
+        return yield* Effect.die(new Error("the fixture could not be copied"));
+      }
+      enter(world, { COLLIE_COSTS_FILE: costsFile });
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => rmSync(world.live, { recursive: true, force: true })),
+      );
+      return yield* sample;
+    }).pipe(Effect.timeout("20 minutes"), Effect.scoped, Effect.orDie),
+  ),
+);
+console.error(stringifyJson(numbers, 2));
+console.log(stringifyJson(numbers));
+if (numbers.workload_errors !== 0) {
+  process.exit(1);
+}

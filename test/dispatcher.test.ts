@@ -26,6 +26,7 @@ import { appendLine, causalKey, readLedger } from "../src/steering";
 import type { Delivery } from "../src/steering";
 import type { Records } from "../src/records";
 import { reason } from "../src/naming";
+import { epochMs } from "../src/time";
 import type { AgentEntry } from "../src/registry";
 import { fastForward, runEffect } from "./support/effect";
 import { FakeBin } from "./support/bin";
@@ -194,6 +195,7 @@ function fake(
     failing?: number;
     saw?: "observed" | "unobserved";
     onPrompt?: Effect.Effect<void, never, PlatformServices>;
+    connecting?: Effect.Effect<void>;
   } = {},
 ) {
   const calls: Array<string> = [];
@@ -211,9 +213,11 @@ function fake(
           Effect.sync(() => {
             calls.push(`agentSendKeys ${target} ${Arr.join(keys, "+")}`);
           }),
-        agentPrompt: (target: string, text: string) =>
+        agentPrompt: (target: string, text: string, handing: Effect.Effect<void> = Effect.void) =>
           Effect.gen(function* () {
             calls.push(`agentPrompt ${target} ${text}`);
+            yield* options.connecting ?? Effect.void;
+            yield* handing;
             if (options.onPrompt) {
               yield* options.onPrompt;
             }
@@ -375,6 +379,26 @@ const ledgerLines = Effect.fn("test.ledgerLines")(function* () {
 const prompted = (calls: ReadonlyArray<string>) =>
   Arr.filter(calls, (call) => pipe_(call, Str.startsWith("agentPrompt"))).length;
 
+test("a sent delivery records when core was handed its prompt, after herdr connected to it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      let handed = 0;
+      const h = fake({
+        connecting: Effect.sleep("200 millis"),
+        onPrompt: Effect.map(Clock.currentTimeMillis, (now) => {
+          handed = now;
+        }),
+      });
+      expect((yield* submitPatiently(h.deps, entry, "hello", draft, quick)).ok).toBe(true);
+      const submitted = Arr.findFirst(yield* ledgerLines(), (line) => line.state === "submitted");
+      const ahead = Option.map(
+        Option.flatMapNullishOr(submitted, (line) => line.handed_at),
+        (at) => handed - epochMs(at),
+      );
+      expect(Option.getOrThrow(ahead)).toBeLessThan(100);
+    }),
+  ));
+
 test("a pane that refuses while it is busy is retried until it takes the prompt, as one delivery", () =>
   runEffect(
     Effect.gen(function* () {
@@ -438,6 +462,26 @@ test("a refusal core does not call momentary is not retried, and neither is a se
       ).toMatchObject({ ok: false, reason: "unknown" });
       expect(prompted(silent.calls)).toBe(1);
       expect(yield* states()).toContain("req-2-1 unknown");
+    }),
+  ));
+
+test("a steer core refuses while its terminal is still starting fails at once, without waiting", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const starting = fake({
+        fail: new HerdrError({
+          message: "core terminal.send failed",
+          detail: "t1 is still starting: its output has not settled",
+          code: "unavailable",
+          answered: true,
+        }),
+      });
+      expect(
+        yield* transaction(starting.deps, entry, (channel) =>
+          channel.submit("hello", { ...draft, cause: { kind: "steer", ref: "req-1" } }),
+        ),
+      ).toMatchObject({ ok: false, reason: "failed" });
+      expect(yield* states()).toEqual(["req-1-1 reserved", "req-1-1 failed"]);
     }),
   ));
 

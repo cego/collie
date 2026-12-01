@@ -462,6 +462,7 @@ export default defineWorkflow({
             yield* host.parked(
               runId,
               `${pipe_(why, Str.replace(/\.+$/, ""))}. Resume ${runId} once it can be read.`,
+              done.cause,
             );
             return yield* Workflow.suspend(yield* WorkflowInstance);
           }),

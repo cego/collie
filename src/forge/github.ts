@@ -12,6 +12,7 @@ import { failedTestsIn } from "../own-tests";
 import { epochMs } from "../time";
 import type {
   DeployTier,
+  ProductionWaitRead,
   DeployedRead,
   StagingEnvironment,
   StagingRead,
@@ -1425,8 +1426,19 @@ function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
     if (!listed.ok) {
       return null;
     }
+    return yield* liveAmong(repo, listed.value, mergedSha, cwd);
+  });
+}
+
+function liveAmong(
+  repo: string,
+  deployments: ReadonlyArray<typeof Deployment.Type>,
+  mergedSha: string,
+  cwd: string,
+) {
+  return Effect.gen(function* () {
     const live = new Map<string, { readonly sha: string; readonly tier: DeployTier }>();
-    for (const deployment of listed.value) {
+    for (const deployment of deployments) {
       const tier = tierOf(deployment.environment, deployment.production_environment === true);
       if (tier === null || live.has(deployment.environment)) {
         continue;
@@ -1496,6 +1508,54 @@ function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
 const EnvironmentPage = Schema.Struct({
   environments: Schema.Array(Schema.Struct({ name: Schema.String })),
 });
+
+function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
+  const returned: Effect.Effect<ProductionWaitRead, never, ForgeHttp> = Effect.gen(function* () {
+    if (mergedSha === "" || ref.project === null) {
+      return "unread";
+    }
+    const repo = `repos/${mrPath(ref)}`;
+    const names = new Set<string>();
+    let complete = true;
+    for (let page = 1; ; page++) {
+      const named = yield* rest(
+        EnvironmentPage,
+        cwd,
+        `${repo}/environments?per_page=100&page=${page}`,
+      );
+      if (!named.ok) {
+        complete = false;
+        break;
+      }
+      for (const { name } of named.value.environments) {
+        names.add(name);
+      }
+      if (named.value.environments.length < 100) {
+        break;
+      }
+    }
+    if (complete && names.size === 0) {
+      return "none";
+    }
+    const named = Arr.some([...names], (name) => tierOf(name, false) === "production");
+    const listed = yield* pagesAs(Deployment, LOGIN, cwd, `${repo}/deployments`);
+    if (!listed.ok) {
+      return named ? "listed" : "unread";
+    }
+    const current =
+      names.size > 0 ? Arr.filter(listed.value, (one) => names.has(one.environment)) : listed.value;
+    const production =
+      named || (names.size > 0 && Arr.some(current, (one) => one.production_environment === true));
+    if (complete && !production) {
+      return "none";
+    }
+    if ((yield* liveAmong(repo, current, mergedSha, cwd)) === "production") {
+      return "carries";
+    }
+    return production ? "listed" : "unread";
+  });
+  return returned;
+}
 
 const isStaging = (name: string) => /^(?:.+[-_/ ])?(?:stage|staging)(?:[-_/ ].+)?$/i.test(name);
 
@@ -1782,6 +1842,7 @@ export const github: Forge = {
   login,
   details,
   liveTier,
+  productionWait,
   deployed,
   stagingEnvironments,
   runStatus,

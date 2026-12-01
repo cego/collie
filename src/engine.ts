@@ -577,6 +577,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly sha: string;
     readonly files: ReadonlyArray<string>;
     readonly reason: string;
+    readonly cause?: "remote-unavailable";
   }
   export const IntegrationSchema: Schema.Codec<Integration, unknown, never, never>;
 
@@ -743,6 +744,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly _tag: "Unreadable"; readonly reason: string };
   export const ReviewStandingSchema: Schema.Codec<ReviewStanding, unknown, never, never>;
   export const CONFLICTS: string;
+  /** Whether the forge says a merge request conflicts with its target branch. */
+  export function conflictsWithTarget(
+    mergeable: { readonly state: "mergeable" | "blocked" | "unknown"; readonly said: string } | null | undefined,
+  ): boolean;
   /** Whether a standing is still waiting on a teammate's approval, among whatever else. */
   export function waitsOnApproval(standing: ReviewStanding): boolean;
 
@@ -942,6 +947,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly author: string;
     readonly pipeline: string;
     readonly pipelineUrl?: string;
+    readonly mergeable?: { readonly state: "mergeable" | "blocked" | "unknown"; readonly said: string };
     readonly comments: ReadonlyArray<string>;
     readonly replies?: ReadonlyArray<{
       readonly id: string;
@@ -1123,8 +1129,9 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly source?: { readonly value: string; readonly kind: string };
       /** The branch a new merge request targets, where it is not the default branch. */
       readonly onto?: string | undefined;
+      readonly branch?: string | undefined;
     }) => Effect.Effect<MrReady>;
-    readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
+    readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined; readonly head?: string | undefined; readonly branch?: string | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
     /**
      * The checkout's branch's open merge request where it merges itself once green, else null.
      * Fails, saying why, where the forge cannot be read: not knowing is not a no.
@@ -3481,9 +3488,13 @@ export function engineLayer(options: {
   readonly dir: string;
   readonly messagePoll?: Duration.Input | undefined;
   readonly terminationTimeout?: Duration.Input | undefined;
+  readonly writer?: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity> | undefined;
 }) {
   // WARNING: engine tables and Collie's rows share one connection in one file.
-  const sql = hostDatabase(options.dir).pipe(Layer.orDie, Layer.provideMerge(Reactivity.layer));
+  const sql =
+    options.writer === undefined
+      ? hostDatabase(options.dir).pipe(Layer.orDie, Layer.provideMerge(Reactivity.layer))
+      : Layer.succeedContext(options.writer);
   const shardingConfig = {
     // WARNING: a stopped host lets a running workflow finish its step rather than killing it.
     preemptiveShutdown: false,
@@ -5868,7 +5879,7 @@ export const hostLayer: (options: {
             Effect.gen(function* () {
               const place = yield* host.place(asked.runId);
               const cwd = place.cwd;
-              const ready = yield* host.mr({ cwd, onto: asked.onto });
+              const ready = yield* host.mr({ cwd, onto: asked.onto, branch: asked.branch });
               const fail = (reason: string) => new WorkflowError({ reason });
               if (asked.skipCi && !asked.pushOnly) {
                 return yield* fail("--skip-ci requires --push-only");
@@ -5881,6 +5892,13 @@ export const hostLayer: (options: {
               }
               if (!ready.branch) {
                 return yield* fail("a detached checkout cannot be published");
+              }
+              const branch = asked.branch ?? ready.branch;
+              if (asked.branch !== undefined) {
+                const on = yield* runShell("git", ["symbolic-ref", "-q", "HEAD"], cwd);
+                if (Str.trim(on.stdout) !== `refs/heads/${asked.branch}`) {
+                  return yield* fail(`the checkout is no longer on ${asked.branch}; publish again`);
+                }
               }
               if (ready.autoMerge) {
                 return yield* fail(
@@ -5928,7 +5946,7 @@ export const hostLayer: (options: {
               const tracked = yield* runShell("git", ["rev-parse", "--verify", remote], cwd);
               const base = yield* runShell(
                 "git",
-                ["merge-base", "--", tracked.code === 0 ? remote : target, "HEAD"],
+                ["merge-base", "--", tracked.code === 0 ? remote : target, asked.head ?? "HEAD"],
                 cwd,
               );
               if (base.code !== 0 || !Str.trim(base.stdout)) {
@@ -5936,7 +5954,11 @@ export const hostLayer: (options: {
               }
               const commits = yield* runShell(
                 "git",
-                ["log", "--format=%h%x00%s%x00%B%x00", `${Str.trim(base.stdout)}..HEAD`],
+                [
+                  "log",
+                  "--format=%h%x00%s%x00%B%x00",
+                  `${Str.trim(base.stdout)}..${asked.head ?? "HEAD"}`,
+                ],
                 cwd,
               );
               if (commits.code !== 0) {
@@ -5970,15 +5992,22 @@ export const hostLayer: (options: {
                 "git",
                 [
                   "push",
-                  "-u",
-                  "origin",
-                  "HEAD",
+                  ...(asked.head === undefined
+                    ? ["-u", "origin", "HEAD"]
+                    : ["origin", `${asked.head}^{commit}:refs/heads/${branch}`]),
                   ...(asked.skipCi && here.forge.name === "gitlab" ? ["-o", "ci.skip"] : []),
                 ],
                 cwd,
               );
               if (pushed.code !== 0) {
                 return yield* fail(whatItSaid(pushed));
+              }
+              if (asked.head !== undefined) {
+                yield* runShell(
+                  "git",
+                  ["branch", `--set-upstream-to=origin/${branch}`, branch],
+                  cwd,
+                );
               }
               if (asked.pushOnly) {
                 return { url: ready.existing ?? "" };
@@ -5998,7 +6027,7 @@ export const hostLayer: (options: {
               const opened = yield* here.forge.create(
                 {
                   project: here.project,
-                  branch: ready.branch,
+                  branch,
                   title,
                   body: marked,
                   assignee: ready.assignee,
@@ -6415,7 +6444,9 @@ export const hostLayer: (options: {
               comments: Arr.map(replies ?? read.comments, (one) => one.id),
             };
             const url = panel.checks?.url;
-            const shown = url === undefined ? reading : { ...reading, pipelineUrl: url };
+            const judged =
+              read.mergeable === undefined ? reading : { ...reading, mergeable: read.mergeable };
+            const shown = url === undefined ? judged : { ...judged, pipelineUrl: url };
             return replies === undefined ? shown : { ...shown, replies };
           }),
         approvedAt: (asked) =>
@@ -6732,32 +6763,44 @@ export const hostLayer: (options: {
               (job) => `\`${job.name}\` at ${job.url ?? asked.url}`,
             );
             const held = asked.slug === undefined ? null : `The claim on \`${asked.slug}\` is held`;
-            const awaited =
-              plays.length > 0 && asked.played !== true
-                ? null
-                : waitOn(asked.runId, {
-                    on: `production to carry \`${short}\` of ${asked.url}${plays.length === 0 ? "" : `, from ${Arr.join(plays, ", ")}`}${asked.slug === undefined ? "" : `, holding the claim on \`${asked.slug}\``}`,
-                    who: null,
-                  });
-            yield* (
-              awaited ??
-                host.parked(
-                  asked.runId,
-                  `Waiting for production: play ${Arr.join(plays, ", ")}. ${held ?? "The Run waits"} until the forge shows production carries \`${short}\`.`,
-                )
-            );
+            const play = plays.length > 0 && asked.played !== true ? Arr.join(plays, ", ") : null;
+            const playWhy = `Waiting for production: play ${play}. ${held ?? "The Run waits"} until the forge shows production carries \`${short}\`.`;
+            const absentWhy = `Waiting for production: the forge lists no production environment for ${asked.url}, so nothing can show production carries \`${short}\`.${play === null ? "" : ` Play ${play}.`} ${held ?? "The Run waits"}.`;
+            const awaited = waitOn(asked.runId, {
+              on: `production to carry \`${short}\` of ${asked.url}${plays.length === 0 ? "" : `, from ${Arr.join(plays, ", ")}`}${asked.slug === undefined ? "" : `, holding the claim on \`${asked.slug}\``}`,
+              who: null,
+            });
+            let absent = false;
+            let shown: string | null = null;
+            const show = Effect.suspend(() => {
+              const why = absent ? absentWhy : play === null ? null : playWhy;
+              if (why === null) {
+                shown = null;
+                return awaited;
+              }
+              if (why === shown) {
+                return Effect.void;
+              }
+              shown = why;
+              return host.parked(asked.runId, why, absent ? "production-absent" : undefined);
+            });
+            yield* show;
             const { gitlabHost } = yield* loadDefaults(options.userDir ?? dir).pipe(
               Effect.orElseSucceed(() => ({ gitlabHost: undefined })),
             );
             const controlled = untilSet(asked.runId, HOLD, STOP).pipe(Effect.as(false));
             const carried = Effect.gen(function* () {
-              while (!(yield* productionCarries(asked.cwd, asked.sha, runShell, gitlabHost))) {
-                if (awaited !== null) {
-                  yield* awaited;
+              for (;;) {
+                const read = yield* productionCarries(asked.cwd, asked.sha, runShell, gitlabHost);
+                if (read === "carries") {
+                  return true;
                 }
+                if (read !== "unread") {
+                  absent = read === "none";
+                }
+                yield* show;
                 yield* Effect.sleep(options.productionPoll ?? "5 minutes");
               }
-              return true;
             });
             const carries = yield* Effect.raceFirst(controlled, carried);
             yield* waitOn(asked.runId, null);
@@ -8277,6 +8320,7 @@ export const foundationLayer: (options: {
   readonly productionPoll?: Duration.Input;
   readonly issuePrivacyBudget?: Duration.Input;
   readonly reviewPoll?: Duration.Input;
+  readonly writer?: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>;
 }) => Layer.Layer<
   | Host
   | Notifier

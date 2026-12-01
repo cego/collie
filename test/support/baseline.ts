@@ -5498,6 +5498,7 @@ const deliveredAs = (
   state: "passed" | "failed",
   output: Schema.Json = SLICES_OPENED,
   before = "",
+  mergeable: "yes" | "conflict" = "yes",
 ) => {
   const write = forge.holding({
     installed: true,
@@ -5511,6 +5512,7 @@ const deliveredAs = (
         head: "DELIVERED_AT",
         checks: [{ name: "test", state }],
         checksUrl: SLICES_PIPELINE,
+        mergeable,
       },
     ],
   });
@@ -6006,6 +6008,38 @@ scenario(
           `failed: ${SLICES_PIPELINE}. Read its failed jobs`,
         );
         expect(yield* runLogOf(runId)).toContain(
+          `pipeline: green on ${pipe(yield* revParse("HEAD"), Str.slice(0, 12))}`,
+        );
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a merge request that conflicts with its target goes back to the deliverer though its checks passed",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-conflict";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          deliveredAs(forge, "passed", SLICES_OPENED, "", "conflict"),
+          deliveredAs(forge, "passed", SLICES_OPENED, committing("took-target")),
+        ]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(SLICES_MR);
+        expect(yield* asked(runId, "mr.round-2")).toContain("conflicts with its target branch");
+        const log = yield* runLogOf(runId);
+        expect(log).toContain("conflicts with its target at");
+        expect(log).toContain(
           `pipeline: green on ${pipe(yield* revParse("HEAD"), Str.slice(0, 12))}`,
         );
       }),
@@ -8163,7 +8197,7 @@ scenario(
 scenario("a default branch that cannot be fetched parks the Run before any review", () =>
   runEffect(
     Effect.gen(function* () {
-      const { git } = yield* withOrigin();
+      const { git, moveMaster } = yield* withOrigin();
       const { log } = yield* builtUntilParked(
         "r-unfetched",
         ["01-first.md"],
@@ -8180,9 +8214,70 @@ scenario("a default branch that cannot be fetched parks the Run before any revie
       );
 
       expect(log).toContain("not integrated: could not fetch master from origin");
+      expect(yield* parkedCause("r-unfetched")).toBe("remote-unavailable");
       expect(yield* prompts()).not.toContainEqual(expect.stringContaining("review-1"));
+      expect(yield* parkRecheck("r-unfetched", "", rig.projectDir)).toMatchObject({
+        cleared: false,
+        error: true,
+      });
+
+      yield* git(rig.projectDir, "remote", "set-url", "origin", `${rig.root}/origin.git`);
+      const moved = yield* moveMaster("upstream.txt", "theirs\n");
+      expect(yield* parkRecheck("r-unfetched", "", rig.projectDir)).toMatchObject({
+        cleared: true,
+      });
+      yield* rig.queueOutputs([CLEAN_SYNTHESIS]);
+      yield* session(
+        Effect.gen(function* () {
+          const made = yield* loaded(shipped("implement"), "r-unfetched");
+          const engine = yield* WorkflowEngine.WorkflowEngine;
+          const plan = yield* planOf([{ file: "01-first.md", title: "01-first", checks: "unit" }]);
+          const payload = { runId: "r-unfetched", input: { plan, ...FINISH } };
+          yield* Effect.gen(function* () {
+            yield* engine.resume(made.workflow, yield* made.workflow.executionId(payload));
+            yield* made.workflow.execute(payload, { discard: true });
+            yield* until(
+              () => wasAsked("r-unfetched", "review-1"),
+              (was) => was,
+            );
+          }).pipe(Effect.provide(made.layer));
+        }),
+      );
+
+      expect(yield* parkedWhy("r-unfetched")).toBe("");
+      yield* git(rig.projectDir, "merge-base", "--is-ancestor", moved, "HEAD");
+      expect(yield* asked("r-unfetched", "review-1")).toContain(`${moved}...HEAD`);
     }),
   ),
+);
+
+scenario(
+  "slice path: a default branch that cannot be fetched parks the Run as remote-unavailable before its first Slice",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const runId = "r-slices-unfetched";
+        const { bin } = yield* onSlices(runId);
+        yield* exec(["git", "remote", "set-url", "origin", `${rig.root}/gone.git`], {
+          cwd: rig.projectDir,
+        });
+        const plan = yield* planOf(ONE_SLICE);
+        const running = yield* Effect.forkChild(
+          ran({ entry: shipped("implement"), runId, input: { plan, ...FINISH } }),
+        );
+        yield* until(
+          () =>
+            fs.readFileString(`${runDir(dir, runId)}/log.txt`).pipe(Effect.orElseSucceed(() => "")),
+          (said) => pipe(said, Str.includes("not integrated: could not fetch")),
+        );
+        yield* Fiber.interrupt(running);
+        yield* bin.restore();
+
+        expect(yield* parkedCause(runId)).toBe("remote-unavailable");
+        expect(yield* prompts()).not.toContainEqual(expect.stringContaining("01-first.md"));
+      }),
+    ),
 );
 
 scenario(
@@ -9848,6 +9943,60 @@ scenario(
         expect(build).not.toContain("inline_plan");
       }),
     ),
+);
+
+const LINKED_BRIEF =
+  "Fix the title. Tracking issue https://linear.app/example/issue/ENG-123/example-title\nAlso preserve keyboard navigation.";
+
+scenario("a brief that links its Linear issue is built from the whole brief, not the issue", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runId = "r-brief-linear-url";
+      const bin = yield* FakeBin.make(`${rig.root}/bin`);
+      yield* noGitlabMrs(bin);
+      yield* repository();
+      yield* approve(runId, ["unit"]);
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.makeDirectory(`${runDir(dir, runId)}/plan`, { recursive: true });
+      yield* fs.writeFileString(`${runDir(dir, runId)}/plan/SPEC.md`, "# ENG-123\n");
+      yield* putFact(runId, "features.json", `{"review_delta":true,"inline_plan":false}`);
+      yield* rig.queueOutputs([BUILT, CLEAN_SYNTHESIS, OPENED]);
+
+      const result = yield* ran({
+        entry: shipped("implement"),
+        runId,
+        input: { plan: LINKED_BRIEF, ...FINISH },
+      });
+      yield* bin.restore();
+
+      const build = yield* asked(runId, "build");
+      expect(build).toContain(`Work source (text): ${LINKED_BRIEF}`);
+      expect(said(result)).toBe(OPENED.mr_url);
+    }).pipe(withLinear),
+  ),
+);
+
+scenario("a brief that links its Linear issue is built without a Linear connection", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runId = "r-brief-linear-unconnected";
+      const bin = yield* FakeBin.make(`${rig.root}/bin`);
+      yield* noGitlabMrs(bin);
+      yield* repository();
+      yield* approve(runId, ["unit"]);
+      yield* putFact(runId, "features.json", `{"review_delta":true,"inline_plan":false}`);
+      yield* rig.queueOutputs([BUILT, CLEAN_SYNTHESIS, OPENED]);
+
+      const result = yield* ran({
+        entry: shipped("implement"),
+        runId,
+        input: { plan: LINKED_BRIEF, ...FINISH },
+      });
+      yield* bin.restore();
+
+      expect(said(result)).toBe(OPENED.mr_url);
+    }),
+  ),
 );
 
 scenario(
@@ -14602,7 +14751,7 @@ scenario(
           TRACKED,
           { verdict: "clean", up_to_date: false, is_package: true, merge_requests: BUMPS },
           MERGED,
-          RELEASED,
+          { ...RELEASED, prod_jobs: [{ name: "deploy-prod" }] },
           RECORDED,
         ]);
 
@@ -14614,7 +14763,9 @@ scenario(
         });
         yield* bin.restore();
 
-        expect(said(result)).toBe("REN-1: renovated 1.2.0; production carries it");
+        expect(said(result)).toBe(
+          "REN-1: renovated 1.2.0; production jobs left to play: `deploy-prod`",
+        );
         const track = yield* asked("r-pkg", "track");
         expect(track).toMatch(/^Linear team \(not given means .*\): not given$/m);
         expect(track).toContain("Linear Renovate issue (not given means find it): not given");
@@ -14938,6 +15089,7 @@ for (const name of ["gitlab", "github"] as const) {
                   yield* behind;
                   yield* polled(6);
                   expect(yield* status).not.toBe("complete");
+                  expect(yield* parkedWhy(`r-omit-${name}`)).toBe("");
                   expect(claimed).not.toContain(`release r-omit-${name}`);
                 }
                 yield* deployed(LATER, { ancestry: { [LATER]: [head] } });
@@ -14977,6 +15129,112 @@ for (const name of ["gitlab", "github"] as const) {
   );
 }
 
+for (const name of ["gitlab", "github"] as const) {
+  const url = RENOVATING[name].url;
+  const absent = (short: string, play = "") =>
+    `Waiting for production: the forge lists no production environment for ${url}, so nothing can show production carries \`${short}\`.${play} The claim on \`project\` is held.`;
+
+  scenario(
+    `a renovation on ${name} whose forge lists no production environment parks as Needs you until one appears and carries the merge`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, head, deployed } = yield* deploying(name, []);
+          claimed.length = 0;
+          const runId = `r-prod-none-${name}`;
+          const short = pipe(head, Str.slice(0, 8));
+          yield* rig.queueOutputs([...APPLICATION, { ...RELEASED, prod_jobs: [] }, RECORDED]);
+          const status = yield* running(
+            { entry: shipped("renovate"), runId, input: {}, host: holdingClaim },
+            (status) =>
+              Effect.gen(function* () {
+                expect(
+                  yield* until(
+                    () => parkedWhy(runId),
+                    (why) => why !== "",
+                  ),
+                ).toBe(absent(short));
+                expect(yield* parkedCause(runId)).toBe("production-absent");
+                yield* deployed(OLDER, { environments: [], deploysDown: true });
+                const before = forge.requests().length;
+                yield* until(
+                  () => Effect.sync(forge.requests),
+                  (requests) => requests.length >= before + 4,
+                );
+                expect(yield* parkedWhy(runId)).toBe(absent(short));
+                yield* deployed(OLDER, {
+                  environments: [
+                    {
+                      name: "production",
+                      tier: "production",
+                      deployments: [{ sha: head, status: "running" }],
+                    },
+                  ],
+                });
+                expect(
+                  yield* until(
+                    () => parkedWhy(runId),
+                    (why) => why === "",
+                  ),
+                ).toBe("");
+                expect(yield* awaitingOn(runId)).toBe(
+                  `production to carry \`${short}\` of ${url}, holding the claim on \`project\``,
+                );
+                expect(claimed).toEqual([`claim ${runId}`]);
+                yield* deployed(head);
+                return yield* until(
+                  () => status,
+                  (got) => got === "complete",
+                );
+              }),
+          );
+          yield* bin.restore();
+          expect(status).toBe("complete");
+          expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+          expect(yield* parkedWhy(runId)).toBe("");
+        }),
+      ),
+  );
+
+  scenario(
+    `a renovation on ${name} naming its production job, whose forge lists no production environment, says both`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, head, deployed } = yield* deploying(name, []);
+          claimed.length = 0;
+          const runId = `r-prod-none-job-${name}`;
+          const short = pipe(head, Str.slice(0, 8));
+          yield* rig.queueOutputs([
+            ...APPLICATION,
+            { ...RELEASED, prod_jobs: [{ name: "deploy-prod", url: `${url}/jobs/9` }] },
+            RECORDED,
+          ]);
+          const status = yield* running(
+            { entry: shipped("renovate"), runId, input: {}, host: holdingClaim },
+            (status) =>
+              Effect.gen(function* () {
+                expect(
+                  yield* until(
+                    () => parkedWhy(runId),
+                    (why) => why !== "" && pipe(why, Str.includes("lists no production")),
+                  ),
+                ).toBe(absent(short, ` Play \`deploy-prod\` at ${url}/jobs/9.`));
+                yield* deployed(head);
+                return yield* until(
+                  () => status,
+                  (got) => got === "complete",
+                );
+              }),
+          );
+          yield* bin.restore();
+          expect(status).toBe("complete");
+          expect(yield* parkedWhy(runId)).toBe("");
+        }),
+      ),
+  );
+}
+
 scenario(
   "a host restarted while a renovation waits for production goes back into the wait, with no turn",
   () =>
@@ -14988,17 +15246,17 @@ scenario(
         claimed.length = 0;
         const runId = "r-prod-restart";
         const entry = shipped("renovate");
-        yield* rig.queueOutputs([TRACKED, PACKAGE, MERGED, RELEASED, RECORDED]);
+        yield* rig.queueOutputs([...APPLICATION, RELEASED, RECORDED]);
         expect(yield* awaitingIn({ entry, runId, input: {}, host: holdingClaim })).toContain(
           "production to carry",
         );
-        expect(yield* prompts()).toHaveLength(5);
+        expect(yield* prompts()).toHaveLength(8);
 
         yield* deployed(head);
         const result = yield* resumed({ entry, runId, input: {}, host: holdingClaim });
         yield* bin.restore();
         expect(said(result)).toBe("REN-1: renovated 1.2.0; production carries it");
-        expect(yield* prompts()).toHaveLength(5);
+        expect(yield* prompts()).toHaveLength(8);
         expect(claimed.at(-1)).toBe(`release ${runId}`);
       }),
     ),
@@ -15012,7 +15270,7 @@ scenario("a hold ends the wait for production with the claim still held", () =>
       ]);
       claimed.length = 0;
       const runId = "r-prod-held";
-      yield* rig.queueOutputs([TRACKED, PACKAGE, MERGED, RELEASED, RECORDED]);
+      yield* rig.queueOutputs([...APPLICATION, RELEASED, RECORDED]);
       productionPoll = "1 hour";
       const status = yield* running(
         { entry: shipped("renovate"), runId, input: {}, host: holdingClaim },
@@ -15053,7 +15311,7 @@ scenario(
         ]);
         claimed.length = 0;
         const runId = "r-prod-overdue";
-        yield* rig.queueOutputs([TRACKED, PACKAGE, MERGED, RELEASED, RECORDED]);
+        yield* rig.queueOutputs([...APPLICATION, RELEASED, RECORDED]);
         const status = yield* running(
           { entry: shipped("renovate"), runId, input: {}, host: holdingClaim },
           (status) =>
@@ -15086,6 +15344,41 @@ scenario(
         expect(status).toBe("complete");
         expect(yield* parkedWhy(runId)).toBe("");
         expect(yield* awaitingOn(runId)).toBe("");
+      }),
+    ),
+);
+
+scenario(
+  "a package holding the claim is never watched for production: it gives the claim back after Record, though its forge has no environments",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { bin, forge } = yield* deploying("gitlab", []);
+        claimed.length = 0;
+        const runId = "r-pkg-no-env";
+        yield* rig.queueOutputs([
+          TRACKED,
+          PACKAGE,
+          MERGED,
+          { ...RELEASED, prod_jobs: [{ name: "deploy-prod" }] },
+          RECORDED,
+        ]);
+        const result = yield* ran({
+          entry: shipped("renovate"),
+          runId,
+          input: {},
+          host: holdingClaim,
+        });
+        yield* bin.restore();
+        expect(said(result)).toBe(
+          "REN-1: renovated 1.2.0; production jobs left to play: `deploy-prod`",
+        );
+        expect(yield* parkedWhy(runId)).toBe("");
+        expect(yield* awaitingOn(runId)).toBe("");
+        expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+        expect(
+          Arr.some(forge.requests(), (request) => pipe(request.url, Str.includes("environments"))),
+        ).toBe(false);
       }),
     ),
 );
@@ -15163,7 +15456,7 @@ scenario("a fork changes what lands and keeps everything that decides whether it
       });
       yield* bin.restore();
 
-      expect(said(result)).toBe("REN-1: renovated deploy-7; production carries it");
+      expect(said(result)).toBe("REN-1: renovated deploy-7");
       for (const step of ["track", "assess"]) {
         expect(byRun(yield* asked("r-fork", step))).toBe(byRun(yield* asked("r-shipped", step)));
       }

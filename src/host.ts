@@ -59,15 +59,18 @@ import * as RpcServer from "effect/rpc/RpcServer";
 import manifest from "../package.json";
 import { RunModel, runModelLayer } from "./run-model";
 import { RunPageAsked, RunSummary, pageOf, summaryOf } from "./run-list";
-import { recordsAt } from "./records";
+import { hostDatabase } from "./records";
+import { StoreWrites } from "./store-writes";
+import type * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
-import { RUN_RECORDS, RunRecords } from "./run-records";
+import { RUN_RECORDS, RunRecords, runRecordsLayer } from "./run-records";
 import { controlOf, controlSet, HOLD } from "./controls";
 import { FINISHED_STEPS, recordFlow, recordFrames } from "./record";
 import type { RecordSources } from "./record";
 import { markFirst } from "./record-marks";
 import { doorThread, engineEnd } from "./door";
 import type { EngineEnd, Listed, Opened } from "./door";
+import { costsPath, countCosts, syncer } from "./costs";
 import { SLOW_RPC_MS, firstValueTimed } from "./first-value";
 import { TurnScheduler } from "./turns";
 import {
@@ -349,7 +352,7 @@ import {
 } from "./launches";
 import { factsOfView, newestFirst, settled } from "./runs";
 import type { RunFacts } from "./runs";
-import { RUNS, Store } from "./store";
+import { migrate, RUNS, Store } from "./store";
 import type { Woke } from "./mr-watch-model";
 import { SESSIONS_EVERY, agentsIn, focusPane, herdChanges, liveHerds } from "./herds";
 import {
@@ -476,6 +479,30 @@ const outcomeSaying: (removed: ReadonlyArray<string>, outcome: SteerOutcome) => 
     : { ...outcome, human: `${outcome.human}\n${notice}`, redacted: [...removed] };
 };
 
+const pinOf = (cwd: string) =>
+  Effect.gen(function* () {
+    const named = yield* shell("git", ["symbolic-ref", "-q", "HEAD"], cwd);
+    const ref = named.code === 0 ? Str.trim(named.stdout) : "HEAD";
+    const read = yield* shell("git", ["rev-parse", ref], cwd);
+    return read.code === 0
+      ? {
+          head: Str.trim(read.stdout),
+          branch: ref === "HEAD" ? "" : Str.slice("refs/heads/".length)(ref),
+        }
+      : null;
+  });
+
+const isCommitIn = (cwd: string, head: string) =>
+  Effect.gen(function* () {
+    const format = yield* shell("git", ["rev-parse", "--show-object-format"], cwd);
+    const length = Str.trim(format.stdout) === "sha256" ? 64 : 40;
+    if (head.length !== length || !/^[0-9a-f]+$/.test(head)) {
+      return false;
+    }
+    const read = yield* shell("git", ["rev-parse", "--verify", "-q", `${head}^{commit}`], cwd);
+    return read.code === 0 && Str.trim(read.stdout) === head;
+  });
+
 export const HostRpcs = RpcGroup.make(
   IdentityRpc,
   Rpc.make("linkNotice", {
@@ -498,6 +525,10 @@ export const HostRpcs = RpcGroup.make(
   }),
   // WARNING: A run whose module is missing is still returned, with its file to repair named, not an error.
   Rpc.make("run", { payload: { runId: Schema.String }, success: Schema.NullOr(RunView) }),
+  Rpc.make("runHead", {
+    payload: { runId: Schema.String },
+    success: Schema.NullOr(Schema.Struct({ head: Schema.String, branch: Schema.String })),
+  }),
   Rpc.make("runWork", {
     payload: { runId: Schema.String },
     success: Schema.NullOr(
@@ -1037,6 +1068,11 @@ const handlers = (
           ),
         status: ({ runId }) => registry.status(runId),
         run: ({ runId }) => registry.view(runId),
+        runHead: ({ runId }) =>
+          registry.view(runId).pipe(
+            Effect.flatMap((view) => (view === null ? Effect.succeed(null) : pinOf(view.cwd))),
+            Effect.provideContext(bun),
+          ),
         runWork: ({ runId }) =>
           Effect.gen(function* () {
             const view = yield* registry.view(runId);
@@ -3039,37 +3075,68 @@ export const frontDoorHandlers = (
               ),
             ),
           ),
-        publish: ({ runId, title, file, onto, pushOnly, skipCi, request }, { client }) =>
-          once(
-            runDir(dir, runId),
-            {
-              operation: "publish",
-              request,
-              ...whoOf(client),
-              asked: {
-                title,
-                file,
-                onto: onto ?? null,
-                pushOnly: pushOnly ?? false,
-                skipCi: skipCi ?? false,
+        publish: (
+          { runId, title, file, onto, pushOnly, skipCi, head, branch, request },
+          { client },
+        ) =>
+          Effect.gen(function* () {
+            const cwd = (yield* known(runId)).cwd;
+            if ((head === undefined) !== (branch === undefined)) {
+              return yield* new HostRefused({
+                reason: "a publish names its commit and its branch together, or neither",
+              });
+            }
+            const pin =
+              head === undefined || branch === undefined ? yield* pinOf(cwd) : { head, branch };
+            if (pin === null) {
+              return yield* new HostRefused({
+                reason: "the commit this Run's checkout is at could not be read",
+              });
+            }
+            if (!(yield* isCommitIn(cwd, pin.head))) {
+              return yield* new HostRefused({ reason: `${pin.head} is not a full commit id` });
+            }
+            return yield* once(
+              runDir(dir, runId),
+              {
+                operation: "publish",
+                request,
+                ...whoOf(client),
+                asked: {
+                  title,
+                  file,
+                  onto: onto ?? null,
+                  pushOnly: pushOnly ?? false,
+                  skipCi: skipCi ?? false,
+                  head: pin.head,
+                  branch: pin.branch,
+                },
+                result: Schema.Struct({ url: Schema.String }),
               },
-              result: Schema.Struct({ url: Schema.String }),
-            },
-            Effect.gen(function* () {
-              yield* known(runId);
-              const published = yield* (yield* Host)
-                .publish({ runId, title, file, onto, pushOnly, skipCi })
-                .pipe(Effect.mapError((error) => new HostRefused({ reason: error.reason })));
-              if (!pushOnly) {
-                yield* registry.mergeRequest(runId, published.url);
-              }
-              // WARNING: a push reaches its card on the forge syncer's next round, not its next minute.
-              if (published.url !== "") {
-                nudged.add(published.url);
-              }
-              return published;
-            }),
-          ).pipe(Effect.provideContext(hosted)),
+              Effect.gen(function* () {
+                const published = yield* (yield* Host)
+                  .publish({
+                    runId,
+                    title,
+                    file,
+                    onto,
+                    pushOnly,
+                    skipCi,
+                    head: pin.head,
+                    branch: pin.branch,
+                  })
+                  .pipe(Effect.mapError((error) => new HostRefused({ reason: error.reason })));
+                if (!pushOnly) {
+                  yield* registry.mergeRequest(runId, published.url);
+                }
+                // WARNING: a push reaches its card on the forge syncer's next round, not its next minute.
+                if (published.url !== "") {
+                  nudged.add(published.url);
+                }
+                return published;
+              }),
+            );
+          }).pipe(Effect.provideContext(hosted)),
         withdrawNote: ({ runId, note, request }, { client }) =>
           once(
             runDir(dir, runId),
@@ -4792,6 +4859,33 @@ const endCiWaits = Effect.gen(function* () {
   }
 });
 
+export const writerLayer = (dir: string) =>
+  Layer.effectDiscard(migrate(dir)).pipe(
+    Layer.provideMerge(Layer.orDie(hostDatabase(dir))),
+    Layer.provideMerge(Reactivity.layer),
+  );
+
+export const hostChecks = (
+  options: Parameters<typeof hostCheckProcesses>[0],
+  writer: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>,
+  told: StoreWrites["Service"],
+) =>
+  Effect.gen(function* () {
+    const records = yield* Layer.build(runRecordsLayer);
+    const checks = yield* hostCheckProcesses(options).pipe(Effect.provideContext(records));
+    yield* endCiWaits.pipe(Effect.provideContext(records));
+    return checks;
+  }).pipe(Effect.provideContext(writer), Effect.provideService(StoreWrites, told));
+
+export const hostFoundation = (
+  options: Omit<Parameters<typeof foundationLayer>[0], "writer">,
+  writer: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>,
+  checks: CheckProcessesApi,
+) =>
+  foundationLayer({ ...options, writer }).pipe(
+    Layer.provideMerge(Layer.succeed(CheckProcesses, checks)),
+  );
+
 // WARNING: Losing the lock is not a failure: a host is already here, which is what the caller wanted.
 export const serve: (
   named: string,
@@ -4814,40 +4908,15 @@ export const serve: (
       Effect.gen(function* () {
         // WARNING: No process can carry an id this host has yet to make.
         const fresh = !(yield* fs.exists(`${dir}/installation`));
+        yield* countCosts;
         const installation = yield* installationOf(dir);
         yield* markSeenSince(dir, yield* nowIso);
         const handedOver = yield* fs
           .readFileString(handedOverOf(dir))
           .pipe(Effect.flatMap(Schema.decodeUnknownEffect(HandedOverJson)), Effect.option);
         yield* fs.remove(handedOverOf(dir), { force: true }).pipe(Effect.ignore);
-        // WARNING: Opened after the checks a host before it left are taken over, and it migrates the store first.
-        const checkRecords = yield* Layer.build(recordsAt(dir));
-        const checks = yield* hostCheckProcesses({
-          dir,
-          installation,
-          onRun: onLeftoversRun(dir),
-          sweep: false,
-          supervisor: yield* hostCommand,
-          // WARNING: Only a host of the build it was handed to takes the checks over.
-          ...(Option.isSome(handedOver) &&
-            handedOver.value.build === BUILD && { handedOver: handedOver.value }),
-        }).pipe(Effect.provideContext(checkRecords));
-        yield* endCiWaits.pipe(Effect.provideContext(checkRecords));
-        const sweep = fresh
-          ? Effect.void
-          : checks.left.pipe(
-              Effect.flatMap((left) =>
-                Effect.forEach(left, checks.endLeftover, {
-                  concurrency: "unbounded",
-                  discard: true,
-                }),
-              ),
-            );
-        const stop = yield* boundedStop(dir, lock, checks);
-        yield* Effect.logInfo(`collie ${BUILD} host started, pid ${process.pid}`);
-        yield* Effect.forkScoped(
-          rotateInPlace(outputOf(dir)).pipe(Effect.repeat(Schedule.spaced("1 minute"))),
-        );
+        // WARNING: migrated before the door reads it, and the only connection that writes it.
+        const writer = yield* Layer.build(writerLayer(dir));
         // WARNING: A config that cannot be read leaves the model on, its default.
         const modelled = yield* currentEnv.pipe(
           Effect.flatMap((env) => loadDefaults(env.userDir)),
@@ -4863,12 +4932,44 @@ export const serve: (
         const door = yield* engineEnd(port);
         const counter = new SharedArrayBuffer(4);
         const epoch = `${installation}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
+        const model = modelled
+          ? yield* Layer.build(runModelLayer(dir, installation, door.link(counter, epoch)))
+          : undefined;
+        const checks = yield* hostChecks(
+          {
+            dir,
+            installation,
+            onRun: onLeftoversRun(dir),
+            sweep: false,
+            supervisor: yield* hostCommand,
+            // WARNING: Only a host of the build it was handed to takes the checks over.
+            ...(Option.isSome(handedOver) &&
+              handedOver.value.build === BUILD && { handedOver: handedOver.value }),
+          },
+          writer,
+          model === undefined ? () => undefined : Context.get(model, StoreWrites),
+        );
+        const sweep = fresh
+          ? Effect.void
+          : checks.left.pipe(
+              Effect.flatMap((left) =>
+                Effect.forEach(left, checks.endLeftover, {
+                  concurrency: "unbounded",
+                  discard: true,
+                }),
+              ),
+            );
+        const stop = yield* boundedStop(dir, lock, checks);
+        yield* Effect.logInfo(`collie ${BUILD} host started, pid ${process.pid}`);
+        yield* Effect.forkScoped(
+          rotateInPlace(outputOf(dir)).pipe(Effect.repeat(Schedule.spaced("1 minute"))),
+        );
         yield* Effect.raceAll([
-          modelled
-            ? own(dir, checks, sweep, door, { counter, epoch, installation }).pipe(
-                Effect.provide(runModelLayer(dir, installation, door.link(counter, epoch))),
-              )
-            : own(dir, checks, sweep, door, undefined),
+          model === undefined
+            ? own(dir, checks, sweep, door, undefined, writer)
+            : own(dir, checks, sweep, door, { counter, epoch, installation }, writer).pipe(
+                Effect.provideContext(model),
+              ),
           orphaned(dir).pipe(Effect.flatMap(stop)),
           gone.pipe(Effect.flatMap(() => stop(StopReason.DoorGone()))),
         ]);
@@ -5104,6 +5205,7 @@ const own = (
   onceAnswering: Effect.Effect<void>,
   door: EngineEnd,
   model: Opened["model"],
+  writer: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -5142,6 +5244,7 @@ const own = (
         installation,
       },
       model,
+      costs: costsPath(),
     });
     const usage = yield* Usage;
     const harnesses = yield* HarnessCatalogues;
@@ -5156,45 +5259,47 @@ const own = (
     const reconnects = yield* Ref.make(0);
     // WARNING: Kept until the reports layer takes them, so a link up before it starts is not missed.
     const linked = yield* Queue.unbounded<Peer>();
-    const peers = yield* startPeers({
-      reconnected: Ref.update(reconnects, (count) => count + 1),
-      dir,
-      userDir: env.userDir,
-      build: BUILD,
-      ...development,
-      connect: (peer) =>
-        connectPeer(dir, peer.name, { as: "host", client: machineName(), stamp }).pipe(
-          Effect.map((client) => ({
-            ...client,
-            identity: client.identity(),
-            settings: client.settings(),
-            sharedDefinitions: client.sharedDefinitions(),
-          })),
-        ),
-      installation,
-      stamp,
-      socket: socketOf(dir),
-      machines: herdr.machineList().pipe(
-        Effect.map((machines) => {
-          const returned: ReadonlyArray<SshMachine> = machines;
-          return returned;
-        }),
-        Effect.orElseSucceed(() => null),
-        Effect.provideContext(bun),
-      ),
-      linked: (peer) => Queue.offer(linked, peer).pipe(Effect.asVoid),
-      tell: (peer) =>
-        Effect.scoped(
+    const peers = yield* syncer(
+      startPeers({
+        reconnected: Ref.update(reconnects, (count) => count + 1),
+        dir,
+        userDir: env.userDir,
+        build: BUILD,
+        ...development,
+        connect: (peer) =>
           connectPeer(dir, peer.name, { as: "host", client: machineName(), stamp }).pipe(
-            Effect.flatMap((client) => client.forget()),
+            Effect.map((client) => ({
+              ...client,
+              identity: client.identity(),
+              settings: client.settings(),
+              sharedDefinitions: client.sharedDefinitions(),
+            })),
           ),
-        ).pipe(
-          Effect.catch((cause) =>
-            Effect.logWarning(`could not tell ${peer.name} it was forgotten: ${reason(cause)}`),
-          ),
+        installation,
+        stamp,
+        socket: socketOf(dir),
+        machines: herdr.machineList().pipe(
+          Effect.map((machines) => {
+            const returned: ReadonlyArray<SshMachine> = machines;
+            return returned;
+          }),
+          Effect.orElseSucceed(() => null),
           Effect.provideContext(bun),
         ),
-    });
+        linked: (peer) => Queue.offer(linked, peer).pipe(Effect.asVoid),
+        tell: (peer) =>
+          Effect.scoped(
+            connectPeer(dir, peer.name, { as: "host", client: machineName(), stamp }).pipe(
+              Effect.flatMap((client) => client.forget()),
+            ),
+          ).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning(`could not tell ${peer.name} it was forgotten: ${reason(cause)}`),
+            ),
+            Effect.provideContext(bun),
+          ),
+      }),
+    );
     // WARNING: scoped as Layer.launch is, so a stop ends the server before the rest of the host.
     return yield* Effect.scoped(
       Effect.gen(function* () {
@@ -5262,15 +5367,19 @@ const own = (
             Layer.provide(
               (yield* configuredAgents(dir, usage.readings, catalogue)).pipe(
                 Layer.provideMerge(
-                  foundationLayer({
-                    dir,
-                    userDir: env.userDir,
-                    toast: (title, body, sound, runId) =>
-                      PubSub.publish(toasted, { runId, title, body, sound }).pipe(Effect.asVoid),
-                    herd: { socketPath: herdSocket, pluginRoot: env.pluginRoot },
-                    readings: usage.readings,
-                    messagePoll: seconds ? "1 second" : undefined,
-                  }).pipe(Layer.provideMerge(Layer.succeed(CheckProcesses, checks))),
+                  hostFoundation(
+                    {
+                      dir,
+                      userDir: env.userDir,
+                      toast: (title, body, sound, runId) =>
+                        PubSub.publish(toasted, { runId, title, body, sound }).pipe(Effect.asVoid),
+                      herd: { socketPath: herdSocket, pluginRoot: env.pluginRoot },
+                      readings: usage.readings,
+                      messagePoll: seconds ? "1 second" : undefined,
+                    },
+                    writer,
+                    checks,
+                  ),
                 ),
               ),
             ),

@@ -1036,17 +1036,17 @@ export const ranOutSince = Effect.fn("Compactors.ranOutSince")(function* (
 export const stoppedSince = Effect.fn("Compactors.stoppedSince")(function* (
   dir: string,
   since: number,
+  skip = 0,
 ) {
-  const stopped = Option.getOrUndefined(
-    Arr.findLast(
-      yield* readEvents(dir).pipe(Effect.orElseSucceed(() => [])),
-      (event) => event.kind === "stopped" && event.at >= since,
-    ),
-  );
+  const stopped = Arr.filter(
+    yield* readEvents(dir).pipe(Effect.orElseSucceed(() => [])),
+    (event) => event.kind === "stopped" && event.at >= since,
+  )[skip];
   return stopped === undefined
     ? null
     : {
         why: stopped.reason ?? "its turn ended on an error",
+        at: stopped.at,
         transcript: stopped.transcript ?? null,
       };
 });

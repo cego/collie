@@ -84,6 +84,7 @@ export const DeliverySchema = Schema.Struct({
   note: Schema.optionalKey(Schema.String),
   workflowNotice: Schema.optionalKey(Schema.String),
   human: Schema.optionalKey(HumanDoorSchema),
+  handed_at: Schema.optionalKey(Schema.String),
 });
 export type Delivery = Schema.Schema.Type<typeof DeliverySchema>;
 
@@ -412,6 +413,15 @@ export const isUnobserved = (delivery: Delivery) =>
       pipe_(present, Str.startsWith("unobserved")),
     ),
   ) === true;
+
+export const reconciledSent = (delivery: Delivery) =>
+  delivery.state === "superseded" &&
+  pipe_(delivery.note ?? "", Str.startsWith("reconciled as sent"));
+
+export const alreadySent = (delivery: Delivery) =>
+  delivery.state === "acknowledged" ||
+  (delivery.state === "submitted" && !isUnobserved(delivery)) ||
+  reconciledSent(delivery);
 
 export const isSettledDelivery = (delivery: Delivery) =>
   delivery.state !== "reserved" &&

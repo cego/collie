@@ -296,6 +296,8 @@ pub enum Cause {
     TargetRed,
     #[serde(rename = "forge-unavailable")]
     ForgeUnavailable,
+    #[serde(rename = "remote-unavailable")]
+    RemoteUnavailable,
     #[serde(rename = "herdr-unavailable")]
     HerdrUnavailable,
     #[serde(rename = "delivery-unsettled")]
@@ -322,6 +324,10 @@ pub enum Cause {
     HandOverStale,
     #[serde(rename = "no-progress")]
     NoProgress,
+    #[serde(rename = "production-absent")]
+    ProductionAbsent,
+    #[serde(rename = "agent-not-ready")]
+    AgentNotReady,
     #[serde(rename = "unknown")]
     Unknown,
 }
