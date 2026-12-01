@@ -9850,6 +9850,60 @@ scenario(
     ),
 );
 
+const LINKED_BRIEF =
+  "Fix the title. Tracking issue https://linear.app/example/issue/ENG-123/example-title\nAlso preserve keyboard navigation.";
+
+scenario("a brief that links its Linear issue is built from the whole brief, not the issue", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runId = "r-brief-linear-url";
+      const bin = yield* FakeBin.make(`${rig.root}/bin`);
+      yield* noGitlabMrs(bin);
+      yield* repository();
+      yield* approve(runId, ["unit"]);
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.makeDirectory(`${runDir(dir, runId)}/plan`, { recursive: true });
+      yield* fs.writeFileString(`${runDir(dir, runId)}/plan/SPEC.md`, "# ENG-123\n");
+      yield* putFact(runId, "features.json", `{"review_delta":true,"inline_plan":false}`);
+      yield* rig.queueOutputs([BUILT, CLEAN_SYNTHESIS, OPENED]);
+
+      const result = yield* ran({
+        entry: shipped("implement"),
+        runId,
+        input: { plan: LINKED_BRIEF, ...FINISH },
+      });
+      yield* bin.restore();
+
+      const build = yield* asked(runId, "build");
+      expect(build).toContain(`Work source (text): ${LINKED_BRIEF}`);
+      expect(said(result)).toBe(OPENED.mr_url);
+    }).pipe(withLinear),
+  ),
+);
+
+scenario("a brief that links its Linear issue is built without a Linear connection", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runId = "r-brief-linear-unconnected";
+      const bin = yield* FakeBin.make(`${rig.root}/bin`);
+      yield* noGitlabMrs(bin);
+      yield* repository();
+      yield* approve(runId, ["unit"]);
+      yield* putFact(runId, "features.json", `{"review_delta":true,"inline_plan":false}`);
+      yield* rig.queueOutputs([BUILT, CLEAN_SYNTHESIS, OPENED]);
+
+      const result = yield* ran({
+        entry: shipped("implement"),
+        runId,
+        input: { plan: LINKED_BRIEF, ...FINISH },
+      });
+      yield* bin.restore();
+
+      expect(said(result)).toBe(OPENED.mr_url);
+    }),
+  ),
+);
+
 scenario(
   "an implement Run from words started on the release before inline plans resumes mid-build with inline_plan on and plans nothing",
   () =>
