@@ -13,9 +13,11 @@ import {
   ROUNDS,
   agentWork,
   ask as askUser,
+  conflictsWithTarget,
   contentOf,
   findingKey,
   formatFindings,
+  greenOf,
   identityProblem,
   PlanOutputSchema,
   criteriaIn,
@@ -358,8 +360,15 @@ const pipelineOn = (ask: {
         ),
       ),
     );
-    const settled = (one: { readonly head: string; readonly pipeline: string }) =>
-      one.head === head && (one.pipeline === "passed" || one.pipeline === "failed");
+    const settled = (one: {
+      readonly head: string;
+      readonly pipeline: string;
+      readonly mergeable?: Parameters<typeof conflictsWithTarget>[0];
+    }) =>
+      one.head === head &&
+      (conflictsWithTarget(one.mergeable) ||
+        one.pipeline === "passed" ||
+        one.pipeline === "failed");
     const last = yield* read.pipe(
       Effect.repeat({
         until: settled,
@@ -373,9 +382,14 @@ const pipelineOn = (ask: {
         "ci-job-absent",
       );
     }
-    if (last.pipeline === "passed") {
+    if (greenOf(last)) {
       yield* host.record(runId, `pipeline: green on ${at}`);
       return null;
+    }
+    // WARNING: a conflicting merge request runs no pipeline on its head, so the builder must take the target first.
+    if (conflictsWithTarget(last.mergeable)) {
+      yield* host.record(runId, `pipeline: ${mr} conflicts with its target at ${at}`);
+      return `${mr} conflicts with its target branch at ${at}, so no pipeline runs on it. Merge the target into your branch, push it, and make the merge request mergeable.`;
     }
     return `The pipeline on ${at} failed${last.pipelineUrl === undefined ? "" : `: ${last.pipelineUrl}`}. Read its failed jobs and fix them, whatever their cause.`;
   });

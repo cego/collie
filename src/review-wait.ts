@@ -228,6 +228,12 @@ const CONFLICTING = new Set(["conflicting", "dirty", "conflict", "cannot be merg
 export const conflictsWithTarget = (mergeable: Mergeability | null | undefined) =>
   mergeable?.state === "blocked" && CONFLICTING.has(mergeable.said);
 
+// WARNING: a conflicting merge request has no merge result to check, so a green on its head proves nothing.
+export const greenOf = (read: {
+  readonly pipeline: string;
+  readonly mergeable?: Mergeability | null;
+}) => read.pipeline === "passed" && !conflictsWithTarget(read.mergeable);
+
 export const CONFLICTS = "it conflicts with its target branch, and its branch must take the target";
 
 export function reviewWaitOf(mr: string, read: ReviewRead) {

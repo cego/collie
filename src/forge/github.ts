@@ -128,6 +128,10 @@ const RED = new Set([
 ]);
 const GREEN = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
 
+const ACTIONS_RUN = /\/actions\/runs\/\d+\//;
+const actionsRanOn = (rollup: typeof Rollup.Type) =>
+  Arr.some(rollup, (one) => ACTIONS_RUN.test(one.detailsUrl ?? ""));
+
 export function rollupChecks(rollup: typeof Rollup.Type | null | undefined) {
   const checks = rollup ?? [];
   if (checks.length === 0) {
@@ -165,6 +169,18 @@ const Rollup = Schema.Array(
     state: optionalText,
   }),
 );
+
+const WorkflowCount = Schema.Struct({ total_count: Schema.Finite });
+
+// WARNING: a status is not a pipeline: where the repo has workflows, a head no Actions run has been on is not green.
+export function judgedChecks(rollup: typeof Rollup.Type, hasWorkflows: boolean) {
+  const checks = rollupChecks(rollup);
+  const returned: ForgeChecks =
+    hasWorkflows && checks.state === "passed" && !actionsRanOn(rollup)
+      ? { state: "running" }
+      : checks;
+  return returned;
+}
 
 const PanelData = Schema.Struct({
   repository: Schema.NullOr(
@@ -262,13 +278,24 @@ type PanelContexts = NonNullable<
   PanelPull["commits"]["nodes"][number]["commit"]["statusCheckRollup"]
 >["contexts"];
 
+const workflowsIn = (ref: MrRef, cwd: string) =>
+  Effect.map(
+    rest(
+      WorkflowCount,
+      cwd,
+      `repos/${mrPath({ project: ref.project, iid: "" })}/actions/workflows`,
+    ),
+    (read) => !read.ok || read.value.total_count > 0,
+  );
+
 const panelOf: (
   ref: MrRef,
   cwd: string,
-) => Effect.Effect<Answered<{ pull: PanelPull; rollup: typeof Rollup.Type }>, never, ForgeHttp> = (
-  ref,
-  cwd,
-) =>
+) => Effect.Effect<
+  Answered<{ pull: PanelPull; rollup: typeof Rollup.Type; hasWorkflows: boolean }>,
+  never,
+  ForgeHttp
+> = (ref, cwd) =>
   Effect.gen(function* () {
     const rollup: Array<(typeof Rollup.Type)[number]> = [];
     let after: string | null = null;
@@ -285,7 +312,12 @@ const panelOf: (
         pull.commits.nodes[0]?.commit.statusCheckRollup?.contexts;
       rollup.push(...(contexts?.nodes ?? []));
       if (contexts?.pageInfo.hasNextPage !== true || !contexts.pageInfo.endCursor) {
-        return { ok: true, value: { pull, rollup } };
+        // WARNING: asked only when a status alone would pass, so a head an Actions run has been on costs no read.
+        const hasWorkflows =
+          rollupChecks(rollup).state === "passed" && !actionsRanOn(rollup)
+            ? yield* workflowsIn(ref, cwd)
+            : false;
+        return { ok: true, value: { pull, rollup, hasWorkflows } };
       }
       after = contexts.pageInfo.endCursor;
     }
@@ -302,8 +334,8 @@ function details(ref: MrRef, cwd: string) {
           transient: read.transient,
         };
       }
-      const { pull, rollup } = read.value;
-      const checks = rollupChecks(rollup);
+      const { pull, rollup, hasWorkflows } = read.value;
+      const checks = judgedChecks(rollup, hasWorkflows);
       const head = pull.headRefOid ?? "";
       const updated = pull.updatedAt ? epochMs(pull.updatedAt) : Number.NaN;
       const mergeable = mergeabilityOf(pull);
@@ -1050,7 +1082,7 @@ function readReview(ref: MrRef, cwd: string) {
       approvers: others,
       changesRequested,
       mergeable: mergeabilityOf(said) ?? null,
-      pipeline: rollupChecks(pull.value.rollup),
+      pipeline: judgedChecks(pull.value.rollup, pull.value.hasWorkflows),
       comments: judgeComments(comments, me, resolved),
     };
   });

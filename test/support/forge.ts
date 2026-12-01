@@ -1692,7 +1692,8 @@ const ghPullNode = (model: ForgeModel, pull: FakeMr) => ({
                     nodes: Arr.map(pull.checks ?? [], (check) => ({
                       __typename: "CheckRun",
                       name: check.name,
-                      detailsUrl: pull.checksUrl ?? null,
+                      detailsUrl:
+                        pull.checksUrl ?? "https://github.com/owner/repo/actions/runs/7/job/1",
                       status: check.state === "running" ? "QUEUED" : "COMPLETED",
                       conclusion:
                         check.state === "running"

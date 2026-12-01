@@ -958,16 +958,22 @@ for (const name of ["gitlab", "github"] as const) {
               ),
               (panel) => (panel._tag === "Details" ? panel.checks : undefined),
             );
-          expect(yield* checksOf([{ name: "test", state: "passed" }])).toEqual({ state: "passed" });
+          expect(yield* checksOf([{ name: "test", state: "passed" }])).toEqual(
+            name === "github" ? { state: "passed", url: ACTIONS_URL } : { state: "passed" },
+          );
           expect(
             yield* checksOf([
               { name: "test", state: "passed" },
               { name: "lint", state: "failed" },
             ]),
-          ).toEqual({ state: "failed", name: name === "gitlab" ? "pipeline" : "lint" });
-          expect(yield* checksOf([{ name: "e2e", state: "running" }])).toEqual({
-            state: "running",
-          });
+          ).toEqual(
+            name === "github"
+              ? { state: "failed", name: "lint", url: ACTIONS_URL }
+              : { state: "failed", name: "pipeline" },
+          );
+          expect(yield* checksOf([{ name: "e2e", state: "running" }])).toEqual(
+            name === "github" ? { state: "running", url: ACTIONS_URL } : { state: "running" },
+          );
           expect(yield* checksOf([])).toEqual({ state: "none" });
         }),
       ));
@@ -2771,7 +2777,8 @@ for (const name of ["gitlab", "github"] as const) {
             state: "open",
             head: HEAD,
             merged: null,
-            pipeline: { state: "passed" },
+            pipeline:
+              name === "github" ? { state: "passed", url: ACTIONS_URL } : { state: "passed" },
             mergeable: { state: "mergeable" },
             approved: true,
             changesRequested: false,
@@ -3333,6 +3340,8 @@ test("GitHub with no review required is approved unless an external reviewer ask
 
 const CREDENTIAL_READ =
   /^(?:gh auth token --hostname github\.com|(?:env -u GITLAB_TOKEN -u GITLAB_ACCESS_TOKEN -u OAUTH_TOKEN )?glab config get (?:token|oauth2_expiry_date) --host \S+|glab auth status --hostname \S+)$/;
+
+const ACTIONS_URL = "https://github.com/owner/repo/actions/runs/7/job/1";
 
 const READ_ONCE = {
   github: ["gh auth token --hostname github.com"],
