@@ -499,7 +499,12 @@ test("a core holder loss mid-Run starts each agent of the Run again in its own s
       }
       expect(after(of("claude").argv, "--resume")).toBe(sessions.claude.value);
       expect(of("claude").argv).not.toContain("--session-id");
-      expect(of("claude").argv.slice(0, 4)).toEqual(["env", "-u", "CLAUDE_CONFIG_DIR", "claude"]);
+      expect(of("claude").argv.slice(0, 4)).toEqual([
+        "/usr/bin/env",
+        "-u",
+        "CLAUDE_CONFIG_DIR",
+        "claude",
+      ]);
       expect(of("claude").env?.CLAUDE_CONFIG_DIR).toBeUndefined();
       expect(of("codex").argv.slice(0, 3)).toEqual(["codex", "resume", THREAD]);
       // WARNING: Codex refuses permission overrides on a remote resume; the thread keeps its own.
@@ -882,6 +887,7 @@ test("a Claude agent its Step starts again before Claude wrote its conversation 
 test.each([
   ["a relative CLAUDE_CONFIG_DIR its role sets, read from where Claude starts", "relative"],
   ["a CLAUDE_CONFIG_DIR its role holds in an environment file", "file"],
+  ["a HOME its role sets and no CLAUDE_CONFIG_DIR", "home"],
 ])("a Claude agent core lost with %s is resumed", (_, form) =>
   runEffect(
     Effect.gen(function* () {
@@ -896,7 +902,10 @@ test.each([
           trust: "never",
           agent_profile: asJson({
             "*": {
-              env: { CLAUDE_CONFIG_DIR: form === "relative" ? ".claude-local" : { file: held } },
+              env:
+                form === "home"
+                  ? { HOME: `${rig.root}/role-home` }
+                  : { CLAUDE_CONFIG_DIR: form === "relative" ? ".claude-local" : { file: held } },
             },
           }),
         }),
@@ -908,9 +917,12 @@ test.each([
           const runId = yield* started("claude", "r1");
           yield* remindersSpent(runId);
           const session = (yield* recordedSession(runId, "claude")).value;
-          if (form === "relative") {
+          if (form !== "file") {
             const [first] = yield* launchesSince(yield* rig.calls(), 0);
-            const project = `${first!.cwd}/.claude-local/projects/-p`;
+            const project =
+              form === "home"
+                ? `${rig.root}/role-home/.claude/projects/-p`
+                : `${first!.cwd}/.claude-local/projects/-p`;
             yield* fs.makeDirectory(project, { recursive: true });
             yield* fs.writeFileString(`${project}/${session}.jsonl`, "{}\n");
           }

@@ -150,5 +150,5 @@ export const overHost =
     Effect.provideService(effect, RunRecords, hostRunRecords(stateDir));
 
 export const harnessArgv = (argv: ReadonlyArray<string>) =>
-  argv[0] === "env" ? argv.slice(3) : argv;
+  argv[0] === "/usr/bin/env" ? argv.slice(3) : argv;
 export const harnessOf = (argv: ReadonlyArray<string>) => harnessArgv(argv)[0];

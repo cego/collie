@@ -2640,7 +2640,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     // WARNING: core gives a child its own CLAUDE_CONFIG_DIR, and Claude reads ~/.claude.json only when none is set.
     const unsetClaudeDir =
       adapter.id === "claude" && launchEnv.CLAUDE_CONFIG_DIR === undefined
-        ? ["env", "-u", "CLAUDE_CONFIG_DIR"]
+        ? ["/usr/bin/env", "-u", "CLAUDE_CONFIG_DIR"]
         : [];
     const conversation =
       adapter.id === "claude" && opening?.resumed === true && isString(claudeDir)
@@ -5136,7 +5136,14 @@ const claudeConversation = Effect.fn("Agents.claudeConversation")(function* (
 const claudeDirOf = (
   profile: RoleProfile,
   env: { raw: Readonly<Record<string, string | undefined>>; home: string },
-) => profile.env?.CLAUDE_CONFIG_DIR ?? env.raw.CLAUDE_CONFIG_DIR ?? `${env.home}/.claude`;
+) => {
+  const home = profile.env?.HOME ?? env.home;
+  return (
+    profile.env?.CLAUDE_CONFIG_DIR ??
+    env.raw.CLAUDE_CONFIG_DIR ??
+    (isString(home) ? `${home}/.claude` : home)
+  );
+};
 const conversationNote = (conversation: "written" | "absent" | "unknown", session?: string) =>
   conversation === "absent"
     ? `, in a new conversation: Claude had no conversation to resume under ${session}`
