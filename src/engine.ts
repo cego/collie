@@ -4230,8 +4230,7 @@ export const hostLayer: (options: {
           const passed = passedOver({
             cause,
             isHeal: placing?.heals !== undefined,
-            // WARNING: every Run records slices, but only implement takes the Slice path.
-            slices: features.slices === true && row?.workflow === "implement",
+            slices: features.slices === true,
             on: yield* under(healOn(userDir)).pipe(Effect.orElseSucceed(() => true)),
             waitsOnYou:
               (yield* anySet(runId, HOLD, STOP)) ||

@@ -441,7 +441,7 @@ On a Run with the feature `slices`, work that core or the forge cannot answer
 parked: from 5 s, doubling, at most 5 min apart, for an hour. Each retry is a line in the
 Run's log, and only past the hour does the work park. A workflow retrying a transient
 failure of its own uses the same schedule, `Effect.retry(TRANSIENT)`
-([ADR-draft-an-implement-slice-is-built-by-its-own-agent](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md)
+([ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md)
 D5).
 
 `agents.askRoute(role, place.lineage)` is what an agent is told about asking for a decision
