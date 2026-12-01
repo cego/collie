@@ -707,6 +707,7 @@ export const codexDriver: (
         const servers = codexServers(
           yield* Effect.tryPromise(userServers).pipe(Effect.orElseSucceed(() => ({}))),
           yield* Effect.promise(() => readCodexOwnServers(context.dir)),
+          Rec.keys(childEnv()),
         );
         const setting = {
           cwd: context.dir,

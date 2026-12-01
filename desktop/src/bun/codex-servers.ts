@@ -6,7 +6,14 @@ import { Option, Result, Schema } from "effect";
 import { childEnv } from "./login-env";
 import type { UserMcpServer, UserMcpServers } from "./session";
 
-const OwnServer = Schema.Struct({ url: Schema.optionalKey(Schema.String) });
+const OwnServer = Schema.Struct({
+  url: Schema.optionalKey(Schema.String),
+  bearer_token_env_var: Schema.optionalKey(Schema.String),
+  env_http_headers: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  env_vars: Schema.optionalKey(
+    Schema.Array(Schema.Union([Schema.String, Schema.Struct({ name: Schema.String })])),
+  ),
+});
 export type CodexOwnServers = Readonly<Record<string, typeof OwnServer.Type>>;
 type CodexServer = Readonly<
   Record<string, string | ReadonlyArray<string> | Readonly<Record<string, string>>>
@@ -51,13 +58,31 @@ const CODEX_NAME = /^[A-Za-z0-9_-]+$/;
 const OWN_NAMES = new Set(["collie", "collie_desktop"]);
 const NONE: CodexServers = { given: [], left: [], config: { mcp_servers: {} }, env: {} };
 
+const ownVariables = (own: CodexOwnServers) =>
+  Arr.flatMap(Rec.values(own), (server) => [
+    ...(server.bearer_token_env_var === undefined ? [] : [server.bearer_token_env_var]),
+    ...Rec.values(server.env_http_headers ?? {}),
+    ...Arr.map(server.env_vars ?? [], (variable) =>
+      Str.isString(variable) ? variable : variable.name,
+    ),
+  ]);
+
+const freeVariables = (taken: ReadonlySet<string>, count: number) =>
+  Arr.take(
+    Arr.filter(
+      Arr.map(Arr.range(0, taken.size + count), (at) => `COLLIE_CHAT_MCP_TOKEN_${at}`),
+      (variable) => !taken.has(variable),
+    ),
+    count,
+  );
+
 const asCodex: (
   server: UserMcpServer,
-  firstVariable: number,
+  taken: ReadonlySet<string>,
 ) => Result.Result<
   { readonly codex: CodexServer; readonly env: Record<string, string> },
   string
-> = (server, firstVariable) => {
+> = (server, taken) => {
   if ("headersHelper" in server) {
     return Result.fail("its headersHelper runs only in Claude Code");
   }
@@ -65,11 +90,12 @@ const asCodex: (
     return Result.fail("Codex does not speak SSE");
   }
   if (server.type === "http") {
-    const headers = Arr.map(Rec.toEntries(server.headers ?? {}), ([header, value], at) => ({
-      header,
-      value,
-      variable: `COLLIE_CHAT_MCP_TOKEN_${firstVariable + at}`,
-    }));
+    const given = Rec.toEntries(server.headers ?? {});
+    const headers = Arr.zipWith(
+      given,
+      freeVariables(taken, given.length),
+      ([header, value], variable) => ({ header, value, variable }),
+    );
     const http: CodexServer =
       headers.length === 0
         ? { url: server.url }
@@ -89,7 +115,11 @@ const asCodex: (
 };
 
 // WARNING: a server Codex's own config names keeps its own entry; Desktop's would override it key by key.
-export const codexServers = (servers: UserMcpServers, own: CodexOwnServers) =>
+export const codexServers = (
+  servers: UserMcpServers,
+  own: CodexOwnServers,
+  inherited: ReadonlyArray<string>,
+) =>
   Arr.reduce(Rec.toEntries(servers), NONE, (so, [name, server]) => {
     const leave = (why: string) => ({
       ...so,
@@ -111,7 +141,8 @@ export const codexServers = (servers: UserMcpServers, own: CodexOwnServers) =>
     if (Option.isSome(sameUrl)) {
       return leave(`Codex has its own ${sameUrl.value[0]} at that URL`);
     }
-    return Result.match(asCodex(server, Rec.size(so.env)), {
+    const taken = new Set([...inherited, ...ownVariables(own), ...Rec.keys(so.env)]);
+    return Result.match(asCodex(server, taken), {
       onFailure: leave,
       onSuccess: ({ codex, env }) => ({
         ...so,

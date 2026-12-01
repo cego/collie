@@ -32,9 +32,10 @@ const claudeJson = stringifyJson({
   },
 });
 const own = codexOwnServers(
-  '[mcp_servers.tracker]\nurl = "https://other.example/mcp"\n\n[mcp_servers.linear]\nurl = "https://tracker.example/mcp"\nenabled = false\n',
+  '[mcp_servers.tracker]\nurl = "https://other.example/mcp"\nbearer_token_env_var = "COLLIE_CHAT_MCP_TOKEN_1"\n\n[mcp_servers.linear]\nurl = "https://tracker.example/mcp"\nenabled = false\nenv_http_headers = { X-Key = "COLLIE_CHAT_MCP_TOKEN_2" }\n\n[mcp_servers.own-stdio]\ncommand = "tool"\nenv_vars = ["COLLIE_CHAT_MCP_TOKEN_3", { name = "COLLIE_CHAT_MCP_TOKEN_4", source = "local" }]\n',
 );
-const translated = () => codexServers(userMcpServers(claudeJson), own);
+const translated = () =>
+  codexServers(userMcpServers(claudeJson), own, ["PATH", "COLLIE_CHAT_MCP_TOKEN_0"]);
 
 test("Codex is given each of the human's servers it can run, and a server it cannot is left out with why", () => {
   const servers = translated();
@@ -63,7 +64,7 @@ test("each server reaches Codex's thread by its declared transport, with its hea
       "linear-server": { url: "https://mcp.linear.app/mcp" },
       docs: {
         url: "https://docs.example/mcp",
-        env_http_headers: { Authorization: "COLLIE_CHAT_MCP_TOKEN_0" },
+        env_http_headers: { Authorization: "COLLIE_CHAT_MCP_TOKEN_5" },
       },
       files: { command: "npx", args: ["-y", "files-mcp"], env: { ROOT: "/srv" } },
       "typed-http": { url: "https://typed.example/mcp" },
@@ -73,8 +74,8 @@ test("each server reaches Codex's thread by its declared transport, with its hea
   });
 });
 
-test("a header's value is set in Codex's environment under the variable its server names", () => {
-  expect(translated().env).toEqual({ COLLIE_CHAT_MCP_TOKEN_0: "Bearer docs-secret" });
+test("a header's value is set in Codex's environment under a variable neither Codex's environment nor its own servers use", () => {
+  expect(translated().env).toEqual({ COLLIE_CHAT_MCP_TOKEN_5: "Bearer docs-secret" });
 });
 
 const withCodexHome = (home: string, body: (dir: string) => Promise<void>) =>
@@ -123,7 +124,7 @@ test("a relative CODEX_HOME reads Codex's config from the directory Codex runs i
 
 test("an unreadable Codex config leaves nothing out on its account", () => {
   expect(codexOwnServers("[mcp_servers.tracker\nurl =")).toEqual({});
-  expect(codexServers(userMcpServers(claudeJson), {}).given).toContain("tracker");
+  expect(codexServers(userMcpServers(claudeJson), {}, []).given).toContain("tracker");
 });
 
 test("the chat is told what Codex was given and what was left out, and none of a server's secrets", () => {
@@ -139,7 +140,7 @@ test("the chat is told what Codex was given and what was left out, and none of a
 });
 
 test("with nothing configured the chat is told so rather than promised tools", () => {
-  const told = codexConnections(codexServers({}, {}));
+  const told = codexConnections(codexServers({}, {}, []));
   expect(told).toContain("this chat has none, beside");
   expect(told).not.toContain("Left out");
 });

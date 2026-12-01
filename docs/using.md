@@ -2327,7 +2327,8 @@ servers, sign-in and `~/.codex/AGENTS.md` apply. The chat has your Claude Code u
 servers too, the ones in `~/.claude.json` that Pi gets, given to each thread Codex starts or
 resumes beside its own, as JSON over stdio, never on Codex's command line or in a file. A stdio
 server's `env` reaches that server alone; a header's value, such as a bearer token, is set in
-Codex's environment as `COLLIE_CHAT_MCP_TOKEN_<n>`, which the thread's `env_http_headers` names.
+Codex's environment as a `COLLIE_CHAT_MCP_TOKEN_<n>` that neither that environment nor Codex's own
+config already uses, and the thread's `env_http_headers` names it.
 A server Codex's own `config.toml` (under `$CODEX_HOME`, by default `~/.codex` as when it is
 empty; a relative one is from Desktop's state directory, as Codex reads it) already has, by name
 or at the same URL under another name, is Codex's: Desktop leaves its copy out, so the server
