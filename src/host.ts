@@ -3050,9 +3050,9 @@ export const frontDoorHandlers = (
               ),
             ),
           ),
-        publish: ({ runId, title, file, onto, pushOnly, skipCi, request }, { client }) =>
+        publish: ({ runId, title, file, onto, pushOnly, skipCi, head, request }, { client }) =>
           Effect.gen(function* () {
-            const head = yield* headOf((yield* known(runId)).cwd);
+            yield* known(runId);
             return yield* once(
               runDir(dir, runId),
               {
@@ -3071,7 +3071,7 @@ export const frontDoorHandlers = (
               },
               Effect.gen(function* () {
                 const published = yield* (yield* Host)
-                  .publish({ runId, title, file, onto, pushOnly, skipCi })
+                  .publish({ runId, title, file, onto, pushOnly, skipCi, head })
                   .pipe(Effect.mapError((error) => new HostRefused({ reason: error.reason })));
                 if (!pushOnly) {
                   yield* registry.mergeRequest(runId, published.url);

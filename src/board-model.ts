@@ -1460,6 +1460,7 @@ export const FrontDoorRpcs = RpcGroup.make(
       onto: Schema.optional(Schema.String),
       pushOnly: Schema.optional(Schema.Boolean),
       skipCi: Schema.optional(Schema.Boolean),
+      head: Schema.String,
       request: Schema.String,
     },
     success: Schema.Struct({ url: Schema.String }),

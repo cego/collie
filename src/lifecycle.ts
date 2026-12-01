@@ -1042,6 +1042,7 @@ export const publishRun = (
     readonly onto?: string | undefined;
     readonly pushOnly?: boolean | undefined;
     readonly skipCi?: boolean | undefined;
+    readonly head: string;
     readonly request: string;
   },
 ) =>
@@ -1056,6 +1057,7 @@ export const publishRun = (
         onto: options.onto,
         pushOnly: options.pushOnly,
         skipCi: options.skipCi,
+        head: options.head,
         request: options.request,
       }),
     options.door,

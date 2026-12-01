@@ -461,6 +461,7 @@ export const register = (share: number) => {
     file: string,
     extra: Readonly<Record<string, string>>,
     duringPush = "",
+    beforeAny = "",
   ) {
     const bin = yield* Effect.acquireRelease(FakeBin.make(`${world.home}/bin`), (made) =>
       made.restore(),
@@ -468,7 +469,8 @@ export const register = (share: number) => {
     const real = Bun.which("git");
     yield* bin.add(
       "git",
-      `if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
+      `${beforeAny}
+if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
   ${duringPush}
   exit 0; fi\nexec '${real}' "$@"`,
     );
@@ -485,6 +487,12 @@ export const register = (share: number) => {
       env: () => ({ COLLIE_FORGE_API: api, PATH: Bun.env.PATH!, ...extra }),
     };
   });
+
+  const pushOf = (cwd: string) =>
+    Effect.map(
+      exec(["git", "rev-parse", "HEAD"], { cwd }),
+      (read) => `push origin ${Str.trim(read.stdout)}:refs/heads/fix/cache`,
+    );
 
   const projectOn = Effect.fn("receiptScope.projectOn")(function* (dir: string, forge: string) {
     for (const args of [
@@ -583,14 +591,14 @@ export const register = (share: number) => {
           expect(first.envelope).toMatchObject({ ok: true, data: { pushed: true } });
           expect((yield* push(runA, setup.env())).envelope).toEqual(first.envelope);
           expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
-            "push -u origin HEAD -o ci.skip\n",
+            `${yield* pushOf(world.project)} -o ci.skip\n`,
           );
           const foreign = yield* push(runB, { ...setup.env(), COLLIE_CWD: other });
           expect(foreign.envelope).toMatchObject({ ok: false, error: { code: "invalid_input" } });
           expect(foreign.envelope.data).toBeUndefined();
           expect(foreign.envelope.error?.message).not.toContain(runA);
           expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
-            "push -u origin HEAD -o ci.skip\n",
+            `${yield* pushOf(world.project)} -o ci.skip\n`,
           );
         }),
       ["plain.workflow.ts"],
@@ -612,13 +620,12 @@ export const register = (share: number) => {
               setup.env(),
             );
           expect((yield* push()).envelope).toMatchObject({ ok: true, data: { pushed: true } });
+          const first = yield* pushOf(world.project);
           yield* commit(world.project, ["commit", "--allow-empty", "-m", "Expire cached results"]);
           const again = yield* push();
           expect(again.envelope).toMatchObject({ ok: false, error: { code: "invalid_input" } });
           expect(again.envelope.error?.message).toContain("push-reused");
-          expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
-            "push -u origin HEAD -o ci.skip\n",
-          );
+          expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(`${first} -o ci.skip\n`);
         }),
       ["plain.workflow.ts"],
     ));
@@ -651,12 +658,83 @@ export const register = (share: number) => {
               setup.env(),
             );
           expect((yield* publish()).envelope).toMatchObject({ ok: true });
+          const first = yield* pushOf(world.project);
           yield* commit(world.project, ["commit", "--allow-empty", "-m", "Expire cached results"]);
           const again = yield* publish();
           expect(again.envelope).toMatchObject({ ok: false, error: { code: "invalid_input" } });
           expect(again.envelope.error?.message).toContain("publish-reused");
-          expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe("push -u origin HEAD\n");
+          expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(`${first}\n`);
           expect((yield* setup.fake.model()).mrs).toHaveLength(1);
+        }),
+      ["plain.workflow.ts"],
+    ));
+
+  test("a push sends the commit its request was read at, though the checkout moves on", () =>
+    proves(
+      "collie-receipt-scope-pinned-",
+      (world) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* projectOn(world.project, "its own branch");
+          const setup = yield* published(
+            world,
+            `${world.home}/description.md`,
+            {},
+            "",
+            `if [ "$1" = rev-parse ] && [ "$2" = HEAD ] && [ -f '${world.home}/armed' ] && [ ! -f '${world.home}/moved' ]; then touch '${world.home}/moved'
+  '${Bun.which("git")}' rev-parse HEAD
+  '${Bun.which("git")}' commit -q --allow-empty -m "Expire cached results"
+  exit 0; fi`,
+          );
+          const runA = yield* started(world, { workflow: "plain", env: setup.env() });
+          const push = () =>
+            collie(
+              world,
+              ["run", "publish", runA, "--push-only", "--skip-ci", "--request-id", "push-pinned"],
+              setup.env(),
+            );
+          const read = yield* exec(["git", "rev-parse", "HEAD"], { cwd: world.project });
+          const asked = Str.trim(read.stdout);
+          yield* fs.writeFileString(`${world.home}/armed`, "");
+          expect((yield* push()).envelope).toMatchObject({ ok: true, data: { pushed: true } });
+          const moved = yield* exec(["git", "rev-parse", "HEAD"], { cwd: world.project });
+          expect(Str.trim(moved.stdout)).not.toBe(asked);
+          expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
+            `push origin ${asked}:refs/heads/fix/cache -o ci.skip\n`,
+          );
+          const again = yield* push();
+          expect(again.envelope).toMatchObject({ ok: false, error: { code: "invalid_input" } });
+        }),
+      ["plain.workflow.ts"],
+    ));
+
+  test("a publish whose commit cannot be read pushes nothing and stores no answer", () =>
+    proves(
+      "collie-receipt-scope-unread-",
+      (world) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* projectOn(world.project, "its own branch");
+          const blind = `${world.home}/blind`;
+          const setup = yield* published(
+            world,
+            `${world.home}/description.md`,
+            {},
+            "",
+            `if [ "$1" = rev-parse ] && [ "$2" = HEAD ] && [ -f '${blind}' ]; then exit 1; fi`,
+          );
+          const runA = yield* started(world, { workflow: "plain", env: setup.env() });
+          const push = () =>
+            collie(
+              world,
+              ["run", "publish", runA, "--push-only", "--skip-ci", "--request-id", "push-unread"],
+              setup.env(),
+            );
+          yield* fs.writeFileString(blind, "");
+          expect((yield* push()).envelope).toMatchObject({ ok: false });
+          expect(yield* fs.exists(`${world.home}/pushes`)).toBe(false);
+          yield* fs.remove(blind);
+          expect((yield* push()).envelope).toMatchObject({ ok: true, data: { pushed: true } });
         }),
       ["plain.workflow.ts"],
     ));
@@ -722,7 +800,9 @@ export const register = (share: number) => {
             const finished = yield* Fiber.join(pending);
             expect(finished.envelope).toMatchObject({ ok: true });
             expect((yield* publish(runA, env())).envelope).toEqual(finished.envelope);
-            expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe("push -u origin HEAD\n");
+            expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
+              `${yield* pushOf(world.project)}\n`,
+            );
             expect((yield* setup.fake.model()).mrs).toHaveLength(1);
           }).pipe(Effect.ensuring(fs.writeFileString(letGo, "").pipe(Effect.ignore)));
         }),

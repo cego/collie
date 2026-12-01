@@ -103,19 +103,19 @@ test.each(["github", "gitlab"] as const)(
             (yield* git(["commit", "--amend", "--allow-empty", "-m", "Keep cached results"]))
               .exitCode,
           ).toBe(0);
+          const full = Str.trim((yield* git(["rev-parse", "HEAD"])).stdout);
+          const pinned = `push origin ${full}:refs/heads/fix/cache`;
           const earlyPushed = yield* push("early-clean");
           expect(earlyPushed.envelope).toMatchObject({ ok: true, data: { pushed: true } });
           expect((yield* push("early-clean")).envelope).toEqual(earlyPushed.envelope);
           expect((yield* fake.model()).mrs).toEqual([]);
-          const earlyLine = `push -u origin HEAD${forge === "gitlab" ? " -o ci.skip" : ""}\n`;
+          const earlyLine = `${pinned}${forge === "gitlab" ? " -o ci.skip" : ""}\n`;
           expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(earlyLine);
           const opened = yield* publish("clean");
           expect(opened.envelope).toMatchObject({ ok: true });
           expect((yield* publish("clean")).envelope).toEqual(opened.envelope);
           expect((yield* fake.model()).mrs).toHaveLength(1);
-          expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
-            `${earlyLine}push -u origin HEAD\n`,
-          );
+          expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(`${earlyLine}${pinned}\n`);
           const shown = yield* collie(world, ["run", "show", runId]);
           const view = yield* Schema.decodeUnknownEffect(
             Schema.Struct({ run: Schema.Struct({ mr: Schema.String }) }),
@@ -152,7 +152,7 @@ test.each(["github", "gitlab"] as const)(
           });
           expect((yield* publish("existing-target")).envelope.error?.message).toContain("this Run");
           expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
-            `${earlyLine}push -u origin HEAD\n${earlyLine}push -u origin HEAD\n`,
+            `${earlyLine}${pinned}\n${earlyLine}${pinned}\n`,
           );
         }),
       ["plain.workflow.ts"],
