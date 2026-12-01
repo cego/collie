@@ -2324,8 +2324,8 @@ one: start a new conversation, switch harness, or restart Desktop.
 On Codex, Desktop starts `codex app-server` on its login PATH, in Desktop's state directory,
 and speaks to it over stdio; your Codex configuration loads as Codex loads it, so its MCP
 servers, sign-in and `~/.codex/AGENTS.md` apply. The chat has your Claude Code user MCP
-servers too, the ones in `~/.claude.json` that Pi gets, given to each thread Codex starts or
-resumes beside its own, as JSON over stdio, never on Codex's command line or in a file. A stdio
+servers too, the ones in `~/.claude.json` (`$CLAUDE_CONFIG_DIR/.claude.json` when that is
+set) that Pi gets, given to each thread Codex starts or resumes beside its own, as JSON over stdio, never on Codex's command line or in a file. A stdio
 server's `env` reaches that server alone; a header's value, such as a bearer token, is set in
 Codex's environment as a `COLLIE_CHAT_MCP_TOKEN_<n>` that neither that environment nor Codex's own
 config already uses, and the thread's `env_http_headers` names it.
@@ -2342,7 +2342,8 @@ asks Codex to start one, and the note with your next message has
 in. Once Codex says the sign-in completed, Desktop has it reload its servers, the tools work in the
 same conversation, and the next note has `<server>: connected after sign-in`. A server that fails
 for another reason is reported as `<server>: could not connect: <Codex's error>` with the
-`~/.claude.json` its entry is in, to fix there. `codex mcp login` in a terminal does not sign in to
+`.claude.json` its entry is in, `$CLAUDE_CONFIG_DIR/.claude.json` when that is set and
+`~/.claude.json` otherwise, to fix there. `codex mcp login` in a terminal does not sign in to
 it, since the server is not in Codex's own config; a server Codex's config has is Codex's to report.
 Its threads run with no approval prompts and
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
