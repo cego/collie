@@ -2324,18 +2324,15 @@ one: start a new conversation, switch harness, or restart Desktop.
 On Codex, Desktop starts `codex app-server` on its login PATH, in Desktop's state directory,
 and speaks to it over stdio; your Codex configuration loads as Codex loads it, so its MCP
 servers, sign-in and `~/.codex/AGENTS.md` apply. The chat has your Claude Code user MCP
-servers too, the ones in `~/.claude.json` that Pi gets, added on Codex's command line beside
-its own. A header's value, such as a bearer token, goes in Codex's environment under a variable
-nothing else there uses, never on its command line. A stdio server's `env` goes in a file only
-you can read under Desktop's state directory, `codex-mcp-env/<server>.env`, which `/bin/sh`
-loads before starting the server, so its values reach that server alone. A server Codex's own
-`config.toml` (under `$CODEX_HOME`, by default `~/.codex`; a relative one is from Desktop's
-state directory, as Codex reads it) already has, by name or at the same URL under another name, is Codex's: Desktop
-leaves its copy out, so the server appears once with Codex's own settings and sign-in. An SSE
-server, one using `headersHelper`, a name with characters other than letters, digits, `_` and
-`-`, a stdio server whose `env` names a variable a shell cannot set, and the names `collie` and
-`collie_desktop` are left out too, and the chat is told which
-and why. Its threads run with no approval prompts and
+servers too, the ones in `~/.claude.json` that Pi gets, given to each thread Codex starts or
+resumes beside its own, as JSON over stdio: a header's value, such as a bearer token, or a stdio
+server's `env` reaches that server alone, never Codex's command line, its environment or a file.
+A server Codex's own `config.toml` (under `$CODEX_HOME`, by default `~/.codex` as when it is
+empty; a relative one is from Desktop's state directory, as Codex reads it) already has, by name
+or at the same URL under another name, is Codex's: Desktop leaves its copy out, so the server
+appears once with Codex's own settings and sign-in. An SSE server, one using `headersHelper`, a
+name with characters other than letters, digits, `_` and `-`, and the names `collie` and
+`collie_desktop` are left out too, and the chat is told which and why. Its threads run with no approval prompts and
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
 other harnesses, and Collie's system prompt goes in as developer instructions. Collie's tools,
 the five Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint

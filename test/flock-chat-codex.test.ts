@@ -135,6 +135,7 @@ const Inspected = Schema.fromJsonString(
     args: Schema.Array(Schema.String),
     cwd: Schema.String,
     hasToken: Schema.Boolean,
+    environment: Schema.Array(Schema.String),
     thread: Schema.String,
     start: Schema.Record(Schema.String, Schema.Json),
     turn: Schema.Record(Schema.String, Schema.Json),
@@ -482,7 +483,7 @@ const toolRows = (events: ReadonlyArray<AguiEvent>) =>
 const texts = (events: ReadonlyArray<AguiEvent>) =>
   Arr.flatMap(events, (event) => (event.type === "TEXT_MESSAGE_CONTENT" ? [event.delta] : []));
 
-test("Codex lists and calls the tools of an HTTP server the human added to Claude Code, its header reaching Codex only through its environment", () =>
+test("Codex lists and calls the tools of an HTTP server the human added to Claude Code, its header on neither Codex's command line nor its environment", () =>
   withCodex(
     (driver) =>
       Effect.gen(function* () {
@@ -495,6 +496,7 @@ test("Codex lists and calls the tools of an HTTP server the human added to Claud
         yield* session.offer("inspect");
         const details = inspected(yield* turn(session));
         expect(Arr.join(details.args, " ")).not.toContain("s3cr3t");
+        expect(Arr.join(details.environment, " ")).not.toContain("s3cr3t");
         expect(details.start.developerInstructions).toEqual(
           expect.stringContaining("this chat has linear-server"),
         );
@@ -510,20 +512,29 @@ test("Codex lists and calls the tools of an HTTP server the human added to Claud
     },
   ));
 
-test("Codex starts a stdio server the human added to Claude Code with its command, args and env", () =>
+test("Codex starts a stdio server the human added to Claude Code with its command, args and env, whatever the env's names, its env on neither Codex's command line nor its environment", () =>
   withCodex(
     (driver) =>
       Effect.gen(function* () {
         const session = yield* driver.open("codex-stdio", "default", null);
         yield* Effect.addFinalizer(() => session.close);
         yield* session.offer("mcp files where");
-        expect(toolRows(yield* turn(session))).toEqual(["mcp__files__where", "ROOT=/srv --served"]);
+        expect(toolRows(yield* turn(session))).toEqual([
+          "mcp__files__where",
+          "ROOT=/srv NOT-A-NAME=dashed --served",
+        ]);
         yield* session.offer("inspect");
-        expect(Arr.join(inspected(yield* turn(session)).args, " ")).not.toContain("/srv");
+        const details = inspected(yield* turn(session));
+        expect(Arr.join(details.args, " ")).not.toContain("/srv");
+        expect(Arr.join(details.environment, " ")).not.toContain("/srv");
       }),
     {
       servers: () => ({
-        files: { command: "bun", args: [FILES, "--served"], env: { ROOT: "/srv" } },
+        files: {
+          command: "bun",
+          args: [FILES, "--served"],
+          env: { ROOT: "/srv", "NOT-A-NAME": "dashed" },
+        },
       }),
     },
   ));
@@ -551,9 +562,9 @@ test("A server Codex already has, by name or by URL, is Codex's own, which works
         ]);
         yield* session.offer("inspect");
         const details = inspected(yield* turn(session));
-        expect(
-          Arr.filter(details.args, (arg) => /^mcp_servers\.(docs|docs-copy|notes)\./.test(arg)),
-        ).toEqual([]);
+        expect(details.start.config).toEqual({
+          mcp_servers: { "linear-server": { url: expect.any(String) } },
+        });
         const told = Str.isString(details.start.developerInstructions)
           ? details.start.developerInstructions
           : "";

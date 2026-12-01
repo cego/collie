@@ -44,6 +44,7 @@ const ServerConfig = Schema.Struct({
   args: Schema.optionalKey(Schema.Array(Schema.String)),
   env: Schema.optionalKey(Strings),
   env_http_headers: Schema.optionalKey(Strings),
+  http_headers: Schema.optionalKey(Strings),
   bearer_token_env_var: Schema.optionalKey(Schema.String),
 });
 const ownToml = `${childEnv().CODEX_HOME ?? ""}/config.toml`;
@@ -65,12 +66,24 @@ for (const [key, value] of config) {
     servers[name] = { ...servers[name], [Arr.join(rest, ".")]: value };
   }
 }
+const ThreadConfig = Schema.Struct({
+  mcp_servers: Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Json)),
+});
+const configure = (params: JsonObject) =>
+  Option.map(Schema.decodeUnknownOption(ThreadConfig)(params.config), ({ mcp_servers }) => {
+    for (const [name, given] of Rec.toEntries(mcp_servers)) {
+      servers[name] = { ...servers[name], ...given };
+    }
+  });
 const connected = async (name: string) => {
   const given = flow(Schema.decodeUnknownResult(ServerConfig), Result.getOrThrow)(servers[name]);
   const env = childEnv();
   const client = new Client({ name: "codex-stand-in", version: "1" });
   if (given.url !== undefined) {
-    const headers = Rec.map(given.env_http_headers ?? {}, (variable) => env[variable] ?? "");
+    const headers = {
+      ...Rec.map(given.env_http_headers ?? {}, (variable) => env[variable] ?? ""),
+      ...given.http_headers,
+    };
     await client.connect(
       new StreamableHTTPClientTransport(new URL(given.url), {
         requestInit: {
@@ -199,6 +212,7 @@ const play = async (turn: Turn, params: JsonObject) => {
         args: Bun.argv.slice(2),
         cwd: process.cwd(),
         hasToken: childEnv().COLLIE_CHAT_MCP_TOKEN !== undefined,
+        environment: Arr.filter(Rec.values(childEnv()), Str.isString),
         thread: loaded!.id,
         start: loaded!.params,
         turn: params,
@@ -399,6 +413,7 @@ for await (const chunk of Bun.stdin.stream()) {
           turns: [],
           updatedAt: 1,
         };
+        configure(params);
         threads[id] = loaded;
         await save();
         answer({ thread: { id } });
@@ -417,6 +432,7 @@ for await (const chunk of Bun.stdin.stream()) {
           break;
         }
         loaded = known;
+        configure(params);
         answer({ thread: { id: known.id } });
         break;
       }

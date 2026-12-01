@@ -31,12 +31,7 @@ import type { ListedModel } from "./claude-models";
 import type { ChatDriver, ContentBlock, DriverContext, TurnCost } from "./driver";
 import { listedIn } from "./harness-lists";
 import { childEnv, which } from "./login-env";
-import {
-  codexConnections,
-  codexServers,
-  readCodexOwnServers,
-  writeCodexServerFiles,
-} from "./codex-servers";
+import { codexConnections, codexServers, readCodexOwnServers } from "./codex-servers";
 import { noticedContext, placementContext, systemPrompt } from "./session";
 import type { UserMcpServers } from "./session";
 import { transcriptOf } from "./transcript";
@@ -709,20 +704,16 @@ export const codexDriver: (
           return yield* new CodexError({ message: NOT_INSTALLED });
         }
         const { url, token } = yield* endpoint.start;
-        const envDir = `${context.dir}/codex-mcp-env`;
         const servers = codexServers(
           yield* Effect.tryPromise(userServers).pipe(Effect.orElseSucceed(() => ({}))),
           yield* Effect.promise(() => readCodexOwnServers(context.dir)),
-          { envDir, inherited: childEnv() },
-        );
-        yield* Effect.promise(() =>
-          context.run(writeCodexServerFiles(envDir, servers.files).pipe(Effect.orDie)),
         );
         const setting = {
           cwd: context.dir,
           approvalPolicy: "never",
           sandbox: "danger-full-access",
           developerInstructions: `${systemPrompt(hostname())}\n\n${codexConnections(servers)}`,
+          config: servers.config,
         };
         const server = yield* appServer(
           command,
@@ -734,9 +725,8 @@ export const codexDriver: (
             `mcp_servers.${SERVER}.bearer_token_env_var=${encodeLine(TOKEN_ENV)}`,
             "-c",
             `mcp_servers.${SERVER}.tool_timeout_sec=${TOOL_TIMEOUT}`,
-            ...servers.args,
           ],
-          { ...childEnv(), ...servers.env, [TOKEN_ENV]: token },
+          { ...childEnv(), [TOKEN_ENV]: token },
         );
         kill = server.kill;
         yield* Effect.forkScoped(pump(server));
