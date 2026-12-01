@@ -1838,7 +1838,8 @@ scope's rule once:
   host starts each agent of a running Run again in its recorded conversation; one stopped
   mid-step is told to carry on. An agent that exits within 10 seconds of every start is
   started again at most 3 times; its Run then parks naming the agent and the exit code
-  core reported. Explicitly ended agents stay ended. `worktrees_directory`
+  core reported, and stays parked until it is resumed, even if a decision it waits on is
+  answered first. Explicitly ended agents stay ended. `worktrees_directory`
   is each Machine's own too: where new checkouts go, `~/.collie/worktrees` unless set.
 
   A value never configured says **Not set**. A Machine out of reach keeps its last values

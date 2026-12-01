@@ -2,7 +2,7 @@
 // and one whose work is still out when they are lost. Each is named, so it is kept for
 // later work rather than closed once its part is accepted.
 
-import { agentWork, defineWorkflow } from "collie";
+import { agentWork, ask, defineWorkflow } from "collie";
 import * as Str from "effect/String";
 import { Effect, Schema } from "effect";
 
@@ -15,6 +15,7 @@ export default defineWorkflow({
   input: Schema.Struct({
     /** The harnesses, comma-separated, in the order their agents work. */
     harnesses: Schema.String,
+    asks: Schema.optionalKey(Schema.String),
   }),
   hints: { harnesses: "goal" },
   output: Schema.Array(Schema.String),
@@ -28,5 +29,5 @@ export default defineWorkflow({
         instructions: `Work as ${harness}.`,
         output: Verdict,
       }).pipe(Effect.map(({ verdict }) => verdict)),
-    ),
+    ).pipe(Effect.tap(() => (input.asks === undefined ? Effect.void : ask({ name: input.asks })))),
 });

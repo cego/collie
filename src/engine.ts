@@ -3111,6 +3111,7 @@ const registrationOf: (definition: WorkflowDefinition, name: string) => Registra
         // oxlint-disable-next-line effecttsgo/any-unknown-in-error-context -- Loaded author error schemas are erased; the workflow's codec retains their actual values.
         definition.run({ input }),
       ),
+      Effect.tap(() => suspendedOnRefusal(run.id)),
       Effect.provideService(Run, run),
       Effect.provideService(WorkflowAgents, definition.agents),
       Effect.provideService(WorkflowHints, definition.hints ?? {}),
@@ -3133,6 +3134,16 @@ const registrationOf: (definition: WorkflowDefinition, name: string) => Registra
   return { workflow, layer };
 };
 
+const suspendedOnRefusal = (runId: string) =>
+  Effect.gen(function* () {
+    const agents = yield* Effect.serviceOption(Agents);
+    const why = Option.isSome(agents) ? yield* agents.value.refusal(runId) : null;
+    if (why !== null) {
+      yield* (yield* Host).parked(runId, why);
+      return yield* Workflow.suspend(yield* WorkflowEngine.WorkflowInstance);
+    }
+  });
+
 const RECOVERY_PARENT = "recovery-parent";
 
 const TERMINAL = "terminal.json";
@@ -3145,9 +3156,12 @@ const ended = (runId: string, status: typeof RunStatus.Type) =>
       if (Option.isNone(records)) {
         return yield* Effect.die(`${runId} ended with no records to keep it`);
       }
+      const agents = yield* Effect.serviceOption(Agents);
+      if (Option.isSome(agents)) {
+        yield* agents.value.forgetRecovery(runId);
+      }
       yield* records.value.put(runId, TERMINAL, asJsonText(status));
       // WARNING: requests its agents made after their last delivery are read nowhere else.
-      const agents = yield* Effect.serviceOption(Agents);
       if (Option.isSome(agents)) {
         const store = yield* Effect.serviceOption(Store);
         const row = Option.isSome(store)
@@ -11201,6 +11215,7 @@ const makeRegistry: (
       recoveryPark?: string,
       healing?: string,
     ) {
+      yield* Context.get(hostServices, Agents).forgetRecovery(runId);
       const recovered = yield* recover(
         new Set(
           recoveryPark === undefined

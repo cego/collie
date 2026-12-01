@@ -902,7 +902,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
     remove: (name) =>
       Effect.suspend(() => {
         const found = Option.getOrUndefined(
-          Arr.findLast([...terminals.values()], (t) => t.name === name),
+          Arr.findLast([...terminals.values()], (t) => t.address === name || t.name === name),
         );
         if (found === undefined) {
           return Effect.void;

@@ -31,6 +31,7 @@ import { registerAgent, scopeFor } from "../src/registry";
 import { COMPACT_AT_TOKENS } from "../src/settings";
 import { COMPACTION_PORTS, codexPort } from "../src/compactors";
 import { isString } from "../src/schema";
+import { readStepLines } from "../src/steps";
 
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
 
@@ -171,7 +172,7 @@ const hosted = <A, E>(
     Effect.orDie,
   );
 
-const started = (harnesses: string, request: string) =>
+const started = (harnesses: string, request: string, asks?: string) =>
   Effect.gen(function* () {
     const registry = yield* Registry;
     const generation: Generation = yield* registry.load(`${fixtures}/relaunched.workflow.ts`);
@@ -180,7 +181,7 @@ const started = (harnesses: string, request: string) =>
       request,
       project: rig.projectDir,
       input: {},
-      text: { harnesses },
+      text: asks === undefined ? { harnesses } : { harnesses, asks },
       task: null,
     });
     return run.runId;
@@ -1395,21 +1396,39 @@ test("an agent ended while core's recovery is starting it again stays ended", ()
     }),
   ));
 
+const answered = (runId: string) =>
+  Effect.flatMap(Registry, (registry) =>
+    until(
+      () =>
+        registry
+          .answer({ runId, decision: "go", value: "yes", request: `${runId}-go` })
+          .pipe(Effect.result),
+      Result.isSuccess,
+    ),
+  );
+
 const lostThenExiting = (
   lives: ReadonlyArray<{ readonly ms: number | null; readonly code: number }>,
-  workingAfter: "pi" | null = null,
+  after: "pi" | "a decision" | null = null,
 ) =>
   Effect.gen(function* () {
     const core = yield* rig.startCore();
-    yield* rig.queueOutputs(workingAfter === null ? [null] : [{ verdict: "reviewed" }, null]);
+    yield* rig.queueOutputs(
+      after === null
+        ? [null]
+        : after === "pi"
+          ? [{ verdict: "reviewed" }, null]
+          : [{ verdict: "reviewed" }],
+    );
     const { runId, agent } = yield* hosted(
       Effect.gen(function* () {
         const runId = yield* started(
-          workingAfter === null ? "claude" : `claude,${workingAfter}`,
+          after === "pi" ? "claude,pi" : "claude",
           "r1",
+          after === "a decision" ? "go" : undefined,
         );
         const agent = agentName(runId, "claude", null, 1);
-        yield* idleAfterItsStep(agentName(runId, workingAfter ?? "claude", null, 1));
+        yield* idleAfterItsStep(agentName(runId, after === "pi" ? "pi" : "claude", null, 1));
         yield* recordedSession(runId, "claude");
         return { runId, agent };
       }),
@@ -1426,48 +1445,70 @@ const lostThenExiting = (
         RunRecords.use((records) => records.control(PARKED, runId)),
       ).pipe(Effect.orElseSucceed(() => null));
     const exitsAtOnce = (text: string | null) => text !== null && Str.includes("at once")(text);
-    const ended = new Set<string>();
+    const ended: Array<string> = [];
     const outcome = yield* hosted(
       Effect.gen(function* () {
         for (const life of lives) {
           const listed = yield* until(
             () => new Herdr(env()).agentList(),
             (agents) =>
-              Arr.some(agents, (one) => one.name === agent && !ended.has(one.terminalId ?? "")),
+              Arr.some(
+                agents,
+                (one) => one.name === agent && !ended.includes(one.terminalId ?? ""),
+              ),
           );
           const terminal = Arr.findFirst(
             listed,
-            (one) => one.name === agent && !ended.has(one.terminalId ?? ""),
+            (one) => one.name === agent && !ended.includes(one.terminalId ?? ""),
           ).pipe(
             Option.flatMap((one) => Option.fromNullishOr(one.terminalId)),
             Option.getOrThrow,
           );
-          ended.add(terminal);
+          ended.push(terminal);
           yield* core.exit(terminal, life.code, life.ms);
         }
-        const atLastExit = (yield* relaunches()).length;
-        yield* core.remove(agent);
+        yield* core.remove(ended.at(-1) ?? "");
         const settled = yield* until(
           () => Effect.all({ why: parked(), launches: relaunches() }),
-          ({ why, launches }) => exitsAtOnce(why) || launches.length > atLastExit,
+          ({ why, launches }) => exitsAtOnce(why) || launches.length > lives.length,
         );
-        if (workingAfter === null) {
-          return { why: settled.why, startedAfter: settled.launches.length - atLastExit };
+        if (after === null) {
+          return { why: settled.why, launches: settled.launches.length };
         }
-        const fs = yield* FileSystem.FileSystem;
-        const working = Option.getOrThrow(
-          Arr.findLast(yield* readLaunches(runId), (one) => one.operation === workingAfter),
-        );
-        yield* fs.writeFileString(working.output, '{"verdict":"reviewed"}');
         const registry = yield* Registry;
+        if (after === "pi") {
+          const fs = yield* FileSystem.FileSystem;
+          const working = Option.getOrThrow(
+            Arr.findLast(yield* readLaunches(runId), (one) => one.operation === "pi"),
+          );
+          yield* fs.writeFileString(working.output, '{"verdict":"reviewed"}');
+        } else {
+          const entries = () =>
+            hostRecords(dir(), readStepLines(`${dir()}/runs/${runId}`)).pipe(
+              Effect.map((lines) => Arr.filter(lines, (line) => line.kind === "entry").length),
+              Effect.orElseSucceed(() => 0),
+            );
+          const entered = yield* entries();
+          yield* answered(runId);
+          yield* until(entries, (now) => now > entered);
+        }
         const afterWorking = yield* until(
           () => registry.view(runId),
           (view) => ["complete", "failed", "suspended"].includes(view?.status.status ?? ""),
         );
+        const why = yield* parked();
+        const afterResume =
+          after === "a decision" && afterWorking?.status.status === "suspended"
+            ? yield* registry.resume(runId).pipe(
+                Effect.andThen(finished(runId)),
+                Effect.map((view) => view?.status.status),
+              )
+            : null;
         return {
-          why: yield* parked(),
-          startedAfter: settled.launches.length - atLastExit,
+          why,
+          launches: settled.launches.length,
           afterWorking: afterWorking?.status.status,
+          afterResume,
         };
       }),
     );
@@ -1477,12 +1518,12 @@ const lostThenExiting = (
 test("an agent that exits at once on each of 3 starts after core lost it is not started again, and its Run parks naming the last terminal's exit", () =>
   runEffect(
     Effect.gen(function* () {
-      const { agent, why, startedAfter } = yield* lostThenExiting([
+      const { agent, why, launches } = yield* lostThenExiting([
         { ms: 0, code: 11 },
         { ms: 10_000, code: 22 },
         { ms: 0, code: 33 },
       ]);
-      expect(startedAfter).toBe(0);
+      expect(launches).toBe(3);
       expect(why).toContain(agent);
       expect(why).toContain("exited at once on each of its last 3 starts");
       expect(why).toContain("exit code 33");
@@ -1492,7 +1533,7 @@ test("an agent that exits at once on each of 3 starts after core lost it is not 
 test("an agent whose Step is done and that exits at once on each of 3 starts parks its Run while another agent's Step is out", () =>
   runEffect(
     Effect.gen(function* () {
-      const { agent, why, startedAfter, afterWorking } = yield* lostThenExiting(
+      const { agent, why, launches, afterWorking } = yield* lostThenExiting(
         [
           { ms: 0, code: 11 },
           { ms: 10_000, code: 22 },
@@ -1501,7 +1542,7 @@ test("an agent whose Step is done and that exits at once on each of 3 starts par
         "pi",
       );
       expect(afterWorking).toBe("suspended");
-      expect(startedAfter).toBe(0);
+      expect(launches).toBe(3);
       expect(why).toContain(agent);
       expect(why).toContain("exited at once on each of its last 3 starts");
       expect(why).toContain("exit code 33");
@@ -1511,14 +1552,14 @@ test("an agent whose Step is done and that exits at once on each of 3 starts par
 test("a start that lives past the quick-exit window resets the count of immediate exits", () =>
   runEffect(
     Effect.gen(function* () {
-      const { why, exitsAtOnce, startedAfter } = yield* lostThenExiting([
+      const { why, exitsAtOnce, launches } = yield* lostThenExiting([
         { ms: 0, code: 1 },
         { ms: 0, code: 1 },
         { ms: 11_000, code: 1 },
         { ms: 0, code: 1 },
         { ms: 0, code: 1 },
       ]);
-      expect(startedAfter).toBe(1);
+      expect(launches).toBe(6);
       expect(exitsAtOnce(why)).toBe(false);
     }),
   ));
@@ -1526,13 +1567,69 @@ test("a start that lives past the quick-exit window resets the count of immediat
 test("an end core reports without a lifetime breaks the run of immediate exits", () =>
   runEffect(
     Effect.gen(function* () {
-      const { why, exitsAtOnce, startedAfter } = yield* lostThenExiting([
+      const { why, exitsAtOnce, launches } = yield* lostThenExiting([
         { ms: 0, code: 1 },
         { ms: 0, code: 1 },
         { ms: null, code: 1 },
         { ms: 0, code: 1 },
       ]);
-      expect(startedAfter).toBe(1);
+      expect(launches).toBe(5);
       expect(exitsAtOnce(why)).toBe(false);
+    }),
+  ));
+
+test("a Run waiting on a decision when its agent exits at once on each of 3 starts stays parked once answered", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { agent, why, launches, afterWorking, afterResume } = yield* lostThenExiting(
+        [
+          { ms: 0, code: 11 },
+          { ms: 0, code: 22 },
+          { ms: 0, code: 33 },
+        ],
+        "a decision",
+      );
+      expect(launches).toBe(3);
+      expect(afterWorking).toBe("suspended");
+      expect(afterResume).toBe("complete");
+      expect(why).toContain(agent);
+      expect(why).toContain("exit code 33");
+    }),
+  ));
+
+test("a Run that completes stops keeping its relaunched agent's ends", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      yield* rig.queueOutputs([{ verdict: "reviewed" }]);
+      const { runId, agent } = yield* hosted(
+        Effect.gen(function* () {
+          const runId = yield* started("claude", "r1", "go");
+          const agent = agentName(runId, "claude", null, 1);
+          yield* idleAfterItsStep(agent);
+          yield* recordedSession(runId, "claude");
+          return { runId, agent };
+        }),
+      );
+      yield* core.lose;
+      const end = yield* hosted(
+        Effect.gen(function* () {
+          const listed = yield* until(
+            () => new Herdr(env()).agentList(),
+            (agents) => Arr.some(agents, (one) => one.name === agent),
+          );
+          const terminal = Option.getOrThrow(
+            Arr.findFirst(listed, (one) => one.name === agent).pipe(
+              Option.flatMap((one) => Option.fromNullishOr(one.terminalId)),
+            ),
+          );
+          yield* answered(runId);
+          yield* finished(runId);
+          yield* core.exit(terminal, 19, 0);
+          yield* core.remove(terminal);
+          return yield* new Herdr(env()).terminalEnd(agent, terminal);
+        }),
+      );
+      expect(end).toBeNull();
     }),
   ));

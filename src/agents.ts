@@ -454,6 +454,8 @@ export interface AgentsApi {
   }) => Effect.Effect<Steered | null, AgentParked>;
   readonly halt: (runId: string, why?: string) => Effect.Effect<Halted>;
   readonly account: (runId: string, heal: boolean) => Effect.Effect<void>;
+  readonly refusal: (runId: string) => Effect.Effect<string | null>;
+  readonly forgetRecovery: (runId: string) => Effect.Effect<void>;
   readonly collectedDuring: <A, E, R>(
     launched: Launched,
     waiting: Effect.Effect<A, E, R>,
@@ -2963,7 +2965,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           yield* Deferred.await(back);
           return yield* launch(ask, false, note);
         }
-        yield* stillRefused(ask, null);
+        yield* stillRefused(ask);
         if (alive) {
           yield* stepGoneOut(agent);
         }
@@ -4125,16 +4127,34 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         .pipe(withRecoveryGate(runId)),
     );
 
-  const stillRefused = (ask: Pick<AgentAsk, "runId" | "operation">, agent: string | null) =>
+  const refusal = (runId: string) =>
     Effect.gen(function* () {
-      for (const [refusedAgent, refused] of refusedStarts) {
-        if (refused.runId !== ask.runId || (agent !== null && agent !== refusedAgent)) {
+      for (const [agent, refused] of refusedStarts) {
+        if (refused.runId !== runId) {
           continue;
         }
-        refusedStarts.delete(refusedAgent);
-        yield* setStarted(ask.runId, refusedAgent, null);
-        return yield* new AgentParked({ operation: ask.operation, reason: refused.reason });
+        yield* setStarted(runId, agent, null);
+        return refused.reason;
       }
+      return null;
+    });
+
+  const stillRefused = (ask: Pick<AgentAsk, "runId" | "operation">) =>
+    Effect.flatMap(refusal(ask.runId), (reason) =>
+      reason === null
+        ? Effect.void
+        : Effect.fail(new AgentParked({ operation: ask.operation, reason })),
+    );
+
+  const forgetRecovery = (runId: string) =>
+    Effect.gen(function* () {
+      const agents = new Set(Arr.map(yield* launchesOf(runId), (one) => one.agent));
+      for (const name of agents) {
+        relaunched.delete(name);
+        refusedStarts.delete(name);
+        yield* host.herdr.untrackEnds(name);
+      }
+      return agents;
     });
 
   const uncertainStep = (ask: AgentAsk, agent: string) =>
@@ -4210,7 +4230,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           return false;
         }
         const agent = yield* nameFor(ask);
-        yield* stillRefused(ask, null);
+        yield* stillRefused(ask);
         const lost = yield* lostServer(compactionDeps(host, ask.runId), agent);
         if (onlyDeadServer && lost === null) {
           return false;
@@ -4516,12 +4536,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       Effect.gen(function* () {
         const stopped: Array<string> = [];
         const left: Array<string> = [];
-        const launchedBefore = new Set(Arr.map(yield* launchesOf(runId), (one) => one.agent));
-        for (const name of launchedBefore) {
-          relaunched.delete(name);
-          refusedStarts.delete(name);
-          yield* host.herdr.untrackEnds(name);
-        }
+        const launchedBefore = yield* forgetRecovery(runId);
         const found = yield* serversOfRun(host.env.stateDir, `${dirFor(runId)}/agents.log`).pipe(
           Effect.catch((cause) =>
             Effect.succeed({
@@ -5028,12 +5043,14 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           }
         }).pipe(Effect.ignore),
       ),
+    refusal: (runId) => under(refusal(runId)),
+    forgetRecovery: (runId) => under(forgetRecovery(runId)).pipe(Effect.asVoid, Effect.ignore),
     collect: (...args: Parameters<typeof collect>) =>
       Effect.tap(collect(...args), (text) =>
         text === null
           ? Effect.void
           : under(RunRecords.use((records) => records.touch(args[0].runId))).pipe(
-              Effect.andThen(under(stillRefused(args[0], null))),
+              Effect.andThen(under(stillRefused(args[0]))),
             ),
       ),
     peekOutput: (launched) =>
