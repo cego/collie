@@ -61,6 +61,7 @@ import {
   wasOrdered,
 } from "./launches";
 import type { AgentSession } from "./launches";
+import { ownerOf } from "./agent-leftovers";
 import { CurrentStep } from "./steps";
 import type { At } from "./steps";
 import { takeStepNotes } from "./step-steering";
@@ -2596,6 +2597,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     const byRole = config.role_tools === "role";
     const roleTools = byRole ? ROLE_TOOLS.get(ask.role) : undefined;
     const command = host.self ?? selfCommand();
+    const owner = ownerOf(host.env.raw, { stateDir: host.env.stateDir, run: ask.runId, agent });
     const runEnv = {
       COLLIE_ROOT: host.env.pluginRoot,
       COLLIE_STATE_DIR: host.env.stateDir,
@@ -2603,6 +2605,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       COLLIE_CWD: ask.cwd,
       COLLIE_RUN: ask.runId,
       COLLIE_AGENT: agent,
+      ...owner,
     };
     const roleEnv = roleTools === undefined ? runEnv : { ...runEnv, COLLIE_TOOLS_ROLE: ask.role };
     const submits = (ask.outputSubmit ?? config.output_submit) === "tool";
@@ -2748,6 +2751,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               ...adapter.env,
               ...mcp.env,
               ...(yield* envValues(profile.env ?? {}, host.env.home)),
+              ...owner,
             },
             labels,
           })

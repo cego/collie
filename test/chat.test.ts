@@ -447,13 +447,13 @@ test.each(["all", "role"])(
     ),
 );
 
-test("chat on Claude Code starts as collie-chat with a 400000 auto-compact window when none is set", () =>
+test("chat on Claude Code starts as collie-chat with a 300000 auto-compact window when none is set", () =>
   runEffect(
     Effect.gen(function* () {
       const chat = yield* launchedChat({});
       expect(chat.ensured.kind).toBe("launched");
       expect(chat.name).toBe("collie-chat");
-      expect(chat.args.slice(-2)).toEqual(["--autocompact", "400000"]);
+      expect(chat.args.slice(-2)).toEqual(["--autocompact", "300000"]);
     }),
   ));
 
