@@ -725,7 +725,8 @@ the parked Run's own agents and resume it. While it runs the line reads
 `Parked: output-absent · being healed by run-1a2b3c4d` and nobody is notified; you hear once,
 `run-healed` when it got the Run moving, or `needs-you` with its diagnosis, what it tried and
 why a person is needed when it could not. A Run with a Decision, Hold or Stop, a cause only a
-person can act on such as a missing login, and a Heal's own park go to you at once.
+person can act on such as a missing login, a Heal's own park, and an implement Run on the
+Slice path go to you at once.
 `collie settings set recovery.heal false` sends every such park to you at once. A card keeps its latest two recovery actions, and the record's
 **recovery** section keeps the latest 20, including after the Run moves on. A park that needs
 you is notified once per cause. You can turn automatic resume off with
@@ -3367,6 +3368,15 @@ builds everything on one agent; `ticket` gives each ticket after the first an ag
 own and delivery another; `round` also gives each review-fix round a fresh fixer. A Run
 keeps the value it started with. See
 [Which agent does a Run's work](#which-agent-does-a-runs-work).
+
+`slice_path` says whether an implement Run takes the Slice path, where each Slice is built
+by an agent of its own and handed back until it passes: `off`, the default, or `on`. Under
+`on`, a `plan` Run skips its Grill and Second opinion
+([`plan`](workflows.md#plan)). An implement Run under `on` builds a plan
+directory a Slice at a time ([`implement`](workflows.md#implement)). A Run keeps the value it started
+with, recorded as the feature `slices`; `collie run metrics` prints it as
+`path: slices` or `path: classic`. See
+[ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md).
 
 `output_submit` says how an agent hands in its Output: `file`, the default, or `tool`, which
 also offers it the `collie_submit` tool. See

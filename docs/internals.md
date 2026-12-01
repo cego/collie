@@ -389,8 +389,9 @@ A Fallback mid-work builds its successor's hand-over in `src/hand-over.ts`, in t
 `<operation>.fallback-<n>.hand-over`. The host's side:
 
 - `agents.handOver` reads the Intent, the plan revision (`planRevision`: a sha256 over every
-  file's path and content under the plan directory) and the checkout (`AgentHost.checkout`,
-  `git status` through `treeOf` by default);
+  file's path and content under the plan directory), the checkout (`AgentHost.checkout`,
+  `git status` through `treeOf` by default) and the Task notes (`taskNotes`: human comments
+  and decisions posted after the Run's pin);
 - `agentWork` adds the journal, the base and the Run's Checks from `host.evidence` and
   `host.approved`, and the pending questions from `host.asked`.
 
@@ -399,7 +400,9 @@ the plan directory, the ticket's criteria, the last Output's answers to them, th
 Checks, the ledger's findings, the builder's last Output, and for a fix the head its findings
 were reviewed at (`reviewed`), which the record renders as a `git diff` starting point. `buildHandOver` keeps only what
 that Output said under `decisions`, `rejected` and `next_action`. Each record is appended to
-the Run's `hand-overs.jsonl` journal, its revision one past the last.
+the Run's `hand-overs.jsonl` journal, its revision one past the last. With `slice: true` the
+record also keeps `accepted` and every Check, and `renderSliceHandOver` renders only the
+ticket, the accepted Slices, the Checks, the checkout and the Task notes.
 
 At launch, inside `<operation>.fallback-<n>.launch`, `atDispatch` compares the record's head,
 plan revision and whether it has uncommitted work with `agents.atCheckout`. If any changed,

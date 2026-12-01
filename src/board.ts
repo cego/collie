@@ -90,6 +90,7 @@ import {
   forgeOfRef,
   readyToRelease,
   ENDED_AGENT,
+  LANDED_STATES,
   sortBoard,
 } from "./board-model";
 import type {
@@ -117,7 +118,6 @@ export interface PendingChoice {
   items: ReadonlyArray<PickItem>;
 }
 
-export const LANDED_STATES: ReadonlySet<MrState> = new Set(["merged", "on-stage", "in-prod"]);
 const DEPLOYED = { "on-stage": " On stage.", "in-prod": " In production." } as const;
 
 const finishedAt = Effect.fn("Board.finishedAt")(function* (run: RunFacts) {

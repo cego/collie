@@ -1809,6 +1809,8 @@ how many passed, failed or were unstable and how many Collie ran itself, how man
 landed (each ticket once, by its name), how much rework (review rounds past the first, and
 halts), and the largest context sample any of its agents reported. Plus the outcome it is
 being held to, what the evidence gate found missing, and the obstacle where there is one.
+`path` is `slices` for an implement Run started under `slice_path: on`, and `classic`
+otherwise.
 
 `usage` is the Run's token ledger, read from each agent's own harness records — Claude's
 transcript and its sub-agents' beside it, Codex's thread events, Pi's session, and what
@@ -1867,6 +1869,11 @@ finished Runs and after a host restart.
 - **Planted regressions.** `--plant <case>=<file>:<line>` names a regression planted in
   that case. A Run caught it where one of its own reviewers raised a finding at that file
   and line.
+- **The Run that started it.** A Run started by another, as `plan` starts `implement`,
+  counts that Run's tokens as its own, so planning is in the cost on both sides.
+
+Each Run is given with its `path`: `slices` where it was built on the Slice path, else
+`classic`.
 
 Each Run's `figures`:
 
@@ -1875,6 +1882,8 @@ Each Run's `figures`:
 | `<phase>.<category>`      | Tokens per category (`output`, `cacheRead`, `cacheCreation`, `input`, `reasoning`) for each phase: `startup` (each session's first request), `work` (the rest), `recovery` (as `recovery` above) and their `total`; a phase with no requests is `0`, or `null` where the `total` is. |
 | `sessions`, `compactions` | Agent sessions, and the compactions in them.                                                                                                                                                                                                                                         |
 | `peakContext`             | The most any one request was sent.                                                                                                                                                                                                                                                   |
+| `zeroTouch`               | 1 where the Run's merge request is open or merged, its CI passed at its head, and nobody intervened; else 0. `null` where the merge request's state was never read.                                                                                                                  |
+| `merged`                  | 1 where the Run's merge request merged; 0 where it has none or it did not; `null` where its state was never read.                                                                                                                                                                    |
 | `accepted`                | 1 where the Run's final review by its own reviewers carried nothing blocking and every required Check passed on its final tree; else 0. No merge request is needed, so a trial in a checkout with no forge is judged the same.                                                       |
 | `checksPassed`            | 1 where every required Check passed on the Run's final tree, 0 where one did not, `null` where the Run never finished.                                                                                                                                                               |
 | `defectsFound`            | Blocking findings the Run's own reviewers raised, each counted once however many rounds it stood. Findings the builder reported are not counted.                                                                                                                                     |
@@ -1885,13 +1894,15 @@ Each Run's `figures`:
 | `wallMs`                  | From the Run's start to its finish; `null` where it has not finished.                                                                                                                                                                                                                |
 
 Each set adds its Runs' figures up (`peakContext` is the largest), and gives each token
-figure per accepted change: the figure divided by the set's accepted Runs. A set with none
-says `"no accepted change"` and gives no per-change figure. A figure unavailable for any
+figure per accepted change and per merged merge request: the figure divided by the set's
+accepted, or merged, Runs. A set with none says `"no accepted change"` or
+`"no merged change"` and gives no such figure. The human output says
+`zero-touch <a>/<b>`: the set's zero-touch Runs of all of them. A figure unavailable for any
 Run is unavailable for its case and its set, never counted as `0`.
 
 Each case's `direction` says whether the `--against` set is `"no worse"` or `"worse"` than
 the `--compare` set, on the medians, for the measures whose better direction does not
-depend on what changed: `accepted`, `checksPassed` and `plantedCaught` (more is better),
+depend on what changed: `zeroTouch`, `merged`, `accepted`, `checksPassed` and `plantedCaught` (more is better),
 and `escapedDefects`, `reopenedFindings` and `interventions` (fewer is better). Where
 either side is unavailable it says `"unavailable"`. `defectsFound` has no direction: fewer
 may mean a better builder or a weaker reviewer, so a decision rule that reads it names its

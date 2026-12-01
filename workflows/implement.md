@@ -433,6 +433,59 @@ the change. Collie hands it the checkout, the journal, the findings and the ques
 only you know goes in your Output for it: `decisions` it should keep, `rejected` approaches
 and why, and your `next_action`.
 
+## slice
+
+You build one Slice of this work: {{ticket.file}} — {{ticket.title}}, in
+`{{inputs.plan}}/issues/{{ticket.file}}`. `{{inputs.plan}}/SPEC.md` is the spec. The Slices
+before it are built and accepted on this branch: build this one, and do not redo theirs.
+
+{{conflict}}
+
+Its acceptance criteria:
+
+{{criteria}}
+
+Where the list of verifications at the top says no check is named, name them before you
+change anything: the commands that prove work in this repository, from what it says
+proves its work — `package.json` scripts, a Makefile, the CI config — each with
+`collie run intent verification {{run.id}} --name <name> [--cwd <dir>] -- <command>`.
+
+This checkout is on the branch this Run builds: never create or switch a branch. Install
+the project's dependencies before you run its tests for the first time. Build it test first,
+with {{skill:tdd}}, and run what you touched through `collie verify -- <command>`.
+
+A `collie verify` you started in the background is reported to you when it ends,
+so you may end your turn waiting on it. Never end a turn waiting on any other
+background job.
+
+Fix whatever you meet on the way, whether or not this ticket names it, including a check
+that already failed before this branch: the Slice is accepted only when every check above
+passes on the head you pushed, and nobody else is coming to fix it. Where the spec does not
+settle something, decide, carry on, and record the assumption under `assumed` in your
+Output{{deciding}}.
+
+Commit to this branch, then push: `collie run publish {{run.id}} --push-only --skip-ci --request-id <request>`.
+On a text refusal, reword your own unpushed commits and retry with a new request id.
+
+Then write your Output: `changed` in one line, `fixed_on_the_way`, `assumed`, and the
+`head` you pushed.
+
+## slice.fix
+
+Round {{round}} of {{ticket.file}}. Collie checked the head you pushed, and the Slice is not
+accepted yet:
+
+{{failures}}
+
+Fix each one, whatever its cause, including a check that already failed before this
+branch: none of them is someone else's to fix. Run what you touched through
+`collie verify -- <command>`, commit, and push with
+`collie run publish {{run.id}} --push-only --skip-ci --request-id <request>`. A round that
+changes nothing a failure points at stops the Run for the human.
+
+Then write your Output as before: `changed`, `fixed_on_the_way`, `assumed` and the
+`head` you pushed.
+
 ## review.pipeline
 
 A pipeline on this change's final head is not yours to require: the Merge request step
