@@ -3326,8 +3326,7 @@ quiet agent is nudged.
 
 `idle_close_ms` is the idle threshold for a finished Run's agent, counted from the Run's
 finish where it went idle before it. An hour by default; 0 disables idle cleanup.
-[Cleanup](#cleanup) also requires proof that nobody is viewing or typing into the
-terminal. Core cannot provide that proof, so these agents are currently kept.
+A message you type into a Claude agent restarts its idle time.
 
 `memory_hold` ("Hold new work below free memory") is the percent of this Machine's total
 memory under which it is [Short of memory](#short-of-memory). 10 by default; 0 means never,
@@ -4174,10 +4173,11 @@ every ten minutes, whether or not a pane is open. A sweep removes:
 - **Tasks**, 30 days after their last Run ended, with every one of their Runs, once nothing
   — an agent, a checkout, another Run — needs them.
 
-Finished Runs' idle agents are also judged against `idle_close_ms`, but closing one
-requires proof that nobody is viewing or typing into its terminal. Core cannot provide
-that proof, so they are kept and `collie cleanup` reports the reason. Queued Deliveries,
-open questions and recorded human messages also keep an agent. A different terminal
+Finished Runs' idle agents are closed once idle for `idle_close_ms`. A Run with a
+Disposition counts as finished. A message you type into a Claude agent restarts its idle
+time, and `collie cleanup` says so. Queued Deliveries and open questions also keep an agent.
+An agent named after its Operation closes once its Output is accepted and its Run starts
+another agent, unless you typed into it. A different terminal
 under the same name is never treated as the recorded Incarnation. Use an explicit
 **Stop** to end a Run's agents when you are finished with them. A closed agent stays
 closed; later steering offers the Run's Follow-up

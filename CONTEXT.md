@@ -599,8 +599,7 @@ that is how its steps ended. Derived from the delivery ledger and core's agent s
 nothing records it. Its card is in Working while that agent works and in Needs you while
 it is blocked, then stands on its own facts again. Steering reaches a finished Run's
 agents for as long as one is alive; a gone pane is the Follow-up Run's job (ADR-0041).
-**Cleanup** keeps a finished Run's idle agent while core cannot prove nobody is viewing or
-typing into it, so a Run can be Reopened until a Stop ends its agents.
+A Run can be Reopened until **Cleanup** closes its idle agents, or a Stop ends them.
 
 **Landed** — What a Task's work has done once everything it owes is settled and none of its
 Runs is still going. A Task owes each merge request its Runs carry, and a branch with none.
@@ -737,12 +736,15 @@ SIGKILL included, because a check's result is thrown away
 
 Apart from that order, Cleanup judges a finished Run's idle agents after `idle_close_ms`
 (an hour by default; 0 never), counted from the Run's finish if they went idle before then.
-Closing one also requires proof that nobody is viewing or typing into it. Core does not
-provide that proof, so idle cleanup keeps these agents and reports why. Queued Deliveries,
-open questions and recorded human messages also keep an agent. An explicit Stop still
+A Run with a Disposition counts as finished here. Core cannot say who views a pane, and that
+keeps no agent. A person's message typed into a Claude agent, seen by its UserPromptSubmit
+hook, restarts its idle time. Queued Deliveries and open questions also keep an agent. An explicit Stop still
 ends a Run's agents. Recovery of a lost core terminal resumes its recorded harness session.
 A closed agent stays closed: a steer to it is refused, and the Run's Follow-up is offered.
 A live Run's agents are not closed idle (ADR-draft-a-finished-runs-idle-agent-is-closed).
+An agent named after its Operation closes once its Output is accepted and its Run starts
+another agent, unless a person typed into it. A Run's last agent is left to the idle close,
+and an agent a Workflow names keeps its conversation until its Run ends.
 
 **Renovate Run** — One execution of the `renovate` Workflow: one repository, from claiming
 it in Helle to checking it off in Linear. Its Worktree is detached and roams — it holds no

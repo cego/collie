@@ -1817,6 +1817,15 @@ export const externalSubmits = Effect.fn("Compactors.externalSubmits")(function*
   );
 });
 
+// WARNING: Claude's UserPromptSubmit hook is the only witness; 0 is "no person typed into it that Collie can see".
+export const lastTyped = Effect.fn("Compactors.lastTyped")(function* (
+  stateDir: string,
+  agent: string,
+) {
+  const path = yield* Path.Path;
+  return Arr.reduce(yield* externalSubmits(path.join(stateDir, CONTROL_DIR, agent)), 0, Math.max);
+});
+
 export const submittedDelivery = Effect.fn("Compactors.submittedDelivery")(function* (
   dir: string,
   delivery: string,
