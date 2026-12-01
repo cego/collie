@@ -616,12 +616,16 @@ const hostLogEnd = Config.String("COLLIE_STATE_DIR").pipe(
   Effect.orElseSucceed(() => noLog),
 );
 
-export const until = <A, E, R>(read: () => Effect.Effect<A, E, R>, wanted: (value: A) => boolean) =>
+export const until = <A, E, R>(
+  read: () => Effect.Effect<A, E, R>,
+  wanted: (value: A) => boolean,
+  stateDir?: string,
+) =>
   Effect.suspend(read).pipe(
     Effect.filterOrFail(wanted, (value) => new NotYet(value)),
     Effect.retry({ times: 1000, schedule: Schedule.spaced("20 millis") }),
     Effect.catch((last) =>
-      Effect.flatMap(hostLogEnd, (log) =>
+      Effect.flatMap(stateDir === undefined ? hostLogEnd : hostLogTail(stateDir), (log) =>
         Effect.die(
           new Error(
             Arr.join(

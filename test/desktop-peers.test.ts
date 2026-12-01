@@ -119,6 +119,7 @@ test("a link upgrade replaces the far host even while Local is a development che
           yield* until(
             () => ownerOf(second.world.state),
             (owner) => owner !== null && owner.pid !== before?.pid,
+            second.world.state,
           );
           yield* until(
             () => first.cli(["--machine", "second", "board"]),
