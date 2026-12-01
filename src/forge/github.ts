@@ -1503,6 +1503,7 @@ function productionListed(ref: MrRef, cwd: string) {
       return null;
     }
     const repo = `repos/${mrPath(ref)}`;
+    const names = new Set<string>();
     for (let page = 1; ; page++) {
       const named = yield* rest(
         EnvironmentPage,
@@ -1512,12 +1513,18 @@ function productionListed(ref: MrRef, cwd: string) {
       if (!named.ok) {
         return null;
       }
-      if (Arr.some(named.value.environments, ({ name }) => tierOf(name, false) === "production")) {
-        return true;
+      for (const { name } of named.value.environments) {
+        if (tierOf(name, false) === "production") {
+          return true;
+        }
+        names.add(name);
       }
       if (named.value.environments.length < 100) {
         break;
       }
+    }
+    if (names.size === 0) {
+      return false;
     }
     const listed = yield* pagesAs(Deployment, LOGIN, cwd, `${repo}/deployments`);
     if (!listed.ok) {
@@ -1525,7 +1532,7 @@ function productionListed(ref: MrRef, cwd: string) {
     }
     return Arr.some(
       listed.value,
-      (one) => tierOf(one.environment, one.production_environment === true) === "production",
+      (one) => names.has(one.environment) && one.production_environment === true,
     );
   });
   return returned;

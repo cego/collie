@@ -1619,6 +1619,26 @@ test("GitLab pipeline reads refuse an unknown host's environment token without a
   );
 });
 
+test("GitHub lists no production environment where only a removed one has deployments", () => {
+  const listed = (removed: boolean) => {
+    const fake = fakeForge(
+      "github",
+      model("github", {
+        environments: [{ name: "production", tier: "production", deployed: MERGED, removed }],
+      }),
+    );
+    return FORGES.github
+      .productionListed(ref("github"), "/w", fake.run)
+      .pipe(Effect.provide(fake.layer));
+  };
+  return runEffect(
+    Effect.gen(function* () {
+      expect(yield* listed(true)).toBe(false);
+      expect(yield* listed(false)).toBe(true);
+    }),
+  );
+});
+
 test("GitHub finds production beyond a full page of newer deployments over HTTP", () => {
   const fake = fakeForge(
     "github",
