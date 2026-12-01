@@ -32,6 +32,7 @@ import { MachineUsage } from "./usage";
 import { MachineCatalogue } from "./settings-agents";
 import { MachineConnections } from "./connections";
 import { SlackChannel } from "../../../src/slack";
+import { ProjectRef } from "../../../src/project";
 import { keepOwn, OwnReading } from "./machine-own";
 import {
   BoardMessage,
@@ -42,9 +43,11 @@ import {
   RunDetail,
   RunFile,
   RunRevision,
+  Startable,
   sortBoard,
   TaskView,
 } from "../../../src/board-model";
+import type { ProjectView } from "../../../src/board-model";
 import { HostDefinitions } from "../../../src/definitions-model";
 import { PeerView } from "../../../src/peers-model";
 import { ComputerStores, SetupChoice } from "./standing-setup";
@@ -66,6 +69,15 @@ export type MachineMessage = typeof MachineMessage.Type;
 
 export const NotLive = Schema.Literals(["unreachable", "sso", "no-collie", "update-desktop"]);
 export type NotLive = typeof NotLive.Type;
+
+export const QUEUE_KIND = "create_task";
+
+// WARNING: a host older than queued Tasks takes no create_task, so its refusal is about its build, not the request.
+export const queueRefusal = (reason: string) =>
+  Str.includes(`"${QUEUE_KIND}"`)(reason) && Str.includes("not a kind Collie takes")(reason);
+
+export const queueUnsupported = (machine: string) =>
+  `${machine}'s Collie is older than this Desktop: it cannot queue a Task. Update Collie on ${machine}, then ask again.`;
 
 export const NOT_LIVE: Record<NotLive, { icon: string; title: (name: string) => string }> = {
   unreachable: { icon: "i-lucide-unplug", title: (name) => `${name} is out of reach` },
@@ -271,6 +283,30 @@ export const DesktopAction = Schema.Union([
     offer: Schema.String,
     input: Schema.Record(Schema.String, Schema.Json),
   }),
+  // WARNING: a Project is named on the Machine the action reaches, which owns it.
+  Schema.TaggedStruct("ProjectCreate", { name: Schema.String }),
+  Schema.TaggedStruct("ProjectStar", { project: Schema.String }),
+  Schema.TaggedStruct("ProjectUnstar", { project: Schema.String }),
+  Schema.TaggedStruct("ProjectArchive", { project: Schema.String }),
+  Schema.TaggedStruct("ProjectRestore", { project: Schema.String }),
+  Schema.TaggedStruct("TaskFile", {
+    filings: Schema.Array(
+      Schema.Struct({
+        task: Schema.String,
+        // WARNING: the destination is qualified, because the Project it names may belong to another Machine.
+        project: Schema.optionalKey(ProjectRef),
+        expected: Schema.optionalKey(Schema.Finite),
+      }),
+    ),
+  }),
+  // WARNING: a start names the Workflow and the checkout apart from the Task it gives its first Run.
+  Schema.TaggedStruct("Start", {
+    workflow: Schema.String,
+    task: Schema.String,
+    input: Schema.Record(Schema.String, Schema.String),
+  }),
+  Schema.TaggedStruct("TaskFollow", { task: Schema.String }),
+  Schema.TaggedStruct("TaskUnfollow", { task: Schema.String }),
 ]);
 export type DesktopAction = typeof DesktopAction.Type;
 
@@ -411,6 +447,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("definitions", {
     payload: { installation: Schema.String },
     success: HostDefinitions,
+    error: ActionFailed,
+  }),
+  Rpc.make("workflows", {
+    payload: { installation: Schema.String, project: Schema.String },
+    success: Schema.Array(Startable),
     error: ActionFailed,
   }),
   Rpc.make("updates", { success: DesktopUpdates, stream: true }),
@@ -686,6 +727,8 @@ export interface FlockMachine {
   readonly machine: Machine;
   readonly herds: ReadonlyArray<Herd>;
   readonly tasks: ReadonlyMap<string, TaskView>;
+  // WARNING: empty for a host older than Projects, which sends none.
+  readonly projects: ReadonlyArray<ProjectView>;
   readonly asOf: number | null;
   readonly build: string | null;
   readonly development: string | null;
@@ -823,6 +866,7 @@ export const applyItem = (flock: Flock, item: FlockItem) => {
       machine,
       herds,
       tasks: new Map(Arr.map(tasks, (task) => [task.id, task])),
+      projects: [],
       asOf: at,
       build: item.build ?? null,
       development: item.development ?? null,
@@ -864,6 +908,12 @@ export const applyItem = (flock: Flock, item: FlockItem) => {
     tasks.delete(message.id);
   }
   const herds = message._tag === "Snapshot" ? message.herds : (known?.herds ?? []);
+  const projects =
+    message._tag === "Snapshot"
+      ? (message.projects ?? [])
+      : message._tag === "Projects"
+        ? message.projects
+        : (known?.projects ?? []);
   const build = message._tag === "Snapshot" ? message.build : (known?.build ?? null);
   const development =
     message._tag === "Snapshot" ? (message.development ?? null) : (known?.development ?? null);
@@ -878,6 +928,7 @@ export const applyItem = (flock: Flock, item: FlockItem) => {
       machine,
       herds,
       tasks,
+      projects,
       asOf: null,
       build,
       development,

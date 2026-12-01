@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
-import { Effect, FileSystem, Schema, flow, Result } from "effect";
+import { Effect, FileSystem, Schema, Semaphore, flow, Result } from "effect";
 import { FrontDoor, RequestConflict, Where } from "./board-model";
 import { voiceOf } from "./proposals";
 import type { Voice } from "./proposals";
@@ -37,6 +37,8 @@ export const AuditLine = Schema.Struct({
   reason: Schema.optionalKey(Schema.String),
   asked: Schema.optionalKey(Schema.Json),
   result: Schema.Json,
+  // WARNING: a request that has not finished with its answer keeps it, so a retry asks only what is left.
+  unfinal: Schema.optionalKey(Schema.Boolean),
 });
 export type AuditLine = typeof AuditLine.Type;
 
@@ -145,6 +147,7 @@ export const recordAudit = Effect.fn("Audit.record")(function* <A, I extends Sch
     readonly result: Schema.Codec<A, I>;
     readonly value: A;
     readonly requested?: string | undefined;
+    readonly unfinal?: boolean | undefined;
   },
 ) {
   const written: AuditLine = {
@@ -164,13 +167,15 @@ export const recordAudit = Effect.fn("Audit.record")(function* <A, I extends Sch
   if (line.requested !== undefined) {
     full = { ...full, requested: line.requested };
   }
+  if (line.unfinal === true) {
+    full = { ...full, unfinal: true };
+  }
   yield* ofRun(runDir)
     ? appendRunJournal(runJournal(runDir, AUDIT_FILE), AuditJson, full)
     : appendJournal(fileOf(runDir), AuditJson, full);
 });
 
-// WARNING: two copies of one request arriving together can both act; a lock per Run would prevent it.
-export const once = Effect.fn("Audit.once")(function* <A, I extends Schema.Json, E, R>(
+const recorded = Effect.fn("Audit.recorded")(function* <A, I extends Schema.Json, E, R>(
   runDir: string,
   line: Voice & {
     readonly operation: string;
@@ -181,12 +186,17 @@ export const once = Effect.fn("Audit.once")(function* <A, I extends Schema.Json,
     readonly reason?: string | undefined;
     readonly asked?: Schema.Json | undefined;
     readonly result: Schema.Codec<A, I>;
+    // WARNING: an answer that is not final is kept only for a line that says how to carry on with it.
+    readonly settles?: (value: A) => boolean | undefined;
+    readonly more?: ((kept: A) => Effect.Effect<A, E, R>) | undefined;
   },
   act: Effect.Effect<A, E, R>,
 ) {
   const prior = Option.getOrUndefined(
-    Arr.findFirst(yield* readAudit(runDir), (one) => one.request === line.request),
+    Arr.findLast(yield* readAudit(runDir), (one) => one.request === line.request),
   );
+  const requested = yield* nowIso;
+  let value: A;
   if (prior !== undefined) {
     if (prior.operation !== line.operation) {
       return yield* new RequestConflict({
@@ -200,10 +210,57 @@ export const once = Effect.fn("Audit.once")(function* <A, I extends Schema.Json,
         reason: `request "${line.request}" already asked ${line.operation} for something else`,
       });
     }
-    return yield* Schema.decodeUnknownEffect(line.result)(prior.result).pipe(Effect.orDie);
+    const kept = yield* Schema.decodeUnknownEffect(line.result)(prior.result).pipe(Effect.orDie);
+    if (prior.unfinal !== true || line.more === undefined) {
+      return kept;
+    }
+    value = yield* line.more(kept);
+  } else {
+    value = yield* act;
   }
-  const requested = yield* nowIso;
-  const value = yield* act;
-  yield* recordAudit(runDir, { ...line, value, requested }).pipe(Effect.orDie);
+  const settled = line.settles === undefined || line.settles(value);
+  if (!settled && line.more === undefined) {
+    return value;
+  }
+  yield* recordAudit(runDir, { ...line, value, requested, unfinal: !settled }).pipe(Effect.orDie);
   return value;
+});
+
+// WARNING: only the host acts on a request, so a claim held in this process keeps out every copy, and leaves no file behind.
+const claims = new Map<string, { readonly claim: Semaphore.Semaphore; holders: number }>();
+
+// WARNING: the claim is taken before the audit is read, so copies of one request arriving together act once.
+export const once = Effect.fn("Audit.once")(function* <A, I extends Schema.Json, E, R>(
+  runDir: string,
+  line: Voice & {
+    readonly operation: string;
+    readonly request: string;
+    readonly origin: FrontDoor;
+    readonly from?: Where | undefined;
+    readonly schedule?: ScheduledBy | undefined;
+    readonly reason?: string | undefined;
+    readonly asked?: Schema.Json | undefined;
+    readonly result: Schema.Codec<A, I>;
+    readonly settles?: (value: A) => boolean | undefined;
+    readonly more?: ((kept: A) => Effect.Effect<A, E, R>) | undefined;
+  },
+  act: Effect.Effect<A, E, R>,
+) {
+  const key = `${runDir}\n${line.request}`;
+  return yield* Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const held = claims.get(key) ?? { claim: Semaphore.makeUnsafe(1), holders: 0 };
+      held.holders++;
+      claims.set(key, held);
+      return held;
+    }),
+    (held) => held.claim.withPermits(1)(Effect.suspend(() => recorded(runDir, line, act))),
+    (held) =>
+      Effect.sync(() => {
+        held.holders--;
+        if (held.holders === 0) {
+          claims.delete(key);
+        }
+      }),
+  );
 });

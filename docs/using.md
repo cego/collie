@@ -653,10 +653,32 @@ matches a checkout runs there; one that matches none is cloned, as before.
 It is an application ([ADR-0005](adr/0005-collie-tab-is-an-application.md)), and it is a
 **board of Tasks, not a table of Runs**
 ([ADR-0013](adr/0013-the-board-is-cards-of-tasks.md)): one card per
-[Task](../CONTEXT.md), whatever Runs that Task took. A header sentence, then five sections:
-**Needs you**, **Ready to ship**, **Waiting on you**, **Working**, and **Finished**. A decision beats liveness, liveness beats history, and history is
+[Task](../CONTEXT.md), whatever Runs that Task took. A header sentence, then six sections:
+**Needs you**, **Ready to ship**, **Waiting on you**, **Working**, **Queued** (a Task queued
+from one instruction before any Run exists), and **Finished**. A decision beats liveness, liveness beats history, and history is
 split by whether the work **landed**. The order is the board model's own, and the text
 board and chat's `collie_herd` list the sections the same way.
+
+A **Queued** card is a Task with no Run yet: its name opens the instruction exactly as it
+was given, with the Workflows its **Checkout** can start — `projects-root`
+unless you name a path or a repository under the Projects root, and the list is read
+for whichever checkout you name. A Workflow that asks for
+Inputs has a field for each one, the instruction filling its goal, and **Start in Task**
+gives the Task its first Run on them there. It offers nothing that needs a Run, and once
+its Run starts it is an ordinary card.
+
+A Task's record has a **Plan** of its own, kept as revisions beside its Activity. A revision
+is an edit of the instruction, or a planner Run's output adopted as an immutable copy at the
+revision it was read at; an edit is applied only to the revision its editor saw — an
+older base is refused with the current revision, and the draft stays in the editor to
+reconcile. **Overview** reads the objective and **Done when** from the current revision, and
+two revisions can be compared to see what one added: the requirement, the ticket that proves
+it and the reason recorded with it. An earlier revision's view is still its own tickets.
+Each Run keeps the revision and the briefing it was admitted with, so an amendment never
+rewrites what a Run was asked to do; a Run still working is told of the amendment at its
+next decision. **Activity** sits at the bottom of the record: comments, decisions,
+challenges and their resolutions, with the Run starts and amendments, in order and with
+their authors, paged as it grows.
 
 **Ready to ship** holds work whose next shipping action has every gate satisfied at its
 current head, on forge answers read within two merge-watch rounds. A ready merge
@@ -1229,6 +1251,39 @@ card names its Machine. An Unseen card is drawn above the collapsed Finished lis
 and an **Acknowledge** button; opening its record or pressing Acknowledge tells its Machine it
 was seen, which clears it on every Desktop and board.
 
+### Projects, Following and the archive
+
+The sidebar lists the **Projects** one Machine made, below the pages and above Settings,
+which stays at the foot however long the list runs. Choose one and the board shows only its
+Tasks, and the sidebar keeps that Project's place, its Following and its chat as you left
+them; **Board** is one press away and comes back to the whole Flock, and choosing the
+Project again returns to what you had there.
+A Project's toolbar carries the controls for that Project, beside the Following switch:
+**New Project** names one on this computer, **Star** moves it to the top of the list without
+changing what is filed into it, and **Archive** puts it away. An archived Project is listed
+apart, under **Archive**, until **Restore** brings it back — the same Project, with the same
+Tasks and Runs. Archiving is not deleting: its Runs keep going, and anything waiting on you
+stays in **Needs you** on the global board, so putting the Project away never hides a
+question. Each Project's row carries the number of its Tasks that need you, counted once per
+Task however many Runs or questions it has.
+**Select for filing** in a card's menu picks that Task, even on a Machine that is away, and the
+board says how many are picked. **File into…** files them with the Machine that owns each Task —
+one send per Machine, so a Machine that cannot be reached is tried again with its own entries
+alone once its board is live, and a send that landed is never repeated. Every entry names the
+Project you chose by the Machine that owns it, so a Task on another Machine is filed into that
+same Project, never into one that merely shares its name; when that Machine cannot be reached
+nothing changes and the same filing can be tried again, offered as **Try again** rather than
+a refusal, and the entries that did land are not moved again. **No Project** takes the picked Tasks
+out of the Project they are in. Filing a Task into another Project moves it there with its Runs and its
+questions, and the board it left no longer shows it. Two operators moving the same Task at once
+cannot undo each other: the move names the membership it saw, and the one that is stale is
+refused with the membership that won.
+
+**Following** narrows the board in the scope you are in — the whole Flock or one Project —
+to the Tasks you follow. Following is your interest, not a decision: a followed Task stays
+in whichever section its state puts it in, so it moves from Working to Needs you when it
+needs you, on both boards.
+
 Each card's **Flow** strip sits under its sentence: the leading Run's Steps, a gap,
 then the release. The glyphs show their states and the label names the current Step.
 With more than ten Steps, done Steps fold into one counted glyph; release glyphs stay
@@ -1527,7 +1582,9 @@ stream like any other change. One click is one request, whatever fails after it:
 a renewed connection, or the window's own channel to Desktop. An action counts as done only
 on the host's reply. Desktop waits 30 s for it, and sends the same request again when none
 comes, 3 times in all (a Cleanup sweep is the exception: below); a request that landed earlier reads back as a repeat, never a second
-write. A refusal or a failed connection is said at once and not tried again by itself. After
+write. A refusal or a failed connection is said at once and not tried again by itself; only a
+filing whose entry could not reach its Project's Machine keeps its **Try again**, since that
+answer is not final. After
 the third wait it says "vm-mk did not confirm the answer to r-1 within 30 s, 3 times. It may
 still land; Try again sends the same request, which vm-mk takes at most once." An action
 Desktop does not send, such as one from a dialog opened before its Machine dropped to a

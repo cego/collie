@@ -112,7 +112,9 @@ the bundled monospace font does not contain CJK glyphs. libghostty-vt needs Zig 
 and bindgen needs libclang; its first build takes about four minutes. CI's `desktop-checks` job runs the core's typecheck, `cargo fmt --check`, `cargo clippy -D
 warnings`, `cargo test`, and the contract, drift and shell tests.
 Ghostty honors `ZIG_LOCAL_CACHE_DIR`, which CI's Zig setup supplies and caches across runs.
-Without it, the Zig cache stays in Cargo's build output directory.
+Without it, the Zig cache stays in Cargo's build output directory. The build downloads
+libghostty-vt's Zig packages with `curl` and `tar` into that cache's `ghostty-pkg` and passes
+it as `--system`, since Zig 0.17.1 sometimes crashes fetching them itself.
 
 ## Implementation and historical spike notes
 

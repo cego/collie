@@ -147,6 +147,15 @@ fn double_press(runtime: &mut Runtime<App>, key: &str) {
     runtime.frame(1.0);
 }
 
+fn type_key(runtime: &mut Runtime<App>, key: &str, text: &str) {
+    press(runtime, key);
+    runtime.key(KeyEvent {
+        key: Key::Text(text.into()),
+        mods: Mods::default(),
+    });
+    runtime.frame(1.0);
+}
+
 fn settle(harness: &Harness<App>, runtime: &mut Runtime<App>) {
     harness.settle(&mut runtime.state);
     redraw(runtime);
@@ -1965,4 +1974,932 @@ fn card_mr_rows_of_one_machines_several_merge_requests_fit_a_narrow_card() {
             mr_rows_fit(&mut runtime, "card-pr400", size, scale);
         }
     }
+}
+
+fn project(id: &str, name: &str, starred: bool, archived: bool) -> Value {
+    json!({"installation": "inst-pc", "id": id, "name": name, "starred": starred,
+        "archived": archived, "tasks": 0.0, "needs": 0.0})
+}
+/// A Machine's board with Projects, as a host that owns some sends it.
+fn snapshot_with(machine: &Value, tasks: Vec<Value>, projects: Vec<Value>) -> Value {
+    json!({"machine": machine, "message": {
+        "_tag": "Snapshot", "installation": machine["installation"], "build": "0.118.0",
+        "protocol": 7, "files": true, "herds": [{"id": "h1"}], "projects": projects,
+        "tasks": tasks, "seq": 1,
+    }})
+}
+fn in_payments(mut card: Value, following: bool) -> Value {
+    card["projectId"] = json!({"installation": "inst-pc", "id": "project-payments"});
+    if following {
+        card["following"] = json!(true);
+    }
+    card
+}
+#[test]
+fn the_sidebar_lists_projects_starred_first_with_what_needs_you_and_settings_still_last() {
+    let harness = Harness::new();
+    let items = vec![snapshot_with(
+        &pc(),
+        vec![
+            in_payments(task("t-1", "Refunds", "blocked", json!({})), false),
+            in_payments(task("t-2", "Payouts", "active", json!({})), true),
+        ],
+        vec![
+            project("project-payments", "Payments", false, false),
+            project("project-cego", "CEGO Platform", true, false),
+            project("project-product", "Product", false, true),
+        ],
+    )];
+    let runtime = runtime_of(&harness, items);
+    let row = |id: &str| node(&runtime, &format!("project-inst-pc-{id}"));
+    assert_eq!(
+        row("project-cego").and_then(|n| n["name"].as_str().map(String::from)),
+        Some("CEGO Platform".to_string())
+    );
+    assert_eq!(
+        row("project-payments").and_then(|n| n["badge"].as_str().map(String::from)),
+        None
+    );
+    assert_eq!(
+        row("project-payments").and_then(|n| n["description"].as_str().map(String::from)),
+        Some("1".to_string())
+    );
+    assert!(
+        row("project-product").is_some(),
+        "an archived Project is still offered"
+    );
+    assert!(
+        node(&runtime, "nav-settings").is_some(),
+        "Settings stays reachable"
+    );
+}
+
+#[test]
+fn selecting_a_project_scopes_the_board_and_its_following_comes_back_with_it() {
+    let harness = Harness::new();
+    let items = vec![snapshot_with(
+        &pc(),
+        vec![
+            in_payments(task("t-1", "Refunds", "active", json!({})), true),
+            in_payments(task("t-2", "Payouts", "active", json!({})), false),
+            task(
+                "t-3",
+                "Elsewhere",
+                "active",
+                json!({"projectId": {"installation": "inst-pc", "id": "project-cego"}}),
+            ),
+        ],
+        vec![
+            project("project-payments", "Payments", false, false),
+            project("project-cego", "CEGO Platform", false, false),
+        ],
+    )];
+    let mut runtime = runtime_of(&harness, items);
+    assert_eq!(cards_in(&runtime, "working").len(), 3);
+    press(&mut runtime, "project-inst-pc-project-payments");
+    let mut names = cards_in(&runtime, "working");
+    names.sort();
+    assert_eq!(names, ["Payouts", "Refunds"]);
+    press(&mut runtime, "following");
+    assert_eq!(cards_in(&runtime, "working"), ["Refunds"]);
+    press(&mut runtime, "open-chat");
+    assert!(!runtime.state.nav.chat.is_open());
+    press(&mut runtime, "nav-board");
+    assert_eq!(cards_in(&runtime, "working").len(), 3);
+    assert!(
+        runtime.state.nav.chat.is_open(),
+        "the Flock keeps its own chat layout"
+    );
+    press(&mut runtime, "project-inst-pc-project-payments");
+    assert_eq!(cards_in(&runtime, "working"), ["Refunds"]);
+    assert!(
+        !runtime.state.nav.chat.is_open(),
+        "the Project's chat layout comes back"
+    );
+}
+#[test]
+fn a_related_task_link_shows_the_task_where_following_would_hide_it() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![in_payments(
+                task("t-1", "Refunds", "active", json!({})),
+                false,
+            )],
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    press(&mut runtime, "project-inst-pc-project-payments");
+    press(&mut runtime, "following");
+    assert!(
+        cards_in(&runtime, "working").is_empty(),
+        "nothing is followed yet"
+    );
+    press(&mut runtime, "nav-machines");
+    press(&mut runtime, "related-inst-pc:t-1");
+    assert_eq!(runtime.state.nav.page, Page::Board);
+    assert_eq!(
+        cards_in(&runtime, "working"),
+        ["Refunds"],
+        "the Task the link named is on the board it opens"
+    );
+}
+
+#[test]
+fn a_project_is_starred_and_archived_from_its_own_toolbar() {
+    let harness = Harness::new();
+    let items = vec![snapshot_with(
+        &pc(),
+        Vec::new(),
+        vec![project("project-payments", "Payments", false, false)],
+    )];
+    let mut runtime = runtime_of(&harness, items);
+    press(&mut runtime, "project-inst-pc-project-payments");
+    press(&mut runtime, "star-project");
+    press(&mut runtime, "archive-project");
+    let asked: Vec<(String, String)> = acts(&harness)
+        .into_iter()
+        .filter_map(|asked| {
+            Some((
+                asked["action"]["_tag"].as_str()?.to_string(),
+                asked["action"]["project"].as_str()?.to_string(),
+            ))
+        })
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            ("ProjectStar".to_string(), "project-payments".to_string()),
+            ("ProjectArchive".to_string(), "project-payments".to_string()),
+        ]
+    );
+}
+
+fn select_for_filing(runtime: &mut Runtime<App>, card: &str) {
+    press(runtime, &format!("{card}-menu"));
+    choose(runtime, "Select for filing");
+}
+/// Presses the `role` element of the accessibility tree that says `name`, where it rests.
+fn press_named(runtime: &mut Runtime<App>, role: &str, name: &str) {
+    let tree = runtime.accessibility_json();
+    let node = within(&tree)
+        .into_iter()
+        .find(|n| n["role"] == role && n["name"] == name)
+        .cloned()
+        .unwrap_or_else(|| panic!("no {name}: {tree:#}"));
+    if let Some(key) = node["key"].as_str().map(String::from) {
+        press(runtime, &key);
+        return;
+    }
+    let at = node["bounds"].as_array().expect("bounds");
+    let (x, y, w, h) = (
+        at[0].as_f64().unwrap() as f32,
+        at[1].as_f64().unwrap() as f32,
+        at[2].as_f64().unwrap() as f32,
+        at[3].as_f64().unwrap() as f32,
+    );
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    runtime.pointer_move(x, y);
+    runtime.frame(1.0);
+    runtime.pointer_down(x, y);
+    runtime.frame(0.05);
+    runtime.pointer_up(x, y);
+    runtime.frame(1.0);
+}
+fn saved(machine: &Value, tasks: Vec<Value>) -> Value {
+    json!({"_tag": "Saved", "machine": machine, "herds": [{"id": "h1"}], "tasks": tasks,
+        "at": 14.0 * 3_600_000.0 + 5.0 * 60_000.0})
+}
+
+#[test]
+fn a_selection_of_unassigned_tasks_is_filed_into_a_project_once() {
+    let harness = Harness::new();
+    harness.fake.will_answer("act", Ok(json!("2 filed")));
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![
+                task("t-1", "Refunds", "active", json!({"membershipSeq": 3.0})),
+                task("t-2", "Payouts", "active", json!({})),
+            ],
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    select_for_filing(&mut runtime, "card-t-1");
+    select_for_filing(&mut runtime, "card-t-2");
+    press(&mut runtime, "file-into");
+    press(&mut runtime, "file-into-inst-pc-project-payments");
+    let sent = acts(&harness);
+    assert_eq!(sent.len(), 1, "one Machine, one action");
+    assert_eq!(sent[0]["installation"], "inst-pc");
+    assert_eq!(sent[0]["action"]["_tag"], "TaskFile");
+    assert_eq!(
+        sent[0]["action"]["filings"],
+        json!([
+            // WARNING: the membership the card showed is sent, so a move made since loses rather than undoing it.
+            {"task": "t-1", "project": {"installation": "inst-pc", "id": "project-payments"},
+             "expected": 3.0},
+            {"task": "t-2", "project": {"installation": "inst-pc", "id": "project-payments"}},
+        ])
+    );
+    assert!(
+        node(&runtime, "filing").is_none(),
+        "filing empties the selection"
+    );
+}
+
+#[test]
+fn a_selection_across_machines_is_filed_by_owner_and_the_one_away_is_tried_again() {
+    let harness = Harness::new();
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    harness.fake.will_answer(
+        "act",
+        Err(CallError(
+            "Not sent to vm-mk: its board is a saved one, as of 14:05".into(),
+        )),
+    );
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    let mut runtime = runtime_of(
+        &harness,
+        vec![
+            snapshot_with(
+                &pc(),
+                vec![task("t-1", "Refunds", "active", json!({}))],
+                vec![project("project-payments", "Payments", false, false)],
+            ),
+            saved(&vm(), vec![task("t-vm", "Payouts", "active", json!({}))]),
+        ],
+    );
+    select_for_filing(&mut runtime, "card-t-1");
+    select_for_filing(&mut runtime, "card-t-vm");
+    press(&mut runtime, "file-into");
+    press(&mut runtime, "file-into-inst-pc-project-payments");
+    settle(&harness, &mut runtime);
+    let sent = acts(&harness);
+    assert_eq!(sent.len(), 2, "one action per owner");
+    assert_eq!(sent[0]["installation"], "inst-pc");
+    assert_eq!(
+        sent[0]["action"]["filings"],
+        json!([{"task": "t-1", "project": {"installation": "inst-pc", "id": "project-payments"}}])
+    );
+    assert_eq!(sent[1]["installation"], "inst-vm");
+    assert_eq!(
+        sent[1]["action"]["filings"][0]["project"],
+        json!({"installation": "inst-pc", "id": "project-payments"}),
+        "one destination: the Task's owner files into the Machine that owns the Project"
+    );
+    assert_eq!(sent[1]["unsent"], "its board is a saved one, as of 14:05");
+    // The Machine comes back, and only its entries are sent again.
+    runtime.state.apply(
+        serde_json::from_value(snapshot_with(
+            &vm(),
+            vec![task("t-vm", "Payouts", "active", json!({}))],
+            vec![project("project-payments", "Payments", false, false)],
+        ))
+        .unwrap(),
+    );
+    redraw(&mut runtime);
+    press_named(&mut runtime, "button", "Try again");
+    settle(&harness, &mut runtime);
+    let sent = acts(&harness);
+    assert_eq!(sent.len(), 3);
+    assert_eq!(sent[2]["installation"], "inst-vm");
+    assert_eq!(sent[2]["request"], sent[1]["request"], "the same request");
+    assert!(
+        sent[2].get("unsent").is_none(),
+        "a Machine that is back is sent to: {}",
+        sent[2]
+    );
+    assert_eq!(
+        sent[2]["action"]["filings"][0]["project"],
+        json!({"installation": "inst-pc", "id": "project-payments"}),
+        "the retry names the same destination"
+    );
+}
+
+#[test]
+fn a_queued_task_opens_its_instruction_and_takes_a_workflow_and_checkout_for_its_first_run() {
+    let harness = Harness::new();
+    harness.fake.will_answer(
+        "workflows",
+        Ok(startables(vec![
+            ("implement", "Implement", vec![]),
+            ("plan", "Plan", vec![]),
+        ])),
+    );
+    harness.fake.will_answer("act", Ok(json!("started r-1")));
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t-queued",
+                "Make the refunds page say a duplicate arrives twice",
+                "quiet",
+                json!({
+                    "queued": true, "run": "", "runs": [],
+                    "sentence": "Make the refunds page say a duplicate arrives twice",
+                }),
+            )],
+        )],
+    );
+    settle(&harness, &mut runtime);
+    // The card's name opens its own view: there is no Run record for it to open.
+    press(&mut runtime, "card-t-queued-name");
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    let instruction = node(&runtime, "queued-instruction").expect("the instruction it was given");
+    assert_eq!(
+        instruction["name"],
+        "Make the refunds page say a duplicate arrives twice"
+    );
+    press(&mut runtime, "queued-workflow-implement");
+    redraw(&mut runtime);
+    press(&mut runtime, "queued-start");
+    settle(&harness, &mut runtime);
+    let sent = acts(&harness);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["action"]["_tag"], "Start");
+    assert_eq!(sent[0]["action"]["workflow"], "implement");
+    assert_eq!(sent[0]["action"]["task"], "t-queued");
+    assert_eq!(
+        sent[0]["action"]["input"]["workspace"], "projects-root",
+        "the checkout the dialog offers is the Projects root"
+    );
+    assert!(
+        node(&runtime, "queued-start").is_none(),
+        "the dialog is done"
+    );
+}
+
+fn startables(workflows: Vec<(&str, &str, Vec<&str>)>) -> Value {
+    json!(
+        workflows
+            .into_iter()
+            .map(|(id, title, inputs)| json!({
+                "id": id, "title": title, "description": "",
+                "inputs": inputs
+                    .into_iter()
+                    .map(|name| json!({"name": name, "required": true, "schema": null}))
+                    .collect::<Vec<Value>>(),
+            }))
+            .collect::<Vec<Value>>()
+    )
+}
+
+#[test]
+fn a_queued_task_starts_its_first_run_on_the_inputs_its_workflow_asks_for() {
+    let harness = Harness::new();
+    harness.fake.will_answer(
+        "workflows",
+        Ok(startables(vec![
+            ("plan", "Plan", vec!["goal"]),
+            ("implement", "Implement", vec!["plan", "repo"]),
+        ])),
+    );
+    harness.fake.will_answer(
+        "workflows",
+        Ok(startables(vec![
+            ("plan", "Plan", vec!["goal"]),
+            ("implement", "Implement", vec!["plan", "repo"]),
+        ])),
+    );
+    harness.fake.will_answer("act", Ok(json!("started r-1")));
+    harness.fake.will_answer("act", Ok(json!("started r-2")));
+    let said = "Make the refunds page say a duplicate arrives twice";
+    let queued = || {
+        task(
+            "t-queued",
+            said,
+            "quiet",
+            json!({"queued": true, "run": "", "runs": [], "sentence": said}),
+        )
+    };
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![queued()])]);
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "card-t-queued-name");
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "queued-workflow-plan");
+    redraw(&mut runtime);
+    let goal = node(&runtime, "queued-input-goal").expect("a field for the goal");
+    let typed = within(&goal)
+        .into_iter()
+        .find(|n| n["key"] == "input")
+        .cloned()
+        .expect("the field's editor");
+    assert_eq!(
+        typed["value"], said,
+        "the instruction a Task was queued with is its goal"
+    );
+    press(&mut runtime, "queued-start");
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        acts(&harness)[0]["action"]["input"],
+        json!({"workspace": "projects-root", "goal": said})
+    );
+
+    press(&mut runtime, "card-t-queued-name");
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "queued-workflow-implement");
+    redraw(&mut runtime);
+    assert!(
+        has_state(&node(&runtime, "queued-start").unwrap(), "disabled"),
+        "a Workflow's other inputs are the operator's to say"
+    );
+    type_key(&mut runtime, "queued-input-plan", "the refunds plan");
+    type_key(&mut runtime, "queued-input-repo", "cego/collie");
+    redraw(&mut runtime);
+    press(&mut runtime, "queued-start");
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        acts(&harness)[1]["action"]["input"],
+        json!({
+            "workspace": "projects-root",
+            "plan": "the refunds plan",
+            "repo": "cego/collie",
+        })
+    );
+}
+
+#[test]
+fn a_workflow_list_read_for_one_queued_task_never_fills_another() {
+    let harness = Harness::new();
+    let queued = |id: &str, said: &str| {
+        task(
+            id,
+            said,
+            "quiet",
+            json!({"queued": true, "run": "", "runs": [], "sentence": said}),
+        )
+    };
+    let mut runtime = runtime_of(
+        &harness,
+        vec![
+            snapshot(
+                &pc(),
+                vec![queued("t-pc", "Make the refunds page say a duplicate")],
+            ),
+            snapshot(&vm(), vec![queued("t-vm", "Move the payout window")]),
+        ],
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "card-t-pc-name");
+    redraw(&mut runtime);
+    assert!(
+        node(&runtime, "queued-reading").is_some(),
+        "the first Task is still reading its Machine"
+    );
+    runtime.state.board.dialog = None;
+    redraw(&mut runtime);
+    press(&mut runtime, "card-t-vm-name");
+    redraw(&mut runtime);
+    assert!(harness.fake.answer(
+        "workflows",
+        Ok(startables(vec![("implement", "Implement", vec![])]))
+    ));
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "queued-workflow-implement").is_none(),
+        "another Machine's Workflows never replaces this one's"
+    );
+    assert!(
+        node(&runtime, "queued-reading").is_some(),
+        "the Task on screen is still reading the Machine it is on"
+    );
+    assert!(
+        harness
+            .fake
+            .answer("workflows", Ok(startables(vec![("plan", "Plan", vec![])])))
+    );
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "queued-workflow-plan").is_some());
+}
+
+#[test]
+fn changing_a_queued_tasks_checkout_unarms_the_workflow_and_inputs_chosen_for_the_last_one() {
+    let harness = Harness::new();
+    harness.fake.will_answer(
+        "workflows",
+        Ok(startables(vec![("plan", "Plan", vec!["goal"])])),
+    );
+    harness.fake.will_answer(
+        "workflows",
+        Ok(startables(vec![("implement", "Implement", vec!["repo"])])),
+    );
+    let said = "Make the refunds page say a duplicate";
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t-queued",
+                said,
+                "quiet",
+                json!({"queued": true, "run": "", "runs": [], "sentence": said}),
+            )],
+        )],
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "card-t-queued-name");
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "queued-workflow-plan");
+    redraw(&mut runtime);
+    assert!(
+        !has_state(&node(&runtime, "queued-start").unwrap(), "disabled"),
+        "the plan is ready to start with the instruction as its goal"
+    );
+    match &mut runtime.state.board.dialog {
+        Some(collie_desktop_board::board::Dialog::Queued { checkout, .. }) => {
+            checkout.text.clear();
+        }
+        _ => unreachable!("a queued Task's dialog is open"),
+    }
+    type_key(&mut runtime, "queued-checkout", "~/code/shop");
+    settle(&harness, &mut runtime);
+    assert!(
+        has_state(&node(&runtime, "queued-start").unwrap(), "disabled"),
+        "the Workflow chosen for the last checkout is not armed for this one"
+    );
+    press(&mut runtime, "queued-start");
+    settle(&harness, &mut runtime);
+    assert!(
+        acts(&harness).is_empty(),
+        "no start is sent for a Workflow this checkout does not offer"
+    );
+    press(&mut runtime, "queued-workflow-implement");
+    redraw(&mut runtime);
+    assert!(
+        node(&runtime, "queued-input-goal").is_none(),
+        "the last checkout's Inputs are gone with its Workflow"
+    );
+    assert!(node(&runtime, "queued-input-repo").is_some());
+}
+
+#[test]
+fn a_queued_task_lists_the_workflows_its_checkout_has_not_the_machines_own() {
+    let harness = Harness::new();
+    harness.fake.will_answer(
+        "workflows",
+        Ok(startables(vec![("implement", "Implement", vec![])])),
+    );
+    harness.fake.will_answer(
+        "workflows",
+        Ok(startables(vec![("refunds-page", "Refunds page", vec![])])),
+    );
+    let said = "Make the refunds page say a duplicate";
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t-queued",
+                said,
+                "quiet",
+                json!({"queued": true, "run": "", "runs": [], "sentence": said}),
+            )],
+        )],
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "card-t-queued-name");
+    settle(&harness, &mut runtime);
+    let asked = harness.fake.asked_of("workflows");
+    assert_eq!(
+        asked.first(),
+        Some(&json!({"installation": "inst-pc", "project": "projects-root"})),
+        "the Projects root the dialog offers is what its Workflows are read for"
+    );
+    assert!(node(&runtime, "queued-workflow-implement").is_some());
+    match &mut runtime.state.board.dialog {
+        Some(collie_desktop_board::board::Dialog::Queued { checkout, .. }) => {
+            checkout.text.clear();
+        }
+        _ => unreachable!("a queued Task's dialog is open"),
+    }
+    type_key(&mut runtime, "queued-checkout", "~/code/shop");
+    settle(&harness, &mut runtime);
+    let asked = harness.fake.asked_of("workflows");
+    assert_eq!(
+        asked.last(),
+        Some(&json!({"installation": "inst-pc", "project": "~/code/shop"})),
+        "another checkout is read for once it is named"
+    );
+    assert!(
+        node(&runtime, "queued-workflow-implement").is_none(),
+        "a list read for one checkout never stands in for another's"
+    );
+    assert!(node(&runtime, "queued-workflow-refunds-page").is_some());
+}
+
+#[test]
+fn a_workflow_list_read_before_a_queued_task_was_reopened_never_fills_the_new_one() {
+    let harness = Harness::new();
+    let said = "Make the refunds page say a duplicate";
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t-queued",
+                said,
+                "quiet",
+                json!({"queued": true, "run": "", "runs": [], "sentence": said}),
+            )],
+        )],
+    );
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "card-t-queued-name");
+    redraw(&mut runtime);
+    assert!(
+        node(&runtime, "queued-reading").is_some(),
+        "the first opening is still reading"
+    );
+    runtime.state.board.dialog = None;
+    redraw(&mut runtime);
+    press(&mut runtime, "card-t-queued-name");
+    redraw(&mut runtime);
+    assert!(
+        harness
+            .fake
+            .answer("workflows", Err(CallError("the checkout is away".into())))
+    );
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "queued-why").is_none(),
+        "the first opening's failure never reaches the picker that replaced it"
+    );
+    assert!(
+        node(&runtime, "queued-reading").is_some(),
+        "the reopened picker still waits for its own list"
+    );
+    assert!(
+        harness
+            .fake
+            .answer("workflows", Ok(startables(vec![("plan", "Plan", vec![])])))
+    );
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "queued-workflow-plan").is_some());
+}
+
+#[test]
+fn a_queued_task_form_keeps_start_inside_a_narrow_window_however_many_workflows_it_offers() {
+    let harness = Harness::new();
+    harness.fake.will_answer(
+        "workflows",
+        Ok(json!(
+            (0..14)
+                .map(|n| json!({
+                    "id": format!("w-{n}"),
+                    "title": format!("Workflow {n}"),
+                    "description": "",
+                    "inputs": if n == 0 {
+                        json!([{"name": "goal", "required": true, "schema": null}])
+                    } else {
+                        json!([])
+                    },
+                }))
+                .collect::<Vec<Value>>()
+        )),
+    );
+    let said = "Make the refunds page say a duplicate";
+    let app = app(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t-queued",
+                said,
+                "quiet",
+                json!({"queued": true, "run": "", "runs": [], "sentence": said}),
+            )],
+        )],
+    );
+    let mut runtime = Runtime::new(
+        app,
+        view,
+        (760.0, 640.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    runtime.frame(0.0);
+    runtime.frame(0.016);
+    press(&mut runtime, "card-t-queued-name");
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "queued-workflow-w-0");
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "queued-input-goal").is_some(),
+        "the Workflow's own Input is part of the form"
+    );
+    let (rect, _) = runtime
+        .presented("queued-start")
+        .expect("the Start button is drawn");
+    assert!(
+        rect[1] >= 0.0 && rect[1] + rect[3] <= 640.0,
+        "Start is inside a 640-point window: {rect:?}"
+    );
+}
+
+#[test]
+fn a_resource_page_opens_a_related_task_in_the_project_it_is_filed_into() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![task(
+                "t-1",
+                "Refunds",
+                "active",
+                json!({
+                    "projectId": {"installation": "inst-pc", "id": "project-payments"},
+                    "membershipSeq": 1.0,
+                }),
+            )],
+            vec![project("project-payments", "Payments", false, false)],
+        )],
+    );
+    press(&mut runtime, "nav-machines");
+    assert_eq!(runtime.state.nav.page, Page::Machines);
+    let related =
+        node(&runtime, "related-inst-pc:t-1").expect("a related Task on the Machines page");
+    assert_eq!(
+        related["name"], "Refunds · Payments",
+        "the link names the Project it opens in"
+    );
+    // The other pages that name a Machine carry the same link.
+    press(&mut runtime, "nav-usage");
+    assert!(
+        node(&runtime, "related-inst-pc:t-1").is_some(),
+        "a Usage page's Machines show the Tasks they carry"
+    );
+    press(&mut runtime, "nav-machines");
+    press(&mut runtime, "related-inst-pc:t-1");
+    assert_eq!(runtime.state.nav.page, Page::Board);
+    assert_eq!(
+        runtime
+            .state
+            .nav
+            .scope
+            .as_ref()
+            .map(collie_desktop_board::board::model::Scope::key),
+        Some("inst-pc:project-payments".to_string()),
+        "the board is scoped to the Project the Task is filed into, not left on the Flock"
+    );
+}
+
+#[test]
+fn a_retry_after_three_machines_away_survives_the_notice_that_follows_them() {
+    let harness = Harness::new();
+    for name in ["vm-1", "vm-2", "vm-3"] {
+        harness.fake.will_answer(
+            "act",
+            Err(CallError(format!(
+                "Not sent to {name}: its board is a saved one, as of 14:05"
+            ))),
+        );
+    }
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    let mut runtime = runtime_of(
+        &harness,
+        vec![
+            saved(
+                &machine("inst-vm1", "p-vm1", "vm-1"),
+                vec![task(
+                    "t-vm1",
+                    "Payouts",
+                    "active",
+                    json!({"membershipSeq": 1.0}),
+                )],
+            ),
+            saved(
+                &machine("inst-vm2", "p-vm2", "vm-2"),
+                vec![task("t-vm2", "Payouts", "active", json!({}))],
+            ),
+            saved(
+                &machine("inst-vm3", "p-vm3", "vm-3"),
+                vec![task("t-vm3", "Payouts", "active", json!({}))],
+            ),
+            snapshot_with(
+                &pc(),
+                vec![task("t-1", "Refunds", "active", json!({}))],
+                vec![project("project-payments", "Payments", false, false)],
+            ),
+        ],
+    );
+    for card in ["card-t-vm1", "card-t-vm2", "card-t-vm3", "card-t-1"] {
+        select_for_filing(&mut runtime, card);
+    }
+    press(&mut runtime, "file-into");
+    press(&mut runtime, "file-into-inst-pc-project-payments");
+    settle(&harness, &mut runtime);
+    redraw(&mut runtime);
+    let tries = || {
+        within(&runtime.accessibility_json())
+            .into_iter()
+            .filter(|node| node["name"] == "Try again")
+            .count()
+    };
+    assert_eq!(
+        tries(),
+        3,
+        "each Machine that was away keeps its own Try again, once a filing lands after them"
+    );
+    // The first Machine comes back, and its Try again sends its own entries under its own request.
+    let back = task("t-vm1", "Payouts", "active", json!({"membershipSeq": 1.0}));
+    runtime.state.apply(
+        serde_json::from_value(snapshot_with(
+            &machine("inst-vm1", "p-vm1", "vm-1"),
+            vec![back],
+            vec![project("project-payments", "Payments", false, false)],
+        ))
+        .unwrap(),
+    );
+    redraw(&mut runtime);
+    press_named(&mut runtime, "button", "Try again");
+    settle(&harness, &mut runtime);
+    let sent = acts(&harness);
+    assert_eq!(
+        sent.len(),
+        5,
+        "four filings, and the one that was tried again"
+    );
+    assert_eq!(sent[4]["installation"], "inst-vm1");
+    assert_eq!(sent[4]["request"], sent[0]["request"], "the same request");
+    assert_eq!(
+        sent[4]["action"]["filings"][0]["expected"],
+        json!(1.0),
+        "the retry names the membership the card showed when it was picked"
+    );
+}
+
+#[test]
+fn moving_a_task_by_its_project_id_leaves_the_scope_it_was_in_and_comes_back_with_its_runs() {
+    let harness = Harness::new();
+    harness.fake.will_answer("act", Ok(json!("1 filed")));
+    let work = || {
+        task(
+            "t-1",
+            "Refunds",
+            "active",
+            json!({"run": "r-1", "runs": ["r-1", "r-2"],
+                "decision": question("r-1", "q-1", "Which path?")}),
+        )
+    };
+    let mut runtime = runtime_of(
+        &harness,
+        vec![snapshot_with(
+            &pc(),
+            vec![in_payments(work(), false)],
+            vec![
+                project("project-payments", "Payments", false, false),
+                project("project-refunds", "Refunds", false, false),
+            ],
+        )],
+    );
+    press(&mut runtime, "project-inst-pc-project-payments");
+    select_for_filing(&mut runtime, "card-t-1");
+    press(&mut runtime, "file-into");
+    press(&mut runtime, "file-into-inst-pc-project-refunds");
+    let sent = acts(&harness);
+    assert_eq!(
+        sent[0]["action"]["filings"],
+        json!([{"task": "t-1", "project": {"installation": "inst-pc", "id": "project-refunds"}}])
+    );
+    // What the host answers with: the same Task, its Runs and its question, in the next Project.
+    let mut moved = in_payments(work(), false);
+    moved["projectId"] = json!({"installation": "inst-pc", "id": "project-refunds"});
+    moved["membershipSeq"] = json!(7);
+    runtime.state.apply(
+        serde_json::from_value(snapshot_with(
+            &pc(),
+            vec![moved],
+            vec![
+                project("project-payments", "Payments", false, false),
+                project("project-refunds", "Refunds", false, false),
+            ],
+        ))
+        .unwrap(),
+    );
+    redraw(&mut runtime);
+    assert!(cards_in(&runtime, "working").is_empty(), "it left Payments");
+    press(&mut runtime, "project-inst-pc-project-refunds");
+    assert_eq!(cards_in(&runtime, "working"), ["Refunds"]);
+    let card = runtime
+        .state
+        .placed_by("inst-pc:t-1")
+        .expect("the same Task");
+    assert_eq!(
+        card.task.runs,
+        ["r-1".to_string(), "r-2".to_string()],
+        "with the same Runs"
+    );
+    assert_eq!(card.task.membership_seq, Some(7.0));
 }

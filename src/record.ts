@@ -94,7 +94,7 @@ const recordCard = (sources: RecordSources, runId: string) =>
     for (const lane of found?.lanes ?? []) {
       for (const node of lane.nodes) {
         if (FINISHED_STEPS.has(node.state)) {
-          model.finishedAt(lane.run, node.id, model.highest(ids));
+          model.finishedAt(lane.run, node.id);
         } else {
           model.unfinished(lane.run, node.id);
         }

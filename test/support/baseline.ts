@@ -5131,7 +5131,8 @@ scenario(
                   calls,
                   (call) =>
                     call.cmd === "terminal.send" &&
-                    pipe(String(call.params?.text), Str.includes("02-second.md.prompt.md")),
+                    isString(call.params?.text) &&
+                    pipe(call.params.text, Str.includes("02-second.md.prompt.md")),
                 ),
               ),
               Effect.orElseSucceed(() => false),

@@ -28,6 +28,12 @@ fn offer_entries(app: &mut App) -> &mut Vec<offer_form::OfferEntry> {
     }
 }
 
+fn project_name_edit(app: &mut App) -> &mut TextEdit {
+    match &mut app.board.dialog {
+        Some(Dialog::NewProject { edit }) => edit,
+        _ => unreachable!("a new project dialog is open"),
+    }
+}
 fn words_edit(app: &mut App) -> &mut TextEdit {
     match &mut app.board.dialog {
         Some(Dialog::Words { edit, .. }) => edit,
@@ -40,6 +46,221 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         return;
     };
     match open {
+        Dialog::NewProject { edit } => {
+            let empty = edit.text.trim().is_empty();
+            let body = col()
+                .gap(12.0)
+                .padding(16.0)
+                .pt(0.0)
+                .child(
+                    TextInput::new(edit)
+                        .label("Project name")
+                        .placeholder("Payments")
+                        .width(None)
+                        .on_edit(project_name_edit)
+                        .on_submit(|app: &mut App, _: &mut rune::Tx| app.create_project())
+                        .build(k)
+                        .key("project-name"),
+                )
+                .child(
+                    row().w_full().justify_end().child(
+                        Button::new("Create Project")
+                            .variant(ButtonVariant::Contrast)
+                            .disabled(empty)
+                            .on_press(App::create_project)
+                            .build(k)
+                            .key("create-project"),
+                    ),
+                );
+            Modal::new("new-project", "New Project".to_string())
+                .open(true)
+                .fit()
+                .child(body)
+                .on_close(close)
+                .build(collie_desktop_theme::dialog(k.dark), layer);
+        }
+        Dialog::FileTasks => {
+            let many = app.machines.len() > 1;
+            let mut body = col()
+                .gap(8.0)
+                .padding(16.0)
+                .pt(0.0)
+                .child(
+                    text("Every Task joins the Project you chose, whichever Machine owns it.")
+                        .key("file-note")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(
+                    Button::new("No Project")
+                        .variant(ButtonVariant::Ghost)
+                        .expanded(true)
+                        .help("Leave these Tasks outside every Project")
+                        .on_press(|app: &mut App| app.file_into(None))
+                        .build(k)
+                        .key("file-none"),
+                );
+            for target in app.filing_targets() {
+                let key = format!("file-into-{}-{}", target.installation, target.id);
+                let name = if many {
+                    format!("{} · {}", target.name, target.installation)
+                } else {
+                    target.name.clone()
+                };
+                body = body.child(
+                    Button::new(name)
+                        .variant(ButtonVariant::Ghost)
+                        .expanded(true)
+                        .on_press(move |app: &mut App| app.file_into(Some(target.clone())))
+                        .build(k)
+                        .key(key),
+                );
+            }
+            Modal::new("file-tasks", "File into a Project".to_string())
+                .open(true)
+                .fit()
+                .child(body)
+                .on_close(close)
+                .build(collie_desktop_theme::dialog(k.dark), layer);
+        }
+        Dialog::Queued {
+            card,
+            instruction,
+            workflows,
+            chosen,
+            checkout,
+            inputs,
+            why,
+            ..
+        } => {
+            let mut offered = col().w_full().gap(12.0).child(
+                text("Workflow")
+                    .role("heading")
+                    .key("queued-workflow-heading")
+                    .font(k.ty.small_medium)
+                    .color(k.c.text_muted),
+            );
+            match workflows {
+                Some(startable) if startable.is_empty() => {
+                    offered = offered.child(
+                        text("This checkout has no Workflow to start.")
+                            .key("queued-none")
+                            .font(k.ty.small)
+                            .color(k.c.text_muted),
+                    );
+                }
+                Some(startable) => {
+                    for one in startable {
+                        let pick = one.id.clone();
+                        offered = offered.child(
+                            Button::new(one.title.clone())
+                                .variant(if chosen.as_deref() == Some(one.id.as_str()) {
+                                    ButtonVariant::Contrast
+                                } else {
+                                    ButtonVariant::Ghost
+                                })
+                                .expanded(true)
+                                .on_press(move |app: &mut App| app.choose_workflow(&pick))
+                                .build(k)
+                                .key(format!("queued-workflow-{}", one.id)),
+                        );
+                    }
+                }
+                None => {
+                    offered = offered.child(
+                        text("Reading this checkout's Workflows…")
+                            .key("queued-reading")
+                            .role("status")
+                            .font(k.ty.small)
+                            .color(k.c.text_muted),
+                    );
+                }
+            }
+            for (name, edit) in inputs {
+                let wanted = name.clone();
+                offered = offered.child(
+                    TextInput::new(edit)
+                        .label(name.clone())
+                        .width(None)
+                        .on_edit(move |app: &mut App| match &mut app.board.dialog {
+                            Some(Dialog::Queued { inputs, .. }) => inputs
+                                .iter_mut()
+                                .find(|(one, _)| *one == wanted)
+                                .map(|(_, edit)| edit)
+                                .unwrap_or_else(|| unreachable!("a field drawn from this dialog")),
+                            _ => unreachable!("a queued Task's dialog is open"),
+                        })
+                        .build(k)
+                        .key(format!("queued-input-{name}")),
+                );
+            }
+            let body = col()
+                .gap(12.0)
+                .padding(16.0)
+                .pt(0.0)
+                .child(
+                    text(instruction.clone())
+                        .key("queued-instruction")
+                        .font(k.ty.body)
+                        .color(k.c.text_base)
+                        .wrap()
+                        .w_full(),
+                )
+                .child(
+                    offered
+                        .key("queued-offered")
+                        .role("group")
+                        .label("Workflows and their Inputs")
+                        .max_h(320.0)
+                        .scroll(rune::ScrollSpec {
+                            stick_bottom: false,
+                        }),
+                )
+                .child(
+                    TextInput::new(checkout)
+                        .label("Checkout")
+                        .placeholder(crate::board::PROJECTS_ROOT_OPTION)
+                        .width(None)
+                        .on_edit(|app: &mut App| match &mut app.board.dialog {
+                            Some(Dialog::Queued { checkout, .. }) => checkout,
+                            _ => unreachable!("a queued Task's dialog is open"),
+                        })
+                        .on_change(|app: &mut App, _: &mut rune::Tx| app.checkout_changed())
+                        .on_submit(|app: &mut App, _: &mut rune::Tx| app.start_queued())
+                        .build(k)
+                        .key("queued-checkout"),
+                )
+                .children(why.clone().map(|why| {
+                    text(why)
+                        .key("queued-why")
+                        .role("alert")
+                        .font(k.ty.small)
+                        .color(k.c.danger.fg)
+                        .wrap()
+                        .w_full()
+                }));
+            let ready = chosen.is_some()
+                && !checkout.text.trim().is_empty()
+                && inputs.iter().all(|(_, edit)| !edit.text.trim().is_empty());
+            let body = body.child(
+                row().w_full().justify_end().child(
+                    Button::new("Start in Task")
+                        .variant(ButtonVariant::Contrast)
+                        .disabled(!ready)
+                        .on_press(App::start_queued)
+                        .build(k)
+                        .key("queued-start"),
+                ),
+            );
+            Modal::new("queued-task", "Queued Task".to_string())
+                .open(true)
+                .fit()
+                .child(returns_to(app, card, body))
+                .on_close(close)
+                .build(collie_desktop_theme::dialog(k.dark), layer);
+        }
         Dialog::Words {
             card,
             kind,

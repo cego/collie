@@ -76,7 +76,8 @@ import { SCHEDULES_UPGRADE_SAID } from "../shared/schedules";
 import type { MachineSchedules } from "../shared/schedules";
 import { CLEANUP_UPGRADE_SAID } from "../shared/machine-cleanup";
 import type { ScheduleChange } from "../../../src/schedule-model";
-import type { ActionSchema } from "../../../src/actions";
+import type { Action, ActionSchema } from "../../../src/actions";
+import type { ActionResult } from "../../../src/board-model";
 import type { Mutable } from "effect/Types";
 import { moveSchedule } from "../../../src/schedule-move";
 import type { ScheduleDoor } from "../../../src/schedule-move";
@@ -1401,6 +1402,7 @@ type Refused =
   | RequestConflict
   | RpcClientError.RpcClientError
   | Unsteered
+  | Unreached
   | Unconfirmed;
 
 const refusal = (request?: string) => (error: Refused) =>
@@ -1416,7 +1418,10 @@ const refusal = (request?: string) => (error: Refused) =>
           ? error.detail
           : error.message,
     step: error._tag === "StaleAct" ? error.step : undefined,
-    refused: error._tag === "Unconfirmed" || error._tag === "RpcClientError" ? undefined : true,
+    refused:
+      error._tag === "Unconfirmed" || error._tag === "RpcClientError" || error._tag === "Unreached"
+        ? undefined
+        : true,
   });
 
 export type Reached = Pick<Doors, "machine" | "desktop">;
@@ -1453,6 +1458,64 @@ interface Unsteered {
   readonly message: string;
 }
 
+// WARNING: an entry whose Project could not be reached is worth sending again, so it is no refusal.
+interface Unreached {
+  readonly _tag: "Unreached";
+  readonly message: string;
+}
+
+const filedSaid = (filed: ActionResult["filed"]) =>
+  Arr.join(
+    Arr.map(filed ?? [], (one) => {
+      const where = one.membership.project?.id ?? "no Project";
+      return one.result === "filed" || one.result === "already" || one.result === "stale"
+        ? `${one.task}: ${one.result}, in ${where} at membership ${one.membership.seq}`
+        : `${one.task}: ${one.result}`;
+    }),
+    "; ",
+  );
+
+const collieAction = (
+  action:
+    | Extract<DesktopAction, { _tag: "ProjectCreate" }>
+    | Extract<DesktopAction, { _tag: "ProjectStar" }>
+    | Extract<DesktopAction, { _tag: "ProjectUnstar" }>
+    | Extract<DesktopAction, { _tag: "ProjectArchive" }>
+    | Extract<DesktopAction, { _tag: "ProjectRestore" }>
+    | Extract<DesktopAction, { _tag: "TaskFile" }>
+    | Extract<DesktopAction, { _tag: "Start" }>
+    | Extract<DesktopAction, { _tag: "TaskFollow" }>
+    | Extract<DesktopAction, { _tag: "TaskUnfollow" }>,
+) => {
+  const returned: Action = (() => {
+    switch (action._tag) {
+      case "ProjectCreate":
+        return { kind: "project_create", name: action.name };
+      case "ProjectStar":
+        return { kind: "project_star", project: action.project };
+      case "ProjectUnstar":
+        return { kind: "project_unstar", project: action.project };
+      case "ProjectArchive":
+        return { kind: "project_archive", project: action.project };
+      case "ProjectRestore":
+        return { kind: "project_restore", project: action.project };
+      case "TaskFile":
+        return { kind: "task_file", filings: action.filings };
+      case "Start":
+        return {
+          kind: "start",
+          workflow: action.workflow,
+          task: action.task,
+          inputs: action.input,
+        };
+      case "TaskFollow":
+        return { kind: "task_follow", task: action.task };
+      case "TaskUnfollow":
+        return { kind: "task_unfollow", task: action.task };
+    }
+  })();
+  return returned;
+};
 const aboutOf = (action: DesktopAction) => {
   switch (action._tag) {
     case "Confirm":
@@ -1470,6 +1533,29 @@ const aboutOf = (action: DesktopAction) => {
         about: action.runId,
         what: `the ${action.control} of ${action.runId}`,
       };
+    case "ProjectCreate":
+      return { about: action.name, what: `a Project called ${action.name}` };
+    case "ProjectStar":
+    case "ProjectUnstar":
+    case "ProjectArchive":
+    case "ProjectRestore":
+      return {
+        about: action.project,
+        what: `${pipe_(Str.replace(/^Project/, "")(action._tag), Str.toLowerCase)} ${action.project}`,
+      };
+    case "TaskFile":
+      return {
+        about: Arr.join(
+          Arr.map(action.filings, (one) => one.task),
+          ", ",
+        ),
+        what: "filing a Task",
+      };
+    case "Start":
+      return { about: action.task, what: `starting ${action.workflow} in ${action.task}` };
+    case "TaskFollow":
+    case "TaskUnfollow":
+      return { about: action.task, what: `${Str.toLowerCase(action._tag)} ${action.task}` };
     default:
       return {
         about: action.runId,
@@ -1623,6 +1709,35 @@ export const act = (
             Effect.map(freshly),
             Effect.map((started) => withNotice(`Started ${started.runId}`, started.redacted, ". ")),
           );
+      case "Start":
+      case "ProjectCreate":
+      case "ProjectStar":
+      case "ProjectUnstar":
+      case "ProjectArchive":
+      case "ProjectRestore":
+      case "TaskFollow":
+      case "TaskUnfollow":
+        return door.act({ actions: [collieAction(action)], request }).pipe(
+          Effect.flatMap(([done]) =>
+            done?.state === "applied"
+              ? Effect.succeed(done.note || "Done")
+              : Effect.fail<Unsteered>({
+                  _tag: "Unsteered",
+                  message: done?.note || "the host said nothing about it",
+                }),
+          ),
+        );
+      case "TaskFile":
+        return door.act({ actions: [collieAction(action)], request }).pipe(
+          Effect.flatMap(([done]) => {
+            const said = filedSaid(done?.filed) || done?.note || "Done";
+            const away = Arr.some(done?.filed ?? [], (one) => one.result === "unavailable");
+            const refused: Unreached | Unsteered = away
+              ? { _tag: "Unreached", message: said }
+              : { _tag: "Unsteered", message: said };
+            return away || done?.state !== "applied" ? Effect.fail(refused) : Effect.succeed(said);
+          }),
+        );
     }
   })();
   const sending = {
@@ -1700,6 +1815,25 @@ export const definitionsIn = (doors: ReadonlyMap<string, Reached>, installation:
   doorTo(doors, installation).pipe(
     Effect.flatMap((door) =>
       over(door, door.desktop.definitions()).pipe(
+        Effect.mapError(
+          (failed) =>
+            new ActionFailed({
+              reason: `${door.machine.name}: ${failed.reason}`,
+              request: failed.request,
+            }),
+        ),
+      ),
+    ),
+  );
+
+export const workflowsIn = (
+  doors: ReadonlyMap<string, Reached>,
+  installation: string,
+  project: string,
+) =>
+  doorTo(doors, installation).pipe(
+    Effect.flatMap((door) =>
+      over(door, door.desktop.workflows({ project })).pipe(
         Effect.mapError(
           (failed) =>
             new ActionFailed({

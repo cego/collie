@@ -459,14 +459,16 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     });
 
   const finishes = new Map<string, number>();
-  const finishedAt = (run: string, step: string, seq: number) => {
+  // WARNING: a first finish seen moves its Run, since a write lands before its revision is heard; a record showing the Step unfinished is then older than the finish.
+  const finishedAt = (run: string, step: string, seq?: number) => {
     const key = `${run}\0${step}`;
     const was = finishes.get(key);
     if (was !== undefined) {
       return was;
     }
-    finishes.set(key, seq);
-    return seq;
+    const at = seq ?? touch(run);
+    finishes.set(key, at);
+    return at;
   };
   const unfinished = (run: string, step: string) => finishes.delete(`${run}\0${step}`);
 
