@@ -130,3 +130,14 @@ export const endLeftover = Effect.fn("AgentLeftovers.end")(function* (
   const returned: LeftoverEnd = (yield* goneWithin(one, 1000)) ? "ended" : "still running";
   return returned;
 });
+
+export const endAgentLeftovers = Effect.fn("AgentLeftovers.endAgent")(function* (mark: AgentMark) {
+  const left = Arr.filter(yield* markedProcesses, (one) =>
+    Arr.some(
+      one.marks,
+      (its) => its.stateDir === mark.stateDir && its.run === mark.run && its.agent === mark.agent,
+    ),
+  );
+  const ends = yield* Effect.forEach(left, endLeftover, { concurrency: "unbounded" });
+  return Arr.filter(ends, (end) => end === "ended").length;
+});

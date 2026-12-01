@@ -1434,7 +1434,9 @@ to this host, and while it is in the session of its agent's still-open pane. A p
 nested host carries the outer agent only in its owner triple, so the outer host reaches the
 whole nested stack and the nested host leaves it alone. `endLeftover` sends SIGTERM, to the
 process's group where it leads one, then SIGKILL to what is left, re-proving pid and start
-time before each signal.
+time before each signal. An agent `endAgent` closes — idle, by a Run's stop, by a Fallback's
+retirement or as lost — has its own leftovers ended at once with `endAgentLeftovers`, and
+its Run's agents log says how many, rather than waiting for the next sweep.
 
 ## The registry and sessions
 
