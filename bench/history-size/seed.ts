@@ -88,6 +88,7 @@ export const seedLive = Effect.fn("HistorySize.seedLive")(function* (world: {
     Effect.forEach(
       Array.from({ length: EACH }, (_, at) => at + 1),
       (at) => start(on, mr(at)),
+      { concurrency: "unbounded" },
     );
   const view = (runId: string) => client.run({ runId });
   const complete = (runId: string) =>
@@ -102,7 +103,13 @@ export const seedLive = Effect.fn("HistorySize.seedLive")(function* (world: {
     ]),
   );
   const lead = yield* start("agent");
-  yield* complete(lead);
+  const [[asking, mrs, finished]] = yield* Effect.all(
+    [
+      Effect.all([each("ask"), each("mr", mrUrl), each("done")], { concurrency: "unbounded" }),
+      complete(lead),
+    ],
+    { concurrency: "unbounded" },
+  );
   const report = `${state}/runs/${lead}/handoffs/report.md`;
   mkdirSync(`${state}/runs/${lead}/handoffs`, { recursive: true });
   writeFileSync(report, "# Report\n\nThe work was reviewed.\n");
@@ -115,14 +122,19 @@ export const seedLive = Effect.fn("HistorySize.seedLive")(function* (world: {
   const follow = yield* start("done", "", lead);
   yield* complete(follow);
 
-  const asking = yield* each("ask");
-  const mrs = yield* each("mr", mrUrl);
   const agents = yield* each("agent");
-  const finished = yield* each("done");
-  for (const run of asking) {
-    yield* until(view(run), (seen) => (seen?.waiting.length ?? 0) > 0);
-  }
-  yield* Effect.forEach([...mrs, ...finished], complete, { discard: true });
+  yield* Effect.forEach(
+    asking,
+    (run) => until(view(run), (seen) => (seen?.waiting.length ?? 0) > 0),
+    {
+      concurrency: "unbounded",
+      discard: true,
+    },
+  );
+  yield* Effect.forEach([...mrs, ...finished], complete, {
+    concurrency: "unbounded",
+    discard: true,
+  });
   const tasks = yield* until(boardNow(state), (now) =>
     agents.every((run) => (now.find((task) => task.id === run)?.agents.length ?? 0) > 0),
   );
