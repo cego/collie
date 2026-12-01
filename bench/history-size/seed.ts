@@ -183,10 +183,10 @@ export const cloneHistory = (
   const db = new Database(`${state}/host.db`, { safeIntegers: true });
   try {
     const owned = db
-      .query<{ run: string; execution: string; request: string }, []>(
-        `SELECT run, execution, request FROM collie_runs WHERE run IN (${template.map((run) => `'${run}'`).join(",")})`,
+      .query<{ run: string; execution: string; request: string }, Array<string>>(
+        `SELECT run, execution, request FROM collie_runs WHERE run IN (${template.map(() => "?").join(",")})`,
       )
-      .all();
+      .all(...template);
     const executions = owned.map((one) => one.execution);
     const copies = Math.max(0, Math.floor(runs / template.length) - 1);
     const renamed = (copy: number) =>
