@@ -471,7 +471,6 @@ export const settlingOf = (opts: {
       taskHolds.set(path, "its Task still owes work");
     }
     const now = yield* Clock.currentTimeMillis;
-    // WARNING: a checkout goes an hour after its Task is Finished, whether or not it has been seen or archived.
     const finishedAWhile = (view: TaskView | undefined) =>
       view !== undefined &&
       sectionOf(view) === "finished" &&

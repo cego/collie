@@ -92,7 +92,6 @@ const sample = Effect.gen(function* () {
   core.adopt(manifest.terminals);
   yield* Effect.addFinalizer(() => stopHost(world.state));
   const errors: Array<string> = [];
-  // WARNING: a harness that lost the host is reported apart from board_mismatches, which only a board read can raise.
   const lost: Array<string> = [];
   const following = <E>(who: string, read: (door: Door) => Effect.Effect<void, E>) =>
     Effect.forkScoped(

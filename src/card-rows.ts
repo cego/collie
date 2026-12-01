@@ -155,7 +155,6 @@ export const cardRowsLayer = Layer.effect(CardRows)(
 // WARNING: kept so a pass writes only the cards that moved.
 export type Written = Map<string, { readonly view: TaskView; readonly kept: KeptCard }>;
 
-// WARNING: a card its pass folded is archived here, and dropped from the kept cards so it is never derived again.
 export const cardWrites = (
   cards: KeptCards,
   written: Written,

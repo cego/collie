@@ -42,7 +42,7 @@ import { factsOfView } from "../src/runs";
 import type * as MessageStorage from "effect/cluster/MessageStorage";
 import { SqlClient } from "effect/sql";
 import { approvedIn } from "../src/verify-spec";
-import { readTask, removeTask, withTaskLock, writeTask } from "../src/task";
+import { Tasks, readTask, removeTask, withTaskLock, writeTask } from "../src/task";
 import type { TaskRecord } from "../src/task";
 import type { MrState } from "../src/board-model";
 import { HELLE_URL } from "../src/helle-url";
@@ -125,6 +125,22 @@ const hostOf: () => AgentHost = () => ({
 const runEffect = <A, E>(effect: Effect.Effect<A, E, PlatformServices>) =>
   runLive(fastForward(effect));
 
+const lockedFor: Array<string> = [];
+const lockingWatched = Layer.effect(Tasks)(
+  Effect.gen(function* () {
+    const tasks = yield* Tasks;
+    const watched: typeof tasks = {
+      ...tasks,
+      locked: (id, effect) =>
+        Effect.andThen(
+          Effect.sync(() => lockedFor.push(id)),
+          tasks.locked(id, effect),
+        ),
+    };
+    return watched;
+  }),
+);
+
 const hosted = <A, E>(
   run: Effect.Effect<
     A,
@@ -142,6 +158,7 @@ const hosted = <A, E>(
         },
         userDir: rig.userDir,
       }).pipe(
+        Layer.provideMerge(lockingWatched),
         Layer.provideMerge(
           agentsLayer({
             ...hostOf(),
@@ -2691,7 +2708,6 @@ test("a start that found a Task retention forgets before it is placed opens a Ta
       const seen = yield* hosted(
         Effect.gen(function* () {
           const registry = yield* Registry;
-          const store = yield* Store;
           const [builds, targeted] = yield* loaded(registry, [
             `${fixtures}/builds.workflow.ts`,
             `${fixtures}/targeted.workflow.ts`,
@@ -2710,13 +2726,14 @@ test("a start that found a Task retention forgets before it is placed opens a Ta
           const joining = yield* withTaskLock(
             forgotten,
             Effect.gen(function* () {
+              const before = lockedFor.length;
               const joining = yield* Effect.forkChild(
                 start(targeted!, { request: "r2", text: review, taskLabel: "Project | Review" }),
               );
               yield* until(
-                () => store.runs,
-                (rows) => Arr.some(rows, (row) => row.run !== done?.runId && row.checkout !== null),
-              ).pipe(Effect.timeoutOption("3 seconds"));
+                () => Effect.sync(() => lockedFor.slice(before)),
+                (asked) => asked.includes(forgotten),
+              );
               yield* registry.retire([done?.runId ?? ""]);
               yield* removeTask(forgotten);
               yield* CardRows.use((rows) => rows.forget([forgotten]));
@@ -2771,7 +2788,7 @@ test("a start carrying a Task that retention forgets before it is placed opens a
                     (row) =>
                       row.run !== done?.runId && pipe_(row.placing ?? "", Str.includes('"placed"')),
                   ),
-              ).pipe(Effect.timeout("3 seconds"));
+              );
               yield* registry.retire([done?.runId ?? ""]);
               yield* removeTask(forgotten);
               return following;
