@@ -552,6 +552,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly inline_plan?: boolean;
       readonly agent_sessions?: "run" | "ticket" | "round";
       readonly before_review?: boolean;
+      readonly slices?: boolean;
     };
     /** What a Claude agent's auto mode is told this Run authorises: the branch it made, and who started it. */
     readonly authority: {

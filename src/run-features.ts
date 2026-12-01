@@ -12,6 +12,7 @@ export const RunFeatures = Schema.Struct({
   inline_plan: Schema.optionalKey(Schema.Boolean),
   agent_sessions: Schema.optionalKey(Schema.Literals(["run", "ticket", "round"])),
   before_review: Schema.optionalKey(Schema.Boolean),
+  slices: Schema.optionalKey(Schema.Boolean),
 });
 export type RunFeatures = typeof RunFeatures.Type;
 
@@ -41,7 +42,9 @@ export const recordFeatures = Effect.fn("RunFeatures.record")(function* (
         ? config.agent_sessions
         : "run",
   };
-  const text = yield* Schema.encodeEffect(FeaturesJson)(features).pipe(Effect.orDie);
+  const recorded: RunFeatures =
+    config.slice_path === "on" ? { ...features, slices: true } : features;
+  const text = yield* Schema.encodeEffect(FeaturesJson)(recorded).pipe(Effect.orDie);
   yield* RunRecords.use((records) => records.put(run, FEATURES_FILE, text));
 });
 

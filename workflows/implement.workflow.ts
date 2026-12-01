@@ -65,6 +65,7 @@ import { measuredBy } from "./measuring.ts";
 import { IMPLEMENTER, REVIEWER, ROUNDS, rally, reviewPass, reviewRound } from "./reviewing.ts";
 import type { Rallied } from "./reviewing.ts";
 import { Tree, deliver, gate, mergeRequest } from "./delivering.ts";
+import { slicePath } from "./slicing.ts";
 
 const content = contentOf(markdown);
 const text = Schema.String;
@@ -480,6 +481,9 @@ export default defineWorkflow({
                 : { ...carried, task: runId },
           });
         }
+      }
+      if (place.features?.slices === true) {
+        return yield* slicePath;
       }
       const unbuilt = (name: string, reason: string) =>
         Activity.make({

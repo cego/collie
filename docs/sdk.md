@@ -713,7 +713,8 @@ const place = yield * host.place((yield * Run).id);
 // place.features  — what its workflow does, fixed when it started: `review_delta` where its
 //                   follow-up review rounds are given a delta, `findings_ledger` where
 //                   implement's give findings ledger ids, `inline_plan` where implement
-//                   plans a source that is not a plan; absent on a Run started earlier
+//                   plans a source that is not a plan, `slices` where implement takes
+//                   the Slice path; absent on a Run started earlier
 ```
 
 `place.cwd` is decided before your body runs. A workflow that
