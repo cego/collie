@@ -52,6 +52,39 @@ test("--to names a role, an agent or an operation", () => {
   expect(steerTarget(both, { to: "planner" })).toBeUndefined();
 });
 
+test("--to names any role a launch records, not only the aliases", () => {
+  const investigator = {
+    agent: "r1-investigate-r1",
+    operation: "investigate",
+    role: "investigator",
+    done: false,
+  };
+  const launches = [builder(false), reviewer(true), investigator];
+  expect(steerTarget(launches, { to: "implementer" })).toMatchObject({ agent: "r1-build-r1" });
+  expect(steerTarget(launches, { to: "investigator" })).toMatchObject({
+    agent: "r1-investigate-r1",
+  });
+  expect(steerTarget(launches, { to: "healer" })).toBeUndefined();
+});
+
+test("--to builder skips an agent whose newest launch is no longer a builder's", () => {
+  const moved = [
+    { agent: "r1-a-r1", operation: "01-a.md", role: "implementer", done: true },
+    { agent: "r1-b-r1", operation: "02-b.md", role: "implementer", done: true },
+    { agent: "r1-b-r1", operation: "review-1", role: "reviewer", done: true },
+  ];
+  expect(steerTarget(moved, { to: "builder" })).toMatchObject({ agent: "r1-a-r1" });
+});
+
+test("--to reaches an agent by a role it was launched with before a later one", () => {
+  const reused = [
+    { agent: "r1-a-r1", operation: "investigate", role: "investigator", done: true },
+    { agent: "r1-a-r1", operation: "review-1", role: "reviewer", done: false },
+  ];
+  expect(steerTarget(reused, { to: "investigator" })).toMatchObject({ operation: "investigate" });
+  expect(steerTarget(reused, { to: "reviewer" })).toMatchObject({ operation: "review-1" });
+});
+
 test("--operation and an agent's name behave as before", () => {
   const both = [builder(false), reviewer(true)];
   expect(steerTarget(both, { operation: "review-1" })).toMatchObject({ agent: "r1-review-r1" });

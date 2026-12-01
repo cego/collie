@@ -207,6 +207,7 @@ export const ForgeModel = Schema.Struct({
         deployed: Schema.optionalKey(Schema.String),
         failed: Schema.optionalKey(Schema.String),
         job: Schema.optionalKey(Schema.String),
+        removed: Schema.optionalKey(Schema.Boolean),
         deployments: Schema.optionalKey(
           Schema.Array(
             Schema.Struct({
@@ -2093,7 +2094,10 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
     Option.getOrUndefined(Arr.findFirst(model.environments ?? [], (env) => env.name === name))
       ?.tier;
   if (/\/environments\?/.test(route)) {
-    const environments = Arr.map(model.environments ?? [], (env) => ({ name: env.name }));
+    const environments = Arr.map(
+      Arr.filter(model.environments ?? [], (env) => env.removed !== true),
+      (env) => ({ name: env.name }),
+    );
     const page = {
       total_count: environments.length,
       environments: args.includes("--slurp") ? environments : pageOf(route, environments),
@@ -2568,7 +2572,9 @@ export function answer(
           ? model.branch
           : Arr.join(args, " ") === "symbolic-ref --quiet --short HEAD" && model.branch !== "HEAD"
             ? model.branch
-            : undefined;
+            : Arr.join(args, " ") === "symbolic-ref -q HEAD" && model.branch !== "HEAD"
+              ? `refs/heads/${model.branch}`
+              : undefined;
     const returned: Answered = {
       ran: said === undefined ? no().ran : ok(`${said}\n`).ran,
       model,

@@ -23,7 +23,7 @@ import type { Asked, ForgeHttp } from "../src/forge/http";
 import { rollupChecks } from "../src/forge/github";
 import { gitlab, glabExpiry, pipelineChecks } from "../src/forge/gitlab";
 import type { ReviewRead } from "../src/forge/review";
-import { shell } from "../src/mr";
+import { productionCarries, shell } from "../src/mr";
 import type { Runner } from "../src/mr";
 import { FakeBin } from "./support/bin";
 import { epochMs } from "../src/time";
@@ -1616,6 +1616,118 @@ test("GitLab pipeline reads refuse an unknown host's environment token without a
         "env -u GITLAB_TOKEN -u GITLAB_ACCESS_TOKEN -u OAUTH_TOKEN glab config get token --host elsewhere.example",
       ]);
     }).pipe(Effect.provide(fake.layer)),
+  );
+});
+
+test("GitHub lists no production environment where only a removed one has deployments", () => {
+  const listed = (removed: boolean) => {
+    const fake = fakeForge(
+      "github",
+      model("github", {
+        environments: [{ name: "production", tier: "production", deployed: MERGED, removed }],
+      }),
+    );
+    return FORGES.github
+      .productionWait(ref("github"), "preview", "/w", fake.run)
+      .pipe(Effect.provide(fake.layer));
+  };
+  return runEffect(
+    Effect.gen(function* () {
+      expect(yield* listed(true)).toBe("none");
+      expect(yield* listed(false)).toBe("listed");
+    }),
+  );
+});
+
+test("a GitHub production wait reads a removed production environment as none, though its deployment shows live", () => {
+  const read = (removed: boolean, environmentsRefused: boolean) => {
+    const fake = fakeForge(
+      "github",
+      model("github", {
+        origin: "git@github.com:owner/repo.git",
+        environments: [{ name: "production", tier: "production", deployed: MERGED, removed }],
+      }),
+    );
+    const layer = forgeHttpTest(fake.run, (url, init) =>
+      environmentsRefused && Str.includes("/environments")(new URL(url).pathname)
+        ? Promise.resolve(new Response('{"message":"Resource not accessible"}', { status: 403 }))
+        : fake.fetch(url, init),
+    );
+    return Effect.all([
+      FORGES.github.liveTier(ref("github"), MERGED, "/w", fake.run),
+      productionCarries("/w", MERGED, fake.run),
+    ]).pipe(Effect.provide(layer));
+  };
+  return runEffect(
+    Effect.gen(function* () {
+      expect(yield* read(true, false)).toEqual(["production", "none"]);
+      expect(yield* read(false, false)).toEqual(["production", "carries"]);
+      expect(yield* read(false, true)).toEqual(["production", "carries"]);
+      const besideCurrent = fakeForge(
+        "github",
+        model("github", {
+          origin: "git@github.com:owner/repo.git",
+          environments: [
+            { name: "prod", tier: "production" },
+            { name: "production", tier: "production", deployed: MERGED, removed: true },
+          ],
+        }),
+      );
+      expect(
+        yield* productionCarries("/w", MERGED, besideCurrent.run).pipe(
+          Effect.provide(besideCurrent.layer),
+        ),
+      ).toBe("listed");
+    }),
+  );
+});
+
+test("GitHub lists production found on an earlier page though a later page fails, and no deleted environment carries it", () => {
+  const fake = fakeForge(
+    "github",
+    model("github", {
+      environments: [
+        { name: "prod", tier: "production" },
+        ...Array.from({ length: 99 }, (_, at) => ({ name: `preview-${at}`, tier: "development" })),
+        { name: "production", tier: "production", deployed: MERGED, removed: true },
+      ],
+    }),
+  );
+  const layer = forgeHttpTest(fake.run, (url, init) =>
+    Str.includes("/environments")(new URL(url).pathname) &&
+    new URL(url).searchParams.get("page") === "2"
+      ? Promise.resolve(new Response('{"message":"service unavailable"}', { status: 503 }))
+      : fake.fetch(url, init),
+  );
+  return runEffect(
+    FORGES.github.productionWait(ref("github"), MERGED, "/w", fake.run).pipe(
+      Effect.map((listed) => expect(listed).toBe("listed")),
+      Effect.provide(layer),
+    ),
+  );
+});
+
+test("GitHub lists a production-flagged environment read on an earlier page though a later page fails", () => {
+  const fake = fakeForge(
+    "github",
+    model("github", {
+      environments: [
+        { name: "customer-live", tier: "production", deployed: "older" },
+        ...Array.from({ length: 99 }, (_, at) => ({ name: `preview-${at}`, tier: "development" })),
+      ],
+    }),
+  );
+  const layer = forgeHttpTest(fake.run, (url, init) =>
+    Str.includes("/environments")(new URL(url).pathname) &&
+    new URL(url).searchParams.get("page") === "2"
+      ? Promise.resolve(new Response('{"message":"service unavailable"}', { status: 503 }))
+      : fake.fetch(url, init),
+  );
+  return runEffect(
+    FORGES.github.productionWait(ref("github"), MERGED, "/w", fake.run).pipe(
+      Effect.map((listed) => expect(listed).toBe("listed")),
+      Effect.provide(layer),
+    ),
   );
 });
 

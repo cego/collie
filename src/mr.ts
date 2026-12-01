@@ -12,7 +12,7 @@ import type { Settled } from "./strategies";
 import { mrId, mrPath, mrTarget, parseMrTarget, readMrRef } from "./board-model";
 import type { MrForge, MrRef } from "./board-model";
 import { FORGES, forgeOf, forgeOfHost } from "./forge/forge";
-import type { Forge } from "./forge/forge";
+import type { Forge, ProductionWaitRead } from "./forge/forge";
 import type { ForgeHttp } from "./forge/http";
 import type { MrReady, Posted } from "./sdk";
 import { waitingForIO } from "./foreground";
@@ -310,23 +310,32 @@ export const forgeOfProject: (project: string | null, gitlabHost?: string) => Fo
     : { ok: true, forge: FORGES[name], project };
 };
 
-// WARNING: false where the forge cannot say.
 export function productionCarries<R>(
   cwd: string,
   sha: string,
   run: Runner<R>,
   gitlabHost?: string,
 ) {
-  const returned: Effect.Effect<boolean, never, R | ForgeHttp> = Effect.gen(function* () {
-    const here = yield* forgeHere(cwd, run, gitlabHost);
-    if (!here.ok) {
-      return false;
-    }
-    const ref = { project: here.project, iid: "" };
-    return (yield* here.forge.liveTier(ref, sha, cwd, run)) === "production";
-  });
+  const returned: Effect.Effect<ProductionWaitRead, never, R | ForgeHttp> = Effect.gen(
+    function* () {
+      const here = yield* forgeHere(cwd, run, gitlabHost);
+      if (!here.ok) {
+        return "unread";
+      }
+      const ref = { project: here.project, iid: "" };
+      return yield* here.forge.productionWait(ref, sha, cwd, run);
+    },
+  );
   return returned;
 }
+
+const checkoutBranch = <R>(cwd: string, run: Runner<R>) =>
+  Effect.map(run("git", ["symbolic-ref", "-q", "HEAD"], cwd), (read) => {
+    const ref = Str.trim(read.stdout);
+    return pipe_(ref, Str.startsWith("refs/heads/"))
+      ? pipe_(ref, Str.slice("refs/heads/".length))
+      : "";
+  });
 
 // WARNING: a forge that cannot be read fails rather than answering none, since a push is safe only once it has said no.
 export function autoMergingHere<R>(cwd: string, run: Runner<R>, gitlabHost?: string) {
@@ -335,8 +344,8 @@ export function autoMergingHere<R>(cwd: string, run: Runner<R>, gitlabHost?: str
     if (!here.ok) {
       return null;
     }
-    const branch = Str.trim((yield* run("git", ["rev-parse", "--abbrev-ref", "HEAD"], cwd)).stdout);
-    if (branch === "HEAD" || branch === "") {
+    const branch = yield* checkoutBranch(cwd, run);
+    if (branch === "") {
       return null;
     }
     const found = yield* here.forge.forBranch(here.project, branch, cwd, run);
@@ -401,6 +410,7 @@ export function prepareMergeRequest<R>(
     readonly target?: string;
     readonly source?: { readonly value: string; readonly kind: string };
     readonly onto?: string | undefined;
+    readonly branch?: string | undefined;
     readonly assignees?: Partial<Record<MrForge, YamlValue>>;
     // WARNING: this host is GitLab whatever its name, so the forge is never read from the host name.
     readonly gitlabHost?: string;
@@ -445,12 +455,10 @@ export function prepareMergeRequest<R>(
     if (assignee === null && forge.name === "github") {
       return unavailable("gh did not report a GitHub login", "forge-unavailable");
     }
-    const branch = Str.trim(
-      (yield* run("git", ["rev-parse", "--abbrev-ref", "HEAD"], opts.cwd)).stdout,
-    );
+    const branch = opts.branch ?? (yield* checkoutBranch(opts.cwd, run));
     // WARNING: a detached checkout is on no branch, so it has no merge request.
     const found =
-      branch === "HEAD" || branch === ""
+      branch === ""
         ? { ok: true as const, open: null }
         : yield* forge.forBranch(project, branch, opts.cwd, run);
     if (!found.ok) {
@@ -472,7 +480,7 @@ export function prepareMergeRequest<R>(
       forge: forge.display,
       noun: forge.noun,
       url: forge.webUrl(project),
-      branch: branch === "HEAD" ? "" : branch,
+      branch,
       existing: found.open?.url ?? "",
       autoMerge: found.open?.autoMerge ?? false,
     };

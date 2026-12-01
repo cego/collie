@@ -1,7 +1,18 @@
 import * as Arr from "effect/Array";
 import type { PlatformServices } from "./platform";
 import type { Schema } from "effect";
-import { Config, Data, Deferred, Duration, Effect, Option, Queue, Schedule, Stream } from "effect";
+import {
+  Config,
+  Context,
+  Data,
+  Deferred,
+  Duration,
+  Effect,
+  Option,
+  Queue,
+  Schedule,
+  Stream,
+} from "effect";
 import type { PluginEnv } from "./env";
 import { reason } from "./naming";
 import type { HerdrMachine } from "./peers-model";
@@ -81,6 +92,33 @@ const coreCall = <M extends HcMethod>(
   Effect.scoped(
     Effect.flatMap(connectCore(socket), (hc) => Effect.andThen(connected, hc.call(method, params))),
   ).pipe(Effect.mapError(coreFailure));
+
+export const CoreAnswerDeadline = Context.Reference<Duration.Duration>(
+  "collie/CoreAnswerDeadline",
+  {
+    defaultValue: () => Duration.minutes(2),
+  },
+);
+
+// WARNING: a connected core can stay silent, and an unanswered send must settle unknown rather than wait forever.
+const answeredWithin =
+  (method: string) =>
+  <A, R>(call: Effect.Effect<A, HerdrError, R>) =>
+    Effect.gen(function* () {
+      const within = yield* CoreAnswerDeadline;
+      return yield* call.pipe(
+        Effect.timeoutOrElse({
+          duration: within,
+          orElse: () =>
+            Effect.fail(
+              new HerdrError({
+                message: `core ${method} did not answer`,
+                detail: `no reply within ${Duration.format(within)}`,
+              }),
+            ),
+        }),
+      );
+    });
 
 const rosterEntry: (machine: HcMachine) => HerdrMachine = (machine) => ({
   id: machine.name,
@@ -247,14 +285,25 @@ export class Herdr {
   agentPrompt(target: string, text: string, handing: Effect.Effect<void> = Effect.void) {
     const returned: HerdrEffect<Submission> = this.onCore((socket) =>
       Effect.gen(function* () {
-        const sent = yield* coreCall(socket, "terminal.send", { terminal: target, text }, handing);
+        const sent = yield* coreCall(
+          socket,
+          "terminal.send",
+          { terminal: target, text },
+          handing,
+        ).pipe(answeredWithin("terminal.send"));
         if (sent.started === true) {
           return "observed";
         }
         if (sent.started !== false) {
           return "unobserved";
         }
-        yield* coreCall(socket, "terminal.keys", { terminal: target, keys: ["enter"] });
+        // WARNING: the text is already typed, so a refused Enter is unanswered: retrying it as a send would type a second copy.
+        yield* coreCall(socket, "terminal.keys", { terminal: target, keys: ["enter"] }).pipe(
+          Effect.mapError(
+            (cause) => new HerdrError({ message: cause.message, detail: cause.detail }),
+          ),
+          answeredWithin("terminal.keys"),
+        );
         return "pressed";
       }),
     );

@@ -154,7 +154,12 @@ test("a fetch that fails integrates nothing: the default branch as last fetched 
       const { run } = yield* repositories;
       yield* git(run, "remote", "set-url", "origin", `${run}/gone.git`);
       const done = yield* integrateDefault(shell, run);
-      expect(done).toMatchObject({ status: "unavailable", branch: "master", sha: "" });
+      expect(done).toMatchObject({
+        status: "unavailable",
+        branch: "master",
+        sha: "",
+        cause: "remote-unavailable",
+      });
       expect(done.reason).toContain("could not fetch master from origin");
     }),
   ));
@@ -195,6 +200,7 @@ test("a merge whose declared dependencies command fails is unavailable, with wha
       const run = yield* masterInstalling('echo "lockfile had changes but is frozen" >&2; exit 1');
       const done = yield* integrateDefault(shell, run);
       expect(done.status).toBe("unavailable");
+      expect(done).not.toHaveProperty("cause");
       expect(done.reason).toContain("lockfile had changes but is frozen");
     }),
   ));

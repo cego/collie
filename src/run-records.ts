@@ -143,6 +143,7 @@ export interface RunRecordsApi {
     run: string,
     data: string | null,
     key?: string,
+    moves?: string,
   ) => Effect.Effect<void>;
 }
 
@@ -282,7 +283,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
     const moved = (run: string) =>
       Effect.andThen(
-        Effect.sync(() => told?.([run])),
+        Effect.sync(() => told?.(run === "" ? [] : [run])),
         reactivity.invalidate([RUN_RECORDS]),
       );
     const worked = (run: string, topic: string) =>
@@ -465,14 +466,14 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               ),
               Effect.orDie,
             ),
-      setControl: (control, run, data, key = "") =>
+      setControl: (control, run, data, key = "", moves = run) =>
         (data === null
           ? sql`DELETE FROM collie_controls WHERE control = ${control} AND run = ${run} AND key = ${key}`
           : sql`
               INSERT INTO collie_controls (control, run, key, data) VALUES (${control}, ${run}, ${key}, ${data})
               ON CONFLICT (control, run, key) DO UPDATE SET data = excluded.data
             `
-        ).pipe(Effect.andThen(moved(run)), Effect.orDie),
+        ).pipe(Effect.andThen(moved(moves)), Effect.orDie),
     };
     return returned;
   }),
