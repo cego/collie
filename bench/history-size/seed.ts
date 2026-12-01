@@ -31,7 +31,7 @@ export interface Seeded {
 
 const until = <A, E, R>(read: Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
   read.pipe(
-    Effect.repeat({ until: done, schedule: Schedule.spaced("200 millis") }),
+    Effect.repeat({ until: done, schedule: Schedule.spaced("20 millis") }),
     Effect.timeout("2 minutes"),
   );
 
