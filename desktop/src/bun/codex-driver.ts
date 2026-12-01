@@ -457,6 +457,8 @@ const codexEvents = (thread: string) => {
     started: (id: string) => {
       turnId = id;
     },
+    finished: () =>
+      ({ type: "RUN_FINISHED", threadId: thread, runId: runId() }) satisfies AguiEvent,
     turnId: () => turnId,
     step,
     usage: () => usage,
@@ -770,6 +772,7 @@ export const codexDriver: (
       let lastTurn: TurnCost | undefined;
       const reports: Array<string> = [];
       const settling: Array<Fiber.Fiber<void>> = [];
+      let cancelling = Deferred.makeUnsafe<void>();
       const pump = (
         server: AppServer,
         given: ReadonlySet<string>,
@@ -910,23 +913,29 @@ export const codexDriver: (
           Effect.gen(function* () {
             yield* endpoint.begin;
             started = yield* Clock.currentTimeMillis;
+            const cancel = Deferred.makeUnsafe<void>();
+            cancelling = cancel;
             yield* Queue.offer(output, state.begin());
-            const on = yield* connected;
-            if (Option.isNone(on)) {
+            const waited = yield* Effect.raceFirst(
+              connected.pipe(
+                Effect.tap((on) =>
+                  Option.isNone(on)
+                    ? Effect.void
+                    : // WARNING: Codex answers thread/start before its servers finish starting.
+                      Effect.forEach(on.value.startups.values(), Deferred.await).pipe(
+                        Effect.andThen(Effect.suspend(() => Fiber.awaitAll([...settling]))),
+                      ),
+                ),
+              ),
+              Deferred.await(cancel).pipe(Effect.as(undefined)),
+            );
+            if (waited === undefined) {
+              return yield* Queue.offer(output, state.finished());
+            }
+            if (Option.isNone(waited)) {
               return;
             }
-            // WARNING: Codex answers thread/start before its servers finish starting.
-            yield* Effect.forEach(on.value.startups.values(), Deferred.await).pipe(
-              Effect.andThen(Effect.suspend(() => Fiber.awaitAll([...settling]))),
-              Effect.timeout("5 seconds"),
-              Effect.ignore,
-            );
-            on.value.startups.clear();
-            settling.splice(
-              0,
-              settling.length,
-              ...Arr.filter(settling, (fiber) => fiber.pollUnsafe() === undefined),
-            );
+            const on = waited;
             const asked = yield* on.value.server
               .call("turn/start", {
                 threadId: on.value.thread,
@@ -937,6 +946,14 @@ export const codexDriver: (
               .pipe(Effect.flatMap(decodeTurnStarted), Effect.result);
             if (Result.isSuccess(asked)) {
               state.started(asked.success.turn.id);
+              if (Deferred.isDoneUnsafe(cancel)) {
+                yield* on.value.server
+                  .call("turn/interrupt", {
+                    threadId: on.value.thread,
+                    turnId: asked.success.turn.id,
+                  })
+                  .pipe(Effect.ignore);
+              }
             } else {
               yield* Queue.offer(output, {
                 type: "RUN_ERROR",
@@ -947,6 +964,7 @@ export const codexDriver: (
           }),
         events: Stream.fromQueue(output),
         interrupt: Effect.gen(function* () {
+          yield* Deferred.succeed(cancelling, undefined);
           const on = yield* connected;
           const turnId = state.turnId();
           if (Option.isNone(on) || turnId === undefined) {

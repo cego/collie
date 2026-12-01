@@ -8,7 +8,7 @@ import * as HttpClient from "effect/http/HttpClient";
 import { expect, test } from "bun:test";
 import { platformLayer } from "../src/platform";
 import type { Path, Scope } from "effect";
-import { Effect, FileSystem, Schema, Stream, flow, Result } from "effect";
+import { Effect, Fiber, FileSystem, Schema, Stream, flow, Result } from "effect";
 import type * as SecureRandom from "effect/crypto/SecureRandom";
 import { codexDriver, readCodexModels } from "../desktop/src/bun/codex-driver";
 import { loopbackTools } from "../desktop/src/bun/chat-endpoint";
@@ -36,7 +36,43 @@ interface IssueServers {
   readonly signedIn: string;
   readonly open: string;
   readonly oauth: string;
+  readonly stalled: { readonly url: string; readonly release: () => void };
 }
+
+const stalledServer = Effect.acquireRelease(
+  Effect.sync(() => {
+    const held: Array<(answer: Response) => void> = [];
+    let released = false;
+    const unavailable = () => new Response("Service Unavailable", { status: 503 });
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () =>
+        released
+          ? unavailable()
+          : (() => {
+              const answer = Promise.withResolvers<Response>();
+              held.push(answer.resolve);
+              return answer.promise;
+            })(),
+    });
+    return {
+      server,
+      url: `http://127.0.0.1:${server.port}/mcp`,
+      release: () => {
+        released = true;
+        for (const answer of held.splice(0)) {
+          answer(unavailable());
+        }
+      },
+    };
+  }),
+  ({ server, release }) =>
+    Effect.promise(() => {
+      release();
+      return server.stop(true);
+    }),
+);
 
 const issueServer = (answer: string, token?: string) =>
   Effect.acquireRelease(
@@ -84,6 +120,7 @@ const withCodex = <A, E>(
         signedIn: yield* issueServer("LIN-1: Fix the gate", "s3cr3t"),
         open: yield* issueServer("Codex's own issues"),
         oauth: yield* issueServer("LIN-2: Sign in first", "codex-oauth-token"),
+        stalled: yield* stalledServer,
       };
       const home = "codex-home";
       yield* fs.makeDirectory(`${dir}/${home}`);
@@ -683,3 +720,34 @@ test.each([
       },
     ),
 );
+
+let stalled: IssueServers["stalled"] = { url: "", release: () => undefined };
+const slowServer = (issues: IssueServers) => {
+  stalled = issues.stalled;
+  const servers: UserMcpServers = { slow: { type: "http", url: issues.stalled.url } };
+  return servers;
+};
+
+test("An interrupt while a message waits for its servers ends the turn, and the message never reaches Codex", () =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        const session = yield* driver.open("codex-interrupt-start", "default", null);
+        yield* Effect.addFinalizer(() => session.close);
+        const sent = yield* Effect.forkScoped(session.offer("hello before starting"));
+        const events = yield* Stream.runCollect(
+          session.events.pipe(Stream.takeUntil((event) => event.type === "RUN_STARTED")),
+        );
+        expect(Arr.map(events, (event) => event.type)).toEqual(["RUN_STARTED"]);
+        yield* session.interrupt;
+        expect(Arr.map(yield* turn(session), (event) => event.type)).toEqual(["RUN_FINISHED"]);
+        yield* Fiber.join(sent);
+        stalled.release();
+        yield* session.offer("inspect");
+        yield* turn(session);
+        const said = stringifyJson(yield* driver.transcript(session.conversation() ?? ""));
+        expect(said).toContain("inspect");
+        expect(said).not.toContain("hello before starting");
+      }),
+    { servers: slowServer },
+  ));
