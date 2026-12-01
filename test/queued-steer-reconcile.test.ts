@@ -1,28 +1,45 @@
 import * as Arr from "effect/Array";
-import * as Rec from "effect/Record";
+import * as Option from "effect/Option";
 import * as Str from "effect/String";
-import { expect, test } from "bun:test";
-import { Effect, FileSystem, Option, Result, Schema, flow } from "effect";
-import type { Scope } from "effect";
-import type { PlatformServices } from "../src/platform";
-import type { Records } from "../src/records";
-import { readEnv } from "../src/env";
-import { resetExecutors } from "../src/executors";
-import { connect } from "../src/host";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { Deferred, Effect, Fiber, FileSystem, Schema } from "effect";
+import { Agents } from "../src/agents";
 import { Herdr, RUN_LABEL } from "../src/herdr";
-import { carryOutAsked } from "../src/run-actions";
 import { readQueue } from "../src/delivery-queue";
 import { launchDir } from "../src/launches";
 import { everyRegistered, registerAgent, scopeFor } from "../src/registry";
-import { appendLine, causalKey } from "../src/steering";
+import { appendLine, causalKey, deliveriesOf } from "../src/steering";
 import { nowIso } from "../src/time";
-import { recordsAt } from "./support/records";
-import { stopHost, until } from "./support/host";
-import { proves } from "./support/world";
-import type { World } from "./support/world";
-import type { FakeHc } from "./support/fake-hc";
+import { Rig } from "./support/recorder";
+import { runEffect as runLive } from "./support/effect";
+import { installFakeSkills } from "./support/defs";
+import { fixtures } from "./support/host";
+import { ROOT, until, watching } from "./support/watching";
+import type { ForgeModel } from "./support/forge";
 
-const encode = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
+class Discovering extends Herdr {
+  private armed = false;
+  readonly reached = Deferred.makeUnsafe<void>();
+  readonly go = Deferred.makeUnsafe<void>();
+  arm() {
+    this.armed = true;
+  }
+  override agentList() {
+    return Effect.suspend(() => {
+      if (!this.armed) {
+        return super.agentList();
+      }
+      this.armed = false;
+      return Deferred.succeed(this.reached, undefined).pipe(
+        Effect.andThen(Deferred.await(this.go)),
+        Effect.andThen(super.agentList()),
+      );
+    });
+  }
+}
+
+const NO_FORGE: ForgeModel = { installed: true, loggedIn: [], login: "mk", mrs: [] };
+
 const Sent = Schema.fromJsonString(
   Schema.Struct({
     cmd: Schema.String,
@@ -31,188 +48,214 @@ const Sent = Schema.fromJsonString(
 );
 const decodeSent = Schema.decodeUnknownOption(Sent);
 
-const sendsTo = (core: FakeHc, agent: string, after: number) =>
+let rig: Rig;
+
+beforeEach(() =>
+  runLive(
+    Effect.gen(function* () {
+      rig = yield* Rig.make();
+      yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeDirectory(rig.projectDir, { recursive: true })),
+      );
+      yield* installFakeSkills(rig.root);
+    }),
+  ),
+);
+
+afterEach(() => runLive(rig.close()));
+
+const logLines = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  return Str.split(yield* fs.readFileString((yield* rig.startCore()).logPath), "\n");
+}).pipe(Effect.orDie);
+
+const sendsTo = (agent: string, after: number) =>
   Effect.map(
-    FileSystem.FileSystem.pipe(
-      Effect.flatMap((fs) => fs.readFileString(core.logPath)),
-      Effect.orDie,
-    ),
-    (log) =>
-      Arr.filter(
-        Arr.drop(Str.split(log, "\n"), after),
-        (line) =>
-          Option.getOrUndefined(
-            Option.map(
-              decodeSent(line),
-              (call) => call.cmd === "terminal.send" && call.params?.terminal === agent,
-            ),
-          ) === true,
+    logLines,
+    (lines) =>
+      Arr.filter(Arr.drop(lines, after), (line) =>
+        Option.exists(
+          decodeSent(line),
+          (call) => call.cmd === "terminal.send" && call.params?.terminal === agent,
+        ),
       ).length,
   );
 
-const logLines = (core: FakeHc) =>
-  Effect.map(
-    FileSystem.FileSystem.pipe(
-      Effect.flatMap((fs) => fs.readFileString(core.logPath)),
-      Effect.orDie,
-    ),
-    (log) => Str.split(log, "\n").length - 1,
-  );
+const tendQueue = Effect.flatMap(Agents, (agents) =>
+  agents.tendQuestions(
+    () => ({ ask: () => Effect.void, asked: Effect.succeed([]), close: () => Effect.void }),
+    () => Effect.succeed(new Map()),
+  ),
+);
 
-const queuedSteer = (
-  prefix: string,
-  body: (
-    world: World,
-    core: FakeHc,
-  ) => Effect.Effect<void, never, PlatformServices | Records | Scope.Scope>,
-) =>
-  proves(
-    prefix,
-    (world, core) =>
-      Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
-        yield* fs
-          .writeFileString(`${world.home}/outputs.json`, encode([{ verdict: "built" }]))
-          .pipe(Effect.orDie);
-        yield* fs
-          .writeFileString(
-            `${world.config}/config.json`,
-            encode({ harness: "codex", model: "default", compact_at_tokens: 0, trust: "never" }),
-          )
-          .pipe(Effect.orDie);
-        // WARNING: The host a client spawns inherits this process's environment, so it must own this world's state.
-        const set = { COLLIE_STATE_DIR: world.state, COLLIE_USER_DIR: world.config };
-        yield* Effect.acquireRelease(
-          Effect.sync(() => {
-            const before = Rec.fromEntries(
-              Arr.map(Rec.keys(set), (key) => [key, Bun.env[key]] as const),
-            );
-            Object.assign(Bun.env, set);
-            return before;
-          }),
-          (before) =>
-            Effect.sync(() => {
-              for (const [key, value] of Rec.toEntries(before)) {
-                if (value === undefined) {
-                  delete Bun.env[key];
-                } else {
-                  Bun.env[key] = value;
-                }
-              }
-            }),
-        );
-        return yield* body(world, core).pipe(
-          Effect.provide(recordsAt(world.state)),
-          Effect.ensuring(stopHost(world.state)),
-        );
-      }),
-    ["commented-plan.workflow.ts"],
-  );
-
-const raced = (world: World, core: FakeHc, as: "sent" | "not-sent") =>
+// WARNING: the original delivery is seeded `unknown` because the stand-in core cannot leave a send unanswered.
+const scene = (host: ReturnType<typeof watching>, request: string) =>
   Effect.gen(function* () {
-    resetExecutors();
-    const herdr = new Herdr(readEnv({ HC_SOCKET: core.socketPath }));
-    const env = readEnv({
-      HC_SOCKET: core.socketPath,
-      COLLIE_ROOT: world.install,
-      COLLIE_STATE_DIR: world.state,
-      COLLIE_USER_DIR: world.config,
-      HOME: world.home,
-      COLLIE_CWD: world.project,
-    });
-    const client = yield* connect(world.state).pipe(Effect.orDie);
-    const { runId } = yield* client
-      .start({
-        project: world.project,
-        id: "commented-plan",
-        request: `start-${as}`,
-        input: { work: "the picker" },
-      })
-      .pipe(Effect.orDie);
+    const core = yield* rig.startCore();
+    const herdr = new Herdr(rig.pluginEnv({ COLLIE_ROOT: ROOT }));
+    const door = yield* host.door;
+    const { runId } = yield* host.started(
+      `${fixtures}/commented-plan.workflow.ts`,
+      `start-${request}`,
+      {
+        work: "the picker",
+      },
+    );
     yield* until(
-      () => client.run({ runId }).pipe(Effect.orDie),
-      (one) => one?.status.status === "suspended",
+      () => host.status(runId),
+      (view) => view?.status.status === "suspended",
     );
     const original = (yield* herdr.agentList().pipe(Effect.orDie))[0]!;
-    yield* core.report(original.name, "working");
-    const [done] = yield* carryOutAsked(
-      env,
-      [{ kind: "deliver", run: runId, agent: original.name, text: "keep the picker", mode: "now" }],
-      { origin: "desktop", requestId: `steer-${as}` },
-    );
-    expect(done?.note).toContain("Queued durably");
-    const queued = (yield* readQueue(launchDir(world.state, runId)).pipe(Effect.orDie))[0]!;
-    const cause = { kind: "steer" as const, ref: queued.request };
-    const delivery = `${runId}-${queued.request}-steer-1`;
-    yield* appendLine({
-      id: delivery,
-      at: yield* nowIso,
-      run: runId,
-      incarnation: original.terminalId,
-      agent: original.name,
-      causal_key: causalKey(runId, cause, 0),
-      request_id: `${runId}-${queued.request}-steer`,
-      cause,
-      mode: "boundary",
-      text_hash: "lost",
-      intent_version: 0,
-      attempt: 1,
-      state: "unknown",
+    const cause = { kind: "steer" as const, ref: request };
+    const delivery = `${runId}-${request}-steer-1`;
+    const lost = Effect.gen(function* () {
+      yield* appendLine({
+        id: delivery,
+        at: yield* nowIso,
+        run: runId,
+        incarnation: original.terminalId,
+        agent: original.name,
+        causal_key: causalKey(runId, cause, 0),
+        request_id: `${runId}-${request}-steer`,
+        cause,
+        mode: "boundary",
+        text_hash: "lost",
+        intent_version: 0,
+        attempt: 1,
+        state: "unknown",
+      });
     });
-
-    const discovering = core.hold("terminal.list");
-    yield* herdr.terminalKill(original.terminalId).pipe(Effect.orDie);
-    const before = yield* logLines(core);
-    const replacement = yield* herdr
-      .agentLaunch({
-        name: original.name,
-        argv: ["sh"],
-        cwd: world.project,
-        env: {},
-        labels: { [RUN_LABEL]: runId },
-      })
-      .pipe(Effect.orDie);
-    const entry = Option.getOrThrow(
-      Arr.findLast(yield* everyRegistered, (one) => one.agent === original.name),
-    );
-    yield* registerAgent(scopeFor(world.project), {
-      ...entry,
-      paneId: replacement,
-      at: yield* nowIso,
-      incarnation: { terminalId: replacement, agentSession: null, backend: "core" },
+    const replaced = Effect.gen(function* () {
+      yield* herdr.terminalKill(original.terminalId).pipe(Effect.orDie);
+      const before = (yield* logLines).length;
+      const replacement = yield* herdr
+        .agentLaunch({
+          name: original.name,
+          argv: ["sh"],
+          cwd: rig.projectDir,
+          env: {},
+          labels: { [RUN_LABEL]: runId },
+        })
+        .pipe(Effect.orDie);
+      const entry = Option.getOrThrow(
+        Arr.findLast(yield* everyRegistered, (one) => one.agent === original.name),
+      );
+      yield* registerAgent(scopeFor(rig.projectDir), {
+        ...entry,
+        paneId: replacement,
+        at: yield* nowIso,
+        incarnation: { terminalId: replacement, agentSession: null, backend: "core" },
+      });
+      yield* core.report(original.name, "idle");
+      return { before, replacement };
     });
-    yield* core.report(original.name, "idle");
-    yield* until(
-      () => logLines(core),
-      (lines) => lines > before + 1,
-    );
-    yield* client
-      .settleDelivery({ runId, delivery, as, request: `reconcile-${as}` })
-      .pipe(Effect.orDie);
-    discovering();
-
-    const settled = yield* until(
-      () => readQueue(launchDir(world.state, runId)).pipe(Effect.orDie),
-      (all) => all[0]?.result != null,
-    );
-    return { result: settled?.[0]?.result, sends: yield* sendsTo(core, original.name, before) };
+    const settle = (as: "sent" | "not-sent") =>
+      door
+        .settleDelivery({ runId, delivery, as, request: `reconcile-${request}` })
+        .pipe(Effect.orDie);
+    const onReplacement = (replacement: string, id: string | undefined) =>
+      Effect.map(deliveriesOf(runId), (all) =>
+        Arr.filter(all, (one) => one.incarnation === replacement && one.id === id),
+      );
+    return { core, runId, original, delivery, lost, replaced, settle, onReplacement };
   });
 
-test("a queued steer reconciled sent while its replacement terminal is looked up is not sent to it", () =>
-  queuedSteer("collie-queued-reconciled-sent-", (world, core) =>
+const queuedRace = (as: "sent" | "not-sent") => {
+  const discovering = new Discovering(rig.pluginEnv({ COLLIE_ROOT: ROOT }));
+  const host = watching(rig, undefined, {
+    herdr: discovering,
+    harness: "codex",
+    model: "default",
+  });
+  return host.runEffect(
     Effect.gen(function* () {
-      const { result, sends } = yield* raced(world, core, "sent");
-      expect(sends).toBe(0);
-      expect(result?.delivered).toBe(true);
-    }),
-  ));
+      const forge = yield* host.gitlab(NO_FORGE);
+      yield* rig.queueOutputs([{ verdict: "built" }]);
+      return yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const request = `queued-${as}`;
+          const at = yield* scene(host, request);
+          yield* at.core.report(at.original.name, "working");
+          const asked = yield* (yield* Agents).steer({
+            runId: at.runId,
+            request,
+            agent: at.original.name,
+            text: "keep the picker",
+            mode: "now",
+          });
+          expect(asked).toMatchObject({ queued: true });
+          yield* at.lost;
+          const { before, replacement } = yield* at.replaced;
 
-test("a queued steer reconciled not-sent in the same window is sent to the replacement once", () =>
-  queuedSteer("collie-queued-reconciled-not-sent-", (world, core) =>
-    Effect.gen(function* () {
-      const { result, sends } = yield* raced(world, core, "not-sent");
-      expect(sends).toBe(1);
-      expect(result?.delivered).toBe(true);
+          discovering.arm();
+          const draining = yield* Effect.forkChild(tendQueue);
+          yield* Deferred.await(discovering.reached);
+          yield* at.settle(as);
+          yield* Deferred.succeed(discovering.go, undefined);
+          yield* Fiber.join(draining);
+          yield* tendQueue;
+
+          const result = (yield* readQueue(launchDir(host.dir(), at.runId)).pipe(Effect.orDie))[0]
+            ?.result;
+          return {
+            sends: yield* sendsTo(at.original.name, before),
+            result,
+            delivery: at.delivery,
+            onReplacement: yield* at.onReplacement(replacement, result?.delivery),
+          };
+        }),
+      );
     }),
-  ));
+  );
+};
+
+test("a queued steer reconciled sent while its replacement terminal is looked up is settled with the original receipt and not sent", () =>
+  queuedRace("sent").then(({ sends, result, delivery, onReplacement }) => {
+    expect(sends).toBe(0);
+    expect(result).toMatchObject({ delivered: true, delivery, observed: false });
+    expect(onReplacement).toEqual([]);
+  }));
+
+test("a queued steer reconciled not-sent in the same window is sent to the replacement once, with its receipt", () =>
+  queuedRace("not-sent").then(({ sends, result, onReplacement }) => {
+    expect(sends).toBe(1);
+    expect(result).toMatchObject({ delivered: true, observed: true });
+    expect(Arr.map(onReplacement, (one) => one.state)).toEqual(["acknowledged"]);
+  }));
+
+test("a steer asked again after its delivery was reconciled sent is not sent to the agent's replacement terminal", () => {
+  const host = watching(rig);
+  return host.runEffect(
+    Effect.gen(function* () {
+      const forge = yield* host.gitlab(NO_FORGE);
+      yield* rig.queueOutputs([{ verdict: "built" }]);
+      const { sends, told, delivery, onReplacement } = yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const request = "direct";
+          const at = yield* scene(host, request);
+          yield* at.lost;
+          yield* at.settle("sent");
+          const { before, replacement } = yield* at.replaced;
+          const told = yield* (yield* Agents).steer({
+            runId: at.runId,
+            request,
+            agent: at.original.name,
+            text: "keep the picker",
+            mode: "now",
+          });
+          return {
+            sends: yield* sendsTo(at.original.name, before),
+            told,
+            delivery: at.delivery,
+            onReplacement: yield* at.onReplacement(replacement, at.delivery),
+          };
+        }),
+      );
+      expect(sends).toBe(0);
+      expect(told).toMatchObject({ delivered: true, delivery, observed: false });
+      expect(onReplacement).toEqual([]);
+    }),
+  );
+});

@@ -242,6 +242,7 @@ import {
   readLedger,
   SENT_STATES,
   reconciledSent,
+  alreadySent,
   toldLine,
 } from "./steering";
 import { rememberUnsettled } from "./park-recheck";
@@ -2314,11 +2315,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         kept: fitted.kept,
       };
     }
-    if (
-      outcome.reason === "blocked" &&
-      outcome.held !== undefined &&
-      SENT_STATES.has(outcome.held)
-    ) {
+    if (outcome.reason === "blocked" && outcome.sent === true) {
       return {
         sent: true,
         why: outcome.detail,
@@ -4644,18 +4641,17 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             ),
           );
           if (previous !== undefined) {
-            const result =
-              SENT_STATES.has(previous.state) || reconciledSent(previous)
-                ? receipt(previous.agent, {
-                    id: previous.id,
-                    observed:
-                      previous.state === "acknowledged" ? "taken when it was first sent" : null,
-                  })
-                : {
-                    agent: previous.agent,
-                    delivered: false,
-                    detail: `${previous.id} is ${previous.state}; reconcile before resending`,
-                  };
+            const result = alreadySent(previous)
+              ? receipt(previous.agent, {
+                  id: previous.id,
+                  observed:
+                    previous.state === "acknowledged" ? "taken when it was first sent" : null,
+                })
+              : {
+                  agent: previous.agent,
+                  delivered: false,
+                  detail: `${previous.id} is ${previous.state}; reconcile before resending`,
+                };
             yield* keepQueued(dirFor(options.runId), { ...pending, result }).pipe(Effect.orDie);
             return result;
           }
