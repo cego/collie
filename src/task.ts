@@ -125,10 +125,14 @@ export const tasksLayer = Layer.effect(Tasks)(
           ON CONFLICT (id) DO UPDATE SET record = excluded.record
         `.pipe(Effect.andThen(changed(task.id)), Effect.as(task), Effect.orDie),
       remove: (id) =>
-        sql`DELETE FROM collie_tasks WHERE id = ${id}`.pipe(
-          Effect.andThen(changed(id)),
-          Effect.orDie,
-        ),
+        sql
+          .withTransaction(
+            Effect.andThen(
+              sql`DELETE FROM collie_tasks WHERE id = ${id}`,
+              sql`INSERT OR IGNORE INTO collie_forgotten_tasks (task) VALUES (${id})`,
+            ),
+          )
+          .pipe(Effect.andThen(changed(id)), Effect.orDie),
       locked: (id, effect) => Effect.suspend(() => lockOf(id).withPermits(1)(effect)),
       lockedIfFree: (id, effect) =>
         Effect.suspend(() => lockOf(id).withPermitsIfAvailable(1)(effect)),

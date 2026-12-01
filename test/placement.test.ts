@@ -2765,11 +2765,15 @@ test("a start carrying a Task that retention forgets before it is placed opens a
               );
               yield* until(
                 () => store.runs,
-                (rows) => Arr.some(rows, (row) => row.run !== done?.runId && row.checkout !== null),
-              ).pipe(Effect.timeoutOption("3 seconds"));
+                (rows) =>
+                  Arr.some(
+                    rows,
+                    (row) =>
+                      row.run !== done?.runId && pipe_(row.placing ?? "", Str.includes('"placed"')),
+                  ),
+              ).pipe(Effect.timeout("3 seconds"));
               yield* registry.retire([done?.runId ?? ""]);
               yield* removeTask(forgotten);
-              yield* CardRows.use((rows) => rows.forget([forgotten]));
               return following;
             }),
           );

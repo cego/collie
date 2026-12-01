@@ -147,16 +147,7 @@ export const cardRowsLayer = Layer.effect(CardRows)(
       forget: (cards) =>
         cards.length === 0
           ? Effect.void
-          : sql
-              .withTransaction(
-                Effect.gen(function* () {
-                  yield* sql`DELETE FROM collie_archive WHERE task IN ${sql.in(cards)}`;
-                  for (const card of cards) {
-                    yield* sql`INSERT OR IGNORE INTO collie_forgotten_tasks (task) VALUES (${card})`;
-                  }
-                }),
-              )
-              .pipe(Effect.orDie),
+          : sql`DELETE FROM collie_archive WHERE task IN ${sql.in(cards)}`.pipe(Effect.orDie),
     } satisfies CardRowsApi;
   }),
 );

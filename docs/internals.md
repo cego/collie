@@ -308,7 +308,8 @@ names one of its Runs as parent or points an input into one of its run directori
 execution's messages and replies, through `MessageStorage.clearAddress`, then its decisions,
 its own records and its `collie_runs` row; a row the engine never accepted is left for recovery. Then its
 `runs/`, `agents/` and `evidence/` directories, its markers, the steering ledgers that name
-only its Runs, and the Task's record, and the Task's id is kept in `collie_forgotten_tasks`. A start
+only its Runs, and the Task's record, whose removal keeps the Task's id in `collie_forgotten_tasks` in
+the same transaction, so a stop between them cannot leave one without the other. A start
 that found or carried the Task before then attaches its Run under the same lock, and opens a Task
 of its own if the record has gone; a carried Task with no record is still joined unless it was
 forgotten. A file a failure leaves behind has no row any more,
