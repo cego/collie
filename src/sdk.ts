@@ -115,7 +115,7 @@ export {
   type MrRef,
 } from "./board-model";
 export type { WatchChange, WatchCursor, Woke } from "./mr-watch-model";
-import { AuthoredSolution } from "./board-model";
+import { AuthoredSolution, Mergeability } from "./board-model";
 import type { Solution } from "./board-model";
 /** What merging the default branch into a Run's branch did (`HostApi.integrate`). */
 export { IntegrationSchema, type Integration } from "./integrate";
@@ -139,6 +139,7 @@ export {
   AnswerSchema,
   ReviewHeadSchema,
   CONFLICTS,
+  conflictsWithTarget,
   ReviewStandingSchema,
   SettledAnswersSchema,
   settleAnswers,
@@ -1544,6 +1545,8 @@ export const MrRead = Schema.Struct({
   pipeline: Schema.String,
   /** Where the forge shows that pipeline, where it gives an address. */
   pipelineUrl: Schema.optionalKey(Schema.String),
+  /** Whether the forge says the head merges into its target. */
+  mergeable: Schema.optionalKey(Mergeability),
   /** The ids of the comments on it now. */
   comments: Schema.Array(Schema.String),
   replies: Schema.optionalKey(

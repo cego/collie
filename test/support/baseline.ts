@@ -5498,6 +5498,7 @@ const deliveredAs = (
   state: "passed" | "failed",
   output: Schema.Json = SLICES_OPENED,
   before = "",
+  mergeable: "yes" | "conflict" = "yes",
 ) => {
   const write = forge.holding({
     installed: true,
@@ -5511,6 +5512,7 @@ const deliveredAs = (
         head: "DELIVERED_AT",
         checks: [{ name: "test", state }],
         checksUrl: SLICES_PIPELINE,
+        mergeable,
       },
     ],
   });
@@ -6006,6 +6008,38 @@ scenario(
           `failed: ${SLICES_PIPELINE}. Read its failed jobs`,
         );
         expect(yield* runLogOf(runId)).toContain(
+          `pipeline: green on ${pipe(yield* revParse("HEAD"), Str.slice(0, 12))}`,
+        );
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a merge request that conflicts with its target goes back to the deliverer though its checks passed",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-conflict";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          deliveredAs(forge, "passed", SLICES_OPENED, "", "conflict"),
+          deliveredAs(forge, "passed", SLICES_OPENED, committing("took-target")),
+        ]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(SLICES_MR);
+        expect(yield* asked(runId, "mr.round-2")).toContain("conflicts with its target branch");
+        const log = yield* runLogOf(runId);
+        expect(log).toContain("conflicts with its target at");
+        expect(log).toContain(
           `pipeline: green on ${pipe(yield* revParse("HEAD"), Str.slice(0, 12))}`,
         );
       }),

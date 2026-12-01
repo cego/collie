@@ -13,6 +13,7 @@ import {
   ROUNDS,
   agentWork,
   ask as askUser,
+  conflictsWithTarget,
   contentOf,
   findingKey,
   formatFindings,
@@ -358,8 +359,15 @@ const pipelineOn = (ask: {
         ),
       ),
     );
-    const settled = (one: { readonly head: string; readonly pipeline: string }) =>
-      one.head === head && (one.pipeline === "passed" || one.pipeline === "failed");
+    const settled = (one: {
+      readonly head: string;
+      readonly pipeline: string;
+      readonly mergeable?: Parameters<typeof conflictsWithTarget>[0];
+    }) =>
+      one.head === head &&
+      (conflictsWithTarget(one.mergeable) ||
+        one.pipeline === "passed" ||
+        one.pipeline === "failed");
     const last = yield* read.pipe(
       Effect.repeat({
         until: settled,
@@ -372,6 +380,11 @@ const pipelineOn = (ask: {
         `${mr} has no finished pipeline on ${at} after 2 hours: the forge reads its head as ${short(last.head)}, its pipeline as ${last.pipeline}. Resume ${runId} to wait again.`,
         "ci-job-absent",
       );
+    }
+    // WARNING: GitHub runs no pull request workflow on a conflicting head, so a lone status can pass there.
+    if (conflictsWithTarget(last.mergeable)) {
+      yield* host.record(runId, `pipeline: ${mr} conflicts with its target at ${at}`);
+      return `${mr} conflicts with its target branch at ${at}, so its pipeline proves nothing. Merge the target into your branch and push it.`;
     }
     if (last.pipeline === "passed") {
       yield* host.record(runId, `pipeline: green on ${at}`);
