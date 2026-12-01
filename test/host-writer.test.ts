@@ -5,6 +5,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { Herdr } from "../src/herdr";
 import { agentsLayer } from "../src/agents";
 import { runningChecks } from "../src/check-processes";
+import { RUNNING_CHECK } from "../src/run-records";
 import { evidenceDir, Registry, registryLayer } from "../src/engine";
 import type { KeptViews } from "../src/engine";
 import { hostChecks, hostFoundation, writerLayer } from "../src/host";
@@ -48,28 +49,36 @@ afterEach(() => runEffect(rig.close()));
 const env = () => rig.pluginEnv({ COLLIE_ROOT: ROOT });
 const dir = () => env().stateDir;
 
-const dataVersion = (writer: Context.Context<SqlClient.SqlClient>) =>
-  Context.get(writer, SqlClient.SqlClient)<{
-    readonly data_version: number;
-  }>`PRAGMA data_version`.pipe(
-    Effect.map((rows) => rows[0]?.data_version),
-    Effect.orDie,
-  );
+const atWriter = (writer: Context.Context<SqlClient.SqlClient>) =>
+  Effect.gen(function* () {
+    const sql = Context.get(writer, SqlClient.SqlClient);
+    const [version] = yield* sql<{ readonly data_version: number }>`PRAGMA data_version`;
+    const [own] = yield* sql<{ readonly changes: number; readonly checks: number }>`
+      SELECT total_changes() AS changes,
+        (SELECT count(*) FROM collie_controls WHERE control = ${RUNNING_CHECK}) AS checks
+    `;
+    return { version: version!.data_version, changes: own!.changes, checks: own!.checks };
+  }).pipe(Effect.orDie);
 
 test("a check's writes through the host commit only on the writer, each naming its own Run, and move only that Run's kept view at its start and its end", () =>
   runEffect(
     Effect.gen(function* () {
       const model = yield* RunModel;
-      const named: Array<ReadonlyArray<string>> = [];
-      const told = (runs: ReadonlyArray<string>) => {
-        named.push(runs);
-        model.wrote(runs);
-      };
       const writer = yield* Layer.build(writerLayer(dir()));
+      const told: Array<{
+        readonly runs: ReadonlyArray<string>;
+        readonly version: number;
+        readonly changes: number;
+        readonly checks: number;
+      }> = [];
       const checks = yield* hostChecks(
         { dir: dir(), installation: "installation", sweep: false },
         writer,
-        told,
+        (runs) => {
+          // WARNING: read in the writer's own call, so each write is seen on the connection that made it.
+          told.push({ runs, ...Effect.runSyncWith(writer)(atWriter(writer)) });
+          model.wrote(runs);
+        },
       );
       yield* Effect.gen(function* () {
         const registry = yield* Registry;
@@ -88,9 +97,6 @@ test("a check's writes through the host commit only on the writer, each naming i
         const [checked, other] = Arr.map(runs, (one) => one.runId);
         const held = `${rig.root}/held`;
         yield* exec(["mkfifo", held]);
-        yield* updateApproved(evidenceDir(dir(), checked!), () => [
-          { name: "unit", executable: "/bin/sh", argv: ["-c", 'read line < "$0"', held], cwd: "." },
-        ]);
         const kept: KeptViews = { revision: model.factsAt, views: new Map() };
         const viewed = () =>
           registry
@@ -104,32 +110,66 @@ test("a check's writes through the host commit only on the writer, each naming i
             views.size === 2 &&
             Arr.every([...views.values()], (view) => view.status.status === "complete"),
         );
-        const before = yield* viewed();
-        const version = yield* dataVersion(writer);
-        named.length = 0;
+        const since = yield* atWriter(writer);
+        const onlyTheWriter = () => {
+          expect(told.length).toBeGreaterThan(0);
+          Arr.reduce(told, since.changes, (changes, write) => {
+            expect(write.version).toBe(since.version);
+            expect(write.changes).toBeGreaterThan(changes);
+            return write.changes;
+          });
+          expect(Arr.map(told, (write) => write.runs)).toEqual(Arr.map(told, () => [checked!]));
+        };
 
-        const verifying = yield* (yield* Host)
-          .verify({ runId: checked!, name: "unit", cwd: rig.projectDir })
-          .pipe(Effect.orDie, Effect.forkScoped);
+        const before = yield* viewed();
+        told.length = 0;
+        const recording = yield* checks
+          .run(
+            { run: checked!, name: "unit", by: "collie" },
+            { executable: "/bin/sh", argv: ["-c", 'read line < "$0"', held], cwd: rig.projectDir },
+          )
+          .pipe(
+            Effect.flatMap((handle) => handle.collected(handle.exit)),
+            Effect.scoped,
+            Effect.orDie,
+            Effect.forkScoped,
+          );
         yield* until(
           () => runningChecks,
           (rows) => Arr.some(rows, (row) => row.run === checked),
         );
-        const running = yield* viewed();
-        expect(running.get(other!)).toBe(before.get(other!));
-        expect(running.get(checked!)).not.toBe(before.get(checked!));
+        const recorded = yield* viewed();
+        expect(recorded.get(other!)).toBe(before.get(other!));
+        expect(recorded.get(checked!)).not.toBe(before.get(checked!));
+        expect(Arr.map(told, (write) => write.checks)).toEqual([1]);
 
         yield* exec(["sh", "-c", 'echo go > "$0"', held]);
-        yield* Fiber.join(verifying);
+        yield* Fiber.join(recording);
+        yield* until(
+          () => runningChecks,
+          (rows) => rows.length === 0,
+        );
+        const removed = yield* viewed();
+        expect(removed.get(other!)).toBe(before.get(other!));
+        expect(removed.get(checked!)).not.toBe(recorded.get(checked!));
+        expect(Arr.map(told, (write) => write.checks)).toEqual([1, 0]);
+        onlyTheWriter();
+
+        told.length = 0;
+        yield* updateApproved(evidenceDir(dir(), checked!), () => [
+          { name: "unit", executable: "/usr/bin/true", argv: [], cwd: "." },
+        ]);
+        yield* (yield* Host)
+          .verify({ runId: checked!, name: "unit", cwd: rig.projectDir })
+          .pipe(Effect.orDie);
         // WARNING: longer than any poll a second connection's commit could wake.
         yield* Effect.sleep("1 second");
-        const ended = yield* viewed();
-        expect(ended.get(other!)).toBe(before.get(other!));
-        expect(ended.get(checked!)).not.toBe(running.get(checked!));
-
-        expect(yield* dataVersion(writer)).toBe(version);
-        expect(named.length).toBeGreaterThan(0);
-        expect(named).toEqual(Arr.map(named, () => [checked!]));
+        const verified = yield* viewed();
+        expect(verified.get(other!)).toBe(before.get(other!));
+        expect(verified.get(checked!)).not.toBe(removed.get(checked!));
+        expect(Arr.some(told, (write) => write.checks === 1)).toBe(true);
+        onlyTheWriter();
+        expect((yield* atWriter(writer)).version).toBe(since.version);
         expect(yield* store.run(other!)).not.toBeNull();
       }).pipe(
         Effect.provide(
@@ -156,7 +196,7 @@ test("a check's writes through the host commit only on the writer, each naming i
           ),
         ),
         Effect.provideContext(writer),
-        Effect.provideService(StoreWrites, told),
+        Effect.provideService(StoreWrites, model.wrote),
       );
     }).pipe(Effect.provide(runModelLayer(dir(), "installation")), Effect.scoped),
   ));
