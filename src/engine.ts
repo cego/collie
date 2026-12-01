@@ -743,6 +743,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     | { readonly _tag: "Unreadable"; readonly reason: string };
   export const ReviewStandingSchema: Schema.Codec<ReviewStanding, unknown, never, never>;
   export const CONFLICTS: string;
+  /** Whether the forge says a merge request conflicts with its target branch. */
+  export function conflictsWithTarget(
+    mergeable: { readonly state: "mergeable" | "blocked" | "unknown"; readonly said: string } | null | undefined,
+  ): boolean;
   /** Whether a standing is still waiting on a teammate's approval, among whatever else. */
   export function waitsOnApproval(standing: ReviewStanding): boolean;
 
@@ -942,6 +946,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly author: string;
     readonly pipeline: string;
     readonly pipelineUrl?: string;
+    readonly mergeable?: { readonly state: "mergeable" | "blocked" | "unknown"; readonly said: string };
     readonly comments: ReadonlyArray<string>;
     readonly replies?: ReadonlyArray<{
       readonly id: string;
@@ -6438,7 +6443,9 @@ export const hostLayer: (options: {
               comments: Arr.map(replies ?? read.comments, (one) => one.id),
             };
             const url = panel.checks?.url;
-            const shown = url === undefined ? reading : { ...reading, pipelineUrl: url };
+            const judged =
+              read.mergeable === undefined ? reading : { ...reading, mergeable: read.mergeable };
+            const shown = url === undefined ? judged : { ...judged, pipelineUrl: url };
             return replies === undefined ? shown : { ...shown, replies };
           }),
         approvedAt: (asked) =>

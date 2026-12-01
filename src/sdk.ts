@@ -140,7 +140,6 @@ export {
   ReviewHeadSchema,
   CONFLICTS,
   conflictsWithTarget,
-  greenOf,
   ReviewStandingSchema,
   SettledAnswersSchema,
   settleAnswers,

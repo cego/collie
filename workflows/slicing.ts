@@ -17,7 +17,6 @@ import {
   contentOf,
   findingKey,
   formatFindings,
-  greenOf,
   identityProblem,
   PlanOutputSchema,
   criteriaIn,
@@ -382,14 +381,14 @@ const pipelineOn = (ask: {
         "ci-job-absent",
       );
     }
-    if (greenOf(last)) {
-      yield* host.record(runId, `pipeline: green on ${at}`);
-      return null;
-    }
-    // WARNING: a conflicting merge request runs no pipeline on its head, so the builder must take the target first.
+    // WARNING: GitHub runs no pull request workflow on a conflicting head, so a lone status can pass there.
     if (conflictsWithTarget(last.mergeable)) {
       yield* host.record(runId, `pipeline: ${mr} conflicts with its target at ${at}`);
-      return `${mr} conflicts with its target branch at ${at}, so no pipeline runs on it. Merge the target into your branch, push it, and make the merge request mergeable.`;
+      return `${mr} conflicts with its target branch at ${at}, so its pipeline proves nothing. Merge the target into your branch and push it.`;
+    }
+    if (last.pipeline === "passed") {
+      yield* host.record(runId, `pipeline: green on ${at}`);
+      return null;
     }
     return `The pipeline on ${at} failed${last.pipelineUrl === undefined ? "" : `: ${last.pipelineUrl}`}. Read its failed jobs and fix them, whatever their cause.`;
   });
