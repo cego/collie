@@ -1394,7 +1394,7 @@ test("an agent ended while core's recovery is starting it again stays ended", ()
     }),
   ));
 
-const lostThenExiting = (host: AgentHost, livesMs: number) =>
+const lostThenExiting = (lives: ReadonlyArray<{ readonly ms: number; readonly code: number }>) =>
   Effect.gen(function* () {
     const core = yield* rig.startCore();
     yield* rig.queueOutputs([null]);
@@ -1418,41 +1418,47 @@ const lostThenExiting = (host: AgentHost, livesMs: number) =>
     const exitsAtOnce = (text: string | null) => text !== null && Str.includes("at once")(text);
     const why = yield* hosted(
       Effect.gen(function* () {
-        for (let start = 1; start <= (livesMs === 0 ? 3 : 4); start++) {
-          yield* until(relaunches, (launches) => launches.length >= start);
-          yield* TestClock.adjust(livesMs);
-          yield* core.exit(agent, 1);
+        for (const [index, life] of lives.entries()) {
+          yield* until(relaunches, (launches) => launches.length > index);
+          yield* TestClock.adjust(life.ms);
+          yield* core.exit(agent, life.code);
         }
-        if (livesMs === 0) {
-          return yield* until(parked, exitsAtOnce);
-        }
-        yield* until(relaunches, (launches) => launches.length > 4);
-        return yield* parked();
+        yield* core.remove(agent);
+        return yield* until(
+          () => Effect.all({ why: parked(), launches: relaunches() }),
+          ({ why, launches }) => exitsAtOnce(why) || launches.length > lives.length,
+        ).pipe(Effect.map(({ why }) => why));
       }),
-      host,
     );
     return { agent, why, exitsAtOnce, launches: (yield* relaunches()).length };
   });
 
-test("an agent that exits at once on each of 3 starts after core lost it is not started again, and its Run parks naming its exit", () =>
+test("an agent that exits at once on each of 3 starts after core lost it is not started again, and its Run parks naming the last terminal's exit", () =>
   runEffect(
     Effect.gen(function* () {
-      const { agent, why, launches } = yield* lostThenExiting(
-        { ...hostOf(), quickExitMs: 600_000 },
-        0,
-      );
+      const { agent, why, launches } = yield* lostThenExiting([
+        { ms: 0, code: 11 },
+        { ms: 5000, code: 22 },
+        { ms: 0, code: 33 },
+      ]);
       expect(launches).toBe(3);
       expect(why).toContain(agent);
       expect(why).toContain("exited at once on each of its last 3 starts");
-      expect(why).toContain("exit code 1");
+      expect(why).toContain("exit code 33");
     }),
   ));
 
-test("an agent that lived past the quick-exit window before core lost it is started again each time", () =>
+test("a start that lives past the quick-exit window resets the count of immediate exits", () =>
   runEffect(
     Effect.gen(function* () {
-      const { why, exitsAtOnce, launches } = yield* lostThenExiting(hostOf(), 11_000);
-      expect(launches).toBeGreaterThan(4);
+      const { why, exitsAtOnce, launches } = yield* lostThenExiting([
+        { ms: 0, code: 1 },
+        { ms: 0, code: 1 },
+        { ms: 11_000, code: 1 },
+        { ms: 0, code: 1 },
+        { ms: 0, code: 1 },
+      ]);
+      expect(launches).toBe(6);
       expect(exitsAtOnce(why)).toBe(false);
     }),
   ));

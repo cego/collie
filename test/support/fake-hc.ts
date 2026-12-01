@@ -44,6 +44,7 @@ export interface FakeHc {
   readonly print: (name: string, text: string) => Effect.Effect<void>;
   readonly exit: (name: string, code: number) => Effect.Effect<void>;
   readonly lose: Effect.Effect<void>;
+  readonly remove: (name: string) => Effect.Effect<void>;
   // WARNING: Core reports a program missing from its own PATH as spawn_failed, and the terminal it made for it as removed.
   readonly startable: (program: string, can: boolean) => void;
   // WARNING: Core's own PATH is bare, so it finds a program only on the PATH the launch passes in its env.
@@ -115,6 +116,7 @@ interface Terminal {
   foregroundCwd: string;
   // WARNING: null unless a test names a real process; a made-up pid may be another's.
   readonly pid: number | null;
+  readonly createdMs: number;
   state: "live" | "finished";
   status: string | null;
   turn: number;
@@ -128,7 +130,7 @@ const view: (terminal: Terminal) => Schema.JsonObject = (terminal) => ({
   argv: terminal.argv,
   cwd: terminal.cwd,
   state: terminal.state,
-  created_ms: 0,
+  created_ms: terminal.createdMs,
   screen: "exact",
   cols: 80,
   rows: 24,
@@ -433,6 +435,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
             cwd: text(params.cwd) ?? "/",
             foregroundCwd: text(params.cwd) ?? "/",
             pid: runsAs,
+            createdMs: yield* Clock.currentTimeMillis,
             state: "live",
             status: null,
             turn: 0,
@@ -786,6 +789,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
           ...one,
           foregroundCwd: one.cwd,
           pid: null,
+          createdMs: 0,
           state: "live",
           screen: "",
         });
@@ -859,7 +863,11 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
         }
         ended(found);
         return Effect.gen(function* () {
-          yield* emit(found.address, "finished", { reason: "exited", exit_code: code });
+          yield* emit(found.address, "finished", {
+            reason: "exited",
+            exit_code: code,
+            finished_ms: yield* Clock.currentTimeMillis,
+          });
           const closed = yield* encodeJson({
             exit_code: code,
             finished_ms: 0,
@@ -882,6 +890,17 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
         { discard: true },
       ),
     ),
+    remove: (name) =>
+      Effect.suspend(() => {
+        const found = Option.getOrUndefined(
+          Arr.findLast([...terminals.values()], (t) => t.name === name),
+        );
+        if (found === undefined) {
+          return Effect.void;
+        }
+        terminals.delete(found.address);
+        return emit(found.address, "removed", {});
+      }),
     startable: (program, can) => {
       if (can) {
         unstartable.delete(program);

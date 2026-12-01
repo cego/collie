@@ -161,7 +161,21 @@ const coreAgent: (terminal: HcTerminal) => AgentInfo = (terminal) => ({
   foregroundCwd: terminal.foreground?.cwd ?? null,
 });
 
-const watching = new Map<string, Deferred.Deferred<{ current: HcSnapshot }, HerdrError>>();
+interface Watched {
+  current: HcSnapshot;
+  readonly ends: Map<string, HcTerminal>;
+}
+
+// WARNING: core may remove a terminal before its end is read, so every finished one is kept for the host's life.
+const keepEnds = (view: Watched) => {
+  for (const terminal of view.current.terminals.values()) {
+    if (terminal.state === "finished") {
+      view.ends.set(terminal.address, terminal);
+    }
+  }
+};
+
+const watching = new Map<string, Deferred.Deferred<Watched, HerdrError>>();
 
 const watched = (socket: string) =>
   Effect.suspend(() => {
@@ -169,14 +183,25 @@ const watched = (socket: string) =>
     if (found !== undefined) {
       return Deferred.await(found);
     }
-    const ready = Deferred.makeUnsafe<{ current: HcSnapshot }, HerdrError>();
+    const ready = Deferred.makeUnsafe<Watched, HerdrError>();
     watching.set(socket, ready);
     const follow = Effect.gen(function* () {
       const hc = yield* connectCore(socket);
-      const view = { current: snapshotOf(yield* hc.call("events.subscribe", {})) };
+      const view: Watched = {
+        current: snapshotOf(yield* hc.call("events.subscribe", {})),
+        ends: new Map(),
+      };
+      keepEnds(view);
       yield* Deferred.succeed(ready, view);
       for (;;) {
-        view.current = applyNote(view.current, yield* Queue.take(hc.notes));
+        const note = yield* Queue.take(hc.notes);
+        view.current = applyNote(view.current, note);
+        if (
+          note.method === "missed" ||
+          (note.method === "event" && note.params.type === "finished")
+        ) {
+          keepEnds(view);
+        }
       }
     }).pipe(
       Effect.scoped,
@@ -265,18 +290,28 @@ export class Herdr {
     return returned;
   }
 
-  lastExit(name: string) {
-    const returned: HerdrEffect<number | null> = this.onCore((socket) =>
-      Effect.map(
-        watched(socket),
-        (view) =>
-          Option.getOrUndefined(
-            Arr.findLast(
-              [...view.current.terminals.values()],
-              (one) => one.name === name && one.state !== "live",
-            ),
-          )?.exit_code ?? null,
-      ),
+  terminalEnd(address: string) {
+    const returned: HerdrEffect<{
+      readonly exitCode: number | null;
+      readonly livedMs: number | null;
+    } | null> = this.onCore((socket) =>
+      Effect.gen(function* () {
+        const terminal =
+          (yield* watched(socket)).ends.get(address) ??
+          (yield* coreCall(socket, "terminal.get", { terminal: address }).pipe(
+            Effect.orElseSucceed(() => null),
+          ));
+        if (terminal === null || terminal.state !== "finished") {
+          return null;
+        }
+        return {
+          exitCode: terminal.exit_code ?? null,
+          livedMs:
+            terminal.finished_ms === null || terminal.finished_ms === undefined
+              ? null
+              : terminal.finished_ms - terminal.created_ms,
+        };
+      }),
     );
     return returned;
   }

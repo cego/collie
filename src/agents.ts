@@ -1806,7 +1806,6 @@ export interface AgentHost {
   readonly collectMs?: number;
   readonly version?: typeof installedVersion;
   readonly readyMs?: number;
-  readonly quickExitMs?: number;
   readonly compactionWaitMs?: number;
   readonly confirmGraceMs?: number;
   readonly observeMs?: number;
@@ -2842,10 +2841,11 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         yield* setStarted(ask.runId, agent, encodeStarted(ask));
         const found = yield* entryFor(ask, agent, { paneId: terminal, workspaceId: null });
         if (found.entry === null) {
-          return undefined;
+          return { terminal, incarnation: undefined, resumed: session?.resumed === true };
         }
         yield* registerAgent(scopeFor(ask.cwd), found.entry, alive);
         return {
+          terminal,
           incarnation: rooted(found.entry.incarnation, yield* rootOf(host.herdr, terminal)),
           resumed: session?.resumed === true,
         };
@@ -2961,6 +2961,12 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         if (back !== undefined) {
           yield* Deferred.await(back);
           return yield* launch(ask, false, note);
+        }
+        const refused = live === undefined ? refusedStarts.get(agent) : undefined;
+        if (refused !== undefined) {
+          refusedStarts.delete(agent);
+          yield* setStarted(ask.runId, agent, null);
+          return yield* new AgentParked({ operation: ask.operation, reason: refused });
         }
         if (alive) {
           yield* stepGoneOut(agent);
@@ -3839,7 +3845,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
 
   const comingBack = new Map<string, Deferred.Deferred<void>>();
   const refusedStarts = new Map<string, string>();
-  const quickExits = new Map<string, { at: number; exits: number }>();
+  const relaunched = new Map<string, { readonly terminal: string; readonly exits: number }>();
   const turnBegun = new Set<string>();
   const resuming = Semaphore.makeUnsafe(1);
 
@@ -3925,21 +3931,23 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         { ...ask, operation: latest.operation, sequence: latest.sequence },
         agent,
       );
-      const previous = quickExits.get(agent);
+      const last = relaunched.get(agent);
+      const end =
+        last === undefined
+          ? null
+          : yield* host.herdr.terminalEnd(last.terminal).pipe(Effect.orElseSucceed(() => null));
       const exits =
-        previous !== undefined &&
-        (yield* Clock.currentTimeMillis) - previous.at < (host.quickExitMs ?? QUICK_EXIT_MS)
-          ? previous.exits + 1
+        last !== undefined && end?.livedMs != null && end.livedMs < QUICK_EXIT_MS
+          ? last.exits + 1
           : 0;
-      if (previous !== undefined && exits >= QUICK_EXITS) {
-        quickExits.delete(agent);
-        const code = yield* host.herdr.lastExit(agent).pipe(Effect.orElseSucceed(() => null));
+      if (exits >= QUICK_EXITS) {
+        relaunched.delete(agent);
+        const code = end?.exitCode ?? null;
         return yield* new AgentParked({
           operation: latest.operation,
           reason: `${agent}: exited at once on each of its last ${QUICK_EXITS} starts after core lost it, so it is not started again; core reported ${code === null ? "no exit code" : `exit code ${code}`} for its last terminal`,
         });
       }
-      quickExits.set(agent, { at: yield* Clock.currentTimeMillis, exits });
       const session: StartSession | null =
         had !== null
           ? { id: had, resumed: true }
@@ -3949,6 +3957,9 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       const opened = yield* Effect.uninterruptible(
         start(ask, agent, listed, atLaunch ? step : null, session),
       );
+      if (opened !== undefined) {
+        relaunched.set(agent, { terminal: opened.terminal, exits });
+      }
       const incarnation = opened?.incarnation;
       if (incarnation === undefined) {
         return [];
@@ -4074,7 +4085,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
                 if (Arr.some(listing.value, (one) => one.name === agent)) {
                   continue;
                 }
-                if (stepsGoingOut.has(agent)) {
+                if (stepsGoingOut.has(agent) || refusedStarts.has(agent)) {
                   continue;
                 }
                 tells.push(
