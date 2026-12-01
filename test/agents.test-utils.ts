@@ -143,6 +143,7 @@ export const register = (share: number) => {
     readonly skill?: string;
     readonly claudeSubagents?: ClaudeSubagents;
     readonly role?: string;
+    readonly repairs?: "until-no-progress";
   }
   let clearing: Clearing = {};
 
@@ -938,6 +939,54 @@ export const register = (share: number) => {
         expect(yield* controlOf(PARKED, "r1")).toContain(`${outputPath("r1")} is still unusable`);
         expect(sent(yield* rig.calls(), "not usable")).toBe(2);
         expect(yield* starts()).toHaveLength(1);
+      }),
+    ));
+
+  test("a repair until no progress carries the decode error, and a new error buys another", () =>
+    runEffect(
+      Effect.gen(function* () {
+        clearing = { repairs: "until-no-progress" };
+        yield* rig.queueOutputs([
+          { verdict: "maybe" },
+          { verdict: "clean" },
+          { verdict: "clean", note: "third" },
+        ]);
+        const result = yield* session(started("r1"));
+        expect(result._tag === "Success" && result.success.note).toBe("third");
+        const repairs = Arr.filter(sentTexts(yield* rig.calls()), Str.includes("not usable"));
+        expect(repairs).toHaveLength(2);
+        expect(repairs[0]).toContain(`["verdict"]`);
+        expect(repairs[1]).not.toContain(`["verdict"]`);
+        expect(repairs[1]).toContain(`["note"]`);
+        expect(yield* starts()).toHaveLength(1);
+      }),
+    ));
+
+  test("a repair until no progress parks no-progress when the same error comes back", () =>
+    runEffect(
+      Effect.gen(function* () {
+        clearing = { repairs: "until-no-progress" };
+        yield* rig.queueOutputs([{ verdict: "maybe" }, { verdict: "perhaps" }]);
+        yield* parkedOnOutput("r1", 1);
+        expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("no-progress");
+        expect(yield* controlOf(PARKED, "r1")).toContain(`${outputPath("r1")} is still unusable`);
+        expect(sent(yield* rig.calls(), "not usable")).toBe(1);
+      }),
+    ));
+
+  test("a repair until no progress stops after three repairs, however the errors change", () =>
+    runEffect(
+      Effect.gen(function* () {
+        clearing = { repairs: "until-no-progress" };
+        yield* rig.queueOutputs([
+          { verdict: "maybe" },
+          { verdict: "clean" },
+          { note: "no verdict" },
+          { verdict: "clean", note: 1 },
+        ]);
+        yield* parkedOnOutput("r1", 3);
+        expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("no-progress");
+        expect(sent(yield* rig.calls(), "not usable")).toBe(3);
       }),
     ));
 
