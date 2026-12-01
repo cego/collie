@@ -326,6 +326,12 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     description:
       "Whether an implement Run builds every ticket on one agent (run), gives each ticket an agent of its own and delivery another (ticket), or also gives each review-fix round a fresh fixer (round). Fixed on a Run when it starts.",
   }),
+  choice("slice_path", ["off", "on"], "off", {
+    group: "Runs",
+    label: "Build each Slice on its own agent",
+    description:
+      "Whether an implement Run takes the new Slice path, where each Slice is built by an agent of its own and handed back until it passes (on), or the classic path (off). Still being built: Slices are built and checked, with no review or merge request yet. Fixed on a Run when it starts.",
+  }),
   of("slack.notification_channel", "text", "", {
     group: "Notifications",
     label: "Post notifications to",

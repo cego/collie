@@ -358,6 +358,10 @@ const verdict =
   again and goes on if it decodes now; if not, the agent gets one more repair, and the Step
   parks again where that is unusable too
   ([ADR-draft-a-fixable-failure-parks-its-step](adr/draft-a-fixable-failure-parks-its-step.md)).
+  `agentWork` with `repairs: "until-no-progress"` keeps repairing while each rewrite fails
+  on a problem the last one did not, up to three repairs, then parks `no-progress` naming the
+  problem; a resume gives three more
+  ([ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md)).
   A stop while the
   rewrite is awaited parks the wait, as it does the first; the resume starts an agent that
   went with the stop again on the work.
@@ -431,6 +435,18 @@ const verdict =
 
 Skipped work is work you do not ask for: return without calling `agentWork` and no tab
 opens, no agent starts and no Output is fabricated. Say why in what you return.
+
+A workflow that declares `slices: true` takes the Slice path while the `slice_path`
+setting is on: its Runs record the feature `slices` when they start, and the host never
+Heals them. The shipped `implement` and `plan` declare it.
+
+On a Run with the feature `slices`, work that core or the forge cannot answer
+(`herdr-unavailable`, `forge-unavailable`) is retried under `TRANSIENT` rather than
+parked: from 5 s, doubling, at most 5 min apart, for an hour. Each retry is a line in the
+Run's log, and only past the hour does the work park. A workflow retrying a transient
+failure of its own uses the same schedule, `Effect.retry(TRANSIENT)`
+([ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md)
+D5).
 
 `agents.askRoute(role, place.lineage)` is what an agent is told about asking for a decision
 its work does not cover: the pane of whoever is live in that role in this Run's lineage —
@@ -713,7 +729,8 @@ const place = yield * host.place((yield * Run).id);
 // place.features  — what its workflow does, fixed when it started: `review_delta` where its
 //                   follow-up review rounds are given a delta, `findings_ledger` where
 //                   implement's give findings ledger ids, `inline_plan` where implement
-//                   plans a source that is not a plan; absent on a Run started earlier
+//                   plans a source that is not a plan, `slices` where implement takes
+//                   the Slice path; absent on a Run started earlier
 ```
 
 `place.cwd` is decided before your body runs. A workflow that

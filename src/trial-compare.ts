@@ -72,6 +72,14 @@ export const compareRuns = Effect.fn("Trial.compare")(function* (
         if (!got.ok) {
           return got;
         }
+        const parent = got.value.view?.parent ?? null;
+        const planned =
+          parent === null
+            ? null
+            : yield* asksRun(env, parent, (client) => client.runUsage({ runId: parent }), door);
+        if (planned !== null && !planned.ok) {
+          return planned;
+        }
         const audit = audits.get(runId);
         const audited = audit === undefined ? null : yield* read(audit);
         if (audited !== null && !audited.ok) {
@@ -82,7 +90,7 @@ export const compareRuns = Effect.fn("Trial.compare")(function* (
           run: {
             runId,
             created: got.value.view?.created ?? "",
-            usage: got.value.usage,
+            usage: planned === null ? got.value.usage : [...planned.value, ...got.value.usage],
             records: got.value.records,
             audit: audited === null ? null : audited.value.records,
           },

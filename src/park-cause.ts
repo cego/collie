@@ -22,6 +22,7 @@ export const ParkCause = Schema.Literals([
   "step-failed",
   "predecessor-not-quiet",
   "hand-over-stale",
+  "no-progress",
   "unknown",
 ]);
 export type ParkCause = typeof ParkCause.Type;
@@ -92,6 +93,11 @@ export const PARK_CAUSES: Readonly<Record<ParkCause, Entry>> = {
   },
   "predecessor-not-quiet": { kind: "rechecks", neverHeals: true },
   "hand-over-stale": { kind: "rechecks", neverHeals: true },
+  "no-progress": {
+    kind: "needs-you",
+    reason: "its Slice's rounds stopped making progress on what failed",
+    neverHeals: true,
+  },
   unknown: { kind: "needs-you", reason: "nothing names why it parked" },
 };
 

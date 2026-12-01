@@ -454,7 +454,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export const ReviewScope: Schema.Codec<ReviewScope, unknown, never, never>;
   export interface Recovery { readonly implementation: boolean; readonly reason: string; readonly previous: string; readonly commits: string; readonly review: SynthesisReport | null; readonly lineage?: ReadonlyArray<string> }
   export const Recovery: Schema.Codec<Recovery, unknown, never, never>;
-  import type { Context, Effect, FileSystem, Layer, Path, Schema } from "effect";
+  import type { Context, Effect, FileSystem, Layer, Path, Schedule, Schema } from "effect";
   import type { PlatformError } from "effect/PlatformError";
   import type { ChildProcessSpawner } from "effect/process";
   import type { Workflow } from "effect/workflow/Workflow";
@@ -552,6 +552,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly inline_plan?: boolean;
       readonly agent_sessions?: "run" | "ticket" | "round";
       readonly before_review?: boolean;
+      readonly slices?: boolean;
     };
     /** What a Claude agent's auto mode is told this Run authorises: the branch it made, and who started it. */
     readonly authority: {
@@ -1632,6 +1633,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly closes?: "reported";
     /** The healer: what the host starts for a park its own recovery could not clear. */
     readonly heals?: true;
+    /** Takes the Slice path when the slice_path setting is on. */
+    readonly slices?: true;
     readonly followUps?: ReadonlyArray<FollowUp>;
     readonly actions?: ReadonlyArray<ActionProvider>;
     /** The boolean setting that, on, makes a start on a merge request its login's one Run of it. */
@@ -2061,6 +2064,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly reviewed?: string;
     /** The outgoing agent's last Output. */
     readonly said?: Outgoing;
+    /** One line per accepted Slice. */
+    readonly accepted?: ReadonlyArray<string>;
+    /** Render the trimmed Slice hand-over instead. */
+    readonly slice?: true;
   }
 
   /** A message handed to the live agent in this role of a Run this one came from, or null. */
@@ -2446,6 +2453,28 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly view: string;
     readonly checkout: string;
   } | null;
+
+  /** One failure of a Slice's round: what failed, and the files it names (null when none). */
+  export interface Failure {
+    readonly key: string;
+    readonly files: ReadonlyArray<string> | null;
+  }
+
+  /** One unaccepted round of a Slice: the head it ran on, what failed, and what changed since the last. */
+  export interface Round {
+    readonly head: string;
+    readonly failures: ReadonlyArray<Failure>;
+    readonly changedSinceLast: ReadonlyArray<string>;
+  }
+
+  /** How many unaccepted rounds a Slice gets before it stops on No progress. */
+  export const ROUNDS: number;
+
+  /** Why a Slice's rounds, oldest first, stop on No progress, or null to hand the failures back again. */
+  export function noProgress(rounds: ReadonlyArray<Round>): string | null;
+
+  /** Backoff for a failure that clears on its own: from 5 s, doubling, at most 5 min apart, for an hour. */
+  export const TRANSIENT: Schedule.Schedule<unknown>;
 
   /** A decoded review: the lists are the decoder's, not the reader's to change. */
   export interface ReviewReport extends Judgement {
@@ -2944,7 +2973,8 @@ const isWritten = (exported: unknown): exported is WrittenDefinition =>
   Schema.is(DefinitionContract)(exported);
 
 const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) => {
-  const { outcome, checkout, closes, heals, followUps, actions, connections, follows } = definition;
+  const { outcome, checkout, closes, heals, slices, followUps, actions, connections, follows } =
+    definition;
   const path = Option.getOrUndefined(
     Option.map(Option.fromNullishOr(definition.path), (present) =>
       Arr.map(present, (one) => one.meta),
@@ -2967,6 +2997,7 @@ const entryOf: (definition: WorkflowDefinition) => WorkflowEntry = (definition) 
         checkout,
         closes,
         heals,
+        slices,
         followUps,
         actions,
         path,
@@ -4219,9 +4250,13 @@ export const hostLayer: (options: {
             Effect.orElseSucceed(() => []),
           );
           const questions = yield* askedQuestions(yield* store.asked(runId), audit);
+          const features = yield* featuresOf(runId).pipe(
+            Effect.provideService(RunRecords, runRecords),
+          );
           const passed = passedOver({
             cause,
             isHeal: placing?.heals !== undefined,
+            slices: features.slices === true,
             on: yield* under(healOn(userDir)).pipe(Effect.orElseSucceed(() => true)),
             waitsOnYou:
               (yield* anySet(runId, HOLD, STOP)) ||
@@ -8015,6 +8050,7 @@ export interface Generation {
   readonly checkout: CheckoutKind;
   readonly closes?: "reported";
   readonly follows?: string;
+  readonly slices?: true;
   readonly source: string;
   readonly metadata: Schema.Json;
   readonly connections?: Sdk.WorkflowConnections;
@@ -8484,6 +8520,7 @@ const makeRegistry: (
       fixedOutcome: entry.metadata?.outcome?.fixed ?? null,
       closes: entry.metadata?.closes,
       follows: entry.metadata?.follows,
+      slices: entry.metadata?.slices,
       checkout: entry.metadata?.checkout ?? "none",
       source,
       metadata: describeMetadata(entry.metadata),
@@ -9145,7 +9182,9 @@ const makeRegistry: (
       Effect.ignore({ log: "Unhandled" }),
     );
     if (claimed.fresh) {
-      yield* recordFeatures(claimed.row.run, userDir).pipe(Effect.provideContext(bun));
+      yield* recordFeatures(claimed.row.run, userDir, generation.slices === true).pipe(
+        Effect.provideContext(bun),
+      );
     }
     if (claimed.row.accepted === null) {
       yield* attachInto(claimed.row);
@@ -10890,7 +10929,9 @@ const makeRegistry: (
       parent: options.parent ? yield* store.run(options.parent) : null,
     }).pipe(Effect.provideContext(bun), Effect.ignore({ log: "Unhandled" }));
     if (claimed.fresh) {
-      yield* recordFeatures(claimed.row.run, userDir).pipe(Effect.provideContext(bun));
+      yield* recordFeatures(claimed.row.run, userDir, generation.slices === true).pipe(
+        Effect.provideContext(bun),
+      );
     }
     // WARNING: a Run that crashed before the engine heard is handed over under the identity it was admitted with.
     if (claimed.row.accepted === null) {

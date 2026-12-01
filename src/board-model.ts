@@ -226,6 +226,7 @@ export type BoardOffer = typeof BoardOffer.Type;
 
 export const MrState = Schema.Literals(["open", "merged", "closed", "on-stage", "in-prod"]);
 export type MrState = typeof MrState.Type;
+export const LANDED_STATES: ReadonlySet<MrState> = new Set(["merged", "on-stage", "in-prod"]);
 
 export const Checks = Schema.Union([
   Schema.Struct({ state: Schema.Literal("passed"), at: Schema.String }),

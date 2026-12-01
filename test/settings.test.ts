@@ -116,6 +116,19 @@ describe("Collie's settings", () => {
     });
   });
 
+  test("an implement Run takes the Slice path only once turned on", () => {
+    expect(settingOf("slice_path")).toMatchObject({
+      kind: "choice",
+      choices: ["off", "on"],
+      fallback: "off",
+    });
+    expect(parseSetting("slice_path", "on")).toEqual({ value: "on" });
+    expect(parseSetting("slice_path", "off")).toEqual({ value: "off" });
+    expect(parseSetting("slice_path", "true")).toEqual({
+      refused: 'slice_path has to be one of off, on, not "true"',
+    });
+  });
+
   test("share a release for approval only once turned on, and in the channel named", () => {
     expect(settingOf("release.share_for_approval")).toMatchObject({
       kind: "boolean",
@@ -242,6 +255,7 @@ describe("Each setting explains itself", () => {
       "review.intake_machine",
       "inline_plan",
       "agent_sessions",
+      "slice_path",
     ],
     Board: ["board_quiet_ms", "run_model"],
     Chat: ["flock_chat.proactive", "machine_rule", "standing_direction", "proactive"],

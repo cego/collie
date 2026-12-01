@@ -1,5 +1,5 @@
 import { Effect } from "effect";
-import { LANDED_STATES } from "./board";
+import { LANDED_STATES } from "./board-model";
 import { STOP } from "./controls";
 import type { RegistryApi } from "./engine";
 import { mrOf, readMrStates } from "./merges";
