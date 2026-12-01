@@ -7,6 +7,7 @@ import { pipe } from "effect/Function";
 import * as Option from "effect/Option";
 import { Schema, flow, Result } from "effect";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { childEnv } from "../../desktop/src/bun/login-env";
 import type { JsonObject } from "../../src/schema";
@@ -22,14 +23,75 @@ const decode = flow(Schema.decodeResult(Schema.fromJsonString(Message)), Result.
 const send = (message: JsonObject) => process.stdout.write(`${encode(message)}\n`);
 const notify = (method: string, params: JsonObject) => send({ method, params });
 
+const tomlValue = (text: string) =>
+  flow(
+    Schema.decodeUnknownResult(Schema.Struct({ v: Schema.Json })),
+    Result.getOrThrow,
+  )(Bun.TOML.parse(`v = ${text}`)).v;
 const config = new Map<string, Schema.Json>();
 for (const [at, arg] of Bun.argv.entries()) {
   if (Bun.argv[at - 1] === "-c") {
     const [key, ...value] = Str.split(arg, "=");
-    config.set(key, flow(Schema.decodeResult(Json), Result.getOrThrow)(Arr.join(value, "=")));
+    config.set(key, tomlValue(Arr.join(value, "=")));
   }
 }
 const server = "collie_desktop";
+
+const Strings = Schema.Record(Schema.String, Schema.String);
+const ServerConfig = Schema.Struct({
+  url: Schema.optionalKey(Schema.String),
+  command: Schema.optionalKey(Schema.String),
+  args: Schema.optionalKey(Schema.Array(Schema.String)),
+  env: Schema.optionalKey(Strings),
+  env_http_headers: Schema.optionalKey(Strings),
+  bearer_token_env_var: Schema.optionalKey(Schema.String),
+});
+const ownToml = `${childEnv().CODEX_HOME ?? ""}/config.toml`;
+const servers: Record<string, Record<string, Schema.Json>> = (await Bun.file(ownToml).exists())
+  ? (flow(
+      Schema.decodeUnknownResult(
+        Schema.Struct({
+          mcp_servers: Schema.optionalKey(
+            Schema.Record(Schema.String, Schema.Record(Schema.String, Schema.Json)),
+          ),
+        }),
+      ),
+      Result.getOrThrow,
+    )(Bun.TOML.parse(await Bun.file(ownToml).text())).mcp_servers ?? {})
+  : {};
+for (const [key, value] of config) {
+  const [root, name, ...rest] = Str.split(key, ".");
+  if (root === "mcp_servers" && name !== undefined) {
+    servers[name] = { ...servers[name], [Arr.join(rest, ".")]: value };
+  }
+}
+const connected = async (name: string) => {
+  const given = flow(Schema.decodeUnknownResult(ServerConfig), Result.getOrThrow)(servers[name]);
+  const env = childEnv();
+  const client = new Client({ name: "codex-stand-in", version: "1" });
+  if (given.url !== undefined) {
+    const headers = Rec.map(given.env_http_headers ?? {}, (variable) => env[variable] ?? "");
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(given.url), {
+        requestInit: {
+          headers:
+            given.bearer_token_env_var === undefined
+              ? headers
+              : { ...headers, Authorization: `Bearer ${env[given.bearer_token_env_var]}` },
+        },
+      }),
+    );
+  } else {
+    await client.connect(
+      new StdioClientTransport({
+        command: given.command ?? "",
+        args: [...(given.args ?? [])],
+        env: { PATH: env.PATH ?? "", ...given.env },
+      }),
+    );
+  }
+  return client;
+};
 
 const JsonObject = Schema.Record(Schema.String, Schema.Json);
 const Store = Schema.fromJsonString(
@@ -177,6 +239,49 @@ const play = async (turn: Turn, params: JsonObject) => {
         _meta: null,
       },
     });
+    return finish(turn, "completed");
+  }
+  if (pipe(said, Str.startsWith("mcp "))) {
+    const [, name = "", tool = ""] = Str.split(said, " ");
+    const call = {
+      type: "mcpToolCall",
+      id: `${turn.id}-mcp`,
+      server: name,
+      tool,
+      status: "inProgress",
+      arguments: {},
+      result: null,
+      error: null,
+    };
+    item(turn, call);
+    try {
+      const client = await connected(name);
+      const { tools } = await client.listTools();
+      reply(
+        `${turn.id}-tools`,
+        Arr.join(
+          Arr.map(tools, ({ name: listed }) => listed),
+          ", ",
+        ),
+      );
+      const result = await client.callTool({ name: tool, arguments: {} });
+      await client.close();
+      completed(turn, {
+        ...call,
+        status: "completed",
+        result: {
+          content: flow(Schema.decodeUnknownResult(Schema.Json), Result.getOrThrow)(result.content),
+          structuredContent: null,
+          _meta: null,
+        },
+      });
+    } catch (error) {
+      completed(turn, {
+        ...call,
+        status: "failed",
+        error: { message: error instanceof Error ? error.message : String(error) },
+      });
+    }
     return finish(turn, "completed");
   }
   if (pipe(said, Str.startsWith("wait"))) {

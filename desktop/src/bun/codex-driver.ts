@@ -31,7 +31,9 @@ import type { ListedModel } from "./claude-models";
 import type { ChatDriver, ContentBlock, DriverContext, TurnCost } from "./driver";
 import { listedIn } from "./harness-lists";
 import { childEnv, which } from "./login-env";
+import { codexConnections, codexServers, readCodexOwnServers } from "./codex-servers";
 import { noticedContext, placementContext, systemPrompt } from "./session";
+import type { UserMcpServers } from "./session";
 import { transcriptOf } from "./transcript";
 
 const TOKEN_ENV = "COLLIE_CHAT_MCP_TOKEN";
@@ -614,10 +616,12 @@ const noThreads: Readonly<Record<string, string>> = {};
 export const codexDriver: (
   context: DriverContext,
   endpoint: ChatEndpoint,
+  userServers: () => Promise<UserMcpServers>,
   command?: ReadonlyArray<string> | null,
 ) => ChatDriver = (
   context,
   endpoint,
+  userServers,
   command = which("codex") === null ? null : [which("codex")!],
 ) => {
   const mapping = `${context.dir}/codex-threads.json`;
@@ -651,12 +655,6 @@ export const codexDriver: (
   const threadOf = (id: string) => Effect.map(threads, (held) => held[id] ?? id);
   const read = <A>(use: (server: AppServer) => Effect.Effect<A, CodexError>) =>
     reading(command, context.dir, use);
-  const setting = {
-    cwd: context.dir,
-    approvalPolicy: "never",
-    sandbox: "danger-full-access",
-    developerInstructions: systemPrompt(hostname()),
-  };
   return {
     installed: command !== null,
     open: Effect.fnUntraced(function* (id, model, effort) {
@@ -706,6 +704,16 @@ export const codexDriver: (
           return yield* new CodexError({ message: NOT_INSTALLED });
         }
         const { url, token } = yield* endpoint.start;
+        const servers = codexServers(
+          yield* Effect.tryPromise(userServers).pipe(Effect.orElseSucceed(() => ({}))),
+          yield* Effect.promise(readCodexOwnServers),
+        );
+        const setting = {
+          cwd: context.dir,
+          approvalPolicy: "never",
+          sandbox: "danger-full-access",
+          developerInstructions: `${systemPrompt(hostname())}\n\n${codexConnections(servers)}`,
+        };
         const server = yield* appServer(
           command,
           context.dir,
@@ -716,8 +724,9 @@ export const codexDriver: (
             `mcp_servers.${SERVER}.bearer_token_env_var=${encodeLine(TOKEN_ENV)}`,
             "-c",
             `mcp_servers.${SERVER}.tool_timeout_sec=${TOOL_TIMEOUT}`,
+            ...servers.args,
           ],
-          { ...childEnv(), [TOKEN_ENV]: token },
+          { ...childEnv(), ...servers.env, [TOKEN_ENV]: token },
         );
         kill = server.kill;
         yield* Effect.forkScoped(pump(server));

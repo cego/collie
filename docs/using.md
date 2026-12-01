@@ -2323,7 +2323,15 @@ one: start a new conversation, switch harness, or restart Desktop.
 
 On Codex, Desktop starts `codex app-server` on its login PATH, in Desktop's state directory,
 and speaks to it over stdio; your Codex configuration loads as Codex loads it, so its MCP
-servers, sign-in and `~/.codex/AGENTS.md` apply. Its threads run with no approval prompts and
+servers, sign-in and `~/.codex/AGENTS.md` apply. The chat has your Claude Code user MCP
+servers too, the ones in `~/.claude.json` that Pi gets, added on Codex's command line beside
+its own. A header's value, such as a bearer token, goes in Codex's environment, never on its
+command line. A server Codex's own `config.toml` (under `$CODEX_HOME`, by default
+`~/.codex`) already has, by name or at the same URL under another name, is Codex's: Desktop
+leaves its copy out, so the server appears once with Codex's own settings and sign-in. An SSE
+server, one using `headersHelper`, a name with characters other than letters, digits, `_` and
+`-`, and the names `collie` and `collie_desktop` are left out too, and the chat is told which
+and why. Its threads run with no approval prompts and
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
 other harnesses, and Collie's system prompt goes in as developer instructions. Collie's tools,
 the five Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint
@@ -2339,8 +2347,8 @@ ends the session with what it printed. A question Codex's App Server asks the cl
 such as an elicitation, is refused, so the turn goes on.
 
 What Codex cannot take is said here rather than dropped: it has no PDF input, so a PDF goes by
-the path Desktop lists in the message, which Codex reads with its shell; your Claude Code MCP
-servers and claude.ai connectors do not reach it, since it has its own; and nothing stops its
+the path Desktop lists in the message, which Codex reads with its shell; claude.ai connectors
+do not reach it; and nothing stops its
 shell reading your agents' session stores (`~/.claude/projects`, `~/.codex/sessions` and the
 like), which Claude Code's and Pi's chats refuse. Codex could refuse them only with its
 sandbox, which needs user namespaces this computer may not give it.

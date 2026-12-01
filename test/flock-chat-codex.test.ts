@@ -1,5 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
+import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { platformLayer } from "../src/platform";
 import type { Path, Scope } from "effect";
@@ -15,9 +16,48 @@ import { offersOf, opensOn } from "../desktop/src/bun/chat-choices";
 import { harnessLists } from "../desktop/src/bun/harness-lists";
 import { changeSettings } from "../desktop/src/bun/settings";
 import { NO_FLOCK_SETTINGS } from "../desktop/src/shared/flock-settings";
+import type { UserMcpServers } from "../desktop/src/bun/session";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
 const FIXTURE = ["bun", `${import.meta.dir}/fixtures/codex-app-server.ts`];
 let answers: Readonly<Record<string, string>> | null = null;
+
+interface Configured {
+  readonly servers?: (issues: IssueServers) => UserMcpServers;
+  readonly codexConfig?: (issues: IssueServers) => string;
+}
+interface IssueServers {
+  readonly signedIn: string;
+  readonly open: string;
+}
+
+const issueServer = (answer: string, token?: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() =>
+      Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: (request) => {
+          if (token !== undefined && request.headers.get("Authorization") !== `Bearer ${token}`) {
+            return new Response("Unauthorized", { status: 401 });
+          }
+          const mcp = new McpServer({ name: "issues", version: "1" });
+          mcp.registerTool("read_issue", { description: "Read an issue" }, () => ({
+            content: [{ type: "text", text: answer }],
+          }));
+          const transport = new WebStandardStreamableHTTPServerTransport({
+            enableJsonResponse: true,
+          });
+          return mcp
+            .connect(transport)
+            .then(() => transport.handleRequest(request))
+            .finally(() => mcp.close());
+        },
+      }),
+    ),
+    (server) => Effect.promise(() => server.stop(true)),
+  ).pipe(Effect.map((server) => `http://127.0.0.1:${server.port}/mcp`));
 
 const withCodex = <A, E>(
   body: (
@@ -28,11 +68,31 @@ const withCodex = <A, E>(
     E,
     Scope.Scope | SecureRandom.SecureRandom | FileSystem.FileSystem | Path.Path
   >,
+  configured: Configured = {},
 ) =>
   Effect.runPromise(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "flock-codex-" });
+      const issues: IssueServers = {
+        signedIn: yield* issueServer("LIN-1: Fix the gate", "s3cr3t"),
+        open: yield* issueServer("Codex's own issues"),
+      };
+      const home = `${dir}/codex-home`;
+      yield* fs.makeDirectory(home);
+      yield* fs.writeFileString(`${home}/config.toml`, configured.codexConfig?.(issues) ?? "");
+      const before = Bun.env.CODEX_HOME;
+      Bun.env.CODEX_HOME = home;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (before === undefined) {
+            delete Bun.env.CODEX_HOME;
+          } else {
+            Bun.env.CODEX_HOME = before;
+          }
+        }),
+      );
+      const servers = configured.servers?.(issues) ?? {};
       const services = yield* Effect.context<SecureRandom.SecureRandom | FileSystem.FileSystem>();
       const context: DriverContext = {
         dir,
@@ -57,7 +117,10 @@ const withCodex = <A, E>(
         placement: () => ({ rule: "Here", machines: [] }),
       };
       const endpoint = yield* loopbackTools(context);
-      return yield* body(codexDriver(context, endpoint, FIXTURE), context);
+      return yield* body(
+        codexDriver(context, endpoint, () => Promise.resolve(servers), FIXTURE),
+        context,
+      );
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   );
 
@@ -341,7 +404,7 @@ test("Without codex on PATH the driver is not installed", () =>
   withCodex((_, context) =>
     Effect.gen(function* () {
       const endpoint = yield* loopbackTools(context);
-      expect(codexDriver(context, endpoint, null).installed).toBe(false);
+      expect(codexDriver(context, endpoint, () => Promise.resolve({}), null).installed).toBe(false);
     }),
   ));
 
@@ -402,4 +465,101 @@ test("Codex can be chosen for the chat, offering its own models, and opens on th
         { refused: expect.stringContaining("low, high") },
       );
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));
+
+const FILES = `${import.meta.dir}/fixtures/mcp-stdio.ts`;
+const toolRows = (events: ReadonlyArray<AguiEvent>) =>
+  Arr.flatMap(events, (event) =>
+    event.type === "TOOL_CALL_START"
+      ? [event.toolCallName]
+      : event.type === "TOOL_CALL_RESULT"
+        ? [event.content]
+        : [],
+  );
+const texts = (events: ReadonlyArray<AguiEvent>) =>
+  Arr.flatMap(events, (event) => (event.type === "TEXT_MESSAGE_CONTENT" ? [event.delta] : []));
+
+test("Codex lists and calls the tools of an HTTP server the human added to Claude Code, its header reaching Codex only through its environment", () =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        const session = yield* driver.open("codex-linear", "default", null);
+        yield* Effect.addFinalizer(() => session.close);
+        yield* session.offer("mcp linear-server read_issue");
+        const events = yield* turn(session);
+        expect(texts(events)).toContain("read_issue");
+        expect(toolRows(events)).toEqual(["mcp__linear-server__read_issue", "LIN-1: Fix the gate"]);
+        yield* session.offer("inspect");
+        const details = inspected(yield* turn(session));
+        expect(Arr.join(details.args, " ")).not.toContain("s3cr3t");
+        expect(details.start.developerInstructions).toEqual(
+          expect.stringContaining("this chat has linear-server"),
+        );
+      }),
+    {
+      servers: ({ signedIn }) => ({
+        "linear-server": {
+          type: "http",
+          url: signedIn,
+          headers: { Authorization: "Bearer s3cr3t" },
+        },
+      }),
+    },
+  ));
+
+test("Codex starts a stdio server the human added to Claude Code with its command, args and env", () =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        const session = yield* driver.open("codex-stdio", "default", null);
+        yield* Effect.addFinalizer(() => session.close);
+        yield* session.offer("mcp files where");
+        expect(toolRows(yield* turn(session))).toEqual(["mcp__files__where", "ROOT=/srv --served"]);
+      }),
+    {
+      servers: () => ({
+        files: { command: "bun", args: [FILES, "--served"], env: { ROOT: "/srv" } },
+      }),
+    },
+  ));
+
+test("A server Codex already has, by name or by URL, is Codex's own, which works beside Collie's tools", () =>
+  withCodex(
+    (driver) =>
+      Effect.gen(function* () {
+        const session = yield* driver.open("codex-own", "default", null);
+        yield* Effect.addFinalizer(() => session.close);
+        yield* session.offer("mcp docs read_issue");
+        expect(toolRows(yield* turn(session))).toEqual([
+          "mcp__docs__read_issue",
+          "Codex's own issues",
+        ]);
+        yield* session.offer("mcp notes read_issue");
+        expect(toolRows(yield* turn(session))).toEqual([
+          "mcp__notes__read_issue",
+          "Codex's own issues",
+        ]);
+        yield* session.offer("hello");
+        expect(toolRows(yield* turn(session))).toContain("No Herds");
+        yield* session.offer("inspect");
+        const details = inspected(yield* turn(session));
+        expect(
+          Arr.filter(details.args, (arg) => /^mcp_servers\.(docs|docs-copy|notes)\./.test(arg)),
+        ).toEqual([]);
+        const told = Str.isString(details.start.developerInstructions)
+          ? details.start.developerInstructions
+          : "";
+        expect(told).toContain("this chat has linear-server");
+        expect(told).toContain("docs (Codex has its own docs)");
+        expect(told).toContain("docs-copy (Codex has its own docs at that URL)");
+      }),
+    {
+      codexConfig: ({ open }) =>
+        `[mcp_servers.docs]\nurl = "${open}"\n\n[mcp_servers.notes]\nurl = "${open}"\n`,
+      servers: ({ signedIn, open }) => ({
+        docs: { type: "http", url: signedIn },
+        "docs-copy": { type: "http", url: open },
+        "linear-server": { type: "http", url: signedIn },
+      }),
+    },
   ));
