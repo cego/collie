@@ -12,6 +12,7 @@ import { afterEach, beforeEach, expect, setSystemTime } from "bun:test";
 import { shardedTest } from "./support/sharded";
 import { IGNORES_TERM, SURVIVES_HANGUP, paneTree } from "./support/pane-tree";
 import { processOf } from "../src/processes";
+import { currentEnv } from "../src/env";
 import type { PlatformServices } from "../src/platform";
 import {
   Clock,
@@ -9299,6 +9300,47 @@ export const register = (share: number) => {
         expect(args).not.toContain("--strict-mcp-config");
         expect(env.COLLIE_RUN).toBe("r1");
         expect(env.COLLIE_TOOLS_ROLE).toBeUndefined();
+      }),
+    ));
+
+  const OWNER_KEYS = new Set(["COLLIE_OWNER_STATE_DIR", "COLLIE_OWNER_RUN", "COLLIE_OWNER_AGENT"]);
+  const envWithOwner = (owner: Readonly<Record<string, string>>) =>
+    Effect.gen(function* () {
+      const env = rig.pluginEnv();
+      const inherited = yield* currentEnv.pipe(
+        Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(owner))),
+      );
+      return {
+        ...env,
+        raw: { ...Rec.filter(env.raw, (_, key) => !OWNER_KEYS.has(key)), ...inherited.raw },
+      };
+    });
+
+  test("an agent launched by a host no agent started names itself as its owner", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+        yield* session(started("r1"), { env: yield* envWithOwner({}) });
+        expect(launchEnv(yield* rig.calls())).toMatchObject({
+          COLLIE_OWNER_STATE_DIR: hostOf().env.stateDir,
+          COLLIE_OWNER_RUN: "r1",
+          COLLIE_OWNER_AGENT: agentFor("r1"),
+        });
+      }),
+    ));
+
+  test("an agent launched by a host an agent started keeps that agent as its owner", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const outer = {
+          COLLIE_OWNER_STATE_DIR: "/outer/state",
+          COLLIE_OWNER_RUN: "run-outer",
+          COLLIE_OWNER_AGENT: "run-outer-build-r1",
+        };
+        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+        yield* session(started("r1"), { env: yield* envWithOwner(outer) });
+        const env = launchEnv(yield* rig.calls());
+        expect(env).toMatchObject({ ...outer, COLLIE_RUN: "r1", COLLIE_AGENT: agentFor("r1") });
       }),
     ));
 

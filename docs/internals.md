@@ -951,6 +951,10 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   and `task`, its cwd and `no_parent`: it is the Run's agent, not a child of whatever
   started core. Its env includes the profile's file-held values and excludes every `HERDR_*` key.
   `collie` in that terminal knows itself by `COLLIE_AGENT`, which the host confirms against its Runs.
+  It also carries `COLLIE_OWNER_STATE_DIR`, `COLLIE_OWNER_RUN` and `COLLIE_OWNER_AGENT`, set
+  only where the launching host's own environment has none: a host an agent started, its
+  core and its agents all still name that outermost agent, so the outer host's
+  [agent-process sweep](#agent-leftovers) reaches the whole nested stack.
   Every `terminal.run` Collie sends, the board's and chat's too, carries the host's own
   `PATH` under that env: core finds the program on the `PATH` it is handed, and a core that
   another Machine's SSH dial started has a bare system one, without the harness.
