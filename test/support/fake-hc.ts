@@ -117,7 +117,9 @@ interface Terminal {
   readonly pid: number | null;
   state: "live" | "finished";
   status: string | null;
+  statusMs: number | null;
   turn: number;
+  prompts: number;
   screen: string;
 }
 
@@ -139,6 +141,7 @@ const view: (terminal: Terminal) => Schema.JsonObject = (terminal) => ({
       ? { pid: terminal.pid ?? 0, name: "sh", argv: [], cwd: terminal.foregroundCwd }
       : null,
   status: terminal.status === null ? null : { state: terminal.status },
+  status_ms: terminal.statusMs,
   turn: terminal.turn,
 });
 
@@ -265,6 +268,13 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
 
   const setStatus = (terminal: Terminal, state: string) =>
     Effect.gen(function* () {
+      if (terminal.status === "working" && state !== "working") {
+        terminal.turn += 1;
+        yield* emit(terminal.address, "turn", { turn: terminal.turn, state });
+      }
+      if (terminal.status !== state) {
+        terminal.statusMs = yield* Clock.currentTimeMillis;
+      }
       terminal.status = state;
       const entry = yield* encodeJson({
         transport: "core",
@@ -276,8 +286,8 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
     });
   const take = (terminal: Terminal, prompt: string) =>
     Effect.gen(function* () {
-      terminal.turn += 1;
-      yield* emit(terminal.address, "turn", { turn: terminal.turn, state: "working" });
+      terminal.prompts += 1;
+      const turn = terminal.turn;
       yield* setStatus(terminal, "working");
       yield* Effect.forkIn(
         Effect.sleep(TURN).pipe(
@@ -290,11 +300,11 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
               if (owed === undefined) {
                 return;
               }
-              const turn = terminal.turn;
+              const prompt = terminal.prompts;
               while (!(yield* fs.exists(owed).pipe(Effect.orElseSucceed(() => false)))) {
                 yield* Effect.sleep(TURN);
               }
-              if (terminal.turn === turn) {
+              if (terminal.prompts === prompt) {
                 yield* setStatus(terminal, "idle");
               }
             }),
@@ -302,7 +312,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
         ),
         scope,
       );
-      return terminal.turn;
+      return turn;
     });
 
   const opencodeServer = (terminal: Terminal, argv: ReadonlyArray<string>) => {
@@ -435,7 +445,9 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
             pid: runsAs,
             state: "live",
             status: null,
+            statusMs: null,
             turn: 0,
+            prompts: 0,
             screen: "",
           };
           terminals.set(terminal.address, terminal);
@@ -788,6 +800,8 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
           pid: null,
           state: "live",
           screen: "",
+          statusMs: null,
+          prompts: 0,
         });
         made = Math.max(made, Number(Str.slice(1)(one.address)) || 0);
       }

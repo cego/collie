@@ -23,6 +23,7 @@ export const HcTerminal = Schema.Struct({
   reason: opt(NullOr(Schema.String)),
   finished_ms: opt(NullOr(Schema.Finite)),
   status: opt(NullOr(HcStatus)),
+  status_ms: opt(NullOr(Schema.Finite)),
   turn: opt(Schema.Finite),
   foreground: opt(NullOr(Schema.Struct({ cwd: Schema.String }))),
 });

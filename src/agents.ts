@@ -423,7 +423,24 @@ export interface AgentsApi {
     (ChosenAgent & { readonly sequence: number; readonly outputSubmit: "file" | "tool" }) | null
   >;
   readonly ranOut: (launched: Launched) => Effect.Effect<RanOut>;
-  readonly stopped: (launched: Launched, since?: number) => Effect.Effect<string | null>;
+  readonly stopped: (
+    launched: Launched,
+    since?: number,
+    skip?: number,
+  ) => Effect.Effect<{ readonly why: string; readonly at: number } | null>;
+  readonly logsStops: (launched: Launched) => Effect.Effect<boolean>;
+  readonly carryOn: (
+    launched: Launched,
+    why: string,
+    collection: number,
+  ) => Effect.Effect<
+    { readonly sentAt: number; readonly already: boolean } | { readonly refused: string }
+  >;
+  readonly turn: (launched: Launched) => Effect.Effect<{
+    readonly working: boolean;
+    readonly turn: number;
+    readonly since: number | null;
+  } | null>;
   // WARNING: retire parks the Run unless the pane is gone.
   readonly retire: (
     launched: Launched,
@@ -815,7 +832,8 @@ export const agentWork: <
     const harnessSaid = (on: Launched, why: string) =>
       `its harness ${said(choiceOfLaunch(on))} said "${why}". Collie keeps collecting it; tell it to carry on once its harness is fixed.`;
     const pastBudget = (on: Launched, waiting?: string) =>
-      Effect.map(agents.stopped(on), (why) => {
+      Effect.map(agents.stopped(on), (stop) => {
+        const why = stop?.why ?? null;
         const idle =
           waiting ??
           `${on.agent} has written nothing to ${output} after ${Math.round(agents.collectMs / 60_000)} minutes idle`;
@@ -826,19 +844,103 @@ export const agentWork: <
           ? `${idle}. Collie keeps collecting it; if it has stopped, ask it to write it.`
           : `${idle}. Collie keeps collecting it.`;
       });
-    const parksOnStop = (on: Launched, since?: number) =>
+    const stopWatch = (on: Launched, since?: number) => {
+      const collection = since ?? on.at ?? 0;
+      const watch: StopWatch = { collection, at: collection, skip: 0, held: false };
+      return watch;
+    };
+    const nextStop = (on: Launched, watch: StopWatch) => agents.stopped(on, watch.at, watch.skip);
+    const stopAfter = (on: Launched, watch: StopWatch) =>
       Effect.gen(function* () {
-        let why = yield* agents.stopped(on, since);
-        while (why === null) {
+        let stop = yield* nextStop(on, watch);
+        while (stop === null) {
           yield* Effect.sleep(Duration.millis(agents.pollMs));
-          why = yield* agents.stopped(on, since);
+          stop = yield* nextStop(on, watch);
         }
-        yield* host.parked(
-          runId,
-          `${on.agent} stopped before writing ${output}: ${harnessSaid(on, why)}`,
-          "output-absent",
-        );
-        return yield* Effect.never;
+        watch.held = true;
+        if (stop.at === watch.at) {
+          watch.skip += 1;
+        } else {
+          watch.at = stop.at;
+          watch.skip = 1;
+        }
+        return stop;
+      });
+    const stopHeld = (on: Launched, watch: StopWatch) =>
+      Effect.gen(function* () {
+        const held = Effect.map(nextStop(on, watch), (stop) => watch.held || stop !== null);
+        if (yield* held) {
+          return true;
+        }
+        // WARNING: only Collie's controls log a stop, so without them none is coming.
+        if (!(yield* agents.logsStops(on))) {
+          return false;
+        }
+        // WARNING: a harness can log its stop after core already shows the turn idle.
+        yield* Effect.sleep(Duration.millis(agents.pollMs * 3));
+        return yield* held;
+      });
+    const turnOf = (on: Launched, stop: { readonly at: number }) =>
+      Effect.map(agents.turn(on), (now) => {
+        if (now === null) {
+          return null;
+        }
+        const stillTheStoppedTurn = now.working && (now.since === null || now.since <= stop.at);
+        return stillTheStoppedTurn ? now.turn : now.turn - 1;
+      });
+    const untilTurnAfter = (on: Launched, stopped: number | null) =>
+      Effect.gen(function* () {
+        for (;;) {
+          const now = yield* agents.turn(on);
+          if (now !== null && now.working && (stopped === null || now.turn > stopped)) {
+            return;
+          }
+          yield* Effect.sleep(Duration.millis(agents.pollMs));
+        }
+      });
+    const stoppedAgain = (on: Launched, why: string) =>
+      `${on.agent} stopped before writing ${output}, and again after it was told to carry on: ${harnessSaid(on, why)}`;
+    const parksOnStop = (on: Launched, watch: StopWatch) =>
+      Effect.gen(function* () {
+        const first = yield* stopAfter(on, watch);
+        const behind = first.at + 1 - (yield* Clock.currentTimeMillis);
+        // WARNING: a carry-on sent in its trigger's millisecond leaves a replay unable to tell the trigger from a stop after it.
+        if (behind > 0 && behind <= agents.pollMs * 2) {
+          yield* Effect.sleep(Duration.millis(behind));
+        }
+        const carried = yield* agents.carryOn(on, first.why, watch.collection);
+        let parkOn: { readonly stop: { readonly at: number }; readonly why: string } | null = null;
+        if ("refused" in carried) {
+          parkOn = {
+            stop: first,
+            why: `${on.agent} stopped before writing ${output}, and could not be told to carry on (${carried.refused}): ${harnessSaid(on, first.why)}`,
+          };
+        } else {
+          if (carried.already || carried.sentAt > watch.at) {
+            watch.at = carried.sentAt;
+            watch.skip = 0;
+          }
+          watch.held = false;
+        }
+        for (;;) {
+          if (parkOn === null) {
+            const stop = yield* stopAfter(on, watch);
+            parkOn = { stop, why: stoppedAgain(on, stop.why) };
+          }
+          yield* host.parked(runId, parkOn.why, "output-absent");
+          const stoppedTurn = yield* turnOf(on, parkOn.stop);
+          const next = yield* Effect.raceFirst(
+            untilTurnAfter(on, stoppedTurn).pipe(Effect.as(null)),
+            stopAfter(on, watch),
+          );
+          if (next === null) {
+            watch.held = false;
+            yield* host.parked(runId, null);
+            parkOn = null;
+          } else {
+            parkOn = { stop: next, why: stoppedAgain(on, next.why) };
+          }
+        }
       });
     const questions: Questions = {
       ask: (question, asker) => host.asking(runId, question, asker),
@@ -907,6 +1009,7 @@ export const agentWork: <
       return !Arr.some(yield* host.asked(runId), (one) => one.answer === null);
     });
     const collecting = (on: Launched, from: AgentAsk, waiting?: string) => {
+      const watch = stopWatch(on);
       const awaited = awaitOutput(runId, on.agent, on.output, problemIn);
       const output = agents.collectedDuring(
         on,
@@ -921,13 +1024,23 @@ export const agentWork: <
                 ),
             ),
           ),
-          parksOnStop(on),
+          parksOnStop(on, watch),
         ),
       );
-      const ended = agents.endedWithoutOutput(on, remindable, questions).pipe(
-        Effect.andThen(Clock.currentTimeMillis),
-        Effect.map((endedAt) => TurnEnded.make({ endedAt })),
-      );
+      const ended = agents
+        .endedWithoutOutput(
+          on,
+          Effect.zipWith(
+            remindable,
+            Effect.suspend(() => stopHeld(on, watch)),
+            (may, held) => may && !held,
+          ),
+          questions,
+        )
+        .pipe(
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.map((endedAt) => TurnEnded.make({ endedAt })),
+        );
       return Effect.andThen(
         awaited,
         stoppable(
@@ -1413,7 +1526,7 @@ export const agentWork: <
                       Effect.raceFirst(
                         Effect.raceFirst(
                           recollecting(unusable, since),
-                          parksOnStop(current, since),
+                          parksOnStop(current, stopWatch(current, since)),
                         ),
                         recovering(current, currentAsk, unusable),
                       ),
@@ -3716,6 +3829,48 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       return true;
     });
 
+  const carryOn = (launched: Launched, why: string, collection: number) =>
+    under(
+      Effect.gen(function* () {
+        const ref = `${stemOf(launched)}.carry-on-${collection}`;
+        const asked = yield* Clock.currentTimeMillis;
+        const sent = yield* deliver(launched, carryOnText(why, launched.output), {
+          kind: "repair",
+          ref,
+        });
+        yield* log(
+          launched.runId,
+          sent.sent
+            ? `${launched.agent}: its harness stopped its turn (${why}), so it was told to carry on`
+            : `${launched.agent}: its harness stopped its turn (${why}), and it could not be told to carry on (${sent.why})`,
+        );
+        if (!sent.sent) {
+          return { refused: sent.why };
+        }
+        const ledger =
+          launched.terminalId === undefined ? [] : yield* readLedger(launched.terminalId);
+        const ours = Arr.filter(
+          ledger,
+          (line) => "cause" in line && line.cause.kind === "repair" && line.cause.ref === ref,
+        );
+        const handedAt = new Map<string, number>();
+        let firstSent = yield* Clock.currentTimeMillis;
+        for (const line of ours) {
+          if (!("cause" in line)) {
+            continue;
+          }
+          if (line.state === "reserved") {
+            handedAt.set(line.id, epochMs(line.at));
+          } else if (SENT_STATES.has(line.state)) {
+            const handed =
+              line.handed_at === undefined ? handedAt.get(line.id) : epochMs(line.handed_at);
+            firstSent = Math.min(firstSent, handed ?? epochMs(line.at));
+          }
+        }
+        return { sentAt: firstSent, already: firstSent < asked };
+      }).pipe(Effect.catch((cause) => Effect.succeed({ refused: reason(cause) }))),
+    );
+
   const remind = (launched: Launched, ordinal: number) =>
     under(
       Effect.gen(function* () {
@@ -4927,12 +5082,32 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     launch: (ask, note) => launch(ask, false, note),
     revive,
     ranOut,
-    stopped: (launched, since) =>
+    stopped: (launched, since, skip) =>
       under(
         Effect.gen(function* () {
           const dir = yield* controlDir(host.env.stateDir, launched.agent);
-          return (yield* stoppedSince(dir, since ?? launched.at ?? 0))?.why ?? null;
+          const stop = yield* stoppedSince(dir, since ?? launched.at ?? 0, skip);
+          return stop === null ? null : { why: stop.why, at: stop.at };
         }).pipe(Effect.orDie),
+      ),
+    logsStops: (launched) =>
+      under(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          return yield* fs.exists(yield* controlDir(host.env.stateDir, launched.agent));
+        }).pipe(Effect.orElseSucceed(() => false)),
+      ),
+    carryOn,
+    turn: (launched) =>
+      under(
+        host.herdr.agentTurn(launched.agent).pipe(
+          Effect.map((now) => ({
+            working: now.status === "working",
+            turn: now.turn,
+            since: now.since,
+          })),
+          Effect.orElseSucceed(() => null),
+        ),
       ),
     retire,
     accepted,
@@ -5246,6 +5421,16 @@ const REPAIRS = 3;
 
 const reminderText: (output: string) => string = (output) =>
   `${REMINDER_OPENING} A chat message is not the Output: write ${output}, the JSON the contract described and nothing else.\nOUTPUT_PATH: ${output}`;
+
+interface StopWatch {
+  readonly collection: number;
+  at: number;
+  skip: number;
+  held: boolean;
+}
+
+const carryOnText: (why: string, output: string) => string = (why, output) =>
+  `Your turn ended on an error your harness does not retry: "${why}". Carry on with your task from where it stopped, and write ${output} when it is done.\nOUTPUT_PATH: ${output}`;
 
 // WARNING: the Output goes back to the same agent, which still holds the work; restarting would throw a whole round away over a write.
 export const repairText: (output: string, problem: string) => string = (output, problem) =>

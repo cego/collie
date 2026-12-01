@@ -437,16 +437,21 @@ const send = Effect.fn("Dispatcher.send")(function* (
     draft.cause.kind === "step" || draft.cause.kind === "repair"
       ? yield* deps.asking?.(entry.agent) ?? Effect.succeed(null)
       : null;
+  let handedAt: string | undefined;
+  const handing = Effect.map(nowIso, (now) => {
+    handedAt = now;
+  });
   const sent =
     asking === null
-      ? yield* deps.herdr.agentPrompt(entry.agent, marked(text, id)).pipe(Effect.result)
+      ? yield* deps.herdr.agentPrompt(entry.agent, marked(text, id), handing).pipe(Effect.result)
       : Result.fail(
           new HerdrError({ message: asking, detail: "", code: AGENT_BLOCKED, answered: true }),
         );
   const settledAt = yield* nowIso;
   if (Result.isSuccess(sent)) {
     // WARNING: submitted either way; what herdr could not vouch for is kept as a note, never rounded up to a delivery seen taken.
-    const line = { ...reserved, at: settledAt, state: "submitted" as const };
+    const submitted = { ...reserved, at: settledAt, state: "submitted" as const };
+    const line = handedAt === undefined ? submitted : { ...submitted, handed_at: handedAt };
     yield* appendLine(
       sent.success === "observed"
         ? line

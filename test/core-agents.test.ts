@@ -696,6 +696,28 @@ test("Go to pane names an agent's core terminal while the host still inherits He
     }),
   ));
 
+test("a prompt's handoff is marked once core is connected and before it sends, and never when core cannot be reached", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      yield* launched(core, "builder-1", rig.projectDir);
+      const sendsAtHandoff: Array<number> = [];
+      const fs = yield* FileSystem.FileSystem;
+      const handing = Effect.map(rig.calls(), (calls) => {
+        sendsAtHandoff.push(Arr.filter(calls, (call) => call.cmd === "terminal.send").length);
+      }).pipe(Effect.orDie, Effect.provideService(FileSystem.FileSystem, fs));
+      yield* new Herdr(rig.pluginEnv()).agentPrompt("builder-1", "carry on", handing);
+      expect(sendsAtHandoff).toEqual([0]);
+
+      const unreachable = new Herdr(rig.pluginEnv({ HC_SOCKET: `${rig.root}/no-core.sock` }));
+      const refused = yield* unreachable
+        .agentPrompt("builder-1", "carry on", handing)
+        .pipe(Effect.result);
+      expect(refused._tag).toBe("Failure");
+      expect(sendsAtHandoff).toEqual([0]);
+    }),
+  ));
+
 test("an agent that changed directory is listed where it is now as well as where it started", () =>
   runEffect(
     Effect.gen(function* () {

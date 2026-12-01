@@ -83,10 +83,15 @@ const coreFailure = (cause: HcError) => {
     : new HerdrError({ ...failed, answered: true });
 };
 
-const coreCall = <M extends HcMethod>(socket: string, method: M, params: Schema.JsonObject) =>
-  Effect.scoped(Effect.flatMap(connectCore(socket), (hc) => hc.call(method, params))).pipe(
-    Effect.mapError(coreFailure),
-  );
+const coreCall = <M extends HcMethod>(
+  socket: string,
+  method: M,
+  params: Schema.JsonObject,
+  connected: Effect.Effect<void> = Effect.void,
+) =>
+  Effect.scoped(
+    Effect.flatMap(connectCore(socket), (hc) => Effect.andThen(connected, hc.call(method, params))),
+  ).pipe(Effect.mapError(coreFailure));
 
 export const CoreAnswerDeadline = Context.Reference<Duration.Duration>(
   "collie/CoreAnswerDeadline",
@@ -277,12 +282,15 @@ export class Herdr {
   }
 
   // WARNING: A send that started no turn gets one Enter, never the text again: the work would run twice.
-  agentPrompt(target: string, text: string) {
+  agentPrompt(target: string, text: string, handing: Effect.Effect<void> = Effect.void) {
     const returned: HerdrEffect<Submission> = this.onCore((socket) =>
       Effect.gen(function* () {
-        const sent = yield* coreCall(socket, "terminal.send", { terminal: target, text }).pipe(
-          answeredWithin("terminal.send"),
-        );
+        const sent = yield* coreCall(
+          socket,
+          "terminal.send",
+          { terminal: target, text },
+          handing,
+        ).pipe(answeredWithin("terminal.send"));
         if (sent.started === true) {
           return "observed";
         }
@@ -383,8 +391,8 @@ export class Herdr {
     return returned;
   }
 
-  agentStatus(target: string) {
-    const returned: HerdrEffect<AgentStatus> = this.onCore((socket) =>
+  private liveTerminal(target: string) {
+    const returned: HerdrEffect<HcTerminal> = this.onCore((socket) =>
       Effect.gen(function* () {
         const view = yield* watched(socket);
         const named = Arr.filter(
@@ -405,10 +413,27 @@ export class Herdr {
             answered: true,
           });
         }
-        return coreStatus(terminal);
+        return terminal;
       }),
     );
     return returned;
+  }
+
+  agentStatus(target: string) {
+    const returned: HerdrEffect<AgentStatus> = Effect.map(this.liveTerminal(target), coreStatus);
+    return returned;
+  }
+
+  agentTurn(target: string) {
+    return Effect.flatMap(this.liveTerminal(target), (live) =>
+      this.onCore((socket) => coreCall(socket, "terminal.get", { terminal: live.address })).pipe(
+        Effect.map((terminal) => ({
+          status: coreStatus(terminal),
+          turn: terminal.turn ?? 0,
+          since: terminal.status_ms ?? null,
+        })),
+      ),
+    );
   }
 
   terminalRoot(address: string) {
