@@ -48,6 +48,8 @@ export interface FakeHc {
   // WARNING: Core's own PATH is bare, so it finds a program only on the PATH the launch passes in its env.
   readonly barePath: () => void;
   readonly cd: (name: string, dir: string) => void;
+  readonly held: () => ReadonlyArray<Held>;
+  readonly adopt: (held: ReadonlyArray<Held>) => void;
   readonly roster: (
     machines: ReadonlyArray<{ readonly name: string; readonly target: string }>,
   ) => void;
@@ -63,6 +65,16 @@ interface Added {
 
 // WARNING: How far core streams ahead of a viewer's CREDIT, as hc 0.1.14 does.
 export const CORE_WINDOW = 256 * 1024;
+
+export interface Held {
+  readonly address: string;
+  readonly name: string | null;
+  readonly labels: Schema.Json;
+  readonly argv: Schema.Json;
+  readonly cwd: string;
+  readonly status: string | null;
+  readonly turn: number;
+}
 const CHUNK = 16 * 1024;
 
 const frameOf = (channel: number, kind: number, payload: Uint8Array) => {
@@ -748,6 +760,31 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
       const found = find({ terminal: name });
       if (found !== undefined) {
         found.foregroundCwd = dir;
+      }
+    },
+    held: () =>
+      Arr.map(
+        Arr.filter([...terminals.values()], (t) => t.state === "live"),
+        ({ address, name, labels, argv, cwd, status, turn }) => ({
+          address,
+          name,
+          labels,
+          argv,
+          cwd,
+          status,
+          turn,
+        }),
+      ),
+    adopt: (held) => {
+      for (const one of held) {
+        terminals.set(one.address, {
+          ...one,
+          foregroundCwd: one.cwd,
+          pid: null,
+          state: "live",
+          screen: "",
+        });
+        made = Math.max(made, Number(Str.slice(1)(one.address)) || 0);
       }
     },
     roster: (listed) => {
