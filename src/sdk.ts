@@ -989,6 +989,8 @@ export interface HostApi {
     readonly skipCi?: boolean | undefined;
     /** The commit to push, where not the checkout's HEAD when it pushes. */
     readonly head?: string | undefined;
+    /** The branch `head` was read on; a checkout since moved to another is refused. */
+    readonly branch?: string | undefined;
   }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
   /**
    * The URL of the checkout's branch's open merge request where it merges itself once

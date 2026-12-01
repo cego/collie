@@ -476,10 +476,20 @@ const outcomeSaying: (removed: ReadonlyArray<string>, outcome: SteerOutcome) => 
     : { ...outcome, human: `${outcome.human}\n${notice}`, redacted: [...removed] };
 };
 
-const headOf = (cwd: string) =>
-  Effect.map(shell("git", ["rev-parse", "HEAD"], cwd), (got) =>
-    got.code === 0 ? Str.trim(got.stdout) : null,
-  );
+const pinOf = (cwd: string) =>
+  Effect.gen(function* () {
+    const named = yield* shell("git", ["symbolic-ref", "-q", "HEAD"], cwd);
+    const ref = named.code === 0 ? Str.trim(named.stdout) : "HEAD";
+    const read = yield* shell("git", ["rev-parse", ref], cwd);
+    return read.code === 0
+      ? {
+          head: Str.trim(read.stdout),
+          branch: ref === "HEAD" ? "" : Str.slice("refs/heads/".length)(ref),
+        }
+      : null;
+  });
+
+const commitId = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 export const HostRpcs = RpcGroup.make(
   IdentityRpc,
@@ -503,7 +513,10 @@ export const HostRpcs = RpcGroup.make(
   }),
   // WARNING: A run whose module is missing is still returned, with its file to repair named, not an error.
   Rpc.make("run", { payload: { runId: Schema.String }, success: Schema.NullOr(RunView) }),
-  Rpc.make("runHead", { payload: { runId: Schema.String }, success: Schema.NullOr(Schema.String) }),
+  Rpc.make("runHead", {
+    payload: { runId: Schema.String },
+    success: Schema.NullOr(Schema.Struct({ head: Schema.String, branch: Schema.String })),
+  }),
   Rpc.make("runWork", {
     payload: { runId: Schema.String },
     success: Schema.NullOr(
@@ -1045,7 +1058,7 @@ const handlers = (
         run: ({ runId }) => registry.view(runId),
         runHead: ({ runId }) =>
           registry.view(runId).pipe(
-            Effect.flatMap((view) => (view === null ? Effect.succeed(null) : headOf(view.cwd))),
+            Effect.flatMap((view) => (view === null ? Effect.succeed(null) : pinOf(view.cwd))),
             Effect.provideContext(bun),
           ),
         runWork: ({ runId }) =>
@@ -3050,9 +3063,21 @@ export const frontDoorHandlers = (
               ),
             ),
           ),
-        publish: ({ runId, title, file, onto, pushOnly, skipCi, head, request }, { client }) =>
+        publish: (
+          { runId, title, file, onto, pushOnly, skipCi, head, branch, request },
+          { client },
+        ) =>
           Effect.gen(function* () {
-            yield* known(runId);
+            const cwd = (yield* known(runId)).cwd;
+            const pin = head === undefined ? yield* pinOf(cwd) : { head, branch };
+            if (pin === null) {
+              return yield* new HostRefused({
+                reason: "the commit this Run's checkout is at could not be read",
+              });
+            }
+            if (!commitId.test(pin.head)) {
+              return yield* new HostRefused({ reason: `${pin.head} is not a full commit id` });
+            }
             return yield* once(
               runDir(dir, runId),
               {
@@ -3065,13 +3090,23 @@ export const frontDoorHandlers = (
                   onto: onto ?? null,
                   pushOnly: pushOnly ?? false,
                   skipCi: skipCi ?? false,
-                  head,
+                  head: pin.head,
+                  branch: pin.branch ?? null,
                 },
                 result: Schema.Struct({ url: Schema.String }),
               },
               Effect.gen(function* () {
                 const published = yield* (yield* Host)
-                  .publish({ runId, title, file, onto, pushOnly, skipCi, head })
+                  .publish({
+                    runId,
+                    title,
+                    file,
+                    onto,
+                    pushOnly,
+                    skipCi,
+                    head: pin.head,
+                    branch: pin.branch,
+                  })
                   .pipe(Effect.mapError((error) => new HostRefused({ reason: error.reason })));
                 if (!pushOnly) {
                   yield* registry.mergeRequest(runId, published.url);

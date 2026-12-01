@@ -2652,9 +2652,10 @@ was given: `workflow fork` and a user persona fork always read the directory the
 whatever `--workspace` names. A local path that has gone, or that is no longer a
 directory, is refused before its receipt is looked up, for a Schedule's `--workspace` and
 for the directory a fork runs in, so neither replays the answer it was given while the
-directory was there. A `run publish` counts the commit its Run's checkout is at and pushes
-that commit even if the checkout moves on meanwhile, so a push after a new commit is another
-request and takes a new id; a publish whose commit cannot be read pushes nothing. A
+directory was there. A `run publish` counts the branch its Run's checkout is on and that
+branch's commit, and pushes that commit even if the checkout moves on meanwhile, so a push
+after a new commit is another request and takes a new id. A publish whose commit cannot be
+read pushes nothing, nor does one whose checkout has switched to another branch since. A
 request that reuses an id for anything else is refused as `invalid_input`, with none of the
 stored answer, and applies nothing; check that first request's effect before retrying under
 a new id. A receipt written before Collie scoped receipts to their requests is replayed only

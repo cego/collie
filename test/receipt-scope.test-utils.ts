@@ -5,6 +5,7 @@ import { shardedTest } from "./support/sharded";
 import { Effect, Fiber, FileSystem, Option, Path, Schema, flow, Result } from "effect";
 import { readAudit } from "../src/audit";
 import { runDir } from "../src/engine";
+import { frontDoor, socketOf } from "../src/host";
 import { recordsReadLayer } from "../src/records";
 import { collie, proves, save } from "./support/world";
 import type { World } from "./support/world";
@@ -681,8 +682,8 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
             `${world.home}/description.md`,
             {},
             "",
-            `if [ "$1" = rev-parse ] && [ "$2" = HEAD ] && [ -f '${world.home}/armed' ] && [ ! -f '${world.home}/moved' ]; then touch '${world.home}/moved'
-  '${Bun.which("git")}' rev-parse HEAD
+            `if [ "$1" = rev-parse ] && { [ "$2" = HEAD ] || [ "$2" = refs/heads/fix/cache ]; } && [ -f '${world.home}/armed' ] && [ ! -f '${world.home}/moved' ]; then touch '${world.home}/moved'
+  '${Bun.which("git")}' rev-parse "$2"
   '${Bun.which("git")}' commit -q --allow-empty -m "Expire cached results"
   exit 0; fi`,
           );
@@ -708,6 +709,63 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
       ["plain.workflow.ts"],
     ));
 
+  test("a publish whose checkout switches branch after its commit is read pushes nothing", () =>
+    proves(
+      "collie-receipt-scope-switched-",
+      (world) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* projectOn(world.project, "its own branch");
+          const armed = `${world.home}/armed`;
+          const setup = yield* published(
+            world,
+            `${world.home}/description.md`,
+            {},
+            "",
+            `if [ "$1" = rev-parse ] && { [ "$2" = HEAD ] || [ "$2" = refs/heads/fix/cache ]; } && [ -f '${armed}' ]; then rm '${armed}'
+  '${Bun.which("git")}' rev-parse "$2"
+  '${Bun.which("git")}' checkout -q -b other
+  exit 0; fi`,
+          );
+          const runA = yield* started(world, { workflow: "plain", env: setup.env() });
+          yield* fs.writeFileString(armed, "");
+          const switched = yield* collie(
+            world,
+            ["run", "publish", runA, "--push-only", "--skip-ci", "--request-id", "push-switched"],
+            setup.env(),
+          );
+          expect(switched.envelope).toMatchObject({ ok: false });
+          expect(switched.envelope.error?.message).toContain("fix/cache");
+          expect(yield* fs.exists(`${world.home}/pushes`)).toBe(false);
+        }),
+      ["plain.workflow.ts"],
+    ));
+
+  test("the host pushes only a full commit id, and reads one itself for a client that names none", () =>
+    proves(
+      "collie-receipt-scope-door-",
+      (world) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* projectOn(world.project, "its own branch");
+          const setup = yield* published(world, `${world.home}/description.md`, {});
+          const runA = yield* started(world, { workflow: "plain", env: setup.env() });
+          const door = yield* frontDoor(socketOf(world.state));
+          yield* door.declare({ frontDoor: "cli" });
+          const asked = { runId: runA, title: "", file: "", pushOnly: true, skipCi: true };
+          const symbolic = yield* door
+            .publish({ ...asked, head: "HEAD", branch: "fix/cache", request: "door-symbolic" })
+            .pipe(Effect.flip);
+          expect(symbolic.reason).toContain("HEAD");
+          expect(yield* fs.exists(`${world.home}/pushes`)).toBe(false);
+          expect(yield* door.publish({ ...asked, request: "door-unpinned" })).toEqual({ url: "" });
+          expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(
+            `${yield* pushOf(world.project)} -o ci.skip\n`,
+          );
+        }),
+      ["plain.workflow.ts"],
+    ));
+
   test("a publish whose commit cannot be read pushes nothing and stores no answer", () =>
     proves(
       "collie-receipt-scope-unread-",
@@ -721,7 +779,7 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
             `${world.home}/description.md`,
             {},
             "",
-            `if [ "$1" = rev-parse ] && [ "$2" = HEAD ] && [ -f '${blind}' ]; then exit 1; fi`,
+            `if [ "$1" = rev-parse ] && { [ "$2" = HEAD ] || [ "$2" = refs/heads/fix/cache ]; } && [ -f '${blind}' ]; then exit 1; fi`,
           );
           const runA = yield* started(world, { workflow: "plain", env: setup.env() });
           const push = () =>
@@ -731,7 +789,10 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
               setup.env(),
             );
           yield* fs.writeFileString(blind, "");
-          expect((yield* push()).envelope).toMatchObject({ ok: false });
+          expect((yield* push()).envelope).toMatchObject({
+            ok: false,
+            error: { details: { requestId: "push-unread" } },
+          });
           expect(yield* fs.exists(`${world.home}/pushes`)).toBe(false);
           yield* fs.remove(blind);
           expect((yield* push()).envelope).toMatchObject({ ok: true, data: { pushed: true } });

@@ -1124,7 +1124,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       /** The branch a new merge request targets, where it is not the default branch. */
       readonly onto?: string | undefined;
     }) => Effect.Effect<MrReady>;
-    readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined; readonly head?: string | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
+    readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined; readonly head?: string | undefined; readonly branch?: string | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
     /**
      * The checkout's branch's open merge request where it merges itself once green, else null.
      * Fails, saying why, where the forge cannot be read: not knowing is not a no.
@@ -5881,6 +5881,11 @@ export const hostLayer: (options: {
               }
               if (!ready.branch) {
                 return yield* fail("a detached checkout cannot be published");
+              }
+              if (asked.branch !== undefined && asked.branch !== ready.branch) {
+                return yield* fail(
+                  `the checkout moved from ${asked.branch} to ${ready.branch}; publish again`,
+                );
               }
               if (ready.autoMerge) {
                 return yield* fail(

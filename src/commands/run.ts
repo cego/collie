@@ -1532,16 +1532,17 @@ const runPublish = Command.make(
           }
           const env = resolved.env;
           const door = yield* cliDoor(env);
+          const id = yield* requested(requestId);
           // WARNING: the commit it pushes is part of the request, so a reused id never replays an earlier push.
           const read = yield* asksRun(env, runId, (client) => client.runHead({ runId }), door);
           if (!read.ok) {
-            return read;
+            return withRequestId(read, id);
           }
-          const head = read.value;
-          if (head === null) {
-            return err(
-              "operation_failed",
-              `The commit ${runId}'s checkout is at could not be read.`,
+          const pin = read.value;
+          if (pin === null) {
+            return withRequestId(
+              err("operation_failed", `The commit ${runId}'s checkout is at could not be read.`),
+              id,
             );
           }
           return yield* mutation(
@@ -1556,10 +1557,11 @@ const runPublish = Command.make(
                 onto: Option.getOrNull(onto),
                 pushOnly,
                 skipCi,
-                head,
+                head: pin.head,
+                branch: pin.branch,
               },
             },
-            requestId,
+            Option.some(id),
             (request) =>
               publishRun(env, {
                 door,
@@ -1569,7 +1571,8 @@ const runPublish = Command.make(
                 onto: Option.getOrUndefined(onto),
                 pushOnly,
                 skipCi,
-                head,
+                head: pin.head,
+                branch: pin.branch,
                 request,
               }),
           );
