@@ -1639,6 +1639,26 @@ test("GitHub lists no production environment where only a removed one has deploy
   );
 });
 
+test("GitHub finds no live production on a removed environment that carries the merge", () => {
+  const tier = (removed: boolean) => {
+    const fake = fakeForge(
+      "github",
+      model("github", {
+        environments: [{ name: "production", tier: "production", deployed: MERGED, removed }],
+      }),
+    );
+    return FORGES.github
+      .liveTier(ref("github"), MERGED, "/w", fake.run)
+      .pipe(Effect.provide(fake.layer));
+  };
+  return runEffect(
+    Effect.gen(function* () {
+      expect(yield* tier(true)).toBe(null);
+      expect(yield* tier(false)).toBe("production");
+    }),
+  );
+});
+
 test("GitHub finds production beyond a full page of newer deployments over HTTP", () => {
   const fake = fakeForge(
     "github",

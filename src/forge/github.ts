@@ -1404,6 +1404,10 @@ const Statuses = Schema.Array(Schema.Struct({ state: Schema.String, log_url: opt
 const Compare = Schema.Struct({ status: Schema.String });
 const RunState = Schema.Struct({ status: Schema.String, conclusion: optionalText });
 
+const EnvironmentPage = Schema.Struct({
+  environments: Schema.Array(Schema.Struct({ name: Schema.String })),
+});
+
 function tierOf(environment: string, production: boolean) {
   const name = Str.toLowerCase(environment);
   if (production || name === "production" || name === "prod") {
@@ -1421,14 +1425,15 @@ function liveTier(ref: MrRef, mergedSha: string, cwd: string) {
       return null;
     }
     const repo = `repos/${mrPath(ref)}`;
+    const names = yield* environmentNames(repo, cwd);
     const listed = yield* pagesAs(Deployment, LOGIN, cwd, `${repo}/deployments`);
-    if (!listed.ok) {
+    if (names === null || !listed.ok) {
       return null;
     }
     const live = new Map<string, { readonly sha: string; readonly tier: DeployTier }>();
     for (const deployment of listed.value) {
       const tier = tierOf(deployment.environment, deployment.production_environment === true);
-      if (tier === null || live.has(deployment.environment)) {
+      if (tier === null || !names.has(deployment.environment) || live.has(deployment.environment)) {
         continue;
       }
       const statuses = yield* rest(
@@ -1493,16 +1498,8 @@ function deployed(ref: MrRef, tier: DeployTier, cwd: string) {
   return returned;
 }
 
-const EnvironmentPage = Schema.Struct({
-  environments: Schema.Array(Schema.Struct({ name: Schema.String })),
-});
-
-function productionListed(ref: MrRef, cwd: string) {
-  const returned: Effect.Effect<boolean | null, never, ForgeHttp> = Effect.gen(function* () {
-    if (ref.project === null) {
-      return null;
-    }
-    const repo = `repos/${mrPath(ref)}`;
+function environmentNames(repo: string, cwd: string) {
+  const returned: Effect.Effect<Set<string> | null, never, ForgeHttp> = Effect.gen(function* () {
     const names = new Set<string>();
     for (let page = 1; ; page++) {
       const named = yield* rest(
@@ -1514,14 +1511,28 @@ function productionListed(ref: MrRef, cwd: string) {
         return null;
       }
       for (const { name } of named.value.environments) {
-        if (tierOf(name, false) === "production") {
-          return true;
-        }
         names.add(name);
       }
       if (named.value.environments.length < 100) {
-        break;
+        return names;
       }
+    }
+  });
+  return returned;
+}
+
+function productionListed(ref: MrRef, cwd: string) {
+  const returned: Effect.Effect<boolean | null, never, ForgeHttp> = Effect.gen(function* () {
+    if (ref.project === null) {
+      return null;
+    }
+    const repo = `repos/${mrPath(ref)}`;
+    const names = yield* environmentNames(repo, cwd);
+    if (names === null) {
+      return null;
+    }
+    if (Arr.some([...names], (name) => tierOf(name, false) === "production")) {
+      return true;
     }
     if (names.size === 0) {
       return false;
