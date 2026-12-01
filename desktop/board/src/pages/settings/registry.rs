@@ -443,7 +443,7 @@ pub fn settings() -> Vec<Setting> {
             words(
                 "Runs",
                 "Build each Slice on its own agent",
-                "Whether an implement Run takes the new Slice path, where each Slice is built by an agent of its own and handed back until it passes (on), or the classic path (off). Still being built: Slices are built and checked, with no review yet, then their merge request is opened and handed back until its pipeline is green. Fixed on a Run when it starts.",
+                "Whether an implement Run takes the new Slice path, where each Slice is built by an agent of its own and handed back until it passes (on), or the classic path (off). Still being built: Slices are built, checked and reviewed, then their merge request is opened and handed back until its pipeline is green. Fixed on a Run when it starts.",
             ),
         ),
         of(

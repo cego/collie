@@ -2,6 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import {
+  Agents,
   FindingSchema,
   Host,
   IntegrationSchema,
@@ -9,11 +10,14 @@ import {
   Run,
   TRANSIENT,
   WorkflowError,
+  ROUNDS,
   agentWork,
+  ask as askUser,
   contentOf,
+  findingKey,
+  formatFindings,
   identityProblem,
   PlanOutputSchema,
-  ROUNDS,
   criteriaIn,
   findingsIn,
   isSingleRepo,
@@ -27,8 +31,8 @@ import {
   step,
   stepFailed,
 } from "collie";
-import type { Integration, Place, Round, Slice } from "collie";
-import { Effect, FileSystem, Result, Schedule, Schema, Stream } from "effect";
+import type { Finding, Integration, Place, Round, Slice } from "collie";
+import { Effect, FileSystem, Option, Result, Schedule, Schema, Stream } from "effect";
 import { ChildProcess, ChildProcessSpawner, CommandLine } from "effect/process";
 import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
 import * as Workflow from "effect/workflow/Workflow";
@@ -36,6 +40,7 @@ import * as Activity from "effect/workflow/Activity";
 import markdown from "./implement.md" with { type: "text" };
 import { mergeRequest, remoteHead } from "./delivering.ts";
 import { connection } from "./connections.ts";
+import { reviewPass } from "./reviewing.ts";
 
 export const building = step({
   id: "build",
@@ -198,7 +203,8 @@ const SliceBuilt = Schema.Struct({
   head: Schema.String.annotate({ description: "the commit you pushed last" }),
   disputed: Schema.optionalKey(
     Schema.Array(Schema.String).annotate({
-      description: "each review finding you will not apply, and why",
+      description:
+        "each review finding you will not apply, as its label, a colon and why, such as R1-1: why",
     }),
   ),
 });
@@ -241,6 +247,48 @@ const git = (cwd: string, args: ReadonlyArray<string>) =>
 
 const short = (sha: string) => pipe(sha, Str.slice(0, 12));
 
+type Failed = (typeof Checked.Type.failures)[number];
+
+interface Handed {
+  readonly label: string;
+  readonly finding: Finding;
+}
+const REVIEWER_STANDS = "Reviewer stands";
+const BUILDER_STANDS = "Builder stands";
+const HOLD = "Hold";
+const DISPUTE_OPTIONS = [
+  {
+    id: REVIEWER_STANDS,
+    detail: "Hands the finding back to the builder to apply.",
+    recommended: true,
+  },
+  { id: BUILDER_STANDS, detail: "Drops the finding; no later review of this Slice blocks on it." },
+  { id: HOLD, detail: "Parks the Run; a resume asks again." },
+];
+const handedBack = (one: Handed, why = "") =>
+  ({
+    key: `review:${findingKey(one.finding)}`,
+    files: one.finding.file === undefined ? null : [one.finding.file],
+    said: `${why}${pipe(formatFindings([one.finding]), Str.replace(/^- /, `[${one.label}] `))}`,
+  }) satisfies Failed;
+const labelOf = (line: string) =>
+  pipe(
+    line,
+    Str.match(/^\W*(R\d+-\d+)\b/),
+    Option.flatMap((found) => Option.fromNullishOr(found[1])),
+    Option.getOrElse(() => ""),
+  );
+const noteOf = (built: typeof SliceBuilt.Type) =>
+  Arr.join(
+    [
+      `- changed: ${built.changed}`,
+      ...Arr.map(built.fixed_on_the_way, (one) => `- fixed on the way: ${one}`),
+      ...Arr.map(built.assumed, (one) => `- assumed: ${one}`),
+      ...Arr.map(built.disputed ?? [], (one) => `- disputed: ${one}`),
+    ],
+    "\n",
+  );
+
 const suspended = (runId: string, why: string, cause: "forge-unavailable" | "ci-job-absent") =>
   Effect.gen(function* () {
     const host = yield* Host;
@@ -261,8 +309,6 @@ const originHead = (cwd: string, branch: string, runId: string) =>
       ),
     ),
   );
-
-type Failed = (typeof Checked.Type.failures)[number];
 
 // WARNING: the head the pipeline is read on is Collie's own; a stale green on an older head never counts.
 const pipelineOn = (ask: {
@@ -529,6 +575,7 @@ export const slicePath = (ask: {
 }) =>
   Effect.gen(function* () {
     const host = yield* Host;
+    const agents = yield* Agents;
     const runId = (yield* Run).id;
     const { place } = ask;
     let source = ask.source;
@@ -784,6 +831,128 @@ export const slicePath = (ask: {
         }),
       });
 
+    const reviewed = (r: {
+      readonly stem: string;
+      readonly ticket: Slice;
+      readonly at: number;
+      readonly round: number;
+      readonly base: string;
+      readonly criteria: string;
+      readonly notes: ReadonlyArray<string>;
+      readonly answered: string;
+      readonly overruled: ReadonlyArray<Finding>;
+    }) =>
+      Effect.gen(function* () {
+        const report = yield* reviewPass({
+          alone: true,
+          target: "",
+          plan: source.value,
+          proves: place.options.outcome ?? "",
+          previous: "",
+          answered: r.at === 1 ? "" : agents.outputFor(runId, r.answered),
+          risks: "",
+          at: r.at,
+          of: ROUNDS,
+          disputed: r.overruled,
+          prefix: `${r.stem}.`,
+          reviewers: `${r.stem}.r${r.round}.`,
+          base: r.base,
+          source: null,
+          criteria: `This review is of one Slice, ${r.ticket.file} — ${r.ticket.title} (\`${source.value}/issues/${r.ticket.file}\`): what changed since ${r.base}. Its acceptance criteria:\n\n${r.criteria}\n\nIts builder's note:\n\n${Arr.join(r.notes, "\n")}`,
+        });
+        const ruled = new Set(Arr.map(r.overruled, findingKey));
+        const found = Arr.filter(
+          [...report.findings, ...report.disputed],
+          (one) => !ruled.has(findingKey(one)),
+        );
+        const blocking = Arr.filter(found, isBlocking);
+        const minor = Arr.filter(
+          found,
+          (one) => !isBlocking(one) && one.status !== "fixed" && one.status !== "obsolete",
+        );
+        if (minor.length > 0) {
+          yield* host.record(
+            runId,
+            `${r.ticket.file}: carried ${minor.length} non-blocking finding(s) unfixed: ${Arr.join(
+              Arr.map(minor, (one) => one.title),
+              "; ",
+            )}`,
+          );
+        }
+        return Arr.map(
+          blocking,
+          (finding, i) => ({ label: `R${r.at}-${i + 1}`, finding }) satisfies Handed,
+        );
+      });
+
+    // WARNING: the user settles a dispute while no Project Manager runs (D7).
+    const settle = (s: {
+      readonly stem: string;
+      readonly ticket: Slice;
+      readonly round: number;
+      readonly handed: ReadonlyArray<Handed>;
+      readonly disputes: ReadonlyArray<string>;
+      readonly overruled: Array<Finding>;
+    }) =>
+      Effect.gen(function* () {
+        if (s.handed.length === 0 || s.disputes.length === 0) {
+          return null;
+        }
+        const named = Arr.map(s.disputes, (line) => ({
+          line,
+          one: Option.getOrUndefined(Arr.findFirst(s.handed, (h) => h.label === labelOf(line))),
+        }));
+        const prompt = `${s.ticket.file}: its builder disputes review findings it was handed back.\n\nIts disputes:\n${Arr.join(
+          Arr.map(s.disputes, (line) => `- ${line}`),
+          "\n",
+        )}\n\nThe findings it was handed:\n${Arr.join(
+          Arr.map(s.handed, (one) => `- ${handedBack(one).said}`),
+          "\n",
+        )}\n\n${REVIEWER_STANDS} hands the disputed findings back to be applied; ${BUILDER_STANDS} drops them for this Slice.`;
+        for (let held = 1; ; held++) {
+          const chosen = yield* askUser({
+            name: `${s.stem}.dispute-${s.round}${held === 1 ? "" : `-${held}`}`,
+            prompt,
+            options: DISPUTE_OPTIONS,
+          });
+          if (chosen === BUILDER_STANDS) {
+            for (const { line, one } of named) {
+              if (one !== undefined) {
+                s.overruled.push({
+                  ...one.finding,
+                  reason: `the user ruled for the builder: ${line}`,
+                });
+              }
+            }
+            yield* host.record(
+              runId,
+              `${s.ticket.file}: the user ruled for the builder: ${Arr.join(s.disputes, "; ")}`,
+            );
+            return { again: [], failures: [] };
+          }
+          if (chosen === REVIEWER_STANDS) {
+            const again = Arr.flatMap(named, ({ one }) => (one === undefined ? [] : [one]));
+            return {
+              again,
+              failures: Arr.map(named, ({ line, one }) =>
+                one === undefined
+                  ? ({
+                      key: `dispute:${line}`,
+                      files: null,
+                      said: `You disputed "${line}", and the user ruled the reviewer stands: apply the finding it answers.`,
+                    } satisfies Failed)
+                  : handedBack(one, "You disputed it, and the user ruled the reviewer stands: "),
+              ),
+            };
+          }
+          yield* parks(
+            `${s.stem}.dispute-${s.round}-held-${held}`,
+            `${s.ticket.file}: its builder disputes review findings, and you held the ruling. Resume ${runId} to be asked again.`,
+            "step-failed",
+          );
+        }
+      });
+
     const accepted: Array<string> = [];
     const done = new Set<string>();
     let holder: { readonly agent: string; readonly last: string } | null = null;
@@ -801,6 +970,19 @@ export const slicePath = (ask: {
         } as const;
         yield* host.checkpoint(runId, { ticket: ticket.file, status: "started", claims: [] });
         const conflict = yield* integrateNow;
+        const base = yield* Activity.make({
+          name: `${stem}.base`,
+          success: Schema.String,
+          error: WorkflowError,
+          execute: Effect.map(host.evidence(runId, cwd), ({ final }) => final.head_sha),
+        });
+        const criteria =
+          ticket.criteria.length === 0
+            ? "None beyond what the ticket says."
+            : Arr.join(
+                Arr.map(ticket.criteria, (one) => `- ${one}`),
+                "\n",
+              );
         const first = {
           ...doing,
           operation: ticket.file,
@@ -810,13 +992,7 @@ export const slicePath = (ask: {
             ...told,
             ...about,
             verify: yield* checksNow,
-            criteria:
-              ticket.criteria.length === 0
-                ? "None beyond what the ticket says."
-                : Arr.join(
-                    Arr.map(ticket.criteria, (one) => `- ${one}`),
-                    "\n",
-                  ),
+            criteria,
             conflict,
             deciding:
               place.task === null
@@ -841,14 +1017,48 @@ export const slicePath = (ask: {
         let last = ticket.file;
         let rounds: Array<Round> = [];
         let since = "";
+        let handed: ReadonlyArray<Handed> = [];
+        let reviews = 0;
+        const notes = [noteOf(built)];
+        const overruled: Array<Finding> = [];
         for (let n = 1; ; n++) {
+          const ruled = yield* settle({
+            stem,
+            ticket,
+            round: n,
+            handed,
+            disputes: built.disputed ?? [],
+            overruled,
+          });
+          if (ruled !== null) {
+            // WARNING: a ruling is progress no diff shows, so the rounds start afresh.
+            rounds = [];
+          }
+          handed = ruled?.again ?? [];
           const now = yield* checked(`${stem}.round-${n}.checks`, since);
-          if (now.failures.length === 0) {
+          let failures = [...now.failures, ...(ruled?.failures ?? [])];
+          // WARNING: review only a head whose Checks pass (D3).
+          if (failures.length === 0) {
+            reviews += 1;
+            handed = yield* reviewed({
+              stem,
+              ticket,
+              at: reviews,
+              round: n,
+              base,
+              criteria,
+              notes,
+              answered: last,
+              overruled,
+            });
+            failures = Arr.map(handed, (one) => handedBack(one));
+          }
+          if (failures.length === 0) {
             break;
           }
           rounds.push({
             head: now.head,
-            failures: Arr.map(now.failures, ({ key, files }) => ({ key, files })),
+            failures: Arr.map(failures, ({ key, files }) => ({ key, files })),
             changedSinceLast: now.changed,
           });
           const stop = noProgress(rounds);
@@ -868,11 +1078,12 @@ export const slicePath = (ask: {
               verify: yield* checksNow,
               round: String(n + 1),
               failures: Arr.join(
-                Arr.map(now.failures, (one) => `- ${one.said}`),
+                Arr.map(failures, (one) => `- ${one.said}`),
                 "\n",
               ),
             },
           });
+          notes.push(noteOf(built));
         }
         holder = { agent, last };
         accepted.push(`${ticket.file} — ${built.changed}`);

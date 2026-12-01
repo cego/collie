@@ -478,7 +478,9 @@ accepted yet:
 {{failures}}
 
 Fix each one, whatever its cause, including a check that already failed before this
-branch: none of them is someone else's to fix. Run what you touched through
+branch: none of them is someone else's to fix. A review finding carries a label such as
+`[R1-1]`. Where you are sure one is wrong, leave it and list it under `disputed` as
+`R1-1: why`; the user rules on it, and a finding ruled against you comes back. Run what you touched through
 `collie verify -- <command>`, commit, and push with
 `collie run publish {{run.id}} --push-only --skip-ci --request-id <request>`. A round that
 changes nothing a failure points at stops the Run for the human.

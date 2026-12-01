@@ -137,6 +137,8 @@ export interface ReviewAsk {
   readonly base?: string;
   readonly criteria?: string;
   readonly source?: string | null;
+  // WARNING: true seats only the panel's first reviewer, for one fresh review a round.
+  readonly alone?: true;
 }
 
 const LedgerJson = Schema.fromJsonString(Schema.Unknown, { space: 2 });
@@ -304,7 +306,8 @@ export const reviewPass = (ask: ReviewAsk) =>
       `${prefix}${ask.at === 1 ? `review-${seat}` : `review-${ask.at}-${seat}`}`;
     const synthesis = `${prefix}${ask.at === 1 ? "synthesize" : `synthesize-${ask.at}`}`;
 
-    const seats = Arr.map(yield* panelOf("reviewer"), (seat, at) => ({
+    const panel = yield* panelOf("reviewer");
+    const seats = Arr.map(ask.alone ? [panel[0]] : panel, (seat, at) => ({
       seat,
       operation: reviewOp(seat.name ?? String(at + 1)),
       agent:
