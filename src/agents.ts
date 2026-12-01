@@ -2509,44 +2509,6 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     }
   });
 
-  const claudeDirOf = (profile: RoleProfile) => {
-    const dir =
-      profile.env?.CLAUDE_CONFIG_DIR ??
-      host.env.raw.CLAUDE_CONFIG_DIR ??
-      `${host.env.home}/.claude`;
-    return isString(dir) ? dir : null;
-  };
-
-  // WARNING: Claude writes a --session-id conversation only on its first turn, and --resume of an unwritten one exits at once.
-  const conversationWritten = Effect.fn("Agents.conversationWritten")(function* (
-    ask: Pick<AgentAsk, "harness" | "role">,
-    session: string,
-  ) {
-    if (adapterFor(ask.harness ?? host.harness).id !== "claude") {
-      return true;
-    }
-    const config = yield* readConfig(host.env.userDir).pipe(
-      Effect.orElseSucceed(() => {
-        const returned: YamlMap = {};
-        return returned;
-      }),
-    );
-    const parsed = parseProfile(isString(config.agent_profile) ? config.agent_profile : "");
-    const dir = claudeDirOf("refused" in parsed ? {} : roleProfile(parsed.profile, ask.role));
-    if (dir === null) {
-      return true;
-    }
-    const fs = yield* FileSystem.FileSystem;
-    const projects = yield* fs
-      .readDirectory(`${dir}/projects`)
-      .pipe(Effect.orElseSucceed(() => Arr.empty<string>()));
-    return yield* Effect.findFirst(projects, (project) =>
-      fs
-        .exists(`${dir}/projects/${project}/${session}.jsonl`)
-        .pipe(Effect.orElseSucceed(() => false)),
-    ).pipe(Effect.map(Option.isSome));
-  });
-
   const quietFor = Effect.fn("Agents.quietFor")(function* (
     ask: AgentAsk,
     agent: string,
@@ -2561,8 +2523,11 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       );
       return {};
     }
-    const claudeDir = claudeDirOf(profile);
-    if (claudeDir === null) {
+    const claudeDir =
+      profile.env?.CLAUDE_CONFIG_DIR ??
+      host.env.raw.CLAUDE_CONFIG_DIR ??
+      `${host.env.home}/.claude`;
+    if (!isString(claudeDir)) {
       yield* log(
         ask.runId,
         `${agent}: every skill described: CLAUDE_CONFIG_DIR is held in an environment file`,
@@ -2594,7 +2559,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       readonly listedAt: string;
     },
     prompt: string | null,
-    session: StartSession | null,
+    opening: StartSession | null,
   ) {
     const adapter = adapterFor(ask.harness ?? host.harness);
     const wanted = ask.permissions ?? undefined;
@@ -2668,6 +2633,16 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         reason: `agent_profile for ${ask.role}: ${Arr.join(unreadable, "; ")}. Hold each value in a file of this Machine with mode 0600, then resume this Run`,
       });
     }
+    const profileEnv = yield* envValues(profile.env ?? {}, host.env.home);
+    const conversation =
+      adapter.id === "claude" && opening?.resumed === true
+        ? yield* claudeConversation(
+            profileEnv.CLAUDE_CONFIG_DIR ?? `${host.env.home}/.claude`,
+            opening.id,
+          )
+        : "written";
+    const session =
+      conversation === "absent" && opening !== null ? { id: opening.id, resumed: false } : opening;
     yield* ensureTrusted(ask.runId, adapter, ask.cwd);
     const persona = `${dirFor(ask.runId)}/${stemOf(ask)}.persona.md`;
     const personaBody = yield* personaOf(ask.persona ?? ask.role);
@@ -2831,7 +2806,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               ...serverEnv,
               ...adapter.env,
               ...mcp.env,
-              ...(yield* envValues(profile.env ?? {}, host.env.home)),
+              ...profileEnv,
               ...owner,
             },
             labels,
@@ -2841,14 +2816,20 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               unsettled(ask, `${agent} did not start on core: ${herdrFailureReason(cause)}`),
             ),
           );
-        yield* log(ask.runId, `${agent}: ${adapter.id} in core terminal ${terminal}, ${started}`);
+        yield* log(
+          ask.runId,
+          `${agent}: ${adapter.id} in core terminal ${terminal}, ${started}${conversationNote(conversation, session?.id)}`,
+        );
         yield* setStarted(ask.runId, agent, encodeStarted(ask));
         const found = yield* entryFor(ask, agent, { paneId: terminal, workspaceId: null });
         if (found.entry === null) {
           return undefined;
         }
         yield* registerAgent(scopeFor(ask.cwd), found.entry, alive);
-        return rooted(found.entry.incarnation, yield* rootOf(host.herdr, terminal));
+        return {
+          incarnation: rooted(found.entry.incarnation, yield* rootOf(host.herdr, terminal)),
+          resumed: session?.resumed === true,
+        };
       }),
     );
   });
@@ -3063,13 +3044,9 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         const had = alive
           ? null
           : yield* sessionHad(ask.runId, agent, adapter.kind, ask.sequence ?? 1);
-        const written = had !== null && (yield* conversationWritten(ask, had));
-        if (had !== null && !written) {
-          yield* log(ask.runId, `${agent}: started ${unwritten(had)}`);
-        }
         const session: StartSession | null =
           had !== null
-            ? { id: had, resumed: written }
+            ? { id: had, resumed: true }
             : !alive && (adapter.id === "pi" || adapter.id === "claude")
               ? { id: yield* (yield* SecureRandom.SecureRandom).uuidV4(), resumed: false }
               : null;
@@ -3100,7 +3077,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
                 { agents: listing.success, listedAt },
                 atLaunch ? pointer : null,
                 session,
-              ).pipe(Effect.flatMap((incarnation) => recorded(incarnation, chosen))),
+              ).pipe(Effect.flatMap((opened) => recorded(opened?.incarnation, chosen))),
             );
         if (atLaunch) {
           if (!replayed) {
@@ -3909,14 +3886,8 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         "";
       const asking = out && (yield* (yield* questionsOf(latest, run.questions))(null));
       const pointer = yield* fs.readFileString(sentPath(latest, "step")).pipe(Effect.option);
-      const written = had !== null && (yield* conversationWritten(started, had));
-      const told =
-        !out || asking || Option.isNone(pointer)
-          ? null
-          : !written
-            ? pointer.value
-            : `${RESUMED}\n\n${pointer.value}`;
-      const atLaunch = told !== null && adapter.id === "opencode" && had === null;
+      const step = !out || asking || Option.isNone(pointer) ? null : pointer.value;
+      const atLaunch = step !== null && adapter.id === "opencode" && had === null;
       const ask: AgentAsk = {
         ...started,
         prompt: yield* fs
@@ -3930,16 +3901,19 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       );
       const session: StartSession | null =
         had !== null
-          ? { id: had, resumed: written }
+          ? { id: had, resumed: true }
           : adapter.id === "pi" || adapter.id === "claude"
             ? { id: yield* (yield* SecureRandom.SecureRandom).uuidV4(), resumed: false }
             : null;
-      const incarnation = yield* Effect.uninterruptible(
-        start(ask, agent, listed, atLaunch ? told : null, session),
+      const opened = yield* Effect.uninterruptible(
+        start(ask, agent, listed, atLaunch ? step : null, session),
       );
+      const incarnation = opened?.incarnation;
       if (incarnation === undefined) {
         return [];
       }
+      const resumed = opened?.resumed === true;
+      const told = step === null || !resumed ? step : `${RESUMED}\n\n${step}`;
       if (atLaunch) {
         turnBegun.add(agent);
       }
@@ -3960,7 +3934,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       }
       yield* log(
         runId,
-        `${agent}: started again on core after core lost it, ${had === null ? "in a new session: none was recorded to resume" : written ? `resuming its ${adapter.id} session ${had}` : unwritten(had)}`,
+        `${agent}: started again on core after core lost it, ${had === null ? "in a new session: none was recorded to resume" : resumed ? `resuming its ${adapter.id} session ${had}` : `in a new session under ${had}`}`,
       );
       if (told === null || atLaunch) {
         return [];
@@ -5124,8 +5098,34 @@ const decodeStarted = Schema.decodeUnknownEffect(Schema.fromJsonString(StartedWi
 const RESUMED =
   "You were restarted after a stop, and this conversation was resumed. Carry on with your step from where you were; do not start it over.";
 
-const unwritten = (session: string) =>
-  `in a new conversation under its session id: Claude had no conversation to resume under ${session}`;
+// WARNING: Claude writes a --session-id conversation only on its first turn, and --resume of an unwritten one exits at once.
+const claudeConversation = Effect.fn("Agents.claudeConversation")(function* (
+  dir: string,
+  session: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const projects = yield* fs.readDirectory(`${dir}/projects`).pipe(Effect.result);
+  if (projects._tag === "Failure") {
+    return projects.failure.reason._tag === "NotFound" ? "absent" : "unknown";
+  }
+  for (const project of projects.success) {
+    const found = yield* fs.stat(`${dir}/projects/${project}/${session}.jsonl`).pipe(Effect.result);
+    if (found._tag === "Success" && found.success.type === "File") {
+      return "written";
+    }
+    if (found._tag === "Failure" && found.failure.reason._tag !== "NotFound") {
+      return "unknown";
+    }
+  }
+  return "absent";
+});
+
+const conversationNote = (conversation: "written" | "absent" | "unknown", session?: string) =>
+  conversation === "absent"
+    ? `, in a new conversation: Claude had no conversation to resume under ${session}`
+    : conversation === "unknown"
+      ? `, resuming ${session}: whether Claude wrote its conversation could not be read`
+      : "";
 
 const firstLine = (text: string) => Str.split(text, "\n")[0] ?? "";
 

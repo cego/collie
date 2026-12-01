@@ -775,96 +775,100 @@ for (const [hasSession, sessionOnlyAnchor, outcome] of [
     ));
 }
 
-const unwrittenAsk = (runId: string) => ({
-  runId,
-  operation: "review",
-  agent: "review",
-  role: "reviewer",
-  workflow: "agent-work",
-  harness: "claude",
-  model: "opus",
-  effort: null,
-  permissions: "auto",
-  task: null,
-  cwd: rig.projectDir,
-  prompt: "Review this work.",
-  output: `${launchDir(dir(), runId)}/review.json`,
-  skill: null,
+const unwrittenClaude = (session: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    Effect.gen(function* () {
+      yield* fs.makeDirectory(`${rig.root}/.claude/projects/-p/${session}.jsonl`, {
+        recursive: true,
+      });
+      yield* fs.makeDirectory(`${rig.root}/host-claude/projects/-p`, { recursive: true });
+      yield* fs.writeFileString(`${rig.root}/host-claude/projects/-p/${session}.jsonl`, "{}\n");
+    }),
+  ).pipe(Effect.orDie);
+
+const hostClaude = () => ({
+  ...hostOf(),
+  env: rig.pluginEnv({
+    HC_SOCKET: `${rig.root}/hc.sock`,
+    CLAUDE_CONFIG_DIR: `${rig.root}/host-claude`,
+  }),
 });
 
-const withAgents = <A, E>(run: Effect.Effect<A, E, Agents | PlatformServices | HostServices>) =>
-  run.pipe(
-    Effect.provide(
-      agentsLayer(hostOf()).pipe(
-        Layer.provideMerge(foundationLayer({ dir: dir(), userDir: rig.userDir })),
-      ),
-    ),
-    Effect.scoped,
+const agentsLog = (runId: string) =>
+  FileSystem.FileSystem.pipe(
+    Effect.flatMap((fs) => fs.readFileString(`${dir()}/agents/${runId}/agents.log`)),
+    Effect.orElseSucceed(() => ""),
   );
 
-test("a Claude agent core lost before Claude wrote its conversation starts again under its session id and is given its step afresh", () =>
+const freshLine = (session: string) =>
+  new RegExp(`in core terminal \\S+, [^\\n]*Claude had no conversation to resume under ${session}`);
+
+test("a Claude agent core lost before Claude wrote its conversation starts again under its session id, is given its step afresh, and its Run completes", () =>
   runEffect(
     Effect.gen(function* () {
       const core = yield* rig.startCore();
-      yield* rig.queueOutputs([null, null]);
-      yield* withAgents(
+      yield* rig.queueOutputs([null, null, null, { verdict: "fixed" }]);
+      const { runId, session, before, view } = yield* hosted(
         Effect.gen(function* () {
-          const agents = yield* Agents;
-          const runId = "r-unwritten-lost";
-          const first = yield* agents.launch(unwrittenAsk(runId));
-          const session = first.agentSession?.value;
-          expect(first.agentSession?.kind).toBe("claude");
-          yield* core.lose;
+          const runId = yield* started("claude", "r1");
+          yield* remindersSpent(runId);
+          const session = (yield* recordedSession(runId, "claude")).value;
+          yield* unwrittenClaude(session);
           const before = coreCalls(yield* rig.calls()).length;
-
-          yield* agents.resumeLost(runId, runningNow);
-          const calls = yield* rig.calls();
-          const again = yield* launchesSince(calls, before);
-          expect(again).toHaveLength(1);
-          expect(again[0]!.argv).not.toContain("--resume");
-          expect(after(again[0]!.argv, "--session-id")).toBe(session);
-          const sent = sendsSince(calls, before);
-          expect(sent).toHaveLength(1);
-          expect(sent[0]!.text).toContain("review.prompt.md");
-          expect(sent[0]!.text).not.toContain("You were restarted");
-          const log = yield* FileSystem.FileSystem.pipe(
-            Effect.flatMap((fs) => fs.readFileString(`${launchDir(dir(), runId)}/agents.log`)),
-          );
-          expect(log).toContain(`Claude had no conversation to resume under ${session}`);
+          yield* core.lose;
+          return { runId, session, before, view: yield* finished(runId) };
         }),
+        hostClaude(),
       );
+      expect(view?.status.status).toBe("complete");
+      const calls = yield* rig.calls();
+      const again = yield* launchesSince(calls, before);
+      expect(again).toHaveLength(1);
+      expect(again[0]!.argv).not.toContain("--resume");
+      expect(after(again[0]!.argv, "--session-id")).toBe(session);
+      const sent = sendsSince(calls, before);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.text).toContain("claude.prompt.md");
+      expect(sent[0]!.text).not.toContain("You were restarted");
+      expect(yield* agentsLog(runId)).toMatch(freshLine(session));
     }),
   ));
 
-test("a Claude agent launched again for its Step before Claude wrote its conversation starts under its session id, and one Claude wrote is resumed", () =>
+test("a Claude agent its Step starts again before Claude wrote its conversation starts under its session id, and its Run completes", () =>
   runEffect(
     Effect.gen(function* () {
-      const core = yield* rig.startCore();
-      yield* rig.queueOutputs([null, null, null]);
-      yield* withAgents(
+      yield* rig.startCore();
+      yield* rig.queueOutputs([null, null, null, { verdict: "fixed" }]);
+      const { runId, session, before, view } = yield* hosted(
         Effect.gen(function* () {
-          const agents = yield* Agents;
-          const runId = "r-unwritten-launch";
-          const first = yield* agents.launch(unwrittenAsk(runId));
-          const session = first.agentSession?.value ?? "";
-          yield* core.lose;
+          const runId = yield* started("claude", "r1");
+          yield* remindersSpent(runId);
+          const session = (yield* recordedSession(runId, "claude")).value;
+          yield* unwrittenClaude(session);
+          const agent = agentName(runId, "claude", null, 1);
+          const launched = Option.getOrThrow(
+            Arr.findLast(yield* readLaunches(runId), (one) => one.agent === agent),
+          );
           const before = coreCalls(yield* rig.calls()).length;
-          yield* agents.launch(unwrittenAsk(runId));
-          const fresh = yield* launchesSince(yield* rig.calls(), before);
-          expect(fresh).toHaveLength(1);
-          expect(fresh[0]!.argv).not.toContain("--resume");
-          expect(after(fresh[0]!.argv, "--session-id")).toBe(session);
-
-          yield* claudeWrote(session);
-          yield* core.lose;
-          const later = coreCalls(yield* rig.calls()).length;
-          yield* agents.launch(unwrittenAsk(runId));
-          const resumed = yield* launchesSince(yield* rig.calls(), later);
-          expect(resumed).toHaveLength(1);
-          expect(after(resumed[0]!.argv, "--resume")).toBe(session);
-          expect(resumed[0]!.argv).not.toContain("--session-id");
+          const ended = yield* endAgent(
+            { herdr: new Herdr(env()), stateDir: dir(), ports: {}, log: () => Effect.void },
+            launched,
+            "it ran out",
+            "close",
+          );
+          expect(ended).toEqual({ _tag: "Closed", ended: true });
+          return { runId, session, before, view: yield* finished(runId) };
         }),
+        hostClaude(),
       );
+      expect(view?.status.status).toBe("complete");
+      const log = yield* agentsLog(runId);
+      expect(log).toContain("gone before claude was written; starting it again");
+      const again = yield* launchesSince(yield* rig.calls(), before);
+      expect(again).toHaveLength(1);
+      expect(again[0]!.argv).not.toContain("--resume");
+      expect(after(again[0]!.argv, "--session-id")).toBe(session);
+      expect(log).toMatch(freshLine(session));
     }),
   ));
 
