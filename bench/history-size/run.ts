@@ -63,7 +63,15 @@ const builtSince = (pid: number) =>
     while (!existsSync(costsFile)) {
       yield* Effect.sleep("20 millis");
     }
-    const read: Dump = parseJson(Schema.Unknown, readFileSync(costsFile, "utf8"));
+    const read: Dump = parseJson(
+      Schema.Struct({
+        at: Schema.Finite,
+        builds: Schema.Array(
+          Schema.Struct({ began: Schema.Finite, ended: Schema.optional(Schema.Finite) }),
+        ),
+      }),
+      readFileSync(costsFile, "utf8"),
+    );
     return read;
   }).pipe(Effect.timeout("30 seconds"));
 
