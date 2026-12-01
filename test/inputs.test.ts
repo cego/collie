@@ -376,6 +376,35 @@ test("what the human types is classified as a plan dir, a Linear issue or free t
     }),
   ));
 
+test("a Linear issue URL that is the whole input is the issue, whatever its scheme's case or what follows the id", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      expect(
+        yield* classifyWorkSource(
+          " https://linear.app/example/issue/eng-123/example-title?utm_source=x#comment \n",
+        ),
+      ).toMatchObject({ kind: "linear", value: "ENG-123" });
+      expect(
+        yield* classifyWorkSource("HTTPS://Linear.app/example/issue/ENG-123/example-title"),
+      ).toMatchObject({ kind: "linear", value: "ENG-123" });
+    }),
+  ));
+
+test("a Linear URL that is not an issue's whole input stays the text it was typed as", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      expect(yield* classifyWorkSource("https://linear.app/search?q=/issue/ENG-123")).toMatchObject(
+        { kind: "text", value: "https://linear.app/search?q=/issue/ENG-123" },
+      );
+      const brief =
+        "Fix the title. Tracking issue https://linear.app/example/issue/ENG-123/example-title\nAlso preserve keyboard navigation.";
+      expect(yield* classifyWorkSource(`\n${brief}\n`)).toMatchObject({
+        kind: "text",
+        value: brief,
+      });
+    }),
+  ));
+
 test("the menu resolves a work-source to a candidate", () =>
   runOnPath(
     Effect.gen(function* () {

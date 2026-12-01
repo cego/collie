@@ -715,7 +715,7 @@ test("whether a branch's merge request merges itself is unknown, not no, where i
       const asked = (listed: { code?: number; stdout?: string }) => {
         const run = runner({
           "git remote get-url origin": { stdout: "git@gitlab.example.com:group/app.git\n" },
-          "git rev-parse --abbrev-ref HEAD": { stdout: "feature\n" },
+          "git symbolic-ref -q HEAD": { stdout: "refs/heads/feature\n" },
           "glab config": { stdout: "glpat-test\n" },
           "glab api": listed,
         });

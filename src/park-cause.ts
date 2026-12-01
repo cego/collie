@@ -24,6 +24,7 @@ export const ParkCause = Schema.Literals([
   "hand-over-stale",
   "no-progress",
   "production-absent",
+  "agent-not-ready",
   "unknown",
 ]);
 export type ParkCause = typeof ParkCause.Type;
@@ -105,6 +106,7 @@ export const PARK_CAUSES: Readonly<Record<ParkCause, Entry>> = {
       "its forge lists no production environment, and only you can add one or give the claim back",
     neverHeals: true,
   },
+  "agent-not-ready": { kind: "rechecks", neverHeals: true },
   unknown: { kind: "needs-you", reason: "nothing names why it parked" },
 };
 

@@ -2572,7 +2572,9 @@ export function answer(
           ? model.branch
           : Arr.join(args, " ") === "symbolic-ref --quiet --short HEAD" && model.branch !== "HEAD"
             ? model.branch
-            : undefined;
+            : Arr.join(args, " ") === "symbolic-ref -q HEAD" && model.branch !== "HEAD"
+              ? `refs/heads/${model.branch}`
+              : undefined;
     const returned: Answered = {
       ran: said === undefined ? no().ran : ok(`${said}\n`).ran,
       model,

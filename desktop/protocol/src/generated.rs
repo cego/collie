@@ -324,6 +324,8 @@ pub enum Cause {
     NoProgress,
     #[serde(rename = "production-absent")]
     ProductionAbsent,
+    #[serde(rename = "agent-not-ready")]
+    AgentNotReady,
     #[serde(rename = "unknown")]
     Unknown,
 }

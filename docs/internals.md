@@ -968,7 +968,9 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   start was `removed`, and retrying on that is a start a few milliseconds, for good.
 - **Delivery** is `terminal.send`. One that answers `started: false` gets one Enter
   (`terminal.keys`), and the Run's log says so. Core's `blocked` refusal maps to Collie's
-  `agent_blocked`, so the Dispatcher holds the send.
+  `agent_blocked`, and its `unavailable` (a terminal still starting) stays `unavailable`;
+  the Dispatcher holds a step's send on either. A refused Enter, or either call left
+  unanswered for two minutes, is `unknown`: the text may already be typed.
 - **Status** is read from one `events.subscribe` per socket, kept for the host's life.
   OpenCode reports none of its own, so its launch adds Collie's reporter plugin
   (`opencodeReporter` in `src/harness.ts`) to `OPENCODE_CONFIG_CONTENT`, after the
@@ -2042,8 +2044,9 @@ its time.
   It keeps each Run's disk inputs in memory, and a change dirties only the Runs it names:
   host writes before and after the write; a path another process wrote and told the host
   of through the front door's `wrote`; an agent's turn starting or ending, which reads its
-  Run's directories again; and another process's SQLite commit, seen within 250 ms through
-  `PRAGMA data_version`. Nothing is watched
+  Run's directories again. host.db has one writer, the host's main connection, which checks
+  share; nothing reads `PRAGMA data_version`, and a row another process wrote is not seen.
+  Nothing is watched
   ([ADR-draft-the-board-is-a-projection-of-facts-the-host-syncs](adr/draft-the-board-is-a-projection-of-facts-the-host-syncs.md)).
   A read overtaken by invalidation retries. A missing file is kept as its error's data, not
   as the error, since every live `Error` slows each collection of the heap. Engine status
