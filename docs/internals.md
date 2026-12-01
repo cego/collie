@@ -2241,13 +2241,12 @@ architecture, 1 December 2026:
 
 | History | host_cpu_ms | idle_cpu_ms | build_p99_ms | first_board_ms | rows_read | derivations |  rss_kb | wakeups | board_mismatches |
 | ------: | ----------: | ----------: | -----------: | -------------: | --------: | ----------: | ------: | ------: | ---------------: |
-|   1,000 |      56,450 |      11,500 |        2,253 |            651 |   609,595 |       5,281 | 394,516 |   1,352 |                0 |
-|  10,000 |      72,230 |      35,090 |   none ended |            617 |   323,403 |           0 | 620,308 |   1,265 |                1 |
+|   1,000 |      55,590 |      14,200 |        3,406 |            634 |   597,802 |       4,259 | 427,812 |   1,314 |                0 |
+|  10,000 |      78,110 |      41,230 |       43,851 |            507 |   458,293 |       6,236 | 779,360 |   1,477 |                0 |
 
-At 10,000 the host finished no whole-board build in the 90 s, so the Task asked at 15 s
-never reached the board; a later run that waited found builds of 20 s, 44 s and 58 s. The
-10,000 row was taken before a build still running counted; its 0 derivations are the same
-stall.
+At 10,000 the host finished three whole-board builds in the 90 s (18.6 s, 43.9 s and 34.0 s),
+against 1,000's sixty, so it read fewer rows because it got less done. Its idle CPU is three
+times 1,000's and its memory nearly twice.
 
 ### Test-suite measurements, 26 October 2026
 
