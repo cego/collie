@@ -1707,6 +1707,30 @@ test("GitHub lists production found on an earlier page though a later page fails
   );
 });
 
+test("GitHub lists a production-flagged environment read on an earlier page though a later page fails", () => {
+  const fake = fakeForge(
+    "github",
+    model("github", {
+      environments: [
+        { name: "customer-live", tier: "production", deployed: "older" },
+        ...Array.from({ length: 99 }, (_, at) => ({ name: `preview-${at}`, tier: "development" })),
+      ],
+    }),
+  );
+  const layer = forgeHttpTest(fake.run, (url, init) =>
+    Str.includes("/environments")(new URL(url).pathname) &&
+    new URL(url).searchParams.get("page") === "2"
+      ? Promise.resolve(new Response('{"message":"service unavailable"}', { status: 503 }))
+      : fake.fetch(url, init),
+  );
+  return runEffect(
+    FORGES.github.productionWait(ref("github"), MERGED, "/w", fake.run).pipe(
+      Effect.map((listed) => expect(listed).toBe("listed")),
+      Effect.provide(layer),
+    ),
+  );
+});
+
 test("GitHub finds production beyond a full page of newer deployments over HTTP", () => {
   const fake = fakeForge(
     "github",

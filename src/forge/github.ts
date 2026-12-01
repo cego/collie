@@ -1545,7 +1545,7 @@ function productionWait(ref: MrRef, mergedSha: string, cwd: string) {
     const current =
       names.size > 0 ? Arr.filter(listed.value, (one) => names.has(one.environment)) : listed.value;
     const production =
-      named || (complete && Arr.some(current, (one) => one.production_environment === true));
+      named || (names.size > 0 && Arr.some(current, (one) => one.production_environment === true));
     if (complete && !production) {
       return "none";
     }
