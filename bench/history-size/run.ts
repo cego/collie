@@ -264,8 +264,8 @@ const sample = Effect.gen(function* () {
   ];
   const endedWrong = mismatches(after, ended);
   for (const id of asked) {
-    const { run } = yield* client.run({ runId: id });
-    yield* say(`the asked Run ${id} is ${run.status}`);
+    const view = yield* client.run({ runId: id });
+    yield* say(`the asked Run ${id} is ${view?.status.status ?? "not found"}`);
   }
   const builds = [
     ...quietTo.costs.builds.slice(costsBefore.builds.length),
