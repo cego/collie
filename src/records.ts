@@ -8,7 +8,7 @@ import { branchesLayer } from "./branches";
 import type { Branches } from "./branches";
 import { connectionRowsLayer } from "./connection-rows";
 import type { ConnectionRows } from "./connection-rows";
-import { Context, Layer } from "effect";
+import { Config, Context, Effect, Layer } from "effect";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -23,6 +23,10 @@ import { registeredLayer } from "./registry";
 import type { Registered } from "./registry";
 import { tasksLayer } from "./task";
 import type { Tasks } from "./task";
+import { taskContextLayer } from "./task-context";
+import type { TaskContext } from "./task-context";
+import { projectsLayer } from "./project";
+import type { Projects } from "./project";
 import { artefactsLayer } from "./artefacts";
 import type { Artefacts } from "./artefacts";
 import { runRecordsLayer } from "./run-records";
@@ -34,6 +38,8 @@ export type Records =
   | Proposals
   | Registered
   | Tasks
+  | TaskContext
+  | Projects
   | Artefacts
   | RunRecords
   | CardRows
@@ -50,6 +56,8 @@ export const recordsLayer = Layer.fresh(
     proposalsLayer,
     registeredLayer,
     tasksLayer,
+    taskContextLayer,
+    projectsLayer,
     artefactsLayer,
     runRecordsLayer,
     cardRowsLayer,
@@ -60,10 +68,23 @@ export const recordsLayer = Layer.fresh(
   ),
 );
 
+const fastSqlite = Config.Boolean("COLLIE_TEST_FAST_SQLITE").pipe(
+  Config.withDefault(false),
+  Effect.orElseSucceed(() => false),
+);
+
 export const hostDatabase = (stateDir: string, options?: { readonly readonly?: boolean }) =>
   SqliteClient.layer({ filename: `${stateDir}/host.db`, ...options }).pipe(
     Layer.tap((context) =>
-      Context.get(context, SqlClient.SqlClient).unsafe(`PRAGMA mmap_size = ${2 ** 30}`),
+      Effect.gen(function* () {
+        const sql = Context.get(context, SqlClient.SqlClient);
+        if (!options?.readonly && (yield* fastSqlite)) {
+          yield* sql.unsafe("PRAGMA synchronous = OFF");
+          yield* sql.unsafe("PRAGMA journal_mode = MEMORY");
+          return;
+        }
+        yield* sql.unsafe(`PRAGMA mmap_size = ${2 ** 30}`);
+      }),
     ),
   );
 

@@ -403,6 +403,30 @@ test("a stopped Run whose merge request is still open is resumed and takes up it
     }).pipe(Effect.scoped),
   ));
 
+test("a stop that lands after a Run asks and before it sleeps still reaches it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dir, wf, state } = yield* workspace("collie-control-late-sleep-");
+      yield* fs.copyFile(`${fixtures}/asks-late.workflow.ts`, `${wf}/asks-late.workflow.ts`);
+      const gate = `${dir}/gate`;
+      yield* fs.writeFileString(gate, "");
+      const host = yield* openHost(state);
+      yield* host.ask({ op: "start", id: "asks-late", runId: "r1", input: { gate } });
+      yield* host.until({ op: "waiting", runId: "r1" }, asking("decision"));
+      expect(yield* host.ask({ op: "stop", id: "asks-late", runId: "r1" })).toMatchObject({
+        ok: true,
+      });
+      yield* fs.remove(gate);
+      yield* until(
+        () => events(state, "r1"),
+        (log) => log.includes("stopped"),
+      );
+      expect(yield* events(state, "r1")).toEqual(["wait", "wait", "stopped"]);
+      yield* host.stop;
+    }).pipe(Effect.scoped),
+  ));
+
 const heldAtNextEntry = Effect.fn("test.heldAtNextEntry")(function* (prefix: string) {
   const fs = yield* FileSystem.FileSystem;
   const { dir, wf, state } = yield* workspace(prefix);

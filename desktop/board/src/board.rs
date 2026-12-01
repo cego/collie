@@ -10,7 +10,7 @@ mod dialogs;
 pub mod model;
 pub mod offer_form;
 pub mod questionnaire;
-pub(crate) mod view;
+pub mod view;
 
 use collie_desktop_protocol::generated::{About, LostState};
 pub use model::{Flock, Placed, Shown};
@@ -22,10 +22,13 @@ use answers::{Answering, Sitting, answer_key, open_questions};
 use cards::CardAction;
 use clicks::{BoardState, Gesture, Landed};
 use collie_desktop_protocol::generated::{
-    CredentialsSuccess, FlockItem, OffersSuccessItem, Proposal, Question,
+    CredentialsSuccess, FlockItem, OffersSuccessItem, Proposal, Question, WorkflowsSuccessItem,
 };
 use questionnaire::{Does, Event, Questionnaire};
 use rune::TextEdit;
+
+/// What a start's checkout says when the Run begins at the Projects root itself.
+pub const PROJECTS_ROOT_OPTION: &str = "projects-root";
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -56,6 +59,28 @@ struct Again {
     request: String,
     unsent: Option<String>,
     tried: Tried,
+    /// A filing: what it carries is worked out again when it is actually sent, so a Machine
+    /// that was away gets its own Projects.
+    plan: Option<FilePlan>,
+}
+/// What a pick is to be filed into: the Project's identity on the Machine that owns it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Target {
+    pub installation: String,
+    pub id: String,
+    pub name: String,
+}
+/// A picked Task to file: its id and the membership the board showed when it was picked.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Pick {
+    pub task: String,
+    pub expected: Option<f64>,
+}
+/// The filings one Machine's share of a selection carries, kept until it can be sent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FilePlan {
+    pub picks: Vec<Pick>,
+    pub target: Option<Target>,
 }
 
 /// Who hears how a try went.
@@ -75,6 +100,13 @@ enum Tried {
 pub enum Words {
     Steer,
     FollowUp,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Startable {
+    pub id: String,
+    pub title: String,
+    pub required: Vec<String>,
 }
 
 /// The board's one open dialog.
@@ -108,7 +140,29 @@ pub enum Dialog {
         sitting: Sitting,
     },
     /// A card's running check: what it is doing and its last lines, read off the live card.
-    Check { card: String },
+    Check {
+        card: String,
+    },
+    NewProject {
+        edit: TextEdit,
+    },
+    FileTasks,
+    /// A queued Task's own view: the instruction as it was given, and what its first Run is
+    /// started with. A queued Task has no Run to open a record on.
+    Queued {
+        card: String,
+        instruction: String,
+        installation: String,
+        /// The Workflows the Machine has, once they are read.
+        workflows: Option<Vec<Startable>>,
+        chosen: Option<String>,
+        checkout: TextEdit,
+        inputs: Vec<(String, TextEdit)>,
+        why: Option<String>,
+        /// Which read of this checkout's Workflows is the one that counts.
+        opened: u64,
+        read_for: Option<String>,
+    },
     Proposal {
         card: String,
         installation: String,
@@ -137,9 +191,13 @@ pub struct Board {
     /// The keys of the questions the last board showed open; none before the first board.
     on_board: Option<HashSet<String>>,
     sends: u64,
+    /// Each read of a queued Task's Workflows, so a late one lands only where it was asked for.
+    lookups: u64,
     pub dialog: Option<Dialog>,
     /// The card whose actions menu is open, by key.
     pub menu: Option<String>,
+    /// The cards picked to be filed, by key, in the order they were picked.
+    pub filing: Vec<String>,
     pub notices: Vec<Notice>,
     told: usize,
     pub finished_open: bool,
@@ -148,6 +206,10 @@ pub struct Board {
     pub width: f32,
     /// The columns last drawn, so a change of them lands at once rather than springing.
     pub columns: std::cell::Cell<usize>,
+    /// The control the keyboard last had, and the card and place it was in, as a frame drew it.
+    pub focus_seen: std::cell::RefCell<Option<view::FocusSeen>>,
+    /// A control to put focus back on once the card it is in shows again.
+    pub refocus: Option<String>,
     /// A fixed now for tests, which a timed flock retry never reaches; the wall clock otherwise.
     pub clock: Option<f64>,
     /// Minutes east of UTC, for a test; this computer's own otherwise.
@@ -273,8 +335,10 @@ fn focused_edit() -> TextEdit {
 impl App {
     /// One `flock` item: folded into the Flock, and what the board holds settled against it.
     pub fn apply(&mut self, item: FlockItem) {
+        let seen = self.board.focus_seen.borrow().clone();
         self.pages.machines.heard(&item);
         model::apply_item(&mut self.machines, &mut self.board.flock, item);
+        self.keep_focus(seen);
         self.settle_answers();
         self.read_credentials();
         let notices = self.board.flock.notices.len();
@@ -289,6 +353,19 @@ impl App {
             && self.placed_by(&key).is_none()
         {
             self.gesture(Gesture::Close);
+        }
+    }
+
+    /// Puts focus back on the control a frame last had, where the card it is in has moved.
+    fn keep_focus(&mut self, seen: Option<view::FocusSeen>) {
+        let Some(seen) = seen else {
+            return;
+        };
+        if self.board.refocus.is_some() {
+            return;
+        }
+        if view::placed_at(self, &seen.card).is_some_and(|at| at != seen.place) {
+            self.board.refocus = Some(seen.key);
         }
     }
 
@@ -475,23 +552,17 @@ impl App {
                 self.back();
             }
             Some(key) => {
-                let Some((installation, run, machine, as_of)) = self.placed_by(&key).map(|p| {
+                let Some((installation, run, machine)) = self.placed_by(&key).map(|p| {
                     (
                         p.installation.to_string(),
                         p.task.run.clone(),
                         p.machine.clone(),
-                        p.as_of,
                     )
                 }) else {
                     return;
                 };
                 if seen {
-                    self.act(
-                        &installation,
-                        json!({"_tag": "Seen", "runId": run}),
-                        as_of,
-                        None,
-                    );
+                    self.act(&installation, json!({"_tag": "Seen", "runId": run}), None);
                 }
                 self.board.opened = Some(key);
                 self.open_placed(installation, run, machine);
@@ -500,6 +571,13 @@ impl App {
     }
 
     pub fn click_card(&mut self, key: &str, double: bool) {
+        // WARNING: a scope's Following hides an unfollowed Task, so choosing one shows it rather than nothing.
+        let followed = self
+            .placed_by(key)
+            .is_some_and(|one| one.task.following == Some(true));
+        if !followed && self.following() {
+            self.toggle_following();
+        }
         let as_of = self.placed_by(key).is_some_and(|p| p.as_of.is_some());
         let landed = Landed::Card {
             card: key.into(),
@@ -518,28 +596,55 @@ impl App {
 
     /// Carries one board action to its card's Machine under one request, which Try again sends
     /// again; what came of it is said.
-    pub fn act(
-        &mut self,
-        installation: &str,
-        action: Value,
-        as_of: Option<f64>,
-        request: Option<String>,
-    ) -> String {
+    pub fn act(&mut self, installation: &str, action: Value, request: Option<String>) -> String {
         let request = request.unwrap_or_else(new_request);
-        let unsent = as_of.map(|at| {
-            format!(
-                "its board is a saved one, {}",
-                as_of_said(at, self.offset())
-            )
-        });
         self.send(Again {
             installation: installation.into(),
             action,
             request: request.clone(),
-            unsent,
+            unsent: None,
             tried: Tried::Plain,
+            plan: None,
         });
         request
+    }
+
+    /// Why a Machine's board cannot take an action now, if it cannot: a saved board, whose time
+    /// is read again each try so a Machine that is back is sent to.
+    fn unsent_of(&self, installation: &str) -> Option<String> {
+        let as_of = self
+            .machines
+            .iter()
+            .find(|shown| shown.machine.installation == installation)
+            .and_then(|shown| shown.as_of);
+        as_of.map(|at| {
+            format!(
+                "its board is a saved one, {}",
+                as_of_said(at, self.offset())
+            )
+        })
+    }
+
+    /// The filings one Machine's share of a selection carries: every entry names the same
+    /// destination, because a Project that belongs to another Machine is resolved at its owner.
+    fn filings_of(&self, plan: &FilePlan) -> Value {
+        let filings: Vec<Value> = plan
+            .picks
+            .iter()
+            .map(|pick| {
+                // WARNING: the membership the operator saw, so a move made since loses rather than undoing it.
+                let mut filing = json!({ "task": pick.task });
+                if let Some(target) = &plan.target {
+                    filing["project"] =
+                        json!({ "installation": target.installation, "id": target.id });
+                }
+                if let Some(expected) = pick.expected {
+                    filing["expected"] = json!(expected);
+                }
+                filing
+            })
+            .collect();
+        json!({ "_tag": "TaskFile", "filings": filings })
     }
 
     pub(crate) fn offset(&self) -> i32 {
@@ -550,6 +655,13 @@ impl App {
         let Some(core) = self.core.clone() else {
             return;
         };
+        let mut again = again;
+        // WARNING: both are decided at the moment of sending, so Try again follows a Machine that
+        // has come back rather than the board it had when it was first asked.
+        again.unsent = self.unsent_of(&again.installation);
+        if let Some(plan) = &again.plan {
+            again.action = self.filings_of(plan);
+        }
         self.tried(&again.tried, &again.request, None);
         let mut payload = json!({
             "installation": again.installation,
@@ -630,8 +742,16 @@ impl App {
             again,
             shown: Default::default(),
         });
-        let excess = self.board.notices.len().saturating_sub(3);
-        self.board.notices.drain(..excess);
+        // WARNING: a notice with something to try again is kept until it is tried or dismissed.
+        let mut excess = self.board.notices.len().saturating_sub(3);
+        self.board.notices.retain(|n| {
+            if excess > 0 && n.again.is_none() {
+                excess -= 1;
+                false
+            } else {
+                true
+            }
+        });
     }
 
     pub fn dismiss(&mut self, id: u64) {
@@ -648,6 +768,208 @@ impl App {
         }
     }
 
+    /// Opens a queued Task's own view, and reads the Workflows its Machine can start.
+    pub fn open_queued(&mut self, key: &str) {
+        let Some(card) = self.placed_by(key) else {
+            return;
+        };
+        let installation = card.installation.to_string();
+        let instruction = card.task.sentence.clone();
+        let mut checkout = TextEdit::new(PROJECTS_ROOT_OPTION);
+        checkout.focused = false;
+        self.board.dialog = Some(Dialog::Queued {
+            card: key.into(),
+            instruction,
+            installation,
+            workflows: None,
+            chosen: None,
+            checkout,
+            inputs: Vec::new(),
+            why: None,
+            opened: 0,
+            read_for: None,
+        });
+        self.read_workflows();
+    }
+
+    fn read_workflows(&mut self) {
+        let Some(Dialog::Queued {
+            installation,
+            checkout,
+            ..
+        }) = &self.board.dialog
+        else {
+            return;
+        };
+        let installation = installation.clone();
+        let named = checkout.text.trim().to_string();
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        self.board.lookups += 1;
+        let asked = self.board.lookups;
+        if let Some(Dialog::Queued {
+            opened,
+            workflows,
+            chosen,
+            inputs,
+            why,
+            read_for,
+            ..
+        }) = &mut self.board.dialog
+        {
+            *opened = asked;
+            *workflows = None;
+            *chosen = None;
+            inputs.clear();
+            *why = None;
+            *read_for = Some(named.clone());
+        }
+        core.request(
+            "workflows",
+            json!({ "installation": installation, "project": named }),
+            move |app: &mut App, read: Result<Vec<WorkflowsSuccessItem>, CallError>| {
+                let Some(Dialog::Queued {
+                    opened,
+                    workflows,
+                    why,
+                    ..
+                }) = &mut app.board.dialog
+                else {
+                    return;
+                };
+                if *opened != asked {
+                    return;
+                }
+                match read {
+                    Ok(wanted) => {
+                        let startable: Vec<Startable> = wanted
+                            .into_iter()
+                            .map(|one| Startable {
+                                id: one.id,
+                                title: one.title,
+                                required: one
+                                    .inputs
+                                    .into_iter()
+                                    .filter(|input| input.required)
+                                    .map(|input| input.name)
+                                    .collect(),
+                            })
+                            .collect();
+                        if startable.is_empty() {
+                            *why = Some(format!("{named} has no Workflow to start"));
+                        }
+                        *workflows = Some(startable);
+                    }
+                    Err(failed) => *why = Some(failed.0),
+                }
+            },
+        );
+    }
+
+    pub fn checkout_changed(&mut self) {
+        let Some(Dialog::Queued {
+            checkout, read_for, ..
+        }) = &self.board.dialog
+        else {
+            return;
+        };
+        if read_for.as_deref() == Some(checkout.text.trim()) {
+            return;
+        }
+        self.read_workflows();
+    }
+
+    pub fn choose_workflow(&mut self, id: &str) {
+        let Some(Dialog::Queued {
+            workflows,
+            chosen,
+            inputs,
+            instruction,
+            ..
+        }) = &mut self.board.dialog
+        else {
+            return;
+        };
+        *chosen = Some(id.to_string());
+        let asked = workflows
+            .as_ref()
+            .and_then(|all| all.iter().find(|one| one.id == id))
+            .map(|one| one.required.clone())
+            .unwrap_or_default();
+        let only = asked.len() == 1;
+        *inputs = asked
+            .into_iter()
+            .enumerate()
+            .map(|(at, name)| {
+                let typed = inputs
+                    .iter()
+                    .find(|(one, _)| *one == name)
+                    .map(|(_, edit)| edit.text.clone());
+                // WARNING: what a Task is was said once, so its goal — or a Workflow's only Input — is the instruction.
+                let text = typed.unwrap_or_else(|| match name.as_str() {
+                    "goal" => instruction.clone(),
+                    _ if only && at == 0 => instruction.clone(),
+                    _ => String::new(),
+                });
+                let mut edit = TextEdit::new(text);
+                edit.focused = false;
+                (name, edit)
+            })
+            .collect();
+    }
+
+    pub fn start_queued(&mut self) {
+        let Some(Dialog::Queued {
+            card,
+            installation,
+            chosen,
+            checkout,
+            inputs,
+            why,
+            ..
+        }) = &mut self.board.dialog
+        else {
+            return;
+        };
+        let Some(workflow) = chosen.clone() else {
+            *why = Some("Choose a Workflow first".into());
+            return;
+        };
+        let checkout = checkout.text.trim().to_string();
+        if checkout.is_empty() {
+            *why = Some("Name the checkout the Run starts in".into());
+            return;
+        }
+        let asked: Vec<(String, String)> = inputs
+            .iter()
+            .map(|(name, edit)| (name.clone(), edit.text.trim().to_string()))
+            .collect();
+        if let Some((name, _)) = asked.iter().find(|(_, text)| text.is_empty()) {
+            *why = Some(format!("Say what {name} is"));
+            return;
+        }
+        let (card, installation) = (card.clone(), installation.clone());
+        let Some(task) = self.placed_by(&card).map(|one| one.task.id.clone()) else {
+            return;
+        };
+        self.board.dialog = None;
+        let mut input = json!({ "workspace": checkout });
+        for (name, text) in asked {
+            input[name] = json!(text);
+        }
+        self.act(
+            &installation,
+            json!({
+                "_tag": "Start",
+                "workflow": workflow,
+                "task": task,
+                "input": input,
+            }),
+            None,
+        );
+    }
+
     /// A card's action, as this board does it.
     pub fn do_action(&mut self, key: &str, action: &CardAction) {
         self.board.menu = None;
@@ -662,6 +984,7 @@ impl App {
             card.task.unseen == Some(true),
         );
         match action {
+            CardAction::OpenTask => self.open_queued(key),
             CardAction::GoToTab => {
                 if as_of.is_none() {
                     self.open_card_at_pane(key);
@@ -710,18 +1033,12 @@ impl App {
             }
             CardAction::Offers => self.open_offers(key, installation, run, as_of, None),
             CardAction::Resume => {
-                self.act(
-                    &installation,
-                    json!({"_tag": "Resume", "runId": run}),
-                    as_of,
-                    None,
-                );
+                self.act(&installation, json!({"_tag": "Resume", "runId": run}), None);
             }
             CardAction::Hold { set } => {
                 self.act(
                     &installation,
                     json!({"_tag": "Control", "runId": run, "control": "hold", "set": set}),
-                    as_of,
                     None,
                 );
             }
@@ -729,7 +1046,6 @@ impl App {
                 self.act(
                     &installation,
                     json!({"_tag": "Control", "runId": run, "control": "stop", "set": true}),
-                    as_of,
                     None,
                 );
             }
@@ -739,18 +1055,12 @@ impl App {
                 self.act(
                     &installation,
                     json!({"_tag": "Dispose", "runId": run, "kind": disposition.said(), "ref": r#ref}),
-                    as_of,
                     None,
                 );
             }
             CardAction::Acknowledge => {
                 if unseen {
-                    self.act(
-                        &installation,
-                        json!({"_tag": "Seen", "runId": run}),
-                        as_of,
-                        None,
-                    );
+                    self.act(&installation, json!({"_tag": "Seen", "runId": run}), None);
                 }
             }
         }
@@ -877,7 +1187,6 @@ impl App {
         let Some(Dialog::Offers {
             installation,
             run,
-            as_of,
             picked: Some(offer),
             fields,
             ..
@@ -894,19 +1203,144 @@ impl App {
             "offer": offer.id,
             "input": input,
         });
-        let (installation, as_of) = (installation.clone(), *as_of);
+        let installation = installation.clone();
         self.board.dialog = None;
-        self.act(&installation, action, as_of, None);
+        self.act(&installation, action, None);
     }
 
     /// Sends a Steer's or a Follow-up's words, once there are some.
+    /// Asks for a name for a new Project on this computer.
+    pub fn new_project(&mut self) {
+        self.board.dialog = Some(Dialog::NewProject {
+            edit: focused_edit(),
+        });
+    }
+    pub fn create_project(&mut self) {
+        let Some(Dialog::NewProject { edit }) = &self.board.dialog else {
+            return;
+        };
+        let name = edit.text.trim().to_string();
+        let Some(installation) = self.local_installation().map(str::to_string) else {
+            self.warn("No Machine of this Flock is this computer".into());
+            return;
+        };
+        if name.is_empty() {
+            return;
+        }
+        self.board.dialog = None;
+        self.act(
+            &installation,
+            json!({"_tag": "ProjectCreate", "name": name}),
+            None,
+        );
+    }
+    /// Stars or unstars a Project, or archives and restores it, on the Machine that owns it.
+    pub fn change_project(&mut self, installation: String, project: String, change: &str) {
+        let tag = match change {
+            "star" => "ProjectStar",
+            "unstar" => "ProjectUnstar",
+            "archive" => "ProjectArchive",
+            _ => "ProjectRestore",
+        };
+        self.act(
+            &installation,
+            json!({"_tag": tag, "project": project}),
+            None,
+        );
+    }
+    pub fn follow_task(&mut self, installation: String, task: String, following: bool) {
+        let tag = if following {
+            "TaskFollow"
+        } else {
+            "TaskUnfollow"
+        };
+        self.act(&installation, json!({"_tag": tag, "task": task}), None);
+    }
+    /// Picks a card to be filed, or unpicks it; a card on a saved board can be picked too, since
+    /// picking asks no host for anything.
+    pub fn select_for_filing(&mut self, key: &str) {
+        self.board.menu = None;
+        if let Some(at) = self.board.filing.iter().position(|picked| picked == key) {
+            self.board.filing.remove(at);
+            return;
+        }
+        if self.placed_by(key).is_some() {
+            self.board.filing.push(key.into());
+        }
+    }
+    pub fn picking(&self) -> usize {
+        self.board
+            .filing
+            .iter()
+            .filter(|key| self.placed_by(key).is_some())
+            .count()
+    }
+    pub fn picked_for_filing(&self, key: &str) -> bool {
+        self.board.filing.iter().any(|picked| picked == key)
+    }
+    pub fn clear_filing(&mut self) {
+        self.board.filing.clear();
+    }
+    pub fn file_tasks(&mut self) {
+        if self.picking() == 0 {
+            return;
+        }
+        self.board.dialog = Some(Dialog::FileTasks);
+    }
+    /// The Projects a pick may be filed into: the live ones starred first, as the sidebar lists
+    /// them, and no archived one, which has to be restored before it takes work.
+    pub fn filing_targets(&self) -> Vec<Target> {
+        model::project_rows(&self.machines)
+            .0
+            .into_iter()
+            .map(|row| Target {
+                installation: row.installation.to_string(),
+                id: row.project.id.clone(),
+                name: row.project.name.clone(),
+            })
+            .collect()
+    }
+    /// Files each picked card with the Machine that owns it, one action each, so that a Machine
+    /// which cannot take it now is tried again on its own.
+    pub fn file_into(&mut self, target: Option<Target>) {
+        let mut groups: Vec<(String, Vec<Pick>)> = Vec::new();
+        for card in model::scoped(&self.machines, self.nav.scope.as_ref(), self.following()) {
+            if !self.picked_for_filing(&card.key) {
+                continue;
+            }
+            let installation = card.installation.to_string();
+            let pick = Pick {
+                task: card.task.id.clone(),
+                expected: card.task.membership_seq,
+            };
+            match groups.iter_mut().find(|(owner, _)| *owner == installation) {
+                Some((_, picks)) => picks.push(pick),
+                None => groups.push((installation, vec![pick])),
+            }
+        }
+        self.board.filing.clear();
+        self.board.dialog = None;
+        for (installation, picks) in groups {
+            let plan = FilePlan {
+                picks,
+                target: target.clone(),
+            };
+            self.send(Again {
+                installation,
+                action: Value::Null,
+                request: new_request(),
+                unsent: None,
+                tried: Tried::Plain,
+                plan: Some(plan),
+            });
+        }
+    }
     pub fn send_words(&mut self) {
         let Some(Dialog::Words {
             kind,
             installation,
             run,
             edit,
-            as_of,
             ..
         }) = &self.board.dialog
         else {
@@ -921,9 +1355,9 @@ impl App {
             Words::FollowUp => "FollowUp",
         };
         let action = json!({"_tag": tag, "runId": run, "text": text});
-        let (installation, as_of) = (installation.clone(), *as_of);
+        let installation = installation.clone();
         self.board.dialog = None;
-        self.act(&installation, action, as_of, None);
+        self.act(&installation, action, None);
     }
 
     pub fn review(&mut self, key: &str) {
@@ -981,7 +1415,6 @@ impl App {
         let Some(Dialog::Proposal {
             installation,
             proposal,
-            as_of,
             ..
         }) = self.board.dialog.take()
         else {
@@ -991,7 +1424,6 @@ impl App {
         self.act(
             &installation,
             json!({"_tag": tag, "proposal": proposal.id, "hash": proposal.hash}),
-            as_of,
             None,
         );
     }
@@ -1178,6 +1610,7 @@ impl App {
                 action: action.clone(),
                 request: request.clone(),
                 unsent,
+                plan: None,
                 tried: Tried::Question {
                     installation: installation.into(),
                     question: Box::new(question.clone()),

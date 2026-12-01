@@ -35,7 +35,7 @@ import type { AgentEntry } from "./registry";
 import { listRuns, newestFirst, settled as ended } from "./runs";
 import type { RunFacts, RunState } from "./runs";
 import type { PluginEnv } from "./env";
-import { listTasks } from "./task";
+import { isFollowing, isQueued, listTasks, membershipOf } from "./task";
 import type { TaskRecord } from "./task";
 import { ago, agoMs, agoShort, spanned, epochMs } from "./time";
 import {
@@ -744,6 +744,51 @@ function basename(path: string) {
   return Str.split(pipe(path, Str.replace(/\/+$/, "")), "/").at(-1) ?? path;
 }
 
+const queuedNames = (task: TaskRecord) => {
+  const clean = withoutPaths(Str.trim(task.label));
+  const at = Option.getOrElse(pipe(clean, Str.indexOf(" | ")), () => -1);
+  return at < 0
+    ? { project: basename(task.cwd), name: clean }
+    : { project: pipe(clean, Str.slice(0, at)), name: pipe(clean, Str.slice(at + 3)) };
+};
+
+// WARNING: a queued Task has no Run, so nothing of a live card is invented for it.
+const queuedView = (task: TaskRecord, now: number) => {
+  const created = epochMs(task.created_at);
+  const { project, name } = queuedNames(task);
+  const view: TaskView = {
+    id: task.id,
+    name,
+    project,
+    state: "quiet",
+    steps: [],
+    sentence: task.instruction ?? task.label,
+    age: agoShort(Number.isNaN(created) ? 0 : created, now),
+    drift: null,
+    held: null,
+    heldBy: null,
+    decision: null,
+    agents: [],
+    children: [],
+    mr: null,
+    branch: null,
+    disposition: null,
+    landed: false,
+    ended: null,
+    mrState: null,
+    planReady: false,
+    offer: null,
+    run: "",
+    runs: [],
+    at: Number.isNaN(created) ? now : created,
+    queued: true,
+    projectId: task.project ?? null,
+    membershipSeq: membershipOf(task).seq,
+  };
+  const followed: TaskView = isFollowing(task) ? { ...view, following: true } : view;
+  return task.herd ? { ...followed, herd: task.herd } : followed;
+};
+
 const BUILDER_ROLE = "implementer";
 
 const groupedRegistered = new WeakMap<ReadonlyArray<AgentEntry>, Map<string, Array<AgentEntry>>>();
@@ -1310,17 +1355,21 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   }
 
   const cardOf = new Map<string, string>();
-  for (const [key, runs] of groups) {
-    for (const run of runs) {
-      for (const one of [run, ...(repoRunsOf.get(run.id) ?? [])]) {
-        cardOf.set(one.id, key);
-      }
+  const grouped = Arr.map([...groups], ([id, runs]) => {
+    const children = Arr.flatMap(runs, (run) => repoRunsOf.get(run.id) ?? []);
+    for (let index = 0; index < children.length; index += 1) {
+      children.push(...(repoRunsOf.get(children[index]!.id) ?? []));
     }
-  }
+    const everyRun = [...runs, ...children];
+    for (const run of everyRun) {
+      cardOf.set(run.id, id);
+    }
+    return { id, runs, children, everyRun, leader: leaderOf(everyRun) };
+  });
 
   const flowInputs = yield* flowInputsFor(opts.env, all);
   const synced = yield* SyncedBranches;
-  const leaders = Arr.map([...groups.values()], leaderOf);
+  const leaders = Arr.map(grouped, ({ leader }) => leader);
   const launches = yield* launchesAhead(
     yield* Launches,
     Arr.map(all, (run) => run.id),
@@ -1331,11 +1380,9 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     Arr.flatMap(leaders, (run) => (ended(run) ? [run.id] : [])),
   );
   const views = yield* Effect.forEach(
-    groups,
-    ([id, runs]) =>
+    grouped,
+    ({ id, runs, children, everyRun, leader }) =>
       Effect.gen(function* () {
-        const children = Arr.flatMap(runs, (run) => repoRunsOf.get(run.id) ?? []);
-        const everyRun = [...runs, ...children];
         if (opts.only !== undefined && !Arr.some(everyRun, (run) => run.id === opts.only)) {
           return null;
         }
@@ -1510,7 +1557,6 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         // WARNING: read whatever the state: a merge GitLab reported lands the work even while the Run is still going.
         const disposition = yield* dispositionOf(repoRun === undefined ? runs : [...runs, repoRun]);
         const checking = Arr.filter(everyRun, (run) => checked.has(run.id));
-        const leader = leaderOf(runs);
         let issues = 0;
         for (const run of runs) {
           issues = Math.max(issues, yield* planIssuesIn(run.dir));
@@ -1710,6 +1756,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           state === "failed" ? lastFailure(yield* readProofsOf([leader.evidence])) : null;
         const open = openReports(yield* readDrift(leader.dir).pipe(Effect.orElseSucceed(() => [])));
         const task = leader.task === null ? null : (tasks.get(leader.task) ?? null);
+        const membership = task === null ? null : membershipOf(task);
         const { name, project } = namesOf(task?.label ?? "", leader);
         const started = Arr.filter(
           Arr.map(runs, (run) => epochMs(run.created)),
@@ -2174,8 +2221,12 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           runs: Arr.map(runs, (run) => run.id),
           at: at === 0 ? first : at,
           flow: stripOf(flow, leader.id, planReady ? null : offer),
+          projectId: membership === null ? null : membership.project,
+          membershipSeq: membership?.seq ?? 0,
         };
-        const view: TaskView = mrs.length === 0 ? bare : { ...bare, mrs, offers };
+        const followed: TaskView =
+          task !== null && isFollowing(task) ? { ...bare, following: true } : bare;
+        const view: TaskView = mrs.length === 0 ? followed : { ...followed, mrs, offers };
         opts.flows?.set(
           id,
           flowActions(
@@ -2243,7 +2294,15 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
       }
     }
   }
-  return sortBoard(Arr.filter(views, (view) => view !== null));
+  return sortBoard([
+    ...(opts.only === undefined
+      ? Arr.map(
+          Arr.filter([...tasks.values()], (task) => isQueued(task) && !groups.has(task.id)),
+          (task) => queuedView(task, now),
+        )
+      : []),
+    ...Arr.filter(views, (view) => view !== null),
+  ]);
 });
 
 export const taskCardOf = Effect.fn("Board.taskCard")(function* (
@@ -2343,6 +2402,7 @@ export function boardLines(
     "ready-to-ship": (rows) => `Ready to ship · ${rows.length}`,
     waiting: waitingLabel,
     working: workingLabel,
+    queued: (rows) => `Queued · ${rows.length}`,
     finished: (rows) => finishedLabel(rows, true),
   };
   return Arr.flatMap(SECTIONS, ([section]) => {

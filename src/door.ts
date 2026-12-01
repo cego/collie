@@ -443,8 +443,9 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
               ...model,
               note: () => Effect.void,
               finishedAt: (run, step, seq) => {
-                port.post({ _tag: "Finished", run, step, seq });
-                return model.finishedAt(run, step, seq);
+                const at = model.finishedAt(run, step, seq);
+                port.post({ _tag: "Finished", run, step, seq: at });
+                return at;
               },
               unfinished: (run, step) => {
                 port.post({ _tag: "Unfinished", run, step });
@@ -594,7 +595,11 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
     if (sources !== undefined) {
       const unheard: RecordSources = {
         ...sources,
-        model: { ...sources.model, finishedAt: (_run, _step, seq) => seq, unfinished: () => false },
+        model: {
+          ...sources.model,
+          finishedAt: (_run, _step, seq) => seq ?? 0,
+          unfinished: () => false,
+        },
         related: (runId, also) => Effect.succeed(relatedOf(facts, order, runId, also) ?? []),
         offers: (runId) => Effect.succeed(offers.get(runId) ?? []),
         mr: () => Effect.succeed(null),

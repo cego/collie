@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array";
 import { Cause, Clock, Effect, Option, Stream, SubscriptionRef } from "effect";
-import type { BoardMessage, BoardSnapshot, TaskView } from "./board-model";
+import type { BoardMessage, BoardSnapshot, ProjectView, TaskView } from "./board-model";
 import { recordMarks } from "./record-marks";
 import { Foreground } from "./foreground";
 import { stringifyJson } from "./json";
@@ -14,10 +14,13 @@ export const shareBoard = <A, E, R, R2>(options: {
   readonly build: Effect.Effect<A, E, R>;
   readonly changed: Stream.Stream<unknown, never, R2>;
   readonly refresh?: Stream.Stream<unknown, never, R2>;
+  // WARNING: counted as a write lands; `changed` counts it only once its stream is scheduled, maybe after the writer was answered.
+  readonly written?: () => number;
 }) =>
   Effect.gen(function* () {
     const mark = yield* recordMarks;
     let seen = 0;
+    const noted = () => seen + (options.written?.() ?? 0);
     const latest = yield* SubscriptionRef.make(
       Option.none<{ readonly covers: number; readonly board: A }>(),
     );
@@ -36,12 +39,15 @@ export const shareBoard = <A, E, R, R2>(options: {
       return built;
     });
     const changes = options.changed.pipe(Stream.map(() => ++seen));
-    const refreshes = (options.refresh ?? Stream.never).pipe(Stream.map(() => seen));
-    yield* Stream.concat(Stream.make(0), Stream.merge(changes, refreshes)).pipe(
+    yield* Stream.concat(
+      Stream.make(0),
+      Stream.merge(changes, options.refresh ?? Stream.never),
+    ).pipe(
       Stream.buffer({ capacity: 1, strategy: "sliding" }),
       // WARNING: a failed build is skipped: the last board stands until a change builds again.
-      Stream.mapEffect((covers) =>
-        timed.pipe(
+      Stream.mapEffect(() => {
+        const covers = noted();
+        return timed.pipe(
           Effect.map((board) => Option.some({ covers, board })),
           Effect.catchCause((cause) =>
             Cause.hasInterruptsOnly(cause)
@@ -50,8 +56,8 @@ export const shareBoard = <A, E, R, R2>(options: {
                   Effect.as(Option.none()),
                 ),
           ),
-        ),
-      ),
+        );
+      }),
       Stream.runForEach((built) =>
         (Option.isSome(built) ? SubscriptionRef.set(latest, built) : Effect.void).pipe(
           Effect.andThen(Effect.suspend(() => (rest > 0 ? Effect.sleep(rest) : Effect.void))),
@@ -62,7 +68,7 @@ export const shareBoard = <A, E, R, R2>(options: {
     const boards = Stream.transformPull(
       Stream.unwrap(
         Effect.sync(() => {
-          const since = seen;
+          const since = noted();
           return SubscriptionRef.changes(latest).pipe(
             // WARNING: a slow reader skips to the latest board; a client is told by diff.
             Stream.buffer({ capacity: 1, strategy: "sliding" }),
@@ -88,13 +94,21 @@ export const shareBoard = <A, E, R, R2>(options: {
   });
 
 export const boardMessages = <R>(options: {
-  readonly head: Omit<BoardSnapshot, "_tag" | "tasks" | "seq">;
-  readonly boards: Stream.Stream<ReadonlyArray<TaskView>, never, R>;
+  readonly head: Omit<BoardSnapshot, "_tag" | "tasks" | "seq" | "projects">;
+  readonly boards: Stream.Stream<
+    {
+      readonly tasks: ReadonlyArray<TaskView>;
+      readonly projects: ReadonlyArray<ProjectView>;
+    },
+    never,
+    R
+  >;
 }) =>
   Stream.unwrap(
     Effect.sync(() => {
       let seq = 0;
       let told: Map<string, { readonly view: TaskView; readonly text: string }> | null = null;
+      let toldProjects: string | null = null;
       const changesTo = (views: ReadonlyArray<TaskView>) => {
         const now = new Map(
           Arr.map(views, (view) => {
@@ -120,12 +134,25 @@ export const boardMessages = <R>(options: {
         return out;
       };
       return options.boards.pipe(
-        Stream.flatMap((views) => {
-          if (told !== null) {
-            return Stream.fromIterable(changesTo(views));
+        Stream.flatMap(({ tasks: views, projects }) => {
+          const said = stringifyJson(projects);
+          const projectsMoved = said !== toldProjects;
+          toldProjects = said;
+          if (told === null) {
+            changesTo(views);
+            return Stream.make({
+              _tag: "Snapshot",
+              ...options.head,
+              projects,
+              tasks: views,
+              seq,
+            });
           }
-          changesTo(views);
-          return Stream.make({ _tag: "Snapshot", ...options.head, tasks: views, seq });
+          const changed: Array<BoardMessage> = changesTo(views);
+          if (projectsMoved) {
+            changed.push({ _tag: "Projects", seq: ++seq, projects });
+          }
+          return Stream.fromIterable(changed);
         }),
       );
     }),

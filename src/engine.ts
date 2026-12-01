@@ -334,7 +334,8 @@ import { StartedSchema } from "./automode";
 import type { RunAuthority, Started } from "./automode";
 import { WorktreeRecordSchema } from "./run";
 import type { WorktreeRecord } from "./run";
-import { isOpen, listTasks, newTask, readTask, taskOfWorkspace, writeTask } from "./task";
+import { isOpen, isQueued, listTasks, newTask, readTask, taskOfWorkspace, writeTask } from "./task";
+import { appendEvent, pinRun } from "./task-context";
 import { nowIso, epochMs, isoAt } from "./time";
 import { recordWatchEvent } from "./watch-journal";
 import type { WatchEvent } from "./watch-journal";
@@ -861,6 +862,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly message: string;
     readonly signature?: string;
     readonly superseded?: string;
+    readonly publicTextRefused?: boolean;
   }
 
   /** A pipeline job's state; \`missing\` is a pipeline without it. */
@@ -6056,7 +6058,7 @@ export const hostLayer: (options: {
               const body = redact(asked.body);
               const refused = yield* publicRefusal(body, Effect.succeed(ref.project));
               if (refused !== null) {
-                return { ok: false, message: refused };
+                return { ok: false, message: refused, publicTextRefused: true };
               }
               return yield* forgeOf(ref).post(ref, body, asked.cwd, runShell);
             }),
@@ -8935,6 +8937,18 @@ const makeRegistry: (
       }
     }
     if (ask.taskLabel === undefined) {
+      // WARNING: the first Run of a queued Task adopts where it was placed; until then the Task had none.
+      const queued =
+        ask.task == null ? null : yield* readTask(ask.task).pipe(Effect.orElseSucceed(() => null));
+      if (queued !== null && isQueued(queued)) {
+        const { queued_at: _, ...placedTask } = queued;
+        yield* writeTask({
+          ...placedTask,
+          workspace: opened?.id ?? ask.workspace ?? null,
+          cwd: placed.cwd,
+          root_pane: opened === null ? null : (placed.worktree?.root_pane_id ?? null),
+        }).pipe(Effect.orElseSucceed(() => queued));
+      }
       return { placed, task: ask.task };
     }
     // WARNING: a start about a Task's work joins that Task's workspace, wherever it came from.
@@ -9081,12 +9095,30 @@ const makeRegistry: (
     });
   });
 
+  // WARNING: a Run admitted for a Task keeps the revision and the briefing it was admitted with, whatever the Task says later.
+  const pinToTask = (row: RunRow) => {
+    const task = row.task;
+    return task === null
+      ? Effect.void
+      : Effect.gen(function* () {
+          yield* pinRun({ task, run: row.run }).pipe(Effect.orElseSucceed(() => null));
+          yield* appendEvent({
+            task,
+            id: `run:${row.run}`,
+            kind: "run_started",
+            text: `Run ${row.run} started`,
+            source: { kind: "run", run: row.run },
+          }).pipe(Effect.orElseSucceed(() => null));
+        });
+  };
+
   const claimAndPlace = (admission: Admission) =>
     claimingOf(admission.request).withPermits(1)(
       Effect.gen(function* () {
         const claimed = yield* store.admit(admission);
         const row = yield* placeClaimed(claimed.row, claimed.fresh);
         remember(row);
+        yield* pinToTask(row);
         return { row, fresh: claimed.fresh };
       }),
     );
@@ -9796,8 +9828,12 @@ const makeRegistry: (
 
   // WARNING: a control read at a boundary is read again after the suspend, or a release landing before it is lost.
   const armed = new Map<string, object>();
+  const stopsHeard = new Map<string, number>();
   const boundary = (read: Effect.Effect<boolean>, control: string, runId: string) =>
     Effect.tap(read, (on) => {
+      if (on && control === STOP) {
+        stopsHeard.set(runId, (stopsHeard.get(runId) ?? 0) + 1);
+      }
       const key = `${control}\u0000${runId}`;
       if (!on) {
         armed.delete(key);
@@ -9833,6 +9869,35 @@ const makeRegistry: (
         Effect.asVoid,
       );
     });
+
+  // WARNING: a Run still awake when stopped can sleep without reading the stop, as an ask does, so it is woken once asleep.
+  const wakeOnSleep = (
+    runId: string,
+    found: { readonly generation: Generation; readonly execution: string },
+    heard: number,
+  ) =>
+    engine.poll(found.generation.registration.workflow, found.execution).pipe(
+      Effect.map((result) => pollStatus(result, found.generation.entry).status),
+      Effect.repeat({
+        until: (status) => status !== "pending",
+        schedule: Schedule.spaced(WAKE_INTERVAL),
+      }),
+      Effect.flatMap((status) =>
+        Effect.gen(function* () {
+          if (
+            status === "suspended" &&
+            (stopsHeard.get(runId) ?? 0) === heard &&
+            (yield* controlsOf(runId)).includes(STOP)
+          ) {
+            yield* wake(runId, found);
+          }
+        }),
+      ),
+      Effect.ignore,
+      Effect.provideService(RunRecords, runRecords),
+      Effect.forkIn(hostScope),
+      Effect.asVoid,
+    );
 
   const settle = (found: { readonly generation: Generation; readonly execution: string }) =>
     engine.poll(found.generation.registration.workflow, found.execution).pipe(
@@ -9968,7 +10033,7 @@ const makeRegistry: (
       .pipe(Effect.flatMap((row) => (row === null ? Effect.succeed(null) : viewOf(row))));
 
   // WARNING: writes to upstream's tables invalidate nothing of Collie's, so one shared fiber polls on a schedule.
-  const watched = new Map<string, { readonly row: RunRow; said: string }>();
+  const watched = new Map<string, { readonly row: RunRow; said: string; at?: number }>();
   const remember = (row: RunRow) => watched.set(row.run, { row, said: "" });
   for (const row of yield* store.runs) {
     remember(row);
@@ -9984,10 +10049,17 @@ const makeRegistry: (
     const whole = ++sweeps % WHOLE_SWEEP_EVERY === 0;
     let changed = false;
     for (const [runId, entry] of watched) {
-      if (!whole && entry.said !== "" && stillAsleep(entry.row.execution)) {
+      // WARNING: another reader may have seen the Run fall asleep since this sweep said it, so skip only what this sweep read.
+      if (
+        !whole &&
+        entry.said !== "" &&
+        stillAsleep(entry.row.execution) &&
+        entry.at === touches?.of(entry.row.execution)
+      ) {
         continue;
       }
       yield* boundary;
+      entry.at = touches?.of(entry.row.execution);
       const view = yield* viewOf(entry.row);
       const said = encodeView(view);
       if (said === entry.said) {
@@ -10342,6 +10414,7 @@ const makeRegistry: (
     }
     // WARNING: the stop is written before anything wakes, so a woken run never finds the request that stopped it.
     const stopped = new Set<string>();
+    const heard = new Map(Arr.map(runs, (one) => [one, stopsHeard.get(one) ?? 0] as const));
     for (const one of runs) {
       if (control === STOP && !set && (yield* controlsOf(one)).includes(STOP)) {
         stopped.add(one);
@@ -10359,6 +10432,8 @@ const makeRegistry: (
         const found = yield* routed(one).pipe(Effect.option);
         if (Option.isSome(found) && (yield* wake(one, found.value))) {
           woken.push(one);
+        } else if (Option.isSome(found) && control === STOP && set) {
+          yield* wakeOnSleep(one, found.value, heard.get(one) ?? 0);
         }
       }
     }

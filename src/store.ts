@@ -29,6 +29,7 @@ import {
   importRunRecords,
 } from "./records-import";
 import { StoreWrites } from "./store-writes";
+import { HOLD, STOP } from "./controls";
 import { asJsonText } from "./canonical";
 import { RUN_RECORDS_MIGRATION } from "./run-records";
 import { importMrStates } from "./merge-requests";
@@ -286,7 +287,7 @@ export class Store extends Context.Service<Store, StoreApi>()("collie/Store") {}
 
 export const storeLayer = (stateDir?: string) => Layer.effect(Store)(makeStore(stateDir));
 
-const RUNS = ["collie/runs"];
+export const RUNS = ["collie/runs"];
 
 const field = (name: string) =>
   `CASE WHEN json_valid(line) THEN json_extract(line, '$.${name}') END`;
@@ -575,6 +576,50 @@ const migrations = (imports: {
         due REAL,
         at INTEGER NOT NULL
       ) WITHOUT ROWID
+    `;
+  }),
+  // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
+  "32_task_context": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_task_specs (
+        task TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        record TEXT NOT NULL,
+        at TEXT NOT NULL,
+        PRIMARY KEY (task, revision)
+      ) WITHOUT ROWID
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_task_pins (
+        run TEXT PRIMARY KEY,
+        task TEXT NOT NULL,
+        revision INTEGER NOT NULL,
+        record TEXT NOT NULL
+      ) WITHOUT ROWID
+    `;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_task_pins_task ON collie_task_pins (task, revision)`;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_task_posts (
+        task TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        id TEXT NOT NULL,
+        at TEXT NOT NULL,
+        record TEXT NOT NULL,
+        PRIMARY KEY (task, seq),
+        UNIQUE (task, id)
+      ) WITHOUT ROWID
+    `;
+  }),
+  // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
+  "31_projects": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_projects (
+        id TEXT PRIMARY KEY,
+        record TEXT NOT NULL,
+        created_at TEXT AS (json_extract(record, '$.created_at'))
+      )
     `;
   }),
   [RUN_RECORDS_MIGRATION]: Effect.gen(function* () {
@@ -1247,11 +1292,15 @@ function makeStore(stateDir: string | undefined) {
           Effect.map((rows) => rows.length > 0),
           Effect.orDie,
         ),
+      // WARNING: asked in the write itself: a Hold or Stop landing after a round's last check still beats its answer.
       observe: (run, name, observed) =>
-        sql`UPDATE collie_watches SET observed = ${observedText(observed)} WHERE run = ${run} AND name = ${name}`.pipe(
-          Effect.asVoid,
-          Effect.orDie,
-        ),
+        sql`
+          UPDATE collie_watches SET observed = ${observedText(observed)}
+          WHERE run = ${run} AND name = ${name} AND NOT EXISTS (
+            SELECT 1 FROM collie_controls
+            WHERE run = ${run} AND key = '' AND control IN (${HOLD}, ${STOP})
+          )
+        `.pipe(Effect.asVoid, Effect.orDie),
       wake: (run, name, woke) =>
         sql<{ readonly run: string }>`
           UPDATE collie_watches SET woke = ${wokeText(woke)}

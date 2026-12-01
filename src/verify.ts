@@ -33,6 +33,7 @@ import { nowIso, epochMs } from "./time";
 import { CurrentStep } from "./steps";
 import type { StepPlace } from "./steps";
 import { Pass, ProofSchema, VerificationSchema } from "./verify-model";
+import { stringifyJson } from "./json";
 import type { FailedTest, MovedPath, Prepare, Snapshot } from "./verify-model";
 
 export const FINGERPRINT_MAX_BYTES = 50 * 1024 * 1024;
@@ -1056,7 +1057,7 @@ const sharedRunOf = (runDir: string, what: Collected, prepared: Prepared) =>
   prepared.start.fingerprint === TOO_LARGE ||
   prepared.start.fingerprint === UNMEASURED
     ? null
-    : JSON.stringify([
+    : stringifyJson([
         runDir,
         what.run,
         prepared.absolute,

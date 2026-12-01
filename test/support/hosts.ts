@@ -21,6 +21,7 @@ const { dirname, join, relative } = Effect.runSync(Path.Path.pipe(Effect.provide
 import { GIT_QUIET } from "./git-quiet";
 import { alive, kill, MARKER, marked, rootBase } from "./sweep";
 import { testBunfig } from "./packages";
+import { stopLeftover, testStarted } from "./running";
 
 // WARNING: Bun reads no default timeout from bunfig, and this overrides --timeout.
 setDefaultTimeout(30_000);
@@ -49,7 +50,7 @@ nameTestFile();
 Object.assign(process.env, GIT_QUIET);
 process.env.COLLIE_HOST_WATCH_PID = String(process.pid);
 // WARNING: Kept well inside settled below, so a host told to stop is gone before the check.
-process.env.COLLIE_HOST_STOP_GRACE ??= "500 millis";
+process.env.COLLIE_HOST_STOP_GRACE ??= "100 millis";
 for (const key of Struct.keys(process.env)) {
   if (pipe(key, Str.startsWith("HERDR_"))) {
     delete process.env[key];
@@ -77,6 +78,7 @@ writeFileSync(
 );
 process.env.COLLIE_PROC = proc;
 
+let spawned = false;
 // oxlint-disable-next-line anti-slop/no-unknown-parameters, quality/no-unknown-returns -- Bun overloads have different argument/result types; the forwarding shim treats them as opaque.
 type Spawn = (first: unknown, options?: { env?: unknown }) => unknown;
 const inherit = <F extends typeof Bun.spawn | typeof Bun.spawnSync>(spawn: F) => {
@@ -84,43 +86,48 @@ const inherit = <F extends typeof Bun.spawn | typeof Bun.spawnSync>(spawn: F) =>
   const call = spawn as Spawn;
   // WARNING: each overload's result is returned unchanged; only the default environment is replaced.
   // oxlint-disable-next-line anti-slop/no-unknown-parameters
-  return ((first: unknown, options?: { env?: unknown }) =>
-    Arr.isArray(first)
+  return ((first: unknown, options?: { env?: unknown }) => {
+    spawned = true;
+    // WARNING: each overload's first argument is either an argv array or an options object.
+    return Arr.isArray(first)
       ? call(first, { ...options, env: options?.env ?? process.env })
-      : call({ ...(first as object), env: (first as { env?: unknown }).env ?? process.env })) as F;
+      : call({ ...(first as object), env: (first as { env?: unknown }).env ?? process.env });
+  }) as F;
 };
 Bun.spawn = inherit(Bun.spawn);
 Bun.spawnSync = inherit(Bun.spawnSync);
 
 // WARNING: Scans each live host's lock under this root, not the process table, which is too slow to read after every test.
 const hosts = () =>
-  Arr.flatMap(
-    [
-      ...new Bun.Glob("**/host.lock").scanSync({
-        cwd: root,
-        dot: true,
-        absolute: true,
-      }),
-    ],
-    (lock) => {
-      const pid = Number(
-        Option.getOrUndefined(
-          Option.map(
-            Option.fromNullishOr(/"pid":\s*(\d+)/.exec(readFileSync(lock, "utf8"))),
-            (present) => present[1],
-          ),
-        ) ?? 0,
+  entries().length === 0
+    ? []
+    : Arr.flatMap(
+        [
+          ...new Bun.Glob("**/host.lock").scanSync({
+            cwd: root,
+            dot: true,
+            absolute: true,
+          }),
+        ],
+        (lock) => {
+          const pid = Number(
+            Option.getOrUndefined(
+              Option.map(
+                Option.fromNullishOr(/"pid":\s*(\d+)/.exec(readFileSync(lock, "utf8"))),
+                (present) => present[1],
+              ),
+            ) ?? 0,
+          );
+          return pid > 0 && pid !== process.pid && alive(pid)
+            ? [
+                {
+                  pid,
+                  dir: dirname(lock),
+                },
+              ]
+            : [];
+        },
       );
-      return pid > 0 && pid !== process.pid && alive(pid)
-        ? [
-            {
-              pid,
-              dir: dirname(lock),
-            },
-          ]
-        : [];
-    },
-  );
 
 const entries = () => Arr.filter(readdirSync(root), (name) => name !== "home");
 
@@ -137,6 +144,7 @@ const settled = <A>(find: () => ReadonlyArray<A>) =>
   });
 
 beforeAll(() => {
+  spawned = false;
   if (!existsSync(root)) {
     makeRoot();
   }
@@ -144,40 +152,44 @@ beforeAll(() => {
 
 let before = new Set<string>();
 beforeEach(() => {
+  testStarted();
   nameTestFile();
   before = new Set(entries());
 });
 
+// WARNING: a timed-out test's work is stopped first, or its late cleanup changes the next test's environment.
 afterEach(() =>
-  Effect.runPromise(
-    Effect.gen(function* () {
-      const left = yield* settled(hosts);
-      for (const one of left) {
-        kill(one.pid);
-      }
-      const made = Arr.filter(entries(), (name) => !before.has(name));
-      for (const name of made) {
-        rmSync(join(root, name), { recursive: true, force: true });
-      }
-      const problems = [
-        ...Arr.map(left, (one) => `host pid ${one.pid} on ${one.dir}`),
-        ...Arr.map(made, (name) => `directory ${join(root, name)}`),
-      ];
-      if (problems.length > 0) {
-        return yield* Effect.die(
-          new Error(
-            `The test left ${problems.length} thing(s) behind: ${Arr.join(problems, "; ")}`,
-          ),
-        );
-      }
-    }),
+  stopLeftover().then(() =>
+    Effect.runPromise(
+      Effect.gen(function* () {
+        const left = yield* settled(hosts);
+        for (const one of left) {
+          kill(one.pid);
+        }
+        const made = Arr.filter(entries(), (name) => !before.has(name));
+        for (const name of made) {
+          rmSync(join(root, name), { recursive: true, force: true });
+        }
+        const problems = [
+          ...Arr.map(left, (one) => `host pid ${one.pid} on ${one.dir}`),
+          ...Arr.map(made, (name) => `directory ${join(root, name)}`),
+        ];
+        if (problems.length > 0) {
+          return yield* Effect.die(
+            new Error(
+              `The test left ${problems.length} thing(s) behind: ${Arr.join(problems, "; ")}`,
+            ),
+          );
+        }
+      }),
+    ),
   ),
 );
 
 afterAll(() =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const left = yield* settled(() => marked(root));
+      const left = spawned ? yield* settled(() => marked(root)) : [];
       for (const one of left) {
         kill(one.pid);
       }

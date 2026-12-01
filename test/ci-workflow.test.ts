@@ -99,9 +99,12 @@ test("CI shards enumerate every partition using the matrix's total", () =>
       const shards = suite.strategy?.matrix.shard ?? [];
       expect(shards.length).toBeGreaterThan(1);
       expect(shards).toEqual(Array.from({ length: shards.length }, (_, i) => i + 1));
-      expect(commands(suite)).toContain(
-        "bun run test --shard=${{ matrix.shard }}/${{ strategy.job-total }}",
-      );
+      expect(
+        Arr.some(
+          commands(suite),
+          Str.startsWith("bun run test --shard=${{ matrix.shard }}/${{ strategy.job-total }}"),
+        ),
+      ).toBe(true);
     }),
   ));
 
@@ -116,19 +119,20 @@ test("CI requires the Mac runner and the same native desktop builds that the rel
           uses: "./.github/workflows/rune-bundle.yml",
         });
       }
-      for (const name of ["macos", "desktop-checks", "desktop-bundle"]) {
+      for (const name of ["macos", "desktop-clippy", "desktop-checks", "desktop-bundle"]) {
         expect(ci.jobs.test?.needs).toContain(name);
         expect(Arr.join(commands(ci.jobs.test), "\n")).toContain(
           `test "\${{ needs.${name}.result }}" = success`,
         );
       }
-      const desktop = ci.jobs["desktop-checks"];
-      const inDesktop =
-        desktop !== undefined && "steps" in desktop
-          ? Arr.flatMap(desktop.steps, (step) =>
+      const inDesktop = Arr.flatMap(["desktop-clippy", "desktop-checks"], (name) => {
+        const job = ci.jobs[name];
+        return job !== undefined && "steps" in job
+          ? Arr.flatMap(job.steps, (step) =>
               step["working-directory"] === "desktop" && step.run !== undefined ? [step.run] : [],
             )
           : [];
+      });
       expect(inDesktop).toEqual(
         expect.arrayContaining([
           "bun run typecheck",

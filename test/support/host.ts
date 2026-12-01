@@ -599,11 +599,22 @@ class NotYet<A> {
   constructor(readonly value: A) {}
 }
 
-const hostLogEnd = Effect.gen(function* () {
-  const log = `${yield* Config.String("COLLIE_STATE_DIR").pipe(Config.withDefault(""))}/host.log`;
-  const text = yield* Effect.tryPromise(() => Bun.file(log).text());
-  return [`end of ${log}:`, ...Str.split(Str.trimEnd(text), "\n").slice(-40)];
-}).pipe(Effect.orElseSucceed(() => []));
+const noLog: ReadonlyArray<string> = [];
+
+export const hostLogTail = (stateDir: string) =>
+  Effect.tryPromise(() => Bun.file(`${stateDir}/host.log`).text()).pipe(
+    Effect.map((text) => [
+      `end of ${stateDir}/host.log:`,
+      ...Str.split(Str.trimEnd(text), "\n").slice(-40),
+    ]),
+    Effect.orElseSucceed(() => noLog),
+  );
+
+const hostLogEnd = Config.String("COLLIE_STATE_DIR").pipe(
+  Config.withDefault(""),
+  Effect.flatMap(hostLogTail),
+  Effect.orElseSucceed(() => noLog),
+);
 
 export const until = <A, E, R>(read: () => Effect.Effect<A, E, R>, wanted: (value: A) => boolean) =>
   Effect.suspend(read).pipe(

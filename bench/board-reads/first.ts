@@ -3,6 +3,7 @@ import { Effect, Schedule, Stream } from "effect";
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { frontDoor, socketOf } from "../../src/host";
 import { platformLayer } from "../../src/platform";
+import { stringifyJson } from "../../src/json";
 
 const LIMIT_MS = 1000;
 const root = new URL("../../", import.meta.url).pathname;
@@ -99,7 +100,7 @@ const started = performance.now();
 const second = host();
 const first_snapshot_ms = Math.round(await firstMessage(started));
 await stop(second);
-console.log(JSON.stringify({ first_snapshot_ms, limit_ms: LIMIT_MS }));
+console.log(stringifyJson({ first_snapshot_ms, limit_ms: LIMIT_MS }));
 if (first_snapshot_ms > LIMIT_MS) {
   process.exit(1);
 }

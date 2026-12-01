@@ -112,6 +112,8 @@ export interface HarnessAdapter extends HarnessModels {
   };
   bypassForbidden?(env: PluginEnv): Effect.Effect<boolean, never, FileSystem.FileSystem>;
   autoCompactFlag?: string;
+  // WARNING: an agent_profile env value overrides these.
+  env?: Readonly<Record<string, string>>;
   trust?(home: string, backupDir: string): Trust;
   mcp(launch: McpLaunch): {
     readonly args: Array<string>;
@@ -144,6 +146,7 @@ export const HARNESSES: Harnesses = {
     },
     bypassForbidden: (env) => claudeForbidsBypass(env.claudeManagedDir),
     autoCompactFlag: "--autocompact",
+    env: { CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" },
     trust: claudeTrust,
     ...HARNESS_MODELS.claude!,
   },
@@ -291,7 +294,7 @@ export const CollieStatus = async () => {
 export const opencodeUsage = (file: string) => `import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 
-const file = ${JSON.stringify(file)};
+const file = ${stringifyJson(file)};
 try {
   mkdirSync(dirname(file), { recursive: true });
 } catch {}

@@ -1,34 +1,13 @@
 #!/usr/bin/env bun
 
 import { connect } from "node:net";
-import * as Arr from "effect/Array";
-import * as Config from "effect/Config";
-import * as Console from "effect/Console";
-import * as Effect from "effect/Effect";
-import * as Option from "effect/Option";
-import * as Result from "effect/Result";
-import * as Schema from "effect/Schema";
 
-const path = Effect.runSync(Config.String("COLLIE_FAKE_SOCKET").pipe(Config.withDefault("")));
-const CallJson = Schema.fromJsonString(
-  Schema.Struct({
-    argv: Schema.Array(Schema.String),
-    cwd: Schema.String,
-    env: Schema.Record(Schema.String, Schema.String),
-  }),
-);
-const AnswerJson = Schema.fromJsonString(
-  Schema.Struct({
-    code: Schema.Finite,
-    stdout: Schema.String,
-    stderr: Schema.String,
-  }),
-);
+const path = process.env.COLLIE_FAKE_SOCKET ?? "";
 let reply = "";
 
 const fail = (why: string) => {
-  Effect.runSync(
-    Console.error(`fake ${process.argv[2] ?? ""}: no test process answers on ${path}: ${why}`),
+  process.stderr.write(
+    `fake ${process.argv[2] ?? ""}: no test process answers on ${path}: ${why}\n`,
   );
   process.exitCode = 70;
 };
@@ -36,13 +15,17 @@ const fail = (why: string) => {
 const socket = connect(path);
 socket.setEncoding("utf8");
 socket.on("connect", () => {
-  const call = Result.getOrThrow(
-    Schema.encodeUnknownResult(CallJson)({
-      argv: Arr.drop(process.argv, 2),
-      cwd: process.cwd(),
-      env: process.env,
-    }),
-  );
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  const call = JSON.stringify({
+    argv: process.argv.slice(2),
+    cwd: process.cwd(),
+    env,
+  });
   socket.end(`${call}\n`);
 });
 socket.on("data", (chunk) => {
@@ -53,12 +36,24 @@ socket.on("close", (hadError) => {
   if (hadError) {
     return;
   }
-  const decoded = Schema.decodeOption(AnswerJson)(reply);
-  if (Option.isNone(decoded)) {
+  try {
+    const answer: unknown = JSON.parse(reply);
+    if (
+      answer === null ||
+      typeof answer !== "object" ||
+      !("code" in answer) ||
+      !("stdout" in answer) ||
+      !("stderr" in answer) ||
+      typeof answer.code !== "number" ||
+      typeof answer.stdout !== "string" ||
+      typeof answer.stderr !== "string"
+    ) {
+      return fail("it closed without an answer");
+    }
+    process.stderr.write(answer.stderr);
+    process.stdout.write(answer.stdout);
+    process.exitCode = answer.code;
+  } catch {
     return fail("it closed without an answer");
   }
-  const answer = decoded.value;
-  process.stderr.write(answer.stderr);
-  process.stdout.write(answer.stdout);
-  process.exitCode = answer.code;
 });

@@ -123,7 +123,7 @@ test("a targeted run of a few files is small, and one naming a directory or more
       const five = [
         "test/budget.test.ts",
         "test/suite-lock.test.ts",
-        "test/tools.test.ts",
+        "test/tools-0.test.ts",
         "test/helle.test.ts",
         "test/control.test.ts",
       ];

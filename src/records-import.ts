@@ -403,7 +403,6 @@ export class LaterMigration extends Data.TaggedError("LaterMigration")<{
 }> {}
 
 // WARNING: the next host derives these again, so a rollback drops them with the records.
-export const LAST_PROJECTION_MIGRATION_ID = 30;
 const PROJECTION_TABLES = [
   "collie_cards",
   "collie_merge_requests",
@@ -412,6 +411,9 @@ const PROJECTION_TABLES = [
   "collie_branches",
   "collie_connections",
 ];
+
+// WARNING: later migrations hold rows no older build reads; a rollback keeps them, and the next upgrade finds them again.
+export const LAST_KNOWN_MIGRATION_ID = 32;
 
 // WARNING: refused while a later migration is recorded, since a re-upgrade runs only migrations after the latest.
 export const rollbackRunRecords = Effect.fn("RecordsImport.rollback")(function* (stateDir: string) {
@@ -424,7 +426,7 @@ export const rollbackRunRecords = Effect.fn("RecordsImport.rollback")(function* 
   if (latest === undefined || latest.migration_id < RUN_RECORDS_MIGRATION_ID) {
     return false;
   }
-  if (latest.migration_id > LAST_PROJECTION_MIGRATION_ID) {
+  if (latest.migration_id > LAST_KNOWN_MIGRATION_ID) {
     return yield* new LaterMigration({ migration: `${latest.migration_id}_${latest.name}` });
   }
   const written = new Map<string, Array<string>>();
