@@ -941,6 +941,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly head: string;
     readonly author: string;
     readonly pipeline: string;
+    readonly pipelineUrl?: string;
     readonly comments: ReadonlyArray<string>;
     readonly replies?: ReadonlyArray<{
       readonly id: string;
@@ -2028,13 +2029,18 @@ export const SDK_DECLARATIONS = `declare module "collie" {
      * role's first seat, and keeps its own persona and instructions.
      */
     readonly seat?: Seat;
-    /** What only the workflow knows of this work, for a hand-over to an agent taking it over. */
+    /**
+     * What only the workflow knows of this work, for a hand-over to an agent taking it over;
+     * a Slice's hand-over is also read by a first agent that takes nothing over.
+     */
     readonly handOver?: HandOverGiven;
     /**
      * The agent whose work this continues, where \`agent\` has not yet run in this Run: it is
      * ended and found Quiet first, and \`agent\` is first handed the host's hand-over.
      */
     readonly takesOver?: { readonly agent: string; readonly why: string };
+    /** An Output that does not decode goes back to its agent until the problem stops changing. */
+    readonly repairs?: "until-no-progress";
   }
 
   /** What an agent may say beside its Output for whoever takes its work over. */
@@ -6408,7 +6414,9 @@ export const hostLayer: (options: {
               pipeline: read.pipeline,
               comments: Arr.map(replies ?? read.comments, (one) => one.id),
             };
-            return replies === undefined ? reading : { ...reading, replies };
+            const url = panel.checks?.url;
+            const shown = url === undefined ? reading : { ...reading, pipelineUrl: url };
+            return replies === undefined ? shown : { ...shown, replies };
           }),
         approvedAt: (asked) =>
           Effect.gen(function* () {

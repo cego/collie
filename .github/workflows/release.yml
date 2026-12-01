@@ -1,5 +1,5 @@
 # Tag a version (no `v`: install.sh builds the download URL from the version in
-# package.json verbatim) to publish the runner binaries install.sh fetches, and
+# package.json verbatim, and the build stamps the tag into package.json) to publish the runner binaries install.sh fetches, and
 # Collie Desktop at the same version: its installer, its update files and install-desktop.sh.
 name: release
 on:
@@ -24,6 +24,9 @@ jobs:
       # optional package and a plain install brings only this runner's. Cross-compiling
       # four targets from one glibc runner needs all four present at build time.
       - run: bun install --frozen-lockfile --os='*' --cpu='*'
+      # A release's version is its tag; master's package.json is never bumped.
+      - if: github.ref_type == 'tag'
+        run: npm pkg set version="$GITHUB_REF_NAME"
       # The build script gates on the artifact embedding its own target's renderer, so a
       # cross-build that resolved the wrong native package fails here rather than shipping.
       - run: bun run tools/build.ts ${{ matrix.target }} collie-${{ matrix.target }}
