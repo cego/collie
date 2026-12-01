@@ -192,14 +192,6 @@ export interface CompactionPorts {
   readonly [harness: string]: CompactionPort;
 }
 
-// WARNING: configured is the Run's own threshold, which is not always the config file's.
-export interface CompactionSettings {
-  configured?: number;
-  ports?: CompactionPorts;
-  // WARNING: 0 is for an interactive caller, so the Control Plane's one action fiber is not held for five minutes.
-  waitMs?: number;
-}
-
 const AttemptSchema = Schema.Struct({
   id: Schema.String,
   run: Schema.String,

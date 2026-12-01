@@ -1806,8 +1806,7 @@ waits for the reset. These controls write the existing `harness`, `model`, `effo
 `fallbacks` settings.
 
 Each setting has a plain name with its config key in small print, a sentence or two on what
-it changes (what 0 or unset means where that matters, and that `scope`, `density` and
-`questions` change nothing now), a control that fits it, its default, and
+it changes (what 0 or unset means where that matters), a control that fits it, its default, and
 the same refusals as the CLI. A choice of six options or fewer is a row of radio buttons, so
 every option shows; a boolean is a switch; a number carries its unit in its field; JSON, the
 Machine rule and the Standing direction are typed over several lines. Durations — `quiet_ms`, `idle_close_ms`,
@@ -3175,9 +3174,6 @@ the claims ([`stage`](workflows.md#stage)).
   "fallbacks": ["codex", "pi/openai-codex/gpt-5.6-sol"],
   "trust": "auto",
   "permissions": "auto",
-  "scope": "local",
-  "density": "comfortable",
-  "questions": "focus",
   "gitlab_host": "gitlab.cego.dk",
   "chat_harness": "claude"
 }
@@ -3206,8 +3202,6 @@ channel, it says so on its log and shares nothing.
 independent of `harness`, which is what runs your work, and it is a preference for the
 **next** launch rather than a switch: see
 [Talking to Collie](#talking-to-collie-about-a-herd).
-
-`scope`, `density` and `questions` are left over from the terminal board, which is gone, and change nothing now.
 
 Before an agent opens a pane, its model and effort are checked against its Machine's
 [Harness catalogue](cli.md#models). A refusal names the Machine, what was asked, and the

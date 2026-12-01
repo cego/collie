@@ -63,10 +63,6 @@ export function personaData(persona: PersonaDef) {
   };
 }
 
-export function isStale(def: Provenance) {
-  return Boolean(def.forkedFromHash && def.parentHash && def.forkedFromHash !== def.parentHash);
-}
-
 export const contentHash = Effect.fn("Definitions.contentHash")(function* (text: string) {
   const digest = yield* Digest.Digest;
   return pipe_(

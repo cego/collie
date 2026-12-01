@@ -14,7 +14,6 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `operations.ts`         | Workspace resolution and Run mutations shared by both front doors                                                           |
 | `doctor.ts`             | Every prerequisite an installation needs, checked in one pass, each with its fix                                            |
 | `doctor-check.ts`       | What a doctor check is, shared by the doctor and each forge's own checks                                                    |
-| `flows.ts`              | What the board does: drawing it, and its pick, continue, resume and fork flows                                              |
 | `env.ts`                | Collie's environment, its stable state path, core settings and retired-variable removal                                     |
 | `herdr.ts`              | Collie's agent and Machine interface over herdr-core, through `hc.ts`                                                       |
 | `hc.ts`                 | The client for herdr-core: its JSON-RPC and frames, a decoder per method, and the events snapshot                           |

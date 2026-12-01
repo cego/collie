@@ -138,37 +138,3 @@ export const mediaTypeOf = (file: string) =>
   Str.split(Bun.file(file).type, ";")[0] || "application/octet-stream";
 
 export const attachedLine = (path: string) => `Attached: ${path}`;
-
-export const typedPaths = (typed: string) => {
-  const paths: Array<string> = [];
-  let word: string | null = null;
-  let quote: "'" | '"' | null = null;
-  for (let at = 0; at < typed.length; at++) {
-    const char = typed[at]!;
-    if (quote !== null) {
-      if (char === quote) {
-        quote = null;
-      } else if (char === "\\" && quote === '"' && at + 1 < typed.length) {
-        word += typed[++at]!;
-      } else {
-        word += char;
-      }
-    } else if (char === "'" || char === '"') {
-      quote = char;
-      word ??= "";
-    } else if (char === "\\" && at + 1 < typed.length) {
-      word = (word ?? "") + typed[++at]!;
-    } else if (/\s/.test(char)) {
-      if (word !== null) {
-        paths.push(word);
-      }
-      word = null;
-    } else {
-      word = (word ?? "") + char;
-    }
-  }
-  if (word !== null) {
-    paths.push(word);
-  }
-  return paths;
-};

@@ -23,7 +23,7 @@ test("a host shares its settings with when each was set, and keeps the latest ed
     "collie-shared-settings-",
     (world) =>
       Effect.gen(function* () {
-        yield* writeConfigValue(world.config, "scope", "all");
+        yield* writeConfigValue(world.config, "trust", "never");
         yield* setSetting(world.config, "model", "sonnet", "2026-10-07T10:00:00.000Z");
         // WARNING: a remembered answer is this Machine's own and is never shared.
         yield* writeConfigValue(world.config, "linear.team", "CEG");
@@ -32,7 +32,7 @@ test("a host shares its settings with when each was set, and keeps the latest ed
 
         const shared = yield* client.settings();
         expect(shared.flock).toBeNull();
-        expect(Arr.map(shared.settings, ({ key }) => key).sort()).toEqual(["model", "scope"]);
+        expect(Arr.map(shared.settings, ({ key }) => key).sort()).toEqual(["model", "trust"]);
         expect(
           Option.getOrUndefined(Arr.findFirst(shared.settings, ({ key }) => key === "model")),
         ).toEqual({
@@ -41,29 +41,29 @@ test("a host shares its settings with when each was set, and keeps the latest ed
           at: "2026-10-07T10:00:00.000Z",
         });
         const dated = Option.getOrUndefined(
-          Arr.findFirst(shared.settings, ({ key }) => key === "scope"),
+          Arr.findFirst(shared.settings, ({ key }) => key === "trust"),
         )!.at;
-        expect((yield* readSettingsSet(world.config)).set.scope).toBe(dated);
+        expect((yield* readSettingsSet(world.config)).set.trust).toBe(dated);
 
         const after = yield* client.setSettings({
           request: "s-1",
           settings: [
             { key: "proactive", value: false, at: "2099-10-07T11:00:00.000Z" },
             { key: "model", value: "haiku", at: "2026-10-07T09:00:00.000Z" },
-            { key: "scope", value: null, at: "2099-10-07T11:00:00.000Z" },
+            { key: "trust", value: null, at: "2099-10-07T11:00:00.000Z" },
           ],
         });
         const defaults = yield* loadDefaults(world.config);
-        expect([defaults.proactive, defaults.model, defaults.scope]).toEqual([
+        expect([defaults.proactive, defaults.model, defaults.trust]).toEqual([
           false,
           "sonnet",
-          "local",
+          "auto",
         ]);
         expect(after.flock).toMatchObject({ by: "desktop" });
         expect(
-          Option.getOrUndefined(Arr.findFirst(after.settings, ({ key }) => key === "scope")),
+          Option.getOrUndefined(Arr.findFirst(after.settings, ({ key }) => key === "trust")),
         ).toEqual({
-          key: "scope",
+          key: "trust",
           value: null,
           at: "2099-10-07T11:00:00.000Z",
         });
@@ -74,7 +74,7 @@ test("a host shares its settings with when each was set, and keeps the latest ed
         const refused = yield* client
           .setSettings({
             request: "s-2",
-            settings: [{ key: "scope", value: "everywhere", at: "2099-10-07T12:00:00.000Z" }],
+            settings: [{ key: "trust", value: "everywhere", at: "2099-10-07T12:00:00.000Z" }],
           })
           .pipe(Effect.flip);
         expect(refused).toMatchObject({ _tag: "HostRefused" });

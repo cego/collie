@@ -26,9 +26,6 @@ const CONTROL: f32 = 260.0;
 
 fn lead_of(group: &str) -> Option<&'static str> {
     match group {
-        "Board" => {
-            Some("Scope and density change the TUI's board; Desktop's board is not changed.")
-        }
         "Chat" => Some(
             "The Flock chat in Desktop, and each Machine's Native chat. The Flock chat's harness, model and effort are picked in its composer, on this computer.",
         ),

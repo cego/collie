@@ -89,9 +89,6 @@ import {
   forgeOfRef,
   readyToRelease,
   ENDED_AGENT,
-  SECTIONS,
-  sectionOf,
-  shippingLabel,
   sortBoard,
 } from "./board-model";
 import type {
@@ -104,29 +101,10 @@ import type {
   Proposal,
   ReadyToRelease,
   Reopened,
-  Section,
   StepState,
   TaskState,
   TaskView,
 } from "./board-model";
-
-export const GLYPH_FOR: Readonly<Record<TaskState, string>> = {
-  blocked: "◆",
-  active: "●",
-  quiet: "●",
-  failed: "✗",
-  stopped: "■",
-  abandoned: "■",
-  done: "✓",
-};
-
-export const STEP_GLYPH_FOR: Readonly<Record<StepState, string>> = {
-  done: "✓",
-  active: "●",
-  blocked: "◆",
-  failed: "✗",
-  todo: "○",
-};
 
 export interface PendingChoice {
   id: string;
@@ -2276,74 +2254,3 @@ const offerOf = (offers: ReadonlyArray<OfferView>, id?: string) => {
   );
   return first === undefined ? null : boardOffer(first);
 };
-
-export function waitingLabel(waiting: ReadonlyArray<TaskView>) {
-  return `Waiting on you · ${waiting.length}`;
-}
-
-export function workingLabel(working: ReadonlyArray<TaskView>) {
-  return `Working · ${working.length}`;
-}
-
-export function finishedLabel(finished: ReadonlyArray<TaskView>, open: boolean, now?: number) {
-  if (finished.length === 0) {
-    return "Earlier work";
-  }
-  if (open) {
-    return `Finished · ${finished.length}`;
-  }
-  const today =
-    now === undefined
-      ? finished
-      : Arr.filter(finished, (view) => (view.ended ?? view.at) >= now - FINISHED_FOR_MS);
-  const failed = Arr.filter(today, (view) => view.state === "failed").length;
-  const older = finished.length - today.length;
-  return `${today.length} finished today${failed === 0 ? "" : `, ${failed} failed`}${older === 0 ? "" : `, ${older} older`}`;
-}
-
-export function whereItIs(view: TaskView) {
-  if (view.steps.length === 0) {
-    return "";
-  }
-  return (
-    Option.getOrUndefined(Arr.findFirst(view.steps, (step) => step.state !== "done"))?.name ??
-    "done"
-  );
-}
-
-export function agentCount(view: TaskView) {
-  const n = Arr.filter(view.agents, (one) => one.status !== ENDED_AGENT).length;
-  return n === 0 ? "" : `${n} ${n === 1 ? "agent" : "agents"}`;
-}
-
-export function boardLines(
-  views: ReadonlyArray<TaskView>,
-  under: { run: string; lines: ReadonlyArray<string> } | null = null,
-) {
-  const label: Record<Section, (rows: ReadonlyArray<TaskView>) => string> = {
-    "needs-you": () => "Needs you",
-    "ready-to-ship": (rows) => `Ready to ship · ${rows.length}`,
-    waiting: waitingLabel,
-    working: workingLabel,
-    finished: (rows) => finishedLabel(rows, true),
-  };
-  return Arr.flatMap(SECTIONS, ([section]) => {
-    const rows = Arr.filter(views, (view) => sectionOf(view) === section);
-    const always = section === "needs-you" || section === "working";
-    return rows.length === 0 && !always ? [] : textSection(label[section](rows), rows, under);
-  });
-}
-
-function textSection(
-  label: string,
-  views: ReadonlyArray<TaskView>,
-  under: { run: string; lines: ReadonlyArray<string> } | null,
-) {
-  const rows = Arr.flatMap(views, (view) => [
-    `  ${GLYPH_FOR[view.state]} ${view.name} · ${view.project} — ${shippingLabel(view)}${view.sentence}`,
-    ...(view.drift === null ? [] : [`    ↯ ${view.drift}`]),
-    ...(view.held === null ? [] : [`    ${view.held}`]),
-    ...(under !== null && under.run === view.run ? under.lines : []),
-  ]);
-  return ["", label, ...(rows.length === 0 ? ["  (nothing)"] : rows)];
-}

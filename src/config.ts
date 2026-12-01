@@ -10,15 +10,7 @@ import { permissionsAsWritten } from "./harness";
 import { byKey, latestEdits } from "./flock-settings";
 import { ensureLockDir, withLock } from "./lock";
 import { isNumber, isString } from "./schema";
-import {
-  FALLBACK_DEFAULTS,
-  isDensity,
-  isQuestionMode,
-  isScope,
-  parseShared,
-  SETTINGS,
-  WORKTREES_DIRECTORY,
-} from "./settings";
+import { FALLBACK_DEFAULTS, parseShared, SETTINGS, WORKTREES_DIRECTORY } from "./settings";
 import type { Defaults, SettingValue } from "./settings";
 import type { SharedSetting, SharedSettings } from "./board-model";
 import { isReachKey, REACH_SETTING, reachKey } from "./reach";
@@ -333,17 +325,10 @@ export const loadDefaults = Effect.fn("Config.loadDefaults")(function* (userDir:
     trust: raw.trust === "auto" || raw.trust === "never" ? raw.trust : FALLBACK_DEFAULTS.trust,
     // WARNING: kept as written, not coerced, since readers would otherwise hide it; validation names it.
     permissions: permissionsAsWritten(raw.permissions) ?? FALLBACK_DEFAULTS.permissions,
-    scope: isString(raw.scope) && isScope(raw.scope) ? raw.scope : FALLBACK_DEFAULTS.scope,
-    density:
-      isString(raw.density) && isDensity(raw.density) ? raw.density : FALLBACK_DEFAULTS.density,
     notifications: Option.getOrElse(
       Schema.decodeUnknownOption(Notifications)(raw.notifications),
       () => ({}),
     ),
-    questions:
-      isString(raw.questions) && isQuestionMode(raw.questions)
-        ? raw.questions
-        : FALLBACK_DEFAULTS.questions,
     // WARNING: only an explicit false turns it off; anything else leaves a human told what happened.
     proactive: raw.proactive !== false,
     gitlabHost:

@@ -8,9 +8,12 @@ import {
   Effect,
   Exit,
   Fiber,
+  FileSystem,
   Layer,
   Logger,
+  Option,
   Ref,
+  Schedule,
   Schema,
   flow,
   Result,
@@ -20,7 +23,6 @@ import * as McpSchema from "effect/ai/McpSchema";
 import * as McpServer from "effect/ai/McpServer";
 import manifest from "../package.json";
 import { currentEnv } from "./env";
-import { replacedOnDisk } from "./flows";
 import { shell } from "./mr";
 import { isJsonObject } from "./schema";
 import type { JsonObject } from "./schema";
@@ -142,3 +144,26 @@ export const rebuiltAnswer = (binary: string, cwd: string, name: string, input: 
       () => "Collie could not answer: the upgraded binary gave no answer. Reconnect with /mcp.",
     ),
   );
+
+// WARNING: an upgrade renames a new file over the old, so compare the inode, never the path.
+export const replacedOnDisk = (file: string, every: Duration.Input = "2 seconds") =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const inode = fs.stat(file).pipe(
+      Effect.map((info) => Option.getOrNull(info.ino)),
+      Effect.orElseSucceed(() => null),
+    );
+    const start = yield* inode;
+    if (start === null) {
+      return yield* Effect.succeed(Effect.never);
+    }
+    return yield* Effect.succeed(
+      inode.pipe(
+        Effect.repeat({
+          schedule: Schedule.spaced(every),
+          until: (now) => now !== null && now !== start,
+        }),
+        Effect.asVoid,
+      ),
+    );
+  });

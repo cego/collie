@@ -37,9 +37,6 @@ describe("Collie's settings", () => {
         "effort",
         "trust",
         "permissions",
-        "scope",
-        "questions",
-        "density",
         "gitlab_host",
         "max_iterations",
         "handoff_timeout_ms",
@@ -71,7 +68,7 @@ describe("Collie's settings", () => {
 
   test("parse what was typed into the value written", () => {
     expect(parseSetting("max_iterations", " 7 ")).toEqual({ value: 7 });
-    expect(parseSetting("scope", "all")).toEqual({ value: "all" });
+    expect(parseSetting("agent_sessions", "ticket")).toEqual({ value: "ticket" });
     expect(parseSetting("proactive", "false")).toEqual({ value: false });
     expect(parseSetting("notifications.run-done", "true")).toEqual({ value: true });
     expect(parseSetting("models.claude", "claude-x, claude-y,")).toEqual({
@@ -168,8 +165,8 @@ describe("Collie's settings", () => {
     expect(parseSetting("max_iterations", "five")).toEqual({
       refused: 'max_iterations has to be a whole number, not "five"',
     });
-    expect(parseSetting("scope", "everywhere")).toEqual({
-      refused: 'scope has to be one of local, all, not "everywhere"',
+    expect(parseSetting("agent_sessions", "everywhere")).toEqual({
+      refused: 'agent_sessions has to be one of run, ticket, round, not "everywhere"',
     });
     expect(parseSetting("gitlab_host", "not a host")).toHaveProperty("refused");
     expect(parseSetting("proactive", "maybe")).toHaveProperty("refused");
@@ -245,10 +242,9 @@ describe("Each setting explains itself", () => {
       "inline_plan",
       "agent_sessions",
     ],
-    Board: ["scope", "density", "board_quiet_ms", "run_model"],
+    Board: ["board_quiet_ms", "run_model"],
     Chat: ["flock_chat.proactive", "machine_rule", "standing_direction", "proactive"],
     Notifications: [
-      "questions",
       "slack.notification_channel",
       ...Arr.map(NOTIFICATION_KINDS, (kind) => `notifications.${kind}`),
     ],
@@ -273,7 +269,7 @@ describe("Each setting explains itself", () => {
     expect(new Set(descriptions).size).toBe(descriptions.length);
   });
 
-  test("saying what 0 or unset means, and whose board or chat it changes", () => {
+  test("saying what 0 or unset means, and whose chat it changes", () => {
     const said = (key: string) => settingOf(key)!.description;
     expect(said("quiet_ms")).toContain("double");
     expect(said("quiet_ms")).toContain("triple");
@@ -281,9 +277,6 @@ describe("Each setting explains itself", () => {
     expect(said("compact_at_tokens")).toContain("0 turns compaction off");
     expect(said("idle_close_ms")).toContain("0 never closes one");
     expect(said("effort")).toContain("Unset");
-    for (const key of ["scope", "density", "questions"]) {
-      expect(said(key)).toContain("TUI");
-    }
     expect(said("proactive")).toContain("Native chat");
     expect(said("proactive")).toContain("Flock chat");
   });

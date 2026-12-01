@@ -288,11 +288,6 @@ function unsettled(lines: ReadonlyArray<ProposalLine>, id: string) {
   return indices;
 }
 
-// WARNING: names no Run, so pendingFor would let these expire unseen.
-export function pendingHerdWide(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
-  return Arr.filter(unanswered(lines, nowMs), (line) => line.targets.length === 0);
-}
-
 export function pendingFor(lines: ReadonlyArray<ProposalLine>, run: string, nowMs: number) {
   return Arr.filter(unanswered(lines, nowMs), (line) =>
     Arr.some(line.targets, (target) => target.run === run),
@@ -659,4 +654,9 @@ export function admit(action: Action, ctx: AdmissionContext) {
     return "revision_moved";
   }
   return null;
+}
+
+// WARNING: names no Run, so pendingFor would let these expire unseen.
+export function pendingHerdWide(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
+  return Arr.filter(unanswered(lines, nowMs), (line) => line.targets.length === 0);
 }

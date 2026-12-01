@@ -8,12 +8,8 @@ import { Deferred, Effect, Fiber, FileSystem, Option, Schema, Stream } from "eff
 import { VerificationSchema } from "../src/verify-model";
 import type { PlatformServices } from "../src/platform";
 import { writeConfigValue } from "../src/config";
-import { currentEnv } from "../src/env";
-import { pickFlow } from "../src/flows";
-import type { FlowPrompts } from "../src/flows";
-import { Herdr } from "../src/herdr";
 import { HostUnavailable, connect } from "../src/host";
-import { refusal, runView, runViews } from "../src/lifecycle";
+import { refusal } from "../src/lifecycle";
 import { HostRefused } from "../src/board-model";
 import { MachineUnreachable } from "../src/peers-model";
 import { runDir } from "../src/engine";
@@ -544,55 +540,6 @@ export const register = (share: number) => {
           yield* stopHost(world.state);
         }),
       [...MODULE],
-    ));
-
-  const answering = (script: ReadonlyArray<string>) => {
-    const answers = [...script];
-    const asked: Array<string> = [];
-    const prompts: FlowPrompts = {
-      menu: (items, options) => {
-        asked.push(options.header);
-        const wanted = answers.shift();
-        return Effect.succeed(
-          Option.getOrUndefined(Arr.findFirst(items, (item) => item.id === wanted)) ?? null,
-        );
-      },
-      ask: (question) => {
-        asked.push(question);
-        return Effect.succeed(answers.shift() ?? null);
-      },
-    };
-    return { prompts, asked };
-  };
-
-  test("the picker offers a saved module and starts the same Run the command line would", () =>
-    proves("collie-lifecycle-picker-", (world) =>
-      Effect.gen(function* () {
-        const env = yield* currentEnv;
-        const { prompts, asked } = answering(["proof", "picked"]);
-        expect(yield* pickFlow(new Herdr(env), env, prompts)).toBe(0);
-        expect(Arr.some(asked, (question) => pipe_(question, Str.includes("Workflows")))).toBe(
-          true,
-        );
-        expect(asked.at(-1)).toBe("What do you want?");
-
-        const listed = yield* runViews(env, null);
-        expect(listed.runs).toHaveLength(1);
-        const runId = listed.runs[0]?.runId ?? "";
-        expect(listed.runs[0]).toMatchObject({
-          workflow: "proof",
-          project: world.project,
-          registration: "proof@1",
-          input: { note: "picked" },
-        });
-        expect(
-          yield* until(
-            () => runView(env, runId),
-            (view) => view !== null && "status" in view && view.status.status === "suspended",
-          ),
-        ).toMatchObject({ runId, workflow: "proof", input: { note: "picked" } });
-        yield* stopHost(world.state);
-      }),
     ));
 
   const waitingOn = (view: RunView | null) =>

@@ -130,8 +130,6 @@ export const GLYPH = { running: "⚙", waiting: "⚠", done: "✓", failed: "✗
 // WARNING: the dog is a tab identity matched against herdr's tab list, so it stays out of the status GLYPH.
 const COLLIE_GLYPH = "\u{1F415}";
 
-export const COLLIE_TAB = `${COLLIE_GLYPH} Collie`;
-
 export function displayName(name: string) {
   const [head, ...rest] = Str.split(name, " · ");
   const word = /^[a-z][a-z-]*$/.test(head)

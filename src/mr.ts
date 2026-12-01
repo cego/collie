@@ -10,7 +10,7 @@ import { isString } from "./schema";
 import { targetKind, workSourceOf } from "./strategies";
 import type { Settled } from "./strategies";
 import { mrId, mrPath, mrTarget, parseMrTarget, readMrRef } from "./board-model";
-import type { MrDetails, MrForge, MrRef } from "./board-model";
+import type { MrForge, MrRef } from "./board-model";
 import { FORGES, forgeOf, forgeOfHost } from "./forge/forge";
 import type { Forge } from "./forge/forge";
 import type { ForgeHttp } from "./forge/http";
@@ -346,18 +346,6 @@ export function autoMergingHere<R>(cwd: string, run: Runner<R>, gitlabHost?: str
     return found.open?.autoMerge === true ? found.open.url : null;
   });
   return returned;
-}
-
-export function sinceReview(details: MrDetails, reviewedAt: number) {
-  if (reviewedAt <= 0 || details.updatedAt <= 0) {
-    return "";
-  }
-  if (details.updatedAt <= reviewedAt) {
-    return "nothing has moved since this review";
-  }
-  const hours = Math.round((details.updatedAt - reviewedAt) / 3_600_000);
-  const when = hours < 1 ? "since" : `${hours}h after`;
-  return `changed ${when} this review — head ${details.headSha}`;
 }
 
 export function resolveAssignee<R>(

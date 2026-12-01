@@ -23,7 +23,7 @@ import { readEnv } from "../src/env";
 import type { JsonObject } from "../src/schema";
 import { answerRead, checkLines, TOOLS, toolNamed } from "../src/tools";
 import { herdLines } from "../src/toolkit";
-import { boardLines, buildBoard } from "../src/board";
+import { buildBoard } from "../src/board";
 import { Flow, SECTIONS, sortBoard, recordIn } from "../src/board-model";
 import { encodeVerifying, VERIFYING } from "../src/verify";
 import { RunRecords } from "../src/run-records";
@@ -596,11 +596,7 @@ test("chat and the text board list the sections in the board's one order", () =>
       Arr.filter(order, (title) => pipe_(line, Str.replace(/^## /, ""), Str.startsWith(title))),
     );
   expect(titled(Str.split(herdLines(views, 0), "\n"))).toEqual(order);
-  expect(titled(boardLines(views))).toEqual(order);
   expect(herdLines(views, 0)).toContain("Merge: Ready to release: mk/collie!65 is open.");
-  expect(Arr.join(boardLines(views), "\n")).toContain(
-    "Merge: Ready to release: mk/collie!65 is open.",
-  );
 });
 
 test("chat's board read names the card's Offers, their owners and refusals", () => {

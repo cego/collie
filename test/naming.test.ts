@@ -5,7 +5,6 @@ import { expect, test } from "bun:test";
 import {
   agentTabLabel,
   agentName,
-  COLLIE_TAB,
   disambiguate,
   displayName,
   evenRatio,
@@ -182,13 +181,6 @@ test("agent names stay herdr-legal and are never what a label shows", () => {
   const name = agentName("review-branch-b5571dc-head", "review", "claude-opus", 12);
   expect(name).toMatch(/^[a-z][a-z0-9_-]{0,31}$/);
   expect(stepLabel("review-x", "review", "claude-opus")).toBe("review-x/review/claude-opus");
-});
-
-test("the Collie tab's label survives its own helpers", () => {
-  expect(tabNameOf(COLLIE_TAB)).toBe("Collie");
-  // WARNING: without the u flag the emoji splits into surrogate halves and leaves a lone one in the name.
-  expect(Array.from(tabNameOf("🐕 Collie"))).toHaveLength(6);
-  expect(tabNameOf(tabLabel(GLYPH.running, "implement"))).toBe("Implement");
 });
 
 test("a task workspace is named for its project and what the task is", () => {

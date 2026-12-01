@@ -1,5 +1,4 @@
 import { Schema } from "effect";
-import * as Arr from "effect/Array";
 
 export const ArtefactDate = Schema.Struct({
   at: Schema.String,
@@ -77,34 +76,6 @@ export const ArtefactRegistered = Schema.Struct({
   item: Artefact,
   retained: Schema.Struct({ revision: Schema.Int, digest: Schema.String, size: Schema.Int }),
 });
-
-const dateLine = (date: Artefact["created"]) =>
-  date == null ? "unknown" : `${date.at} (${date.provenance})`;
-export const artefactLines = (run: string, item: Artefact) => {
-  const seen =
-    item.seen?.revision === item.revision ? "Seen" : item.seen === null ? "Unseen" : "Updated";
-  const held = item.digest === "" ? item.kind : `${item.mediaType} · ${item.size} bytes`;
-  const provider = item.provider;
-  const hosted =
-    provider === undefined
-      ? ""
-      : ` · ${provider.name} ${Arr.join(
-          Arr.filter([provider.namespace, provider.resource], (one) => one !== null),
-          "/",
-        )} version ${provider.version ?? "unknown"} (${provider.provenance})`;
-  const source =
-    item.sourceAvailability === "untracked"
-      ? "External updates not tracked"
-      : `${item.sourceAvailability} source`;
-  return [
-    `${item.title} · ${item.role} · ${held} · revision ${item.revision} · ${seen}`,
-    `Created: ${dateLine(item.created)} · Updated: ${dateLine(item.updated)} · Observed: ${item.observedAt}`,
-    `${source} · ${item.retainedAvailability} retained${hosted}`,
-    item.url !== undefined
-      ? `Open: ${item.url}`
-      : `collie run artefact read ${run} ${item.id} --revision ${item.revision}`,
-  ];
-};
 
 export const ArtefactKey = Schema.Struct({
   detectedAt: Schema.String,
