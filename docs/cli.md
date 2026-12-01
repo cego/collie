@@ -1122,7 +1122,9 @@ A park whose cause rechecks can resume automatically. The host checks for the na
 at the parked head, an answering forge, core listing its agents as a launch asks it to, a
 clean Collie checkout, a delivery that has settled, or, for `predecessor-not-quiet`, that
 nothing the agent a Fallback replaces left is still running, or, for `hand-over-stale`, that
-the checkout's head and plan revision held still since they were last read. `delivery-unsettled` is set when an
+the checkout's head and plan revision held still since they were last read, or, for
+`agent-not-ready`, that core lists its agents again; its resume sends the same delivery under
+the same id, which is the real probe, since only a send shows a terminal still starting. `delivery-unsettled` is set when an
 Output reminder is held behind an earlier copy of itself whose fate nobody knows: the host
 first settles that copy as sent where the agent's own submit record shows it landed, and
 checks once more after a poll, and only then parks. It never gets a Heal. Rechecks start
@@ -1169,9 +1171,9 @@ at a time on a Machine and none while it is Short of memory. No Heal starts for 
 a Decision, Hold or Stop, for a cause only a person can act on (`checkout-dirty-human`,
 `login-missing`, `branch-force-pushed`), for a park of a Heal, or with
 `collie settings set recovery.heal false`: those parks need you at once. Nor does one start
-for `ci-failed` or `herdr-unavailable` once their three resumes are spent: only the forge
-clears the one, and a Heal's own agent launches through core, so they need you with their
-tries.
+for `ci-failed`, `herdr-unavailable` or `agent-not-ready` once their three resumes are spent:
+only the forge clears the one, a Heal's own agent launches through core, and no agent can
+make a terminal settle, so they need you with their tries.
 
 When the Heal settles, the parked Run's facts judge it, never its Output: out of the park is
 `recovered` and raises one `run-healed`; still in it, or parked again for the same cause, is

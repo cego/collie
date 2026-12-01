@@ -67,6 +67,7 @@ import {
   runDir,
 } from "../src/engine";
 import { readStepLines } from "../src/steps";
+import { parkOf } from "../src/park-cause";
 import { readMetrics } from "../src/metrics";
 import { usageOf } from "../src/usage-ledger-model";
 import type { Source, UsageEntry } from "../src/usage-ledger-model";
@@ -3417,6 +3418,25 @@ export const register = (share: number) => {
   }
   const busyPane = (times = 0) => new BusyPane(times);
 
+  class StillStarting extends Herdr {
+    settled = false;
+    constructor() {
+      super(rig.pluginEnv());
+    }
+    override agentPrompt(target: string, text: string) {
+      return this.settled
+        ? super.agentPrompt(target, text)
+        : Effect.fail(
+            new HerdrError({
+              message: `${target} is still starting: its output has not settled`,
+              detail: "nothing was typed",
+              code: "unavailable",
+              answered: true,
+            }),
+          );
+    }
+  }
+
   class Refusing extends Herdr {
     private readonly left = new Map<string, number>();
     constructor(
@@ -3531,6 +3551,7 @@ export const register = (share: number) => {
         expect(why).toContain(promptPath("r1"));
         expect(why).toContain("collie run resume r1");
         expect(Arr.map(yield* steps("r1"), (one) => one.state)).toEqual(["failed"]);
+        expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("unknown");
 
         yield* core.report(agentFor("r1"), "idle");
         const result = yield* releasedInto("r1");
@@ -3538,6 +3559,38 @@ export const register = (share: number) => {
         expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.run")).toHaveLength(1);
         expect(Arr.map(yield* steps("r1"), (one) => one.state)).toEqual(["acknowledged"]);
         expect(yield* isSet(PARKED, "r1")).toBe(false);
+      }),
+    ));
+
+  test("a terminal still starting past the patience window parks agent-not-ready, and a resume once it settles sends the same delivery once", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([{ verdict: "clean", note: "settled" }]);
+        const starting = new StillStarting();
+        yield* interrupted("r1", suspended("r1"), {
+          herdr: starting,
+          patience: { firstMs: 10, maxMs: 20, forMs: 100 },
+        });
+
+        expect(yield* statusNow("r1")).toBe("suspended");
+        const cause = yield* controlOf(PARK_CAUSE, "r1");
+        expect(cause).toBe("agent-not-ready");
+        expect(parkOf("agent-not-ready").kind).toBe("rechecks");
+        expect(yield* controlOf(PARKED, "r1")).toMatch(
+          /unavailable held for \d+s over \d+ attempts/,
+        );
+        const parkedSteps = yield* steps("r1");
+        expect(Arr.map(parkedSteps, (one) => one.state)).toEqual(["failed"]);
+        expect(sent(yield* rig.calls(), "Your task for this step")).toBe(0);
+
+        starting.settled = true;
+        const result = yield* releasedInto("r1", { herdr: starting });
+        expect(result._tag === "Success" && result.success.note).toBe("settled");
+        expect(sent(yield* rig.calls(), "Your task for this step")).toBe(1);
+        const resumedSteps = yield* steps("r1");
+        expect(Arr.map(resumedSteps, (one) => [one.id, one.state])).toEqual([
+          [parkedSteps[0]!.id, "acknowledged"],
+        ]);
       }),
     ));
 

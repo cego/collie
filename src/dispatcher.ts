@@ -174,6 +174,7 @@ export type SubmitOutcome =
       readonly reason: Refusal;
       readonly detail: string;
       readonly held?: string;
+      readonly code?: string;
     };
 
 export interface Channel {
@@ -464,7 +465,7 @@ const send = Effect.fn("Dispatcher.send")(function* (
   const gaveUp = `${code} held for ${took(held)} over ${attempts} attempts`;
   yield* deps.log(`not sent to ${entry.agent}: ${gaveUp}; gave up`);
   yield* appendLine({ ...coded, at: settledAt, state: "failed", note: gaveUp });
-  return refuse(id, "exhausted", gaveUp);
+  return { ...refuse(id, "exhausted", gaveUp), code };
 });
 
 export interface Patience {
