@@ -84,6 +84,7 @@ export const DeliverySchema = Schema.Struct({
   note: Schema.optionalKey(Schema.String),
   workflowNotice: Schema.optionalKey(Schema.String),
   human: Schema.optionalKey(HumanDoorSchema),
+  handed_at: Schema.optionalKey(Schema.String),
 });
 export type Delivery = Schema.Schema.Type<typeof DeliverySchema>;
 

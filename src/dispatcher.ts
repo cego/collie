@@ -408,15 +408,15 @@ const send = Effect.fn("Dispatcher.send")(function* (
       held: inFlight.state,
     };
   }
+  const reserved: Delivery = draft.note === undefined ? line : { ...line, note: draft.note };
+  yield* appendLine(reserved);
+
   const asking =
     draft.cause.kind === "step" || draft.cause.kind === "repair"
       ? yield* deps.asking?.(entry.agent) ?? Effect.succeed(null)
       : null;
-  // WARNING: stamped last, so a stop the harness logs after it was logged after Collie handed the prompt on.
-  const handing = { ...line, at: yield* nowIso };
-  const reserved: Delivery = draft.note === undefined ? handing : { ...handing, note: draft.note };
-  yield* appendLine(reserved);
-
+  // WARNING: taken after every write and check, so a stop logged after it was logged after core was handed the prompt.
+  const handedAt = yield* nowIso;
   const sent =
     asking === null
       ? yield* deps.herdr.agentPrompt(entry.agent, marked(text, id)).pipe(Effect.result)
@@ -426,7 +426,7 @@ const send = Effect.fn("Dispatcher.send")(function* (
   const settledAt = yield* nowIso;
   if (Result.isSuccess(sent)) {
     // WARNING: submitted either way; what herdr could not vouch for is kept as a note, never rounded up to a delivery seen taken.
-    const line = { ...reserved, at: settledAt, state: "submitted" as const };
+    const line = { ...reserved, at: settledAt, state: "submitted" as const, handed_at: handedAt };
     yield* appendLine(
       sent.success === "observed"
         ? line

@@ -376,7 +376,7 @@ const ledgerLines = Effect.fn("test.ledgerLines")(function* () {
 const prompted = (calls: ReadonlyArray<string>) =>
   Arr.filter(calls, (call) => pipe_(call, Str.startsWith("agentPrompt"))).length;
 
-test("a reservation is stamped after every check before its prompt goes to herdr", () =>
+test("a sent delivery records when its prompt was handed to herdr, after every write and check", () =>
   runEffect(
     Effect.gen(function* () {
       let handed = 0;
@@ -387,8 +387,11 @@ test("a reservation is stamped after every check before its prompt goes to herdr
       });
       const slowAsking = { ...h.deps, asking: () => Effect.as(Effect.sleep("200 millis"), null) };
       expect((yield* submitPatiently(slowAsking, entry, "hello", draft, quick)).ok).toBe(true);
-      const reserved = Arr.findFirst(yield* ledgerLines(), (line) => line.state === "reserved");
-      const ahead = Option.map(reserved, (line) => handed - epochMs(line.at));
+      const submitted = Arr.findFirst(yield* ledgerLines(), (line) => line.state === "submitted");
+      const ahead = Option.map(
+        Option.flatMapNullishOr(submitted, (line) => line.handed_at),
+        (at) => handed - epochMs(at),
+      );
       expect(Option.getOrThrow(ahead)).toBeLessThan(100);
     }),
   ));

@@ -3852,7 +3852,9 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           if (line.state === "reserved") {
             handedAt.set(line.id, epochMs(line.at));
           } else if (SENT_STATES.has(line.state)) {
-            firstSent = Math.min(firstSent, handedAt.get(line.id) ?? epochMs(line.at));
+            const handed =
+              line.handed_at === undefined ? handedAt.get(line.id) : epochMs(line.handed_at);
+            firstSent = Math.min(firstSent, handed ?? epochMs(line.at));
           }
         }
         return { sentAt: firstSent, already: firstSent < asked };
