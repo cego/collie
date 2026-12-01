@@ -117,8 +117,8 @@ const tokens = new Map<string, { readonly active: boolean }>();
 const reloaded: Array<() => void> = [];
 const runtime = new Map<string, string>();
 const startup = async (threadId: string) => {
-  for (const [name, given] of Rec.toEntries(servers)) {
-    if (name === server || !Str.isString(given.url)) {
+  for (const name of Rec.keys(servers)) {
+    if (name === server) {
       continue;
     }
     try {
@@ -467,8 +467,8 @@ for await (const chunk of Bun.stdin.stream()) {
         configure(params);
         threads[id] = loaded;
         await save();
-        await startup(id);
         answer({ thread: { id } });
+        void startup(id);
         break;
       }
       case "thread/resume": {
@@ -485,8 +485,8 @@ for await (const chunk of Bun.stdin.stream()) {
         }
         loaded = known;
         configure(params);
-        await startup(known.id);
         answer({ thread: { id: known.id } });
+        void startup(known.id);
         break;
       }
       case "turn/start": {
@@ -540,6 +540,10 @@ for await (const chunk of Bun.stdin.stream()) {
         break;
       }
       case "mcpServerStatus/list":
+        if (childEnv().FAKE_CODEX_STATUS_FAILS === "1") {
+          send({ id: message.id!, error: { code: -32_603, message: "status unavailable" } });
+          break;
+        }
         answer({
           data: Arr.map(
             Arr.filter(

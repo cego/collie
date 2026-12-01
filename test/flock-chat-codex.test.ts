@@ -651,23 +651,35 @@ test.each([
     ),
 );
 
-test("A server the human gave that fails to connect otherwise is reported with Codex's error and where its entry is; one Codex has of its own is not", () =>
-  withCodex(
-    (driver) =>
-      Effect.gen(function* () {
-        const session = yield* driver.open("codex-unreachable", "default", null);
-        yield* Effect.addFinalizer(() => session.close);
-        yield* session.offer("inspect");
-        const note = noteOf(inspected(yield* turn(session)));
-        expect(note).toMatch(
-          /gone: could not connect: handshaking with MCP server failed: .+\.claude\.json/,
-        );
-        expect(note).not.toContain("broken");
-        yield* session.offer("inspect");
-        expect(noteOf(inspected(yield* turn(session)))).not.toContain("gone");
-      }),
-    {
-      codexConfig: () => `[mcp_servers.broken]\nurl = "http://127.0.0.1:2/mcp"\n`,
-      servers: () => ({ gone: { type: "http", url: "http://127.0.0.1:1/mcp" } }),
-    },
-  ));
+test.each([
+  ["", undefined],
+  [", even when Codex cannot say whether it needs sign-in", "1"],
+])(
+  "A server the human gave that fails to connect otherwise is reported with Codex's error and where its entry is%s; one Codex has of its own is not",
+  (_, statusFails) =>
+    withCodex(
+      (driver) =>
+        Effect.gen(function* () {
+          if (statusFails !== undefined) {
+            Bun.env.FAKE_CODEX_STATUS_FAILS = statusFails;
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => delete Bun.env.FAKE_CODEX_STATUS_FAILS),
+            );
+          }
+          const session = yield* driver.open("codex-unreachable", "default", null);
+          yield* Effect.addFinalizer(() => session.close);
+          yield* session.offer("inspect");
+          const note = noteOf(inspected(yield* turn(session)));
+          expect(note).toMatch(
+            /gone: could not connect: handshaking with MCP server failed: .+\.claude\.json/,
+          );
+          expect(note).not.toContain("broken");
+          yield* session.offer("inspect");
+          expect(noteOf(inspected(yield* turn(session)))).not.toContain("gone");
+        }),
+      {
+        codexConfig: () => `[mcp_servers.broken]\nurl = "http://127.0.0.1:2/mcp"\n`,
+        servers: () => ({ gone: { type: "http", url: "http://127.0.0.1:1/mcp" } }),
+      },
+    ),
+);
