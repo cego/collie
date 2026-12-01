@@ -1643,11 +1643,9 @@ export const register = (share: number) => {
         expect(refused).toMatchObject({ cleared: false, error: true });
         expect(refused.note).toContain("gone.git");
         yield* git("remote", "set-url", "origin", origin);
-        expect(yield* recheck).toEqual({
-          cleared: false,
-          note: "origin does not list master",
-          error: false,
-        });
+        expect(yield* recheck).toMatchObject({ cleared: false, error: true });
+        yield* git("push", "-q", "origin", "master:release/master");
+        expect(yield* recheck).toMatchObject({ cleared: false, error: true });
         yield* git("push", "-q", "origin", "master");
         expect(yield* recheck).toEqual({
           cleared: true,

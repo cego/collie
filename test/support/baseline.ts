@@ -8163,7 +8163,7 @@ scenario(
 scenario("a default branch that cannot be fetched parks the Run before any review", () =>
   runEffect(
     Effect.gen(function* () {
-      const { git } = yield* withOrigin();
+      const { git, moveMaster } = yield* withOrigin();
       const { log } = yield* builtUntilParked(
         "r-unfetched",
         ["01-first.md"],
@@ -8182,6 +8182,37 @@ scenario("a default branch that cannot be fetched parks the Run before any revie
       expect(log).toContain("not integrated: could not fetch master from origin");
       expect(yield* parkedCause("r-unfetched")).toBe("remote-unavailable");
       expect(yield* prompts()).not.toContainEqual(expect.stringContaining("review-1"));
+      expect(yield* parkRecheck("r-unfetched", "", rig.projectDir)).toMatchObject({
+        cleared: false,
+        error: true,
+      });
+
+      yield* git(rig.projectDir, "remote", "set-url", "origin", `${rig.root}/origin.git`);
+      const moved = yield* moveMaster("upstream.txt", "theirs\n");
+      expect(yield* parkRecheck("r-unfetched", "", rig.projectDir)).toMatchObject({
+        cleared: true,
+      });
+      yield* rig.queueOutputs([CLEAN_SYNTHESIS]);
+      yield* session(
+        Effect.gen(function* () {
+          const made = yield* loaded(shipped("implement"), "r-unfetched");
+          const engine = yield* WorkflowEngine.WorkflowEngine;
+          const plan = yield* planOf([{ file: "01-first.md", title: "01-first", checks: "unit" }]);
+          const payload = { runId: "r-unfetched", input: { plan, ...FINISH } };
+          yield* Effect.gen(function* () {
+            yield* engine.resume(made.workflow, yield* made.workflow.executionId(payload));
+            yield* made.workflow.execute(payload, { discard: true });
+            yield* until(
+              () => wasAsked("r-unfetched", "review-1"),
+              (was) => was,
+            );
+          }).pipe(Effect.provide(made.layer));
+        }),
+      );
+
+      expect(yield* parkedWhy("r-unfetched")).toBe("");
+      yield* git(rig.projectDir, "merge-base", "--is-ancestor", moved, "HEAD");
+      expect(yield* asked("r-unfetched", "review-1")).toContain(`${moved}...HEAD`);
     }),
   ),
 );

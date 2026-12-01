@@ -367,12 +367,9 @@ export const recheckPark = (
         }
         const listed = yield* shell(
           "git",
-          ["ls-remote", "--exit-code", "origin", branch],
+          ["ls-remote", "--exit-code", "origin", `refs/heads/${branch}`],
           view.cwd,
         );
-        if (listed.code === 2) {
-          return reply(false, `origin does not list ${branch}`);
-        }
         return listed.code === 0
           ? reply(true, `origin lists ${branch}`)
           : reply(false, whatItSaid(listed), true);
