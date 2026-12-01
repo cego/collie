@@ -3843,16 +3843,18 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           ledger,
           (line) => "cause" in line && line.cause.kind === "repair" && line.cause.ref === ref,
         );
-        const delivered = new Set(
-          Arr.flatMap(ours, (line) =>
-            "cause" in line && SENT_STATES.has(line.state) ? [line.id] : [],
-          ),
-        );
-        const firstSent = Arr.reduce(ours, yield* Clock.currentTimeMillis, (earliest, line) =>
-          "cause" in line && delivered.has(line.id) && epochMs(line.at) < earliest
-            ? epochMs(line.at)
-            : earliest,
-        );
+        const handedAt = new Map<string, number>();
+        let firstSent = yield* Clock.currentTimeMillis;
+        for (const line of ours) {
+          if (!("cause" in line)) {
+            continue;
+          }
+          if (line.state === "reserved") {
+            handedAt.set(line.id, epochMs(line.at));
+          } else if (SENT_STATES.has(line.state)) {
+            firstSent = Math.min(firstSent, handedAt.get(line.id) ?? epochMs(line.at));
+          }
+        }
         return { sentAt: firstSent, already: firstSent < asked };
       }).pipe(Effect.catch((cause) => Effect.succeed({ refused: reason(cause) }))),
     );

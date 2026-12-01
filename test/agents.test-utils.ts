@@ -4645,6 +4645,37 @@ export const register = (share: number) => {
       }),
     ));
 
+  test("a stop logged while core refuses the carry-on, before the attempt core takes, does not park the Run", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([null]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* until(prompted("Your task for this step"));
+            core.refuse("terminal.send", "blocked", "the agent is blocked");
+            yield* stopsOnError(agentFor("r1"), EXPIRED);
+            yield* until(
+              deliveredTo(dir, "r1").pipe(
+                Effect.orDie,
+                Effect.map((found) =>
+                  Arr.some(found, (one) => one.cause.kind === "repair" && one.state === "deferred"),
+                ),
+              ),
+            );
+            yield* spend(1000);
+            yield* stopsOnError(agentFor("r1"), FILTERED);
+            yield* spend(1000);
+            core.restore("terminal.send");
+            yield* until(prompted(CARRY_ON));
+            yield* spend(5000);
+            expect(yield* halts("r1")).toEqual([]);
+          }),
+          piOver,
+        );
+      }),
+    ));
+
   test("a carry-on sent no later than the stop's own timestamp does not park the Run on that stop", () =>
     runEffect(
       Effect.gen(function* () {

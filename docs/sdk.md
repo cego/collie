@@ -397,7 +397,7 @@ const verdict =
 - **A turn its harness ends on an error it will not retry is told once to carry on.** When
   the harness reports that it stopped the turn (a content-filter refusal, an expired login, an
   API error it gives up on), Collie sends the agent one carry-on naming that error, and keeps
-  collecting. Only a stop logged once the carry-on was handed to core, even before core answers, parks the Run as `output-absent`, quoting the
+  collecting. Only a stop logged once core was handed the carry-on attempt it took, even before core answers, parks the Run as `output-absent`, quoting the
   harness; a carry-on that cannot be delivered parks it at once. A turn that ended on such a
   stop gets no Output reminder once the stop is logged, including while its carry-on waits to
   be sent; a stop the harness logs more than three polls after core shows the turn idle can
