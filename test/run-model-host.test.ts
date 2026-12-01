@@ -2,7 +2,7 @@ import { recordsAt } from "./support/records";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, Option, Result, Schema, Stream, flow } from "effect";
+import { Effect, FileSystem, Option, Result, Schema, Stream, flow } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import type { TaskView } from "../src/board-model";
 import { buildBoard } from "../src/board";
@@ -26,6 +26,7 @@ const encodeJson = flow(
 );
 
 const MERGED = "mr:gitlab.example.com/mk/project!7";
+const UNKNOWN = "mr:gitlab.example.com/mk/project!8";
 
 const comparable = (view: TaskView) => {
   const { revision: _, age: __, ...rest } = view;
@@ -76,9 +77,34 @@ test("each change made outside the host reaches the board once the host is told 
             Effect.map(({ runId }) => runId),
             Effect.orDie,
           );
+        const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+          exec(["git", "-C", cwd, "-c", "user.email=t@t", "-c", "user.name=t", ...args]);
+        yield* git(world.project, "symbolic-ref", "HEAD", "refs/heads/master");
+        yield* (yield* FileSystem.FileSystem).makeDirectory(`${world.project}/.collie`);
+        yield* (yield* FileSystem.FileSystem).writeFileString(
+          `${world.project}/.collie/verify.json`,
+          encodeJson([{ name: "test", executable: "/usr/bin/true", argv: [], cwd: "worktree" }]),
+        );
+        yield* git(world.project, "add", ".collie/verify.json");
+        yield* git(world.project, "commit", "-q", "-m", "one");
+        yield* git(world.project, "update-ref", "refs/remotes/origin/master", "HEAD");
+        yield* git(
+          world.project,
+          "remote",
+          "add",
+          "origin",
+          "git@gitlab.example.com:mk/project.git",
+        );
         const files = yield* start(["plain", "--input", "note=files"]);
         const store = yield* start(["plain", "--input", "note=store"]);
         const merged = yield* start(["targeted", "--input", `target=${MERGED}`]);
+        const branched = yield* start([
+          "checks-branch",
+          "--input",
+          "work=ship",
+          "--input",
+          `mr=${UNKNOWN}`,
+        ]);
         const agent = yield* start([
           "agent",
           "--input",
@@ -197,7 +223,31 @@ test("each change made outside the host reaches the board once the host is told 
         });
         yield* equalsDisk;
 
+        const shipped = factsOfView(
+          env.stateDir,
+          Option.getOrThrow(
+            Arr.findFirst(
+              yield* client.runs({ task: null }).pipe(Effect.orDie),
+              (view) => view.runId === branched,
+            ),
+          ),
+        );
+        expect(shipped.branch).not.toBeNull();
+        yield* arrival(0, (tasks) => {
+          const card = cardOf(tasks, branched);
+          return card._tag === "Some" && card.value.checks?.state === "passed";
+        });
         let mark = seen.length;
+        yield* git(shipped.cwd, "commit", "-q", "--allow-empty", "-m", "two");
+        // WARNING: an agent's turn ending tells the host, which has the git syncer read its branch.
+        yield* told(`${world.state}/runs/${branched}`);
+        yield* arrival(mark, (tasks) => {
+          const card = cardOf(tasks, branched);
+          return card._tag === "Some" && card.value.checks?.state === "unchecked";
+        });
+        yield* equalsDisk;
+
+        mark = seen.length;
         for (const one of yield* new Herdr(env).agentList().pipe(Effect.orDie)) {
           yield* core.report(one.name, "blocked");
         }
@@ -235,5 +285,11 @@ test("each change made outside the host reaches the board once the host is told 
         yield* arrival(mark, changed);
         yield* equalsDisk;
       }).pipe(Effect.provide(recordsAt(world.state))),
-    ["plain.workflow.ts", "targeted.workflow.ts", "agent.workflow.ts", "notes.md"],
+    [
+      "plain.workflow.ts",
+      "targeted.workflow.ts",
+      "agent.workflow.ts",
+      "checks-branch.workflow.ts",
+      "notes.md",
+    ],
   ));

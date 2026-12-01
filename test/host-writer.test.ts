@@ -1,13 +1,13 @@
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Context, Effect, FileSystem, Layer } from "effect";
+import { Context, Effect, Fiber, FileSystem, Layer } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { Herdr } from "../src/herdr";
 import { agentsLayer } from "../src/agents";
-import { CheckProcesses } from "../src/check-processes";
-import { evidenceDir, foundationLayer, Registry, registryLayer } from "../src/engine";
+import { runningChecks } from "../src/check-processes";
+import { evidenceDir, Registry, registryLayer } from "../src/engine";
 import type { KeptViews } from "../src/engine";
-import { hostChecks, writerLayer } from "../src/host";
+import { hostChecks, hostFoundation, writerLayer } from "../src/host";
 import { RunModel, runModelLayer } from "../src/run-model";
 import { Host } from "../src/sdk";
 import { Store } from "../src/store";
@@ -56,88 +56,107 @@ const dataVersion = (writer: Context.Context<SqlClient.SqlClient>) =>
     Effect.orDie,
   );
 
-test("a check run through the host commits only on the writer and moves only its own Run's kept view", () =>
+test("a check's writes through the host commit only on the writer, each naming its own Run, and move only that Run's kept view at its start and its end", () =>
   runEffect(
     Effect.gen(function* () {
       const model = yield* RunModel;
-      const named: Array<string> = [];
+      const named: Array<ReadonlyArray<string>> = [];
       const told = (runs: ReadonlyArray<string>) => {
-        named.push(...runs);
+        named.push(runs);
         model.wrote(runs);
       };
+      const writer = yield* Layer.build(writerLayer(dir()));
+      const checks = yield* hostChecks(
+        { dir: dir(), installation: "installation", sweep: false },
+        writer,
+        told,
+      );
       yield* Effect.gen(function* () {
-        const writer = yield* Layer.build(writerLayer(dir()));
-        const checks = yield* hostChecks({
-          dir: dir(),
-          installation: "installation",
-          sweep: false,
-        }).pipe(Effect.provideContext(writer));
-        yield* Effect.gen(function* () {
-          const registry = yield* Registry;
-          const store = yield* Store;
-          const quiet = yield* registry.load(`${fixtures}/quiet.workflow.ts`);
-          const runs = yield* Effect.forEach(["checked", "other"], (request) =>
-            registry.start({
-              generation: quiet,
-              request,
-              project: rig.projectDir,
-              input: {},
-              text: {},
-              task: null,
-            }),
-          );
-          const [checked, other] = Arr.map(runs, (one) => one.runId);
-          yield* updateApproved(evidenceDir(dir(), checked!), () => [
-            { name: "unit", executable: "/usr/bin/true", argv: [], cwd: "." },
-          ]);
-          const kept: KeptViews = { revision: model.factsAt, views: new Map() };
-          const viewed = () => registry.views(null, model.reading, kept);
-          yield* until(
-            viewed,
-            (views) =>
-              views.length === 2 && Arr.every(views, (view) => view.status.status === "complete"),
-          );
-          const before = new Map(Arr.map(yield* viewed(), (view) => [view.runId, view] as const));
-          const version = yield* dataVersion(writer);
-          named.length = 0;
+        const registry = yield* Registry;
+        const store = yield* Store;
+        const quiet = yield* registry.load(`${fixtures}/quiet.workflow.ts`);
+        const runs = yield* Effect.forEach(["checked", "other"], (request) =>
+          registry.start({
+            generation: quiet,
+            request,
+            project: rig.projectDir,
+            input: {},
+            text: {},
+            task: null,
+          }),
+        );
+        const [checked, other] = Arr.map(runs, (one) => one.runId);
+        const held = `${rig.root}/held`;
+        yield* exec(["mkfifo", held]);
+        yield* updateApproved(evidenceDir(dir(), checked!), () => [
+          { name: "unit", executable: "/bin/sh", argv: ["-c", 'read line < "$0"', held], cwd: "." },
+        ]);
+        const kept: KeptViews = { revision: model.factsAt, views: new Map() };
+        const viewed = () =>
+          registry
+            .views(null, model.reading, kept)
+            .pipe(
+              Effect.map((views) => new Map(Arr.map(views, (view) => [view.runId, view] as const))),
+            );
+        yield* until(
+          viewed,
+          (views) =>
+            views.size === 2 &&
+            Arr.every([...views.values()], (view) => view.status.status === "complete"),
+        );
+        const before = yield* viewed();
+        const version = yield* dataVersion(writer);
+        named.length = 0;
 
-          yield* (yield* Host)
-            .verify({ runId: checked!, name: "unit", cwd: rig.projectDir })
-            .pipe(Effect.orDie);
-          // WARNING: longer than any poll a second connection's commit could wake.
-          yield* Effect.sleep("1 second");
+        const verifying = yield* (yield* Host)
+          .verify({ runId: checked!, name: "unit", cwd: rig.projectDir })
+          .pipe(Effect.orDie, Effect.forkScoped);
+        yield* until(
+          () => runningChecks,
+          (rows) => Arr.some(rows, (row) => row.run === checked),
+        );
+        const running = yield* viewed();
+        expect(running.get(other!)).toBe(before.get(other!));
+        expect(running.get(checked!)).not.toBe(before.get(checked!));
 
-          const after = new Map(Arr.map(yield* viewed(), (view) => [view.runId, view] as const));
-          expect(yield* dataVersion(writer)).toBe(version);
-          expect([...new Set(named)]).toEqual([checked!]);
-          expect(after.get(other!)).toBe(before.get(other!));
-          expect(after.get(checked!)).not.toBe(before.get(checked!));
-          expect(yield* store.run(other!)).not.toBeNull();
-        }).pipe(
-          Effect.provide(
-            registryLayer(dir(), {
-              placing: { herdr: new Herdr(env()), env: env() },
-              keep: { revision: model.factsAt, reading: model.reading },
-            }).pipe(
-              Layer.provideMerge(
-                agentsLayer({
-                  dir: dir(),
-                  env: env(),
-                  herdr: new Herdr(env()),
-                  harness: "claude",
-                  model: "opus",
-                  permissions: "auto",
-                  compactAtTokens: 0,
-                  pollMs: 20,
-                  collectMs: 60_000,
-                }),
-              ),
-              Layer.provideMerge(foundationLayer({ dir: dir(), userDir: rig.userDir, writer })),
-              Layer.provideMerge(Layer.succeed(CheckProcesses, checks)),
+        yield* exec(["sh", "-c", 'echo go > "$0"', held]);
+        yield* Fiber.join(verifying);
+        // WARNING: longer than any poll a second connection's commit could wake.
+        yield* Effect.sleep("1 second");
+        const ended = yield* viewed();
+        expect(ended.get(other!)).toBe(before.get(other!));
+        expect(ended.get(checked!)).not.toBe(running.get(checked!));
+
+        expect(yield* dataVersion(writer)).toBe(version);
+        expect(named.length).toBeGreaterThan(0);
+        expect(named).toEqual(Arr.map(named, () => [checked!]));
+        expect(yield* store.run(other!)).not.toBeNull();
+      }).pipe(
+        Effect.provide(
+          registryLayer(dir(), {
+            placing: { herdr: new Herdr(env()), env: env() },
+            keep: { revision: model.factsAt, reading: model.reading },
+          }).pipe(
+            Layer.provideMerge(
+              agentsLayer({
+                dir: dir(),
+                env: env(),
+                herdr: new Herdr(env()),
+                harness: "claude",
+                model: "opus",
+                permissions: "auto",
+                compactAtTokens: 0,
+                pollMs: 20,
+                collectMs: 60_000,
+              }),
+            ),
+            Layer.provideMerge(
+              hostFoundation({ dir: dir(), userDir: rig.userDir }, writer, checks),
             ),
           ),
-          Effect.provideContext(writer),
-        );
-      }).pipe(Effect.provideService(StoreWrites, told));
+        ),
+        Effect.provideContext(writer),
+        Effect.provideService(StoreWrites, told),
+      );
     }).pipe(Effect.provide(runModelLayer(dir(), "installation")), Effect.scoped),
   ));

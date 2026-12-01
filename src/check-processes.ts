@@ -185,11 +185,12 @@ const removeRecord = (
   fs: FileSystem.FileSystem,
   records: RunRecordsApi,
   stateDir: string,
-  id: string,
+  record: { readonly id: string; readonly run: string },
 ) => {
+  const { id } = record;
   const outputs = outputsOf(stateDir, id);
   return Effect.andThen(
-    records.setControl(RUNNING_CHECK, "", null, id),
+    records.setControl(RUNNING_CHECK, "", null, id, record.run),
     Effect.forEach(
       [finishingPath(stateDir, id), outputs.stdout, outputs.stderr, outputs.pid, outputs.exit],
       (path) => fs.remove(path, { force: true }).pipe(Effect.ignore),
@@ -600,15 +601,15 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
   const host = { pid: process.pid, started: (yield* startedOf(process.pid)) ?? "" };
 
   const untrack = (id: string) => Effect.sync(() => collecting.delete(id));
-  const forget = (id: string) =>
-    removeRecord(fs, records, dir, id).pipe(Effect.andThen(untrack(id)));
+  const forget = (record: CheckRecord) =>
+    removeRecord(fs, records, dir, record).pipe(Effect.andThen(untrack(record.id)));
   const endOwn = (entry: Collecting) =>
     Effect.suspend(() =>
       entry.handed
         ? Effect.void
         : endCheck(entry.record, installation, kill).pipe(
             // WARNING: where /proc cannot be read the record is the only proof, so it stays until the check is gone.
-            Effect.flatMap((gone) => (gone ? forget(entry.record.id) : Effect.void)),
+            Effect.flatMap((gone) => (gone ? forget(entry.record) : Effect.void)),
             Effect.ensuring(untrack(entry.record.id)),
             Effect.ignore,
           ),
@@ -691,7 +692,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           ? "ended"
           : "still running";
       if (outcome !== "still running") {
-        yield* removeRecord(fs, records, dir, leftover.id);
+        yield* removeRecord(fs, records, dir, leftover);
       }
       const line = saidOf(leftover, outcome);
       yield* Effect.logInfo(line);
@@ -842,14 +843,14 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
             collecting.set(id, entry);
             return { handle, record, entry };
           }).pipe(
-            Effect.onError(() => removeRecord(fs, records, dir, id)),
+            Effect.onError(() => removeRecord(fs, records, dir, { id, run: check.run })),
             Effect.ensuring(Effect.sync(() => spawning.delete(id))),
           );
           yield* Effect.addFinalizer(() => endOwn(entry));
           if (entry.ended) {
             yield* signalAll([id], killing ? "SIGKILL" : "SIGTERM");
           }
-          yield* records.setControl(RUNNING_CHECK, "", encodeCheckRecord(record), id);
+          yield* records.setControl(RUNNING_CHECK, "", encodeCheckRecord(record), id, record.run);
           return { handle, entry };
         }),
       );
@@ -1026,7 +1027,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
       for (const entry of own()) {
         const proved = yield* provedIn(entry.record, marked);
         if (isGone(proved)) {
-          yield* forget(entry.record.id);
+          yield* forget(entry.record);
         } else {
           yield* signal(proved, "SIGKILL", kill);
         }
@@ -1062,7 +1063,13 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           continue;
         }
         const taken: CheckRecord = { ...record, host };
-        yield* records.setControl(RUNNING_CHECK, "", encodeCheckRecord(taken), record.id);
+        yield* records.setControl(
+          RUNNING_CHECK,
+          "",
+          encodeCheckRecord(taken),
+          record.id,
+          record.run,
+        );
         const entry: Collecting = {
           check: checkOfRecord(record),
           record: taken,

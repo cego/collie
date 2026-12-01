@@ -4801,13 +4801,26 @@ export const writerLayer = (dir: string) =>
     Layer.provideMerge(Reactivity.layer),
   );
 
-export const hostChecks = (options: Parameters<typeof hostCheckProcesses>[0]) =>
+export const hostChecks = (
+  options: Parameters<typeof hostCheckProcesses>[0],
+  writer: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>,
+  told: StoreWrites["Service"],
+) =>
   Effect.gen(function* () {
     const records = yield* Layer.build(runRecordsLayer);
     const checks = yield* hostCheckProcesses(options).pipe(Effect.provideContext(records));
     yield* endCiWaits.pipe(Effect.provideContext(records));
     return checks;
-  });
+  }).pipe(Effect.provideContext(writer), Effect.provideService(StoreWrites, told));
+
+export const hostFoundation = (
+  options: Omit<Parameters<typeof foundationLayer>[0], "writer">,
+  writer: Context.Context<SqlClient.SqlClient | Reactivity.Reactivity>,
+  checks: CheckProcessesApi,
+) =>
+  foundationLayer({ ...options, writer }).pipe(
+    Layer.provideMerge(Layer.succeed(CheckProcesses, checks)),
+  );
 
 // WARNING: Losing the lock is not a failure: a host is already here, which is what the caller wanted.
 export const serve: (
@@ -4858,21 +4871,19 @@ export const serve: (
         const model = modelled
           ? yield* Layer.build(runModelLayer(dir, installation, door.link(counter, epoch)))
           : undefined;
-        const checks = yield* hostChecks({
-          dir,
-          installation,
-          onRun: onLeftoversRun(dir),
-          sweep: false,
-          supervisor: yield* hostCommand,
-          // WARNING: Only a host of the build it was handed to takes the checks over.
-          ...(Option.isSome(handedOver) &&
-            handedOver.value.build === BUILD && { handedOver: handedOver.value }),
-        }).pipe(
-          Effect.provideContext(writer),
-          Effect.provideService(
-            StoreWrites,
-            model === undefined ? () => undefined : Context.get(model, StoreWrites),
-          ),
+        const checks = yield* hostChecks(
+          {
+            dir,
+            installation,
+            onRun: onLeftoversRun(dir),
+            sweep: false,
+            supervisor: yield* hostCommand,
+            // WARNING: Only a host of the build it was handed to takes the checks over.
+            ...(Option.isSome(handedOver) &&
+              handedOver.value.build === BUILD && { handedOver: handedOver.value }),
+          },
+          writer,
+          model === undefined ? () => undefined : Context.get(model, StoreWrites),
         );
         const sweep = fresh
           ? Effect.void
@@ -5292,16 +5303,19 @@ const own = (
             Layer.provide(
               (yield* configuredAgents(dir, usage.readings, catalogue)).pipe(
                 Layer.provideMerge(
-                  foundationLayer({
-                    dir,
-                    userDir: env.userDir,
-                    toast: (title, body, sound, runId) =>
-                      PubSub.publish(toasted, { runId, title, body, sound }).pipe(Effect.asVoid),
-                    herd: { socketPath: herdSocket, pluginRoot: env.pluginRoot },
-                    readings: usage.readings,
-                    messagePoll: seconds ? "1 second" : undefined,
+                  hostFoundation(
+                    {
+                      dir,
+                      userDir: env.userDir,
+                      toast: (title, body, sound, runId) =>
+                        PubSub.publish(toasted, { runId, title, body, sound }).pipe(Effect.asVoid),
+                      herd: { socketPath: herdSocket, pluginRoot: env.pluginRoot },
+                      readings: usage.readings,
+                      messagePoll: seconds ? "1 second" : undefined,
+                    },
                     writer,
-                  }).pipe(Layer.provideMerge(Layer.succeed(CheckProcesses, checks))),
+                    checks,
+                  ),
                 ),
               ),
             ),
