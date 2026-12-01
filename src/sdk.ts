@@ -99,6 +99,8 @@ export { ParkCause } from "./park-cause";
  * failures back again. A failure's `files` is null when it names none.
  */
 export { noProgress, ROUNDS, type Failure, type Round } from "./no-progress";
+/** Backoff for a failure that clears on its own: from 5 s, doubling, at most 5 min apart, for an hour. */
+export { TRANSIENT } from "./agents";
 export { repoArgs } from "./forge/gitlab";
 export { mrForgeFacts } from "./forge/forge";
 /** How much of a Subscription is used, as the host reads it (ADR-0049). */

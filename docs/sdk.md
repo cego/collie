@@ -432,6 +432,14 @@ const verdict =
 Skipped work is work you do not ask for: return without calling `agentWork` and no tab
 opens, no agent starts and no Output is fabricated. Say why in what you return.
 
+On a Run with the feature `slices`, work that core or the forge cannot answer
+(`herdr-unavailable`, `forge-unavailable`) is retried under `TRANSIENT` rather than
+parked: from 5 s, doubling, at most 5 min apart, for an hour. Each retry is a line in the
+Run's log, and only past the hour does the work park. A workflow retrying a transient
+failure of its own uses the same schedule, `Effect.retry(TRANSIENT)`
+([ADR-draft-an-implement-slice-is-built-by-its-own-agent](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md)
+D5).
+
 `agents.askRoute(role, place.lineage)` is what an agent is told about asking for a decision
 its work does not cover: the pane of whoever is live in that role in this Run's lineage —
 the Run itself, then the Runs it was started from or builds a plan of, and so on — and

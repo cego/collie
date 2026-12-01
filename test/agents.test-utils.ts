@@ -6785,6 +6785,48 @@ export const register = (share: number) => {
       }),
     ));
 
+  const onSlicePath = (runId: string) =>
+    RunRecords.use((records) => records.put(runId, "features.json", `{"slices":true}`));
+  const retries = (runId: string) =>
+    read(`${dir}/runs/${runId}/log.txt`).pipe(
+      Effect.map((log) => Str.split(log, "herdr-unavailable: retrying in").length - 1),
+    );
+
+  test("on the Slice path a core that cannot say what it has is retried, and one agent takes the work", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* onSlicePath("r1");
+        yield* rig.queueOutputs([{ verdict: "clean", note: "done" }]);
+        const result = yield* session(started("r1"), {
+          herdr: new Refusing({ "terminal.list": "core is not answering" }, 2),
+        });
+        expect(result._tag === "Success" && result.success.note).toBe("done");
+        expect(yield* retries("r1")).toBe(2);
+        expect(yield* isSet(PARKED, "r1")).toBe(false);
+        expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.run")).toHaveLength(1);
+      }),
+    ));
+
+  test("on the Slice path a core unreachable for an hour parks herdr-unavailable", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* onSlicePath("r1");
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* until(retries("r1").pipe(Effect.map((n) => n > 0)));
+            yield* TestClock.adjust("1 hour");
+            yield* until(settled("r1"));
+          }),
+          { herdr: new Refusing({ "terminal.list": "core is not answering" }), collectMs: 30_000 },
+        );
+        expect(yield* statusNow("r1")).toBe("suspended");
+        expect(yield* controlOf(PARKED, "r1")).toContain("core cannot say which agents it has");
+        expect(yield* controlOf(PARK_CAUSE, "r1")).toBe("herdr-unavailable");
+        expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.run")).toHaveLength(0);
+      }),
+    ));
+
   test("a step whose work was never sent parks, naming the file its work is in", () =>
     runEffect(
       Effect.gen(function* () {
