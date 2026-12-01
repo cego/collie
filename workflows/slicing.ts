@@ -2,30 +2,45 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import {
+  Agents,
+  FindingSchema,
   Host,
   IntegrationSchema,
   PrerequisiteStandingSchema,
   Run,
   TRANSIENT,
   WorkflowError,
+  ROUNDS,
   agentWork,
+  ask as askUser,
   contentOf,
+  findingKey,
+  formatFindings,
   identityProblem,
+  PlanOutputSchema,
+  criteriaIn,
+  findingsIn,
+  isSingleRepo,
+  isBlocking,
   noProgress,
   orderedTicketsOf,
   owedLocally,
+  planReposOf,
   renderApproved,
+  renderEvidence,
   step,
   stepFailed,
 } from "collie";
-import type { Integration, Place, Round, Slice } from "collie";
-import { Effect, FileSystem, Schema, Stream } from "effect";
-import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import type { Finding, Integration, Place, Round, Slice } from "collie";
+import { Effect, FileSystem, Option, Result, Schedule, Schema, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner, CommandLine } from "effect/process";
 import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
 import * as Workflow from "effect/workflow/Workflow";
 import * as Activity from "effect/workflow/Activity";
 import markdown from "./implement.md" with { type: "text" };
-import { remoteHead } from "./delivering.ts";
+import { mergeRequest, remoteHead } from "./delivering.ts";
+import { connection } from "./connections.ts";
+import { reviewPass } from "./reviewing.ts";
 
 export const building = step({
   id: "build",
@@ -35,19 +50,147 @@ export const building = step({
   role: "implementer",
 });
 
+export const planning = step({
+  id: "plan",
+  title: "Plan",
+  description: "The implementer writes the work into the Run's plan before any of it is built.",
+  kind: "agent",
+  role: "implementer",
+});
+
 const BUILDER = "build";
+const DELIVERER = "deliver";
 const text = Schema.String;
 const content = contentOf(markdown);
-const Told = {
+const Given = {
   inputs: Schema.Struct({ plan: text, plan_kind: text, repo: text, outcome: text }),
   run: Schema.Struct({ dir: text, id: text }),
   verify: text,
-  ticket: Schema.Struct({ file: text, title: text }),
 };
+const Told = { ...Given, ticket: Schema.Struct({ file: text, title: text }) };
 const prompts = {
+  plan: content.template("plan", {
+    inputs: Told.inputs,
+    run: Told.run,
+    verify: text,
+    source: text,
+    refusal: text,
+  }),
   slice: content.template("slice", { ...Told, criteria: text, conflict: text, deciding: text }),
+  recovery: content.template("slice.recovery", {
+    ...Told,
+    criteria: text,
+    conflict: text,
+    deciding: text,
+    parent: text,
+  }),
   fix: content.template("slice.fix", { ...Told, round: text, failures: text }),
+  mr: content.template("mr", {
+    ...Given,
+    built: text,
+    ledger: text,
+    evidence: text,
+    unreviewed: text,
+    unsettled: text,
+    mr: Schema.Struct({
+      forge: text,
+      noun: text,
+      assignee: text,
+      template: text,
+      issues: text,
+      existing: text,
+      publish: text,
+    }),
+    target_repo: text,
+  }),
+  deliverFix: content.template("deliver.fix", {
+    ...Given,
+    round: text,
+    failures: text,
+    publish: text,
+  }),
 };
+
+export const sectionOf = (
+  section: string,
+  input: { readonly inputs: { readonly plan: string }; readonly run: { readonly dir: string } },
+) =>
+  pipe(
+    content.sections.get(section) ?? "",
+    Str.replaceAll("{{inputs.plan}}", input.inputs.plan),
+    Str.replaceAll("{{run.dir}}", input.run.dir),
+  );
+
+export const inlinePlanRefusal = (
+  plan: string,
+  root: string,
+  source: { readonly kind: string; readonly value: string },
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const stated = source.kind === "text" ? criteriaIn(source.value) : [];
+    const read = yield* planReposOf(plan, root);
+    if (read.refusal !== null) {
+      return read.refusal.message;
+    }
+    const tickets = yield* orderedTicketsOf(plan);
+    if (tickets.length === 0) {
+      return `${plan}/issues/ holds no ticket`;
+    }
+    if (!isSingleRepo(read)) {
+      return "its tickets name more than this checkout: give every ticket **Repo:** .";
+    }
+    const owned = new Set(Arr.flatMap(tickets, (one) => one.criteria));
+    const unowned = Arr.dedupe(
+      Arr.filter(
+        [...criteriaIn(yield* fs.readFileString(`${plan}/SPEC.md`)), ...stated],
+        (one) => !owned.has(one),
+      ),
+    );
+    if (unowned.length > 0) {
+      return `these criteria of SPEC.md or the work you were given are no ticket's: ${Arr.join(unowned, "; ")}. Copy each, word for word, into the ticket that answers it`;
+    }
+    if (source.kind !== "review") {
+      return null;
+    }
+    const texts = yield* Effect.forEach(tickets, (one) =>
+      fs.readFileString(`${plan}/issues/${one.file}`),
+    );
+    const dropped = Arr.filter(
+      yield* findingsIn(source.value),
+      (one) =>
+        one.status !== "fixed" &&
+        one.status !== "obsolete" &&
+        !Arr.some(texts, Str.includes(one.title)),
+    );
+    return dropped.length === 0
+      ? null
+      : `these findings of the review are no ticket's: ${Arr.join(
+          Arr.map(dropped, (one) => one.title),
+          "; ",
+        )}. Name each, word for word, in the ticket that fixes it`;
+  }).pipe(Effect.catch((cause) => Effect.succeed(`${plan} cannot be read: ${cause.message}`)));
+
+const RECOVERY: Slice = {
+  file: "recovery",
+  number: "",
+  title: "the follow-up",
+  blockedBy: [],
+  checks: [],
+  criteria: [],
+  benchmark: null,
+  prerequisites: [],
+};
+
+export const Opened = Schema.Struct({
+  verdict: Schema.Literals(["clean", "findings"]),
+  findings: Schema.optionalKey(Schema.Array(FindingSchema)),
+  mr_url: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  linear_issues: Schema.optionalKey(Schema.Array(Schema.String)),
+  branch: Schema.optionalKey(Schema.String),
+  // WARNING: false is a real answer: auto-merge on somebody else's merge request is a reason not to push.
+  pushed: Schema.Boolean,
+});
 
 const SliceBuilt = Schema.Struct({
   changed: Schema.String.annotate({ description: "what this Slice changed, in one line" }),
@@ -60,7 +203,8 @@ const SliceBuilt = Schema.Struct({
   head: Schema.String.annotate({ description: "the commit you pushed last" }),
   disputed: Schema.optionalKey(
     Schema.Array(Schema.String).annotate({
-      description: "each review finding you will not apply, and why",
+      description:
+        "each review finding you will not apply, as its label, a colon and why, such as R1-1: why",
     }),
   ),
 });
@@ -103,6 +247,327 @@ const git = (cwd: string, args: ReadonlyArray<string>) =>
 
 const short = (sha: string) => pipe(sha, Str.slice(0, 12));
 
+type Failed = (typeof Checked.Type.failures)[number];
+
+interface Handed {
+  readonly label: string;
+  readonly finding: Finding;
+}
+const REVIEWER_STANDS = "Reviewer stands";
+const BUILDER_STANDS = "Builder stands";
+const HOLD = "Hold";
+const DISPUTE_OPTIONS = [
+  {
+    id: REVIEWER_STANDS,
+    detail: "Hands the finding back to the builder to apply.",
+    recommended: true,
+  },
+  { id: BUILDER_STANDS, detail: "Drops the finding; no later review of this Slice blocks on it." },
+  { id: HOLD, detail: "Parks the Run; a resume asks again." },
+];
+const handedBack = (one: Handed, why = "") =>
+  ({
+    key: `review:${findingKey(one.finding)}`,
+    files: one.finding.file === undefined ? null : [one.finding.file],
+    said: `${why}${pipe(formatFindings([one.finding]), Str.replace(/^- /, `[${one.label}] `))}`,
+  }) satisfies Failed;
+const labelOf = (line: string) =>
+  pipe(
+    line,
+    Str.match(/^\W*(R\d+-\d+)\b/),
+    Option.flatMap((found) => Option.fromNullishOr(found[1])),
+    Option.getOrElse(() => ""),
+  );
+const noteOf = (built: typeof SliceBuilt.Type) =>
+  Arr.join(
+    [
+      `- changed: ${built.changed}`,
+      ...Arr.map(built.fixed_on_the_way, (one) => `- fixed on the way: ${one}`),
+      ...Arr.map(built.assumed, (one) => `- assumed: ${one}`),
+      ...Arr.map(built.disputed ?? [], (one) => `- disputed: ${one}`),
+    ],
+    "\n",
+  );
+
+const suspended = (runId: string, why: string, cause: "forge-unavailable" | "ci-job-absent") =>
+  Effect.gen(function* () {
+    const host = yield* Host;
+    yield* host.record(runId, why);
+    yield* host.parked(runId, why, cause);
+    return yield* Workflow.suspend(yield* WorkflowInstance);
+  });
+
+const originHead = (cwd: string, branch: string, runId: string) =>
+  remoteHead(cwd, branch).pipe(
+    Effect.flatMap((read) => (read.ok ? Effect.succeed(read.head) : Effect.fail(read.reason))),
+    Effect.retry(TRANSIENT),
+    Effect.catch((reason) =>
+      suspended(
+        runId,
+        `Cannot read ${branch}'s head on origin: ${reason}. Repair it, then resume ${runId}.`,
+        "forge-unavailable",
+      ),
+    ),
+  );
+
+// WARNING: the head the pipeline is read on is Collie's own; a stale green on an older head never counts.
+const pipelineOn = (ask: {
+  readonly runId: string;
+  readonly cwd: string;
+  readonly mr: string;
+  readonly head: string;
+  readonly start: boolean;
+}) =>
+  Effect.gen(function* () {
+    const host = yield* Host;
+    const { runId, cwd, mr, head } = ask;
+    const at = short(head);
+    if (ask.start) {
+      const answer = yield* host
+        .startPipeline({ runId, cwd })
+        .pipe(Effect.repeat({ until: (one) => one._tag !== "Failed", schedule: TRANSIENT }));
+      if (answer._tag === "Failed") {
+        return yield* suspended(
+          runId,
+          `Cannot start a pipeline on ${at}: ${answer.reason}. Repair it, then resume ${runId}.`,
+          "forge-unavailable",
+        );
+      }
+      if (answer._tag === "NoneByRules") {
+        yield* host.record(
+          runId,
+          `pipeline: none on ${at}: the project's CI gives it none: ${answer.message}`,
+        );
+        return null;
+      }
+      yield* host.record(
+        runId,
+        answer._tag === "Unneeded"
+          ? `pipeline: none started on ${at}: ${answer.why}`
+          : `pipeline: ${answer._tag === "Started" ? "started" : "already has"} ${answer.url} on ${at}`,
+      );
+    }
+    yield* host.record(runId, `pipeline: waiting on ${mr} at ${at}`);
+    const read = host.mrReading({ target: mr, cwd }).pipe(
+      Effect.retry(TRANSIENT),
+      Effect.catch((failure) =>
+        suspended(
+          runId,
+          `Cannot read ${mr}: ${failure.reason}. Repair it, then resume ${runId}.`,
+          "forge-unavailable",
+        ),
+      ),
+    );
+    const settled = (one: { readonly head: string; readonly pipeline: string }) =>
+      one.head === head && (one.pipeline === "passed" || one.pipeline === "failed");
+    const last = yield* read.pipe(
+      Effect.repeat({
+        until: settled,
+        schedule: Schedule.spaced("30 seconds").pipe(Schedule.upTo({ duration: "2 hours" })),
+      }),
+    );
+    if (!settled(last)) {
+      return yield* suspended(
+        runId,
+        `${mr} has no finished pipeline on ${at} after 2 hours: the forge reads its head as ${short(last.head)}, its pipeline as ${last.pipeline}. Resume ${runId} to wait again.`,
+        "ci-job-absent",
+      );
+    }
+    if (last.pipeline === "passed") {
+      yield* host.record(runId, `pipeline: green on ${at}`);
+      return null;
+    }
+    return `The pipeline on ${at} failed${last.pipelineUrl === undefined ? "" : `: ${last.pipelineUrl}`}. Read its failed jobs and fix them, whatever their cause.`;
+  });
+
+const deliveryOf = (ask: {
+  readonly runId: string;
+  readonly cwd: string;
+  readonly branch: string;
+  readonly opened: typeof Opened.Type;
+  readonly before: string | null;
+  readonly since: string;
+}) =>
+  Effect.gen(function* () {
+    const host = yield* Host;
+    const { runId, cwd, branch, opened } = ask;
+    const head = (yield* host.evidence(runId, cwd)).final.head_sha;
+    const mr = opened.mr_url ?? "";
+    const failures: Array<Failed> = Arr.map(
+      Arr.filter(opened.findings ?? [], isBlocking),
+      (one) => ({
+        key: `finding:${one.title}`,
+        files: one.file === undefined ? null : [one.file],
+        said: `${one.title}${one.detail === undefined ? "" : `: ${one.detail}`}`,
+      }),
+    );
+    if (mr === "") {
+      failures.push({
+        key: "no-mr",
+        files: null,
+        said: "No merge request URL was reported: open it, and report its URL as `mr_url`.",
+      });
+    }
+    const remote = yield* originHead(cwd, branch, runId);
+    if (remote !== head) {
+      failures.push({
+        key: "unpushed",
+        files: null,
+        said: `Your head ${short(head)} is not what origin has for ${branch || "this checkout's branch"} (${remote === null ? "nothing" : short(remote)}): push it.`,
+      });
+    }
+    if (failures.length === 0) {
+      yield* host.mergeRequest(runId, mr);
+      const red = yield* pipelineOn({ runId, cwd, mr, head, start: head === ask.before });
+      if (red !== null) {
+        failures.push({ key: "pipeline", files: null, said: red });
+      }
+    }
+    yield* host.parked(runId, null);
+    // WARNING: a diff that cannot be read counts as no change; the park it may cause is resumed with a fresh budget.
+    const changed =
+      ask.since === "" || ask.since === head
+        ? null
+        : yield* git(cwd, ["diff", "--name-only", ask.since, head]);
+    return {
+      head,
+      mr,
+      failures,
+      changed: changed === null || changed === "" ? [] : Str.split(changed, "\n"),
+    };
+  });
+
+const deliverSlices = <R>(ask: {
+  readonly place: Place;
+  readonly source: { readonly kind: string; readonly value: string };
+  readonly told: Omit<Schema.Struct<typeof Given>["Type"], "verify">;
+  readonly from: { readonly agent: string; readonly last: string };
+  readonly accepted: ReadonlyArray<string>;
+  readonly parks: (
+    name: string,
+    why: string,
+    cause: "no-progress",
+  ) => Effect.Effect<unknown, never, R>;
+}) =>
+  mergeRequest(
+    Effect.gen(function* () {
+      const host = yield* Host;
+      const runId = (yield* Run).id;
+      const cwd = ask.place.cwd;
+      const ready = yield* host.mr({ cwd, source: ask.source }).pipe(
+        Effect.repeat({
+          until: (one) => one.ok || one.cause !== "forge-unavailable",
+          schedule: TRANSIENT,
+        }),
+      );
+      if (!ready.ok) {
+        const why = `Cannot open the merge request: ${ready.reason}. Repair it, then resume ${runId}.`;
+        yield* host.record(runId, why);
+        yield* stepFailed(why);
+        yield* host.parked(runId, why, ready.cause);
+        return yield* Workflow.suspend(yield* WorkflowInstance);
+      }
+      yield* host.parked(runId, null);
+      const branch = ready.branch ?? "";
+      const linear = yield* connection("linear", "connection.mr-linear");
+      const checks = yield* host.approved(runId);
+      const input = { ...ask.told, verify: renderApproved(checks) };
+      const publish = Result.getOrThrow(CommandLine.join(["collie", "run", "publish", runId]));
+      const doing = {
+        agent: DELIVERER,
+        role: "implementer",
+        pushes: true,
+        repairs: "until-no-progress",
+        output: Opened,
+        // WARNING: not merging: only a message of its own asks for that.
+        clears:
+          branch === ""
+            ? []
+            : [
+                `pushing ${branch} to origin${ready.url === undefined ? "" : ` (${ready.url})`}`,
+                `opening or updating its ${ready.noun ?? "merge request"} there`,
+              ],
+      } as const;
+      const remoteNow = (name: string) =>
+        Activity.make({
+          name,
+          success: Schema.NullOr(text),
+          execute: originHead(cwd, branch, runId),
+        });
+      let before = yield* remoteNow("mr.remote-head");
+      let opened = yield* agentWork({
+        ...doing,
+        operation: "mr",
+        takesOver: { agent: ask.from.agent, why: `finished ${ask.from.last}` },
+        handOver: {
+          slice: true,
+          accepted: [...ask.accepted],
+          checks: Arr.map(checks, (one) => one.name),
+        },
+        instructions: prompts.mr,
+        input: {
+          ...input,
+          evidence: renderEvidence(yield* host.evidence(runId, cwd)),
+          built: Arr.join(
+            Arr.map(ask.accepted, (one) => `- ${one}`),
+            "\n",
+          ),
+          ledger: "",
+          unreviewed: "",
+          unsettled: "",
+          mr: {
+            forge: ready.forge ?? "GitLab",
+            noun: ready.noun ?? "merge request",
+            assignee: ready.assignee,
+            template: ready.template,
+            issues: linear.state === "ok" ? Arr.join(ready.issues, ", ") : "",
+            existing: ready.existing ?? "",
+            publish,
+          },
+          target_repo: ready.repository ? `--repo ${ready.repository}` : "",
+        },
+      });
+      let rounds: Array<Round> = [];
+      let since = "";
+      for (let n = 1; ; n++) {
+        const now = yield* Activity.make({
+          name: `mr.round-${n}.checks`,
+          success: Schema.Struct({ ...Checked.fields, mr: text }),
+          execute: deliveryOf({ runId, cwd, branch, opened, before, since }),
+        });
+        if (now.failures.length === 0) {
+          return now.mr;
+        }
+        rounds.push({
+          head: now.head,
+          failures: Arr.map(now.failures, ({ key, files }) => ({ key, files })),
+          changedSinceLast: now.changed,
+        });
+        const stop = noProgress(rounds);
+        if (stop !== null) {
+          yield* ask.parks(`mr.round-${n}`, `delivery: ${stop}`, "no-progress");
+          rounds = [];
+        }
+        since = now.head;
+        before = yield* remoteNow(`mr.round-${n + 1}.remote-head`);
+        opened = yield* agentWork({
+          ...doing,
+          operation: `mr.round-${n + 1}`,
+          instructions: prompts.deliverFix,
+          input: {
+            ...input,
+            round: String(n + 1),
+            failures: Arr.join(
+              Arr.map(now.failures, (one) => `- ${one.said}`),
+              "\n",
+            ),
+            publish,
+          },
+        });
+      }
+    }),
+  );
+
 export const slicePath = (ask: {
   readonly place: Place;
   readonly source: { readonly kind: string; readonly value: string };
@@ -110,16 +575,19 @@ export const slicePath = (ask: {
 }) =>
   Effect.gen(function* () {
     const host = yield* Host;
+    const agents = yield* Agents;
     const runId = (yield* Run).id;
-    const { place, source } = ask;
+    const { place } = ask;
+    let source = ask.source;
     const cwd = place.cwd;
-    if (source.kind !== "plan-dir" || (ask.recovery ?? "") !== "") {
-      return yield* new WorkflowError({
-        reason:
-          "The Slice path builds only a plan directory so far. Set slice_path to off, then start the Run again.",
-      });
-    }
-    const told = {
+    // WARNING: an empty Input is one left out, so an empty recovery is new work.
+    const recovers = ask.recovery === "" ? undefined : ask.recovery;
+    const planned = source.kind !== "plan-dir" && recovers === undefined;
+    const parent =
+      recovers === undefined
+        ? ""
+        : (yield* host.place(Str.split(recovers, "/").at(-1) ?? recovers)).dir;
+    let told = {
       inputs: {
         plan: source.value,
         plan_kind: source.kind,
@@ -146,8 +614,59 @@ export const slicePath = (ask: {
         }),
       });
 
+    const planFirst = Effect.gen(function* () {
+      const planDir = `${place.dir}/plan`;
+      let refusal = "";
+      let last = "";
+      let tries = 0;
+      for (let n = 1; ; n++) {
+        const operation = n === 1 ? "plan" : `plan-${n}`;
+        yield* agentWork({
+          operation,
+          agent: BUILDER,
+          role: "implementer",
+          repairs: "until-no-progress",
+          instructions: prompts.plan,
+          input: {
+            ...told,
+            verify: yield* checksNow,
+            source: sectionOf(`plan.${source.kind}`, told),
+            refusal,
+          },
+          output: PlanOutputSchema,
+        });
+        const refused = yield* Activity.make({
+          name: `${operation}.check`,
+          success: Schema.NullOr(Schema.String),
+          execute: inlinePlanRefusal(planDir, cwd, source),
+        });
+        if (refused === null) {
+          return { kind: "plan-dir", value: planDir };
+        }
+        tries += 1;
+        if (refused === last || tries >= ROUNDS) {
+          yield* parks(
+            operation,
+            `the plan at ${planDir} cannot be built: ${refused}`,
+            "no-progress",
+          );
+          [last, tries] = ["", 0];
+        } else {
+          last = refused;
+        }
+        refusal = `The plan you wrote cannot be built: ${pipe(refused, Str.replace(/\.+$/, ""))}. Correct it in place.`;
+      }
+    });
+    if (planned) {
+      source = yield* planning(planFirst);
+      told = { ...told, inputs: { ...told.inputs, plan: source.value, plan_kind: source.kind } };
+    }
+
     let readings = 0;
     const ticketsNow = Effect.suspend(() => {
+      if (recovers !== undefined) {
+        return Effect.succeed([RECOVERY]);
+      }
       readings += 1;
       return Activity.make({
         name: `tickets.${readings}`,
@@ -264,20 +783,7 @@ export const slicePath = (ask: {
           const head = (yield* host.evidence(runId, cwd)).final.head_sha;
           const failures: Array<(typeof Checked.Type.failures)[number]> = [];
           const branch = (yield* git(cwd, ["symbolic-ref", "--quiet", "--short", "HEAD"])) ?? "";
-          const remote = yield* remoteHead(cwd, branch).pipe(
-            Effect.flatMap((read) =>
-              read.ok ? Effect.succeed(read.head) : Effect.fail(read.reason),
-            ),
-            Effect.retry(TRANSIENT),
-            Effect.catch((reason) =>
-              Effect.gen(function* () {
-                const why = `Cannot read ${branch}'s head on origin: ${reason}. Repair it, then resume ${runId}.`;
-                yield* host.record(runId, why);
-                yield* host.parked(runId, why, "forge-unavailable");
-                return yield* Workflow.suspend(yield* WorkflowInstance);
-              }),
-            ),
-          );
+          const remote = yield* originHead(cwd, branch, runId);
           if (remote !== head) {
             failures.push({
               key: "unpushed",
@@ -325,6 +831,128 @@ export const slicePath = (ask: {
         }),
       });
 
+    const reviewed = (r: {
+      readonly stem: string;
+      readonly ticket: Slice;
+      readonly at: number;
+      readonly round: number;
+      readonly base: string;
+      readonly criteria: string;
+      readonly notes: ReadonlyArray<string>;
+      readonly answered: string;
+      readonly overruled: ReadonlyArray<Finding>;
+    }) =>
+      Effect.gen(function* () {
+        const report = yield* reviewPass({
+          alone: true,
+          target: "",
+          plan: source.value,
+          proves: place.options.outcome ?? "",
+          previous: "",
+          answered: r.at === 1 ? "" : agents.outputFor(runId, r.answered),
+          risks: "",
+          at: r.at,
+          of: ROUNDS,
+          disputed: r.overruled,
+          prefix: `${r.stem}.`,
+          reviewers: `${r.stem}.r${r.round}.`,
+          base: r.base,
+          source: null,
+          criteria: `This review is of one Slice, ${r.ticket.file} — ${r.ticket.title} (\`${source.value}/issues/${r.ticket.file}\`): what changed since ${r.base}. Its acceptance criteria:\n\n${r.criteria}\n\nIts builder's note:\n\n${Arr.join(r.notes, "\n")}`,
+        });
+        const ruled = new Set(Arr.map(r.overruled, findingKey));
+        const found = Arr.filter(
+          [...report.findings, ...report.disputed],
+          (one) => !ruled.has(findingKey(one)),
+        );
+        const blocking = Arr.filter(found, isBlocking);
+        const minor = Arr.filter(
+          found,
+          (one) => !isBlocking(one) && one.status !== "fixed" && one.status !== "obsolete",
+        );
+        if (minor.length > 0) {
+          yield* host.record(
+            runId,
+            `${r.ticket.file}: carried ${minor.length} non-blocking finding(s) unfixed: ${Arr.join(
+              Arr.map(minor, (one) => one.title),
+              "; ",
+            )}`,
+          );
+        }
+        return Arr.map(
+          blocking,
+          (finding, i) => ({ label: `R${r.at}-${i + 1}`, finding }) satisfies Handed,
+        );
+      });
+
+    // WARNING: the user settles a dispute while no Project Manager runs (D7).
+    const settle = (s: {
+      readonly stem: string;
+      readonly ticket: Slice;
+      readonly round: number;
+      readonly handed: ReadonlyArray<Handed>;
+      readonly disputes: ReadonlyArray<string>;
+      readonly overruled: Array<Finding>;
+    }) =>
+      Effect.gen(function* () {
+        if (s.handed.length === 0 || s.disputes.length === 0) {
+          return null;
+        }
+        const named = Arr.map(s.disputes, (line) => ({
+          line,
+          one: Option.getOrUndefined(Arr.findFirst(s.handed, (h) => h.label === labelOf(line))),
+        }));
+        const prompt = `${s.ticket.file}: its builder disputes review findings it was handed back.\n\nIts disputes:\n${Arr.join(
+          Arr.map(s.disputes, (line) => `- ${line}`),
+          "\n",
+        )}\n\nThe findings it was handed:\n${Arr.join(
+          Arr.map(s.handed, (one) => `- ${handedBack(one).said}`),
+          "\n",
+        )}\n\n${REVIEWER_STANDS} hands the disputed findings back to be applied; ${BUILDER_STANDS} drops them for this Slice.`;
+        for (let held = 1; ; held++) {
+          const chosen = yield* askUser({
+            name: `${s.stem}.dispute-${s.round}${held === 1 ? "" : `-${held}`}`,
+            prompt,
+            options: DISPUTE_OPTIONS,
+          });
+          if (chosen === BUILDER_STANDS) {
+            for (const { line, one } of named) {
+              if (one !== undefined) {
+                s.overruled.push({
+                  ...one.finding,
+                  reason: `the user ruled for the builder: ${line}`,
+                });
+              }
+            }
+            yield* host.record(
+              runId,
+              `${s.ticket.file}: the user ruled for the builder: ${Arr.join(s.disputes, "; ")}`,
+            );
+            return { again: [], failures: [] };
+          }
+          if (chosen === REVIEWER_STANDS) {
+            const again = Arr.flatMap(named, ({ one }) => (one === undefined ? [] : [one]));
+            return {
+              again,
+              failures: Arr.map(named, ({ line, one }) =>
+                one === undefined
+                  ? ({
+                      key: `dispute:${line}`,
+                      files: null,
+                      said: `You disputed "${line}", and the user ruled the reviewer stands: apply the finding it answers.`,
+                    } satisfies Failed)
+                  : handedBack(one, "You disputed it, and the user ruled the reviewer stands: "),
+              ),
+            };
+          }
+          yield* parks(
+            `${s.stem}.dispute-${s.round}-held-${held}`,
+            `${s.ticket.file}: its builder disputes review findings, and you held the ruling. Resume ${runId} to be asked again.`,
+            "step-failed",
+          );
+        }
+      });
+
     const accepted: Array<string> = [];
     const done = new Set<string>();
     let holder: { readonly agent: string; readonly last: string } | null = null;
@@ -342,21 +970,29 @@ export const slicePath = (ask: {
         } as const;
         yield* host.checkpoint(runId, { ticket: ticket.file, status: "started", claims: [] });
         const conflict = yield* integrateNow;
+        const base = yield* Activity.make({
+          name: `${stem}.base`,
+          success: Schema.String,
+          error: WorkflowError,
+          execute: Effect.map(host.evidence(runId, cwd), ({ final }) => final.head_sha),
+        });
+        const criteria =
+          ticket.criteria.length === 0
+            ? "None beyond what the ticket says."
+            : Arr.join(
+                Arr.map(ticket.criteria, (one) => `- ${one}`),
+                "\n",
+              );
         const first = {
           ...doing,
           operation: ticket.file,
-          instructions: prompts.slice,
+          instructions: recovers === undefined ? prompts.slice : prompts.recovery,
           input: {
+            parent,
             ...told,
             ...about,
             verify: yield* checksNow,
-            criteria:
-              ticket.criteria.length === 0
-                ? "None beyond what the ticket says."
-                : Arr.join(
-                    Arr.map(ticket.criteria, (one) => `- ${one}`),
-                    "\n",
-                  ),
+            criteria,
             conflict,
             deciding:
               place.task === null
@@ -364,29 +1000,65 @@ export const slicePath = (ask: {
                 : ` and on the Task, where the agents that build it read it: \`collie_do\` with \`{"kind":"task_decision","task":"${place.task}","text":"<the assumption>"}\``,
           },
         };
+        const handOver = {
+          slice: true,
+          ticket: ticket.file,
+          accepted: [...accepted],
+          checks: ticket.checks,
+        } as const;
+        // WARNING: the agent that planned builds Slice 1; a plan written elsewhere goes to a fresh agent with the Hand-over.
         let built = yield* holder === null
-          ? agentWork(first)
+          ? agentWork(planned ? first : { ...first, handOver })
           : agentWork({
               ...first,
               takesOver: { agent: holder.agent, why: `finished ${holder.last}` },
-              handOver: {
-                slice: true,
-                ticket: ticket.file,
-                accepted: [...accepted],
-                checks: ticket.checks,
-              },
+              handOver,
             });
         let last = ticket.file;
         let rounds: Array<Round> = [];
         let since = "";
+        let handed: ReadonlyArray<Handed> = [];
+        let reviews = 0;
+        const notes = [noteOf(built)];
+        const overruled: Array<Finding> = [];
         for (let n = 1; ; n++) {
+          const ruled = yield* settle({
+            stem,
+            ticket,
+            round: n,
+            handed,
+            disputes: built.disputed ?? [],
+            overruled,
+          });
+          if (ruled !== null) {
+            // WARNING: a ruling is progress no diff shows, so the rounds start afresh.
+            rounds = [];
+          }
+          handed = ruled?.again ?? [];
           const now = yield* checked(`${stem}.round-${n}.checks`, since);
-          if (now.failures.length === 0) {
+          let failures = [...now.failures, ...(ruled?.failures ?? [])];
+          // WARNING: review only a head whose Checks pass (D3).
+          if (failures.length === 0) {
+            reviews += 1;
+            handed = yield* reviewed({
+              stem,
+              ticket,
+              at: reviews,
+              round: n,
+              base,
+              criteria,
+              notes,
+              answered: last,
+              overruled,
+            });
+            failures = Arr.map(handed, (one) => handedBack(one));
+          }
+          if (failures.length === 0) {
             break;
           }
           rounds.push({
             head: now.head,
-            failures: Arr.map(now.failures, ({ key, files }) => ({ key, files })),
+            failures: Arr.map(failures, ({ key, files }) => ({ key, files })),
             changedSinceLast: now.changed,
           });
           const stop = noProgress(rounds);
@@ -406,11 +1078,12 @@ export const slicePath = (ask: {
               verify: yield* checksNow,
               round: String(n + 1),
               failures: Arr.join(
-                Arr.map(now.failures, (one) => `- ${one.said}`),
+                Arr.map(failures, (one) => `- ${one.said}`),
                 "\n",
               ),
             },
           });
+          notes.push(noteOf(built));
         }
         holder = { agent, last };
         accepted.push(`${ticket.file} — ${built.changed}`);
@@ -441,8 +1114,13 @@ export const slicePath = (ask: {
     if (accepted.length === 0) {
       return yield* new WorkflowError({ reason: `${source.value}/issues/ holds no ticket` });
     }
-    return Arr.join(
-      [`${accepted.length} Slice(s) accepted:`, ...Arr.map(accepted, (one) => `- ${one}`)],
-      "\n",
-    );
+    return yield* deliverSlices({
+      place,
+      // WARNING: the work as given, not the plan written from it, so a Linear issue is still linked.
+      source: ask.source,
+      told,
+      from: holder ?? { agent: BUILDER, last: "" },
+      accepted,
+      parks,
+    });
   });

@@ -266,7 +266,7 @@ export const renderSliceHandOver = (record: HandOver) =>
   Arr.join(
     [
       `## Hand-over (revision ${record.revision})`,
-      `You take over ${record.step}${record.ticket === null ? "" : ` (ticket ${record.ticket})`} of ${record.run} from ${record.agent}.`,
+      `${record.incarnation === 0 ? "You start" : "You take over"} ${record.step}${record.ticket === null ? "" : ` (ticket ${record.ticket})`} of ${record.run}${record.incarnation === 0 ? "; no agent of this Run came before you" : ` from ${record.agent}`}.`,
       ...listed("Accepted Slices:", record.accepted ?? []),
       `Checks: ${(record.checks ?? []).length === 0 ? "none named" : Arr.join(record.checks ?? [], ", ")}.`,
       `Checkout: branch ${record.branch ?? "none"}, head ${short(record.head)}.${

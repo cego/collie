@@ -418,10 +418,21 @@ whatever it meets, including a Check that already failed before the branch. Afte
 round Collie checks that the head is pushed and runs every Check not left to CI on it, with
 no rerun and no baseline. Whatever failed, or a Run that names no Check, goes back to the
 same agent as the next round; an Output that does not decode goes back with its problem.
-The Slice is accepted when nothing failed. The Run parks `no-progress` when the same
-failure comes back with nothing it points at changed, or after 3 rounds; a resume gives the
-Slice a fresh 3. Review and the merge request are not built on this path yet: the Run ends
-with one line per accepted Slice. Other work sources and follow-ups fail at once.
+Once the Checks pass, one fresh reviewer, `<ticket>.r<round>.review-<seat>`, reviews what the
+Slice changed since it started; no reviewer runs while a Check fails. Its blocking findings
+go back to the Slice's agent as the next round. A finding the agent disputes asks you:
+**Reviewer stands** hands it back, **Builder stands** drops it for the Slice, and **Hold**
+parks the Run until a resume asks again. The Slice is accepted when its Checks pass at its
+pushed head and the review is clean. The Run parks `no-progress` when the same
+failure comes back with nothing it points at changed, or after 3 rounds; a resume or a
+ruling gives the Slice a fresh 3. Once every Slice is accepted, the agent
+`deliver` takes over from the last builder with the trimmed Hand-over and opens the merge
+request (D4). Collie then waits for the pipeline at the pushed head, reading the merge
+request every 30 s for up to 2 hours. Forge errors are retried for up to an hour. A missing
+merge request URL, a blocking finding such as a refused wording, an unpushed head or a red
+pipeline goes back to `deliver` as the next round, `mr.round-<n>`, under the same
+no-progress rule. Once the pipeline is green the Run goes on as `then` says: `finish` ends
+at the merge request. Other work sources and follow-ups fail at once.
 
 Module: [`workflows/implement.workflow.ts`](../workflows/implement.workflow.ts), with its
 content in [`workflows/implement.md`](../workflows/implement.md).
