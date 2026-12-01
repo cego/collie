@@ -966,6 +966,26 @@ test.each([
   ),
 );
 
+test("a harness other than Claude keeps the blank HOME its role sets", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        `${rig.userDir}/config.json`,
+        asJson({
+          compact_at_tokens: 0,
+          trust: "never",
+          agent_profile: asJson({ "*": { env: { HOME: "" } } }),
+        }),
+      );
+      yield* rig.startCore();
+      yield* rig.queueOutputs([{ verdict: "fixed" }]);
+      yield* hosted(Effect.flatMap(started("pi", "r1"), finished));
+      const [first] = yield* launchesSince(yield* rig.calls(), 0);
+      expect(first?.env?.HOME).toBe("");
+    }),
+  ));
+
 test("quota incident publication waits for an admitted core recovery", () =>
   runEffect(
     Effect.gen(function* () {
