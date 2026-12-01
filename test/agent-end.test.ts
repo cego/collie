@@ -13,7 +13,9 @@ import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import * as Layer from "effect/Layer";
 import { IGNORES_TERM, SURVIVES_HANGUP, paneTree } from "./support/pane-tree";
-import { processOf, startedOf } from "../src/processes";
+import { processOf, startedOf, stillRunning } from "../src/processes";
+import { signalProcess } from "../src/lock";
+import { startDetached } from "./support/command";
 import { passedOver } from "../src/heal";
 
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
@@ -463,5 +465,40 @@ test.each([
         expect(yield* processOf(tree.child)).toBeNull();
         expect(yield* terminalKills).toEqual([terminalId]);
       }).pipe(Effect.scoped),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "closing an agent ends what it detached from its pane, and leaves another agent's",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const terminalId = yield* arranged("impl");
+        const detachedBy = (agent: string) =>
+          Effect.gen(function* () {
+            const pid = yield* startDetached([
+              "env",
+              `COLLIE_STATE_DIR=${rig.stateDir}`,
+              "COLLIE_RUN=r1",
+              `COLLIE_AGENT=${agent}`,
+              "sleep",
+              "120",
+            ]);
+            yield* Effect.addFinalizer(() => signalProcess(pid, "SIGKILL"));
+            return { pid, started: (yield* startedOf(pid)) ?? "" };
+          });
+        const left = yield* detachedBy("impl");
+        const other = yield* detachedBy("review");
+        const { deps, lines } = depsOf();
+        const ended = yield* endAgent(
+          deps,
+          { agent: "impl", terminalId, runId: "r1" },
+          "its Run was stopped",
+          "close",
+        );
+        expect(ended).toEqual({ _tag: "Closed", ended: true });
+        expect(yield* Effect.forEach([left, other], stillRunning)).toEqual([false, true]);
+        expect(lines).toContain("impl: ended 1 process it left running outside its pane");
+      }),
     ),
 );
