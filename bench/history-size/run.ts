@@ -10,7 +10,7 @@ import { runEffect } from "../../test/support/effect";
 import { serveFakeHc } from "../../test/support/fake-hc";
 import type { Held } from "../../test/support/fake-hc";
 import { stopHost } from "../../test/support/host";
-import { buildTimes, countsIn } from "../../src/costs";
+import { buildTimes, countsIn, monotonicMs } from "../../src/costs";
 import type { Build } from "../../src/costs";
 import { measuring, refusal, userStateDir } from "../record-open/guards";
 import { boardNow, mismatches } from "./seed";
@@ -241,7 +241,7 @@ const sample = Effect.gen(function* () {
   const counts = countsIn(`${costsFile}.counts`);
   const cpuBefore = cpuMs(pid);
   const costsBefore = counts();
-  const startedAt = Date.now();
+  const startedAt = monotonicMs();
   const started = performance.now();
   const fibers: Array<Fiber.Fiber<void>> = [];
   for (const [at, act] of workload) {
@@ -255,8 +255,8 @@ const sample = Effect.gen(function* () {
   yield* say(`quiet until ${(WORKLOAD_MS + QUIET_MS) / 1000} s`);
   yield* until(WORKLOAD_MS + QUIET_MS);
   const ended = [...published.values()];
-  const quietTo = { cpu: cpuMs(pid), costs: counts() };
-  const builds = buildTimes(yield* builtSince(pid), startedAt, startedAt + WORKLOAD_MS + QUIET_MS);
+  const quietTo = { cpu: cpuMs(pid), costs: counts(), at: monotonicMs() };
+  const builds = buildTimes(yield* builtSince(pid), startedAt, quietTo.at);
   yield* Fiber.joinAll(fibers);
 
   const after: ReadonlyArray<Expected> = [

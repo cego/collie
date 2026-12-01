@@ -105,7 +105,6 @@ export const syncer = <A, E, R>(work: Effect.Effect<A, E, R>) =>
         }),
   );
 
-// WARNING: a file both threads and the bench map, so the bench reads the counters at its own cutoffs while the host is busy.
 const mapped = (path: string) => {
   const bytes = Bun.mmap(path);
   return new BigInt64Array(bytes.buffer, bytes.byteOffset, 3);
@@ -144,20 +143,21 @@ export const buildTimes = (all: ReadonlyArray<Build>, from: number, to: number) 
 
 export const derived = () => add(DERIVATIONS, 1);
 
+// oxlint-disable-next-line no-restricted-globals -- the bench compares it with its own, and Effect's monotonic clock starts with each process.
+export const monotonicMs = () => performance.timeOrigin + performance.now();
+
 export const timedBuild = <A, E, R>(build: Effect.Effect<A, E, R>) =>
-  Clock.clockWith((clock) => {
+  Effect.suspend(() => {
     if (counts === undefined) {
       return build;
     }
-    const started: Build = { began: clock.currentTimeMillisUnsafe() };
+    const started: Build = { began: monotonicMs() };
     building.add(started);
     return build.pipe(
-      Effect.onExit((exit) =>
+      Effect.ensuring(
         Effect.sync(() => {
           building.delete(started);
-          if (exit._tag === "Success") {
-            builds.push({ ...started, ended: clock.currentTimeMillisUnsafe() });
-          }
+          builds.push({ ...started, ended: monotonicMs() });
         }),
       ),
     );
