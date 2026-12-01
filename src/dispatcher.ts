@@ -17,7 +17,6 @@ import {
   deferralsOf,
   isUnobserved,
   newestById,
-  reconciledSent,
   deliveriesAbout,
   deliveriesOf,
   readLedger,
@@ -408,13 +407,11 @@ const send = Effect.fn("Dispatcher.send")(function* (
   const about = steer
     ? Arr.filter(yield* deliveriesOf(draft.run), (one) => one.causal_key === key)
     : yield* deliveriesAbout(terminalId, key);
-  const sentBefore = steer ? Arr.findFirst(about, reconciledSent) : Option.none();
+  const sentBefore = steer ? Arr.findFirst(about, alreadySent) : Option.none();
   if (Option.isSome(sentBefore)) {
-    yield* deps.log(
-      `not sent to ${entry.agent}: delivery ${sentBefore.value.id} was reconciled as sent`,
-    );
+    yield* deps.log(`not sent to ${entry.agent}: delivery ${sentBefore.value.id} was already sent`);
     return {
-      ...refuse(sentBefore.value.id, "blocked", `${sentBefore.value.id} was reconciled as sent`),
+      ...refuse(sentBefore.value.id, "blocked", `${sentBefore.value.id} was already sent`),
       held: sentBefore.value.state,
       sent: true,
     };
@@ -427,7 +424,7 @@ const send = Effect.fn("Dispatcher.send")(function* (
     return {
       ...refuse(inFlight.id, "blocked", `${inFlight.id} is ${inFlight.state}`),
       held: inFlight.state,
-      sent: steer ? alreadySent(inFlight) : SENT_STATES.has(inFlight.state),
+      sent: !steer && SENT_STATES.has(inFlight.state),
     };
   }
   const reserved: Delivery = draft.note === undefined ? line : { ...line, note: draft.note };

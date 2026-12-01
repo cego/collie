@@ -38,7 +38,12 @@ class Discovering extends Herdr {
   }
 }
 
-const NO_FORGE: ForgeModel = { installed: true, loggedIn: [], login: "mk", mrs: [] };
+const NO_FORGE: ForgeModel = {
+  installed: true,
+  loggedIn: [],
+  login: "mk",
+  mrs: [],
+};
 
 const Sent = Schema.fromJsonString(
   Schema.Struct({
@@ -83,7 +88,11 @@ const sendsTo = (agent: string, after: number) =>
 
 const tendQueue = Effect.flatMap(Agents, (agents) =>
   agents.tendQuestions(
-    () => ({ ask: () => Effect.void, asked: Effect.succeed([]), close: () => Effect.void }),
+    () => ({
+      ask: () => Effect.void,
+      asked: Effect.succeed([]),
+      close: () => Effect.void,
+    }),
     () => Effect.succeed(new Map()),
   ),
 );
@@ -108,23 +117,25 @@ const scene = (host: ReturnType<typeof watching>, request: string) =>
     const original = (yield* herdr.agentList().pipe(Effect.orDie))[0]!;
     const cause = { kind: "steer" as const, ref: request };
     const delivery = `${runId}-${request}-steer-1`;
-    const lost = Effect.gen(function* () {
-      yield* appendLine({
-        id: delivery,
-        at: yield* nowIso,
-        run: runId,
-        incarnation: original.terminalId,
-        agent: original.name,
-        causal_key: causalKey(runId, cause, 0),
-        request_id: `${runId}-${request}-steer`,
-        cause,
-        mode: "boundary",
-        text_hash: "lost",
-        intent_version: 0,
-        attempt: 1,
-        state: "unknown",
+    const seed = (state: "unknown" | "acknowledged", incarnation = original.terminalId) =>
+      Effect.gen(function* () {
+        yield* appendLine({
+          id: delivery,
+          at: yield* nowIso,
+          run: runId,
+          incarnation,
+          agent: original.name,
+          causal_key: causalKey(runId, cause, 0),
+          request_id: `${runId}-${request}-steer`,
+          cause,
+          mode: "boundary",
+          text_hash: "lost",
+          intent_version: 0,
+          attempt: 1,
+          state,
+        });
       });
-    });
+    const lost = seed("unknown");
     const replaced = Effect.gen(function* () {
       yield* herdr.terminalKill(original.terminalId).pipe(Effect.orDie);
       const before = (yield* logLines).length;
@@ -144,23 +155,42 @@ const scene = (host: ReturnType<typeof watching>, request: string) =>
         ...entry,
         paneId: replacement,
         at: yield* nowIso,
-        incarnation: { terminalId: replacement, agentSession: null, backend: "core" },
+        incarnation: {
+          terminalId: replacement,
+          agentSession: null,
+          backend: "core",
+        },
       });
       yield* core.report(original.name, "idle");
       return { before, replacement };
     });
     const settle = (as: "sent" | "not-sent") =>
       door
-        .settleDelivery({ runId, delivery, as, request: `reconcile-${request}` })
+        .settleDelivery({
+          runId,
+          delivery,
+          as,
+          request: `reconcile-${request}`,
+        })
         .pipe(Effect.orDie);
     const onReplacement = (replacement: string, id: string | undefined) =>
       Effect.map(deliveriesOf(runId), (all) =>
         Arr.filter(all, (one) => one.incarnation === replacement && one.id === id),
       );
-    return { core, runId, original, delivery, lost, replaced, settle, onReplacement };
+    return {
+      core,
+      runId,
+      original,
+      delivery,
+      seed,
+      lost,
+      replaced,
+      settle,
+      onReplacement,
+    };
   });
 
-const queuedRace = (as: "sent" | "not-sent") => {
+const queuedRace = (as: "sent" | "not-sent", busy = false) => {
   const discovering = new Discovering(rig.pluginEnv({ COLLIE_ROOT: ROOT }));
   const host = watching(rig, undefined, {
     herdr: discovering,
@@ -174,7 +204,7 @@ const queuedRace = (as: "sent" | "not-sent") => {
       return yield* host.session(
         forge,
         Effect.gen(function* () {
-          const request = `queued-${as}`;
+          const request = `queued-${as}${busy ? "-busy" : ""}`;
           const at = yield* scene(host, request);
           yield* at.core.report(at.original.name, "working");
           const asked = yield* (yield* Agents).steer({
@@ -192,14 +222,19 @@ const queuedRace = (as: "sent" | "not-sent") => {
           const draining = yield* Effect.forkChild(tendQueue);
           yield* Deferred.await(discovering.reached);
           yield* at.settle(as);
+          if (busy) {
+            yield* at.core.report(at.original.name, "working");
+          }
           yield* Deferred.succeed(discovering.go, undefined);
           yield* Fiber.join(draining);
+          const first = yield* readQueue(launchDir(host.dir(), at.runId)).pipe(Effect.orDie);
           yield* tendQueue;
 
           const result = (yield* readQueue(launchDir(host.dir(), at.runId)).pipe(Effect.orDie))[0]
             ?.result;
           return {
             sends: yield* sendsTo(at.original.name, before),
+            settledFirst: first[0]?.result ?? null,
             result,
             delivery: at.delivery,
             onReplacement: yield* at.onReplacement(replacement, result?.delivery),
@@ -213,7 +248,11 @@ const queuedRace = (as: "sent" | "not-sent") => {
 test("a queued steer reconciled sent while its replacement terminal is looked up is settled with the original receipt and not sent", () =>
   queuedRace("sent").then(({ sends, result, delivery, onReplacement }) => {
     expect(sends).toBe(0);
-    expect(result).toMatchObject({ delivered: true, delivery, observed: false });
+    expect(result).toMatchObject({
+      delivered: true,
+      delivery,
+      observed: false,
+    });
     expect(onReplacement).toEqual([]);
   }));
 
@@ -254,8 +293,118 @@ test("a steer asked again after its delivery was reconciled sent is not sent to 
         }),
       );
       expect(sends).toBe(0);
-      expect(told).toMatchObject({ delivered: true, delivery, observed: false });
+      expect(told).toMatchObject({
+        delivered: true,
+        delivery,
+        observed: false,
+      });
       expect(onReplacement).toEqual([]);
     }),
   );
 });
+
+test("a queued steer reconciled sent while discovery runs is settled with its receipt in that pass even when the replacement is busy", () =>
+  queuedRace("sent", true).then(({ sends, settledFirst, delivery }) => {
+    expect(sends).toBe(0);
+    expect(settledFirst).toMatchObject({
+      delivered: true,
+      delivery,
+      observed: false,
+    });
+  }));
+
+const codexHost = () => watching(rig, undefined, { harness: "codex", model: "default" });
+
+test("a queued steer whose original delivery is unknown stays pending, and is sent once after it is reconciled not-sent", () => {
+  const host = codexHost();
+  return host.runEffect(
+    Effect.gen(function* () {
+      const forge = yield* host.gitlab(NO_FORGE);
+      yield* rig.queueOutputs([{ verdict: "built" }]);
+      const { sends, waiting, result } = yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const request = "pending-unknown";
+          const at = yield* scene(host, request);
+          yield* at.core.report(at.original.name, "working");
+          yield* (yield* Agents).steer({
+            runId: at.runId,
+            request,
+            agent: at.original.name,
+            text: "keep the picker",
+            mode: "now",
+          });
+          yield* at.lost;
+          const { before } = yield* at.replaced;
+          const queue = readQueue(launchDir(host.dir(), at.runId)).pipe(Effect.orDie);
+          yield* tendQueue;
+          const waiting = (yield* queue)[0]?.result ?? null;
+          yield* at.settle("not-sent");
+          yield* tendQueue;
+          yield* tendQueue;
+          return {
+            sends: yield* sendsTo(at.original.name, before),
+            waiting,
+            result: (yield* queue)[0]?.result,
+          };
+        }),
+      );
+      expect(waiting).toBeNull();
+      expect(sends).toBe(1);
+      expect(result).toMatchObject({ delivered: true, observed: true });
+    }),
+  );
+});
+
+const acknowledgedBesideUnknown = (queued: boolean) => {
+  const host = queued ? codexHost() : watching(rig);
+  return host.runEffect(
+    Effect.gen(function* () {
+      const forge = yield* host.gitlab(NO_FORGE);
+      yield* rig.queueOutputs([{ verdict: "built" }]);
+      return yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const request = queued ? "taken-queued" : "taken-direct";
+          const at = yield* scene(host, request);
+          const steer = (yield* Agents).steer({
+            runId: at.runId,
+            request,
+            agent: at.original.name,
+            text: "keep the picker",
+            mode: "now",
+          });
+          if (queued) {
+            yield* at.core.report(at.original.name, "working");
+            yield* steer;
+          }
+          const { before, replacement } = yield* at.replaced;
+          // WARNING: the queued case records the unknown copy first, the direct case the acknowledged one.
+          yield* at.seed(queued ? "unknown" : "acknowledged", queued ? replacement : undefined);
+          yield* at.seed(queued ? "acknowledged" : "unknown", queued ? undefined : replacement);
+          const told = queued
+            ? (yield* tendQueue,
+              (yield* readQueue(launchDir(host.dir(), at.runId)).pipe(Effect.orDie))[0]?.result)
+            : yield* steer;
+          return {
+            sends: yield* sendsTo(at.original.name, before),
+            told,
+            delivery: at.delivery,
+          };
+        }),
+      );
+    }),
+  );
+};
+
+test("a queued steer acknowledged on its first terminal is settled with that receipt despite an unknown copy recorded before it", () =>
+  acknowledgedBesideUnknown(true).then(({ sends, told, delivery }) => {
+    expect(sends).toBe(0);
+    expect(told).toMatchObject({ delivered: true, delivery, observed: true });
+  }));
+
+test("a direct steer acknowledged on its first terminal is not sent again despite a newer unknown copy", () =>
+  acknowledgedBesideUnknown(false).then(({ sends, told, delivery }) => {
+    expect(sends).toBe(0);
+    expect(told).toMatchObject({ delivered: true, delivery, observed: true });
+  }));

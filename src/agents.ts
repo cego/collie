@@ -241,7 +241,6 @@ import {
   newestById,
   readLedger,
   SENT_STATES,
-  reconciledSent,
   alreadySent,
   toldLine,
 } from "./steering";
@@ -4597,6 +4596,35 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         if (options.actor !== undefined && queued === undefined) {
           pending.actor = Struct.omit(actorOf(options.actor, options.request), ["requestId"]);
         }
+        const found = fallback ? yield* entryFor(launched, launched.agent, null) : null;
+        // WARNING: read after discovery, so a reconciliation made while the terminal was looked up is seen.
+        if (fallback) {
+          const about = Arr.filter(
+            yield* deliveriesOf(options.runId),
+            (one) => one.cause.kind === "steer" && one.cause.ref === options.request,
+          );
+          const taken = Option.getOrUndefined(Arr.findFirst(about, alreadySent));
+          if (taken !== undefined) {
+            const result = receipt(taken.agent, {
+              id: taken.id,
+              observed: taken.state === "acknowledged" ? "taken when it was first sent" : null,
+            });
+            yield* keepQueued(dirFor(options.runId), { ...pending, result }).pipe(Effect.orDie);
+            return result;
+          }
+          const open = Option.getOrUndefined(
+            Arr.findFirst(about, (one) => !Arr.contains(["failed", "superseded"], one.state)),
+          );
+          if (open !== undefined) {
+            yield* keepQueued(dirFor(options.runId), pending).pipe(Effect.orDie);
+            return {
+              agent: open.agent,
+              delivered: false,
+              queued: true,
+              detail: `${open.id} is ${open.state}; reconcile before resending`,
+            };
+          }
+        }
         // WARNING: held for humans and agents alike; a message landing mid-Check moves the tree it proves.
         const fence = yield* fenceOf(launched);
         if (fence !== null) {
@@ -4608,8 +4636,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             detail: heldBehind(fence),
           };
         }
-        if (fallback) {
-          const found = yield* entryFor(launched, launched.agent, null);
+        if (found !== null) {
           if (found.entry === null) {
             return {
               agent: launched.agent,
@@ -4630,30 +4657,6 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               detail:
                 "Queued durably; the host will deliver when this agent is idle, without answering its Run's choices.",
             };
-          }
-          const previous = Option.getOrUndefined(
-            Arr.findFirst(
-              yield* deliveriesOf(options.runId),
-              (one) =>
-                one.cause.kind === "steer" &&
-                one.cause.ref === options.request &&
-                (reconciledSent(one) || !Arr.contains(["failed", "superseded"], one.state)),
-            ),
-          );
-          if (previous !== undefined) {
-            const result = alreadySent(previous)
-              ? receipt(previous.agent, {
-                  id: previous.id,
-                  observed:
-                    previous.state === "acknowledged" ? "taken when it was first sent" : null,
-                })
-              : {
-                  agent: previous.agent,
-                  delivered: false,
-                  detail: `${previous.id} is ${previous.state}; reconcile before resending`,
-                };
-            yield* keepQueued(dirFor(options.runId), { ...pending, result }).pipe(Effect.orDie);
-            return result;
           }
         }
         const sent = yield* deliver(launched, pending.text, {
