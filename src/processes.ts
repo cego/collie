@@ -83,11 +83,25 @@ const ps = (args: ReadonlyArray<string>) => readPs(args).pipe(Effect.orElseSucce
 
 const PS_COLUMNS = "pid=,ppid=,stat=,lstart=,command=";
 
-// WARNING: -E appends each process's environment to its command, so a reader takes only NAME=value words.
-export const psEnvironments = ps(["-A", "-ww", "-E", "-o", "pid=,lstart=,command="]);
-export const psCommands = ps(["-A", "-ww", "-o", "pid=,lstart=,command="]);
-export const psTerminals = (pids: ReadonlyArray<number>) =>
-  ps(["-o", "pid=,tty=", "-p", Arr.join(Arr.map(pids, String), ",")]);
+export const psStarts = Effect.map(
+  ps(["-A", "-o", "pid=,lstart="]),
+  (text) =>
+    new Map(
+      Arr.flatMap(Str.split(text, "\n"), (line) => {
+        const words = Str.split(Str.trim(line), /\s+/);
+        return words.length < 6
+          ? []
+          : [[Number(words[0]), Arr.join(words.slice(1, 6), " ")] as const];
+      }),
+    ),
+);
+
+export const procExecutable = (pid: number) =>
+  FileSystem.FileSystem.pipe(
+    Effect.flatMap((fs) => fs.readFileString(`${PROC}/${pid}/comm`)),
+    Effect.map(Str.trim),
+    Effect.orElseSucceed(() => ""),
+  );
 
 const psRows = (text: string) =>
   Arr.map(

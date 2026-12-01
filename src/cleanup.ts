@@ -45,9 +45,8 @@ import type { CompactionPorts } from "./compaction";
 import type { Launched } from "./launches";
 import { launchDir, launchesOf, readLaunches, stemOf } from "./launches";
 import { endAgent, rootOf, runLog } from "./agent-end";
-import { endLeftover, inPaneOf, markedProcesses } from "./agent-leftovers";
+import { endLeftover, executableOf, inPaneOf, markedNow, markedProcesses } from "./agent-leftovers";
 import type { AgentMark, MarkedProcess } from "./agent-leftovers";
-import { commandOf } from "./processes";
 import { COMPACTION_PORTS, transcriptOf } from "./compactors";
 import { uploadsDir } from "./uploads";
 import { finishedOnRecord } from "./cards";
@@ -1760,12 +1759,12 @@ export const agentLeftoversSweeper: (opts: {
   const kind = "agent-process";
   const targetOf = (pid: number, mark: AgentMark) => `pid ${pid} of ${mark.agent} of ${mark.run}`;
 
-  const ours = Effect.map(markedProcesses, (found) =>
-    Arr.flatMap(found, (one) => {
-      const marks = Arr.filter(one.marks, (mark) => mark.stateDir === opts.stateDir);
-      return marks.length === 0 ? [] : [{ ...one, marks }];
-    }),
-  );
+  const ownMarks = (one: MarkedProcess) => {
+    const marks = Arr.filter(one.marks, (mark) => mark.stateDir === opts.stateDir);
+    const returned: ReadonlyArray<MarkedProcess> = marks.length === 0 ? [] : [{ ...one, marks }];
+    return returned;
+  };
+  const ours = Effect.map(markedProcesses, Arr.flatMap(ownMarks));
 
   const verdicts = Effect.gen(function* () {
     const listings = yield* Effect.forEach(opts.sessions, (session) =>
@@ -1849,13 +1848,15 @@ export const agentLeftoversSweeper: (opts: {
   });
 
   const listed = new Map<string, MarkedProcess>();
+  let judging: Effect.Success<typeof verdicts> | undefined;
 
   return {
     kind,
     judge: Effect.gen(function* () {
       listed.clear();
       const found = yield* ours;
-      const judgeOne = found.length === 0 ? undefined : yield* verdicts;
+      judging = found.length === 0 ? undefined : yield* verdicts;
+      const judgeOne = judging;
       const remove: Array<CleanupItem> = [];
       const keeping = new Map<string, { target: string; reason: string; count: number }>();
       for (const each of found) {
@@ -1867,14 +1868,12 @@ export const agentLeftoversSweeper: (opts: {
           keeping.set(key, { ...known, count: known.count + 1 });
           continue;
         }
-        const command = yield* commandOf(one.pid).pipe(Effect.orElseSucceed(() => ""));
-        const executable = Arr.last(Str.split(Str.split(Str.trim(command), " ")[0] ?? "", "/"));
         listed.set(targetOf(one.pid, mark), one);
         remove.push({
           kind,
           target: targetOf(one.pid, mark),
           bytes: 0,
-          reason: `${Option.getOrElse(executable, () => "")}; ${verdict.over}`,
+          reason: `${yield* executableOf(one.pid)}; ${verdict.over}`,
         });
       }
       const keep = Arr.map([...keeping.values()], ({ target, reason, count }) => ({
@@ -1886,11 +1885,14 @@ export const agentLeftoversSweeper: (opts: {
     }),
     remove: (item) =>
       Effect.gen(function* () {
-        const one = listed.get(item.target);
+        const was = listed.get(item.target);
+        const now = was === undefined ? null : yield* markedNow(was);
+        const one = now === null ? undefined : ownMarks(now)[0];
         if (one === undefined) {
           return { kept: "already gone" };
         }
-        const { verdict } = yield* (yield* verdicts)(one);
+        judging ??= yield* verdicts;
+        const { verdict } = yield* judging(one);
         if ("keep" in verdict) {
           return { kept: verdict.keep };
         }

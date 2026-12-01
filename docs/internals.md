@@ -1425,20 +1425,24 @@ What an agent detaches (`setsid`, `nohup`, a `collie host` it starts) leaves its
 process tree, so closing the pane does not end it. Every process an agent starts inherits
 `COLLIE_STATE_DIR`, `COLLIE_RUN` and `COLLIE_AGENT`, and the `COLLIE_OWNER_*` triple naming
 the outermost agent ([Agents on core](#agents-on-core)). `markedProcesses` in
-`src/agent-leftovers.ts` finds them, from `/proc/<pid>/environ` on Linux and on macOS from what
-`ps -E` prints after the command plain `ps` prints, so an argument never passes as a
-marker, and never names the host itself or its parent. The `agent-process` cleanup kind
+`src/agent-leftovers.ts` finds them, from `/proc/<pid>/environ` on Linux and on macOS from the
+kernel's `KERN_PROCARGS2` (`src/darwin-processes.ts`), whose environment strings keep their
+boundaries, so neither an argument nor another variable's value passes as a marker, and never
+names the host itself or its parent. The `agent-process` cleanup kind
 (`agentLeftoversSweeper` in `src/cleanup.ts`) judges each process by whichever of its two
 triples names this host's state directory: it goes when that Run has succeeded, failed,
 stopped or ended or its latest disposition is `superseded`, or when the Run is still live and core lists no agent of that name; it is
 kept while its agent is running, while core cannot list its agents, while its Run is unknown
-to this host, and while it is in the session of its agent's still-open pane (on macOS, on that pane's
-terminal, since `setsid` gives the terminal up). A process of a
+to this host, and while it is in the session of its agent's still-open pane, or that session
+cannot be read. A process of a
 nested host carries the outer agent only in its owner triple, so the outer host reaches the
 whole nested stack and the nested host leaves it alone. `endLeftover` sends SIGTERM, to the
-process's group where it leads one, then SIGKILL to every member of that group still left, even once the leader is
-gone, re-proving pid and start time before each signal. Removing a listed process re-judges
-only that process, never the whole machine. An agent `endAgent` closes — idle, by a Run's stop, by a Fallback's
+process's group where it leads one and neither the host nor its parent is in it, then
+SIGKILL to every member of that group still left after the grace, a member born during the
+SIGTERM too, re-proving pid and start time before each signal. A listed process's reason
+names its executable from `/proc/<pid>/comm` or the kernel's executable path, never its
+arguments. Removing it re-reads its markers and re-judges only that process against the
+listing its sweep took. An agent `endAgent` closes — idle, by a Run's stop, by a Fallback's
 retirement or as lost — has its own leftovers ended at once with `endAgentLeftovers`, and
 its Run's agents log says how many, rather than waiting for the next sweep.
 

@@ -2,14 +2,16 @@ import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { Clock, Effect, Option, Schedule } from "effect";
+import { darwinProcArgs, darwinSession } from "./darwin-processes";
 import {
+  bindingsOf,
   boundProcesses,
   groupMembers,
   groupOf,
+  processAbsent,
   processOf,
-  psCommands,
-  psEnvironments,
-  psTerminals,
+  procExecutable,
+  psStarts,
   readsSessions,
   stillRunning,
 } from "./processes";
@@ -68,60 +70,34 @@ const marksOf = (bound: Readonly<Record<string, string>>) =>
       one.stateDir === other.stateDir && one.run === other.run && one.agent === other.agent,
   );
 
-// WARNING: the environment follows the command, so a later NAME=value word overrides an argument's.
-const psLines = (text: string) =>
-  Arr.flatMap(Str.split(text, "\n"), (line) => {
-    const words = Str.split(Str.trim(line), /\s+/);
-    const pid = Number(words[0]);
-    return words.length < 7 || !Number.isInteger(pid)
-      ? []
-      : [{ pid, started: Arr.join(words.slice(1, 6), " "), command: words.slice(6) }];
-  });
-
-// WARNING: ps -E appends the environment to the command, so only what follows the plain command is environment.
-export const boundInPs = (plain: string, withEnv: string, names: ReadonlyArray<string>) => {
-  const commands = new Map(
-    Arr.map(psLines(plain), (one) => [`${one.pid} ${one.started}`, one.command] as const),
-  );
-  return Arr.flatMap(psLines(withEnv), ({ pid, started, command }) => {
-    const own = commands.get(`${pid} ${started}`);
-    if (own === undefined || !Arr.every(own, (word, at) => command[at] === word)) {
-      return [];
-    }
-    const entries: Array<[string, string]> = [];
-    for (const word of command.slice(own.length)) {
-      const named = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/.exec(word);
-      const last = entries.at(-1);
-      if (named !== null) {
-        entries.push([named[1]!, named[2]!]);
-      } else if (last !== undefined) {
-        last[1] = `${last[1]} ${word}`;
-      }
-    }
-    const bound = Rec.fromEntries(Arr.filter(entries, ([name]) => names.includes(name)));
-    return Rec.keys(bound).length === 0 ? [] : [{ pid, started, bound }];
-  });
-};
-
-export const terminalSession = (listing: string, root: number) => {
-  const rows = Arr.flatMap(Str.split(listing, "\n"), (line) => {
-    const [pid, tty] = Str.split(Str.trim(line), /\s+/);
-    return pid === undefined || tty === undefined ? [] : [{ pid: Number(pid), tty }];
-  });
-  const own = Arr.findFirst(rows, (one) => one.pid === root);
-  if (Option.isNone(own) || own.value.tty === "??") {
-    return null;
+const markersOf = Effect.fn("AgentLeftovers.markersOf")(function* (pid: number) {
+  if (yield* readsSessions) {
+    return yield* bindingsOf(pid, MARKERS);
   }
-  const returned: ReadonlySet<number> = new Set(
-    Arr.map(
-      Arr.filter(rows, (one) => one.tty === own.value.tty),
-      (one) => one.pid,
-    ),
-  );
-  return returned;
-};
+  return (yield* darwinProcArgs(pid, MARKERS))?.bound ?? null;
+});
 
-// WARNING: without /proc a pane's session is its terminal, since setsid gives up the controlling terminal.
+// WARNING: a pid is kept only where its start is the same before and after its environment is read.
+const darwinBound = Effect.gen(function* () {
+  const before = yield* psStarts;
+  const read = yield* Effect.forEach([...before], ([pid, started]) =>
+    Effect.map(markersOf(pid), (bound) => ({ pid, started, bound: bound ?? {} })),
+  );
+  const after = yield* psStarts;
+  return Arr.filter(
+    read,
+    (one) => Rec.keys(one.bound).length > 0 && after.get(one.pid) === one.started,
+  );
+});
+
+export const executableOf = Effect.fn("AgentLeftovers.executableOf")(function* (pid: number) {
+  if (yield* readsSessions) {
+    return yield* procExecutable(pid);
+  }
+  const path = (yield* darwinProcArgs(pid, []))?.executable ?? "";
+  return Option.getOrElse(Arr.last(Str.split(path, "/")), () => "");
+});
+
 export const inPaneOf = Effect.fn("AgentLeftovers.inPaneOf")(function* (root: number, pid: number) {
   if (pid === root) {
     return true;
@@ -130,22 +106,30 @@ export const inPaneOf = Effect.fn("AgentLeftovers.inPaneOf")(function* (root: nu
     const one = yield* processOf(pid);
     return one !== null && one.session === root;
   }
-  const session = terminalSession(yield* psTerminals([root, pid]), root);
-  return session === null ? null : session.has(pid);
+  const session = yield* darwinSession(pid);
+  return session === null ? null : session === root;
 });
 
+const PROTECTED = [process.pid, process.ppid];
+
 export const markedProcesses = Effect.gen(function* () {
-  const found = (yield* readsSessions)
-    ? yield* boundProcesses(MARKERS)
-    : boundInPs(yield* psCommands, yield* psEnvironments, MARKERS);
+  const found = (yield* readsSessions) ? yield* boundProcesses(MARKERS) : yield* darwinBound;
   return Arr.flatMap(found, ({ pid, started, bound }) => {
     const marks = marksOf(bound);
     const returned: ReadonlyArray<MarkedProcess> =
-      marks.length === 0 || pid === process.pid || pid === process.ppid
-        ? []
-        : [{ pid, started, marks }];
+      marks.length === 0 || PROTECTED.includes(pid) ? [] : [{ pid, started, marks }];
     return returned;
   });
+});
+
+// WARNING: the markers are read before the start is checked, so an exec that kept the pid is seen.
+export const markedNow = Effect.fn("AgentLeftovers.markedNow")(function* (one: Proved) {
+  const bound = yield* markersOf(one.pid);
+  if (bound === null || !(yield* stillRunning(one))) {
+    return null;
+  }
+  const returned: MarkedProcess = { ...one, marks: marksOf(bound) };
+  return returned;
 });
 
 export type LeftoverEnd = "ended" | "already gone" | "still running";
@@ -155,13 +139,20 @@ type Proved = Pick<MarkedProcess, "pid" | "started">;
 const kill = (target: number, name: NodeJS.Signals) =>
   Effect.ignore(Effect.try(() => process.kill(target, name)));
 
-const runningOf = (all: ReadonlyArray<Proved>) => Effect.filter(all, (one) => stillRunning(one));
+// WARNING: a group outlives its leader, so its number is proved by the leader's start while the leader lives.
+const survivorsOf = (group: number, one: Proved, protect: ReadonlyArray<number>) =>
+  Effect.map(groupMembers(group), (members) =>
+    Arr.some(members, (member) => member.pid === group && member.started !== one.started)
+      ? []
+      : Arr.filter(members, (member) => !protect.includes(member.pid)),
+  );
 
-const goneWithin = (all: ReadonlyArray<Proved>, within: number) =>
+const settled = (one: Proved, group: number | null, within: number) =>
   Effect.gen(function* () {
     const until = (yield* Clock.currentTimeMillis) + within;
-    return yield* runningOf(all).pipe(
-      Effect.map((left) => left.length === 0),
+    return yield* Effect.gen(function* () {
+      return !(yield* stillRunning(one)) && (group === null || (yield* processAbsent(-group)));
+    }).pipe(
       Effect.repeat({
         until: (gone) => gone,
         schedule: Schedule.spaced("100 millis").pipe(Schedule.while(({ now }) => now < until)),
@@ -169,28 +160,39 @@ const goneWithin = (all: ReadonlyArray<Proved>, within: number) =>
     );
   });
 
-export const endLeftover = Effect.fn("AgentLeftovers.end")(function* (one: Proved) {
-  if (!(yield* stillRunning(one))) {
+export const endLeftover = Effect.fn("AgentLeftovers.end")(function* (
+  one: Proved,
+  { grace = 2000, protect = PROTECTED }: { grace?: number; protect?: ReadonlyArray<number> } = {},
+) {
+  if (protect.includes(one.pid) || !(yield* stillRunning(one))) {
     return "already gone" satisfies LeftoverEnd;
   }
-  const leads = (yield* groupOf(one.pid)) === one.pid && (yield* groupOf(process.pid)) !== one.pid;
-  const members = leads
-    ? Arr.filter(yield* groupMembers(one.pid), (member) => member.pid !== one.pid)
-    : [];
-  const all = [one, ...members];
+  const leads = (yield* groupOf(one.pid)) === one.pid;
+  const shared = Arr.contains(yield* Effect.forEach(protect, groupOf), one.pid);
+  const group = leads && !shared ? one.pid : null;
   if (yield* stillRunning(one)) {
-    yield* kill(leads ? -one.pid : one.pid, "SIGTERM");
+    yield* kill(group === null ? one.pid : -group, "SIGTERM");
   }
-  if (yield* goneWithin(all, 2000)) {
+  if (yield* settled(one, group, grace)) {
     return "ended" satisfies LeftoverEnd;
   }
-  if (leads && (yield* stillRunning(one))) {
-    yield* kill(-one.pid, "SIGKILL");
+  if (yield* stillRunning(one)) {
+    yield* kill(group === null ? one.pid : -group, "SIGKILL");
   }
-  for (const left of yield* runningOf(all)) {
-    yield* kill(left.pid, "SIGKILL");
+  const survivors = group === null ? [] : yield* survivorsOf(group, one, protect);
+  for (const left of survivors) {
+    if (yield* stillRunning(left)) {
+      yield* kill(left.pid, "SIGKILL");
+    }
   }
-  const returned: LeftoverEnd = (yield* goneWithin(all, 1000)) ? "ended" : "still running";
+  if (yield* settled(one, group, 1000)) {
+    return "ended" satisfies LeftoverEnd;
+  }
+  const returned: LeftoverEnd =
+    !(yield* stillRunning(one)) &&
+    (group === null || (yield* survivorsOf(group, one, protect)).length === 0)
+      ? "ended"
+      : "still running";
   return returned;
 });
 
@@ -201,6 +203,6 @@ export const endAgentLeftovers = Effect.fn("AgentLeftovers.endAgent")(function* 
       (its) => its.stateDir === mark.stateDir && its.run === mark.run && its.agent === mark.agent,
     ),
   );
-  const ends = yield* Effect.forEach(left, endLeftover, { concurrency: "unbounded" });
+  const ends = yield* Effect.forEach(left, (one) => endLeftover(one), { concurrency: "unbounded" });
   return Arr.filter(ends, (end) => end === "ended").length;
 });
