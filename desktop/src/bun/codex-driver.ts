@@ -31,7 +31,12 @@ import type { ListedModel } from "./claude-models";
 import type { ChatDriver, ContentBlock, DriverContext, TurnCost } from "./driver";
 import { listedIn } from "./harness-lists";
 import { childEnv, which } from "./login-env";
-import { codexConnections, codexServers, readCodexOwnServers } from "./codex-servers";
+import {
+  codexConnections,
+  codexServers,
+  readCodexOwnServers,
+  writeCodexServerFiles,
+} from "./codex-servers";
 import { noticedContext, placementContext, systemPrompt } from "./session";
 import type { UserMcpServers } from "./session";
 import { transcriptOf } from "./transcript";
@@ -704,9 +709,14 @@ export const codexDriver: (
           return yield* new CodexError({ message: NOT_INSTALLED });
         }
         const { url, token } = yield* endpoint.start;
+        const envDir = `${context.dir}/codex-mcp-env`;
         const servers = codexServers(
           yield* Effect.tryPromise(userServers).pipe(Effect.orElseSucceed(() => ({}))),
-          yield* Effect.promise(readCodexOwnServers),
+          yield* Effect.promise(() => readCodexOwnServers(context.dir)),
+          { envDir, inherited: childEnv() },
+        );
+        yield* Effect.promise(() =>
+          context.run(writeCodexServerFiles(envDir, servers.files).pipe(Effect.orDie)),
         );
         const setting = {
           cwd: context.dir,

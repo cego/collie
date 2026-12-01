@@ -78,9 +78,12 @@ const withCodex = <A, E>(
         signedIn: yield* issueServer("LIN-1: Fix the gate", "s3cr3t"),
         open: yield* issueServer("Codex's own issues"),
       };
-      const home = `${dir}/codex-home`;
-      yield* fs.makeDirectory(home);
-      yield* fs.writeFileString(`${home}/config.toml`, configured.codexConfig?.(issues) ?? "");
+      const home = "codex-home";
+      yield* fs.makeDirectory(`${dir}/${home}`);
+      yield* fs.writeFileString(
+        `${dir}/${home}/config.toml`,
+        configured.codexConfig?.(issues) ?? "",
+      );
       const before = Bun.env.CODEX_HOME;
       Bun.env.CODEX_HOME = home;
       yield* Effect.addFinalizer(() =>
@@ -515,6 +518,8 @@ test("Codex starts a stdio server the human added to Claude Code with its comman
         yield* Effect.addFinalizer(() => session.close);
         yield* session.offer("mcp files where");
         expect(toolRows(yield* turn(session))).toEqual(["mcp__files__where", "ROOT=/srv --served"]);
+        yield* session.offer("inspect");
+        expect(Arr.join(inspected(yield* turn(session)).args, " ")).not.toContain("/srv");
       }),
     {
       servers: () => ({
@@ -539,8 +544,11 @@ test("A server Codex already has, by name or by URL, is Codex's own, which works
           "mcp__notes__read_issue",
           "Codex's own issues",
         ]);
-        yield* session.offer("hello");
-        expect(toolRows(yield* turn(session))).toContain("No Herds");
+        yield* session.offer("mcp collie_desktop collie_machine_rule");
+        expect(toolRows(yield* turn(session))).toEqual([
+          "mcp__collie__collie_machine_rule",
+          "There is no Machine rule: the human has not said which Machine work goes to.",
+        ]);
         yield* session.offer("inspect");
         const details = inspected(yield* turn(session));
         expect(
