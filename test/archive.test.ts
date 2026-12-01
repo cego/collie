@@ -20,6 +20,7 @@ import { appendLine } from "../src/steering";
 import { Store, migrate, storeLayer } from "../src/store";
 import type { Admission } from "../src/store";
 import { epochMs } from "../src/time";
+import { stringifyJson } from "../src/json";
 import { recordedCheck } from "./board.test-utils";
 import { memoryRecords, runEffect } from "./support/effect";
 import { madeRun } from "./support/records";
@@ -51,12 +52,14 @@ const projector = (env: ReturnType<typeof readEnv>) => {
   const written: Written = new Map();
   return {
     cards,
-    pass: (
+    pass: <R = never>(
       runs: ReadonlyArray<RunFacts>,
       now: number,
       over: Partial<Parameters<typeof buildBoard>[0]> = {},
+      between: Effect.Effect<unknown, never, R> = Effect.void,
     ) =>
       Effect.gen(function* () {
+        const moved = yield* CardRows.use((rows) => rows.moved);
         const views = yield* buildBoard({
           env,
           runs,
@@ -67,7 +70,8 @@ const projector = (env: ReturnType<typeof readEnv>) => {
           cards,
           ...over,
         });
-        const writes = cardWrites(cards, written, views, now);
+        yield* between;
+        const writes = cardWrites(cards, written, views, now, moved);
         yield* CardRows.use((rows) => rows.write(writes.put, writes.drop, writes.archive));
         return views;
       }),
@@ -191,15 +195,14 @@ const archivedTask = Effect.fn("archive.archivedTask")(function* (dir: string, t
 
 const inStore = <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.provide(effect, memoryRecords);
 
-test("a steer delivered to an archived Task's agent makes it Live, and its card is drawn again", () =>
+test("a steer delivered to an archived Task's agent makes it Live, and its card is drawn again; one that failed does not", () =>
   runEffect(
     inStore(
       Effect.gen(function* () {
         const { dir } = yield* scratch();
         yield* (yield* Store).admit(admission({}));
         const { run, board } = yield* archivedTask(dir);
-
-        yield* appendLine({
+        const steer = {
           id: "d-1",
           at: "2026-09-15T11:00:00.000Z",
           run: "r1",
@@ -207,13 +210,18 @@ test("a steer delivered to an archived Task's agent makes it Live, and its card 
           agent: "builder",
           causal_key: "k-r1",
           request_id: "q",
-          cause: { kind: "steer", ref: "s" },
-          mode: "boundary",
+          cause: { kind: "steer" as const, ref: "s" },
+          mode: "boundary" as const,
           text_hash: "h",
           intent_version: 1,
           attempt: 1,
-          state: "acknowledged",
-        });
+        };
+
+        yield* appendLine({ ...steer, state: "reserved" });
+        yield* appendLine({ ...steer, state: "failed", note: "core refused it" });
+        expect((yield* archivedNow).get("task-1")?.archived).toBe(A_DAY_LATER);
+
+        yield* appendLine({ ...steer, state: "acknowledged" });
 
         const revived = (yield* archivedNow).get("task-1");
         expect(revived?.archived).toBeNull();
@@ -221,6 +229,31 @@ test("a steer delivered to an archived Task's agent makes it Live, and its card 
         const later = Math.max(A_DAY_LATER, revived!.revived!) + HOUR_MS;
         const views = yield* board.pass([run], later);
         expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
+        expect(yield* rowsNow).toEqual(["task-1"]);
+      }),
+    ),
+  ));
+
+test("a Run admitted into a Task while a pass reads keeps it Live, though that pass found it folded", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const { dir, env } = yield* scratch();
+        const store = yield* Store;
+        yield* store.admit(admission({}));
+        const run = yield* finishedRun(dir);
+        const board = projector(env);
+        yield* board.pass([run], epochMs(FINISHED) + HOUR_MS);
+
+        expect(
+          yield* board.pass(
+            [run],
+            A_DAY_LATER,
+            {},
+            Effect.orDie(store.admit(admission({ run: "r2" }))),
+          ),
+        ).toEqual([]);
+        expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
         expect(yield* rowsNow).toEqual(["task-1"]);
       }),
     ),
@@ -245,22 +278,7 @@ test("a Run admitted into an archived Task, or as a Follow-up of one of its Runs
     ),
   ));
 
-test("a Run placed into an archived Task by its branch or merge request makes it Live", () =>
-  runEffect(
-    inStore(
-      Effect.gen(function* () {
-        const { dir } = yield* scratch();
-        const store = yield* Store;
-        yield* store.admit(admission({}));
-        yield* store.admit(admission({ run: "r2", task: null }));
-        yield* archivedTask(dir);
-        yield* store.place("r2", { checkout: "/project", task: "task-1" });
-        expect((yield* archivedNow).get("task-1")?.archived).toBeNull();
-      }),
-    ),
-  ));
-
-test("the first start of this version archives every folded card at its last Run's end, and keeps the Runs", () =>
+test("the first start of this version archives every folded card at its last Run's end, not its later activity", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -277,8 +295,18 @@ test("the first start of this version archives every folded card at its last Run
         yield* store.admit(admission({}));
         yield* store.admit(admission({ run: "r2", task: "task-2" }));
         yield* store.admit(admission({ run: "r-alone", task: null }));
-        const ended = epochMs("2026-09-20T10:00:00Z");
-        yield* sql`INSERT INTO collie_run_activity (run, at) VALUES ('r1', ${ended})`;
+        const ended = "2026-09-20T10:00:00.000Z";
+        for (const [seq, line] of [
+          { kind: "enter", key: "build", at: "2026-09-20T09:00:00.000Z" },
+          { kind: "leave", key: "build", at: ended },
+        ].entries()) {
+          yield* sql`
+            INSERT INTO collie_run_lines (run, journal, seq, line)
+            VALUES ('r1', 'steps.jsonl', ${seq}, ${stringifyJson(line)})
+          `;
+        }
+        const steered = epochMs("2026-09-25T10:00:00Z");
+        yield* sql`INSERT INTO collie_run_activity (run, at) VALUES ('r1', ${steered})`;
         yield* sql`DELETE FROM collie_migrations WHERE migration_id = 33`;
         yield* sql`DROP TABLE collie_archive`;
         for (const [task, view] of [
@@ -294,8 +322,10 @@ test("the first start of this version archives every folded card at its last Run
         const tasks = yield* sql<{ readonly task: string }>`SELECT task FROM collie_cards`;
         expect(Arr.map(tasks, (row) => row.task)).toEqual(["task-2"]);
         const archive = yield* CardRows.use((rows) => rows.archive);
-        expect(archive.get("task-1")).toEqual({ archived: ended, revived: null });
-        expect(archive.get("r-alone")?.archived).toBeGreaterThan(0);
+        expect(archive.get("task-1")).toEqual({ archived: epochMs(ended), revived: null });
+        expect(archive.get("r-alone")?.archived).toBe(
+          epochMs((yield* store.run("r-alone"))?.admitted ?? ""),
+        );
         expect(archive.has("task-2")).toBe(false);
         for (const run of ["r1", "r2", "r-alone"]) {
           expect((yield* store.run(run))?.run).toBe(run);

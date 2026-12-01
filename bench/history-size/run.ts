@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
-import { Deferred, Effect, Fiber, Order, Schedule, Schema, Stream, Tuple } from "effect";
+import { Deferred, Effect, Fiber, Option, Order, Schedule, Schema, Stream, Tuple } from "effect";
 import * as Arr from "effect/Array";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { connect, frontDoor, socketOf } from "../../src/host";
@@ -15,7 +15,6 @@ import type { Dump } from "../../src/costs";
 import { measuring, refusal, userStateDir } from "../record-open/guards";
 import { boardNow, mismatches } from "./seed";
 import type { Expected, Seeded } from "./seed";
-import type { TaskView } from "../../src/board-model";
 import { enter, keptOf, liveOf, waitFilled, worldOf } from "./world";
 
 const WORKLOAD_MS = 60_000;
@@ -80,17 +79,7 @@ const say = (line: string) => Effect.sync(() => console.error(line));
 type Door = Effect.Success<ReturnType<typeof frontDoor>>;
 const RECONNECT = Schedule.spaced("1 second");
 
-// WARNING: a slow host can drop a subscriber's socket; it subscribes again, so a mismatch is the board's and not the harness's.
-const following = <E>(
-  read: (door: Door) => Effect.Effect<void, E>,
-  dropped: (cause: string) => Effect.Effect<void>,
-) =>
-  Effect.forkScoped(
-    Effect.scoped(Effect.flatMap(frontDoor(socketOf(world.state)), read)).pipe(
-      Effect.tapCause((cause) => dropped(String(cause))),
-      Effect.retry(RECONNECT),
-    ),
-  );
+const RECONNECTS = 60;
 
 const sample = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
@@ -103,32 +92,35 @@ const sample = Effect.gen(function* () {
   core.adopt(manifest.terminals);
   yield* Effect.addFinalizer(() => stopHost(world.state));
   const errors: Array<string> = [];
-  const reconnected = (who: string) => (cause: string) =>
-    say(`${who} subscribes again after: ${cause}`);
+  // WARNING: a harness that lost the host is reported apart from board_mismatches, which only a board read can raise.
+  const lost: Array<string> = [];
+  const following = <E>(who: string, read: (door: Door) => Effect.Effect<void, E>) =>
+    Effect.forkScoped(
+      Effect.scoped(Effect.flatMap(frontDoor(socketOf(world.state)), read)).pipe(
+        Effect.tapCause((cause) => say(`${who} subscribes again after: ${String(cause)}`)),
+        Effect.retry({ schedule: RECONNECT, times: RECONNECTS }),
+        Effect.catchCause((cause) =>
+          Effect.sync(() => void lost.push(`${who} gave up subscribing: ${String(cause)}`)),
+        ),
+      ),
+    );
+  const boardRead = (when: string) =>
+    boardNow(world.state).pipe(
+      Effect.retry({ schedule: RECONNECT, times: RECONNECTS }),
+      Effect.tapCause((cause) =>
+        Effect.sync(() => void lost.push(`the ${when} board was never read: ${String(cause)}`)),
+      ),
+      Effect.option,
+    );
 
   const began = performance.now();
   const client = yield* connect(world.state);
   const board = yield* frontDoor(socketOf(world.state));
   const shown = yield* Deferred.make<void>();
-  const published = new Map<string, TaskView>();
-  yield* following(
-    (door) =>
-      Stream.runForEach(door.board(), (frame) => {
-        if (frame._tag === "Snapshot") {
-          published.clear();
-          for (const task of frame.tasks) {
-            published.set(task.id, task);
-          }
-          return Deferred.succeed(shown, undefined);
-        }
-        if (frame._tag === "Upsert") {
-          published.set(frame.task.id, frame.task);
-        } else if (frame._tag === "Remove") {
-          published.delete(frame.id);
-        }
-        return Effect.void;
-      }),
-    reconnected("the board"),
+  yield* following("the board", (door) =>
+    Stream.runForEach(door.board(), (frame) =>
+      frame._tag === "Snapshot" ? Deferred.succeed(shown, undefined) : Effect.void,
+    ),
   );
   yield* Deferred.await(shown).pipe(Effect.timeout("10 minutes"));
   const firstBoardMs = Math.round(performance.now() - began);
@@ -138,20 +130,18 @@ const sample = Effect.gen(function* () {
       -1,
     )?.[0] ?? "",
   );
-  yield* following(
-    (desktop) =>
-      Effect.andThen(
-        desktop.declare({ frontDoor: "desktop" }),
-        Effect.all([Stream.runDrain(desktop.board()), Stream.runDrain(desktop.toasts())], {
-          concurrency: 2,
-        }),
-      ),
-    reconnected("Desktop"),
+  yield* following("Desktop", (desktop) =>
+    Effect.andThen(
+      desktop.declare({ frontDoor: "desktop" }),
+      Effect.all([Stream.runDrain(desktop.board()), Stream.runDrain(desktop.toasts())], {
+        concurrency: 2,
+      }),
+    ),
   );
-  const seededWrong = mismatches(
-    manifest.live,
-    yield* boardNow(world.state).pipe(Effect.retry({ schedule: RECONNECT, times: 60 })),
-  );
+  const seededWrong = Option.match(yield* boardRead("seeded"), {
+    onNone: () => [],
+    onSome: (tasks) => mismatches(manifest.live, tasks),
+  });
 
   const pid = hostPid();
   const request = random.uuidV4();
@@ -276,22 +266,25 @@ const sample = Effect.gen(function* () {
   const costsWorked = counts();
   yield* say(`quiet until ${(WORKLOAD_MS + QUIET_MS) / 1000} s`);
   yield* until(WORKLOAD_MS + QUIET_MS);
-  const ended = [...published.values()];
   const quietTo = { cpu: cpuMs(pid), costs: counts() };
   const builds = buildTimes(yield* builtSince(pid), performance.now() - started);
   yield* Fiber.joinAll(fibers);
+  const ended = yield* boardRead("final");
 
   const after: ReadonlyArray<Expected> = [
     ...manifest.live,
     ...asked.map((id) => ({ id, section: "finished" as const, unseen: true, mr: null })),
   ];
-  const endedWrong = mismatches(after, ended);
+  const endedWrong = Option.match(ended, {
+    onNone: () => [],
+    onSome: (tasks) => mismatches(after, tasks),
+  });
   for (const id of asked) {
     const view = yield* client.run({ runId: id });
     yield* say(`the asked Run ${id} is ${view?.status.status ?? "not found"}`);
   }
   yield* say(`board builds, ms: ${stringifyJson(builds)}`);
-  for (const wrong of [...seededWrong, ...endedWrong, ...errors]) {
+  for (const wrong of [...seededWrong, ...endedWrong, ...errors, ...lost]) {
     yield* say(wrong);
   }
   return {
@@ -306,6 +299,7 @@ const sample = Effect.gen(function* () {
     wakeups: quietTo.costs.wakeups - costsWorked.wakeups,
     board_mismatches: seededWrong.length + endedWrong.length,
     workload_errors: errors.length,
+    harness_losses: lost.length,
   };
 });
 
@@ -342,6 +336,6 @@ const numbers = await runEffect(
 );
 console.error(stringifyJson(numbers, 2));
 console.log(stringifyJson(numbers));
-if (numbers.workload_errors !== 0) {
+if (numbers.workload_errors !== 0 || numbers.harness_losses !== 0) {
   process.exit(1);
 }

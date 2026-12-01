@@ -14,6 +14,13 @@ export interface CardRow {
   readonly at: number;
 }
 
+export interface Archiving {
+  readonly task: string;
+  readonly at: number;
+  // WARNING: a pass gives the `moved` it read before its facts; without it the card is archived whatever moved since.
+  readonly moved?: number;
+}
+
 export interface Archived {
   readonly archived: number | null;
   readonly revived: number | null;
@@ -38,9 +45,11 @@ export interface CardRowsApi {
   readonly write: (
     put: ReadonlyArray<CardRow>,
     drop: ReadonlyArray<string>,
-    archive?: ReadonlyArray<{ readonly task: string; readonly at: number }>,
+    archive?: ReadonlyArray<Archiving>,
   ) => Effect.Effect<void>;
   readonly archive: Effect.Effect<ReadonlyMap<string, Archived>>;
+  // WARNING: read before a pass reads its facts; an archive written with it loses to any revival since.
+  readonly moved: Effect.Effect<number>;
   readonly revive: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly forget: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
 }
@@ -90,11 +99,23 @@ export const cardRowsLayer = Layer.effect(CardRows)(
                     yield* sql`
                       INSERT INTO collie_archive (task, archived_at) VALUES (${one.task}, ${one.at})
                       ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at
+                      WHERE ${one.moved ?? null} IS NULL
+                        OR coalesce(collie_archive.moved, 0) <= ${one.moved ?? null}
                     `;
                   }
-                  const gone = [...drop, ...Arr.map(archive, (one) => one.task)];
-                  for (const chunk of Arr.chunksOf(gone, 500)) {
+                  for (const chunk of Arr.chunksOf(drop, 500)) {
                     yield* sql`DELETE FROM collie_cards WHERE task IN ${sql.in(chunk)}`;
+                  }
+                  for (const chunk of Arr.chunksOf(
+                    Arr.map(archive, (one) => one.task),
+                    500,
+                  )) {
+                    yield* sql`
+                      DELETE FROM collie_cards WHERE task IN (
+                        SELECT task FROM collie_archive
+                        WHERE archived_at IS NOT NULL AND task IN ${sql.in(chunk)}
+                      )
+                    `;
                   }
                 }),
               )
@@ -113,6 +134,12 @@ export const cardRowsLayer = Layer.effect(CardRows)(
               ]),
             ),
         ),
+        Effect.orDie,
+      ),
+      moved: sql<{
+        readonly moved: number | null;
+      }>`SELECT max(moved) AS moved FROM collie_archive`.pipe(
+        Effect.map((rows) => rows[0]?.moved ?? 0),
         Effect.orDie,
       ),
       revive: (cards) =>
@@ -137,16 +164,17 @@ export const cardWrites = (
   written: Written,
   views: ReadonlyArray<TaskView>,
   at: number,
+  moved: number,
 ) => {
   const shown = new Map(Arr.map(views, (view) => [view.id, view] as const));
   const put: Array<CardRow> = [];
-  const archive: Array<{ readonly task: string; readonly at: number }> = [];
+  const archive: Array<Archiving> = [];
   for (const [task, kept] of cards.kept) {
     if (kept.unconfirmed === true) {
       continue;
     }
     if (kept.view === null) {
-      archive.push({ task, at });
+      archive.push({ task, at, moved });
       cards.kept.delete(task);
       written.delete(task);
       continue;

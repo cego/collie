@@ -19,13 +19,14 @@ import type { Records } from "./records";
 import { STOP } from "./controls";
 import { RunRecords } from "./run-records";
 import { readEnv } from "./env";
-import { FrontDoor, mrLabel, Where, CleanupReport } from "./board-model";
+import { FrontDoor, mrLabel, sectionOf, Where, CleanupReport } from "./board-model";
 import type { TaskView, CleanupItem, CleanupKept } from "./board-model";
 import { herdrFailureReason } from "./herdr";
 import type { AgentInfo, AgentStatus, Herdr } from "./herdr";
 import { isOpen, removeTask, withTaskLock } from "./task";
 import { CardRows } from "./card-rows";
 import type { Archived } from "./card-rows";
+import type { StillArchived } from "./store";
 import type { TaskRecord } from "./task";
 import { appendJournal, readJournal } from "./journal";
 import { mrIdIn, shell } from "./mr";
@@ -372,6 +373,8 @@ export const generationsSweeper: (dir: string) => Sweeper = (dir) => {
   };
 };
 
+const FINISHED_GRACE_MS = 60 * 60_000;
+
 export const settlingOf = (opts: {
   stateDir: string;
   runs: ReadonlyArray<RunFacts>;
@@ -467,12 +470,19 @@ export const settlingOf = (opts: {
     for (const path of owedAt) {
       taskHolds.set(path, "its Task still owes work");
     }
+    const now = yield* Clock.currentTimeMillis;
+    // WARNING: a checkout goes an hour after its Task is Finished, whether or not it has been seen or archived.
+    const finishedAWhile = (view: TaskView | undefined) =>
+      view !== undefined &&
+      sectionOf(view) === "finished" &&
+      view.ended !== null &&
+      now - view.ended >= FINISHED_GRACE_MS;
     for (const run of opts.runs) {
       if (run.worktree?.created_by_collie !== true || run.task === null) {
         continue;
       }
       const task = Option.getOrUndefined(Arr.findFirst(opts.tasks, (one) => one.id === run.task));
-      if (task !== undefined && isOpen(task)) {
+      if (task !== undefined && isOpen(task) && !finishedAWhile(viewOf.get(task.id))) {
         taskHolds.set(run.worktree.path, "its Task is still open");
       }
     }
@@ -1484,9 +1494,33 @@ export const retentionSweeper: (opts: {
   facts: Effect.Effect<RetentionFacts, never, PlatformServices>;
   retire: (
     runs: ReadonlyArray<string>,
-  ) => Effect.Effect<ReadonlyArray<string>, never, PlatformServices>;
+    still: StillArchived,
+  ) => Effect.Effect<ReadonlyArray<string> | null, never, PlatformServices>;
 }) => Sweeper = (opts) => {
   const kind = "task";
+  const runsDir = `${opts.stateDir}/runs/`;
+  const indexOf = (facts: RetentionFacts) => {
+    const pointers = new Map<string, Array<RunFacts>>();
+    const point = (id: string, run: RunFacts) => {
+      const at = pointers.get(id);
+      if (at === undefined) {
+        pointers.set(id, [run]);
+      } else {
+        at.push(run);
+      }
+    };
+    for (const run of facts.runs) {
+      if (run.parent !== null) {
+        point(run.parent, run);
+      }
+      for (const value of Rec.values(run.settled.inputs)) {
+        if (pipe(value, Str.startsWith(runsDir))) {
+          point(pipe(value, Str.slice(runsDir.length), Str.split("/"))[0] ?? "", run);
+        }
+      }
+    }
+    return { byCard: Arr.groupBy(facts.runs, (run) => run.task ?? run.id), pointers };
+  };
   const filesOf = (ids: ReadonlyArray<string>) =>
     Arr.flatMap(ids, (id) =>
       Arr.map(["runs", "agents", "evidence"], (dir) => `${opts.stateDir}/${dir}/${id}`),
@@ -1509,23 +1543,29 @@ export const retentionSweeper: (opts: {
   const verdict: (
     card: string,
     facts: RetentionFacts,
+    index: ReturnType<typeof indexOf>,
     open: typeof openNow,
   ) => Effect.Effect<
-    { keep: string } | { remove: string; ids: ReadonlyArray<string> } | null,
+    { keep: string } | { remove: string; ids: ReadonlyArray<string>; archived: number } | null,
     never,
     PlatformServices | Records
-  > = (card, facts, open) =>
+  > = (card, facts, index, open) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const archived = facts.archived.get(card)?.archived ?? null;
       if (archived === null) {
         return null;
       }
+      const since = (yield* Clock.currentTimeMillis) - archived;
+      const days = Math.floor(since / DAY_MS);
+      if (since < RETAIN_MS) {
+        return { keep: `archived ${days} day(s) ago` };
+      }
       const seen = yield* open;
       if (seen === null) {
         return { keep: "could not ask core what is open" };
       }
-      const mine = Arr.filter(facts.runs, (run) => (run.task ?? run.id) === card);
+      const mine = index.byCard[card] ?? [];
       const ids = Arr.map(mine, (run) => run.id);
       const launched = [...(yield* launchesOf(ids)).values()].flat();
       if (Arr.some(launched, (one) => one.terminalId !== undefined && seen.has(one.terminalId))) {
@@ -1541,27 +1581,16 @@ export const retentionSweeper: (opts: {
           };
         }
       }
-      const dirs = Arr.map(ids, (id) => `${opts.stateDir}/runs/${id}`);
       const pointing = Option.getOrUndefined(
         Arr.findFirst(
-          facts.runs,
-          (run) =>
-            (run.task ?? run.id) !== card &&
-            ((run.parent !== null && ids.includes(run.parent)) ||
-              Arr.some(Rec.values(run.settled.inputs), (value) =>
-                Arr.some(dirs, (dir) => value === dir || pipe(value, Str.startsWith(`${dir}/`))),
-              )),
+          Arr.flatMap(ids, (id) => index.pointers.get(id) ?? []),
+          (run) => (run.task ?? run.id) !== card,
         ),
       );
       if (pointing !== undefined) {
         return { keep: `${pointing.id} still points into it` };
       }
-      const since = (yield* Clock.currentTimeMillis) - archived;
-      const days = Math.floor(since / DAY_MS);
-      if (since < RETAIN_MS) {
-        return { keep: `archived ${days} day(s) ago` };
-      }
-      return { remove: `archived ${days} days ago`, ids };
+      return { remove: `archived ${days} days ago`, ids, archived };
     });
 
   return {
@@ -1571,8 +1600,9 @@ export const retentionSweeper: (opts: {
       const keep: Array<CleanupKept> = [];
       const facts = yield* opts.facts;
       const open = yield* Effect.cached(openNow);
+      const index = indexOf(facts);
       for (const card of facts.archived.keys()) {
-        const judged = yield* verdict(card, facts, open);
+        const judged = yield* verdict(card, facts, index, open);
         if (judged === null) {
           continue;
         }
@@ -1596,7 +1626,7 @@ export const retentionSweeper: (opts: {
           item.target,
           Effect.gen(function* () {
             const facts = yield* opts.facts;
-            const judged = yield* verdict(item.target, facts, openNow);
+            const judged = yield* verdict(item.target, facts, indexOf(facts), openNow);
             if (judged === null) {
               return {
                 kept: "it is Live again",
@@ -1613,7 +1643,15 @@ export const retentionSweeper: (opts: {
               0,
               (sum, one) => sum + one,
             );
-            const gone = yield* opts.retire(judged.ids);
+            const gone = yield* opts.retire(judged.ids, {
+              card: item.target,
+              archived: judged.archived,
+            });
+            if (gone === null) {
+              return {
+                kept: "it is Live again",
+              };
+            }
             yield* forgetDeliveries(gone);
             const markers = Arr.flatMap(gone, (id) =>
               Arr.map(MARKER_KINDS, (one) => `${opts.stateDir}/${one}.${id}`),

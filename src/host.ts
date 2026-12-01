@@ -1598,7 +1598,7 @@ const hostBoard = (dir: string) =>
         return kept === undefined ? [] : [[row.task, { view: row.view, kept }] as const];
       }),
     );
-    const project = (views: ReadonlyArray<TaskView>) =>
+    const project = (views: ReadonlyArray<TaskView>, moved: number) =>
       Effect.gen(function* () {
         if (cards === undefined) {
           return;
@@ -1608,6 +1608,7 @@ const hostBoard = (dir: string) =>
           written,
           views,
           yield* Clock.currentTimeMillis,
+          moved,
         );
         yield* CardRows.use((rows) => rows.write(put, drop, archive));
       }).pipe(
@@ -1713,12 +1714,13 @@ const hostBoard = (dir: string) =>
     let filled = false;
     const listing = Effect.gen(function* () {
       const started = yield* Clock.currentTimeMillis;
+      const moved = yield* CardRows.use((rows) => rows.moved).pipe(Effect.provideContext(bun));
       const built = yield* listingOf(agentsNow);
       if (model === undefined) {
         return built;
       }
       const views = model.stamp(built.views);
-      yield* project(views);
+      yield* project(views, moved);
       if (!filled) {
         filled = true;
         projected = null;
@@ -1803,7 +1805,8 @@ const hostBoard = (dir: string) =>
               Effect.orElseSucceed(() => ({ archived: new Map(), runs: [] })),
               Effect.provideContext(bun),
             ),
-            retire: (ids) => registry.retire(ids).pipe(Effect.provideContext(storage)),
+            retire: (ids, still) =>
+              registry.retire(ids, still).pipe(Effect.provideContext(storage)),
           }),
         ];
       }).pipe(

@@ -3931,7 +3931,7 @@ keeps the checkout's path for when it fires.
 
 Each occurrence starts an ordinary Run, placed as a fresh start is — its own Task,
 unless it is about a Task's work: a merge request one of its Runs opened or
-was given, or a branch an open Task's Runs were placed on — and recorded as started by the
+was given, or a branch a Task's Runs were placed on — and recorded as started by the
 Schedule. A Schedule fires only on the Machine it was added on, and only while that
 Machine's host runs: the host is a process a client starts, not a service, so a Machine
 that is off or whose host nothing has started fires nothing. When the host is next up, the
@@ -4153,9 +4153,9 @@ Collie removes what it made once nothing needs it, and only what it can show it 
 ([ADR-0045](adr/0045-collie-removes-what-it-made-once-nothing-needs-it.md)). The host sweeps
 every ten minutes, whether or not a pane is open. A sweep removes:
 
-- **Task records** close an hour after the first sweep or listing that saw the Task
-  **Finished**. No external workspace is created or closed. A Task that stops being
-  Finished, because a new Run joined it or a steer reopened it, starts its hour again.
+- **A Task's checkouts** wait until an hour after the Task is **Finished**, seen or not.
+  No external workspace is created or closed. A Task that stops being Finished, because a
+  new Run joined it or a steer reopened it, waits again.
 
 - **Worktrees** Collie made, once they are **Settled** (see
   [What a run does to your repository](#what-a-run-does-to-your-repository)).

@@ -30,7 +30,7 @@ import { agentsLayer } from "../src/agents";
 import type { AgentHost } from "../src/agents";
 import { Registry, evidenceDir, foundationLayer, registryLayer, runDir } from "../src/engine";
 import type { Generation, HostServices } from "../src/engine";
-import { Store } from "../src/store";
+import { Store, migrate } from "../src/store";
 import { readLaunches, recordLaunch } from "../src/launches";
 import { sweep, worktreesSweeper } from "../src/cleanup";
 import { CardRows } from "../src/card-rows";
@@ -2680,6 +2680,45 @@ const archive = (task: string) => CardRows.use((rows) => rows.write([], [], [{ t
 const archivedAt = (task: string) =>
   CardRows.use((rows) => Effect.map(rows.archive, (archive) => archive.get(task)?.archived));
 
+test("the first start of this version archives a folded Task, and run show still reads its Run", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* rig.queueOutputs([{ verdict: "clean" }]);
+      const ran = yield* hosted(
+        Effect.gen(function* () {
+          const [generation] = yield* loaded(yield* Registry, [`${fixtures}/builds.workflow.ts`]);
+          const started = yield* start(generation!, {
+            request: "r1",
+            text: { work: "Add a picker" },
+            taskLabel: "Project | Picker",
+          });
+          if (started._tag === "Failure") {
+            return yield* Effect.die(started.failure);
+          }
+          return yield* finished(started.success.runId);
+        }),
+      );
+      const runId = ran?.runId ?? "";
+      const task = ran?.task ?? "";
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO collie_cards (task, view, digest, due, at) VALUES (${task}, NULL, 'd', NULL, 1)
+        ON CONFLICT (task) DO UPDATE SET view = NULL
+      `;
+      yield* sql`DELETE FROM collie_migrations WHERE migration_id = 33`;
+      yield* sql`DROP TABLE collie_archive`;
+
+      yield* migrate(undefined);
+
+      expect(yield* archivedAt(task)).toBeGreaterThan(0);
+      const cards = yield* sql<{ readonly task: string }>`SELECT task FROM collie_cards`;
+      expect(Arr.map(cards, (row) => row.task)).not.toContain(task);
+      expect(
+        yield* hosted(Effect.flatMap(Registry, (registry) => registry.view(runId))),
+      ).toMatchObject({ runId, task, status: { status: "complete" } });
+    }).pipe(Effect.provide(recordsAt(dir()))),
+  ));
+
 test("a fresh start on an archived Task's merge request joins it and makes it Live", () =>
   runEffect(
     Effect.gen(function* () {
@@ -2853,7 +2892,6 @@ test("a legacy bare merge request target joins the Task given it in full in its 
   ));
 
 for (const [closed, given] of [
-  ["archived", (task: TaskRecord) => archive(task.id)],
   [
     "kept in a Herdr 1 workspace",
     (task: TaskRecord) => writeTask({ ...task, workspace: "w-herdr" }),
@@ -2966,7 +3004,7 @@ test("forgetting a Run removes its row, its launches and what the engine kept of
 
       expect(seen.forgotten).toHaveLength(1);
       expect(seen.view).toBeNull();
-      expect(seen.listed).not.toContain(seen.forgotten[0]);
+      expect(seen.listed).not.toContain(seen.forgotten?.[0]);
       expect(seen.listed).toContain(seen.other!.runId);
       expect(seen.other?.status.status).toBe("complete");
       expect(seen.claim).not.toBeNull();
@@ -3374,7 +3412,7 @@ test("a mutating Run works in a checkout git made under the worktrees directory,
     }).pipe(Effect.provide(recordsAt(dir()))),
   ));
 
-test("a start on the branch of a Task joins it while it is Live, and begins a Task of its own once it is archived", () =>
+test("a start on the branch of an archived Task joins it and makes it Live again", () =>
   runEffect(
     Effect.gen(function* () {
       yield* rig.queueOutputs([{ verdict: "clean" }]);
@@ -3401,8 +3439,8 @@ test("a start on the branch of a Task joins it while it is Live, and begins a Ta
       expect(yield* taskOf("targeted", "r2", review)).toBe(first);
 
       yield* archive(first);
-      const after = yield* taskOf("targeted", "r3", review);
-      expect(after).not.toBe("");
-      expect(after).not.toBe(first);
+      expect(yield* archivedAt(first)).not.toBeNull();
+      expect(yield* taskOf("targeted", "r3", review)).toBe(first);
+      expect(yield* archivedAt(first)).toBeNull();
     }).pipe(Effect.provide(recordsAt(dir()))),
   ));

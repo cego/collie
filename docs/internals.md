@@ -507,8 +507,8 @@ A worktree is **settled**, and only then removed, when all five hold
    says what settled it, or, with neither, its branch is gone from the remote; an open
    merge request keeps it, and a board that could not be built leaves only the remote
    branch to go by;
-5. its Task record is closed. Task cleanup records that closure an hour after the Task
-   becomes Finished; it opens and closes no terminal workspace.
+5. its Task has been Finished for an hour, as the board's end time says, or is archived;
+   it opens and closes no terminal workspace.
 
 A checkout Collie made whose branch was switched since is still a candidate, by its path
 and the moment git wrote its `.git`, and is judged on what it holds now; `git branch -d`
@@ -1013,8 +1013,9 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   later operations that reused it. Older generations keep their own launch records;
   a missing session never borrows one from an earlier generation with the same name.
 - **A Task** is its record and the `task` label: placement opens no workspace, and a
-  Task's `workspace` is null. A start joins it by branch only while it is Live: its card's
-  `archived_at` in `collie_archive` is unset. Rename, focus and close update no terminal layout. A Run that asked for a workspace of
+  Task's `workspace` is null. A start on a branch one of its Runs was placed on joins it,
+  archived or not, and makes it Live again. Its checkout is removable an hour after it is
+  Finished, seen or not. Rename, focus and close update no terminal layout. A Run that asked for a workspace of
   its own gets a git checkout (`checkoutFor` in `src/worktree.ts`).
 
 An agent's incarnation is its core terminal address, marked `backend: "core"`.
@@ -2233,11 +2234,13 @@ every 10 s, a question asked at 15 s and answered at 25 s, a check at 30 s, a st
 running at its end at the time they had taken), `first_board_ms` (spawn to first Snapshot), `rows_read`, `derivations`,
 `rss_kb`, `wakeups` (timer firings with a delay during the quiet, except the syncers' own:
 merge watch, Git sync, connection sync, the module backstop and peers) and `board_mismatches`, the cards the
-bench seeded and played that the host's board disagrees with once it has filled and on the
-board stream at the pinned end of the quiet. The workload and the quiet are timed from the
+bench seeded and played that the host's board disagrees with once it has filled and in a
+fresh board read at the pinned end of the quiet. A subscriber whose socket a slow host drops
+subscribes again; one that gives up, or a board that cannot be read, counts in
+`harness_losses` and never in `board_mismatches`. The workload and the quiet are timed from the
 workload's start, however long the host takes to answer. A mismatch is a reading, so a
 Measurement keeps it; a workload step that failed, or whose reply says its work was not done,
-exits 1. The host keeps those counters only under
+or a harness loss, exits 1. The host keeps those counters only under
 `COLLIE_COSTS_FILE`, in a file beside it that the bench maps and reads at each window's end
 however busy the host is, and writes its board builds' start and end times on `SIGUSR2`
 once the quiet is over (`src/costs.ts`).

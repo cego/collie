@@ -151,6 +151,11 @@ const Generation = Schema.Struct({
 });
 export type GenerationRow = typeof Generation.Type;
 
+export interface StillArchived {
+  readonly card: string;
+  readonly archived: number;
+}
+
 export interface Admission {
   readonly request: string;
   readonly run: string;
@@ -238,11 +243,12 @@ export interface StoreApi {
   ) => Effect.Effect<RunRow>;
   readonly recordPlacing: (run: string, placing: string) => Effect.Effect<void>;
   readonly forget: (run: string) => Effect.Effect<void>;
-  // WARNING: a row the engine never accepted is left, for recovery to hand over.
+  // WARNING: a row the engine never accepted is left, for recovery to hand over; null is a card made Live since `still` was read.
   readonly retire: <E>(
     runs: ReadonlyArray<string>,
     clear: (row: RunRow) => Effect.Effect<void, E>,
-  ) => Effect.Effect<ReadonlyArray<string>, E>;
+    still?: StillArchived,
+  ) => Effect.Effect<ReadonlyArray<string> | null, E>;
   // WARNING: the engine has this work; a crash before this receipt is what recovery looks for.
   readonly accepted: (run: string) => Effect.Effect<void>;
   readonly pending: Effect.Effect<ReadonlyArray<RunRow>>;
@@ -1154,11 +1160,23 @@ function makeStore(stateDir: string | undefined) {
           Effect.asVoid,
           Effect.orDie,
         ),
-      retire: <E>(runs: ReadonlyArray<string>, clear: (row: RunRow) => Effect.Effect<void, E>) =>
+      retire: <E>(
+        runs: ReadonlyArray<string>,
+        clear: (row: RunRow) => Effect.Effect<void, E>,
+        still?: StillArchived,
+      ) =>
         mutation(
           runs,
           sql.withTransaction(
             Effect.gen(function* () {
+              if (still !== undefined) {
+                const [row] = yield* sql<{ readonly archived_at: number | null }>`
+                  SELECT archived_at FROM collie_archive WHERE task = ${still.card}
+                `.pipe(Effect.orDie);
+                if (row?.archived_at !== still.archived) {
+                  return null;
+                }
+              }
               const gone: Array<string> = [];
               for (const run of runs) {
                 const row = (yield* byRun(run).pipe(Effect.orDie))[0];

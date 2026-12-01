@@ -14,7 +14,6 @@ import type { World } from "./support/world";
 import { settledRun } from "./support/hosted";
 import { signalProcess } from "../src/lock";
 import type { FakeHc } from "./support/fake-hc";
-import { Database } from "bun:sqlite";
 
 const stopCompletely = (state: string) =>
   Effect.gen(function* () {
@@ -151,32 +150,6 @@ test("a start that timed out parks naming its work, and a resume starts it and c
         (one) => one?.status.status !== "pending",
       );
       expect(done?.status.status).toBe("complete");
-    }),
-  ));
-
-test("a resume that sends nothing still makes its archived Task Live again", () =>
-  withLostPrompt("collie-resume-archived-", (world) =>
-    Effect.gen(function* () {
-      const { client, runId } = yield* parkedAgent(world);
-      const db = new Database(`${world.state}/host.db`);
-      const archivedAt = () =>
-        db
-          .query<{ archived_at: number | null }, [string]>(
-            "SELECT archived_at FROM collie_archive WHERE task = (SELECT COALESCE(task, run) FROM collie_runs WHERE run = ?)",
-          )
-          .get(runId)?.archived_at;
-      db.run(
-        "INSERT INTO collie_archive (task, archived_at) SELECT COALESCE(task, run), 1 FROM collie_runs WHERE run = ?",
-        [runId],
-      );
-      expect(archivedAt()).toBe(1);
-
-      expect(
-        (yield* client.resume({ runId, request: "uncertain" }).pipe(Effect.orDie)).applied,
-      ).toBe(true);
-      expect(yield* stepDeliveries(world.state, runId)).toHaveLength(1);
-      expect(archivedAt()).toBeNull();
-      db.close();
     }),
   ));
 

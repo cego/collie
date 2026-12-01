@@ -455,9 +455,8 @@ Runs worked on: each branch one was placed on, other than the default branch, an
 merge request one opened or was given — read from their records, never from the checkout
 the Task was rooted at. A Run started fresh is a new Task, unless it is about that work —
 the merge request its diff target names is one of a Task's, whatever state that Task is
-in, or the branch it is placed on or its diff target names is one of an open Task's, one
-not yet closed, until an hour after it is **Finished** — and then it is the Task's that
-had it first. A Task is Collie's record and a `task` label on its agents' terminals:
+in, or the branch it is placed on or its diff target names is one of a Task's, archived
+or not — and then it is the Task's that had it first, which is Live again. A Task is Collie's record and a `task` label on its agents' terminals:
 naming or renaming it writes only the record. Joining is membership, not **Lineage**: a Run that joins has no parent. Anything
 else joins a Task only by an explicit **Continue task**. A child Run is its parent's
 Task's, unless it was started as work of its own (`ownTask`): then it is placed as a fresh
@@ -465,7 +464,7 @@ start is, and is still its parent's child (ADR-draft-a-tasks-work-is-what-its-ru
 
 **Task workspace** — A historical Herdr workspace id that older Task records may retain.
 Collie creates, focuses and closes no external workspace. An hour after a Task is
-**Finished**, Cleanup closes its record. A Task's label is inferred at creation —
+**Finished**, Cleanup may remove the checkouts it made. A Task's label is inferred at creation —
 `<Project or theme> | <what this work is>` — and is display only: it never decides
 membership, and a label a human changed is never overwritten. File and branch isolation
 belong to the Worktree.

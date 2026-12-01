@@ -11,7 +11,8 @@ import { readTask, writeTask } from "../src/task";
 import type { TaskRecord } from "../src/task";
 import { appendLine, deliveriesOf, readLedger } from "../src/steering";
 import type { Delivery } from "../src/steering";
-import { runEffect } from "./support/effect";
+import { Store } from "../src/store";
+import { memoryRecords, runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import { runFacts } from "./support/records";
 
@@ -225,15 +226,17 @@ test("a Live Task is never judged, however long ago it was archived before", () 
     }),
   ));
 
-test("one judgement of two Finished Tasks asks core what is live once, and keeps each for its own reason", () =>
+test("one judgement of three archived Tasks asks core what is live once, and keeps each for its own reason", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const now = yield* Clock.currentTimeMillis;
-      const ids = ["alive", "recent"];
+      const ids = ["alive", "also-alive", "recent"];
       const live = yield* rig.addAgent("impl");
-      yield* fs.makeDirectory(`${rig.stateDir}/agents/r-alive`, { recursive: true });
-      yield* recordLaunch(launchOn("r-alive", live));
+      for (const id of ["alive", "also-alive"]) {
+        yield* fs.makeDirectory(`${rig.stateDir}/agents/r-${id}`, { recursive: true });
+        yield* recordLaunch(launchOn(`r-${id}`, live));
+      }
       const asked = (yield* rig.cmds()).length;
 
       const judged = yield* retentionSweeper({
@@ -241,7 +244,10 @@ test("one judgement of two Finished Tasks asks core what is live once, and keeps
         sessions: [new Herdr(rig.pluginEnv())],
         facts: Effect.succeed({
           archived: new Map(
-            Arr.map(ids, (id) => [`task-${id}`, { archived: now - 10 * DAY_MS, revived: null }]),
+            Arr.map(ids, (id) => [
+              `task-${id}`,
+              { archived: now - (id === "recent" ? 10 : 400) * DAY_MS, revived: null },
+            ]),
           ),
           runs: Arr.map(ids, (id) =>
             runFacts({ id: `r-${id}`, task: `task-${id}`, state: "succeeded" }),
@@ -252,9 +258,59 @@ test("one judgement of two Finished Tasks asks core what is live once, and keeps
 
       expect(judged.keep).toEqual([
         { kind: "task", target: "task-alive", reason: "an agent of it is alive" },
+        { kind: "task", target: "task-also-alive", reason: "an agent of it is alive" },
         { kind: "task", target: "task-recent", reason: "archived 10 day(s) ago" },
       ]);
       const coreAsked = (yield* rig.cmds()).slice(asked);
       expect(Arr.filter(coreAsked, (cmd) => cmd === "terminal.list")).toHaveLength(1);
     }),
+  ));
+
+test("a Task the merge watch makes Live between its verdict and its retirement keeps its Runs and files", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const store = yield* Store;
+      const cardRows = yield* CardRows;
+      yield* store.admit({
+        request: "q-r1",
+        run: "r1",
+        workflow: "implement",
+        project: "/project",
+        input: {},
+        provenance: {},
+        options: {},
+        generation: "g1",
+        execution: "e-r1",
+        task: "task-1",
+        parent: null,
+      });
+      yield* store.accepted("r1");
+      const at = (yield* arranged(366)).get("task-1")?.archived ?? 0;
+      yield* cardRows.write([], [], [{ task: "task-1", at }]);
+
+      const report = yield* sweep(
+        [
+          retentionSweeper({
+            stateDir: rig.stateDir,
+            sessions: [new Herdr(rig.pluginEnv())],
+            facts: Effect.map(cardRows.archive, (archived) => ({
+              archived,
+              runs: [runFacts({ id: "r1", task: "task-1", state: "succeeded" })],
+            })),
+            retire: (ids, still) =>
+              Effect.andThen(
+                cardRows.revive(["task-1"]),
+                store.retire(ids, () => Effect.void, still),
+              ),
+          }),
+        ],
+        rig.stateDir,
+        "host",
+      );
+      expect(report.keep).toEqual([{ kind: "task", target: "task-1", reason: "it is Live again" }]);
+      expect((yield* store.run("r1"))?.run).toBe("r1");
+      expect(yield* fs.exists(`${rig.stateDir}/runs/r1/x`)).toBe(true);
+      expect(yield* readTask("task-1")).not.toBeNull();
+    }).pipe(Effect.provide(memoryRecords)),
   ));

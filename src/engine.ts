@@ -288,7 +288,7 @@ import {
   storeLayer,
   supersededReason,
 } from "./store";
-import type { Superseded, Admission, DecisionRow, RunRow, StoreApi } from "./store";
+import type { Superseded, Admission, DecisionRow, RunRow, StillArchived, StoreApi } from "./store";
 import { HostRefused, RequestedBy, RunReport } from "./board-model";
 import type { Disposition } from "./board-model";
 import {
@@ -8194,7 +8194,8 @@ export interface RegistryApi {
   readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
   readonly retire: (
     runs: ReadonlyArray<string>,
-  ) => Effect.Effect<ReadonlyArray<string>, never, MessageStorage.MessageStorage>;
+    still?: StillArchived,
+  ) => Effect.Effect<ReadonlyArray<string> | null, never, MessageStorage.MessageStorage>;
   readonly watch: (runId: string) => Stream.Stream<RunView | null>;
   readonly recover: Effect.Effect<typeof Registrations.Type, never, HostServices>;
   readonly resume: (
@@ -9014,7 +9015,7 @@ const makeRegistry: (
           return task;
         }
       }
-      if (branch === null || !isOpen(task) || unplaced(row)) {
+      if (branch === null || task.workspace !== null || unplaced(row)) {
         continue;
       }
       const at = placedOf(row, {});
@@ -11096,10 +11097,13 @@ const makeRegistry: (
 
     waiting: asked,
     view,
-    retire: (runs) =>
+    retire: (runs, still) =>
       Effect.flatMap(Effect.context<MessageStorage.MessageStorage>(), (storage) =>
-        store.retire(runs, (row) =>
-          forgetExecution(row.generation, row.execution).pipe(Effect.provideContext(storage)),
+        store.retire(
+          runs,
+          (row) =>
+            forgetExecution(row.generation, row.execution).pipe(Effect.provideContext(storage)),
+          still,
         ),
       ),
     forgetClaim: (slug: string) =>

@@ -177,7 +177,11 @@ export const deliveriesLayer = Layer.effect(Deliveries)(
           yield* sql`INSERT INTO collie_deliveries (ledger, line) VALUES (${ledger}, ${encodeLedgerLine(line)})`;
           if (isDelivery(line)) {
             yield* markWorked(line.run).pipe(Effect.provideService(SqlClient.SqlClient, sql));
-            yield* reviveCardsOf([line.run]).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+            if (SENT_STATES.has(line.state)) {
+              yield* reviveCardsOf([line.run]).pipe(
+                Effect.provideService(SqlClient.SqlClient, sql),
+              );
+            }
           }
           const runs = isDelivery(line)
             ? [line.run]

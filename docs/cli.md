@@ -2976,7 +2976,7 @@ Run it started stays. There is no edit: remove it and add it again.
 
 The host starts each occurrence as a fresh start is placed, in a Task of its own unless it
 is about a Task's work — a merge request one of its Runs opened or was given, or a branch
-an open Task's Runs were placed on — under the request id `schedule:<name>:<occurrence>`
+a Task's Runs were placed on — under the request id `schedule:<name>:<occurrence>`
 and the Actor `schedule`, whose `schedule` field names the Schedule and the occurrence. It never
 starts a second Run while the last one it started is going, asking, parked or stalled; the
 occurrence that fell meanwhile starts as soon as that Run ends. Occurrences missed while no

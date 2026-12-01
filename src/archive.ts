@@ -3,6 +3,7 @@ import { Clock, Effect } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 // WARNING: a card is a Task's, or a lone Run's when it has no Task, so a Run names its card by COALESCE(task, run).
+// WARNING: `moved` counts every revival, Live cards' too, so a pass that read before one never archives over it.
 export const reviveCards = (cards: ReadonlyArray<string>) =>
   Effect.gen(function* () {
     if (cards.length === 0) {
@@ -10,10 +11,14 @@ export const reviveCards = (cards: ReadonlyArray<string>) =>
     }
     const sql = yield* SqlClient.SqlClient;
     const at = yield* Clock.currentTimeMillis;
-    yield* sql`
-      UPDATE collie_archive SET archived_at = NULL, revived_at = ${at}
-      WHERE archived_at IS NOT NULL AND task IN ${sql.in(cards)}
-    `;
+    for (const card of cards) {
+      yield* sql`
+        INSERT INTO collie_archive (task, moved)
+        VALUES (${card}, (SELECT coalesce(max(moved), 0) + 1 FROM collie_archive))
+        ON CONFLICT (task) DO UPDATE SET archived_at = NULL, moved = excluded.moved,
+          revived_at = CASE WHEN archived_at IS NULL THEN revived_at ELSE ${at} END
+      `;
+    }
   });
 
 export const reviveCardsOf = (runs: ReadonlyArray<string>) =>
@@ -28,19 +33,29 @@ export const reviveCardsOf = (runs: ReadonlyArray<string>) =>
     yield* reviveCards(Arr.map(cards, (row) => row.card));
   });
 
+// WARNING: a Run's end is its last step line; steering and launches move its activity after it ended.
 export const archiveMigration = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
   yield* sql`
     CREATE TABLE IF NOT EXISTS collie_archive (
       task TEXT PRIMARY KEY,
       archived_at INTEGER,
-      revived_at INTEGER
+      revived_at INTEGER,
+      moved INTEGER
     ) WITHOUT ROWID
   `;
+  yield* sql`CREATE INDEX IF NOT EXISTS collie_archive_moved ON collie_archive (moved)`;
   yield* sql`
     INSERT INTO collie_archive (task, archived_at)
     SELECT card.task, COALESCE((
-      SELECT max(COALESCE(activity.at, CAST(strftime('%s', runs.admitted) AS INTEGER) * 1000))
+      SELECT max(COALESCE(
+        (
+          SELECT max(CAST(round((julianday(json_extract(steps.line, '$.at')) - 2440587.5) * 86400000) AS INTEGER))
+          FROM collie_run_lines steps WHERE steps.run = runs.run AND steps.journal = 'steps.jsonl'
+        ),
+        activity.at,
+        CAST(round((julianday(runs.admitted) - 2440587.5) * 86400000) AS INTEGER)
+      ))
       FROM collie_runs runs LEFT JOIN collie_run_activity activity ON activity.run = runs.run
       WHERE COALESCE(runs.task, runs.run) = card.task
     ), card.at)
