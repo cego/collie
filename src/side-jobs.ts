@@ -40,6 +40,7 @@ import type { Branch, BranchRun } from "./branches";
 import { ConnectionRows } from "./connection-rows";
 import { connectionOnMachine } from "./connections";
 import { revisionOf } from "./engine";
+import { syncer } from "./costs";
 
 const escalatedDrift = Effect.fn("SideJobs.escalatedDrift")(function* (
   runs: ReadonlyArray<RunFacts>,
@@ -411,7 +412,7 @@ export const sideJobs = <E, R>(opts: {
             yield* catalogue.pass(runs);
           }),
         ),
-        mergeWatch(opts),
+        syncer(mergeWatch(opts)),
         Effect.flatMap(lookEvery, (spaced) =>
           every(
             spaced,
@@ -426,16 +427,18 @@ export const sideJobs = <E, R>(opts: {
           ),
         ),
         sweepEvery(env.stateDir, opts.sweepers),
-        gitSync(opts.board, opts.recover),
-        connectionSync(env),
-        every(
-          BACKSTOP_EVERY,
-          Effect.gen(function* () {
-            const revisions = yield* ModuleRevisions;
-            for (const dir of (yield* revisions.all).keys()) {
-              yield* revisions.put(dir, yield* revisionOf(dir));
-            }
-          }),
+        syncer(gitSync(opts.board, opts.recover)),
+        syncer(connectionSync(env)),
+        syncer(
+          every(
+            BACKSTOP_EVERY,
+            Effect.gen(function* () {
+              const revisions = yield* ModuleRevisions;
+              for (const dir of (yield* revisions.all).keys()) {
+                yield* revisions.put(dir, yield* revisionOf(dir));
+              }
+            }),
+          ),
         ),
         keepTerminals(env, herdr),
       ],
