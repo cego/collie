@@ -92,6 +92,7 @@ import {
   stoppedSince,
   submittedDelivery,
   piQuestionTool,
+  lastTyped,
 } from "./compactors";
 import type { AskedCall, AgentQuestion } from "./compactors";
 import { RECOMMENDED_MARKER, questionRepair, shortfallOf, solutionsOf } from "./question-standard";
@@ -420,6 +421,8 @@ export interface AgentsApi {
     line: string,
     ended?: string,
   ) => Effect.Effect<void, AgentParked>;
+  // WARNING: never fails the work: an agent it cannot close, or one a person typed into, is left to the idle sweep.
+  readonly closeDone: (launched: Launched) => Effect.Effect<void>;
   readonly lastLaunch: (runId: string, agent: string) => Effect.Effect<Launched | null>;
   readonly say: (runId: string, line: string) => Effect.Effect<void>;
   readonly stepMessage: (ask: AgentAsk) => { readonly typed: string; readonly prompt: string };
@@ -1288,6 +1291,11 @@ export const agentWork: <
         }),
       );
     }
+    // WARNING: an agent named after its operation has no later work, so it closes once its part is accepted.
+    const closeIfDone = (on: Launched) =>
+      given.agent === undefined
+        ? Activity.make({ name: `${work.operation}.close`, execute: agents.closeDone(on) })
+        : Effect.void;
     const first = isString(collected) ? collected : null;
     if (first === null) {
       return yield* new WorkflowError({
@@ -1299,7 +1307,9 @@ export const agentWork: <
       yield* outputCollected(runId, current.agent, first);
       yield* agents.usageWaiting(current, null);
       yield* recovered();
-      return yield* carded(read.value);
+      const value = yield* carded(read.value);
+      yield* closeIfDone(current);
+      return value;
     }
 
     let latest = first;
@@ -1403,7 +1413,9 @@ export const agentWork: <
     yield* outputCollected(runId, current.agent, latest);
     yield* recovered();
     yield* agents.usageWaiting(current, null);
-    return yield* carded(repaired.value);
+    const value = yield* carded(repaired.value);
+    yield* closeIfDone(current);
+    return value;
   }).pipe(
     Effect.catchTag("AgentUncertain", (cause) =>
       Effect.fail(
@@ -4272,6 +4284,30 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       }),
     );
 
+  const closeDone = (launched: Launched) =>
+    under(
+      Effect.gen(function* () {
+        const kept = (why: string) =>
+          log(launched.runId, `${launched.agent} kept after its part was accepted: ${why}`);
+        const typed = yield* lastTyped(host.env.stateDir, launched.agent).pipe(Effect.option);
+        if (Option.isNone(typed) || typed.value > 0) {
+          return yield* kept("a person typed into it; the idle sweep closes it later");
+        }
+        const ended = yield* endAgent(
+          endsOf(launched.runId),
+          launched,
+          "its part was accepted",
+          "close",
+        ).pipe(Effect.result);
+        if (ended._tag === "Failure") {
+          return yield* kept(`core could not close it (${reason(ended.failure.cause)})`);
+        }
+        if (ended.success._tag !== "Closed") {
+          return yield* kept(ended.success.reason);
+        }
+      }).pipe(Effect.ignore),
+    );
+
   const halt = (runId: string, why = "its Run was stopped") =>
     under(
       Effect.gen(function* () {
@@ -4737,6 +4773,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         }).pipe(Effect.orDie),
       ),
     retire,
+    closeDone,
     lastLaunch: (runId, agent) =>
       under(
         Effect.map(launchesOf(runId), (launches) =>
