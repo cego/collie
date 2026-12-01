@@ -4,7 +4,7 @@ import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
-import { Cause, Console, Effect, FileSystem, Path, Schema, Stream } from "effect";
+import { Cause, Console, Effect, FileSystem, Path, Schedule, Schema, Stream } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import * as HttpClient from "effect/http/HttpClient";
@@ -324,6 +324,8 @@ const compatibilityManager = (os: Os, arch: string, work: string) =>
             return yield* response.arrayBuffer;
           }),
         ),
+        // WARNING: GitHub's release downloads fail transiently; one miss must not fail a bundle.
+        Effect.retry({ times: 4, schedule: Schedule.exponential("1 second") }),
         Effect.map((body) => new Uint8Array(body)),
       );
     const tar = Bun.zstdDecompressSync(yield* bytes(archive));
