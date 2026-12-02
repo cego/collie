@@ -1,6 +1,15 @@
 import * as Arr from "effect/Array";
 import { Clock, Effect } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
+
+// WARNING: invalidated whenever a card is archived or revived, so whatever holds only Live Runs reads them again.
+export const ARCHIVE = ["collie/archive"];
+
+export const archiveFlipped = Effect.flatMap(
+  Effect.serviceOption(Reactivity.Reactivity),
+  (reactivity) => (reactivity._tag === "Some" ? reactivity.value.invalidate(ARCHIVE) : Effect.void),
+);
 
 // WARNING: a card is a Task's, or a lone Run's when it has no Task, so a Run names its card by COALESCE(task, run).
 // WARNING: `moved` takes the next of a counter no row owns, on every write about a card, so a pass that read before one never archives over it.
@@ -11,6 +20,9 @@ const moveCards = (cards: ReadonlyArray<string>, revive: boolean) =>
     }
     const sql = yield* SqlClient.SqlClient;
     const at = yield* Clock.currentTimeMillis;
+    const archived = revive
+      ? yield* sql`SELECT task FROM collie_archive WHERE archived_at IS NOT NULL AND task IN ${sql.in(cards)}`
+      : [];
     yield* sql`UPDATE collie_archive_moves SET n = n + 1`;
     for (const card of cards) {
       yield* revive
@@ -23,6 +35,9 @@ const moveCards = (cards: ReadonlyArray<string>, revive: boolean) =>
             INSERT INTO collie_archive (task, moved) VALUES (${card}, (SELECT n FROM collie_archive_moves))
             ON CONFLICT (task) DO UPDATE SET moved = excluded.moved
           `;
+    }
+    if (archived.length > 0) {
+      yield* archiveFlipped;
     }
   });
 

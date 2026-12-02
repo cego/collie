@@ -1,0 +1,211 @@
+import * as Arr from "effect/Array";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { Effect, FileSystem, Layer } from "effect";
+import type { Scope } from "effect";
+import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
+import { Herdr } from "../src/herdr";
+import type { PlatformServices } from "../src/platform";
+import { agentsLayer } from "../src/agents";
+import { STOP, Registry, foundationLayer, registryLayer } from "../src/engine";
+import type { Generation, HostServices } from "../src/engine";
+import { CardRows, cardRowsLayer } from "../src/card-rows";
+import { Store } from "../src/store";
+import { Rig } from "./support/recorder";
+import { fastForward, runEffect as runLive } from "./support/effect";
+import { installFakeSkills } from "./support/defs";
+import { fixtures, until } from "./support/host";
+
+const ROOT = new URL("../", import.meta.url).pathname;
+
+let rig: Rig;
+
+beforeEach(() =>
+  runEffect(
+    Effect.gen(function* () {
+      rig = yield* Rig.make();
+      yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeDirectory(rig.projectDir, { recursive: true })),
+      );
+      yield* installFakeSkills(rig.root);
+    }),
+  ),
+);
+
+afterEach(() => runEffect(rig.close()));
+
+const env = () => rig.pluginEnv({ COLLIE_ROOT: ROOT });
+const dir = () => env().stateDir;
+
+const runEffect = <A, E>(effect: Effect.Effect<A, E, PlatformServices>) =>
+  runLive(fastForward(effect));
+
+let polls: Map<string, number>;
+
+const counted = Layer.effect(WorkflowEngine.WorkflowEngine)(
+  Effect.map(WorkflowEngine.WorkflowEngine, (engine) => ({
+    ...engine,
+    // WARNING: the same arguments reach the real engine; only the count is added.
+    poll: ((workflow, execution) => {
+      polls.set(execution, (polls.get(execution) ?? 0) + 1);
+      return engine.poll(workflow, execution);
+    }) as typeof engine.poll,
+  })),
+);
+
+const hosted = <A, E>(
+  run: Effect.Effect<
+    A,
+    E,
+    Registry | Store | CardRows | HostServices | PlatformServices | Scope.Scope
+  >,
+) =>
+  Effect.suspend(() => {
+    polls = new Map();
+    return run;
+  }).pipe(
+    Effect.provide(
+      registryLayer(dir(), { placing: { herdr: new Herdr(env()), env: env() } }).pipe(
+        Layer.provideMerge(counted),
+        Layer.provideMerge(
+          agentsLayer({
+            dir: dir(),
+            env: env(),
+            herdr: new Herdr(env()),
+            harness: "claude",
+            model: "opus",
+            permissions: "auto",
+            compactAtTokens: 0,
+            pollMs: 20,
+            collectMs: 60_000,
+          }),
+        ),
+        Layer.provideMerge(cardRowsLayer),
+        Layer.provideMerge(foundationLayer({ dir: dir(), userDir: rig.userDir })),
+      ),
+    ),
+    Effect.scoped,
+    Effect.orDie,
+  );
+
+const loaded = (name: string) =>
+  Effect.flatMap(Registry, (registry) => registry.load(`${fixtures}/${name}.workflow.ts`));
+
+const started = Effect.fn("LiveRuns.started")(function* (
+  generation: Generation,
+  request: string,
+  input: Readonly<Record<string, string | number>>,
+  task: string,
+) {
+  const { runId } = yield* (yield* Registry).start({
+    generation,
+    request,
+    project: rig.projectDir,
+    input,
+    text: {},
+    task,
+  });
+  return { runId, execution: (yield* (yield* Store).run(runId))?.execution ?? "" };
+});
+
+const reaches = (runId: string, status: string) =>
+  Effect.flatMap(Registry, (registry) =>
+    until(
+      () => registry.view(runId),
+      (view) => view?.status.status === status,
+    ),
+  );
+
+const archive = (task: string) => CardRows.use((rows) => rows.write([], [], [{ task, at: 1 }]));
+
+const liveNow = Effect.flatMap(Store, (store) =>
+  Effect.map(
+    store.runs,
+    Arr.map((row) => row.run),
+  ),
+);
+
+const registered = Effect.flatMap(Registry, (registry) =>
+  Effect.map(registry.registrations, (held) => held.live),
+);
+
+const withHistory = () =>
+  hosted(
+    Effect.gen(function* () {
+      const registry = yield* Registry;
+      const echo = yield* loaded("echo");
+      const old = yield* started(echo, "old", { text: "hi", times: 1 }, "task-old");
+      yield* reaches(old.runId, "suspended");
+      yield* registry.control({ runId: old.runId, control: STOP, set: true });
+      const quiet = yield* loaded("quiet");
+      const live = yield* started(quiet, "live", {}, "task-live");
+      yield* reaches(live.runId, "complete");
+      yield* archive("task-old");
+      return { old, live, echo: echo.name, quiet: quiet.name };
+    }),
+  );
+
+test("archiving a Task drops its Runs from the Live set at once", () =>
+  runEffect(
+    hosted(
+      Effect.gen(function* () {
+        const quiet = yield* loaded("quiet");
+        const kept = yield* started(quiet, "kept", {}, "task-kept");
+        const gone = yield* started(quiet, "gone", {}, "task-gone");
+        yield* reaches(gone.runId, "complete");
+        yield* reaches(kept.runId, "complete");
+        expect(yield* liveNow).toEqual([kept.runId, gone.runId]);
+
+        yield* archive("task-gone");
+
+        expect(yield* liveNow).toEqual([kept.runId]);
+        expect((yield* (yield* Registry).view(gone.runId))?.status.status).toBe("complete");
+      }),
+    ),
+  ));
+
+test("a host started on History holds only Live Runs and registers only their generations", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const seeded = yield* withHistory();
+      yield* hosted(
+        Effect.gen(function* () {
+          yield* (yield* Registry).scoped({ _tag: "live" });
+          expect(yield* liveNow).toEqual([seeded.live.runId]);
+          expect(polls.has(seeded.old.execution)).toBe(false);
+          const live = yield* registered;
+          expect(live).toContain(seeded.quiet);
+          expect(live).not.toContain(seeded.echo);
+        }),
+      );
+    }),
+  ));
+
+test("resuming a History Run registers its generation, makes its Task Live and runs it to the end", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const seeded = yield* withHistory();
+      yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          expect(yield* registered).not.toContain(seeded.echo);
+
+          const resumed = yield* registry.resume(seeded.old.runId);
+
+          expect(resumed.applied).toBe(true);
+          expect(yield* registered).toContain(seeded.echo);
+          expect(
+            (yield* CardRows.use((rows) => rows.archive)).get("task-old")?.archived,
+          ).toBeNull();
+          expect(yield* liveNow).toEqual([seeded.old.runId, seeded.live.runId]);
+          yield* reaches(seeded.old.runId, "suspended");
+          yield* registry.answer({
+            runId: seeded.old.runId,
+            decision: "keep",
+            value: "yes",
+            request: "kept",
+          });
+          yield* reaches(seeded.old.runId, "complete");
+        }),
+      );
+    }),
+  ));

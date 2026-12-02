@@ -203,8 +203,13 @@ Other processes list Tasks through the host's
 `tasks` request. Each write tells the Run model which Task moved and invalidates the Tasks'
 Reactivity key, which the board follows. The first host on a state directory imports every
 `tasks/<id>.json` once and leaves the files in place.
-A starting host registers every saved generation before a Run it recovers looks one up, so a
-parent resumed in the swap reads a child of any generation.
+A starting host holds only Live Runs, the Runs of Tasks that are not archived: its Store, the
+engine's watch, its kept views and its start-up passes (recovery, answers, lost agents) read
+no History. It registers the generations its Live Runs and unaccepted admissions use before
+any of them is recovered; any other generation is registered when a Run is first routed to it,
+so a parent resumed in the swap still reads a child of any generation. A History Run is read
+by id when something touches it. A resume, a steer, a Follow-up or a new Run on its Task makes
+the Task Live, and its Runs join the Live set; archiving a Task drops them again.
 
 A Run's own records are rows of the same file, kept by `src/run-records.ts`
 ([ADR-draft-a-runs-own-records-are-rows-in-the-hosts-database](adr/draft-a-runs-own-records-are-rows-in-the-hosts-database.md)).
