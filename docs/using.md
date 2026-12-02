@@ -633,7 +633,8 @@ whose launch Input is a goal — `plan`, `architecture` — starts at the
 that each ticket's `Repo:` is a path relative to it.
 
 Any other workflow is **placed from your words** in one of the checkouts under the
-Projects root. A merge request or repository URL is matched to the checkout whose `origin`
+Projects root. Collie looks for checkouts up to seven directories below the root; one deeper
+is not found, and the refusal says so: clone it there, or set `projects.root` closer to it. A merge request or repository URL is matched to the checkout whose `origin`
 or `upstream` remote is that project, with no model asked. Otherwise one small model call
 (`haiku`, low effort, recorded in the Herd's `budget.jsonl` like task naming) is shown the
 checkouts and your words and names one of them, several, or none. One checkout is shown as
