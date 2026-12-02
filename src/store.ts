@@ -686,7 +686,7 @@ const migrations = (imports: {
     );
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
-  "35_generation_hints": Effect.gen(function* () {
+  "36_generation_hints": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_generations)`;
     if (!Arr.some(columns, (column) => column.name === "hints")) {
