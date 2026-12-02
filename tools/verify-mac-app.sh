@@ -1,6 +1,6 @@
 #!/bin/sh
 # Every app bundle a macOS Desktop build in DIR made passes `codesign --verify --deep --strict`:
-# the one it built (Electrobun's DMG carries it), and the one each update archive unpacks to,
+# the one it built (the DMG carries it), and the one each update archive unpacks to,
 # which is what runs. The Rune spike's bundle script lays DIR out the same way.
 set -eu
 

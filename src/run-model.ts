@@ -435,6 +435,8 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   const factsAt = (run: string) => (enabled ? (factual.get(run) ?? 0) : next());
   const highest = (runs: ReadonlyArray<string>) =>
     enabled ? Math.max(0, ...Arr.map(runs, (run) => revisions.get(run) ?? 0)) : next();
+  const latest = () =>
+    enabled ? (link === undefined ? seq : Atomics.load(link.counter, 0)) : next();
   const inputsAt = (runs: ReadonlyArray<string>) =>
     enabled
       ? Math.max(
@@ -547,6 +549,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     revision,
     factsAt,
     inputsAt,
+    latest,
     content,
     highest,
     stamp,

@@ -50,8 +50,9 @@ backstop, usage, peers), and one timer for the earliest card `due`.
 **D2. A Task is Live or archived.** A **Live Task** is one that is not archived: every Task on
 the board, in any section. A Task is **Archived** once it has been Finished for 24 hours and is
 not Unseen. That is recorded once, as `archived_at`, and never derived again. A steer to one of
-its agents, a resume, a Follow-up, a new Run on its branch or merge request, or its merge request
-reopening makes it Live again. **History** is the Runs of archived Tasks.
+its agents, a resume, a Follow-up, or a new Run on its branch or merge request makes it Live
+again, as does a read someone asked for, such as its detail, that finds its merge request reopened;
+D9 never polls it, so a reopening nobody reads waits for that read. **History** is the Runs of archived Tasks.
 
 **D3. The working set is the Live Tasks, whoever is viewing.** A client's filter or selection is
 applied when the host answers that client, and never changes what the host derives.
@@ -80,7 +81,13 @@ whole derivation happens only at host start. The 500 ms engine sweep and the 5 s
 gone. A card carries absolute times and its client renders ages.
 
 **D11. A publication is encoded once** and shared by every subscriber, through an outbox bounded
-in bytes.
+in bytes. The host diffs each board once for every reader, encodes each Snapshot, Upsert, Remove
+or Projects once, and the door writes those bytes into each reader's own frame. A reader whose
+unread publications pass 4 MiB is sent one fresh Snapshot in their place, and nobody else waits
+for it. A `run list` page is encoded once while the Run model's counter, the board build and the
+git syncer's rows hold, and requests arriving while it is read share that one encoding. `run show`
+reads its branch progress and agents again on every request, since nothing tells the host they moved,
+and is encoded again only when what it read differs from the last reply's.
 
 **D12. A card is its face, and its detail is read on demand.** Reports, Check tails and evidence
 are read by id and revision. Desktop adopts this as an additive protocol change under ADR-0038

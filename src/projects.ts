@@ -32,7 +32,8 @@ export const projectsRoot = Effect.fn("Projects.projectsRoot")(function* (env: P
   return returned;
 });
 
-const DEPTH = 5;
+// WARNING: CEGO's deepest checkouts sit seven levels below a Projects root; one deeper is never found.
+export const CHECKOUT_DEPTH = 7;
 const SKIPPED = "node_modules";
 const WALK_AT_ONCE = 32;
 
@@ -58,7 +59,7 @@ export const checkoutsUnder = Effect.fn("Projects.checkoutsUnder")(function* (ro
             found.push(dir);
             return [];
           }
-          if (at === DEPTH) {
+          if (at === CHECKOUT_DEPTH) {
             return [];
           }
           const names = yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []));
@@ -132,7 +133,7 @@ export const repositoryCheckout = Effect.fn("Projects.repositoryCheckout")(funct
   return {
     error:
       found.length === 0
-        ? `No checkout whose origin or upstream names "${named}" under the Projects root ${root.path}.`
+        ? `No checkout whose origin or upstream names "${named}" within ${CHECKOUT_DEPTH} directories of the Projects root ${root.path}: clone it there, or if it is deeper, set projects.root closer to it.`
         : `"${named}" names ${found.length} checkouts under ${root.path} (${Arr.join(
             Arr.map(found, (one) => one.path),
             ", ",

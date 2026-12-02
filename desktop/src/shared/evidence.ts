@@ -56,12 +56,7 @@ export const sortEvidence = (files: ReadonlyArray<EvidenceFile>) => {
   for (const file of Arr.filter([...files].sort(byName), (one) => kind(one) === "image")) {
     const side = SIDE.exec(file.name);
     const key = pipe(file.name, Str.replace(SIDE, ""), Str.replace(/^[._-]/, ""));
-    const which =
-      Str.toLowerCase(
-        Option.getOrUndefined(Option.map(Option.fromNullishOr(side), (present__) => present__[2]))!,
-      ) === "before"
-        ? "before"
-        : "after";
+    const which = side !== null && Str.toLowerCase(side[2] ?? "") === "before" ? "before" : "after";
     const pair = pairs.get(key) ?? {};
     if (side === null || pair[which] !== undefined) {
       alone(file);

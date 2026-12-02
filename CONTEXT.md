@@ -179,7 +179,7 @@ the Home's `collie-chat` terminal. The harness owns the editor, the streaming, t
 compaction; Collie owns which harness, which session, and what the model may reach. Each start
 is a new session Collie mints, never whichever session ran last in a directory. Its whole reach is **Collie tools**.
 
-**No progress** — What stops a Run on the new implement path. Two rounds in a row on a **Slice** end with the same failing **Check** or blocking finding, and the commits between them change nothing it points at; or a Slice has had three rounds without being accepted. Transient failures never count.
+**No progress** — What stops a Run on the new implement path. Two rounds in a row on a **Slice** end with the same failing **Check** or blocking finding, and the commits between them change nothing it points at; or three rounds on a Slice each bring back a failing **Check** or blocking finding from the round before; or a Slice has had six rounds without being accepted. Transient failures never count.
 _Avoid_: stuck, failed, gave up.
 
 **Task note** — What a human says about a **Task** while its Run works. It is read by the next agent at its **Hand-over**, never typed into a running agent's pane.
@@ -523,7 +523,9 @@ integrating: it rechecks that origin lists that branch again, since the forge's 
 while git over SSH is refused. `no-progress` is a **Slice** stopped by **No progress**: it needs you and never
 starts a Heal. `agent-not-ready` is a step or repair delivery core kept refusing as still
 starting past its patience window: it rechecks that core lists its agents, the resume sends the
-same delivery again, and it never starts a Heal. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
+same delivery again, and it never starts a Heal. `relaunch-refused` is an agent that core lost and
+that exited within seconds of each of its last three consecutive starts again: it is not started
+again, it needs you and never starts a Heal, and a resume starts it once more with a fresh count. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
 
 **Recovery** — What the host does about a park, without being asked: an **Output reminder**
 to an agent whose turn ended without writing its Output, and a resume once a recheck shows the
@@ -630,7 +632,7 @@ one that still owes a merge request stays on the board however old it is.
 
 **Live Task** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): a Task that is not archived: every Task on the board, in any section. The host holds its Runs and keeps its card current. Not a section: Needs you, Waiting on you, Working and Finished are all Live.
 
-**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, a new Run on its branch or merge request, or its merge request reopening makes it Live again. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
+**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, or a new Run on its branch or merge request makes it Live again, and so does its merge request seen reopened by a read someone asked for, such as opening its detail; the forge is never polled about it while it is archived. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
 
 **History** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): the Runs of archived Tasks. Kept a year, read on request, and never held, swept or derived by the host.
 
@@ -639,7 +641,7 @@ became of it, every minute for one on a card and every 5 minutes for the rest, a
 after a Run publishes it, and records `merged` as that forge's word when it merged. What it
 reads is the only forge answer a card or a listing's offers see; taking an offer asks again
 (ADR-draft-the-board-is-a-projection-of-facts-the-host-syncs). It asks about every merge
-request a Task owes, whatever its section, age or the Dispositions of its Runs, follows a
+request a Live Task owes, whatever its section, age or the Dispositions of its Runs, follows a
 merged one to production, and keeps asking about a closed one in case it is reopened. Only a
 merge request settled by `abandoned` is not asked about, unless a Run's own Watch is still
 watching it. Each answer it keeps carries the time it was read and the head it was read at,

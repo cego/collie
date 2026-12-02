@@ -10,7 +10,6 @@ import {
   Layer,
   PubSub,
   Queue,
-  Schema,
   Scope,
   Stream,
 } from "effect";
@@ -20,7 +19,9 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import * as SocketServer from "effect/socket/SocketServer";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
-import { BoardMessage, IdentityRpc, RunDetailRpc, sortBoard } from "./board-model";
+import { IdentityRpc, RunDetailRpc, sortBoard } from "./board-model";
+import { encodeBoardMessage, wiredChunk, wiredExit } from "./publication";
+import type { Wired } from "./publication";
 import type { MrPanel, OfferView } from "./board-model";
 import { CardRows, cardRowsLayer } from "./card-rows";
 import { adoptCosts } from "./costs";
@@ -119,6 +120,7 @@ const UNMODELLED = new Set(["identity"]);
 // WARNING: a client that stops reading is ended at this limit, or it holds the host's memory for as long as it lives.
 const OUTBOX_LIMIT = 4096;
 const WARMING = 10;
+const WIRED_REPLIES = new Set(["runPage", "shown"]);
 
 export interface Port<Out, In> {
   readonly post: (message: Out) => void;
@@ -351,6 +353,8 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
       {
         readonly write: (frame: RpcMessage.FromServerEncoded) => Effect.Effect<void>;
         readonly local: Set<string | number>;
+        readonly boards: Set<string | number>;
+        readonly replies: Set<string | number>;
       }
     >();
     const local = yield* Queue.unbounded<{
@@ -534,11 +538,14 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
           tasks,
           seq: 0,
         };
-        return yield* Schema.encodeEffect(BoardMessage)(
-          identity.development === undefined
-            ? head
-            : { ...head, development: identity.development },
-        );
+        const wired: Wired = {
+          wire: encodeBoardMessage(
+            identity.development === undefined
+              ? head
+              : { ...head, development: identity.development },
+          ),
+        };
+        return wired;
       }).pipe(
         Effect.provideContext(bun),
         Effect.catchCause(() => Effect.succeed(null)),
@@ -663,8 +670,16 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
     const route = (
       conn: number,
       held: Set<string | number>,
+      boards: Set<string | number>,
+      replies: Set<string | number>,
       frame: RpcMessage.FromClientEncoded,
     ) => {
+      if (frame._tag === "Request" && frame.tag === "board") {
+        boards.add(frame.id);
+      }
+      if (frame._tag === "Request" && WIRED_REPLIES.has(frame.tag)) {
+        replies.add(frame.id);
+      }
       const mine =
         frame._tag === "Request"
           ? ours.has(frame.tag)
@@ -704,26 +719,44 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
           const parser = RpcSerialization.ndjson.makeUnsafe();
           const writer = yield* client.writer;
           const held = new Set<string | number>();
+          const boards = new Set<string | number>();
+          const replies = new Set<string | number>();
           // WARNING: each client's outbox has its own writer fiber, so a stalled or gone client ends only itself.
-          const outbox = yield* Queue.unbounded<RpcMessage.FromServerEncoded>();
+          const outbox = yield* Queue.unbounded<string | Uint8Array>();
           const ended = yield* Deferred.make<void>();
           yield* Queue.take(outbox).pipe(
-            Effect.flatMap((frame) => {
-              const encoded = parser.encode(frame);
-              return encoded === undefined ? Effect.void : writer.write(encoded);
-            }),
+            Effect.flatMap((encoded) => writer.write(encoded)),
             Effect.forever,
             Effect.catchCause(() => Deferred.done(ended, Exit.void)),
             Effect.forkScoped,
           );
           conns.set(conn, {
             local: held,
+            boards,
+            replies,
             write: (frame) =>
               Effect.sync(() => {
                 if (Queue.sizeUnsafe(outbox) >= OUTBOX_LIMIT) {
                   Deferred.doneUnsafe(ended, Exit.void);
-                } else {
-                  Queue.offerUnsafe(outbox, frame);
+                  return;
+                }
+                const wired = frame._tag === "Chunk" && boards.has(frame.requestId);
+                const reply =
+                  frame._tag === "Exit" &&
+                  replies.has(frame.requestId) &&
+                  frame.exit._tag === "Success";
+                if (frame._tag === "Exit") {
+                  boards.delete(frame.requestId);
+                  replies.delete(frame.requestId);
+                }
+                // WARNING: these frames carry JSON the host encoded once, as Wired values.
+                const encoded = wired
+                  ? wiredChunk(frame.requestId, frame.values as ReadonlyArray<Wired>)
+                  : reply
+                    ? wiredExit(frame.requestId, (frame.exit.value as Wired).wire)
+                    : parser.encode(frame);
+                if (encoded !== undefined) {
+                  Queue.offerUnsafe(outbox, encoded);
                 }
               }),
           });
@@ -743,7 +776,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
                 for (const frame of parser.decode(
                   chunk,
                 ) as ReadonlyArray<RpcMessage.FromClientEncoded>) {
-                  route(conn, held, frame);
+                  route(conn, held, boards, replies, frame);
                 }
               }
             }

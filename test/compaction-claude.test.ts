@@ -22,6 +22,7 @@ import {
   recordClaudeEvent,
   stoppedSince,
   submittedDelivery,
+  turnSettled,
   VERIFIED_VERSIONS,
 } from "../src/compactors";
 import { pollCompaction, readControl } from "../src/compaction";
@@ -643,6 +644,22 @@ test("a StopFailure on any other error is its harness stopping, saying its detai
     }),
   ));
 
+test("a submitted turn is settled once its Stop or StopFailure hook runs", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const stop = encodeStop({ session_id: "s-1", hook_event_name: "Stop" });
+      yield* recordClaudeEvent(dir, submit("go"));
+      expect(yield* turnSettled(dir, "claude")).toBe(false);
+      expect(yield* recordClaudeEvent(dir, stop)).toBe("");
+      expect(yield* turnSettled(dir, "claude")).toBe(true);
+      yield* recordClaudeEvent(dir, submit("again"));
+      expect(yield* turnSettled(dir, "claude")).toBe(false);
+      yield* recordClaudeEvent(dir, stopFailure("authentication_failed"));
+      expect(yield* turnSettled(dir, "claude")).toBe(true);
+      expect(yield* turnSettled(dir, "codex")).toBe(true);
+    }),
+  ));
+
 test("a transient overload is not running out", () =>
   runEffect(
     Effect.gen(function* () {
@@ -677,6 +694,7 @@ test("the StopFailure hook is installed only on a Claude known to have it, for e
   expect(hook.matcher).toBeUndefined();
   expect(hook.hooks[0].command).toContain(`herdr compaction ${dir}`);
   expect(claudeSettings(dir, false)).not.toContain("StopFailure");
+  expect(parseJson(Schema.Any, claudeSettings(dir, false)).hooks.Stop).toHaveLength(1);
 });
 
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);

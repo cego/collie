@@ -31,7 +31,8 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `audit.ts`              | A Run's audit trail: each operation, the Actor that asked for it, and what came of it                                       |
 | `attachments.ts`        | Files a Run is given: refused or copied into `runs/<id>/attachments/`, and listed for its prompts                           |
 | `bridge.ts`             | `collie bridge`: a front door's stdio piped to this Machine's host, declared as it                                          |
-| `board-stream.ts`       | The board a host serves one client: a snapshot, then each Task that changed                                                 |
+| `board-stream.ts`       | The board's builds, shared, and its diff: a snapshot, then each Task that changed                                           |
+| `publication.ts`        | Board publications and run replies encoded once for every reader; an outbox bounded in bytes, a Snapshot to catch up        |
 | `run-model.ts`          | The host's Run model: each Run's disk inputs and facts in memory, dirtied per Run, with Run revisions                       |
 | `record.ts`             | A Run's record read from the model: its Task's Runs only, the Flow first, each part after, a frame only when it moved       |
 | `door.ts`               | The host's door: a Worker that owns `host.sock`, reads records itself, passes the rest to the engine                        |
@@ -117,7 +118,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `lifecycle.ts`          | A front door's side of every host operation, the board and a record's details                                               |
 | `take-up.ts`            | The host's Resume: take a stopped Run up again unless its merge request landed                                              |
 | `signing.ts`            | The release key: signing a runner or Desktop's update in CI, and the check before either is installed                       |
-| `desktop.ts`            | `collie upgrade`'s Desktop step: a verified Desktop update, staged as Electrobun would                                      |
+| `desktop.ts`            | `collie upgrade`'s Desktop step: a verified Desktop update, staged in the old updater's format                              |
 | `sdk.ts`                | `collie`: what a module exports, declares, waits on, and starts as a child, and what it refuses                             |
 | `agents.ts`             | What a workflow does with an agent: one launch, one collection, one repair                                                  |
 | `automode.ts`           | The `autoMode` block a Claude agent is launched with: what its Run authorises                                               |
@@ -145,7 +146,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `mr-watch-model.ts`     | What wakes a Run watching a merge request, judged from what the merge watch read: pure                                      |
 | `mr-watch.ts`           | Judges each watched merge request on the merge watch's round and wakes its Run                                              |
 | `follow-through.ts`     | The claim a followed merge request's start is made under: one Run per merge request and login                               |
-| `review-requests.ts`    | GitLab review requests as starts, placed in their checkout and claimed with manual starts                                   |
+| `review-requests.ts`    | GitLab review requests as starts on one intake Machine, placed in their checkout, claimed with manual starts                |
 | `review-slack.ts`       | A review's durable Slack message correlation and desired reactions; validates handed-in permalinks                          |
 | `forge/forge.ts`        | The forge interface, and which adapter a merge request is on (ADR-0050)                                                     |
 | `forge/issues.ts`       | Shared issue values and the created issue URL decoded from an adapter's answer                                              |

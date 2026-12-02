@@ -18,7 +18,12 @@ const WORDS = [
   "line\nbreak",
 ];
 
-const argvOf = (line: string, program: string, env: Readonly<Record<string, string>> = {}) =>
+const argvOf = (
+  line: string,
+  program: string,
+  env: Readonly<Record<string, string>> = {},
+  login = false,
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const bin = yield* fs.makeTempDirectoryScoped({ prefix: "collie-command-line-" });
@@ -28,7 +33,10 @@ const argvOf = (line: string, program: string, env: Readonly<Record<string, stri
     const ran = yield* exec(["/bin/sh", "-c", line], {
       env: { PATH: `${bin}:/usr/bin:/bin`, HOME: bin, ...env },
     });
-    expect(ran.stderr).toBe("");
+    // WARNING: a login shell reads the machine's /etc/profile, whose scripts may complain on stderr.
+    if (!login) {
+      expect(ran.stderr).toBe("");
+    }
     return Str.split(ran.stdout, "\0").slice(0, -1);
   }).pipe(Effect.scoped);
 
@@ -44,7 +52,7 @@ test("a Machine's login shell runs collie with the words it was given", () =>
   runEffect(
     Effect.gen(function* () {
       const line = remoteCollie(WORDS);
-      expect(yield* argvOf(line, "collie", { SHELL: "/bin/sh" })).toEqual(WORDS);
+      expect(yield* argvOf(line, "collie", { SHELL: "/bin/sh" }, true)).toEqual(WORDS);
     }),
   ));
 

@@ -772,6 +772,29 @@ export const register = (share: number) => {
       ));
   }
 
+  test("a follow review worded as its post would be refused rewords before it posts", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        const { forge, entry } = yield* begun("review", [
+          review([{ ...F1, title: "the guard test is tautological" }]),
+          review([{ ...F1, title: "the guard test restates the code" }]),
+        ]);
+        yield* host.session(
+          forge,
+          Effect.gen(function* () {
+            yield* host.started(entry, "cli-reworded", { target: TARGET });
+            const notes = yield* until(
+              () => notesOf(forge),
+              (got) => got.length > 0,
+            );
+            expect(notes).toHaveLength(1);
+            expect(notes[0]).toContain("the guard test restates the code");
+            expect(notes[0]).not.toContain("tautolog");
+          }),
+        );
+      }),
+    ));
+
   const follows = `${fixtures}/follows-mr.workflow.ts`;
 
   test("an expired Slack token leaves findings posted and names the missing reactions", () =>
@@ -1808,7 +1831,6 @@ export const register = (share: number) => {
               const { runId } = yield* host.started(yield* entryOf("review"), "cli-1", {
                 target: TARGET,
               });
-              yield* host.mergeWatched;
               const done = yield* until(
                 () => host.status(runId),
                 (view) => view?.status.status === "failed",

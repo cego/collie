@@ -2479,6 +2479,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
    * An \`mr:\` target's forge as a prompt says it — its name and noun, and the commands that
    * read the change and its description and check it out — or null for any other target.
    */
+  /** The repository whose merge requests may name Collie. */
+  export const COLLIE_REPOSITORY: string;
   export function mrForgeFacts(target: string): {
     readonly forge: string;
     readonly noun: string;
@@ -2500,8 +2502,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly changedSinceLast: ReadonlyArray<string>;
   }
 
-  /** How many unaccepted rounds a Slice gets before it stops on No progress. */
+  /** How many rounds that bring back a failure from the round before a Slice gets before it stops on No progress. */
   export const ROUNDS: number;
+
+  /** How many unaccepted rounds a Slice gets before it stops on No progress. */
+  export const MAX_ROUNDS: number;
 
   /** Why a Slice's rounds, oldest first, stop on No progress, or null to hand the failures back again. */
   export function noProgress(rounds: ReadonlyArray<Round>): string | null;
@@ -2540,6 +2545,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     }>;
   }, unknown, never, never>;
   export const SynthesisSchema: Schema.Codec<SynthesisReport, unknown, never, never>;
+  /** SynthesisSchema that refuses public text a merge request note would refuse, so the reviewer rewords it. */
+  export const PublicSynthesisSchema: Schema.Codec<SynthesisReport, unknown, never, never>;
   export const FixOutputSchema: Schema.Codec<FixReport & Outgoing, unknown, never, never>;
   export const MrOutputSchema: Schema.Codec<
     { readonly pushed: boolean; readonly mr_url?: string | null; readonly note?: string },

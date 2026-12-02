@@ -462,6 +462,7 @@ pub fn connection_cards(app: &App) -> Vec<connections::Card> {
             reason: app.lost_of(&m.machine.profile).map(|lost| match lost {
                 LostState::Unreachable => "Out of reach",
                 LostState::Sso => "Waiting for SSO",
+                LostState::SshLogin => "Needs an SSH login",
                 LostState::NoCollie => "Collie isn't installed",
                 LostState::UpdateDesktop => "Update Desktop",
             }),

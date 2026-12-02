@@ -27,7 +27,7 @@ import { CommandLine } from "effect/process";
 import type * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as RpcServer from "effect/rpc/RpcServer";
-import Electrobun, { BrowserView, BrowserWindow, Utils, Updater } from "../../core/platform";
+import NativeShell, { BrowserView, BrowserWindow, Utils, Updater } from "../../core/platform";
 import { heldUntilListened, serverProtocol } from "../shared/channel";
 import type { Channel, ToMain, ToView } from "../shared/channel";
 import type { Skippable } from "../shared/flock";
@@ -117,6 +117,7 @@ import {
   runFileOn,
   artefactsOn,
   artefactReadOn,
+  runOwnerOn,
   searchMachines,
   artefactSeenOn,
   artefactRegisterOn,
@@ -141,6 +142,7 @@ import { recordKeeper } from "./records";
 import { givenCredentials } from "./given";
 import { slackUserSession } from "./slack-user";
 import { connectionsOn, githubLogin, readBack, reuseGitlab } from "./connection-reuse";
+import { ksshLogin } from "./kssh";
 import { flockInSyncSaid, inSync } from "../shared/in-sync";
 import { inTerminal, launched, openTerminal } from "./terminal";
 import {
@@ -169,7 +171,7 @@ import {
 import { isHostName, tokenPage } from "../../../src/gitlab-token";
 import { HELLE_URL } from "../../../src/helle-url";
 import { platformLayer } from "../../../src/platform";
-import { electrobunUpdater } from "./electrobun-updater";
+import { bundleUpdater } from "./bundle-updater";
 import {
   dropBoardsOf,
   dropOnboarding,
@@ -257,7 +259,7 @@ const StateDir = Config.String("COLLIE_DESKTOP_STATE_HOME").pipe(
 const main = Effect.gen(function* () {
   // WARNING: before anything is spawned, so every child starts with the shell's PATH and variables.
   const tookLoginEnv = yield* takeLoginEnv;
-  const updater = yield* electrobunUpdater(Updater);
+  const updater = yield* bundleUpdater(Updater);
   yield* applyAtLaunch(updater).pipe(
     Effect.catch((reason) => Effect.logWarning(`Desktop update not installed: ${reason}`)),
   );
@@ -900,6 +902,12 @@ const main = Effect.gen(function* () {
         Arr.map(everyRoute(), (route) => route.machine),
         asked,
       ),
+    artefactRunOwner: (named) =>
+      runOwnerOn(
+        doors,
+        Arr.map(everyRoute(), (route) => route.machine),
+        named,
+      ),
     inSync: (sync) =>
       Effect.gen(function* () {
         const rows = machineRows(shown);
@@ -1203,6 +1211,15 @@ const main = Effect.gen(function* () {
       ),
     slackUserChannels: () =>
       slackUser.channels.pipe(Effect.mapError((reason) => new ActionFailed({ reason }))),
+    ksshLogin: () =>
+      ksshLogin().pipe(
+        Effect.tap(() =>
+          Effect.forEach(routes.keys(), (profile) =>
+            PubSub.publish(changes, { _tag: "Wake", profile }),
+          ),
+        ),
+        Effect.mapError((reason) => new ActionFailed({ reason })),
+      ),
     claudeLogin: ({ profile }) =>
       Effect.gen(function* () {
         const route = routes.get(profile)?.route;
@@ -1665,11 +1682,11 @@ const main = Effect.gen(function* () {
 
 // WARNING: a Mac sends Cmd+C, Cmd+V, Cmd+Q and the rest through its menu bar, which is empty until set.
 if (process.platform === "darwin") {
-  Electrobun.ApplicationMenu.setApplicationMenu(applicationMenu(process.platform));
+  NativeShell.ApplicationMenu.setApplicationMenu(applicationMenu(process.platform));
 }
 
 // WARNING: quitting may end the process before any scope closes, and an SSH master would outlive it.
-Electrobun.events.on("before-quit", endChildren);
+NativeShell.events.on("before-quit", endChildren);
 process.on("exit", endChildren);
 
 BunRuntime.runMain(main);

@@ -328,6 +328,8 @@ pub enum Cause {
     ProductionAbsent,
     #[serde(rename = "agent-not-ready")]
     AgentNotReady,
+    #[serde(rename = "relaunch-refused")]
+    RelaunchRefused,
     #[serde(rename = "unknown")]
     Unknown,
 }
@@ -802,6 +804,8 @@ pub enum LostState {
     Unreachable,
     #[serde(rename = "sso")]
     Sso,
+    #[serde(rename = "ssh-login")]
+    SshLogin,
     #[serde(rename = "no-collie")]
     NoCollie,
     #[serde(rename = "update-desktop")]
