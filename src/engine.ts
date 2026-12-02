@@ -7444,7 +7444,7 @@ const reasonOf: (cause: Cause.Cause<unknown>) => string = (cause) => {
 
 // WARNING: the field's name is the author's; read it by strategy, never by name.
 const pointedAt: (
-  generation: Generation,
+  generation: Pick<Generation, "hints">,
   input: Readonly<Record<string, Schema.Json>>,
 ) => string | null = (generation, input) => {
   const field = Option.getOrUndefined(
@@ -9201,7 +9201,7 @@ const makeRegistry: (
       Effect.gen(function* () {
         const claimed = yield* store.admit(admission);
         const row = yield* placeClaimed(claimed.row, claimed.fresh);
-        if (Arr.some(yield* store.runs, (one) => one.run === row.run)) {
+        if (claimed.fresh || liveExecutions.has(row.execution)) {
           remember(row);
         }
         yield* pinToTask(row);
@@ -9629,7 +9629,11 @@ const makeRegistry: (
     return read;
   });
 
-  const viewOf = Effect.fn("Engine.viewOf")(function* (row: RunRow, read?: FileSystem.FileSystem) {
+  const viewOf = Effect.fn("Engine.viewOf")(function* (
+    row: RunRow,
+    read?: FileSystem.FileSystem,
+    load = false,
+  ) {
     const fs = read ?? hostFs;
     const input = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
     const placing = Option.getOrUndefined(decodePlacing(row.placing ?? ""));
@@ -9673,7 +9677,8 @@ const makeRegistry: (
     };
     const { cwd, branch, workspace, worktree } = placedOf(row, admitted.options);
     const outcome = admitted.options.outcome ?? UNSPECIFIED;
-    const generation = yield* onDemand(row.generation);
+    // WARNING: only a Run asked for by itself registers its generation; a scan over History must not.
+    const generation = load ? yield* onDemand(row.generation) : live.get(row.generation);
     const controls = yield* runRecords.controlsIn([row.run]);
     const control = (name: string) =>
       Option.getOrNull(
@@ -10043,6 +10048,7 @@ const makeRegistry: (
     kept: KeptViews,
     isLive: boolean,
     read?: FileSystem.FileSystem,
+    load?: boolean,
   ) =>
     Effect.gen(function* () {
       const before = {
@@ -10051,7 +10057,7 @@ const makeRegistry: (
         engine: touches?.of(row.execution),
       };
       yield* (yield* Foreground).boundary;
-      const view = yield* viewOf(row, read);
+      const view = yield* viewOf(row, read, load);
       // WARNING: a settled status is final, a suspended one stands until the engine writes, and a running one is polled.
       if (isLive && (finished.has(row.execution) || stillAsleep(row.execution))) {
         kept.views.set(row.run, { row, ...before, view });
@@ -10066,10 +10072,11 @@ const makeRegistry: (
     concurrency: number,
     read?: FileSystem.FileSystem,
     kept?: KeptViews,
+    load?: boolean,
   ) =>
     Effect.gen(function* () {
       if (kept === undefined) {
-        return yield* Effect.forEach(rows, (row) => viewOf(row, read), { concurrency });
+        return yield* Effect.forEach(rows, (row) => viewOf(row, read, load), { concurrency });
       }
       keeping.add(kept);
       const decided = yield* store.decided;
@@ -10079,7 +10086,7 @@ const makeRegistry: (
         rows,
         (row, at) =>
           views[at] === undefined
-            ? Effect.map(keepView(row, decided, kept, live.has(row.run), read), (view) => {
+            ? Effect.map(keepView(row, decided, kept, live.has(row.run), read, load), (view) => {
                 views[at] = view;
               })
             : Effect.void,
@@ -10114,7 +10121,11 @@ const makeRegistry: (
   const view = (runId: string) =>
     store
       .run(runId)
-      .pipe(Effect.flatMap((row) => (row === null ? Effect.succeed(null) : viewOf(row))));
+      .pipe(
+        Effect.flatMap((row) =>
+          row === null ? Effect.succeed(null) : viewOf(row, undefined, true),
+        ),
+      );
 
   // WARNING: writes to upstream's tables invalidate nothing of Collie's, so one shared fiber polls on a schedule.
   const watched = new Map<string, { readonly row: RunRow; said: string; at?: number }>();
@@ -10164,7 +10175,7 @@ const makeRegistry: (
       }
       yield* boundary;
       entry.at = touches?.of(entry.row.execution);
-      const view = yield* viewOf(entry.row);
+      const view = yield* viewOf(entry.row, undefined, true);
       const said = encodeView(view);
       if (said === entry.said) {
         continue;
@@ -11246,13 +11257,30 @@ const makeRegistry: (
     }
   }
 
+  const staged = new Map<string, Pick<Generation, "hints"> | undefined>();
+  // WARNING: a History-only generation is staged to read its hints, never registered.
+  const hintsOf = Effect.fn("Engine.hintsOf")(function* (name: string) {
+    const registered = live.get(name);
+    if (registered !== undefined || staged.has(name)) {
+      return registered ?? staged.get(name);
+    }
+    const route = Arr.findFirst(known, (one) => one.name === name);
+    const read = Option.isNone(route)
+      ? undefined
+      : yield* stageEntry(route.value.entry).pipe(
+          Effect.map(({ entry }) => ({ hints: entry.metadata?.hints ?? {} })),
+          Effect.orElseSucceed(() => undefined),
+        );
+    staged.set(name, read);
+    return read;
+  });
   for (;;) {
     const unread = yield* store.mrsUnread(MRS_READ_BATCH);
     if (unread.length === 0) {
       break;
     }
     for (const row of unread) {
-      const recorded = live.get(row.generation);
+      const recorded = yield* hintsOf(row.generation);
       const given = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
       const cwd = placedOf(row, {}).cwd;
       const mrs = yield* Effect.forEach(
@@ -11345,7 +11373,7 @@ const makeRegistry: (
     ) =>
       store
         .related(runId, also)
-        .pipe(Effect.flatMap((rows) => keptViews(rows, VIEW_CONCURRENCY, read, kept))),
+        .pipe(Effect.flatMap((rows) => keptViews(rows, VIEW_CONCURRENCY, read, kept, true))),
     scoped: (asked: RunsAsked, read?: FileSystem.FileSystem, kept?: KeptViews) => {
       const keeping = kept ?? shared;
       return rowsAsked(asked).pipe(
@@ -11355,6 +11383,7 @@ const makeRegistry: (
             kept === undefined ? VIEW_CONCURRENCY : 1,
             read ?? (keeping === undefined ? undefined : options?.keep?.reading),
             keeping,
+            true,
           ),
         ),
       );

@@ -159,6 +159,25 @@ test("a Run the model no longer observes keeps none of its reads", () =>
     }),
   ));
 
+test("a Run outside the observed Live set is read from disk and noted nowhere", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const log = `${dir}/runs/r2/log`;
+      yield* fs.makeDirectory(`${dir}/runs/r2`, { recursive: true });
+      yield* fs.writeFileString(log, "one\n");
+      yield* model.observe([runFacts({ id: "r1", task: "t1", dir: `${dir}/runs/r1` })]);
+
+      expect(yield* model.reading.readFileString(log)).toBe("one\n");
+      yield* fs.writeFileString(log, "two\n");
+      expect(yield* model.reading.readFileString(log)).toBe("two\n");
+      yield* model.note([runFacts({ id: "r2", task: "t2", dir: `${dir}/runs/r2` })]);
+      expect(model.indexes().byTask.has("t2")).toBe(false);
+    }),
+  ));
+
 test("files the model keeps as missing read as missing, and keep no Error alive", () =>
   runEffect(
     Effect.gen(function* () {

@@ -171,6 +171,8 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     return own !== null ? `run/${own[1]}` : "shared";
   };
   const groups = new Map<string, ReturnType<typeof readsOf>>();
+  let live: ReadonlySet<string> | null = null;
+  const holds = (run: string) => live === null || live.has(run);
   const readsOf = (group: string) => {
     // WARNING: the shared group holds a file per Task, so it needs the larger bound.
     const capacity = group === "shared" ? 65_536 : 1024;
@@ -240,7 +242,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   ) => {
     const attempt: () => Effect.Effect<A, E> = () => {
       const group = groupOf(path);
-      if (!enabled || group === null) {
+      if (!enabled || group === null || (group !== "shared" && !holds(Str.slice(4)(group)))) {
         return direct;
       }
       const before = generation;
@@ -369,12 +371,14 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       index(run, undefined);
     }
   };
-  const note = (runs: ReadonlyArray<RunFacts>) => Effect.sync(() => Arr.forEach(runs, seen));
+  const note = (runs: ReadonlyArray<RunFacts>) =>
+    Effect.sync(() => Arr.forEach(runs, (run) => holds(run.id) && seen(run)));
 
   const observe = (runs: ReadonlyArray<RunFacts>) =>
     Effect.sync(() => {
       Arr.forEach(runs, seen);
       const present = new Set(Arr.map(runs, (run) => run.id));
+      live = present;
       for (const run of facts.keys()) {
         if (!present.has(run)) {
           facts.delete(run);
@@ -501,6 +505,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     stampRecord,
     finishedAt,
     unfinished,
+    holds,
     planned,
     indexes: () => indexes,
     changed: Stream.fromPubSub(changes),

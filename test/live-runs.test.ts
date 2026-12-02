@@ -2,6 +2,7 @@ import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem, Layer, Stream } from "effect";
 import type { Scope } from "effect";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import { Herdr } from "../src/herdr";
 import type { PlatformServices } from "../src/platform";
@@ -56,7 +57,13 @@ const hosted = <A, E>(
   run: Effect.Effect<
     A,
     E,
-    Registry | Store | CardRows | HostServices | PlatformServices | Scope.Scope
+    | Registry
+    | Store
+    | CardRows
+    | SqlClient.SqlClient
+    | HostServices
+    | PlatformServices
+    | Scope.Scope
   >,
 ) =>
   Effect.suspend(() => {
@@ -248,6 +255,57 @@ test("a replayed start of an archived Task's Run leaves it out of the engine's w
           expect(replayed.runId).toBe(seeded.done.runId);
           expect(yield* liveNow).toEqual([seeded.live.runId]);
           expect(polls.has(seeded.done.execution)).toBe(false);
+        }),
+      );
+    }),
+  ));
+
+test("listing History registers no generation that only History uses", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const seeded = yield* withHistory();
+      yield* hosted(
+        Effect.gen(function* () {
+          const listed = yield* (yield* Registry).history(null, 100);
+
+          expect(Arr.map(listed, (view) => view.runId)).toContain(seeded.old.runId);
+          expect(yield* registered).not.toContain(seeded.echo);
+        }),
+      );
+    }),
+  ));
+
+test("an upgrade keeps an archived Run's merge request without registering its generation", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const mrsOf = (run: string) =>
+        Effect.flatMap(
+          SqlClient.SqlClient,
+          (sql) => sql<{ readonly mr: string }>`SELECT mr FROM collie_run_mrs WHERE run = ${run}`,
+        ).pipe(Effect.map(Arr.map((row) => row.mr)));
+      const seeded = yield* hosted(
+        Effect.gen(function* () {
+          const targeted = yield* loaded("targeted");
+          const given = yield* started(
+            targeted,
+            "given",
+            { target: "https://gitlab.com/g/p/-/merge_requests/12" },
+            "task-mr",
+          );
+          yield* reaches(given.runId, "complete");
+          yield* archive("task-mr");
+          const mrs = yield* mrsOf(given.runId);
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`DELETE FROM collie_run_mrs`;
+          yield* sql`INSERT INTO collie_run_mrs_unread (run) VALUES (${given.runId})`;
+          return { run: given.runId, mrs, targeted: targeted.name };
+        }),
+      );
+      expect(seeded.mrs.length).toBe(1);
+      yield* hosted(
+        Effect.gen(function* () {
+          expect(yield* mrsOf(seeded.run)).toEqual(seeded.mrs);
+          expect(yield* registered).not.toContain(seeded.targeted);
         }),
       );
     }),

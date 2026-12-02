@@ -92,7 +92,7 @@ const recordCard = (sources: RecordSources, runId: string) =>
     const found = card?.flow ?? null;
     const ids = Arr.map(runs, (one) => one.id);
     for (const lane of found?.lanes ?? []) {
-      for (const node of lane.nodes) {
+      for (const node of model.holds(lane.run) ? lane.nodes : []) {
         if (FINISHED_STEPS.has(node.state)) {
           model.finishedAt(lane.run, node.id);
         } else {
