@@ -548,8 +548,8 @@ ranks first.
 request changes in a way that matters: a new head that has stood 5 minutes since the merge
 watch read it, a comment that
 is not Collie's, or the head's pipeline ending; a running pipeline is waited for 30 minutes
-at most. Merged or closed ends it. The merge watch judges it on each round from what it
-already read, and wakes the Run. Its card waits on the author, which is never overdue. A
+at most. Merged or closed ends it. The merge watch judges it only when it reads that merge
+request, and wakes the Run; a round that does not read it only delivers a wake already decided. Its card waits on the author, which is never overdue. A
 question asked while watching shares the Watch's name, and a wake withdraws it.
 
 **Follow-through** — A `review` of a merge request that, with `review.follow_through` on,

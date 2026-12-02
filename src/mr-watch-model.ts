@@ -91,8 +91,8 @@ export function judge(options: {
   readonly descends?: boolean;
   readonly run?: string;
 }) {
-  const { cursor, reading, now } = options;
-  const read = options.read ?? now;
+  const { cursor, reading } = options;
+  const read = options.read ?? options.now;
   const before = options.observed?.head === reading.head ? options.observed : null;
   const running = reading.pipeline === "running";
   const observed: Observed = {
@@ -126,10 +126,10 @@ export function judge(options: {
     return returned;
   }
   const until = Math.max(
-    newHead ? observed.since + QUIET_MS : now,
-    observed.running === null ? now : observed.running + PIPELINE_CAP_MS,
+    newHead ? observed.since + QUIET_MS : read,
+    observed.running === null ? read : observed.running + PIPELINE_CAP_MS,
   );
-  if (until > now) {
+  if (until > read) {
     const returned: Judgement = { verdict: { _tag: "NotYet", until }, observed };
     return returned;
   }

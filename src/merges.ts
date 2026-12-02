@@ -125,7 +125,10 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   event?: (event: WatchEvent) => Effect.Effect<void, never, FileSystem.FileSystem | Path.Path>;
   nudged?: Set<string>;
   revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
-  judged?: (id: string) => Effect.Effect<void>;
+  judged?: (
+    id: string,
+    answer: { readonly at: number; readonly panel: MrPanel },
+  ) => Effect.Effect<void>;
 }) {
   const event: (
     event: WatchEvent,
@@ -217,7 +220,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     early.set(id, { read, spent });
     yield* event(pollOf(id, read.panel, spent, opts.now, "watch"));
     if (opts.judged !== undefined) {
-      yield* opts.judged(id);
+      yield* opts.judged(id, { at: read.at, panel: read.panel });
     }
   }
   const hidden = Arr.some(opts.runs, (run) => !shown.has(run.id))

@@ -344,10 +344,10 @@ export const mergeWatch = <E, R>(opts: {
         const rows = Arr.filter(yield* opts.watches.outstanding, (row) => asking.has(row.run));
         const judged = new Set<WatchRow>();
         const byMr = Arr.groupBy(rows, (row) => row.mr);
-        const settle = (only: ReadonlyArray<WatchRow>) =>
+        const settle = (only: ReadonlyArray<WatchRow>, panels: MrPanels) =>
           Effect.gen(function* () {
             yield* settleWatches({
-              panels: opts.panels,
+              panels,
               now: yield* Clock.currentTimeMillis,
               rows: only,
               watches: opts.watches,
@@ -373,14 +373,14 @@ export const mergeWatch = <E, R>(opts: {
           event,
           nudged: opts.nudged,
           revive: opts.revive,
-          judged: (id) => {
+          judged: (id, answer) => {
             const read = byMr[id] ?? [];
             for (const row of read) {
               judged.add(row);
             }
             // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
             const still = Effect.filter(read, (row) => opts.watches.still(row.run, row.name));
-            return Effect.flatMap(still, settle).pipe(
+            return Effect.flatMap(still, (rows) => settle(rows, new Map([[id, answer]]))).pipe(
               Effect.catchCause((cause) => Effect.logWarning("could not judge a Watch", cause)),
               Effect.provideContext(context),
             );
@@ -390,6 +390,7 @@ export const mergeWatch = <E, R>(opts: {
         // WARNING: a Watch wakes only on a read of its merge request; the round's end only redelivers.
         yield* settle(
           Arr.filter(rows, (row) => !judged.has(row) && row.woke !== null && still.has(row.run)),
+          opts.panels,
         );
         yield* startRequested({
           env: opts.env,

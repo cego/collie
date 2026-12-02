@@ -26,6 +26,7 @@ import {
   watchedMr,
   writeMrStates,
 } from "../src/merges";
+import type { MrPanels } from "../src/merges";
 import { foundationLayer, runDir } from "../src/engine";
 import { Agents, agentsLayer } from "../src/agents";
 import { recordLaunch } from "../src/launches";
@@ -2508,6 +2509,75 @@ test("a watched merge request a card names bare is judged before another card's 
       expect(judged).toBeLessThan(
         Option.getOrThrow(Arr.findFirstIndex(log, Str.includes("/merge_requests/43"))),
       );
+    }),
+  ));
+
+test("a watched merge request's judgement is handed the answer the round read, not one a later refresh stored", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-watch-handoff-" });
+      const runs = [
+        yield* madeRun(stateDir, {
+          id: "r-a",
+          task: "r-a",
+          cwd: "/checkout-a",
+          project: "/checkout-a",
+          state: "running",
+          created: "2026-10-15T08:00:00Z",
+          settled: {
+            inputs: { target: "mr:42" },
+            strategies: { target: "diff-target" },
+            sources: {},
+          },
+        }),
+      ];
+      const read = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const fake = forge("gitlab", {
+        mrs: [
+          { project: "gitlab.cego.dk/group/a", iid: "42", state: "open", title: "A", head: read },
+        ],
+      });
+      const run: Runner = (cmd, args, cwd) =>
+        cmd === "git" && args[0] === "remote"
+          ? Effect.succeed({ code: 0, stdout: "git@gitlab.cego.dk:group/a.git\n", stderr: "" })
+          : fake(cmd, args, cwd);
+      const watched = "gitlab.cego.dk/group/a!42";
+      const panels: MrPanels = new Map();
+      const handed: Array<string | null> = [];
+      yield* settleMerges({
+        stateDir,
+        cwd: "/checkout-a",
+        run,
+        views: [task({ run: "r-a", runs: ["r-a"], mr: "mr:42", branch: null })],
+        runs,
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: TEN,
+        checked: new Map([[watched, TEN - 2 * 60_000]]),
+        states: new Map(),
+        panels,
+        making: new Set(),
+        demand: new Map([[watched, ["r-a"]]]),
+        event: (event) =>
+          Effect.sync(() => {
+            const stored = panels.get(watched);
+            if (event._tag === "poll" && stored?.panel._tag === "Details") {
+              panels.set(watched, {
+                ...stored,
+                panel: { ...stored.panel, head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+              });
+            }
+          }),
+        judged: (_, answer) =>
+          Effect.sync(
+            () =>
+              void handed.push(
+                answer.panel._tag === "Details" ? (answer.panel.head ?? null) : null,
+              ),
+          ),
+      });
+      expect(handed).toEqual([read]);
     }),
   ));
 
