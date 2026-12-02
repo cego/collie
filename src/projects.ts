@@ -133,7 +133,7 @@ export const repositoryCheckout = Effect.fn("Projects.repositoryCheckout")(funct
   return {
     error:
       found.length === 0
-        ? `No checkout whose origin or upstream names "${named}" within ${CHECKOUT_DEPTH} directories of the Projects root ${root.path}: set projects.root closer to it, or move it within ${CHECKOUT_DEPTH} levels.`
+        ? `No checkout whose origin or upstream names "${named}" within ${CHECKOUT_DEPTH} directories of the Projects root ${root.path}: clone it there, or if it is deeper, set projects.root closer to it.`
         : `"${named}" names ${found.length} checkouts under ${root.path} (${Arr.join(
             Arr.map(found, (one) => one.path),
             ", ",
