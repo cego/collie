@@ -566,9 +566,6 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     /** What its workflow does, fixed when it started; absent from an older host. */
     readonly features?: {
       readonly review_delta?: boolean;
-      readonly findings_ledger?: boolean;
-      readonly inline_plan?: boolean;
-      readonly agent_sessions?: "run" | "ticket" | "round";
       readonly before_review?: boolean;
       readonly slices?: boolean;
     };
@@ -1659,7 +1656,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly closes?: "reported";
     /** The healer: what the host starts for a park its own recovery could not clear. */
     readonly heals?: true;
-    /** Takes the Slice path when the slice_path setting is on. */
+    /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage. */
     readonly slices?: true;
     readonly followUps?: ReadonlyArray<FollowUp>;
     readonly actions?: ReadonlyArray<ActionProvider>;
@@ -9299,7 +9296,7 @@ const makeRegistry: (
       Effect.ignore({ log: "Unhandled" }),
     );
     if (claimed.fresh) {
-      yield* recordFeatures(claimed.row.run, userDir, generation.slices === true).pipe(
+      yield* recordFeatures(claimed.row.run, generation.slices === true).pipe(
         Effect.provideContext(bun),
       );
     }
@@ -11068,7 +11065,7 @@ const makeRegistry: (
       parent: options.parent ? yield* store.run(options.parent) : null,
     }).pipe(Effect.provideContext(bun), Effect.ignore({ log: "Unhandled" }));
     if (claimed.fresh) {
-      yield* recordFeatures(claimed.row.run, userDir, generation.slices === true).pipe(
+      yield* recordFeatures(claimed.row.run, generation.slices === true).pipe(
         Effect.provideContext(bun),
       );
     }

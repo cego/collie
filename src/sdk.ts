@@ -637,7 +637,7 @@ export interface Declarations {
   readonly closes?: "reported";
   /** The healer: what the host starts for a park its own recovery could not clear. */
   readonly heals?: true;
-  /** Takes the Slice path when the `slice_path` setting is on: recorded on the Run when it starts. */
+  /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage for up to an hour. */
   readonly slices?: true;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
