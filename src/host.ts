@@ -204,6 +204,7 @@ import { startedOf } from "./automode";
 import { startedOf as processStarted } from "./processes";
 import { once, readAudit, recordAudit, startedBy, trimAudit, whoActed, actorOf } from "./audit";
 import { usagePhrase } from "./usage-model";
+import { withoutOwnMarks } from "./agent-leftovers";
 import { currentEnv, leaveLauncher, withoutHerdrOne, withoutLauncher } from "./env";
 import { installation as installedRelease, RELEASE_TAG } from "./release";
 import { Herdr, isSettled } from "./herdr";
@@ -6054,12 +6055,17 @@ const spawnHost = Effect.fn("Host.spawn")(function* (
           cwd: dir,
           // WARNING: A client started by Desktop may carry its launcher's LD_PRELOAD.
           env: withoutLauncher(
-            withoutHerdrOne({
-              ...process.env,
-              ...hostEnv,
-              COLLIE_ROOT: pluginRoot,
-              COLLIE_USER_DIR: userDir,
-            }),
+            withoutHerdrOne(
+              withoutOwnMarks(
+                {
+                  ...process.env,
+                  ...hostEnv,
+                  COLLIE_ROOT: pluginRoot,
+                  COLLIE_USER_DIR: userDir,
+                },
+                [named, dir],
+              ),
+            ),
           ),
           extendEnv: false,
           detached: true,
