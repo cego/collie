@@ -1266,8 +1266,12 @@ It starts the sole saved workflow declaring `follows` for that setting in the ma
 Projects-root checkout. Multiple matching workflows or no matching checkout produce News
 instead of a start; later rounds retry. The login's own merge requests are excluded.
 Automatic and manual starts share the same merge-request-and-login claim.
-Of paired Machines, only the one `review.intake_machine` picks lists and starts them, and only
-when every paired Machine that is up answers that it has not claimed it.
+Of paired Machines, only the one `review.intake_machine` picks starts them, and only when
+every paired Machine that is up answers that it has not claimed it. While that Machine is away,
+the others list requests read-only to say once in News which one waits, and never start one.
+Two Machines can still start the same request when the intake Machine is away or unreachable,
+has been unpaired, or the setting changes between polls; Collie accepts that duplicate rather
+than lose an assignment.
 
 `host.reviewSlack({ runId, target, cwd, permalink, wanted })` reconciles the human's reactions inside an Activity.
 It keeps the correlation and wanted reactions in the Run's record, then reads Slack before adding anything.
