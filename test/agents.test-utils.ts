@@ -4677,7 +4677,8 @@ export const register = (share: number) => {
             yield* spend(1000);
             const release = core.hold("terminal.send");
             yield* stopsOnError(agentFor("r1"), EXPIRED);
-            yield* spend(3000);
+            // WARNING: core logs the send before it holds it, so this stop comes after the hand-off.
+            yield* until(prompted(CARRY_ON));
             yield* stopsOnError(agentFor("r1"), FILTERED);
             yield* spend(1000);
             release();
