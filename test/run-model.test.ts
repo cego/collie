@@ -228,6 +228,23 @@ test("a Task card whose Runs all left the Live set is kept by no stamp", () =>
     }),
   ));
 
+test("a plan rendered for a Run that left the Live set mid-render is kept nowhere", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["r1"]));
+      const rendering = model.plansOf("r1");
+
+      model.hold(new Set());
+      rendering?.set("r1:1", { stamps: "s", plan: null });
+      model.hold(new Set(["r1"]));
+
+      expect(model.plansOf("r1")?.get("r1:1")).toBeUndefined();
+    }),
+  ));
+
 test("files the model keeps as missing read as missing, and keep no Error alive", () =>
   runEffect(
     Effect.gen(function* () {

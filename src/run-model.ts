@@ -512,8 +512,21 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     }
     return at;
   };
-  const plans: PlanCache = new Map();
-  const plansOf = (run: string) => (holds(run) ? plans : undefined);
+  const plans = new Map<string, Parameters<PlanCache["set"]>[1]>();
+  // WARNING: a render that began while its Run was Live may finish after the Run left.
+  const plansOf = (run: string) => {
+    const held: PlanCache | undefined = holds(run)
+      ? {
+          get: (key) => (holds(run) ? plans.get(key) : undefined),
+          set: (key, entry) => {
+            if (holds(run)) {
+              plans.set(key, entry);
+            }
+          },
+        }
+      : undefined;
+    return held;
+  };
   const unfinished = (run: string, step: string) => finishes.delete(`${run}\0${step}`);
 
   return {

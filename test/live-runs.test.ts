@@ -278,7 +278,7 @@ test("listing History registers no generation that only History uses", () =>
     }),
   ));
 
-test("an upgrade keeps an archived Run's merge request without registering its generation", () =>
+const upgradeKeepsTarget = (legacy: boolean) =>
   runEffect(
     Effect.gen(function* () {
       const mrsOf = (run: string) =>
@@ -304,6 +304,9 @@ test("an upgrade keeps an archived Run's merge request without registering its g
           const sql = yield* SqlClient.SqlClient;
           yield* sql`DELETE FROM collie_run_mrs`;
           yield* sql`INSERT INTO collie_run_mrs_unread (run) VALUES (${given.runId})`;
+          if (legacy) {
+            yield* sql`UPDATE collie_generations SET hints = NULL`;
+          }
           return { run: given.runId, mrs, targeted: targeted.name };
         }),
       );
@@ -312,6 +315,10 @@ test("an upgrade keeps an archived Run's merge request without registering its g
       const staged = yield* fs.readDirectory(`${dir()}/generations`);
       yield* hosted(
         Effect.gen(function* () {
+          yield* until(
+            () => mrsOf(seeded.run),
+            (mrs) => mrs.length > 0,
+          );
           expect(yield* mrsOf(seeded.run)).toEqual(seeded.mrs);
           expect(yield* registered).not.toContain(seeded.targeted);
           expect(
@@ -327,4 +334,10 @@ test("an upgrade keeps an archived Run's merge request without registering its g
         }),
       );
     }),
-  ));
+  );
+
+test("an upgrade keeps an archived Run's merge request without registering its generation", () =>
+  upgradeKeepsTarget(false));
+
+test("an upgrade learns the declared target of a generation registered before its hints were kept", () =>
+  upgradeKeepsTarget(true));

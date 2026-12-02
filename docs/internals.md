@@ -211,11 +211,14 @@ or read by itself (its view, or its record and the Runs the record draws), so a 
 in the swap still reads a child of any generation. A listing or scan of History (`run list`, the
 board's sweeps, the merge watch) loads no module: a Run whose generation is not registered shows
 its recorded status, and its strategies are the hints `collie_generations` kept when the
-generation was last registered. A generation registered before hints were kept falls back to
-the one Input whose whole value names a merge request, and to none when several do. The upgrade
-that indexes every Run's merge requests reads an unregistered generation's Runs the same way. A History Run is read by id when something touches it,
+generation was last registered. The upgrade that indexes every Run's merge requests runs after
+start-up; it reads an unregistered generation's Runs the same way, except that a generation
+registered before hints were kept learns them once from its module's file, without registering
+it. Only when that file no longer loads does it fall back to the one Input whose whole value
+names a merge request, and to none when several do. A History Run is read by id when something touches it,
 with its own generation, and stays History; neither the Run model nor the door's copy of it
-keeps its reads, facts, indexes, record or Step stamps, or rendered plan. A resume, a delivered steer, a Follow-up or a new Run on its Task makes the Task Live,
+keeps its reads, facts, indexes, record or Step stamps, or rendered plan, including a plan whose
+render began while the Run was Live. A resume, a delivered steer, a Follow-up or a new Run on its Task makes the Task Live,
 and its Runs join the Live set; archiving a Task drops them again, and the Run model forgets
 what it read for them and the Task's card.
 

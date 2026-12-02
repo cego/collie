@@ -11271,32 +11271,49 @@ const makeRegistry: (
     }
   }
 
-  for (;;) {
-    const unread = yield* store.mrsUnread(MRS_READ_BATCH);
-    if (unread.length === 0) {
-      break;
+  const learnedHints = (name: string) =>
+    Effect.gen(function* () {
+      const route = Option.getOrUndefined(Arr.findFirst(known, (one) => one.name === name));
+      if (route === undefined || route.hints !== null) {
+        return route?.hints ?? undefined;
+      }
+      const entry = yield* readStagedEntry(route.entry, {
+        file: route.entry,
+        root: directoryOf(route.entry),
+      });
+      const hints = entry.metadata?.hints ?? {};
+      yield* store.remember({ ...route, hints });
+      known = Arr.map(known, (one) => (one.name === name ? { ...one, hints } : one));
+      return hints;
+    }).pipe(Effect.orElseSucceed(() => undefined));
+
+  // WARNING: a generation registered before its hints were kept learns them once, after start-up, from its module's file.
+  const backfillMrs = Effect.gen(function* () {
+    for (;;) {
+      const unread = yield* store.mrsUnread(MRS_READ_BATCH);
+      if (unread.length === 0) {
+        break;
+      }
+      for (const row of unread) {
+        const given = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
+        const recorded = live.get(row.generation) ?? {
+          hints: (yield* learnedHints(row.generation)) ?? targetIn(given),
+        };
+        const cwd = placedOf(row, {}).cwd;
+        const mrs = yield* Effect.forEach(
+          [yield* mergeRequestOf(row.run), pointedAt(recorded, given)],
+          (said) => mrIdOf(said, cwd),
+        );
+        yield* store.mrsRead(
+          row.run,
+          Arr.filter(mrs, (mr) => mr !== null),
+        );
+      }
     }
-    for (const row of unread) {
-      const given = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
-      const recorded = live.get(row.generation) ?? {
-        hints: keptHints(row.generation) ?? targetIn(given),
-      };
-      const cwd = placedOf(row, {}).cwd;
-      const mrs = yield* Effect.forEach(
-        [
-          yield* mergeRequestOf(row.run),
-          recorded === undefined ? null : pointedAt(recorded, given),
-        ],
-        (said) => mrIdOf(said, cwd),
-      );
-      yield* store.mrsRead(
-        row.run,
-        Arr.filter(mrs, (mr) => mr !== null),
-      );
-    }
-  }
+  });
 
   yield* Deferred.succeed(generationsRegistered, undefined);
+  yield* Effect.forkScoped(backfillMrs);
 
   yield* Effect.forkScoped(
     Effect.gen(function* () {
