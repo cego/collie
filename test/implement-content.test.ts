@@ -13,7 +13,7 @@ import { renderTemplate } from "../src/template";
 
 test.each([
   ...Arr.map(
-    ["build", "fix", "ci-fix", "criteria", "merge"],
+    ["slice", "slice.fix", "slice.recovery", "deliver.fix"],
     (section) => [implement, section] as const,
   ),
   [tuneUp, "ci-fix"] as const,
@@ -24,7 +24,7 @@ test.each([
   expect(rendered).toContain("collie run publish run-12345678 --push-only");
   expect(rendered).not.toContain("git push");
   expect(rendered).toContain("--request-id");
-  if (section === "ci-fix") {
+  if (section === "ci-fix" || section === "deliver.fix") {
     expect(rendered).not.toContain("--skip-ci");
   } else {
     expect(rendered).toContain("--skip-ci");
@@ -44,7 +44,7 @@ test.each([implement, tuneUp])(
         /glab (?:mr (?:create|note)|api)|gh pr (?:create|comment)|git push/,
       );
       expect(rendered).toContain("repository's own commands and results");
-      expect(rendered).toContain("**Open questions**");
+      expect(rendered.includes("**Open questions**")).toBe(content === tuneUp);
       expect(rendered).not.toContain("Not settled by the run");
     }
   },

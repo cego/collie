@@ -31,6 +31,7 @@ import {
   renderApproved,
   renderEvidence,
   step,
+  stackedBranch,
   stepFailed,
 } from "collie";
 import type { Finding, Integration, Place, Round, Slice } from "collie";
@@ -52,7 +53,7 @@ export const building = step({
   role: "implementer",
 });
 
-export const planning = step({
+const planning = step({
   id: "plan",
   title: "Plan",
   description: "The implementer writes the work into the Run's plan before any of it is built.",
@@ -90,10 +91,7 @@ const prompts = {
   mr: content.template("mr", {
     ...Given,
     built: text,
-    ledger: text,
     evidence: text,
-    unreviewed: text,
-    unsettled: text,
     mr: Schema.Struct({
       forge: text,
       noun: text,
@@ -113,7 +111,7 @@ const prompts = {
   }),
 };
 
-export const sectionOf = (
+const sectionOf = (
   section: string,
   input: { readonly inputs: { readonly plan: string }; readonly run: { readonly dir: string } },
 ) =>
@@ -123,7 +121,7 @@ export const sectionOf = (
     Str.replaceAll("{{run.dir}}", input.run.dir),
   );
 
-export const inlinePlanRefusal = (
+const inlinePlanRefusal = (
   plan: string,
   root: string,
   source: { readonly kind: string; readonly value: string },
@@ -184,7 +182,7 @@ const RECOVERY: Slice = {
   prerequisites: [],
 };
 
-export const Opened = Schema.Struct({
+const Opened = Schema.Struct({
   verdict: Schema.Literals(["clean", "findings"]),
   findings: Schema.optionalKey(Schema.Array(FindingSchema)),
   mr_url: Schema.optionalKey(Schema.NullOr(Schema.String)),
@@ -486,7 +484,24 @@ const deliverSlices = <R>(ask: {
       const linear = yield* connection("linear", "connection.mr-linear");
       const checks = yield* host.approved(runId);
       const input = { ...ask.told, verify: renderApproved(checks) };
-      const publish = Result.getOrThrow(CommandLine.join(["collie", "run", "publish", runId]));
+      const place = ask.place;
+      const onto =
+        place.options.stacked === undefined || place.branch === null
+          ? null
+          : stackedBranch(place.branch, {
+              repo: place.options.repo ?? ".",
+              change: place.options.change,
+              stacked: place.options.stacked,
+            });
+      const publish = Result.getOrThrow(
+        CommandLine.join([
+          "collie",
+          "run",
+          "publish",
+          runId,
+          ...(onto === null ? [] : ["--onto", onto]),
+        ]),
+      );
       const doing = {
         agent: DELIVERER,
         role: "implementer",
@@ -526,9 +541,6 @@ const deliverSlices = <R>(ask: {
             Arr.map(ask.accepted, (one) => `- ${one}`),
             "\n",
           ),
-          ledger: "",
-          unreviewed: "",
-          unsettled: "",
           mr: {
             forge: ready.forge ?? "GitLab",
             noun: ready.noun ?? "merge request",
