@@ -227,7 +227,8 @@ and deploys on the human's go, and Merge only merges. A ready card's primary is
 **Release**.
 
 A Run started before this release on the implement path it removed and already at **What
-next** asks it again; one that had not started building is built in Slices. Any other fails
+next** asks it again, and one started with `then` `release` whose Release child had started
+waits on that child; one that had not started building is built in Slices. Any other fails
 when it replays, saying so; **Keep going on this** builds on what it left.
 
 The gate, CI fix rounds and Flakes that [`tune-up`](#tune-up) delivers through are

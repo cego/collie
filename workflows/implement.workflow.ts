@@ -237,14 +237,16 @@ export default defineWorkflow({
         }
       }
       if (place.features?.slices !== true) {
-        // WARNING: only one that finished delivery, at What next, replays; journaled, so a later MR of the Slice path cannot change this answer.
+        // WARNING: only one that finished delivery, at What next or releasing unasked, replays; journaled, so a later MR of the Slice path cannot change this answer.
         const opened = yield* Activity.make({
           name: "classic-mr",
           success: Schema.NullOr(Schema.String),
           execute: Effect.gen(function* () {
             const mr = yield* host.recordedMergeRequest(runId);
             const atNext = Arr.some(yield* host.asked(runId), (row) => row.name === "next");
-            return atNext ? mr : null;
+            const releasingUnasked =
+              asked.then === "release" && (yield* host.startedChild(runId, "release")) !== null;
+            return atNext || releasingUnasked ? mr : null;
           }),
         });
         if (opened !== null) {

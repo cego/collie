@@ -1112,6 +1112,8 @@ export interface HostApi {
   readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
   /** The merge request this Run recorded, or null where it recorded none. */
   readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
+  /** The child Run this Run started as `invocation`, or null where it started none. */
+  readonly startedChild: (runId: string, invocation: string) => Effect.Effect<string | null>;
   /**
    * Fetches the default branch and, where it has moved, merges it into the branch checked
    * out at `cwd`: a merge commit, never a rebase or a push. A checkout with uncommitted

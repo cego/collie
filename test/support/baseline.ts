@@ -74,6 +74,7 @@ import { COMPACTION_PORTS, recordClaudeEvent } from "../../src/compactors";
 import { Children, Host, Run, WorkflowError, evidenceGapsOf } from "../../src/sdk";
 import type { ActionFacts, ChildAsk, Claimed, Issue } from "../../src/sdk";
 import { readStepLines } from "../../src/steps";
+import { stringifyJson } from "../../src/json";
 import { measuresOf } from "../../src/outcomes";
 import { redact } from "../../src/redact";
 import { leaksIn } from "../../src/public-text";
@@ -6165,8 +6166,8 @@ const briefBuilt = (runId: string, forge: Parameters<typeof deliveredAs>[0]) => 
   deliveredAs(forge, "passed"),
 ];
 
-// WARNING: the module stands in for the removed path's journal, which outcome.1 marks as built: it stops at What next, or parked in CI delivery.
-const classicAt = (at: "next" | "ci") =>
+// WARNING: the module stands in for the removed path's journal, which outcome.1 marks as built: it stops at What next, parked in CI delivery, or releasing unasked.
+const classicAt = (at: "next" | "ci" | "release") =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     // WARNING: named as the shipped module, so both share one execution and journal.
@@ -6177,7 +6178,7 @@ const classicAt = (at: "next" | "ci") =>
       Arr.join(
         [
           `import shipped from "${shipped("implement")}";`,
-          `import { Host, Run, ask, defineWorkflow, step } from "collie";`,
+          `import { Children, Host, Run, ask, defineWorkflow, step } from "collie";`,
           `import { Effect, Schema } from "${ROOT}node_modules/effect/dist/index.js";`,
           `import * as Activity from "${ROOT}node_modules/effect/dist/workflow/Activity.js";`,
           `import * as Workflow from "${ROOT}node_modules/effect/dist/workflow/Workflow.js";`,
@@ -6187,7 +6188,9 @@ const classicAt = (at: "next" | "ci") =>
           '  yield* Activity.make({ name: "outcome.1", success: Schema.String, execute: Effect.succeed("") });',
           at === "next"
             ? '  return yield* next(ask({ name: "next", prompt: "What next?", options: ["Release", "Finish"] }), { round: 1 });'
-            : '  yield* (yield* Host).parked((yield* Run).id, "nuxi is left to CI and unproved", "ci-job-absent");\n  return yield* Workflow.suspend(yield* WorkflowInstance);',
+            : at === "ci"
+              ? '  yield* (yield* Host).parked((yield* Run).id, "nuxi is left to CI and unproved", "ci-job-absent");\n  return yield* Workflow.suspend(yield* WorkflowInstance);'
+              : `  yield* (yield* Children).start(${stringifyJson(RELEASE_STARTED)});\n  return yield* Workflow.suspend(yield* WorkflowInstance);`,
           "}) });",
           "",
         ],
@@ -6325,6 +6328,36 @@ scenario(
         });
 
         expect(said(result)).toBe(SLICES_MR);
+        expect(yield* prompts()).toEqual([]);
+      }),
+    ),
+);
+
+scenario(
+  "an implement Run started on the path this release removed with then=release, whose release child is running, goes on releasing, and builds nothing",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-classic-releasing";
+        yield* repository();
+        yield* putFact(runId, "features.json", CLASSIC);
+        yield* putFact(runId, MERGE_REQUEST, SLICES_MR);
+        const plan = yield* planOf(ONE_SLICE);
+        // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
+        const input = { plan, then: "release" };
+        yield* stalled({ entry: yield* classicAt("release"), runId, input });
+        yield* session(
+          admit({
+            runId: `${runId}.release`,
+            workflow: "release",
+            input: { mr: SLICES_MR },
+            parent: runId,
+          }),
+        );
+        const result = yield* resumed({ entry: shipped("implement"), runId, input });
+
+        expect(said(result)).toBe(`${SLICES_MR}; done`);
+        expect(started).toEqual([RELEASE_STARTED]);
         expect(yield* prompts()).toEqual([]);
       }),
     ),
