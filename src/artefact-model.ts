@@ -92,6 +92,7 @@ export const ArtefactSearch = Schema.Struct({
   unseen: Schema.optional(Schema.Boolean),
   after: Schema.optional(ArtefactKey),
   limit: Schema.optional(Schema.Int),
+  written: Schema.optional(Schema.Boolean),
 });
 export type ArtefactSearch = typeof ArtefactSearch.Type;
 export const ArtefactMatches = Schema.Struct({

@@ -217,6 +217,7 @@ export const searchFlock = Effect.fn("ArtefactSearch.flock")(function* <R>(
           unseen: asked.unseen === true ? true : undefined,
           after: after === "done" ? undefined : after,
           limit,
+          written: true,
         })
         .pipe(
           bounded,

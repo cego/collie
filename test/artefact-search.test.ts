@@ -449,6 +449,7 @@ test("the Flock's search keeps Machines' Runs apart, refuses an ambiguous bare i
       ).toMatchObject({
         _tag: "HostRefused",
       });
+      expect(Arr.map([...askedA, ...askedB], (one) => one.written)).not.toContain(undefined);
     }),
   ));
 
@@ -686,10 +687,12 @@ test("a search reads the rows of its matches and none of the other Runs' materia
           const answer = yield* search;
           return [answer, counts().rows_read - before] as const;
         });
-      const [page, read] = yield* readBy(catalogue.search({ query: "zebra" }));
+      const [page, read] = yield* readBy(catalogue.search({ query: "zebra", written: true }));
       expect(Arr.map(page.items, (one) => one.run)).toEqual(["r-7"]);
       expect(read).toBeLessThanOrEqual(page.items.length + 1);
-      const [none, readForNone] = yield* readBy(catalogue.search({ run: "r-7", query: "absent" }));
+      const [none, readForNone] = yield* readBy(
+        catalogue.search({ run: "r-7", query: "absent", written: true }),
+      );
       expect(none).toMatchObject({ items: [], coverage: { runs: 1, indexed: 1 } });
       expect(readForNone).toBeLessThanOrEqual(1);
       expect((yield* catalogue.search({ run: "r-nobody" })).coverage).toEqual({
@@ -720,11 +723,15 @@ test("a page visits no catalogue row beyond its own, whatever its filters", () =
       yield* sql`DROP TRIGGER collie_artefact_words_update`;
       yield* sql`UPDATE collie_artefacts SET data = 'not json' WHERE NOT ((run = ${kept[0]!.run} AND id = ${kept[0]!.id}) OR (run = ${kept[1]!.run} AND id = ${kept[1]!.id}))`;
 
-      const page = yield* catalogue.search({ query: "ledger", limit: 1 });
+      const page = yield* catalogue.search({ query: "ledger", limit: 1, written: true });
       expect(Arr.map(page.items, (one) => one.title)).toEqual([kept[0]!.title]);
       expect(page.more).toBe(true);
-      expect((yield* catalogue.search({ kind: "nothing", limit: 1 })).items).toEqual([]);
-      expect((yield* catalogue.search({ run: "r-1", query: "ledger" })).items).toEqual([]);
+      expect((yield* catalogue.search({ kind: "nothing", limit: 1, written: true })).items).toEqual(
+        [],
+      );
+      expect(
+        (yield* catalogue.search({ run: "r-1", query: "ledger", written: true })).items,
+      ).toEqual([]);
     }),
   ));
 
@@ -754,14 +761,53 @@ test("a page after an artefact refreshed or removed since still pages every matc
       });
       const titles = (page: ArtefactMatches) => Arr.map(page.items, (one) => one.title);
 
-      const first = yield* catalogue.search({ limit: 1 });
+      const first = yield* catalogue.search({ limit: 1, written: true });
       expect(titles(first)).toEqual(["Third"]);
       yield* sql`UPDATE collie_artefacts SET data = json_set(data, '$.detectedAt', '2026-01-02T00:00:00.000Z') WHERE run = ${run.id} AND id = ${ids.Third!}`;
-      const second = yield* catalogue.search({ limit: 1, after: after(first.items[0]!) });
+      const second = yield* catalogue.search({
+        limit: 1,
+        after: after(first.items[0]!),
+        written: true,
+      });
       expect(titles(second)).toEqual(["Second"]);
       yield* sql`DELETE FROM collie_artefacts WHERE run = ${run.id} AND id = ${ids.Second!}`;
-      const third = yield* catalogue.search({ after: after(second.items[0]!) });
+      const third = yield* catalogue.search({ after: after(second.items[0]!), written: true });
       expect(titles(third)).toEqual(["First"]);
+    }),
+  ));
+
+test("a caller from before the index pages ties by Run and id, once each; a current one by write", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const built = yield* Layer.build(recordsAt(rig.stateDir));
+      const catalogue = Context.get(built, Artefacts);
+      const sql = Context.get(built, SqlClient.SqlClient);
+      for (const id of ["r-a", "r-b", "r-c"]) {
+        const run = yield* madeRun(rig.stateDir, { id });
+        yield* catalogue.register(
+          run,
+          "inst",
+          { url: `https://example.com/${id}`, title: id },
+          id,
+          actor,
+        );
+      }
+      yield* sql`UPDATE collie_artefacts SET data = json_set(data, '$.detectedAt', '2026-01-01T00:00:00.000Z')`;
+      const runs = (page: ArtefactMatches) => Arr.map(page.items, (one) => one.run);
+      const cursor = (page: ArtefactMatches) => {
+        const last = page.items.at(-1)!;
+        return { detectedAt: last.detectedAt, run: last.run, id: last.id };
+      };
+
+      const old = yield* catalogue.search({ limit: 2 });
+      expect(runs(old)).toEqual(["r-a", "r-b"]);
+      expect(runs(yield* catalogue.search({ limit: 2, after: cursor(old) }))).toEqual(["r-c"]);
+
+      const current = yield* catalogue.search({ limit: 2, written: true });
+      expect(runs(current)).toEqual(["r-c", "r-b"]);
+      expect(
+        runs(yield* catalogue.search({ limit: 2, after: cursor(current), written: true })),
+      ).toEqual(["r-a"]);
     }),
   ));
 
