@@ -24,6 +24,11 @@ Its acceptance criteria:
 
 - search reads its own index
 
+What this run has to prove:
+
+A feature: build the whole of this ticket; its review has to be able to say the agreed
+scope was met.
+
 Where the list of verifications at the top says no check is named, name them before you
 change anything: the commands that prove work in this repository, from what it says
 proves its work — `package.json` scripts, a Makefile, the CI config — each with
@@ -47,14 +52,14 @@ Commit to this branch, then push: `collie run publish r-plan-speed-implement --p
 On a text refusal, reword your own unpushed commits and retry with a new request id.
 
 Then write your Output: `changed` in one line, `fixed_on_the_way`, `assumed`, and the
-`head` you pushed.
+`head` you pushed, plus the outcome fields above where they name any.
 
 ## Hand-over (revision 2)
 You take over 02-plain.md (ticket 02-plain.md) of r-plan-speed-implement from r-plan-speed-implement-build-r1.
 Accepted Slices:
 - 01-faster.md — made search faster
 Checks: unit.
-Checkout: branch master, head <head>.
+Checkout: branch feature, head <head>.
 
 When you are done, write your result as JSON to the path below. Nothing else may go in that file.
 OUTPUT_PATH: <state>/agents/r-plan-speed-implement/02-plain.md.json
@@ -93,6 +98,32 @@ That file must match this contract. Where a field carries a description, it is a
         "type": "string"
       },
       "description": "each review finding you will not apply, as its label, a colon and why, such as R1-1: why"
+    },
+    "reproduced": {
+      "type": "string",
+      "description": "for a bug, the verification that reproduced it"
+    },
+    "conclusion": {
+      "type": "string",
+      "description": "for an investigation, its answer"
+    },
+    "evidence": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "for an investigation, the paths inside this Run or its checkout that show it"
+    },
+    "patch": {
+      "type": "boolean",
+      "description": "for an investigation, whether it leaves a change to merge"
+    },
+    "documented_commands": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "for documentation, the verifications that ran the documented commands"
     }
   },
   "required": [

@@ -33,6 +33,11 @@ For measurements, report the measured results and metric verdicts in ordinary te
 Where the list above is not empty, this work was built as those tickets, one at a time:
 list each in the description by its title.
 
+{{unsettled}}
+
+Where the list above is not empty, put each item in the description under
+**Open questions**. Use plain wording without ticket file names or internal process terms.
+
 - Forge: {{mr.forge}}
 - Assignee: `{{mr.assignee}}`
 - Template: `{{mr.template}}`
@@ -161,6 +166,10 @@ Its acceptance criteria:
 
 {{criteria}}{{measure}}
 
+What this run has to prove:
+
+{{proof}}
+
 Where the list of verifications at the top says no check is named, name them before you
 change anything: the commands that prove work in this repository, from what it says
 proves its work — `package.json` scripts, a Makefile, the CI config — each with
@@ -184,7 +193,7 @@ Commit to this branch, then push: `collie run publish {{run.id}} --push-only --s
 On a text refusal, reword your own unpushed commits and retry with a new request id.
 
 Then write your Output: `changed` in one line, `fixed_on_the_way`, `assumed`, and the
-`head` you pushed.
+`head` you pushed, plus the outcome fields above where they name any.
 
 ## slice.fix
 
@@ -213,6 +222,10 @@ what that Run left. Its open findings are in `{{parent}}/findings.json` and its 
 
 {{conflict}}
 
+What this run has to prove:
+
+{{proof}}
+
 Where the list of verifications at the top says no check is named, name them before you
 change anything: the commands that prove work in this repository, from what it says
 proves its work — `package.json` scripts, a Makefile, the CI config — each with
@@ -233,7 +246,30 @@ Commit to this branch, then push: `collie run publish {{run.id}} --push-only --s
 On a text refusal, reword your own unpushed commits and retry with a new request id.
 
 Then write your Output: `changed` in one line, `fixed_on_the_way`, `assumed`, and the
-`head` you pushed.
+`head` you pushed, plus the outcome fields above where they name any.
+
+## gate
+
+Round {{round}} of proving this work. Every Slice is built and accepted, and Collie read
+this Run's evidence before it opens the merge request. It is not proved yet:
+
+{{failures}}
+
+What this run has to prove:
+
+{{proof}}
+
+Close each one, whatever its cause: run what proves it through `collie verify -- <command>`,
+fix what is wrong, commit, and push with
+`collie run publish {{run.id}} --push-only --skip-ci --request-id <request>`. A round that
+changes nothing a gap points at stops the Run for the human.
+
+A `collie verify` you started in the background is reported to you when it ends,
+so you may end your turn waiting on it. Never end a turn waiting on any other
+background job.
+
+Then write your Output as before: `changed`, `fixed_on_the_way`, `assumed` and the
+`head` you pushed, plus the outcome fields above where they name any.
 
 ## deliver.fix
 
@@ -282,3 +318,44 @@ A finished run's outcome needs more work. `{{inputs.plan}}` names it as
 
 The work in the human's own words. Write the spec from the text. Where the text does not
 settle something, decide it the way the text most plausibly means, and say so in the spec.
+
+## outcome.unspecified
+
+No outcome kind is given, so only the checks have to pass.
+
+## outcome.feature
+
+A feature: build the whole of this ticket; its review has to be able to say the agreed
+scope was met.
+
+## outcome.bug
+
+A bug: reproduce it first. Write the failing test, record it as a verification that is
+_supposed_ to fail — `collie verify --name regression --expect fail -- <command>` — and
+only then fix it. When it is fixed, record `regression` again, without `--expect`, so there
+is a fail and then a pass on two different trees. Name it in your Output as
+`"reproduced": "regression"`.
+
+## outcome.refactor
+
+A refactor: behaviour is identical. Say what you ran; the review has to be able to say
+behaviour was preserved.
+
+## outcome.investigation
+
+An investigation: the answer is the deliverable, and there may be no patch at all. Write
+the report to `{{run.dir}}/plan/INVESTIGATION.md`, and in your Output give `"conclusion"`,
+`"evidence"` as a list of paths inside this run or its checkout, and
+`"patch": true | false`. `false` is a real outcome: no merge request is opened, and nothing
+is invented to have something to merge.
+
+## outcome.docs
+
+Documentation: run the commands you documented, as written, each through
+`collie verify --name docs-<what> -- <command>`, and list their names in
+`"documented_commands"`. Instructions nobody ran are not documentation.
+
+## outcome.migration
+
+A migration: prove it goes both ways, with a `migrate-up` verification and a
+`migrate-down` (or `rollback`) one, both passing on the final tree.

@@ -22,7 +22,7 @@ import { Deferred, Effect, Fiber, Predicate, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
 import { connection } from "./connections.ts";
 import { IMPLEMENTER, REVIEWER } from "./reviewing.ts";
-import { mergeRequest } from "./delivering.ts";
+import { gate, mergeRequest } from "./delivering.ts";
 import { building, slicePath } from "./slicing.ts";
 
 const ChangeReading = Schema.Struct({
@@ -50,7 +50,7 @@ const next = step({
   description: "Whether the open merge request is released, staged or left as it is.",
   kind: "question",
 });
-const delivery = [building, mergeRequest];
+const delivery = [building, gate, mergeRequest];
 const repoRuns = step({
   id: "repo-runs",
   title: "Change runs",
@@ -242,9 +242,12 @@ export default defineWorkflow({
           reason: `${runId} was started on the implement path this release removed, so it cannot go on. Start "Keep going on this" from it to build on what it left.`,
         });
       }
-      const mr = yield* slicePath({ place, source, recovery: asked.recovery });
+      const delivered = yield* slicePath({ place, source, recovery: asked.recovery });
+      if (!delivered.landed) {
+        return delivered.why;
+      }
       // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
-      return yield* releasing({ mr, cwd, then: asked.then ?? "" });
+      return yield* releasing({ mr: delivered.mr, cwd, then: asked.then ?? "" });
     }),
 });
 
