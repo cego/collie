@@ -8,7 +8,8 @@ import type {
   ArtefactSearch,
   RegisterArtefact,
 } from "../../../src/artefact-model";
-import { Away, awayFrom, searchFlock } from "../../../src/artefact-search";
+import { Away, awayFrom, runOwner, searchFlock } from "../../../src/artefact-search";
+import type { AmbiguousRun } from "../../../src/artefact-search";
 import type { FlockSearch, SearchDoor } from "../../../src/artefact-search";
 import {
   Cause,
@@ -1982,36 +1983,42 @@ export const searchDoorOn: (installation: string, door: Searched) => SearchDoor 
     ),
 });
 
+const searchSources = (
+  doors: ReadonlyMap<string, Searched>,
+  known: ReadonlyArray<{ readonly profile: string; readonly name: string }>,
+) => {
+  const connected = new Set(Arr.map([...doors.values()], (door) => door.machine.profile));
+  return [
+    ...Arr.map([...doors.entries()], ([installation, door]) => ({
+      machine: door.machine.name,
+      reach: Effect.succeed(searchDoorOn(installation, door)),
+    })),
+    ...Arr.map(
+      Arr.filter(known, (machine) => !connected.has(machine.profile)),
+      (machine) => ({
+        machine: machine.name,
+        reach: Effect.fail(
+          new Away({ state: "unreachable", reason: "Desktop is not connected to it" }),
+        ),
+      }),
+    ),
+  ];
+};
+
+const failedAction = (error: AmbiguousRun | HostRefused) =>
+  new ActionFailed({ reason: error._tag === "AmbiguousRun" ? error.message : error.reason });
+
 export const searchMachines = (
   doors: ReadonlyMap<string, Searched>,
   known: ReadonlyArray<{ readonly profile: string; readonly name: string }>,
   asked: FlockSearch,
-) => {
-  const connected = new Set(Arr.map([...doors.values()], (door) => door.machine.profile));
-  return searchFlock(
-    [
-      ...Arr.map([...doors.entries()], ([installation, door]) => ({
-        machine: door.machine.name,
-        reach: Effect.succeed(searchDoorOn(installation, door)),
-      })),
-      ...Arr.map(
-        Arr.filter(known, (machine) => !connected.has(machine.profile)),
-        (machine) => ({
-          machine: machine.name,
-          reach: Effect.fail(
-            new Away({ state: "unreachable", reason: "Desktop is not connected to it" }),
-          ),
-        }),
-      ),
-    ],
-    asked,
-  ).pipe(
-    Effect.mapError(
-      (error) =>
-        new ActionFailed({ reason: error._tag === "AmbiguousRun" ? error.message : error.reason }),
-    ),
-  );
-};
+) => searchFlock(searchSources(doors, known), asked).pipe(Effect.mapError(failedAction));
+
+export const runOwnerOn = (
+  doors: ReadonlyMap<string, Searched>,
+  known: ReadonlyArray<{ readonly profile: string; readonly name: string }>,
+  named: string,
+) => runOwner(searchSources(doors, known), named).pipe(Effect.mapError(failedAction));
 export const artefactReadOn = (
   door: Reached,
   runId: string,

@@ -117,6 +117,7 @@ import {
   runFileOn,
   artefactsOn,
   artefactReadOn,
+  runOwnerOn,
   searchMachines,
   artefactSeenOn,
   artefactRegisterOn,
@@ -899,6 +900,12 @@ const main = Effect.gen(function* () {
         doors,
         Arr.map(everyRoute(), (route) => route.machine),
         asked,
+      ),
+    artefactRunOwner: (named) =>
+      runOwnerOn(
+        doors,
+        Arr.map(everyRoute(), (route) => route.machine),
+        named,
       ),
     inSync: (sync) =>
       Effect.gen(function* () {

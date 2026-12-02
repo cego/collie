@@ -2945,11 +2945,13 @@ millisecond, which come newest written first. Every search, filtered or not, is 
 match walked down that rowid and stopped at the page's end, so it visits only the catalogue
 rows it answers with and never the board or the Run list. A History Run's material is found
 like a Live one's. A query is one phrase whose last word may be a prefix. The cursor's
-artefact is found by its slot; if it was detected again since, the next page starts at its
-old millisecond. A host's own coverage is always zero. A search that names a Run first asks
-each Machine whether it holds that Run: the CLI asks its host for the Run's view, and Desktop
-for the Run's progress. Only the Machines that hold it are searched, and each reports one
-Run covered, which is how a read or a change finds the Run's owner.
+artefact is found by its slot; if it was detected again or removed since, the next page
+starts again at the top of its old millisecond, so it may repeat that millisecond's matches
+but skips none. A host's own coverage is always zero. A search that names a Run reads no Run
+record: each Machine searches its own index, and a bare id matched on two Machines is refused
+as ambiguous. A read or a change finds the Run's owner apart from search, with `runOwner`,
+which asks each Machine whether it holds that Run: the CLI asks its host for the Run's view,
+and Desktop for the Run's progress.
 Discovery fills the catalogue in the side jobs' pass over Live Runs and on a catalogue read
 or refresh. Discovery processes at most eight source entries per Run per attempt. Its SQLite cursor
 advances after processing a source, so interruption retries that source after restart.

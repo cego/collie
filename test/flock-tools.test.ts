@@ -8,7 +8,7 @@ import { Effect, Fiber, FileSystem, Schema, Stream } from "effect";
 import type { ArtefactSearch } from "../src/artefact-model";
 import { FlockArtefacts } from "../src/artefact-search";
 import type { FlockSearch } from "../src/artefact-search";
-import { searchMachines } from "../desktop/src/bun/machine";
+import { runOwnerOn, searchMachines } from "../desktop/src/bun/machine";
 import { TestClock } from "effect/testing";
 import { RpcClientDefect, RpcClientError } from "effect/rpc/RpcClientError";
 import { ATTACHMENT_BYTES } from "../src/attachments";
@@ -528,6 +528,7 @@ test("Flock chat searches every connected Machine once, by installation, and nam
       const flock = {
         ...flockOf(asked),
         searchArtefacts: (query: FlockSearch) => searchMachines(doors, known, query),
+        artefactRunOwner: (named: string) => runOwnerOn(doors, known, named),
       };
       const said = yield* callFlockTool(flock, "collie_artefacts", { query: "notes" }).pipe(
         Effect.provide(platformLayer),

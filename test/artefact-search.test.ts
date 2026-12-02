@@ -24,7 +24,7 @@ import { stopHost } from "./support/host";
 import { StoreWrites } from "../src/store-writes";
 import { Artefacts } from "../src/artefacts";
 import type { ArtefactMatches, ArtefactSearch } from "../src/artefact-model";
-import { Away, searchFlock } from "../src/artefact-search";
+import { Away, runOwner, searchFlock } from "../src/artefact-search";
 import type { SearchSource } from "../src/artefact-search";
 import { connect } from "../src/host";
 import { searchDoorOn } from "../desktop/src/bun/machine";
@@ -559,35 +559,45 @@ test("a Task's earlier Run off the board, its active Run and a Run with no Task 
     ["plain.workflow.ts", "asks.workflow.ts"],
   ));
 
-test("an unavailable Run lookup is bounded and reported alongside another Machine's results", () =>
+test("a search that names a Run asks no Machine for it, and the owner lookup names the Machine it could not ask", () =>
   runEffect(
     Effect.gen(function* () {
-      const page = yield* searchFlock(
-        [
-          {
-            machine: "ok",
-            reach: Effect.succeed(hostOf("ok", [found("ok", "r", "a", "2026-01-01")], ["r"], [])),
-          },
-          {
-            machine: "old",
-            reach: Effect.succeed({
-              installation: "old",
-              has: () => Effect.fail(new Away({ state: "unsupported", reason: "upgrade" })),
-              search: () => Effect.never,
-            }),
-          },
-        ],
-        { run: "r" },
-      );
+      const lookedUp: Array<string> = [];
+      const ok = hostOf("ok", [found("ok", "r", "a", "2026-01-01")], ["r"], []);
+      const sources: Array<SearchSource<never>> = [
+        {
+          machine: "ok",
+          reach: Effect.succeed({
+            ...ok,
+            has: (run: string) =>
+              Effect.sync(() => lookedUp.push(run)).pipe(Effect.andThen(ok.has(run))),
+          }),
+        },
+        {
+          machine: "old",
+          reach: Effect.succeed({
+            installation: "old",
+            has: (run: string) =>
+              Effect.sync(() => lookedUp.push(run)).pipe(
+                Effect.andThen(Effect.fail(new Away({ state: "unsupported", reason: "upgrade" }))),
+              ),
+            search: () =>
+              Effect.succeed({ items: [], more: false, coverage: { runs: 0, indexed: 0 } }),
+          }),
+        },
+      ];
+      const page = yield* searchFlock(sources, { run: "r" });
       expect(Arr.map(page.items, (one) => one.item.id)).toEqual(["a"]);
-      expect(page.complete).toBe(false);
-      expect(page.machines).toContainEqual({
-        installation: "old",
-        machine: "old",
-        state: "unsupported",
-        reason: "upgrade",
-        runs: 0,
-        indexed: 0,
+      expect(lookedUp).toEqual([]);
+
+      expect(yield* runOwner(sources, "ok:r")).toEqual({ machine: "ok", run: "r" });
+      expect(yield* runOwner(sources, "r").pipe(Effect.flip)).toMatchObject({
+        _tag: "HostRefused",
+        reason: "Other Machines could not be checked; name the Run as ok:r",
+      });
+      expect(yield* runOwner(sources, "r-none").pipe(Effect.flip)).toMatchObject({
+        _tag: "HostRefused",
+        reason: "Run r-none was not found; old: upgrade",
       });
     }),
   ));
@@ -684,6 +694,43 @@ test("a page visits no catalogue row beyond its own, whatever its filters", () =
       expect(page.more).toBe(true);
       expect((yield* catalogue.search({ kind: "nothing", limit: 1 })).items).toEqual([]);
       expect((yield* catalogue.search({ run: "r-1", query: "ledger" })).items).toEqual([]);
+    }),
+  ));
+
+test("a page after an artefact refreshed or removed since still pages every match left in its millisecond", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const built = yield* Layer.build(recordsAt(rig.stateDir));
+      const catalogue = Context.get(built, Artefacts);
+      const sql = Context.get(built, SqlClient.SqlClient);
+      const run = yield* madeRun(rig.stateDir, { id: "r-same" });
+      const ids: Record<string, string> = {};
+      for (const title of ["First", "Second", "Third"]) {
+        const { item } = yield* catalogue.register(
+          run,
+          "inst",
+          { url: `https://example.com/${title}`, title },
+          title,
+          actor,
+        );
+        ids[title] = item.id;
+        yield* sql`UPDATE collie_artefacts SET data = json_set(data, '$.detectedAt', '2026-01-01T00:00:00.000Z') WHERE run = ${run.id} AND id = ${item.id}`;
+      }
+      const after = (item: ArtefactMatches["items"][number]) => ({
+        detectedAt: item.detectedAt,
+        run: item.run,
+        id: item.id,
+      });
+      const titles = (page: ArtefactMatches) => Arr.map(page.items, (one) => one.title);
+
+      const first = yield* catalogue.search({ limit: 1 });
+      expect(titles(first)).toEqual(["Third"]);
+      yield* sql`UPDATE collie_artefacts SET data = json_set(data, '$.detectedAt', '2026-01-02T00:00:00.000Z') WHERE run = ${run.id} AND id = ${ids.Third!}`;
+      const second = yield* catalogue.search({ limit: 1, after: after(first.items[0]!) });
+      expect(titles(second)).toEqual(["Second"]);
+      yield* sql`DELETE FROM collie_artefacts WHERE run = ${run.id} AND id = ${ids.Second!}`;
+      const third = yield* catalogue.search({ after: after(second.items[0]!) });
+      expect(titles(third)).toEqual(["First"]);
     }),
   ));
 
