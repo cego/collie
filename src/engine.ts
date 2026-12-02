@@ -217,6 +217,7 @@ import {
   mrWords,
   parseMrTarget,
   readMrRef,
+  readMrUrl,
   RecordedSolution,
   recommendedFirst,
 } from "./board-model";
@@ -7456,6 +7457,16 @@ const pointedAt: (
 
 const isText = Schema.is(Schema.String);
 
+// WARNING: without its module a Run's diff target is the one Input whose whole value names a merge request.
+const targetIn = (input: Readonly<Record<string, Schema.Json>>) =>
+  Rec.fromEntries(
+    Arr.flatMap(Rec.toEntries(input), ([field, value]) =>
+      isText(value) && (parseMrTarget(value) !== null || readMrUrl(value) !== null)
+        ? [[field, "diff-target" as const] as const]
+        : [],
+    ),
+  );
+
 const noteOpened = (store: StoreApi, runId: string, url: string) => {
   const mr = mrId(url);
   return mr === null ? Effect.void : store.noteMergeRequest(runId, mr);
@@ -9710,7 +9721,7 @@ const makeRegistry: (
     const about = {
       ...reading,
       ...admitted,
-      strategies: generation?.hints ?? {},
+      strategies: generation?.hints ?? targetIn(input),
       cwd,
       branch,
       workspace,
@@ -11257,31 +11268,14 @@ const makeRegistry: (
     }
   }
 
-  const staged = new Map<string, Pick<Generation, "hints"> | undefined>();
-  // WARNING: a History-only generation is staged to read its hints, never registered.
-  const hintsOf = Effect.fn("Engine.hintsOf")(function* (name: string) {
-    const registered = live.get(name);
-    if (registered !== undefined || staged.has(name)) {
-      return registered ?? staged.get(name);
-    }
-    const route = Arr.findFirst(known, (one) => one.name === name);
-    const read = Option.isNone(route)
-      ? undefined
-      : yield* stageEntry(route.value.entry).pipe(
-          Effect.map(({ entry }) => ({ hints: entry.metadata?.hints ?? {} })),
-          Effect.orElseSucceed(() => undefined),
-        );
-    staged.set(name, read);
-    return read;
-  });
   for (;;) {
     const unread = yield* store.mrsUnread(MRS_READ_BATCH);
     if (unread.length === 0) {
       break;
     }
     for (const row of unread) {
-      const recorded = yield* hintsOf(row.generation);
       const given = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
+      const recorded = live.get(row.generation) ?? { hints: targetIn(given) };
       const cwd = placedOf(row, {}).cwd;
       const mrs = yield* Effect.forEach(
         [
@@ -11383,7 +11377,6 @@ const makeRegistry: (
             kept === undefined ? VIEW_CONCURRENCY : 1,
             read ?? (keeping === undefined ? undefined : options?.keep?.reading),
             keeping,
-            true,
           ),
         ),
       );

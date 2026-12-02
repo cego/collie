@@ -178,6 +178,22 @@ test("a Run outside the observed Live set is read from disk and noted nowhere", 
     }),
   ));
 
+test("a record of a Run the model does not hold moves no revision when it changes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["r1"]));
+      const before = model.revision("r2");
+
+      model.stampRecord("r2-record", "r2", [], "one");
+      model.stampRecord("r2-record", "r2", [], "two");
+
+      expect(model.revision("r2")).toEqual(before);
+    }),
+  ));
+
 test("files the model keeps as missing read as missing, and keep no Error alive", () =>
   runEffect(
     Effect.gen(function* () {

@@ -266,9 +266,12 @@ test("listing History registers no generation that only History uses", () =>
       const seeded = yield* withHistory();
       yield* hosted(
         Effect.gen(function* () {
-          const listed = yield* (yield* Registry).history(null, 100);
+          const registry = yield* Registry;
+          const listed = yield* registry.history(null, 100);
+          const paged = yield* registry.scoped({ _tag: "runs", runs: [seeded.old.runId] });
 
           expect(Arr.map(listed, (view) => view.runId)).toContain(seeded.old.runId);
+          expect(Arr.map(paged, (view) => view.runId)).toEqual([seeded.old.runId]);
           expect(yield* registered).not.toContain(seeded.echo);
         }),
       );
@@ -302,10 +305,22 @@ test("an upgrade keeps an archived Run's merge request without registering its g
         }),
       );
       expect(seeded.mrs.length).toBe(1);
+      const fs = yield* FileSystem.FileSystem;
+      const staged = yield* fs.readDirectory(`${dir()}/generations`);
       yield* hosted(
         Effect.gen(function* () {
           expect(yield* mrsOf(seeded.run)).toEqual(seeded.mrs);
           expect(yield* registered).not.toContain(seeded.targeted);
+          expect(
+            Arr.filter(
+              yield* fs
+                .readDirectory(`${dir()}/generations`)
+                .pipe(Effect.orElseSucceed(() => staged.slice(0, 0))),
+              (name) => !staged.includes(name),
+            ),
+          ).toEqual([]);
+          const [view] = yield* (yield* Registry).history(null, 1);
+          expect(view?.strategies).toEqual({ target: "diff-target" });
         }),
       );
     }),

@@ -374,11 +374,25 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   const note = (runs: ReadonlyArray<RunFacts>) =>
     Effect.sync(() => Arr.forEach(runs, (run) => holds(run.id) && seen(run)));
 
+  const hold = (present: ReadonlySet<string>) => {
+    live = present;
+    for (const group of groups.keys()) {
+      if (Str.startsWith("run/")(group) && !present.has(Str.slice(4)(group))) {
+        groups.delete(group);
+      }
+    }
+    for (const [key, record] of records) {
+      if (!present.has(record.run)) {
+        records.delete(key);
+      }
+    }
+  };
+
   const observe = (runs: ReadonlyArray<RunFacts>) =>
     Effect.sync(() => {
       Arr.forEach(runs, seen);
       const present = new Set(Arr.map(runs, (run) => run.id));
-      live = present;
+      hold(present);
       for (const run of facts.keys()) {
         if (!present.has(run)) {
           facts.delete(run);
@@ -387,11 +401,6 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           revisions.delete(run);
           factual.delete(run);
           index(run, undefined);
-        }
-      }
-      for (const group of groups.keys()) {
-        if (Str.startsWith("run/")(group) && !present.has(Str.slice(4)(group))) {
-          groups.delete(group);
         }
       }
     });
@@ -438,15 +447,21 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       ",",
     );
 
-  const records = new Map<string, { readonly text: string; readonly seq: number }>();
+  const records = new Map<
+    string,
+    { readonly run: string; readonly text: string; readonly seq: number }
+  >();
   // WARNING: a record that moved while none of its Runs did moves its own Run, as an agent's or merge request's does.
   const stampRecord = (key: string, run: string, runs: ReadonlyArray<string>, text: string) => {
+    if (!holds(run)) {
+      return { epoch, seq: highest([run, ...runs]) };
+    }
     const was = records.get(key);
     if (was !== undefined && was.text !== text && highest([run, ...runs]) === was.seq) {
       touch(run);
     }
     const seq = highest([run, ...runs]);
-    records.set(key, { text, seq });
+    records.set(key, { run, text, seq });
     return { epoch, seq };
   };
 
@@ -506,6 +521,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     finishedAt,
     unfinished,
     holds,
+    hold,
     planned,
     indexes: () => indexes,
     changed: Stream.fromPubSub(changes),

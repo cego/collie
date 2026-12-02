@@ -207,13 +207,14 @@ A starting host holds only Live Runs, the Runs of Tasks that are not archived: i
 engine's watch, its kept views and its start-up passes (recovery, answers, lost agents) read
 no History. It registers the generations its Live Runs and unaccepted admissions use before
 any of them is recovered; any other generation is registered when a Run is first routed to it,
-or read by itself (its view, its record or its relatives), so a parent resumed in the swap still
-reads a child of any generation. A listing or scan of History (the board's sweeps, the merge
-watch) registers nothing: a Run whose generation is not registered shows its recorded status.
-The upgrade that indexes every Run's merge requests stages a History-only generation to read its
-diff target, without registering it. A History Run is read by id when something touches it,
-with its own generation, and stays History; the Run model keeps none of its reads, facts or
-indexes. A resume, a delivered steer, a Follow-up or a new Run on its Task makes the Task Live,
+or read by itself (its view, or its record and the Runs the record draws), so a parent resumed
+in the swap still reads a child of any generation. A listing or scan of History (`run list`, the
+board's sweeps, the merge watch) loads no module: a Run whose generation is not registered shows
+its recorded status, and its diff target is the one Input whose whole value names a merge
+request. The upgrade that indexes every Run's merge requests reads an unregistered generation's
+Runs the same way. A History Run is read by id when something touches it,
+with its own generation, and stays History; neither the Run model nor the door's copy of it
+keeps its reads, facts, indexes or record stamps. A resume, a delivered steer, a Follow-up or a new Run on its Task makes the Task Live,
 and its Runs join the Live set; archiving a Task drops them again, and the Run model forgets
 what it read for them.
 
