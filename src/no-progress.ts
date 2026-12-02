@@ -12,6 +12,12 @@ export interface Round {
 }
 
 export const ROUNDS = 3;
+export const MAX_ROUNDS = 6;
+
+const returned = (before: Round, last: Round) =>
+  Arr.some(last.failures, (failure) =>
+    Arr.some(before.failures, (other) => other.key === failure.key),
+  );
 
 export const noProgress = (rounds: ReadonlyArray<Round>) => {
   const [before, last] = [rounds.at(-2), rounds.at(-1)];
@@ -32,7 +38,12 @@ export const noProgress = (rounds: ReadonlyArray<Round>) => {
       }
     }
   }
-  return rounds.length >= ROUNDS
+  // WARNING: a fresh reviewer raises new blockers each round, so only a blocker that comes back counts.
+  const back = Arr.filter(rounds, (one, at) => at > 0 && returned(rounds[at - 1]!, one)).length;
+  if (back >= ROUNDS) {
+    return `${back} rounds brought back a failure from the round before without the Slice accepted`;
+  }
+  return rounds.length >= MAX_ROUNDS
     ? `${rounds.length} rounds ended without the Slice accepted`
     : null;
 };

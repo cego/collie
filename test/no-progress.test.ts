@@ -45,9 +45,30 @@ test("a failure naming no files stops on an empty diff and goes on otherwise", (
   expect(noProgress([round("a", [unpushed]), round("b", [unpushed], ["x.ts"])])).toBeNull();
 });
 
-test("three rounds stop", () => {
+test("rounds whose failures differ go on past three", () => {
   const types = { key: "check:types", files: null };
+  const tests = { key: "check:tests", files: null };
   expect(
-    noProgress([round("a", [lint]), round("b", [types], ["x"]), round("c", [lint], ["y"])]),
-  ).toBe("3 rounds ended without the Slice accepted");
+    noProgress([round("a", [lint]), round("b", [types], ["x"]), round("c", [tests], ["y"])]),
+  ).toBeNull();
+});
+
+test("three rounds that bring back a failure from the round before stop", () => {
+  const touched = ["src/a.ts"];
+  expect(
+    noProgress([
+      round("a", [lint]),
+      round("b", [lint], touched),
+      round("c", [lint], touched),
+      round("d", [lint], touched),
+    ]),
+  ).toBe("3 rounds brought back a failure from the round before without the Slice accepted");
+});
+
+test("six rounds stop", () => {
+  const rounds = Array.from({ length: 6 }, (_, at) =>
+    round(String(at), [{ key: `review:${at}`, files: null }], ["x"]),
+  );
+  expect(noProgress(rounds.slice(0, 5))).toBeNull();
+  expect(noProgress(rounds)).toBe("6 rounds ended without the Slice accepted");
 });

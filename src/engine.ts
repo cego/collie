@@ -2498,8 +2498,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly changedSinceLast: ReadonlyArray<string>;
   }
 
-  /** How many unaccepted rounds a Slice gets before it stops on No progress. */
+  /** How many rounds that bring back a failure from the round before a Slice gets before it stops on No progress. */
   export const ROUNDS: number;
+
+  /** How many unaccepted rounds a Slice gets before it stops on No progress. */
+  export const MAX_ROUNDS: number;
 
   /** Why a Slice's rounds, oldest first, stop on No progress, or null to hand the failures back again. */
   export function noProgress(rounds: ReadonlyArray<Round>): string | null;
