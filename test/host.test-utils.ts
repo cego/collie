@@ -957,7 +957,7 @@ export const register = (share: number) => {
           // WARNING: host.log is flushed in batches, so a line logged before the host answered may land after.
           const log = yield* until(
             () => fs.readFileString(`${state}/host.log`),
-            (read) => read.includes(tookOver),
+            (read) => Str.includes(tookOver)(read),
           );
           expect(log).not.toContain(`ended check held of ${runId}`);
           expect(Arr.map(yield* checksAt(state), (one) => one.id)).toEqual(adopted);
