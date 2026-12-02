@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schedule, Schema, Stream } from "effect";
+import { Clock, Effect, FileSystem, Queue, Schedule, Schema, Stream } from "effect";
 import { readAudit } from "../src/audit";
 import { readDispositions } from "../src/disposition";
 import { recordReply } from "../src/replies";
@@ -269,6 +269,66 @@ test("News and the merge watch read the host's latest board, and list no Runs of
       }).pipe(Effect.timeout("12 seconds"), Effect.ignore, fastForward);
       expect(reads).toBeGreaterThanOrEqual(5);
       expect(listings).toBe(1);
+    }),
+  ));
+
+test("a card written while a publish's nudge waits wakes the merge watch, and only then", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-side-moved-" });
+      const env = readEnv({
+        COLLIE_STATE_DIR: stateDir,
+        HC_SOCKET: `${stateDir}/none.sock`,
+        COLLIE_CWD: stateDir,
+      });
+      const written = yield* Queue.unbounded<void>();
+      const { boards } = yield* shareBoard({
+        build: Effect.succeed({ runs: [], views: [] }),
+        changed: Stream.fromQueue(written),
+      });
+      let rounds = 0;
+      const nudged = new Map<string, number>();
+      yield* Effect.forkScoped(
+        sideJobs({
+          env,
+          herdr: new Herdr(env),
+          board: Effect.succeed({ runs: [], views: [] }),
+          boards,
+          rows: Effect.sync(() => {
+            rounds++;
+            return { runs: [], views: [] };
+          }),
+          nudged,
+          panels: new Map(),
+          record: () => Effect.void,
+          stop: () => Effect.void,
+          watches: NO_WATCHES,
+          requested: NO_REQUESTS,
+          asking: Effect.succeed(new Set<string>()),
+          sweepers: Effect.succeed([]),
+        }),
+      );
+      const settled = (enough: number) =>
+        Effect.sync(() => rounds).pipe(
+          Effect.repeat({
+            until: (seen) => seen >= enough,
+            schedule: Schedule.spaced("50 millis"),
+          }),
+          Effect.timeout("5 seconds"),
+        );
+      yield* settled(1);
+      const first = rounds;
+      yield* Queue.offer(written, undefined);
+      yield* Effect.sleep("500 millis");
+      expect(rounds).toBe(first);
+      nudged.set(
+        "https://gitlab.example.com/mk/project/-/merge_requests/7",
+        yield* Clock.currentTimeMillis,
+      );
+      yield* Queue.offer(written, undefined);
+      yield* settled(first + 1);
+      expect(rounds).toBeGreaterThan(first);
     }),
   ));
 

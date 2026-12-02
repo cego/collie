@@ -2,6 +2,7 @@ import { Herdr } from "../../src/herdr";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import {
+  Clock,
   ConfigProvider,
   Effect,
   FileSystem,
@@ -159,7 +160,7 @@ export const watching = (
         }).pipe(Effect.provideContext(hosted));
       const platform = yield* Effect.context<PlatformServices>();
       const panels: MrPanels = new Map();
-      const nudged = new Set<string>();
+      const nudged = new Map<string, number>();
       const nudges = yield* Queue.sliding<void>(1);
       const board = Effect.gen(function* () {
         const runs = Arr.map(yield* registry.scoped({ _tag: "live" }), (view) =>
@@ -224,10 +225,12 @@ export const watching = (
         ),
       );
       const nudge = (url: string) =>
-        Effect.sync(() => {
-          nudged.add(url);
-          Queue.offerUnsafe(nudges, undefined);
-        });
+        Effect.flatMap(Clock.currentTimeMillis, (now) =>
+          Effect.sync(() => {
+            nudged.set(url, now);
+            Queue.offerUnsafe(nudges, undefined);
+          }),
+        );
       return { board, nudge };
     });
   const mergeWatched = mergeWatchedWith();

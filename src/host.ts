@@ -1938,7 +1938,7 @@ const hostBoard = (dir: string) =>
       projected: () => projected,
       projectsOf,
       // WARNING: read on the forge syncer's next round, however recently it last read them.
-      nudged: new Set<string>(),
+      nudged: new Map<string, number>(),
       nudges,
       recover: (runId: string) => registry.syncRecovery(runId).pipe(Effect.provideContext(hosted)),
       runs,
@@ -3207,7 +3207,7 @@ export const frontDoorHandlers = (
                 }
                 // WARNING: a push reaches its card on the forge syncer's next round, not its next minute.
                 if (published.url !== "") {
-                  nudged.add(published.url);
+                  nudged.set(published.url, yield* Clock.currentTimeMillis);
                   Queue.offerUnsafe(nudges, undefined);
                 }
                 return published;

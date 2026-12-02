@@ -1,7 +1,7 @@
 import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
-import { Clock, Config, Duration, Effect, FileSystem, Schedule, Stream } from "effect";
+import { Clock, Config, Duration, Effect, FileSystem, Schedule, Semaphore, Stream } from "effect";
 import type { TaskView, MrState, Reopened } from "./board-model";
 import { readyRuns } from "./board";
 import { CHAT_TERMINAL, startChat } from "./chat";
@@ -335,8 +335,9 @@ export const mergeWatch = <E, R>(opts: {
   readonly watches: Watches;
   readonly requested: Requested;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
-  readonly nudged?: Set<string>;
+  readonly nudged?: Map<string, number>;
   readonly nudges?: Stream.Stream<void>;
+  readonly moved?: Stream.Stream<unknown, E, R>;
 }) => {
   const checked = new Map<string, number>();
   const states = new Map<string, MrState>();
@@ -384,11 +385,18 @@ export const mergeWatch = <E, R>(opts: {
       Effect.catchCause((cause) => Effect.logWarning("could not list review requests", cause)),
     );
   }).pipe(Effect.catchCause((cause) => Effect.logWarning("a side job's round failed", cause)));
-  return Effect.flatMap(mergesEvery, (spaced) =>
-    Stream.merge(Stream.tick(spaced), opts.nudges ?? Stream.never).pipe(
-      Stream.runForEach(() => round),
-    ),
+  const woken = Stream.merge(
+    opts.nudges ?? Stream.never,
+    Stream.filter(opts.moved ?? Stream.never, () => (opts.nudged?.size ?? 0) > 0),
   );
+  return Effect.gen(function* () {
+    const spaced = yield* mergesEvery;
+    const alone = (yield* Semaphore.make(1)).withPermits(1)(round);
+    yield* Effect.all([every(spaced, alone), Stream.runForEach(woken, () => alone)], {
+      concurrency: "unbounded",
+      discard: true,
+    });
+  });
 };
 
 export const sideJobs = <E, R>(opts: {
@@ -405,7 +413,7 @@ export const sideJobs = <E, R>(opts: {
   readonly requested: Requested;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
   readonly sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>;
-  readonly nudged?: Set<string>;
+  readonly nudged?: Map<string, number>;
   readonly recover?: (runId: string) => Effect.Effect<void>;
 }) => {
   const { env, herdr } = opts;
@@ -423,7 +431,7 @@ export const sideJobs = <E, R>(opts: {
             yield* catalogue.pass(runs);
           }),
         ),
-        syncer(mergeWatch({ ...opts, board: opts.rows })),
+        syncer(mergeWatch({ ...opts, board: opts.rows, moved: opts.boards })),
         Effect.flatMap(lookEvery, (spaced) =>
           every(
             spaced,

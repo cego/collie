@@ -52,6 +52,7 @@ export interface ForgeLogin {
 
 export interface MergeRequestsApi {
   readonly entries: Effect.Effect<ReadonlyMap<string, MrEntry>>;
+  readonly entriesOf: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, MrEntry>>;
   readonly merge: (entries: ReadonlyMap<string, MrEntry>) => Effect.Effect<void>;
   readonly login: (host: string) => Effect.Effect<ForgeLogin | null>;
   readonly putLogin: (host: string, login: ForgeLogin) => Effect.Effect<void>;
@@ -81,6 +82,16 @@ export const mergeRequestsLayer = Layer.effect(MergeRequests)(
       );
     return {
       entries: rows.pipe(Effect.map(decoded), Effect.orDie),
+      entriesOf: (ids) =>
+        Effect.forEach(
+          Arr.chunksOf(ids, 500),
+          (chunk) => sql<{ readonly id: string; readonly entry: string }>`
+            SELECT id, entry FROM collie_merge_requests WHERE id IN ${sql.in(chunk)}
+          `,
+        ).pipe(
+          Effect.map((found) => decoded(Arr.flatten(found))),
+          Effect.orDie,
+        ),
       merge: (entries) =>
         entries.size === 0
           ? Effect.void

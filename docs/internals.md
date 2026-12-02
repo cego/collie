@@ -2064,7 +2064,9 @@ its time.
   Runs), each read through an index on `collie_runs`; none answers every Run. The board is
   built from the Runs of Live Tasks. The merge watch reads Live Tasks' rows: their cards in
   `collie_cards` (the latest board's when `run_model` is off) and the Live Runs; it runs on
-  the forge's clock and at once on a publish. Cleanup's worktree settling judges only Live
+  the forge's clock and at once on a publish; a publish's nudge waits, up to a minute, for the
+  card that shows its merge request, and the card's write wakes the watch. A round reads and
+  writes only its Live merge requests' rows in `collie_merge_requests`. Cleanup's worktree settling judges only Live
   Runs against the latest board's cards. Neither builds a board; the other sweepers still read
   every Run inside the host. `collie run list`
   asks the `runPage` RPC, which pages the Runs of the latest board built, or with `--all`
