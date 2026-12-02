@@ -7,7 +7,7 @@ import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
 import type { Records } from "../src/records";
-import { Effect, FileSystem, Layer, Schema } from "effect";
+import { Clock, Effect, FileSystem, Layer, Schema } from "effect";
 import type { Scope } from "effect";
 import type { FetchLike } from "forges";
 import { forgeHttpTest } from "../src/forge/http";
@@ -76,7 +76,23 @@ const forgeHttp = forgeHttpTest(
 
 const runWithForge = <A, E>(
   effect: Effect.Effect<A, E, ForgeHttp | Scope.Scope | PlatformServices | Records>,
-) => runEffect(effect.pipe(Effect.provide(Layer.fresh(forgeHttp))));
+) =>
+  runEffect(
+    Clock.clockWith((real) =>
+      effect.pipe(
+        Effect.provide(Layer.fresh(forgeHttp)),
+        Effect.provideService(Clock.Clock, {
+          currentTimeMillisUnsafe: () => 0,
+          currentTimeMillis: Effect.succeed(0),
+          currentTimeNanosUnsafe: () => 0n,
+          currentTimeNanos: Effect.succeed(0n),
+          monotonicTimeNanosUnsafe: () => real.monotonicTimeNanosUnsafe(),
+          monotonicTimeNanos: real.monotonicTimeNanos,
+          sleep: (duration) => real.sleep(duration),
+        }),
+      ),
+    ),
+  );
 
 const mr65: (over: Partial<FakeMr>) => FakeMr = (over) => ({
   project: GITLAB,

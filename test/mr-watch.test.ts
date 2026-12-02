@@ -22,6 +22,8 @@ import { readWatchJournal, recordWatchEvent } from "../src/watch-journal";
 import type { WatchEvent } from "../src/watch-journal";
 import { epochMs } from "../src/time";
 import { forgeOf } from "../src/forge/forge";
+import { readForge, watchedMr } from "../src/merges";
+import type { MrPanels } from "../src/merges";
 import { shell } from "../src/mr";
 import { QUIET_MS } from "../src/mr-watch-model";
 
@@ -221,16 +223,20 @@ test("a watched merge request is read first and judged as it is read, before a s
     }),
   ));
 
-test("a new head's quiet period counts from when the forge answered with it, not from when the round ended", () =>
+test("a new head's quiet period counts from the forge's answer, so a round longer than the quiet period still wakes the Run at its next read", () =>
   runEffect(
     Effect.gen(function* () {
       const forge = yield* gitlab;
+      const services = yield* Effect.context<never>();
+      const slow = (iid: string, minutes: number) => (url: string) =>
+        new RegExp(`/merge_requests/${iid}(?:[/?]|$)`).test(decodeURIComponent(url))
+          ? Effect.runPromiseWith(services)(Effect.sleep(`${minutes} minutes`))
+          : null;
+      forge.before((url) => slow("7", 2)(url) ?? slow("8", 7)(url) ?? Promise.resolve());
       yield* session(
         forge,
         Effect.gen(function* () {
-          const registry = yield* Registry;
-          const store = yield* Store;
-          const hosted = yield* Effect.context<HostServices>();
+          yield* started("targeted", "u1", { target: UNWATCHED });
           const runId = yield* started("watches-mr", "w1", {
             target: WATCHED,
             head: H1,
@@ -240,50 +246,65 @@ test("a new head's quiet period counts from when the forge answered with it, not
             () => watchOf(runId),
             (row) => row !== null,
           );
-          const read = yield* Clock.currentTimeMillis;
-          const panel: MrPanel = {
-            _tag: "Details",
-            iid: "7",
-            project: PROJECT,
-            title: "A review",
-            state: "open",
-            author: "ann",
-            assignees: [],
-            sourceBranch: "follow",
-            targetBranch: "master",
-            pipeline: "passed",
-            checks: { state: "passed" },
-            approvals: "",
-            unresolved: false,
-            notes: 0,
-            headSha: H2,
-            head: H2,
-            mergedSha: "",
-            updatedAt: read,
-            url: WATCHED,
-          };
-          yield* settleWatches({
-            panels: new Map([[mrId(WATCHED)!, { at: read, panel }]]),
-            now: read + QUIET_MS + 60_000,
-            rows: yield* store.outstanding,
-            watches: {
-              outstanding: store.outstanding,
-              still: () => Effect.succeed(true),
-              observe: store.observe,
-              unavailable: () => Effect.void,
-              wake: (run, name, woke) =>
-                registry.wake(run, name, woke).pipe(Effect.provideContext(hosted)),
-            },
-            event: recordWatchEvent(host.dir()),
-          });
+          yield* forge.set(PUSHED);
+          yield* watchingMerges;
+          yield* until(
+            () => status(runId),
+            (view) => view?.status.status === "complete",
+          );
           const journal = yield* readWatchJournal(host.dir());
-          expect(Arr.map(tagged(journal, "observed"), (one) => one.since)).toEqual([read]);
-          expect(
-            Arr.map(
-              Arr.filter(tagged(journal, "woke"), (one) => one.run === runId),
-              (one) => one.head,
+          const asked = Option.getOrThrow(
+            Arr.findFirst(pollsIn(journal), (one) => one.head === H2),
+          );
+          const observed = Option.getOrThrow(
+            Arr.findFirst(
+              tagged(journal, "observed"),
+              (one) => one.run === runId && one.head === H2,
             ),
-          ).toEqual([H2]);
+          );
+          expect(observed.since - epochMs(asked.at)).toBeGreaterThanOrEqual(2 * 60_000);
+          const woken = Arr.filter(tagged(journal, "woke"), (one) => one.run === runId);
+          expect(Arr.map(woken, (one) => one.head)).toEqual([H2]);
+          expect(epochMs(woken[0]!.at) - observed.since).toBeGreaterThanOrEqual(QUIET_MS);
+          const slowReads = Arr.filter(
+            journal.slice(0, journal.indexOf(woken[0]!)),
+            (one) => one._tag === "poll" && one.mr === mrId(UNWATCHED),
+          );
+          expect(slowReads).toHaveLength(1);
+        }),
+      );
+    }),
+  ));
+
+test("a refreshed merge request is kept as read when the forge answered, and its attempt when it was asked", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const forge = yield* gitlab;
+      const services = yield* Effect.context<never>();
+      forge.before((url) =>
+        /\/merge_requests\/7(?:[/?]|$)/.test(decodeURIComponent(url))
+          ? Effect.runPromiseWith(services)(Effect.sleep("2 minutes"))
+          : Promise.resolve(),
+      );
+      yield* session(
+        forge,
+        Effect.gen(function* () {
+          const panels: MrPanels = new Map();
+          const asked = yield* Clock.currentTimeMillis;
+          yield* watchedMr({
+            stateDir: host.dir(),
+            panels,
+            target: WATCHED,
+            cwd: rig.projectDir,
+            run: shell,
+            now: asked,
+            fresh: true,
+          });
+          const id = mrId(WATCHED)!;
+          expect(panels.get(id)!.at - asked).toBeGreaterThanOrEqual(2 * 60_000);
+          const kept = (yield* readForge(host.dir())).get(id);
+          expect(epochMs(kept!.read!)).toBe(panels.get(id)!.at);
+          expect(epochMs(kept!.asked!)).toBe(asked);
         }),
       );
     }),
@@ -1214,6 +1235,49 @@ for (const state of ["closed", "merged"] as const) {
       }),
     ));
 }
+
+test("a merged merge request ends its Watch before the slow lookup of where it was deployed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const forge = yield* gitlab;
+      const services = yield* Effect.context<never>();
+      forge.before((url) =>
+        /\/environments(?:[/?]|$)/.test(decodeURIComponent(url))
+          ? Effect.runPromiseWith(services)(Effect.sleep("4 minutes"))
+          : Promise.resolve(),
+      );
+      yield* session(
+        forge,
+        Effect.gen(function* () {
+          const runId = yield* started("watches-mr", "w1", {
+            target: WATCHED,
+            head: H1,
+            cwd: rig.projectDir,
+          });
+          yield* until(
+            () => watchOf(runId),
+            (row) => row !== null,
+          );
+          yield* forge.set({ ...OPEN, mrs: [mr("7", { state: "merged" }), mr("8")] });
+          yield* watchingMerges;
+          yield* until(
+            () => status(runId),
+            (view) => view?.status.status === "complete" || view?.status.status === "failed",
+          );
+          yield* until(
+            () => Effect.sync(() => forge.requests()),
+            (all) => Arr.some(all, (one) => /\/environments/.test(decodeURIComponent(one.url))),
+          );
+          const journal = yield* readWatchJournal(host.dir());
+          const ended = Option.getOrThrow(
+            Arr.findFirst(tagged(journal, "ended"), (one) => one.run === runId),
+          );
+          const round = Option.getOrThrow(Arr.head(pollsIn(journal)));
+          expect(epochMs(ended.at) - epochMs(round.at)).toBeLessThan(4 * 60_000);
+        }),
+      );
+    }),
+  ));
 
 test("a round the Run never began is neither started nor completed, however the Watch woke it", () =>
   runEffect(

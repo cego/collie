@@ -1,7 +1,7 @@
 import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import * as Struct from "effect/Struct";
-import { Clock, DateTime, Effect, FileSystem, Option, Order } from "effect";
+import { Clock, DateTime, Effect, FileSystem, Option } from "effect";
 import type { Path } from "effect";
 import { MergeRequests } from "./merge-requests";
 import type { MergeRequestsApi, MrEntry } from "./merge-requests";
@@ -21,7 +21,7 @@ import { runDir } from "./engine";
 import type { RunFacts } from "./runs";
 import { diffTargetOf } from "./strategies";
 import { epochMs } from "./time";
-import type { WatchEvent } from "./watch-journal";
+import type { WatchEvent, WatchSource } from "./watch-journal";
 
 const isMrTarget = (target: string | null): target is string =>
   target !== null && parseMrTarget(target) !== null;
@@ -62,14 +62,16 @@ export const watchedMr = Effect.fn("Merges.watchedMr")(function* <R>(opts: {
     ? opts.cwd
     : opts.stateDir;
   const resolved = id === null ? ref : mrRefOf(`mr:${id}`)!;
+  const began = yield* Clock.currentTimeMillis;
   const panel = yield* forgeOf(resolved).details(resolved, cwd, opts.run);
+  const answeredAt = opts.now + (yield* Clock.currentTimeMillis) - began;
   if (id !== null) {
-    opts.panels.set(id, { at: opts.now, panel });
+    opts.panels.set(id, { at: answeredAt, panel });
   }
   if (id !== null) {
     const states = yield* readMrStates(opts.stateDir);
     const facts = yield* readForge(opts.stateDir);
-    const now = DateTime.formatIso(DateTime.makeUnsafe(opts.now));
+    const now = isoOf(opts.now);
     if (panel._tag === "Details") {
       const state = stateOf(panel.state);
       const known = states.get(id);
@@ -77,7 +79,7 @@ export const watchedMr = Effect.fn("Merges.watchedMr")(function* <R>(opts: {
         id,
         state === "merged" && (known === "on-stage" || known === "in-prod") ? known : state,
       );
-      facts.set(id, { ...panelFacts(panel), read: now, asked: now });
+      facts.set(id, { ...panelFacts(panel), read: isoOf(answeredAt), asked: now });
     } else {
       facts.set(id, {
         ...(facts.get(id) ?? { checks: { state: "unknown" }, head: null }),
@@ -128,6 +130,9 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   ) => Effect.Effect<void, never, FileSystem.FileSystem | Path.Path> =
     opts.event ?? (() => Effect.void);
   const fs = yield* FileSystem.FileSystem;
+  // WARNING: an answer is dated on the caller's clock, `now` when the round began.
+  const began = yield* Clock.currentTimeMillis;
+  const answerTime = Effect.map(Clock.currentTimeMillis, (at) => opts.now + at - began);
   // WARNING: Earlier hosts' answers are merged in, so a fresh host does not re-ask what already landed.
   for (const [label, state] of yield* readMrStates(opts.stateDir)) {
     opts.states.set(label, state);
@@ -139,6 +144,64 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   const requests = yield* MergeRequests;
   const nudged = new Set(opts.nudged ?? []);
   opts.nudged?.clear();
+  const isNudged = (mr: string, id: string) =>
+    nudged.has(mr) || nudged.has(id) || Arr.some([...nudged], (one) => mrId(one) === id);
+  const due = (id: string, visible: boolean) => {
+    const known = opts.states.get(id);
+    const every =
+      visible && (known === undefined || known === "open") ? MERGE_SYNC_MS : MERGE_POLL_MS;
+    return (
+      Math.max(
+        opts.checked.get(id) ?? 0,
+        epochMs(forge.get(id)?.asked ?? forge.get(id)?.read ?? "") || 0,
+      ) +
+        every <=
+      opts.now
+    );
+  };
+  const onViews = new Set(
+    Arr.flatMap(opts.views, (view) =>
+      Arr.flatMap(
+        [
+          view.mr,
+          ...Arr.map(view.mrs ?? [], (one) => one.mr),
+          ...Arr.map(view.children, (child) => child.mr),
+        ],
+        (mr) => {
+          const id = mr === null ? null : mrId(mr);
+          return id === null ? [] : [id];
+        },
+      ),
+    ),
+  );
+  // WARNING: a Watch's merge request is read and judged before any other forge lookup of the round.
+  const early = new Map<string, { readonly read: Read; readonly spent: Asked }>();
+  for (const [id, watchers] of demandByMr) {
+    if (!isNudged(`mr:${id}`, id) && !due(id, onViews.has(id))) {
+      continue;
+    }
+    const checkout =
+      Option.getOrUndefined(Arr.findFirst(opts.runs, (run) => run.id === watchers[0]))?.cwd ??
+      opts.cwd;
+    const at = (yield* fs.exists(checkout))
+      ? checkout
+      : (yield* fs.exists(opts.cwd))
+        ? opts.cwd
+        : opts.stateDir;
+    opts.checked.set(id, opts.now);
+    const spent: Asked = { attempts: 0, limited: 0 };
+    const read = yield* readPanel(id, at, opts.run, opts.panels, answerTime).pipe(
+      Effect.provideService(Asking, spent),
+    );
+    if (read === null) {
+      continue;
+    }
+    early.set(id, { read, spent });
+    yield* event(pollOf(id, read.panel, spent, opts.now, "watch"));
+    if (opts.judged !== undefined) {
+      yield* opts.judged(id);
+    }
+  }
   const shown = new Set(
     Arr.flatMap(opts.views, (view) => [
       ...view.runs,
@@ -238,12 +301,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       settles: false,
     });
   }
-  const watchedFirst = Arr.sortWith(
-    watched,
-    (one) => (demandByMr.has(mrId(one.mr) ?? "") ? 0 : 1),
-    Order.Number,
-  );
-  for (const { mr, abandoned, runs, owner, settles, visible } of watchedFirst) {
+  for (const { mr, abandoned, runs, owner, settles, visible } of watched) {
     const label = mrLabel(mr);
     if (mrRefOf(mr) === null) {
       continue;
@@ -266,45 +324,34 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     const settlesThis = settles && !abandoned;
     const dirs = Arr.map(runs, (run) => runDir(opts.stateDir, run));
     const known = opts.states.get(id);
-    const every =
-      visible && (known === undefined || known === "open") ? MERGE_SYNC_MS : MERGE_POLL_MS;
+    const readEarly = early.get(id);
+    early.delete(id);
     if (
+      readEarly !== undefined ||
       // WARNING: a Run still watching it needs the read that ends its Watch, whatever production said.
-      (known !== "in-prod" || demanded) &&
-      (nudged.has(mr) ||
-        nudged.has(id) ||
-        Math.max(
-          opts.checked.get(id) ?? 0,
-          epochMs(forge.get(id)?.asked ?? forge.get(id)?.read ?? "") || 0,
-        ) +
-          every <=
-          opts.now)
+      ((known !== "in-prod" || demanded) && (isNudged(mr, id) || due(id, visible)))
     ) {
       // WARNING: Stamped before asking, so a forge that cannot be asked is not asked every tick.
       opts.checked.set(id, opts.now);
       asked = true;
       // WARNING: counted here, not from the host's total, so a concurrent read is not this poll's.
-      const spent: Asked = { attempts: 0, limited: 0 };
-      const answered = yield* forgeAnswer(`mr:${id}`, at, opts.run, (panel) =>
-        Effect.map(Clock.currentTimeMillis, (read) => opts.panels.set(id, { at: read, panel })),
-      ).pipe(Effect.provideService(Asking, spent));
-      const now = DateTime.formatIso(DateTime.makeUnsafe(opts.now));
-      const read = opts.panels.get(id)?.panel;
-      const refused = answered === null && read?._tag === "Unavailable" ? read.reason : null;
-      const poll = {
-        _tag: "poll" as const,
-        at: now,
-        mr: id,
-        source: demanded && !settlesThis ? ("watch" as const) : ("task" as const),
-        result: answered === null ? ("failed" as const) : ("read" as const),
-        attempts: spent.attempts,
-        rateLimit: spent.limited,
-        forge: Str.split(mrRefOf(`mr:${id}`)?.project ?? "", "/")[0] ?? "",
-        head: read?._tag === "Details" ? (read.head ?? null) : null,
-      };
-      yield* event(refused === null ? poll : { ...poll, reason: refused });
-      if (demanded && opts.judged !== undefined) {
-        yield* opts.judged(id);
+      const spent: Asked = readEarly?.spent ?? { attempts: 0, limited: 0 };
+      const read =
+        readEarly?.read ??
+        (yield* readPanel(id, at, opts.run, opts.panels, answerTime).pipe(
+          Effect.provideService(Asking, spent),
+        ));
+      const answered =
+        read === null
+          ? null
+          : yield* forgeAnswer(`mr:${id}`, at, opts.run, read.panel).pipe(
+              Effect.provideService(Asking, spent),
+            );
+      const now = isoOf(opts.now);
+      if (readEarly === undefined) {
+        yield* event(
+          pollOf(id, read?.panel, spent, opts.now, demanded && !settlesThis ? "watch" : "task"),
+        );
       }
       if (answered === null) {
         const known = forge.get(id);
@@ -323,7 +370,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
             ),
           );
         }
-        forge.set(id, { ...facts, read: now, asked: now });
+        forge.set(id, { ...facts, read: isoOf(read!.at), asked: now });
         yield* keepLogin(requests, id, at, opts.run, opts.now);
         if (
           settlesThis &&
@@ -612,20 +659,63 @@ const fromBranches = Effect.fn("Merges.fromBranches")(function* <R>(
   return found;
 });
 
+const isoOf = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+
+interface Read {
+  readonly panel: MrPanel;
+  readonly at: number;
+}
+
+const readPanel = Effect.fn("Merges.readPanel")(function* <R>(
+  id: string,
+  cwd: string,
+  run: Runner<R>,
+  panels: MrPanels,
+  answerTime: Effect.Effect<number>,
+) {
+  const ref = mrRefOf(`mr:${id}`);
+  if (ref === null) {
+    return null;
+  }
+  const panel = yield* forgeOf(ref).details(ref, cwd, run);
+  const read: Read = { panel, at: yield* answerTime };
+  panels.set(id, read);
+  return read;
+});
+
+const pollOf = (
+  id: string,
+  read: MrPanel | undefined,
+  spent: Asked,
+  now: number,
+  source: WatchSource,
+) => {
+  const poll: WatchEvent = {
+    _tag: "poll",
+    at: isoOf(now),
+    mr: id,
+    source,
+    result: read?._tag === "Details" ? "read" : "failed",
+    attempts: spent.attempts,
+    rateLimit: spent.limited,
+    forge: Str.split(mrRefOf(`mr:${id}`)?.project ?? "", "/")[0] ?? "",
+    head: read?._tag === "Details" ? (read.head ?? null) : null,
+  };
+  return read?._tag === "Unavailable" ? { ...poll, reason: read.reason } : poll;
+};
+
 // WARNING: Never an error: a card with no answer reads unchecked.
 const forgeAnswer = Effect.fn("Merges.forgeAnswer")(function* <R>(
   mr: string,
   cwd: string,
   run: Runner<R>,
-  remember: (panel: MrPanel) => Effect.Effect<unknown>,
+  panel: MrPanel,
 ) {
   const ref = mrRefOf(mr);
   if (ref === null) {
     return null;
   }
   const forge = forgeOf(ref);
-  const panel = yield* forge.details(ref, cwd, run);
-  yield* remember(panel);
   if (panel._tag !== "Details") {
     return null;
   }

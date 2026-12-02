@@ -1226,11 +1226,13 @@ landed record for that merge request spares, and so does an attempt this host pr
 making now, since the watch can read the merge before the call records landed. A withdrawn
 record, or one for another merge request, spares nothing.
 
-A round reads every merge request a Watch is watching before the rest, and judges those
-Watches (`settleWatches` in `src/mr-watch.ts`) as each answer comes in, so a slow read of
-an unrelated merge request delays no wake. A new head's 5 minutes count from the time the
-forge answered with it, which is the time its kept answer carries, not when the round ended.
-Rows judged during the round are not judged again at its end.
+A round reads every merge request a Watch is watching before any other forge lookup (the
+History board, a branch's merge request, where a merged one was deployed), and judges those
+Watches (`settleWatches` in `src/mr-watch.ts`) as each answer comes in, so a slow lookup
+elsewhere delays no wake. A row judged then is checked for a Stop or Hold on its own, not
+against the whole live roster, and is not judged again at the round's end. A new head's 5
+minutes count from the time the forge answered with it: every kept answer, from a round or
+a card's refresh, carries that time as `read`, and the time it was asked as `asked`.
 
 An attempt with no outcome, left by an earlier host process, is settled on the forge's word
 before it spares anything, by one rule (`settleAttempt`) that a replayed `host.merge` uses
