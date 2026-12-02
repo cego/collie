@@ -14992,6 +14992,32 @@ scenario(
     ),
 );
 
+scenario(
+  "a blocked stage of a batch that named a blank merge request fails naming the blocker, asking nothing",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const bin = yield* renovatable();
+        yield* rig.queueOutputs([
+          TRACKED,
+          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+          { verdict: "clean", mr_url: " ", branch: "deps/batch" },
+          STAGE_BLOCKED,
+        ]);
+        const result = yield* ran({
+          entry: shipped("renovate"),
+          runId: "r-stage-blank",
+          input: {},
+          host: withoutHelle,
+        });
+        yield* bin.restore();
+        expect(reasonOf(result)).toContain("the stage secret STAGE_TOKEN is empty");
+        expect(reasonOf(result)).toContain("named no merge request");
+        expect(yield* questions("r-stage-blank")).toEqual([]);
+      }),
+    ),
+);
+
 scenario("a batch nobody approved merges nothing, and gives the claim back", () =>
   runEffect(
     Effect.gen(function* () {

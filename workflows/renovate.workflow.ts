@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import type { Agents } from "collie";
 import {
   FindingSchema,
@@ -484,10 +485,13 @@ export const renovation = (landing: Landing = shippedLanding) =>
               output: Batched,
             }),
           );
-          if (batched.mr_url !== undefined) {
-            yield* host.mergeRequest(runId, batched.mr_url);
+          const batch =
+            batched.mr_url === undefined || Str.isEmpty(Str.trim(batched.mr_url))
+              ? undefined
+              : batched.mr_url;
+          if (batch !== undefined) {
+            yield* host.mergeRequest(runId, batch);
           }
-          const batch = batched.mr_url;
           const staging = (round: number) =>
             stageStep(
               agentWork({

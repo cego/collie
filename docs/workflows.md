@@ -696,8 +696,8 @@ run naming the blocker, with nothing merged, the batch merge request left open a
 claim kept, so **Recover the retained claim** is offered. Proving on the default branch
 instead is never offered: it would merge before stage is proven, where the default
 branch's pipeline may start production deploys on its own, and renovate has no gate for
-that — the `release` workflow's **Merge, tag and stage** is that path. A batch step that named no merge request leaves nothing to stage again or leave
-open, so a blocked stage then fails the run at once, naming the blocker.
+that — the `release` workflow's **Merge, tag and stage** is that path. A batch step that named no merge request, or a blank one, gives the question no batch to
+name, so a blocked stage then fails the run at once, naming the blocker and that no merge request was named.
 
 **It asks you** at the points where asking is the work: a breaking or substantial
 migration, an update that cannot be merged safely, a bounded retry that made no progress,
