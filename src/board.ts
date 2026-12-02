@@ -38,7 +38,7 @@ import type { RunFacts, RunState } from "./runs";
 import type { PluginEnv } from "./env";
 import { isFollowing, isQueued, listTasks, membershipOf } from "./task";
 import type { TaskRecord } from "./task";
-import { ago, agoMs, agoShort, spanned, epochMs } from "./time";
+import { agoShort, spanned, epochMs } from "./time";
 import {
   commandOf,
   ranOneTest,
@@ -92,6 +92,7 @@ import {
   readyToRelease,
   ENDED_AGENT,
   LANDED_STATES,
+  saidAt,
   sortBoard,
 } from "./board-model";
 import type {
@@ -764,7 +765,8 @@ const queuedView = (task: TaskRecord, now: number) => {
     projectId: task.project ?? null,
     membershipSeq: membershipOf(task).seq,
   };
-  const followed: TaskView = isFollowing(task) ? { ...view, following: true } : view;
+  const dated: TaskView = Number.isNaN(created) ? view : { ...view, started: created };
+  const followed: TaskView = isFollowing(task) ? { ...dated, following: true } : dated;
   return task.herd ? { ...followed, herd: task.herd } : followed;
 };
 
@@ -1187,20 +1189,14 @@ const READS_AT_ONCE = 8;
 
 const DEFAULT_QUIET_MS = 5 * 60_000;
 
-const GOING_EVERY_MS = 5000;
+const CHECK_SAID_EVERY_MS = 5000;
 
 export interface KeptCard {
   readonly key: string;
   readonly digest: string;
   readonly due: number;
   readonly view: TaskView | null;
-  readonly retimed?: ((now: number) => Retimed | null) | undefined;
   readonly unconfirmed?: true;
-}
-
-interface Retimed {
-  readonly view: TaskView;
-  readonly due: number;
 }
 
 export interface KeptCards {
@@ -1213,22 +1209,16 @@ export interface KeptCards {
   offers?: Map<string, { readonly key: string; readonly offers: ReadonlyArray<OfferView> }>;
 }
 
+export const earliestDue = (cards: KeptCards) => {
+  let earliest = Infinity;
+  for (const card of cards.kept.values()) {
+    earliest = Math.min(earliest, card.due);
+  }
+  return earliest;
+};
+
 const cardKey = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
 const digestOf = flow(cardKey, (key) => Bun.hash(key).toString(36));
-
-const nextChange = (then: number, now: number) => {
-  if (!(then > 0)) {
-    return Infinity;
-  }
-  if (now < then) {
-    return then;
-  }
-  const size = Option.getOrElse(
-    Arr.findFirst([86_400_000, 3_600_000, 60_000], (unit) => now - then >= unit),
-    () => 1000,
-  );
-  return then + (Math.floor((now - then) / size) + 1) * size;
-};
 
 // WARNING: Herd-wide on purpose: one board per Herd, and a workspace is a filter over it.
 export const buildBoard = Effect.fn("Board.build")(
@@ -1455,15 +1445,8 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           cards!.kept.set(id, confirmed);
           return confirmed.view;
         }
-        if (kept !== undefined && kept.key === key) {
-          if (now < kept.due) {
-            return kept.view;
-          }
-          const again = kept.retimed?.(now);
-          if (again != null) {
-            cards!.kept.set(id, { ...kept, ...again });
-            return again.view;
-          }
+        if (kept !== undefined && kept.key === key && now < kept.due) {
+          return kept.view;
         }
         derived();
         const offersFor = Effect.fnUntraced(function* (runId: string) {
@@ -1497,9 +1480,9 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           cards.offers.set(runId, { key, offers });
           return offers;
         });
-        const keep = (view: TaskView | null, due: number, retimed?: KeptCard["retimed"]) => {
+        const keep = (view: TaskView | null, due: number) => {
           if (cards !== undefined) {
-            cards.kept.set(id, { key, digest: digest(), due, view, retimed });
+            cards.kept.set(id, { key, digest: digest(), due, view });
           }
           return view;
         };
@@ -1701,8 +1684,11 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           Arr.some(agents, (agent) => ownsAgent(agent) && agent.status === "working");
         const going = !ended(leader);
         const silentFor = going && !busy && at > 0 ? now - at : 0;
-        const span = silentFor > quietMs ? spanned(silentFor) : "";
-        const silent = span === "" ? null : span;
+        const timed: Array<{ readonly ago: number } | { readonly since: number }> = [];
+        const timeOf = (time: { readonly ago: number } | { readonly since: number }) =>
+          `\u{E000}${timed.push(time) - 1}\u{E000}`;
+        const silent =
+          silentFor > quietMs && spanned(silentFor) !== "" ? timeOf({ since: at }) : null;
         const operation = (yield* lastOrdered(leader.id))?.stem ?? null;
         const doing = operation === null ? null : stepOfOperation(operation);
         const blocked = Option.getOrUndefined(
@@ -2069,13 +2055,13 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             },
           ];
         }).sort((a, b) => Number(b.failed) - Number(a.failed) || (a.read ?? 0) - (b.read ?? 0))[0];
-        const answeredAt = (now: number) =>
+        const answered =
           dated === undefined ||
           (!dated.failed && dated.read !== null && now - dated.read <= 2 * MERGE_POLL_MS)
             ? null
             : {
                 forge: dated.forge,
-                ago: dated.read === null ? null : agoMs(dated.read, now),
+                ago: dated.read === null ? null : timeOf({ ago: dated.read }),
                 failed: dated.failed,
               };
         const missingCheckout =
@@ -2085,12 +2071,12 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
               each,
               (one) => one.settlement.by === null && missingCheckouts.get(one.owner.id) === true,
             ));
-        const saidAt = (now: number) =>
+        const saidNow =
           go !== undefined
             ? (shippingFailure ??
               `${shipping === "merge" ? "Merge" : shipping === "stage" ? "Stage" : "Deploy"} ${"tag" in go ? go.tag : short(go.head)}: ready for your go.`)
             : sentenceFor({
-                answered: answeredAt(now),
+                answered,
                 mr,
                 mrs: several
                   ? Arr.map(each, (one, at) => ({
@@ -2116,7 +2102,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                     ),
                   )?.name ?? null,
                 planReady,
-                abandoned: abandoned && at > 0 ? agoMs(at, now) : null,
+                abandoned: abandoned && at > 0 ? timeOf({ ago: at }) : null,
                 decision,
                 step: doing?.step ?? null,
                 verb: doing?.verb ?? null,
@@ -2141,16 +2127,24 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                     : {
                         kind: spoken.kind,
                         ref: spoken.ref === "" ? "" : mrLabel(spoken.ref),
-                        ago: ago(spoken.at, now),
+                        ago: Number.isNaN(epochMs(spoken.at))
+                          ? spoken.at
+                          : timeOf({ ago: epochMs(spoken.at) }),
                         by: spoken.by,
                       },
               });
-        const sentenceAt = (now: number) =>
-          `${saidAt(now)}${
-            missingCheckout
-              ? " This work has no checkout; a follow-up recreates it from the pushed branch."
-              : ""
-          }`;
+        const marked = `${saidNow}${
+          missingCheckout
+            ? " This work has no checkout; a follow-up recreates it from the pushed branch."
+            : ""
+        }`;
+        const parts = Arr.flatMap(Str.split(marked, /\u{E000}(\d+)\u{E000}/u), (piece, index) => {
+          if (index % 2 === 0) {
+            return piece === "" ? [] : [{ text: piece }];
+          }
+          const time = timed[Number(piece)]!;
+          return [{ ...time, text: saidAt([{ ...time, text: "" }], now) }];
+        });
         const bare: TaskView = {
           narratives: Arr.flatMap([...runs].reverse(), (run) => run.narratives ?? []),
           id,
@@ -2158,7 +2152,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           project,
           state,
           steps: glyphsOf(runs),
-          sentence: sentenceAt(now),
+          sentence: saidAt(parts, now),
           age: agoShort(first, now),
           drift:
             movement ??
@@ -2196,8 +2190,10 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           projectId: membership === null ? null : membership.project,
           membershipSeq: membership?.seq ?? 0,
         };
+        const withSaid: TaskView = timed.length === 0 ? bare : { ...bare, said: parts };
+        const withStart: TaskView = first > 0 ? { ...withSaid, started: first } : withSaid;
         const followed: TaskView =
-          task !== null && isFollowing(task) ? { ...bare, following: true } : bare;
+          task !== null && isFollowing(task) ? { ...withStart, following: true } : withStart;
         const view: TaskView = mrs.length === 0 ? followed : { ...followed, mrs, offers };
         opts.flows?.set(
           id,
@@ -2225,32 +2221,17 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const shown = task?.herd ? { ...view, herd: task.herd } : view;
         const quiet =
           settledNow && check === null && decision === null && !busy && pending.length === 0;
-        if (!quiet || mr !== null) {
-          const expires = Arr.flatMap(each, (one) => {
-            const read = one.forged?.read;
-            const expiry = read === undefined ? 0 : epochMs(read) + 2 * MERGE_POLL_MS + 1;
-            return expiry > now ? [expiry] : [];
-          });
-          return keep(shown, Math.min(now + GOING_EVERY_MS, ...expires));
-        }
-        if (leader.branch !== null) {
-          return keep(shown, now + 60_000);
-        }
-        const leaves = last + FINISHED_FOR_MS + 1;
-        const retimed = (now: number) =>
-          now >= leaves
-            ? null
-            : {
-                view: { ...shown, sentence: sentenceAt(now), age: agoShort(first, now) },
-                due: Math.min(
-                  nextChange(first, now),
-                  nextChange(at, now),
-                  nextChange(finishedAt, now),
-                  disposition === null ? Infinity : nextChange(epochMs(disposition.at), now),
-                  leaves,
-                ),
-              };
-        return keep(shown, retimed(now)?.due ?? Infinity, retimed);
+        // WARNING: only what changes the card at a known time; an age is its client's to render.
+        const changes = [
+          ...Arr.map(each, (one) =>
+            one.forged?.read === undefined ? 0 : epochMs(one.forged.read) + 2 * MERGE_POLL_MS + 1,
+          ),
+          going && !busy && at > 0 && silent === null ? at + quietMs + 1 : 0,
+          ...Arr.map(pending, (one) => epochMs(one.expires_at) + 1),
+          check === null ? 0 : now + CHECK_SAID_EVERY_MS,
+          quiet ? last + FINISHED_FOR_MS + 1 : 0,
+        ];
+        return keep(shown, Math.min(...Arr.filter(changes, (change) => change > now)));
       }),
     { concurrency: opts.cards === undefined ? READS_AT_ONCE : 1 },
   ).pipe(Effect.provideService(Launches, launches), Effect.provideService(Deliveries, deliveries));

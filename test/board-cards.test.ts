@@ -1,9 +1,11 @@
 import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
-import { DateTime, Effect, FileSystem, Option, Queue, Stream } from "effect";
+import { Clock, DateTime, Effect, FileSystem, Option, Queue, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { ChildProcessSpawner } from "effect/process";
 import { buildBoard } from "../src/board";
+import { ageAt, sentenceAt } from "../src/board-model";
+import type { TaskView } from "../src/board-model";
 import type { KeptCards } from "../src/board";
 import { shareBoard } from "../src/board-stream";
 import { readEnv } from "../src/env";
@@ -20,6 +22,9 @@ import { recordDisposition } from "../src/disposition";
 
 const RUNS = 500;
 const NOW = epochMs("2026-10-30T10:00:00Z");
+
+const drawn = (views: ReadonlyArray<TaskView>, now: number) =>
+  Arr.map(views, (view) => ({ ...view, age: ageAt(view, now), sentence: sentenceAt(view, now) }));
 
 test.each(["merged", "abandoned"] as const)(
   "a %s Task does not investigate its old pushed branch while drawing",
@@ -195,8 +200,9 @@ test("stamping a card's age or record keeps its derivation until source facts ch
 
       yield* TestClock.adjust("1 hour");
       const later = model.stamp(yield* build(cards));
-      expect(later[0]!.age).not.toBe(first[0]!.age);
-      expect(later[0]!.revision!.seq).toBeGreaterThan(first[0]!.revision!.seq);
+      expect(derived).toEqual([]);
+      expect(later[0]!.revision!.seq).toBe(first[0]!.revision!.seq);
+      expect(ageAt(later[0]!, yield* Clock.currentTimeMillis)).not.toBe(first[0]!.age);
       const id = runs[0].id;
       model.stampRecord("record", id, [id], "first");
       model.stampRecord("record", id, [id], "second");
@@ -212,7 +218,8 @@ test("stamping a card's age or record keeps its derivation until source facts ch
       yield* model.writing.writeFileString(`${changed.dir}/plan/issues/02-next.md`, "# Next\n");
       const updated = yield* build(cards);
       expect(derived).toEqual([changed.id]);
-      expect(updated).toEqual(yield* build());
+      const now = yield* Clock.currentTimeMillis;
+      expect(drawn(updated, now)).toEqual(drawn(yield* build(), now));
     }).pipe(Effect.provide(TestClock.layer())),
   ));
 
@@ -269,7 +276,7 @@ test("a card another host derived is confirmed by content, without deriving it, 
     }).pipe(Effect.provide(TestClock.layer())),
   ));
 
-test("a kept card says the time as one derived now does, hours on", () =>
+test("a kept card, drawn hours on, says the time as one derived then does", () =>
   runEffect(
     Effect.gen(function* () {
       yield* TestClock.setTime(NOW);
@@ -287,7 +294,8 @@ test("a kept card says the time as one derived now does, hours on", () =>
       yield* build(cards);
       for (const step of ["59 seconds", "2 minutes", "3 hours", "21 hours"] as const) {
         yield* TestClock.adjust(step);
-        expect([step, yield* build(cards)]).toEqual([step, yield* build()]);
+        const now = yield* Clock.currentTimeMillis;
+        expect([step, drawn(yield* build(cards), now)]).toEqual([step, drawn(yield* build(), now)]);
       }
     }).pipe(Effect.provide(TestClock.layer())),
   ));

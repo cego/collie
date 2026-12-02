@@ -5,11 +5,12 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
 import type { Path } from "effect";
-import { Clock, DateTime, Effect, Fiber, FileSystem, Schema } from "effect";
+import { Clock, DateTime, Effect, Fiber, FileSystem, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
-import { buildBoard, checksAt, withForge, heldLine, sentenceFor } from "../src/board";
+import { buildBoard, checksAt, earliestDue, withForge, heldLine, sentenceFor } from "../src/board";
+import { shareBoard } from "../src/board-stream";
 import type { Sentence } from "../src/board";
-import { mrLabel } from "../src/board-model";
+import { ageAt, mrLabel, sentenceAt } from "../src/board-model";
 import type { Flow, ForgeChecks, Mergeability, MrState, OfferView } from "../src/board-model";
 import { Branches, branchKey } from "../src/branches";
 import { appendStepLine } from "../src/steps";
@@ -56,6 +57,7 @@ import type { AgentInfo } from "../src/herdr";
 import { appendLine, toldIn, toldLine } from "../src/steering";
 import type { Delivery } from "../src/steering";
 import { herdLines } from "../src/toolkit";
+import { boardLine } from "../src/commands/board";
 import { append as appendProposal } from "../src/proposals";
 import type { ProposalLine } from "../src/proposals";
 import type { AgentEntry } from "../src/registry";
@@ -1171,6 +1173,26 @@ test("a Run is not quiet while its agent works, a check runs, or its agents writ
       expect(view(writing.id).state).toBe("active");
       expect(view(idle.id).state).toBe("quiet");
       expect(view(idle.id).sentence).toBe("Building, but silent for 1 hour.");
+    }),
+  ));
+
+test("a card says its ages as times, so every reader renders them at its own now", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const old = "2026-09-14T09:00:00Z";
+      const idle = yield* madeRun(dir, { id: "r-idle", task: "task-1", created: old });
+      yield* atTime(old, launched(dir, idle.id, ["build"]));
+
+      const [view] = yield* board(env, [idle]);
+      expect(view!.sentence).toBe("Building, but silent for 1 hour.");
+      expect(view!.age).toBe("1h ago");
+
+      const later = epochMs("2026-09-14T13:05:00Z");
+      expect(sentenceAt(view!, later)).toBe("Building, but silent for 4 hours.");
+      expect(ageAt(view!, later)).toBe("4h ago");
+      expect(boardLine(view!, later)).toEndWith("\tBuilding, but silent for 4 hours.");
+      expect(herdLines([view!], later)).toContain("Building, but silent for 4 hours.");
     }),
   ));
 
@@ -3135,6 +3157,50 @@ test("Finished is today's work, and older finished Runs are History's", () =>
       const finished = Arr.filter(views, (view) => sectionOf(view) === "finished");
 
       expect(Arr.map(finished, (view) => view.run)).toEqual([today.id]);
+    }),
+  ));
+
+test("a Finished Task's card goes at Finished + 24 h, with nothing else waking the board", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const ended = yield* madeRun(dir, {
+        id: "r-ended",
+        task: "task-1",
+        state: "failed",
+        created: "2026-09-14T09:00:00Z",
+        finished: "2026-09-14T09:30:00Z",
+      });
+      const wall = yield* Clock.Clock;
+      const clock = yield* TestClock.make();
+      yield* clock.setTime(epochMs("2026-09-14T10:00:00Z"));
+      const cards = { revision: () => 1, kept: new Map() };
+      const shown: Array<ReadonlyArray<string>> = [];
+      const build = board(env, [ended], { now: undefined, cards }).pipe(
+        Effect.tap((views) => Effect.sync(() => shown.push(Arr.map(views, (view) => view.id)))),
+      );
+      // WARNING: the test clock moves only when told, so this waits on the wall clock.
+      const builtTimes = (times: number) =>
+        Effect.gen(function* () {
+          for (let i = 0; i < 200 && shown.length < times; i++) {
+            yield* Effect.sleep("10 millis").pipe(Effect.provideService(Clock.Clock, wall));
+          }
+        });
+      yield* Effect.gen(function* () {
+        yield* shareBoard({
+          build,
+          changed: Stream.never,
+          due: Effect.sync(() => earliestDue(cards)),
+        });
+        yield* builtTimes(1);
+        expect(shown).toEqual([["task-1"]]);
+        yield* clock.setTime(epochMs("2026-09-15T09:29:59Z"));
+        yield* builtTimes(2);
+        expect(shown).toEqual([["task-1"]]);
+        yield* clock.setTime(epochMs("2026-09-15T09:30:01Z"));
+        yield* builtTimes(2);
+        expect(shown).toEqual([["task-1"], []]);
+      }).pipe(Effect.scoped, Effect.provideService(Clock.Clock, clock));
     }),
   ));
 

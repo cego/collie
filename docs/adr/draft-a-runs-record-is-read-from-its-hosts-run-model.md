@@ -62,7 +62,7 @@ derivations, the Cleanup sweep and Measurements. Background work yields in bound
   Runs' revisions, their markers, its agents, its pending work and its merge requests' states. It is
   derived again only when that key moves, or when the time it shows is due to change. A tick that
   moves nothing derives nothing.
-- A pass over many Runs (the model's fill, a re-derive, the engine's sweep, Cleanup) takes a slice
+- A pass over many Runs (the model's fill, a re-derive, Cleanup) takes a slice
   boundary before each Run. While any front-door answer is being served, a boundary
   holds its pass, for at most 250 ms, so a busy front door cannot starve the board.
 - Every RPC handler is served through the shared wrapper. A stream's lease ends on its first

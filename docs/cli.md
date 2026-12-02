@@ -3400,8 +3400,9 @@ build is owed, or once the build under way or owed is done. It builds again when
 one of its records in `host.db` is written, when a file under one of a Run's own directories is
 written (`runs/<id>`, `agents/<id>` or `evidence/<id>`), when a
 file anywhere else under its state directory is written that a build or a Run's record read,
-or that is in a directory one listed, when core pushes a terminal or agent status event,
-and every five seconds: one build at a time, with what changes meanwhile folded into the
+or that is in a directory one listed, when core pushes a terminal or agent status event
+that changes an agent's status, when the engine writes a Run, and when the earliest time a
+kept card shows is due to change, such as a Finished Task's archiving: one build at a time, with what changes meanwhile folded into the
 next. Only the cards of the Runs and Tasks a write names are derived again. The host's own
 bookkeeping builds nothing: lock and temporary files, `host.log`, `host.out` and their
 rotations, the database's WAL and journal, `ssh/`, `compaction/` except each agent's

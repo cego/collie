@@ -210,7 +210,7 @@ import { Herdr, isSettled } from "./herdr";
 import type { AgentInfo } from "./herdr";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
-import { buildBoard, ownedMrs, taskFlowOf } from "./board";
+import { buildBoard, earliestDue, ownedMrs, taskFlowOf } from "./board";
 import type { KeptCards } from "./board";
 import { mrOf, readForge, watchedMr } from "./merges";
 import type { MrPanels } from "./merges";
@@ -1545,12 +1545,6 @@ const fromText = Schemaflow(
   Result.getOrThrow,
 );
 
-// WARNING: Built again with nothing written, so 'silent for' stays true.
-const boardTick = Config.Duration("COLLIE_BOARD_TICK").pipe(
-  Config.withDefault(Duration.seconds(5)),
-  Effect.orDie,
-);
-
 const factsOfRun = (registry: typeof Registry.Service, dir: string, runId: string) =>
   Effect.map(registry.view(runId), (view) => (view === null ? undefined : factsOfView(dir, view)));
 
@@ -1617,6 +1611,7 @@ const hostBoard = (dir: string) =>
       Duration.infinity,
     );
     let agentsRead: Effect.Success<typeof agentsCached> | undefined;
+    let agentsSaid = "";
     // WARNING: Told synchronously, so a record opened after aliveNow draws it.
     const agentsSeen = new Set<(alive: ReadonlyArray<AgentInfo>) => void>();
     const agentsNow = Effect.map(agentsCached, (agents) => {
@@ -1986,6 +1981,18 @@ const hostBoard = (dir: string) =>
       factsOf,
       offered,
       herdrMoved,
+      agentsMoved: Effect.gen(function* () {
+        yield* herdrMoved;
+        const said = stringifyJson((yield* agentsNow.pipe(Effect.provideContext(bun))).alive);
+        const moved = said !== agentsSaid;
+        agentsSaid = said;
+        return moved;
+      }).pipe(Effect.orElseSucceed(() => true)),
+      // WARNING: with no cards kept, nothing knows when a card turns, so the board is built every 5 s.
+      due:
+        cards === undefined
+          ? Effect.map(Clock.currentTimeMillis, (now) => now + 5000)
+          : Effect.sync(() => earliestDue(cards)),
       agentsSeen,
       alive: aliveOf(agentsLast),
       aliveNow: aliveOf(Effect.andThen(herdrMoved, agentsNow)),
@@ -2015,7 +2022,10 @@ const hostBoard = (dir: string) =>
 
 class SharedBoard extends Context.Service<
   SharedBoard,
-  Omit<Effect.Success<ReturnType<typeof hostBoard>>, "listing" | "herdrMoved"> & {
+  Omit<
+    Effect.Success<ReturnType<typeof hostBoard>>,
+    "listing" | "herdrMoved" | "agentsMoved" | "due"
+  > & {
     readonly changed: Stream.Stream<void>;
     readonly writes: Stream.Stream<void>;
     readonly boards: Stream.Stream<{
@@ -2061,8 +2071,8 @@ export const sharedBoardLayer = (dir: string) =>
       const store = yield* Store;
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
-      const { listing, herdrMoved, ...board } = yield* hostBoard(dir);
-      // WARNING: nothing is watched; debounced apart from the tick so a burst of writes cannot hold the board back.
+      const { listing, agentsMoved, due, ...board } = yield* hostBoard(dir);
+      // WARNING: nothing is watched; debounced apart from the due timer so a burst of writes cannot hold the board back.
       const writes = yield* Stream.mergeAll(
         [
           (model?.changed ?? Stream.empty).pipe(
@@ -2072,7 +2082,9 @@ export const sharedBoardLayer = (dir: string) =>
           herdChanges(board.herdr).pipe(
             Stream.provideContext(board.bun),
             Stream.catch(() => Stream.empty),
-            Stream.tap(() => herdrMoved),
+            Stream.mapEffect(() => agentsMoved),
+            Stream.filter(Boolean),
+            Stream.map(() => undefined),
           ),
           store.watching(Effect.void),
           boardTableWrites.pipe(Stream.provideService(Reactivity.Reactivity, reactivity)),
@@ -2084,17 +2096,14 @@ export const sharedBoardLayer = (dir: string) =>
         written++;
       });
       yield* Effect.addFinalizer(() => Effect.sync(unwatch));
-      const refresh = yield* Stream.tick(yield* boardTick).pipe(
-        Stream.tap(() => herdrMoved),
-        Stream.share({ capacity: 1, strategy: "sliding" }),
-      );
-      const changed = Stream.merge(writes, refresh);
-      const { boards, latest, built, noted } = yield* shareBoard({
+      const shared = yield* shareBoard({
         build: listing,
         changed: writes,
-        refresh,
         written: () => written,
+        due,
       });
+      const { boards, latest, built, noted } = shared;
+      const changed = Stream.merge(writes, shared.due);
       const listed = board.sweepersOver({
         runs: board.runs,
         views: () => Effect.map(latest, (built) => built.views),
@@ -2364,9 +2373,28 @@ const questionsLayer = Layer.effectDiscard(
     const { changed } = yield* SharedBoard;
     const registry = yield* Registry;
     const hosted = yield* Effect.context<HostServices>();
+    const graceEnded = yield* PubSub.sliding<void>(1);
+    let timer: Fiber.Fiber<void> | undefined;
     yield* Effect.forkScoped(
-      changed.pipe(
-        Stream.runForEach(() => registry.tendQuestions.pipe(Effect.provideContext(hosted))),
+      Stream.merge(changed, Stream.fromPubSub(graceEnded)).pipe(
+        Stream.runForEach(() =>
+          Effect.gen(function* () {
+            const ends = yield* registry.tendQuestions.pipe(Effect.provideContext(hosted));
+            if (timer !== undefined) {
+              yield* Fiber.interrupt(timer);
+              timer = undefined;
+            }
+            if (Number.isFinite(ends)) {
+              const now = yield* Clock.currentTimeMillis;
+              timer = yield* Effect.forkScoped(
+                Effect.sleep(Math.max(0, ends - now)).pipe(
+                  Effect.andThen(PubSub.publish(graceEnded, undefined)),
+                  Effect.asVoid,
+                ),
+              );
+            }
+          }),
+        ),
       ),
     );
   }),

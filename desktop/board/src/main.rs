@@ -39,7 +39,8 @@ fn go_to_panes(handle: &AppHandle<App>, client: &Client) {
                 board.ask_usage_when_due(epoch_ms());
                 let expired = board.expire_toasts(epoch_ms());
                 let released = board.release_held() | board.rest_closed_chat(epoch_ms());
-                collie_desktop_chat::chat::tick(board, epoch_ms()) || expired || released
+                let aged = board.board.ages_moved(epoch_ms());
+                collie_desktop_chat::chat::tick(board, epoch_ms()) || expired || released || aged
             });
         }
     });

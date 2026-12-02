@@ -9,16 +9,29 @@ export class EngineTouches extends Context.Service<
     readonly of: (execution: string) => number;
     readonly touch: (execution: string) => void;
     readonly forget: () => void;
+    readonly heard: (told: (execution: string | null) => void) => void;
   }
 >()("collie/EngineTouches") {}
 
 export const engineTouchesLayer = Layer.sync(EngineTouches)(() => {
   const counts = new Map<string, number>();
+  const listeners = new Set<(execution: string | null) => void>();
   let epoch = 0;
   return {
     of: (execution) => epoch + (counts.get(execution) ?? 0),
-    touch: (execution) => void counts.set(execution, (counts.get(execution) ?? 0) + 1),
-    forget: () => void epoch++,
+    touch: (execution) => {
+      counts.set(execution, (counts.get(execution) ?? 0) + 1);
+      for (const told of listeners) {
+        told(execution);
+      }
+    },
+    forget: () => {
+      epoch++;
+      for (const told of listeners) {
+        told(null);
+      }
+    },
+    heard: (told) => void listeners.add(told),
   };
 });
 
