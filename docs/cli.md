@@ -1727,7 +1727,11 @@ run's checks is still decided by the resolved path.
 
 The gate runs before the merge request, which is where the claim is made. Collie runs the
 run's own checks itself at the tree as it stands, reading them again at every pass, then
-says what is missing. A check
+says what is missing. In `implement` it runs once every Slice is accepted; the review
+verdicts come from each Slice's own review, which hands a verdict it did not give back to
+that Slice's builder. What is missing goes to the agent that built the last Slice, a round at
+a time, until a round changes nothing against the one before it: the Run then parks with the
+gaps named, and resuming it proves it again. In `tune-up`, a check
 that failed and named its failing tests has each of them run once more alone (`rerun`); one
 that passes is a Flake, which is neither a gap nor a pass and is named in the merge request,
 unless the branch adds or changes that test: then it is never a Flake but a gap, which goes to
@@ -1757,7 +1761,7 @@ can repair the work; implement offers one after success or failure on a branch. 
 that disputed gate fix, the merge request is reached only once the outcome is proved. Only the latest
 record of a check's exact command on that tree counts, whoever asked for it, so a
 pass a later fail contradicts is not one, and a record that only shares the check's name
-is not the check. In `implement`, each test a failed check still fails on after its rerun
+is not the check. In `tune-up`, each test a failed check still fails on after its rerun
 is run alone before any fix, where the branch leaves the default branch, in the run's own
 checkout, once per base revision. The merge request names each test that fails there too,
 and a check whose every such test does is not handed to a fix. A check whose failures name no
@@ -1775,11 +1779,10 @@ An investigation that concludes there is nothing to change skips the merge reque
 note and finishes. That is a real outcome, and nothing is invented to have something to
 merge.
 
-`plan` settles the outcome during its interview and forwards it, so a chained build is not
+`plan` chooses the outcome with its spec and forwards it, so a chained build is not
 asked again. A value that is not one of these is refused at the front door rather than
 discovered at the gate. A wrong one is corrected with `collie run intent set-outcome`
-while the Run is live: each build and criteria turn, each review round, each gate pass and
-the merge request read the kind as it stands then, and the merge request names the kind the Run was finally held to.
+while the Run is live: each gate pass and the merge request read the kind as it stands then, and the merge request names the kind the Run was finally held to.
 A dispute never changes the kind by itself.
 
 `plan` and `review` runs have a kind of their own that nobody chooses — `plan` proves it

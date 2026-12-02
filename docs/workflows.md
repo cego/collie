@@ -232,8 +232,8 @@ saying so; **Keep going on this** builds on what it left.
 The gate, CI fix rounds and Flakes that [`tune-up`](#tune-up) delivers through are
 described under [Delivery](#delivery).
 
-**Its [Flow](../CONTEXT.md)** forecasts **Build**, a run per Slice, then **Merge request**
-and **What next**. A source that is planned first draws **Plan** before Build. With `then`
+**Its [Flow](../CONTEXT.md)** forecasts **Build**, a run per Slice, then **Checks**, **Merge
+request** and **What next**. A source that is planned first draws **Plan** before Build. With `then`
 set to `finish` or `release`, and once its merge request reads that it merges itself,
 **What next** is never asked, so the Run forecasts without it. A plan that spans
 repositories forecasts again once it is read, to **Change runs** alone, a run per Change.

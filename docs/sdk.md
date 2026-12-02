@@ -467,9 +467,9 @@ otherwise to decide and record it under `assumptions` in its Output. Another Run
 the same role is never the answer, however recently it was started from the same place. You
 name the role — who may be asked is your workflow's declaration, not an assumption Collie
 makes about it. Give that work's Output an `assumptions` field and carry what it says to the
-human, as implement's `Built` does into the merge request: a field the schema lacks is
-decoded away. Ask it again for each piece of work rather than once per Run: a planner that
-has gone since is otherwise still described as live. Shipped `implement` asks per ticket.
+human, as implement's Slices do into their merge request's **Open questions**: a field the
+schema lacks is decoded away. Ask it again for each piece of work rather than once per Run: a
+planner that has gone since is otherwise still described as live.
 
 The work itself is written to `<state>/agents/<run>/<operation>.prompt.md` and the message
 names that file. One send is one message and not a transcript: a step's prompt carries a
@@ -773,9 +773,7 @@ a plan's tickets under `plan/issues/`, a review's prose in `review.md` and its f
 `findings.json` — `leaveReview` writes both. A card counts those; nothing counts a Run's
 prose. `findingsIn(dir)` reads the findings back. After a last fix `settleFinalFix`
 accepted, `leaveOutstanding(dir, outstanding)` leaves the findings it says still stand, and
-the review's prose as it was. Shipped `implement` also leaves every blocking dispute still
-the human's among them at its own severity, whichever review wrote last, so the card counts
-it.
+the review's prose as it was.
 
 `place.options` is the other half of the launch. The names in `RESERVED_INPUTS` are the
 host's, so they are never in your payload — a caller asking for extra review axes or naming
@@ -893,8 +891,8 @@ It answers with an `Integration` (`IntegrationSchema` journals it):
 `ref` and `sha` are what the branch is measured against from then on, so a reviewer's diff
 is `<sha>...HEAD`. Each merge is recorded in the Run log as `integrated <branch>@<sha>`.
 Take it inside an `Activity`, so a replay does not merge again. Shipped `implement` calls it
-before every ticket after the first, before every review round and before the gate's fresh
-review, and goes on only from `unchanged` or `merged`.
+before every Slice: it parks on `unavailable`, and hands `conflicted` to that Slice's builder
+to finish the merge first.
 The shipped `renovate` workflow still requires GitLab for its merge and release commands.
 
 `host.report(since)` reads this Machine's Runs admitted at or after an ISO moment. It
@@ -1645,8 +1643,8 @@ rally converges, stands on a dispute and runs out of rounds where these decide.
   `attestation` a fix that stands carries, since the human reads both.
 
 The shipped workflows' rally is one such loop, `rally` in
-[`workflows/reviewing.ts`](../workflows/reviewing.ts): `implement` and `tune-up` both call
-it, each with its own fix. A module of your own can import it the same way.
+[`workflows/reviewing.ts`](../workflows/reviewing.ts): `tune-up` calls it with its own fix.
+A module of your own can import it the same way.
 
 From round 2 on, `rally` tells each round's reviewers what the round before it reviewed,
 through `followUp`: that round's head, the commits and files changed since it as
@@ -1655,25 +1653,14 @@ in between rounds brought, with the git command that shows them rather than the 
 (or that the head has not moved), and the findings still open after the
 fix beside those disputed. The reviewer checks each of those findings against the change and
 reads the changed files in full, going further only where the change reaches into code it did
-not touch or the round's criteria require it. Round 1, and the review of the integrated tree
-that `implement` makes after its rallies, still read the whole change against its base. The
+not touch or the round's criteria require it. Round 1 still reads the whole change against
+its base. The
 review workflow's "Fix findings" on a local target is told the same; on a merge request its
 rounds are given the forge's interdiff, as before.
 
-Given a `ledger`, `rally` keeps the findings ledger the review workflow keeps: `reviewPass`
-gives each new finding an id, `<run>-F<n>`, skipping the `taken` ids the Run gave outside the
-ledger. It records an earlier finding the review confirms fixed as `fixed` at the reviewed
-head. An earlier finding the review leaves out fails the round with `review omitted earlier
-finding <id>; return its status`. The next round is given the ledger as that round recorded it. `implement` passes
-an empty ledger to each ticket's rally, and to its final rally every finding still open or
-disputed from the tickets. It names every id it gave, at its latest status, in its merge
-request's prompt. The ids are worked out again from the recorded reviews on replay, so a
-host restart does not change them.
-
-Whether a Run's rounds are told this, and whether `implement`'s carry a ledger
-(`findings_ledger`), is fixed when the Run starts, as `Place.features`. A Run with no record
-started on an earlier release and keeps that release's rounds, so its replay meets no
-Activity it did not record.
+Whether a Run's rounds are told this (`review_delta`) is fixed when the Run starts, as
+`Place.features`. A Run with no record started on an earlier release and keeps that release's
+rounds, so its replay meets no Activity it did not record.
 
 Before each round's review opens, `rally` runs the Run's checks marked `before_review` on the
 builder's tree, through `checkedBeforeReview`: each through `host.verify`, inside one Activity
