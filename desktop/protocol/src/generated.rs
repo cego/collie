@@ -802,6 +802,8 @@ pub enum LostState {
     Unreachable,
     #[serde(rename = "sso")]
     Sso,
+    #[serde(rename = "ssh-login")]
+    SshLogin,
     #[serde(rename = "no-collie")]
     NoCollie,
     #[serde(rename = "update-desktop")]

@@ -88,6 +88,7 @@ import { withNotice } from "../../../src/redact";
 import { markFirst } from "../../../src/record-marks";
 import { confirmed, reasonOf, unlogged, withheldOf } from "./sent";
 import type { ActionsLog, Attempted, Unconfirmed } from "./sent";
+import { NO_BROWSER, needsKsshLogin } from "./kssh";
 
 const children = new Set<Bun.Subprocess>();
 export const endChildren = () => {
@@ -164,6 +165,9 @@ const unreachable: (reason: string) => RouteFailure = (reason) => ({
   reason,
 });
 
+const failedSaying: (reason: string) => RouteFailure = (reason) =>
+  needsKsshLogin(reason) ? { state: "ssh-login", reason } : unreachable(reason);
+
 const NOT_FOUND = 127;
 
 const afterReady = (from: ReadableStream<Uint8Array>, onReady: () => void) => {
@@ -215,7 +219,7 @@ export const openBridge = Effect.fn("Desktop.openBridge")(function* (
 ) {
   const child = yield* spawned(() =>
     Bun.spawn([...command], {
-      env,
+      env: { ...env, ...NO_BROWSER },
       cwd: CHILD_CWD,
       stdin: "pipe",
       stdout: "pipe",
@@ -239,12 +243,12 @@ export const openBridge = Effect.fn("Desktop.openBridge")(function* (
     ready.resolve();
   });
   const ended = Effect.promise(() => child.exited).pipe(
-    Effect.flatMap((code) =>
-      Effect.fail<RouteFailure>({
-        state: code === NOT_FOUND ? "no-collie" : "unreachable",
-        reason: said() || `${CommandLine.display(command)} exited ${code}`,
-      }),
-    ),
+    Effect.flatMap((code) => {
+      const reason = said() || `${CommandLine.display(command)} exited ${code}`;
+      return Effect.fail<RouteFailure>(
+        code === NOT_FOUND ? { state: "no-collie", reason } : failedSaying(reason),
+      );
+    }),
   );
   const started = Effect.raceFirst(
     Effect.promise(() => ready.promise),
@@ -528,7 +532,7 @@ const machineConnect = Effect.fn("Desktop.machineConnect")(function* (
   ];
   const child = yield* spawned(() =>
     Bun.spawn(command, {
-      env: childEnv(),
+      env: { ...childEnv(), ...NO_BROWSER },
       cwd: CHILD_CWD,
       stdin: "ignore",
       stdout: "pipe",
@@ -545,10 +549,10 @@ const machineConnect = Effect.fn("Desktop.machineConnect")(function* (
   if (Option.isSome(answer)) {
     return answer.value.ok
       ? answer.value.data.path
-      : yield* Effect.fail(unreachable(answer.value.error.message));
+      : yield* Effect.fail(failedSaying(answer.value.error.message));
   }
   return yield* Effect.fail(
-    unreachable(said() || `${CommandLine.display(command)} exited ${code}`),
+    failedSaying(said() || `${CommandLine.display(command)} exited ${code}`),
   );
 }, Effect.scoped);
 

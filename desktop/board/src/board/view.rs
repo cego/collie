@@ -545,26 +545,48 @@ fn alerts(app: &App, k: &Kit) -> Vec<El> {
     for (profile, lost) in app.board.flock.lost.iter() {
         let glyph = match lost.state {
             LostState::Unreachable => &icons::UNPLUG,
-            LostState::Sso => &icons::KEY,
+            LostState::Sso | LostState::SshLogin => &icons::KEY,
             LostState::NoCollie | LostState::UpdateDesktop => &icons::WARNING,
         };
-        let onboard = (lost.state == LostState::NoCollie).then(|| {
-            let machine = profile.to_string();
-            Button::new("Onboard")
+        let action = match lost.state {
+            LostState::NoCollie => {
+                let machine = profile.to_string();
+                Some(
+                    Button::new("Onboard")
+                        .variant(ButtonVariant::Outline)
+                        .control_size(ControlSize::Small)
+                        .on_press(move |app: &mut App| app.onboard_on(&machine, None))
+                        .build(k)
+                        .key(format!("onboard-{profile}")),
+                )
+            }
+            LostState::SshLogin => Some(
+                Button::new(if app.board.logging_in {
+                    "Logging in…"
+                } else {
+                    "Log in"
+                })
                 .variant(ButtonVariant::Outline)
                 .control_size(ControlSize::Small)
-                .on_press(move |app: &mut App| app.onboard_on(&machine, None))
+                .disabled(app.board.logging_in)
+                .on_press(|app: &mut App| app.kssh_login())
                 .build(k)
-                .key(format!("onboard-{profile}"))
-        });
+                .key(format!("kssh-login-{profile}")),
+            ),
+            _ => None,
+        };
+        let said = match (&lost.state, &app.board.login_refused) {
+            (LostState::SshLogin, Some(why)) => why.clone(),
+            _ => lost.reason.clone(),
+        };
         all.push(callout(
             k,
             format!("lost-{profile}"),
             glyph,
             k.c.warning.fg,
             not_live_title(&lost.state, &lost.name),
-            lost.reason.clone(),
-            onboard,
+            said,
+            action,
         ));
     }
     all

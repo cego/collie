@@ -319,6 +319,7 @@ pub fn not_live_said(state: &LostState) -> &'static str {
     match state {
         LostState::Unreachable => "Out of reach",
         LostState::Sso => "Waiting for SSO",
+        LostState::SshLogin => "Needs an SSH login",
         LostState::NoCollie => "Collie isn't installed",
         LostState::UpdateDesktop => "Update Desktop",
     }
