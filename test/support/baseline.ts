@@ -4386,6 +4386,43 @@ scenario(
     ),
 );
 
+scenario(
+  "slice path: a finding disputed again after Reviewer stands, with nothing changed, parks no-progress",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-dispute-again";
+        const { bin } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const disputing = slicedAs("kept the count");
+        const disputes = {
+          ...disputing,
+          output: { ...disputing.output, disputed: ["R1-1: the header is data here"] },
+        };
+        yield* rig.queueOutputs([slicedAs("made the first"), FOUND, disputes, disputes]);
+        const why = yield* driven(
+          { entry: shipped("implement"), runId, input: { plan, ...FINISH } },
+          (run) =>
+            Effect.gen(function* () {
+              for (const question of ["01-first.dispute-2", "01-first.dispute-3"]) {
+                yield* stallAsked(run, question);
+                yield* run.answer(question, "Reviewer stands");
+              }
+              return yield* until(
+                () => parkedWhy(runId),
+                (got) => got !== "",
+              );
+            }),
+        );
+        yield* bin.restore();
+
+        expect(why).toContain("01-first.md: ruled:");
+        expect(why).toContain("failed again at");
+        expect(yield* parkedCause(runId)).toBe("no-progress");
+      }),
+    ),
+);
+
 scenario("slice path: no reviewer runs while a Check fails", () =>
   runEffect(
     Effect.gen(function* () {
@@ -6374,6 +6411,8 @@ const outcomeChangedAtChecks = (
     readonly first?: Readonly<Record<string, string>>;
     readonly last?: Readonly<Record<string, string>>;
     readonly parksWith?: string;
+    readonly masterMoves?: boolean;
+    readonly between?: Effect.Effect<unknown, never, ChildProcessSpawner.ChildProcessSpawner>;
   } = {},
 ) =>
   Effect.gen(function* () {
@@ -6390,6 +6429,13 @@ const outcomeChangedAtChecks = (
     if (how.stacked === true) {
       yield* committed("blocker");
       yield* exec(["git", "push", "-q", "origin", "HEAD:mk/one-registry"], { cwd: rig.projectDir });
+    }
+    // WARNING: the default branch moves on origin, so the first Slice integrates it.
+    if (how.masterMoves === true) {
+      yield* exec(["git", "checkout", "-q", "-b", "mover", "master"], { cwd: rig.projectDir });
+      yield* committed("moved");
+      yield* exec(["git", "push", "-q", "origin", "HEAD:master"], { cwd: rig.projectDir });
+      yield* exec(["git", "checkout", "-q", "feature"], { cwd: rig.projectDir });
     }
     const input =
       how.recovery === true
@@ -6475,6 +6521,7 @@ const outcomeChangedAtChecks = (
       }),
     );
     yield* approve(runId, ["unit", "lint"]);
+    yield* how.between ?? Effect.void;
     // WARNING: the fake agents count what they answered, so the queue is given whole again.
     yield* rig.queueOutputs([
       ...parking,
@@ -6578,6 +6625,79 @@ scenario(
         const reviewing = yield* asked(runId, "gate.review-3.review-1");
         expect(reviewing).toContain(`the whole change since ${blocker}`);
         expect(reviewing).not.toContain(yield* shaOf(["git", "rev-parse", "origin/master"]));
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a stacked Change's whole-change review leaves out default-branch commits integrated during the Run",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-stacked-moved";
+        const { said: result } = yield* outcomeChangedAtChecks(
+          runId,
+          (forge) => [
+            { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+            deliveredAs(forge, "passed"),
+          ],
+          { stacked: true, masterMoves: true },
+        );
+
+        expect(result).toBe(SLICES_MR);
+        const shaOf = (argv: ReadonlyArray<string>) =>
+          exec(argv, { cwd: rig.projectDir }).pipe(Effect.map((got) => Str.trim(got.stdout)));
+        const reviewing = yield* asked(runId, "gate.review-3.review-1");
+        const base = Option.getOrThrow(
+          Option.flatMap(Str.match(/the whole change since ([0-9a-f]{40})/)(reviewing), (found) =>
+            Option.fromNullishOr(found[1]),
+          ),
+        );
+        const moved = yield* shaOf(["git", "rev-parse", "origin/master"]);
+        const blocker = yield* shaOf(["git", "rev-parse", "origin/mk/one-registry"]);
+        expect(yield* shaOf(["git", "merge-base", "--is-ancestor", moved, "feature"])).toBe("");
+        expect(Str.split(yield* shaOf(["git", "rev-parse", `${base}^@`]), "\n")).toEqual([
+          blocker,
+          moved,
+        ]);
+        expect(yield* shaOf(["git", "rev-list", `${base}..feature`])).not.toContain(moved);
+        expect(reviewing).toContain(`git diff ${base} HEAD`);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a whole-change review with no default branch to read reviews from the first Slice's base and says so",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-no-default";
+        const { said: result } = yield* outcomeChangedAtChecks(
+          runId,
+          (forge) => [
+            { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+            deliveredAs(forge, "passed"),
+          ],
+          {
+            between: Effect.all([
+              exec(["git", "branch", "-q", "-D", "master"], { cwd: rig.projectDir }),
+              exec(["git", "update-ref", "-d", "refs/remotes/origin/master"], {
+                cwd: rig.projectDir,
+              }),
+            ]).pipe(Effect.orDie),
+          },
+        );
+
+        expect(result).toBe(SLICES_MR);
+        const first = Str.trim(
+          (yield* exec(["git", "rev-parse", "feature"], { cwd: rig.projectDir })).stdout,
+        );
+        expect(yield* runLog(runId)).toContain(
+          `no merge base with the branch the merge request opens onto, so the whole change is reviewed from the first Slice's base ${first}`,
+        );
+        expect(yield* asked(runId, "gate.review-3.review-1")).toContain(
+          `the whole change since ${first}`,
+        );
       }),
     ),
 );

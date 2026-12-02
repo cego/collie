@@ -321,6 +321,7 @@ interface Settling {
   readonly overruled: Array<Finding>;
 }
 interface Settled {
+  readonly overruled: boolean;
   readonly again: ReadonlyArray<Handed>;
   readonly failures: ReadonlyArray<Failed>;
 }
@@ -333,7 +334,7 @@ const DISPUTE_OPTIONS = [
     detail: "Hands the finding back to the builder to apply.",
     recommended: true,
   },
-  { id: BUILDER_STANDS, detail: "Drops the finding; no later review of this Slice blocks on it." },
+  { id: BUILDER_STANDS, detail: "Drops the finding; no later review in this Run blocks on it." },
   { id: HOLD, detail: "Parks the Run; a resume asks again." },
 ];
 const handedBack = (one: Handed, why = "") =>
@@ -564,6 +565,38 @@ const provenBy = <R, RS, ES>(ask: {
     let since = "";
     const agents = yield* Agents;
     const onto = ontoOf(place);
+    const defaultMerged = Effect.map(host.evidence(runId, cwd), (got) => got.mergeBase ?? null);
+    // WARNING: the default branch is merged in at each Slice; where the blocker lacks those commits, the base holds both, so neither is reviewed as this change.
+    const stackedOn = (branch: string) =>
+      Effect.gen(function* () {
+        yield* git(cwd, ["fetch", "-q", "origin", branch]);
+        const blocker =
+          (yield* git(cwd, ["merge-base", "HEAD", `origin/${branch}`])) ??
+          (yield* git(cwd, ["merge-base", "HEAD", branch]));
+        const main = yield* defaultMerged;
+        if (
+          blocker === null ||
+          main === null ||
+          (yield* git(cwd, ["merge-base", "--is-ancestor", main, blocker])) !== null
+        ) {
+          return blocker;
+        }
+        const tree = yield* git(cwd, ["merge-tree", "--write-tree", blocker, main]);
+        const combined =
+          tree === null
+            ? null
+            : yield* git(cwd, [
+                "commit-tree",
+                Str.split(tree, "\n")[0] ?? tree,
+                "-p",
+                blocker,
+                "-p",
+                main,
+                "-m",
+                `review base: ${branch} and the default branch`,
+              ]);
+        return combined ?? blocker;
+      });
     // WARNING: from the merge base, as the merge request diffs, so a Keep going Run's inherited work is reviewed too.
     const reviewedWhole = (r: {
       readonly n: number;
@@ -576,15 +609,16 @@ const provenBy = <R, RS, ES>(ask: {
         const merged = yield* Activity.make({
           name: `gate.review-${r.n}.base`,
           success: Schema.NullOr(text),
-          execute:
-            onto === null
-              ? Effect.map(host.evidence(runId, cwd), (got) => got.mergeBase ?? null)
-              : git(cwd, ["merge-base", "HEAD", `origin/${onto}`]).pipe(
-                  Effect.filterOrElse(
-                    (found) => found !== null,
-                    () => git(cwd, ["merge-base", "HEAD", onto]),
-                  ),
-                ),
+          execute: Effect.gen(function* () {
+            const found = onto === null ? yield* defaultMerged : yield* stackedOn(onto);
+            if (found === null) {
+              yield* host.record(
+                runId,
+                `no merge base with the branch the merge request opens onto, so the whole change is reviewed from the first Slice's base ${ask.base}`,
+              );
+            }
+            return found;
+          }),
         });
         const base = merged ?? ask.base;
         const report = yield* reviewPass({
@@ -602,7 +636,7 @@ const provenBy = <R, RS, ES>(ask: {
           reviewers: `gate.review-${r.n}.r1.`,
           base,
           source: null,
-          criteria: `This review is of the whole change since ${base}, held to the outcome ${outcome}, which the Run was given after its Slices were reviewed.`,
+          criteria: `This review is of the whole change since ${base}, read as \`git diff ${base} HEAD\`, held to the outcome ${outcome}, which the Run was given after its Slices were reviewed.`,
         });
         const unjudged = yield* Activity.make({
           name: `gate.review-${r.n}.unjudged`,
@@ -650,8 +684,8 @@ const provenBy = <R, RS, ES>(ask: {
         disputes,
         overruled: ask.overruled,
       });
-      if (ruled !== null) {
-        // WARNING: a ruling is progress no diff shows, so the rounds start afresh.
+      if (ruled?.overruled === true) {
+        // WARNING: dropping a finding is progress no diff shows; one handed back again is not.
         rounds = [];
       }
       handed = ruled?.again ?? [];
@@ -1308,7 +1342,7 @@ export const slicePath = (ask: {
         )}\n\nThe findings it was handed:\n${Arr.join(
           Arr.map(s.handed, (one) => `- ${handedBack(one).said}`),
           "\n",
-        )}\n\n${REVIEWER_STANDS} hands the disputed findings back to be applied; ${BUILDER_STANDS} drops them for this Slice.`;
+        )}\n\n${REVIEWER_STANDS} hands the disputed findings back to be applied; ${BUILDER_STANDS} drops them for the rest of the Run.`;
         for (let held = 1; ; held++) {
           const chosen = yield* askUser({
             name: `${s.stem}.dispute-${s.round}${held === 1 ? "" : `-${held}`}`,
@@ -1328,11 +1362,12 @@ export const slicePath = (ask: {
               runId,
               `${s.about}: the user ruled for the builder: ${Arr.join(s.disputes, "; ")}`,
             );
-            return { again: [], failures: [] };
+            return { overruled: true, again: [], failures: [] };
           }
           if (chosen === REVIEWER_STANDS) {
             const again = Arr.flatMap(named, ({ one }) => (one === undefined ? [] : [one]));
             return {
+              overruled: false,
               again,
               failures: Arr.map(named, ({ line, one }) =>
                 one === undefined
@@ -1341,7 +1376,14 @@ export const slicePath = (ask: {
                       files: null,
                       said: `You disputed "${line}", and the user ruled the reviewer stands: apply the finding it answers.`,
                     } satisfies Failed)
-                  : handedBack(one, "You disputed it, and the user ruled the reviewer stands: "),
+                  : {
+                      ...handedBack(
+                        one,
+                        "You disputed it, and the user ruled the reviewer stands: ",
+                      ),
+                      // WARNING: its own key, so the ruling round is not the disputed round again; a second dispute of it is.
+                      key: `ruled:${findingKey(one.finding)}`,
+                    },
               ),
             };
           }
@@ -1445,8 +1487,8 @@ export const slicePath = (ask: {
             disputes: built.disputed ?? [],
             overruled,
           });
-          if (ruled !== null) {
-            // WARNING: a ruling is progress no diff shows, so the rounds start afresh.
+          if (ruled?.overruled === true) {
+            // WARNING: dropping a finding is progress no diff shows; one handed back again is not.
             rounds = [];
           }
           handed = ruled?.again ?? [];

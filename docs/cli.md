@@ -1737,8 +1737,9 @@ review of the whole change since the merge base, for the kind as it stands, give
 verdict it does not give and the blocking findings it reports go to that agent with its
 summary, and the whole change is reviewed again after that round, until it is proved or a
 round changes nothing and the Run parks; no merge request opens on blocking findings. A
-stacked Change's review reads from its merge base with its blocker's branch, and a Run with
-no merge base from its first Slice's base. The agent may dispute a finding, as a Slice's
+stacked Change's review reads from its merge base with its blocker's branch, fetched first,
+or, where the default branch merged in since is not in that branch, from a base that merges
+both. A Run with no merge base reads from its first Slice's base and says so in its log. The agent may dispute a finding, as a Slice's
 builder may, and the user rules; a finding ruled for the builder, at a Slice or here, is not
 raised again for the rest of the Run. In `tune-up`, a check
 that failed and named its failing tests has each of them run once more alone (`rerun`); one
