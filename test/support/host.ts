@@ -204,7 +204,7 @@ export const openHost = Effect.fn("HostTest.open")(function* (
       }
       const claimed = new Set(Rec.values(known.runs));
       const unclaimed = Arr.filter(
-        yield* client.runs({ task: null }).pipe(Effect.orDie),
+        yield* client.runs({ _tag: "live" }).pipe(Effect.orDie),
         (view) => !claimed.has(view.runId),
       ).sort((one, other) => pipe_(one.created, Str.localeCompare(other.created)));
       const found = unclaimed[known.told.indexOf(runId)];
@@ -616,12 +616,16 @@ const hostLogEnd = Config.String("COLLIE_STATE_DIR").pipe(
   Effect.orElseSucceed(() => noLog),
 );
 
-export const until = <A, E, R>(read: () => Effect.Effect<A, E, R>, wanted: (value: A) => boolean) =>
+export const until = <A, E, R>(
+  read: () => Effect.Effect<A, E, R>,
+  wanted: (value: A) => boolean,
+  stateDir?: string,
+) =>
   Effect.suspend(read).pipe(
     Effect.filterOrFail(wanted, (value) => new NotYet(value)),
     Effect.retry({ times: 1000, schedule: Schedule.spaced("20 millis") }),
     Effect.catch((last) =>
-      Effect.flatMap(hostLogEnd, (log) =>
+      Effect.flatMap(stateDir === undefined ? hostLogEnd : hostLogTail(stateDir), (log) =>
         Effect.die(
           new Error(
             Arr.join(

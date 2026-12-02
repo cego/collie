@@ -11,6 +11,7 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { OfferView } from "../src/board-model";
 import { RunView } from "../src/engine";
+import { RunsAsked } from "../src/run-list";
 import { readEnv } from "../src/env";
 import { BUILD, socketOf } from "../src/host";
 import { Launched } from "../src/launches";
@@ -27,7 +28,7 @@ const Asked = RpcGroup.make(
   }),
   Rpc.make("run", { payload: { runId: Schema.String }, success: Schema.NullOr(RunView) }),
   Rpc.make("runs", {
-    payload: { task: Schema.NullOr(Schema.String) },
+    payload: RunsAsked,
     success: Schema.Array(RunView),
   }),
   Rpc.make("progress", { payload: { runId: Schema.String }, success: Schema.Null }),

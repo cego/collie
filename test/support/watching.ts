@@ -24,6 +24,7 @@ import { FakeBin } from "./bin";
 import { forgeOnPath, inProcessForgeSpawner, serveForges } from "./forge";
 import type { ForgeModel } from "./forge";
 import { agentsLayer } from "../../src/agents";
+import type { AgentHost } from "../../src/agents";
 import { Registry, foundationLayer, registryLayer } from "../../src/engine";
 import type { Generation, HostServices } from "../../src/engine";
 import { Store } from "../../src/store";
@@ -59,7 +60,11 @@ const asJson = flow(
 
 export const ROOT = new URL("../../", import.meta.url).pathname;
 
-export const watching = (rig: Rig, slack?: typeof slackApi) => {
+export const watching = (
+  rig: Rig,
+  slack?: typeof slackApi,
+  agentsOver: Partial<AgentHost> = {},
+) => {
   const env = () => rig.pluginEnv({ COLLIE_ROOT: ROOT });
   const dir = () => env().stateDir;
   const toasts: Array<string> = [];
@@ -107,6 +112,7 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
           compactAtTokens: 0,
           pollMs: 20,
           collectMs: 60_000,
+          ...agentsOver,
         }),
       ),
       Layer.provideMerge(
@@ -153,7 +159,9 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
     const platform = yield* Effect.context<PlatformServices>();
     const panels: MrPanels = new Map();
     const board = Effect.gen(function* () {
-      const runs = Arr.map(yield* registry.views(null), (view) => factsOfView(dir(), view));
+      const runs = Arr.map(yield* registry.scoped({ _tag: "live" }), (view) =>
+        factsOfView(dir(), view),
+      );
       const views = yield* buildBoard({
         env: env(),
         runs,
@@ -167,7 +175,7 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
       mergeWatch({
         env: env(),
         board,
-        asking: Effect.map(registry.views(null), (views) =>
+        asking: Effect.map(registry.scoped({ _tag: "live" }), (views) =>
           askingOf(Arr.map(views, (view) => factsOfView(dir(), view))),
         ),
         panels,
@@ -303,7 +311,7 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
       recoverParks({
         env: env(),
         herdr: new Herdr(env()),
-        views: registry.views(null),
+        views: registry.scoped({ _tag: "live" }),
         reconnects: Effect.succeed(0),
         panels: new Map(),
         resume: (view, _request, park) => registry.resume(view.runId, park),

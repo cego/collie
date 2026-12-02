@@ -19,7 +19,6 @@ import { appendRunJournal, readRunJournal, runJournal } from "./journal";
 import * as Struct from "effect/Struct";
 import * as Num from "effect/Number";
 import * as Arr from "effect/Array";
-import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import type { Path } from "effect";
@@ -202,7 +201,7 @@ import {
   verifyIncarnation,
 } from "./registry";
 import type { AgentEntry, Incarnation } from "./registry";
-import { ROLES, steerTarget } from "./steer-target";
+import { rolesFor, steerTarget } from "./steer-target";
 import {
   jsonSchemaFor,
   AgentScopes,
@@ -241,6 +240,7 @@ import {
   newestById,
   readLedger,
   SENT_STATES,
+  alreadySent,
   toldLine,
 } from "./steering";
 import { rememberUnsettled } from "./park-recheck";
@@ -423,7 +423,24 @@ export interface AgentsApi {
     (ChosenAgent & { readonly sequence: number; readonly outputSubmit: "file" | "tool" }) | null
   >;
   readonly ranOut: (launched: Launched) => Effect.Effect<RanOut>;
-  readonly stopped: (launched: Launched, since?: number) => Effect.Effect<string | null>;
+  readonly stopped: (
+    launched: Launched,
+    since?: number,
+    skip?: number,
+  ) => Effect.Effect<{ readonly why: string; readonly at: number } | null>;
+  readonly logsStops: (launched: Launched) => Effect.Effect<boolean>;
+  readonly carryOn: (
+    launched: Launched,
+    why: string,
+    collection: number,
+  ) => Effect.Effect<
+    { readonly sentAt: number; readonly already: boolean } | { readonly refused: string }
+  >;
+  readonly turn: (launched: Launched) => Effect.Effect<{
+    readonly working: boolean;
+    readonly turn: number;
+    readonly since: number | null;
+  } | null>;
   // WARNING: retire parks the Run unless the pane is gone.
   readonly retire: (
     launched: Launched,
@@ -815,7 +832,8 @@ export const agentWork: <
     const harnessSaid = (on: Launched, why: string) =>
       `its harness ${said(choiceOfLaunch(on))} said "${why}". Collie keeps collecting it; tell it to carry on once its harness is fixed.`;
     const pastBudget = (on: Launched, waiting?: string) =>
-      Effect.map(agents.stopped(on), (why) => {
+      Effect.map(agents.stopped(on), (stop) => {
+        const why = stop?.why ?? null;
         const idle =
           waiting ??
           `${on.agent} has written nothing to ${output} after ${Math.round(agents.collectMs / 60_000)} minutes idle`;
@@ -826,19 +844,103 @@ export const agentWork: <
           ? `${idle}. Collie keeps collecting it; if it has stopped, ask it to write it.`
           : `${idle}. Collie keeps collecting it.`;
       });
-    const parksOnStop = (on: Launched, since?: number) =>
+    const stopWatch = (on: Launched, since?: number) => {
+      const collection = since ?? on.at ?? 0;
+      const watch: StopWatch = { collection, at: collection, skip: 0, held: false };
+      return watch;
+    };
+    const nextStop = (on: Launched, watch: StopWatch) => agents.stopped(on, watch.at, watch.skip);
+    const stopAfter = (on: Launched, watch: StopWatch) =>
       Effect.gen(function* () {
-        let why = yield* agents.stopped(on, since);
-        while (why === null) {
+        let stop = yield* nextStop(on, watch);
+        while (stop === null) {
           yield* Effect.sleep(Duration.millis(agents.pollMs));
-          why = yield* agents.stopped(on, since);
+          stop = yield* nextStop(on, watch);
         }
-        yield* host.parked(
-          runId,
-          `${on.agent} stopped before writing ${output}: ${harnessSaid(on, why)}`,
-          "output-absent",
-        );
-        return yield* Effect.never;
+        watch.held = true;
+        if (stop.at === watch.at) {
+          watch.skip += 1;
+        } else {
+          watch.at = stop.at;
+          watch.skip = 1;
+        }
+        return stop;
+      });
+    const stopHeld = (on: Launched, watch: StopWatch) =>
+      Effect.gen(function* () {
+        const held = Effect.map(nextStop(on, watch), (stop) => watch.held || stop !== null);
+        if (yield* held) {
+          return true;
+        }
+        // WARNING: only Collie's controls log a stop, so without them none is coming.
+        if (!(yield* agents.logsStops(on))) {
+          return false;
+        }
+        // WARNING: a harness can log its stop after core already shows the turn idle.
+        yield* Effect.sleep(Duration.millis(agents.pollMs * 3));
+        return yield* held;
+      });
+    const turnOf = (on: Launched, stop: { readonly at: number }) =>
+      Effect.map(agents.turn(on), (now) => {
+        if (now === null) {
+          return null;
+        }
+        const stillTheStoppedTurn = now.working && (now.since === null || now.since <= stop.at);
+        return stillTheStoppedTurn ? now.turn : now.turn - 1;
+      });
+    const untilTurnAfter = (on: Launched, stopped: number | null) =>
+      Effect.gen(function* () {
+        for (;;) {
+          const now = yield* agents.turn(on);
+          if (now !== null && now.working && (stopped === null || now.turn > stopped)) {
+            return;
+          }
+          yield* Effect.sleep(Duration.millis(agents.pollMs));
+        }
+      });
+    const stoppedAgain = (on: Launched, why: string) =>
+      `${on.agent} stopped before writing ${output}, and again after it was told to carry on: ${harnessSaid(on, why)}`;
+    const parksOnStop = (on: Launched, watch: StopWatch) =>
+      Effect.gen(function* () {
+        const first = yield* stopAfter(on, watch);
+        const behind = first.at + 1 - (yield* Clock.currentTimeMillis);
+        // WARNING: a carry-on sent in its trigger's millisecond leaves a replay unable to tell the trigger from a stop after it.
+        if (behind > 0 && behind <= agents.pollMs * 2) {
+          yield* Effect.sleep(Duration.millis(behind));
+        }
+        const carried = yield* agents.carryOn(on, first.why, watch.collection);
+        let parkOn: { readonly stop: { readonly at: number }; readonly why: string } | null = null;
+        if ("refused" in carried) {
+          parkOn = {
+            stop: first,
+            why: `${on.agent} stopped before writing ${output}, and could not be told to carry on (${carried.refused}): ${harnessSaid(on, first.why)}`,
+          };
+        } else {
+          if (carried.already || carried.sentAt > watch.at) {
+            watch.at = carried.sentAt;
+            watch.skip = 0;
+          }
+          watch.held = false;
+        }
+        for (;;) {
+          if (parkOn === null) {
+            const stop = yield* stopAfter(on, watch);
+            parkOn = { stop, why: stoppedAgain(on, stop.why) };
+          }
+          yield* host.parked(runId, parkOn.why, "output-absent");
+          const stoppedTurn = yield* turnOf(on, parkOn.stop);
+          const next = yield* Effect.raceFirst(
+            untilTurnAfter(on, stoppedTurn).pipe(Effect.as(null)),
+            stopAfter(on, watch),
+          );
+          if (next === null) {
+            watch.held = false;
+            yield* host.parked(runId, null);
+            parkOn = null;
+          } else {
+            parkOn = { stop: next, why: stoppedAgain(on, next.why) };
+          }
+        }
       });
     const questions: Questions = {
       ask: (question, asker) => host.asking(runId, question, asker),
@@ -907,6 +1009,7 @@ export const agentWork: <
       return !Arr.some(yield* host.asked(runId), (one) => one.answer === null);
     });
     const collecting = (on: Launched, from: AgentAsk, waiting?: string) => {
+      const watch = stopWatch(on);
       const awaited = awaitOutput(runId, on.agent, on.output, problemIn);
       const output = agents.collectedDuring(
         on,
@@ -921,13 +1024,23 @@ export const agentWork: <
                 ),
             ),
           ),
-          parksOnStop(on),
+          parksOnStop(on, watch),
         ),
       );
-      const ended = agents.endedWithoutOutput(on, remindable, questions).pipe(
-        Effect.andThen(Clock.currentTimeMillis),
-        Effect.map((endedAt) => TurnEnded.make({ endedAt })),
-      );
+      const ended = agents
+        .endedWithoutOutput(
+          on,
+          Effect.zipWith(
+            remindable,
+            Effect.suspend(() => stopHeld(on, watch)),
+            (may, held) => may && !held,
+          ),
+          questions,
+        )
+        .pipe(
+          Effect.andThen(Clock.currentTimeMillis),
+          Effect.map((endedAt) => TurnEnded.make({ endedAt })),
+        );
       return Effect.andThen(
         awaited,
         stoppable(
@@ -1413,7 +1526,7 @@ export const agentWork: <
                       Effect.raceFirst(
                         Effect.raceFirst(
                           recollecting(unusable, since),
-                          parksOnStop(current, since),
+                          parksOnStop(current, stopWatch(current, since)),
                         ),
                         recovering(current, currentAsk, unusable),
                       ),
@@ -2304,20 +2417,18 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       if (delivery.kind !== "steer" && delivery.kind !== "correction") {
         return { sent: true, why: "", id };
       }
+      const observed = yield* observe(about, entry, draft, delivery.herdr);
       return {
         sent: true,
         why: "",
         id,
-        observed: yield* observe(about, entry, draft, delivery.herdr),
+        observed,
+        unconfirmed: outcome.submission === "unobserved" && observed === null,
         pane,
         kept: fitted.kept,
       };
     }
-    if (
-      outcome.reason === "blocked" &&
-      outcome.held !== undefined &&
-      SENT_STATES.has(outcome.held)
-    ) {
+    if (outcome.reason === "blocked" && outcome.sent === true) {
       return {
         sent: true,
         why: outcome.detail,
@@ -2331,6 +2442,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       sent: false,
       why: `${outcome.reason}: ${outcome.detail}`,
       refused: outcome.reason === "exhausted",
+      code: outcome.reason === "exhausted" ? outcome.code : undefined,
       gone: inactive(outcome.detail),
       blockedBy:
         outcome.reason === "blocked" && outcome.id != null && terminal !== undefined
@@ -2523,10 +2635,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       );
       return {};
     }
-    const claudeDir =
-      profile.env?.CLAUDE_CONFIG_DIR ??
-      host.env.raw.CLAUDE_CONFIG_DIR ??
-      `${host.env.home}/.claude`;
+    const claudeDir = claudeDirOf(profile, host.env);
     if (!isString(claudeDir)) {
       yield* log(
         ask.runId,
@@ -2559,7 +2668,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       readonly listedAt: string;
     },
     prompt: string | null,
-    session: StartSession | null,
+    opening: StartSession | null,
   ) {
     const adapter = adapterFor(ask.harness ?? host.harness);
     const wanted = ask.permissions ?? undefined;
@@ -2633,6 +2742,35 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         reason: `agent_profile for ${ask.role}: ${Arr.join(unreadable, "; ")}. Hold each value in a file of this Machine with mode 0600, then resume this Run`,
       });
     }
+    const profileEnv = yield* envValues(profile.env ?? {}, host.env.home);
+    const launchEnv: Record<string, string> = {};
+    if (adapter.id === "claude") {
+      launchEnv.HOME = host.env.home;
+      if (isString(host.env.raw.CLAUDE_CONFIG_DIR)) {
+        launchEnv.CLAUDE_CONFIG_DIR = host.env.raw.CLAUDE_CONFIG_DIR;
+      }
+    }
+    Object.assign(launchEnv, profileEnv);
+    if (adapter.id === "claude" && launchEnv.HOME === "") {
+      launchEnv.HOME = host.env.home;
+    }
+    const claudeDir = isString(profile.env?.CLAUDE_CONFIG_DIR ?? "")
+      ? (launchEnv.CLAUDE_CONFIG_DIR ?? `${launchEnv.HOME}/.claude`)
+      : undefined;
+    // WARNING: core gives a child its own HOME and CLAUDE_CONFIG_DIR, and Claude reads ~/.claude.json only when no CLAUDE_CONFIG_DIR is set.
+    const unsetClaudeDir =
+      adapter.id === "claude" && launchEnv.CLAUDE_CONFIG_DIR === undefined
+        ? ["/usr/bin/env", "-u", "CLAUDE_CONFIG_DIR"]
+        : [];
+    const conversation =
+      adapter.id === "claude" && opening?.resumed === true && isString(claudeDir)
+        ? yield* claudeConversation(
+            Str.startsWith("/")(claudeDir) ? claudeDir : `${ask.cwd}/${claudeDir}`,
+            opening.id,
+          )
+        : "written";
+    const session =
+      conversation === "absent" && opening !== null ? { id: opening.id, resumed: false } : opening;
     yield* ensureTrusted(ask.runId, adapter, ask.cwd);
     const persona = `${dirFor(ask.runId)}/${stemOf(ask)}.persona.md`;
     const personaBody = yield* personaOf(ask.persona ?? ask.role);
@@ -2785,6 +2923,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           .agentLaunch({
             name: agent,
             argv: [
+              ...unsetClaudeDir,
               adapter.kind,
               ...(opened?.lead ?? []),
               ...args,
@@ -2796,7 +2935,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               ...serverEnv,
               ...adapter.env,
               ...mcp.env,
-              ...(yield* envValues(profile.env ?? {}, host.env.home)),
+              ...launchEnv,
               ...owner,
             },
             labels,
@@ -2806,14 +2945,20 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               unsettled(ask, `${agent} did not start on core: ${herdrFailureReason(cause)}`),
             ),
           );
-        yield* log(ask.runId, `${agent}: ${adapter.id} in core terminal ${terminal}, ${started}`);
+        yield* log(
+          ask.runId,
+          `${agent}: ${adapter.id} in core terminal ${terminal}, ${started}${conversationNote(conversation, session?.id)}`,
+        );
         yield* setStarted(ask.runId, agent, encodeStarted(ask));
         const found = yield* entryFor(ask, agent, { paneId: terminal, workspaceId: null });
         if (found.entry === null) {
           return undefined;
         }
         yield* registerAgent(scopeFor(ask.cwd), found.entry, alive);
-        return rooted(found.entry.incarnation, yield* rootOf(host.herdr, terminal));
+        return {
+          incarnation: rooted(found.entry.incarnation, yield* rootOf(host.herdr, terminal)),
+          resumed: session?.resumed === true,
+        };
       }),
     );
   });
@@ -3061,7 +3206,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
                 { agents: listing.success, listedAt },
                 atLaunch ? pointer : null,
                 session,
-              ).pipe(Effect.flatMap((incarnation) => recorded(incarnation, chosen))),
+              ).pipe(Effect.flatMap((opened) => recorded(opened?.incarnation, chosen))),
             );
         if (atLaunch) {
           if (!replayed) {
@@ -3139,7 +3284,12 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           }
         }
         if (asked.refused) {
-          return yield* refusedWith(ask, `${agent} was not given its work (${asked.why})`, file);
+          return yield* refusedWith(
+            ask,
+            `${agent} was not given its work (${asked.why})`,
+            file,
+            asked.code === "unavailable",
+          );
         }
         if (!asked.sent) {
           return yield* unsettled(ask, `${agent} was not given its work (${asked.why})`);
@@ -3629,6 +3779,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             launched,
             `${launched.agent} was not asked to write ${launched.operation}.json again (${sent.why})`,
             file,
+            sent.code === "unavailable",
           );
         }
         return sent.sent;
@@ -3710,6 +3861,48 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       );
       return true;
     });
+
+  const carryOn = (launched: Launched, why: string, collection: number) =>
+    under(
+      Effect.gen(function* () {
+        const ref = `${stemOf(launched)}.carry-on-${collection}`;
+        const asked = yield* Clock.currentTimeMillis;
+        const sent = yield* deliver(launched, carryOnText(why, launched.output), {
+          kind: "repair",
+          ref,
+        });
+        yield* log(
+          launched.runId,
+          sent.sent
+            ? `${launched.agent}: its harness stopped its turn (${why}), so it was told to carry on`
+            : `${launched.agent}: its harness stopped its turn (${why}), and it could not be told to carry on (${sent.why})`,
+        );
+        if (!sent.sent) {
+          return { refused: sent.why };
+        }
+        const ledger =
+          launched.terminalId === undefined ? [] : yield* readLedger(launched.terminalId);
+        const ours = Arr.filter(
+          ledger,
+          (line) => "cause" in line && line.cause.kind === "repair" && line.cause.ref === ref,
+        );
+        const handedAt = new Map<string, number>();
+        let firstSent = yield* Clock.currentTimeMillis;
+        for (const line of ours) {
+          if (!("cause" in line)) {
+            continue;
+          }
+          if (line.state === "reserved") {
+            handedAt.set(line.id, epochMs(line.at));
+          } else if (SENT_STATES.has(line.state)) {
+            const handed =
+              line.handed_at === undefined ? handedAt.get(line.id) : epochMs(line.handed_at);
+            firstSent = Math.min(firstSent, handed ?? epochMs(line.at));
+          }
+        }
+        return { sentAt: firstSent, already: firstSent < asked };
+      }).pipe(Effect.catch((cause) => Effect.succeed({ refused: reason(cause) }))),
+    );
 
   const remind = (launched: Launched, ordinal: number) =>
     under(
@@ -3870,13 +4063,8 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         "";
       const asking = out && (yield* (yield* questionsOf(latest, run.questions))(null));
       const pointer = yield* fs.readFileString(sentPath(latest, "step")).pipe(Effect.option);
-      const told =
-        !out || asking || Option.isNone(pointer)
-          ? null
-          : had === null
-            ? pointer.value
-            : `${RESUMED}\n\n${pointer.value}`;
-      const atLaunch = told !== null && adapter.id === "opencode" && had === null;
+      const step = !out || asking || Option.isNone(pointer) ? null : pointer.value;
+      const atLaunch = step !== null && adapter.id === "opencode" && had === null;
       const ask: AgentAsk = {
         ...started,
         prompt: yield* fs
@@ -3894,12 +4082,15 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           : adapter.id === "pi" || adapter.id === "claude"
             ? { id: yield* (yield* SecureRandom.SecureRandom).uuidV4(), resumed: false }
             : null;
-      const incarnation = yield* Effect.uninterruptible(
-        start(ask, agent, listed, atLaunch ? told : null, session),
+      const opened = yield* Effect.uninterruptible(
+        start(ask, agent, listed, atLaunch ? step : null, session),
       );
+      const incarnation = opened?.incarnation;
       if (incarnation === undefined) {
         return [];
       }
+      const resumed = opened?.resumed === true;
+      const told = step === null || !resumed ? step : `${RESUMED}\n\n${step}`;
       if (atLaunch) {
         turnBegun.add(agent);
       }
@@ -3920,7 +4111,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       }
       yield* log(
         runId,
-        `${agent}: started again on core after core lost it, ${had === null ? "in a new session: none was recorded to resume" : `resuming its ${adapter.id} session ${had}`}`,
+        `${agent}: started again on core after core lost it, ${had === null ? "in a new session: none was recorded to resume" : resumed ? `resuming its ${adapter.id} session ${had}` : `in a new session under ${had}`}`,
       );
       if (told === null || atLaunch) {
         return [];
@@ -4552,18 +4743,27 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         if (queued?.result != null) {
           return queued.result;
         }
-        const launched = steerTarget(
-          yield* candidatesOf(options.runId),
-          queued ?? { to, operation, agent },
-          launchedAs,
-        );
+        const candidates = yield* candidatesOf(options.runId);
+        const launched = steerTarget(candidates, queued ?? { to, operation, agent }, launchedAs);
         if (launched === undefined) {
           const named = agent ?? operation ?? to;
+          const forName = named === undefined ? "" : ` for "${named}"`;
+          if (candidates.length === 0) {
+            return {
+              agent: "",
+              delivered: false,
+              detail: `${options.runId} has launched no agent${forName}`,
+              gone: true,
+            };
+          }
+          const agents = Arr.map(
+            Arr.dedupeWith(Arr.reverse(candidates), (a, b) => a.agent === b.agent),
+            (one) => `${one.agent} (${one.role})`,
+          );
           return {
             agent: "",
             delivered: false,
-            detail: `${options.runId} has launched no agent${named === undefined ? "" : ` for "${named}"`}`,
-            gone: true,
+            detail: `${options.runId} has no agent${forName}; its agents are ${Arr.join(Arr.reverse(agents), ", ")}`,
           };
         }
         const out = stepsGoingOut.get(launched.agent);
@@ -4580,7 +4780,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         const named =
           agent ??
           operation ??
-          (Rec.has<string, ReadonlyArray<string>>(ROLES, to ?? "") ? undefined : to);
+          (to === undefined || rolesFor(to, candidates) !== undefined ? undefined : to);
         const pinned =
           agent !== undefined ||
           (named !== undefined &&
@@ -4599,6 +4799,35 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         if (options.actor !== undefined && queued === undefined) {
           pending.actor = Struct.omit(actorOf(options.actor, options.request), ["requestId"]);
         }
+        const found = fallback ? yield* entryFor(launched, launched.agent, null) : null;
+        // WARNING: read after discovery, so a reconciliation made while the terminal was looked up is seen.
+        if (fallback) {
+          const about = Arr.filter(
+            yield* deliveriesOf(options.runId),
+            (one) => one.cause.kind === "steer" && one.cause.ref === options.request,
+          );
+          const taken = Option.getOrUndefined(Arr.findFirst(about, alreadySent));
+          if (taken !== undefined) {
+            const result = receipt(taken.agent, {
+              id: taken.id,
+              observed: taken.state === "acknowledged" ? "taken when it was first sent" : null,
+            });
+            yield* keepQueued(dirFor(options.runId), { ...pending, result }).pipe(Effect.orDie);
+            return result;
+          }
+          const open = Option.getOrUndefined(
+            Arr.findFirst(about, (one) => !Arr.contains(["failed", "superseded"], one.state)),
+          );
+          if (open !== undefined) {
+            yield* keepQueued(dirFor(options.runId), pending).pipe(Effect.orDie);
+            return {
+              agent: open.agent,
+              delivered: false,
+              queued: true,
+              detail: `${open.id} is ${open.state}; reconcile before resending`,
+            };
+          }
+        }
         // WARNING: held for humans and agents alike; a message landing mid-Check moves the tree it proves.
         const fence = yield* fenceOf(launched);
         if (fence !== null) {
@@ -4610,8 +4839,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             detail: heldBehind(fence),
           };
         }
-        if (fallback) {
-          const found = yield* entryFor(launched, launched.agent, null);
+        if (found !== null) {
           if (found.entry === null) {
             return {
               agent: launched.agent,
@@ -4633,30 +4861,6 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
                 "Queued durably; the host will deliver when this agent is idle, without answering its Run's choices.",
             };
           }
-          const previous = Option.getOrUndefined(
-            Arr.findFirst(
-              yield* deliveriesOf(options.runId),
-              (one) =>
-                one.cause.kind === "steer" &&
-                one.cause.ref === options.request &&
-                !Arr.contains(["failed", "superseded"], one.state),
-            ),
-          );
-          if (previous !== undefined) {
-            const result = SENT_STATES.has(previous.state)
-              ? receipt(previous.agent, {
-                  id: previous.id,
-                  observed:
-                    previous.state === "acknowledged" ? "taken when it was first sent" : null,
-                })
-              : {
-                  agent: previous.agent,
-                  delivered: false,
-                  detail: `${previous.id} is ${previous.state}; reconcile before resending`,
-                };
-            yield* keepQueued(dirFor(options.runId), { ...pending, result }).pipe(Effect.orDie);
-            return result;
-          }
         }
         const sent = yield* deliver(launched, pending.text, {
           kind: "steer",
@@ -4672,6 +4876,14 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             ? toldLine(launched.agent, pending.text)
             : `${launched.agent}: could not be told "${firstLine(pending.text)}" (${sent.why})`,
         );
+        if (sent.sent && fallback && "unconfirmed" in sent && sent.unconfirmed) {
+          return {
+            agent: launched.agent,
+            delivered: false,
+            queued: true,
+            detail: `${sent.id} was submitted but core could not confirm it; reconcile before resending`,
+          };
+        }
         if (sent.sent) {
           const result = receipt(launched.agent, sent);
           if (fallback) {
@@ -4901,12 +5113,32 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     launch: (ask, note) => launch(ask, false, note),
     revive,
     ranOut,
-    stopped: (launched, since) =>
+    stopped: (launched, since, skip) =>
       under(
         Effect.gen(function* () {
           const dir = yield* controlDir(host.env.stateDir, launched.agent);
-          return (yield* stoppedSince(dir, since ?? launched.at ?? 0))?.why ?? null;
+          const stop = yield* stoppedSince(dir, since ?? launched.at ?? 0, skip);
+          return stop === null ? null : { why: stop.why, at: stop.at };
         }).pipe(Effect.orDie),
+      ),
+    logsStops: (launched) =>
+      under(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          return yield* fs.exists(yield* controlDir(host.env.stateDir, launched.agent));
+        }).pipe(Effect.orElseSucceed(() => false)),
+      ),
+    carryOn,
+    turn: (launched) =>
+      under(
+        host.herdr.agentTurn(launched.agent).pipe(
+          Effect.map((now) => ({
+            working: now.status === "working",
+            turn: now.turn,
+            since: now.since,
+          })),
+          Effect.orElseSucceed(() => null),
+        ),
       ),
     retire,
     accepted,
@@ -5084,15 +5316,61 @@ const decodeStarted = Schema.decodeUnknownEffect(Schema.fromJsonString(StartedWi
 const RESUMED =
   "You were restarted after a stop, and this conversation was resumed. Carry on with your step from where you were; do not start it over.";
 
+// WARNING: Claude writes a --session-id conversation only on its first turn, and --resume of an unwritten one exits at once.
+const claudeConversation = Effect.fn("Agents.claudeConversation")(function* (
+  dir: string,
+  session: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const projects = yield* fs.readDirectory(`${dir}/projects`).pipe(Effect.result);
+  if (projects._tag === "Failure") {
+    return projects.failure.reason._tag === "NotFound" ? "absent" : "unknown";
+  }
+  for (const project of projects.success) {
+    const entry = yield* fs.stat(`${dir}/projects/${project}`).pipe(Effect.result);
+    if (entry._tag === "Success" && entry.success.type !== "Directory") {
+      continue;
+    }
+    const found = yield* fs.stat(`${dir}/projects/${project}/${session}.jsonl`).pipe(Effect.result);
+    if (found._tag === "Success" && found.success.type === "File") {
+      return "written";
+    }
+    if (found._tag === "Failure" && found.failure.reason._tag !== "NotFound") {
+      return "unknown";
+    }
+  }
+  return "absent";
+});
+
+const claudeDirOf = (
+  profile: RoleProfile,
+  env: { raw: Readonly<Record<string, string | undefined>>; home: string },
+) => {
+  const home = profile.env?.HOME ?? env.home;
+  return (
+    profile.env?.CLAUDE_CONFIG_DIR ??
+    env.raw.CLAUDE_CONFIG_DIR ??
+    (isString(home) ? `${home}/.claude` : home)
+  );
+};
+const conversationNote = (conversation: "written" | "absent" | "unknown", session?: string) =>
+  conversation === "absent"
+    ? `, in a new conversation: Claude had no conversation to resume under ${session}`
+    : conversation === "unknown"
+      ? `, resuming ${session}: whether Claude wrote its conversation could not be read`
+      : "";
+
 const firstLine = (text: string) => Str.split(text, "\n")[0] ?? "";
 
 const refusedWith = (
   about: { readonly runId: string; readonly operation: string },
   what: string,
   file: string,
+  notReady = false,
 ) =>
   new AgentParked({
     operation: about.operation,
+    ...(notReady && { cause: "agent-not-ready" as const }),
     reason: `${what}. It is alive and what it was to be told is in ${file}; \`collie run resume ${about.runId}\` hands that to it.`,
   });
 
@@ -5218,6 +5496,16 @@ const REPAIRS = 3;
 
 const reminderText: (output: string) => string = (output) =>
   `${REMINDER_OPENING} A chat message is not the Output: write ${output}, the JSON the contract described and nothing else.\nOUTPUT_PATH: ${output}`;
+
+interface StopWatch {
+  readonly collection: number;
+  at: number;
+  skip: number;
+  held: boolean;
+}
+
+const carryOnText: (why: string, output: string) => string = (why, output) =>
+  `Your turn ended on an error your harness does not retry: "${why}". Carry on with your task from where it stopped, and write ${output} when it is done.\nOUTPUT_PATH: ${output}`;
 
 // WARNING: the Output goes back to the same agent, which still holds the work; restarting would throw a whole round away over a write.
 export const repairText: (output: string, problem: string) => string = (output, problem) =>

@@ -309,7 +309,8 @@ pane cannot take it yet, so it is tried again under the same id), `submitted` (s
 separate facts, and whether the work then went where it was told is the drift judgement's.
 A `deliver` with no mode is `now`. One that names no agent reaches **the agent at work**:
 the agent whose step is active, else the Run's builder (its implementer); `to` names a role
-— `builder`, `reviewer`, `planner` — or an agent instead.
+— `builder`, `reviewer`, `planner`, or any role a launch records — or an agent instead, and
+one that reaches nobody is refused with the Run's agents and their roles.
 A Delivery from an agent carries its sender line before the unchanged words: its agent,
 Run and Machine, and the tool and CLI address to answer. One carrying a human's words says
 so on that line: the human, the door and the time; chat's names the human's own message
@@ -454,9 +455,8 @@ Runs worked on: each branch one was placed on, other than the default branch, an
 merge request one opened or was given — read from their records, never from the checkout
 the Task was rooted at. A Run started fresh is a new Task, unless it is about that work —
 the merge request its diff target names is one of a Task's, whatever state that Task is
-in, or the branch it is placed on or its diff target names is one of an open Task's, one
-not yet closed, until an hour after it is **Finished** — and then it is the Task's that
-had it first. A Task is Collie's record and a `task` label on its agents' terminals:
+in, or the branch it is placed on or its diff target names is one of a Task's, archived
+or not — and then it is the Task's that had it first, which is Live again. A Task is Collie's record and a `task` label on its agents' terminals:
 naming or renaming it writes only the record. Joining is membership, not **Lineage**: a Run that joins has no parent. Anything
 else joins a Task only by an explicit **Continue task**. A child Run is its parent's
 Task's, unless it was started as work of its own (`ownTask`): then it is placed as a fresh
@@ -464,7 +464,7 @@ start is, and is still its parent's child (ADR-draft-a-tasks-work-is-what-its-ru
 
 **Task workspace** — A historical Herdr workspace id that older Task records may retain.
 Collie creates, focuses and closes no external workspace. An hour after a Task is
-**Finished**, Cleanup closes its record. A Task's label is inferred at creation —
+**Finished**, Cleanup may remove the checkouts it made. A Task's label is inferred at creation —
 `<Project or theme> | <what this work is>` — and is display only: it never decides
 membership, and a label a human changed is never overwritten. File and branch isolation
 belong to the Worktree.
@@ -518,8 +518,12 @@ reminder held behind an earlier delivery nobody can settle; it rechecks and neve
 **Quiet** within the stop's wait: it rechecks that nothing it left is still running, and never
 starts a Heal. `hand-over-stale` is a **Hand-over** whose checkout moved again after it was
 rebuilt: it rechecks that the head and plan revision hold still between two readings, and never
-starts a Heal. `no-progress` is a **Slice** stopped by **No progress**: it needs you and never
-starts a Heal. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
+starts a Heal. `remote-unavailable` is a fetch of the default branch that origin refused while
+integrating: it rechecks that origin lists that branch again, since the forge's API can answer
+while git over SSH is refused. `no-progress` is a **Slice** stopped by **No progress**: it needs you and never
+starts a Heal. `agent-not-ready` is a step or repair delivery core kept refusing as still
+starting past its patience window: it rechecks that core lists its agents, the resume sends the
+same delivery again, and it never starts a Heal. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
 
 **Recovery** — What the host does about a park, without being asked: an **Output reminder**
 to an agent whose turn ended without writing its Output, and a resume once a recheck shows the
@@ -619,8 +623,16 @@ read this one derivation ([ADR-draft-a-task-lands-when-what-it-owes-is-settled](
 is **Finished**, the board's last section, as long as none of its Runs is still going,
 asking or stalled and none of its agents is working. Finished is what **Cleanup** waits
 for before it closes anything of a Task, and a checkout any Task still owes something on
-is kept whatever a Run's line says. Only a landed Task folds into History a day after
-it ends; one that still owes a merge request stays on the board however old it is.
+is kept whatever a Run's line says. Only a landed Task is archived a day after it ends;
+one that still owes a merge request stays on the board however old it is.
+
+**Host** — The one process that holds a Machine's Runs and answers every front door on it. As proposed, it does work only when a front door asks or a fact it is told of moves, and publishes what changed; only its syncers keep a clock, for an outside world that cannot tell it (ADR-draft-the-host-works-only-when-asked-or-told). CLI, board and chat all reach it over the same local RPC, and closing any of them leaves its work running. It owns the directory under `host.lock`, keeps its Runs in SQLite until **Cleanup** forgets them, and on restart hands every accepted Run back to the engine, so completed work is reused rather than repeated. A check it runs ends with it, unless a build at least its own replaces it and the host that starts adopts it; a newer build does that whatever installation it is from, while at the host's own build only a client of its own installation does, and a check the host does not supervise, such as a measurement's, still ends. Whatever stops a host ends its checks' processes first: a stop signal, a lost lock or directory, and a crash. Only such a replacement hands them over before its lock goes, and only the host of the build the handover names adopts each one. A host that starts ends any check a previous host left running before it hands Runs back, so the check runs once more and never twice at once (ADR-draft-a-check-ends-with-the-host-that-runs-it). A client older than the host is refused, naming the build the host runs and, when the host does not answer, the one it recorded, and never restarts it — as is one whose build it cannot name, since a successor takes the lock before it records its build; a newer one of the same installation replaces it. `HostRpcs` is for a client of the host's own build (ADR-0015); `FrontDoorRpcs` serves any build (ADR-0038).
+
+**Live Task** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): a Task that is not archived: every Task on the board, in any section. The host holds its Runs and keeps its card current. Not a section: Needs you, Waiting on you, Working and Finished are all Live.
+
+**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, a new Run on its branch or merge request, or its merge request reopening makes it Live again. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
+
+**History** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): the Runs of archived Tasks. Kept a year, read on request, and never held, swept or derived by the host.
 
 **Merge watch** — The host's forge syncer: its round asks each merge request's own forge what
 became of it, every minute for one on a card and every 5 minutes for the rest, and at once
@@ -1008,8 +1020,6 @@ minutes (it keeps waiting and sends the work once the compaction ends):
 `docs/using.md`.
 
 **Notification** — The only channel from an unattended Run to the person who started it, so what is not worth interrupting for is not sent at all. One title shape — `<repo> · <slug> <what happened>` — one taxonomy in `src/notify.ts`, once per `(run, kind, step)`, and never a reason for a Run to fail. Shown by each Desktop connected to the Run's host, and dropped where none is.
-
-**Host** — The one background process that runs work for a state directory. CLI, board and chat all reach it over the same local RPC, and closing any of them leaves its work running. It owns the directory under `host.lock`, keeps its Runs in SQLite until **Cleanup** forgets them, and on restart hands every accepted Run back to the engine, so completed work is reused rather than repeated. A check it runs ends with it, unless a build at least its own replaces it and the host that starts adopts it; a newer build does that whatever installation it is from, while at the host's own build only a client of its own installation does, and a check the host does not supervise, such as a measurement's, still ends. Whatever stops a host ends its checks' processes first: a stop signal, a lost lock or directory, and a crash. Only such a replacement hands them over before its lock goes, and only the host of the build the handover names adopts each one. A host that starts ends any check a previous host left running before it hands Runs back, so the check runs once more and never twice at once (ADR-draft-a-check-ends-with-the-host-that-runs-it). A client older than the host is refused, naming the build the host runs and, when the host does not answer, the one it recorded, and never restarts it — as is one whose build it cannot name, since a successor takes the lock before it records its build; a newer one of the same installation replaces it. `HostRpcs` is for a client of the host's own build (ADR-0015); `FrontDoorRpcs` serves any build (ADR-0038).
 
 **Schedule** — A start saved with when to make it: a name, a cron expression read in a
 time zone, and the start as an agent's start gives one — the Workflow, every Input, the

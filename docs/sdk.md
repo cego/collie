@@ -367,7 +367,7 @@ const verdict =
   went with the stop again on the work.
 - **A busy agent is waited out, then parked.** Where core answers that the agent
   cannot take a prompt yet (`agent_blocked`: a dialog is up, or a question it asked is open
-  on its Run), the prompt and its repair are
+  on its Run; `unavailable`: its terminal is still starting), the prompt and its repair are
   tried again, under the same delivery, for up to ten minutes. Past that the Run is
   `suspended` rather than failed, `run show` says what held and for how long, and
   `collie run resume` hands the same prompt to the same agent.
@@ -394,6 +394,17 @@ const verdict =
   has an open Decision, a Hold or a Stop; once those clear, an agent still idle without its
   Output is. The Output is never taken from the agent's chat. The idle budget stays the
   backstop for an agent whose turn's end core cannot report.
+- **A turn its harness ends on an error it will not retry is told once to carry on.** When
+  the harness reports that it stopped the turn (a content-filter refusal, an expired login, an
+  API error it gives up on), Collie sends the agent one carry-on naming that error, and keeps
+  collecting. Only a stop logged once core was handed the carry-on attempt it took, even before core answers, parks the Run as `output-absent`, quoting the
+  harness; a carry-on that cannot be delivered parks it at once. A turn that ended on such a
+  stop gets no Output reminder once the stop is logged, including while its carry-on waits to
+  be sent; a stop the harness logs more than three polls after core shows the turn idle can
+  come after one reminder, and still gets its carry-on. The park clears
+  by itself when the agent starts a new turn, which core shows as `working` on a turn past
+  the one that stopped, and a further stop parks it again. A restart sends no second carry-on for the
+  same collection, however the harness's log has changed since.
 - **`cwd` is where the host placed the Run** unless you name another checkout.
 - **`role`** defaults to the operation's name. The role is injected as a persona, and where
   `personas/<role>.md` exists in the project, on this machine or in the installation, that
@@ -844,8 +855,9 @@ For `uses`, write the branch that skips the service work and continues without i
 Declarations don't rewrite your workflow body. `host.linear` is removed; migrate callers
 to this reading and replace `reachable` checks with `state === "ok"`.
 
-`host.mr({ cwd, target?, source? })` is whether a merge request can be opened from here and
-what it would carry, on the checkout's own forge (or the target's, where it names one):
+`host.mr({ cwd, target?, source?, onto?, branch? })` is whether a merge request can be opened from here and
+what it would carry, on the checkout's own forge (or the target's, where it names one), for
+`branch` or else the branch the checkout is on:
 the assignee — `<forge>.assignee` from the user's config, else that forge's login — the
 repository's own template, the issues the branch answers. `forge` is `GitLab` or `GitHub`
 and `noun` is `merge request` or `pull request`; `provider` is `gitlab` or `github`, and
@@ -874,7 +886,9 @@ It answers with an `Integration` (`IntegrationSchema` journals it):
 - `waiting`: the checkout had uncommitted changes, untracked files among them, and was left
   alone.
 - `unavailable`: nothing was merged, with the `reason`: no default branch, a fetch that
-  failed, one that cannot be read, or a merge git refused without a conflict.
+  failed, one that cannot be read, or a merge git refused without a conflict. A fetch that
+  failed also carries `cause: "remote-unavailable"`, the **Park cause** to park it under so
+  the host rechecks origin and resumes the Run once it answers.
 
 `ref` and `sha` are what the branch is measured against from then on, so a reviewer's diff
 is `<sha>...HEAD`. Each merge is recorded in the Run log as `integrated <branch>@<sha>`.
@@ -1967,7 +1981,8 @@ None of it is yours to implement, but it decides where your workflow can be inte
   keeps its own tab. When the Run resumes, work whose agent has gone and whose Output never
   came is given to a new one with the same prompt. Steering — `run steer`, and `Agents.steer`
   from a module — says something to a live agent through the one sender: `to` names a role
-  (`builder`, `reviewer`, `planner`) or an agent, and with none it reaches the agent whose
+  (`builder`, `reviewer`, `planner`, or any role a launch records) or an agent, a refusal
+  lists the Run's agents, and with none it reaches the agent whose
   step is active, else the builder. It answers whether it was delivered, and with `observed`
   and `how`, whether the agent was seen to take it;
   `handOffWork` does the same from a workflow to the live agent in a role of a Run this one

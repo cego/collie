@@ -441,17 +441,21 @@ const runList = Command.make(
   "list",
   {
     status: Flag.String("status").pipe(
-      Flag.withDescription(`Only Runs in this state, repeatable: ${Arr.join(LIST_STATES, ", ")}`),
+      Flag.withDescription(
+        `Only Runs in this state, repeatable: ${Arr.join(LIST_STATES, ", ")}; a finished state reads History`,
+      ),
       Flag.atLeast(0),
+    ),
+    all: Flag.Boolean("all").pipe(
+      Flag.withDescription("History too, newest first, not only the Runs of Live Tasks"),
+      Flag.withDefault(false),
     ),
     limit: Flag.String("limit").pipe(
       Flag.withDescription(`At most this many Runs, newest first; ${DEFAULT_LIMIT} by default`),
       Flag.optional,
     ),
     fields: Flag.String("fields").pipe(
-      Flag.withDescription(
-        "summary (the default) or full, each Run's whole view; full with no --limit is every Run",
-      ),
+      Flag.withDescription("summary (the default) or full, each Run's whole view"),
       Flag.optional,
     ),
     after: Flag.String("after").pipe(
@@ -475,6 +479,7 @@ const runList = Command.make(
           const read = listAsked(
             {
               status: flags.status,
+              all: flags.all,
               limit: Option.getOrNull(flags.limit),
               fields: Option.getOrNull(flags.fields),
               after: Option.getOrNull(flags.after),
@@ -526,7 +531,7 @@ const runList = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "List Runs in the selected workspace, or everywhere without one: a page of summaries, newest first",
+    "List the Runs of Live Tasks in the selected workspace, or everywhere without one: a page of summaries, newest first",
   ),
 );
 
@@ -1445,7 +1450,7 @@ const runSteer = Command.make(
     ),
     to: Flag.String("to").pipe(
       Flag.withDescription(
-        "builder, reviewer, planner or an agent's name; by default the agent whose step is active, else the builder",
+        "builder, reviewer, planner, any role a launch records, or an agent's name; by default the agent whose step is active, else the builder; one that reaches nobody is refused with the Run's agents and their roles",
       ),
       Flag.optional,
     ),
@@ -1522,34 +1527,64 @@ const runPublish = Command.make(
     requestId: requestIdFlag,
   },
   ({ runId, title, file, onto, pushOnly, skipCi, requestId }) =>
-    runMutationCommand(
-      {
-        operation: "run-publish",
-        run: runId,
-        args: {
-          runId,
-          title,
-          file,
-          onto: Option.getOrNull(onto),
-          pushOnly,
-          skipCi,
-        },
-      },
-      requestId,
-      (env, request) =>
-        Effect.flatMap(cliDoor(env), (door) =>
-          publishRun(env, {
-            door,
-            runId,
-            title,
-            file,
-            onto: Option.getOrUndefined(onto),
-            pushOnly,
-            skipCi,
-            request,
-          }),
-        ),
-    ),
+    Effect.gen(function* () {
+      const global = yield* root;
+      yield* attempt(
+        Effect.gen(function* () {
+          const resolved = yield* context(global, false);
+          if (resolved._tag === "ContextFailure") {
+            return resolved.result;
+          }
+          const env = resolved.env;
+          const door = yield* cliDoor(env);
+          const id = yield* requested(requestId);
+          // WARNING: the commit it pushes is part of the request, so a reused id never replays an earlier push.
+          const read = yield* asksRun(env, runId, (client) => client.runHead({ runId }), door);
+          if (!read.ok) {
+            return withRequestId(read, id);
+          }
+          const pin = read.value;
+          if (pin === null) {
+            return withRequestId(
+              err("operation_failed", `The commit ${runId}'s checkout is at could not be read.`),
+              id,
+            );
+          }
+          return yield* mutation(
+            env,
+            {
+              operation: "run-publish",
+              run: runId,
+              args: {
+                runId,
+                title,
+                file,
+                onto: Option.getOrNull(onto),
+                pushOnly,
+                skipCi,
+                head: pin.head,
+                branch: pin.branch,
+              },
+            },
+            Option.some(id),
+            (request) =>
+              publishRun(env, {
+                door,
+                runId,
+                title,
+                file,
+                onto: Option.getOrUndefined(onto),
+                pushOnly,
+                skipCi,
+                head: pin.head,
+                branch: pin.branch,
+                request,
+              }),
+          );
+        }),
+        global.json,
+      );
+    }),
 ).pipe(
   Command.withDescription(
     "Check public text, push the branch, and open or update its merge request",
@@ -1601,7 +1636,10 @@ const holdTask = Effect.fn("run.holdTask")(function* (
   if (task === null) {
     return err("task_not_found", `Task "${id}" was not found.`, { task: id });
   }
-  const runs = Arr.filter((yield* runViews(env, task.id)).runs, (view) => !isSettled(view));
+  const runs = Arr.filter(
+    (yield* runViews(env, { _tag: "task", task: task.id })).runs,
+    (view) => !isSettled(view),
+  );
   const held: Array<string> = [];
   const door = yield* cliDoor(env);
   for (const view of runs) {

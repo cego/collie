@@ -199,7 +199,7 @@ test("a value the field's schema will not take names the field, and starts nothi
       expect(refused._tag).toBe("HostRefused");
       expect(refused.reason).toStartWith("invalid_input:");
       expect(refused.reason).toContain("count");
-      expect(yield* client.runs({ task: null }).pipe(Effect.orDie)).toEqual([]);
+      expect(yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).toEqual([]);
       yield* stopHost(world.state);
     }),
   ));
@@ -254,7 +254,7 @@ test("an input the module does not declare is refused rather than passed through
         .pipe(Effect.flip, Effect.orDie);
 
       expect(refused.reason).toContain("nope");
-      expect(yield* client.runs({ task: null }).pipe(Effect.orDie)).toEqual([]);
+      expect(yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).toEqual([]);
       yield* stopHost(world.state);
     }),
   ));
@@ -322,7 +322,7 @@ test("an outcome the module fixes cannot be asked for as something else", () =>
         .pipe(Effect.flip, Effect.orDie);
 
       expect(refused.reason).toContain("feature");
-      expect(yield* client.runs({ task: null }).pipe(Effect.orDie)).toEqual([]);
+      expect(yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).toEqual([]);
       yield* stopHost(world.state);
     }),
   ));
@@ -388,7 +388,7 @@ test("the command line settles typed values", () =>
       expect(bad.exit).toBe(2);
       expect(bad.envelope.error?.code).toBe("invalid_input");
       expect(bad.envelope.error?.message).toContain("count");
-      expect((yield* runViews(env, null)).runs).toEqual([]);
+      expect((yield* runViews(env, { _tag: "live" })).runs).toEqual([]);
 
       const started = yield* collie(world, [
         "run",
@@ -407,7 +407,7 @@ test("the command line settles typed values", () =>
       ]);
       expect(started.exit).toBe(0);
 
-      const listed = (yield* runViews(env, null)).runs;
+      const listed = (yield* runViews(env, { _tag: "live" })).runs;
       expect(Arr.map(listed, (run) => run.input.count)).toEqual([2]);
       expect(Arr.every(listed, (run) => run.workflow === "typed")).toBe(true);
       yield* stopHost(world.state);
@@ -422,7 +422,7 @@ test("an input the module needs and nobody gave comes back as the question to an
       expect(asked.exit).toBe(2);
       expect(asked.envelope.error?.code).toBe("needs_input");
       expect(asked.envelope.error?.message).toContain("count");
-      expect((yield* runViews(yield* currentEnv, null)).runs).toEqual([]);
+      expect((yield* runViews(yield* currentEnv, { _tag: "live" })).runs).toEqual([]);
       yield* stopHost(world.state);
     }),
   ));

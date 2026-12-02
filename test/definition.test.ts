@@ -140,7 +140,7 @@ test("a child inherits the agent its parent prefers, and a preference no harness
           () => client.run({ runId: parent.runId }),
           (view) => view?.status.status === "complete",
         ).pipe(Effect.orDie);
-        const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+        const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
         const child = Option.getOrUndefined(
           Arr.findFirst(runs, (one) => one.parent === parent.runId),
         );
@@ -184,7 +184,7 @@ test("the command line starts a Run on the agent it is asked for, and refuses on
         ]);
         expect(started.exit).toBe(0);
         const client = yield* connect(world.state).pipe(Effect.orDie);
-        const [run] = yield* client.runs({ task: null }).pipe(Effect.orDie);
+        const [run] = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
         expect(run?.options).toMatchObject({ harness: "codex", model: "gpt-5" });
 
         const refused = yield* collie(world, ["run", "start", "quiet", "--model", "gpt-5"]);

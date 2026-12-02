@@ -424,7 +424,6 @@ test("a pre-feature database still opens its Run, keeps its Tasks and acts on th
             label: "Plain | Older record",
             cwd: world.project,
             created_at: "2026-01-01T00:00:00.000Z",
-            closed_at: "2026-01-02T00:00:00.000Z",
           }),
           task,
         ]);

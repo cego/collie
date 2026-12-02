@@ -1,5 +1,6 @@
 import { Effect } from "effect";
 import { LANDED_STATES } from "./board-model";
+import { CardRows } from "./card-rows";
 import { STOP } from "./controls";
 import type { RegistryApi } from "./engine";
 import { mrOf, readMrStates } from "./merges";
@@ -24,7 +25,11 @@ export const takeUp = (
         : yield* readMrStates(opts.stateDir).pipe(Effect.orElseSucceed(() => new Map()));
     const state = id === null ? undefined : states.get(id);
     if (state === undefined || !LANDED_STATES.has(state)) {
-      return yield* opts.registry.resume(runId, recoveryPark, healing);
+      const resumed = yield* opts.registry.resume(runId, recoveryPark, healing);
+      if (resumed.applied) {
+        yield* CardRows.use((rows) => rows.revive([view?.task ?? runId]));
+      }
+      return resumed;
     }
     return {
       runId,

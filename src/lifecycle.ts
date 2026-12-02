@@ -4,8 +4,15 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { awaitingLine } from "./awaiting";
-import { cursorToken, newerFirst, pageToken, restarted } from "./run-list";
-import type { RunListAsked } from "./run-list";
+import {
+  DEFAULT_LIMIT,
+  cursorToken,
+  firstFound,
+  newerFirst,
+  pageToken,
+  restarted,
+} from "./run-list";
+import type { Position, RunListAsked, RunSummary, RunsAsked } from "./run-list";
 import { redactedField, withNotice } from "./redact";
 import type { SettingValue } from "./settings";
 import { reportOf, resultText } from "./report";
@@ -673,12 +680,12 @@ export const treeOf: (view: RunView) => string = (view) => view.cwd;
 // WARNING: A host that will not start costs the caller those Runs, never the whole listing.
 export const runViews: (
   env: PluginEnv,
-  task: string | null,
-) => Effect.Effect<RunListing, never, Client> = (env, task) =>
+  asked: RunsAsked,
+) => Effect.Effect<RunListing, never, Client> = (env, asked) =>
   anyRuns(env).pipe(
     Effect.flatMap((any) =>
       any || env.machine !== undefined
-        ? asks(env, (client) => client.runs({ task })).pipe(
+        ? asks(env, (client) => client.runs(asked)).pipe(
             Effect.map((answered) =>
               answered.ok
                 ? { runs: answered.value, unreadable: null }
@@ -686,6 +693,66 @@ export const runViews: (
             ),
           )
         : Effect.succeed({ runs: [], unreadable: null }),
+    ),
+  );
+
+export const succeededRunDirs = <E, R>(
+  env: PluginEnv,
+  wanted: (dir: string) => Effect.Effect<boolean, E, R>,
+  count: number,
+) =>
+  anyRuns(env).pipe(
+    Effect.flatMap((any) =>
+      any || env.machine !== undefined
+        ? firstFound(
+            (after) =>
+              asks(env, (client) =>
+                client.runPage({
+                  task: null,
+                  all: false,
+                  states: ["succeeded"],
+                  limit: DEFAULT_LIMIT,
+                  full: false,
+                  after,
+                  since: null,
+                }),
+              ).pipe(Effect.map((answered) => (answered.ok ? answered.value : null))),
+            (run) => wanted(runDir(env.stateDir, run)),
+            count,
+          )
+        : Effect.succeed([]),
+    ),
+    Effect.map(Arr.map((run) => runDir(env.stateDir, run))),
+  );
+
+const historySince = (env: PluginEnv, since: string | null) =>
+  asks(env, (client) =>
+    Effect.gen(function* () {
+      const read: Array<RunView> = [];
+      let after: Position | null = null;
+      for (;;) {
+        const page: typeof RunPageAnswer.Type = yield* client.runPage({
+          task: null,
+          all: true,
+          states: [],
+          limit: DEFAULT_LIMIT,
+          full: true,
+          after,
+          since: null,
+        });
+        read.push(...(page.views ?? []));
+        const last: RunSummary | undefined = page.runs.at(-1);
+        if (page.omitted === 0 || last === undefined || (since !== null && last.created < since)) {
+          return read;
+        }
+        after = { created: last.created, runId: last.runId };
+      }
+    }),
+  ).pipe(
+    Effect.map((answered) =>
+      answered.ok
+        ? { runs: answered.value, unreadable: null }
+        : { runs: [], unreadable: answered.error.message },
     ),
   );
 
@@ -697,6 +764,7 @@ export const flockRunPage = Effect.fn("Lifecycle.flockRunPage")(function* (
   const here = env.machine ?? machineName();
   const pageAsked = (machine: string) => ({
     task: machine === here ? asked.task : null,
+    all: asked.all,
     states: asked.states,
     limit: asked.limit,
     full: asked.full,
@@ -766,6 +834,7 @@ export const flockRunPage = Effect.fn("Lifecycle.flockRunPage")(function* (
       ? null
       : pageToken({
           task: asked.task,
+          all: asked.all,
           states: asked.states,
           limit: asked.limit,
           full: asked.full,
@@ -1042,6 +1111,8 @@ export const publishRun = (
     readonly onto?: string | undefined;
     readonly pushOnly?: boolean | undefined;
     readonly skipCi?: boolean | undefined;
+    readonly head: string;
+    readonly branch: string;
     readonly request: string;
   },
 ) =>
@@ -1056,6 +1127,8 @@ export const publishRun = (
         onto: options.onto,
         pushOnly: options.pushOnly,
         skipCi: options.skipCi,
+        head: options.head,
+        branch: options.branch,
         request: options.request,
       }),
     options.door,
@@ -2139,7 +2212,7 @@ export const usageFor = Effect.fn("Usage.for")(function* (
   if (!own.ok) {
     return own;
   }
-  const views = (yield* runViews(env, null)).runs;
+  const views = (yield* runViews(env, { _tag: "descendants", run: runId })).runs;
   const children = yield* Effect.forEach(descendantsOf(views, runId), (child) =>
     read(child).pipe(
       Effect.map((got) => ({
@@ -2156,7 +2229,7 @@ export const usageFor = Effect.fn("Usage.for")(function* (
 
 // WARNING: a Run whose metrics cannot be read fails the report; one with unreadable records is measured without them.
 export const reportFor = Effect.fn("Report.for")(function* (env: PluginEnv, since: string | null) {
-  const hosted = yield* runViews(env, null);
+  const hosted = yield* historySince(env, since);
   const metrics = new Map<string, Metrics>();
   const recorded = new Map<string, Recorded>();
   for (const view of hosted.runs) {

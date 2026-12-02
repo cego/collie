@@ -53,7 +53,7 @@ const refusal = (client: HostClient, runId: string, offer: string, request: stri
 
 const shipsRuns = (client: HostClient) =>
   client
-    .runs({ task: null })
+    .runs({ _tag: "live" })
     .pipe(Effect.map((rows) => Arr.filter(rows, (row) => row.workflow === "ships")));
 
 test("a second Ship of a finished delivery is refused while the first is going, naming it, and starts nothing", () =>
@@ -311,7 +311,7 @@ test("a delivery whose merge request the forge reads merged refuses Ship and Sta
         ]);
         expect(yield* refusal(client, runId, "ship", "ship-1")).toContain(merged);
         expect(yield* refusal(client, runId, "stage", "stage-1")).toContain(merged);
-        expect(yield* client.runs({ task: null })).toHaveLength(1);
+        expect(yield* client.runs({ _tag: "live" })).toHaveLength(1);
       }),
     MODULES,
   ));

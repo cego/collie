@@ -190,32 +190,37 @@ JSON includes `machines`, naming any peer that was away. A selected Task narrows
 to that Task; peer Runs stay visible. `--machine` lists only that Machine. See
 [Tasks](#tasks).
 
-It answers one bounded page: the 50 newest Runs, each as a summary. A summary is the
+It answers one bounded page: the 50 newest Runs of Live Tasks, each as a summary. A Task
+folded into History is left out unless the listing asks for History. A summary is the
 board's facts about the Run: `runId`, `machine`, `workflow`, `task`, `state`, `created`,
 `updated` (when its card last changed), `park` (the park cause, or null), `blocker` (the
 question it asks, or why it is parked or failed), `agent` (its agent on the board),
 `branch`, `head`, and `next` (what it waits for next: an answer, CI, a timer). The flags:
 
+- `--all`: History too. The host reads Runs newest first by when each was admitted, a
+  page at a time, so a Run admitted while you page does not move the next page.
 - `--status <state>`, repeatable: `live`, `parked`, `needs-you`, `succeeded`, `failed` or
-  `stopped`.
-- `--limit <n>`: at most this many Runs; 50 by default.
+  `stopped`. A finished state (`succeeded`, `failed` or `stopped`) reads History, as
+  `--all` does.
+- `--limit <n>`: at most this many Runs, from 1 to 500; 50 by default.
 - `--fields summary|full`: `full` gives each Run's whole view, as `run show` reads it.
 - `--after <next>`: the page after the one that gave `next`, under the same filters. It
   takes no other flag.
 - `--since <cursor>`: only the Runs changed after the answer that gave `cursor`.
 
 Every answer carries `complete` (true only when nothing was left out and no Machine was
-away), `omitted` (how many matching Runs it left out), `next` (the token for `--after`, or
+away), `omitted` (how many matching Runs it left out; a page read from History is not
+counted, so there `omitted` is 1 while another page follows), `next` (the token for `--after`, or
 null on the last page) and `cursor` (the token for a later `--since`). A `cursor` given to
 `--after`, or a `next` given to `--since`, is refused with `invalid_input` naming the right
 flag. Each token carries its host's start, so one given before that host started again is
 refused with `stale_cursor`: list again from the first page or a fresh `cursor`. The text
 output ends with how many were left out and the command that continues.
 
-The whole listing of every Run, as `run list` gave it before it was bounded, is
-`collie --json run list --fields full`: `full` with no `--limit` returns every Run. Chat
-lists the same page with `collie_run` and `"list": true`, taking the same filters as
-`status`, `limit`, `fields`, `after` and `since`.
+No call answers every Run at once: `--fields full` is bounded by `--limit` like a summary,
+so read History by following `next` with `--all`. Chat lists the same page with
+`collie_run` and `"list": true`, taking the same filters as `all`, `status`, `limit`,
+`fields`, `after` and `since`.
 
 ## Discover what is available
 
@@ -524,8 +529,9 @@ collie --json run steer <run-id> "check the migration too" [--to builder] [--req
 - **`run steer` says something to the Run's agent** through the one sender, with the same
   incarnation and harness-capability checks as every other delivery. With no `--to`, it
   goes to the agent whose step is active, else the builder; `--to builder|reviewer|planner`
-  names a role and `--to <agent>` an agent, and `--operation` still names one by its
-  operation ([steering](steering.md#who-a-steer-reaches-and-what-it-says-came-of-it)). It
+  or any role a launch records, such as `implementer`, names a role and `--to <agent>` an
+  agent, and `--operation` still names one by its operation; one that reaches nobody is
+  refused with the Run's agents and their roles ([steering](steering.md#who-a-steer-reaches-and-what-it-says-came-of-it)). It
   tells you whether the agent was seen to take it: `Delivered to <agent> (observed: <how>).`,
   or `Sent to <agent>, not observed.` with how to go to its pane, and `data.observed` and
   `data.how` say the same. An unproven `now` mode keeps the message durably until the agent
@@ -1119,10 +1125,13 @@ Delivery reconciliation remains explicit: `not-sent` permits one resend, while `
 for Output. An unresolved delivery stays uncertain.
 
 A park whose cause rechecks can resume automatically. The host checks for the named CI job
-at the parked head, an answering forge, core listing its agents as a launch asks it to, a
+at the parked head, an answering forge, origin listing the default branch (`git ls-remote
+--exit-code`) after a fetch it refused while integrating, core listing its agents as a launch asks it to, a
 clean Collie checkout, a delivery that has settled, or, for `predecessor-not-quiet`, that
 nothing the agent a Fallback replaces left is still running, or, for `hand-over-stale`, that
-the checkout's head and plan revision held still since they were last read. `delivery-unsettled` is set when an
+the checkout's head and plan revision held still since they were last read, or, for
+`agent-not-ready`, that core lists its agents again; its resume sends the same delivery under
+the same id, which is the real probe, since only a send shows a terminal still starting. `delivery-unsettled` is set when an
 Output reminder is held behind an earlier copy of itself whose fate nobody knows: the host
 first settles that copy as sent where the agent's own submit record shows it landed, and
 checks once more after a poll, and only then parks. It never gets a Heal. Rechecks start
@@ -1169,9 +1178,9 @@ at a time on a Machine and none while it is Short of memory. No Heal starts for 
 a Decision, Hold or Stop, for a cause only a person can act on (`checkout-dirty-human`,
 `login-missing`, `branch-force-pushed`), for a park of a Heal, or with
 `collie settings set recovery.heal false`: those parks need you at once. Nor does one start
-for `ci-failed` or `herdr-unavailable` once their three resumes are spent: only the forge
-clears the one, and a Heal's own agent launches through core, so they need you with their
-tries.
+for `ci-failed`, `herdr-unavailable` or `agent-not-ready` once their three resumes are spent:
+only the forge clears the one, a Heal's own agent launches through core, and no agent can
+make a terminal settle, so they need you with their tries.
 
 When the Heal settles, the parked Run's facts judge it, never its Output: out of the park is
 `recovered` and raises one `run-healed`; still in it, or parked again for the same cause, is
@@ -2652,7 +2661,10 @@ was given: `workflow fork` and a user persona fork always read the directory the
 whatever `--workspace` names. A local path that has gone, or that is no longer a
 directory, is refused before its receipt is looked up, for a Schedule's `--workspace` and
 for the directory a fork runs in, so neither replays the answer it was given while the
-directory was there. A
+directory was there. A `run publish` counts the branch its Run's checkout is on and that
+branch's commit, and pushes that commit even if the checkout moves on meanwhile, so a push
+after a new commit is another request and takes a new id. A publish whose commit cannot be
+read pushes nothing, nor does one whose checkout has switched to another branch since. A
 request that reuses an id for anything else is refused as `invalid_input`, with none of the
 stored answer, and applies nothing; check that first request's effect before retrying under
 a new id. A receipt written before Collie scoped receipts to their requests is replayed only
@@ -2970,7 +2982,7 @@ Run it started stays. There is no edit: remove it and add it again.
 
 The host starts each occurrence as a fresh start is placed, in a Task of its own unless it
 is about a Task's work — a merge request one of its Runs opened or was given, or a branch
-an open Task's Runs were placed on — under the request id `schedule:<name>:<occurrence>`
+a Task's Runs were placed on — under the request id `schedule:<name>:<occurrence>`
 and the Actor `schedule`, whose `schedule` field names the Schedule and the occurrence. It never
 starts a second Run while the last one it started is going, asking, parked or stalled; the
 occurrence that fell meanwhile starts as soon as that Run ends. Occurrences missed while no

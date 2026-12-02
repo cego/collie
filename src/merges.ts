@@ -120,6 +120,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   demand?: ReadonlyMap<string, ReadonlyArray<string>>;
   event?: (event: WatchEvent) => Effect.Effect<void, never, FileSystem.FileSystem | Path.Path>;
   nudged?: Set<string>;
+  revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
 }) {
   const event: (
     event: WatchEvent,
@@ -301,7 +302,18 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
         forge.set(id, { ...(known ?? { checks: { state: "unknown" }, head: null }), asked: now });
       } else {
         const { state, facts, by, mergedAt } = answered;
+        const was = opts.states.get(id);
         opts.states.set(id, state);
+        if (state === "open" && was !== undefined && was !== "open" && opts.revive !== undefined) {
+          yield* opts.revive(
+            Arr.map(
+              runs,
+              (one) =>
+                Option.getOrUndefined(Arr.findFirst(opts.runs, (run) => run.id === one))?.task ??
+                one,
+            ),
+          );
+        }
         forge.set(id, { ...facts, read: now, asked: now });
         yield* keepLogin(requests, id, at, opts.run, opts.now);
         if (

@@ -40,6 +40,7 @@ import type { Branch, BranchRun } from "./branches";
 import { ConnectionRows } from "./connection-rows";
 import { connectionOnMachine } from "./connections";
 import { revisionOf } from "./engine";
+import { syncer } from "./costs";
 
 const escalatedDrift = Effect.fn("SideJobs.escalatedDrift")(function* (
   runs: ReadonlyArray<RunFacts>,
@@ -325,6 +326,7 @@ export const mergeWatch = <E, R>(opts: {
   readonly intake: Intake;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
   readonly nudged?: Set<string>;
+  readonly revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
 }) => {
   const checked = new Map<string, number>();
   const states = new Map<string, MrState>();
@@ -356,6 +358,7 @@ export const mergeWatch = <E, R>(opts: {
           demand: demanding(rows),
           event,
           nudged: opts.nudged,
+          revive: opts.revive,
         });
         // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
         const still = yield* opts.asking;
@@ -396,13 +399,26 @@ export const sideJobs = <E, R>(opts: {
   readonly intake: Intake;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
   readonly sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>;
+  // WARNING: History's Runs with a merge request too, so a History Task's reopened merge request still revives it.
+  readonly merging?: Effect.Effect<ReadonlyArray<RunFacts>, E, R>;
   readonly nudged?: Set<string>;
   readonly recover?: (runId: string) => Effect.Effect<void>;
+  readonly revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
 }) => {
   const { env, herdr } = opts;
   const kept = new Set<string>();
   const workedOn = new Set<string>();
   const finishedTold = new Map<string, Reopened>();
+  const withMerging =
+    opts.merging === undefined
+      ? opts.board
+      : Effect.zipWith(opts.board, opts.merging, (board, merging) => {
+          const live = new Set(Arr.map(board.runs, (run) => run.id));
+          return {
+            ...board,
+            runs: [...board.runs, ...Arr.filter(merging, (run) => !live.has(run.id))],
+          };
+        });
   return Effect.flatMap(Effect.cachedWithTTL(liveHerds(herdr, env), SESSIONS_EVERY), (herds) =>
     Effect.all(
       [
@@ -414,7 +430,7 @@ export const sideJobs = <E, R>(opts: {
             yield* catalogue.pass(runs);
           }),
         ),
-        mergeWatch(opts),
+        syncer(mergeWatch({ ...opts, board: withMerging })),
         Effect.flatMap(lookEvery, (spaced) =>
           every(
             spaced,
@@ -429,16 +445,18 @@ export const sideJobs = <E, R>(opts: {
           ),
         ),
         sweepEvery(env.stateDir, opts.sweepers),
-        gitSync(opts.board, opts.recover),
-        connectionSync(env),
-        every(
-          BACKSTOP_EVERY,
-          Effect.gen(function* () {
-            const revisions = yield* ModuleRevisions;
-            for (const dir of (yield* revisions.all).keys()) {
-              yield* revisions.put(dir, yield* revisionOf(dir));
-            }
-          }),
+        syncer(gitSync(opts.board, opts.recover)),
+        syncer(connectionSync(env)),
+        syncer(
+          every(
+            BACKSTOP_EVERY,
+            Effect.gen(function* () {
+              const revisions = yield* ModuleRevisions;
+              for (const dir of (yield* revisions.all).keys()) {
+                yield* revisions.put(dir, yield* revisionOf(dir));
+              }
+            }),
+          ),
         ),
         keepTerminals(env, herdr),
       ],

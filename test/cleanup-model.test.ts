@@ -2,7 +2,6 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Clock, DateTime, Effect, FileSystem } from "effect";
-import type { TaskView } from "../src/board-model";
 import { buildBoard } from "../src/board";
 import { judge, retentionSweeper, settlingOf, stateSweeper, sweepingWith } from "../src/cleanup";
 import { writeMrStates } from "../src/merges";
@@ -14,7 +13,9 @@ import type { TaskRecord } from "../src/task";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import { madeRun } from "./support/records";
-import { task as view } from "./support/task";
+import { markSeenSince } from "../src/seen";
+import { readEnv } from "../src/env";
+import type { Archived } from "../src/card-rows";
 
 const DAY_MS = 24 * 60 * 60_000;
 const RUNS = 500;
@@ -103,9 +104,8 @@ test("the sweep judges from the model as from disk, reading only the files of Ru
       const fs = yield* FileSystem.FileSystem;
       const dir = rig.stateDir;
       const now = yield* Clock.currentTimeMillis;
-      const tasks: Array<TaskRecord> = [];
       const runs: Array<RunFacts> = [];
-      const views: Array<TaskView> = [];
+      const archived = new Map<string, Archived>();
       for (const n of Arr.range(1, RUNS)) {
         const record: TaskRecord = {
           id: `task-${n}`,
@@ -121,16 +121,8 @@ test("the sweep judges from the model as from disk, reading only the files of Ru
         for (const at of [run.dir, agents, run.evidence]) {
           yield* fs.writeFileString(`${at}/notes.txt`, "kept\n");
         }
-        tasks.push(record);
         runs.push(run);
-        views.push(
-          view({
-            id: record.id,
-            state: "done",
-            landed: true,
-            ended: now - (n <= OLD ? 40 : 3) * DAY_MS,
-          }),
-        );
+        archived.set(record.id, { archived: now - (n <= OLD ? 400 : 3) * DAY_MS, revived: null });
       }
       const quiet = DateTime.toDateUtc(DateTime.makeUnsafe(now - 2 * DAY_MS));
       yield* fs.makeDirectory(`${dir}/runs/ghost`);
@@ -140,7 +132,7 @@ test("the sweep judges from the model as from disk, reading only the files of Ru
         retentionSweeper({
           stateDir: dir,
           sessions: [new Herdr(rig.pluginEnv())],
-          facts: Effect.succeed({ tasks, views, runs }),
+          facts: Effect.succeed({ archived, runs }),
           retire: Effect.succeed,
         }),
       ];
@@ -185,5 +177,63 @@ test("the sweep judges from the model as from disk, reading only the files of Ru
       ]);
       expect(fromModel).toEqual(fromDisk);
       expect(keptRunFiles).toEqual([]);
+    }),
+  ));
+
+test("a Finished Task's checkout is let go an hour after it ended, though nobody has seen its report", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
+      const iso = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
+      const path = `${rig.root}/wt`;
+      const task: TaskRecord = {
+        id: "task-1",
+        workspace: null,
+        label: "Project | Picker",
+        cwd: rig.projectDir,
+        created_at: iso(now - 3 * 60 * 60_000),
+      };
+      yield* markSeenSince(rig.stateDir, iso(now - 3 * 60 * 60_000));
+      const holdOn = (endedAgo: number) =>
+        Effect.gen(function* () {
+          const run = yield* madeRun(rig.stateDir, {
+            task: "task-1",
+            state: "succeeded",
+            summary: "two blockers remain",
+            created: iso(now - 2 * 60 * 60_000 - endedAgo),
+            finished: iso(now - endedAgo),
+            worktree: {
+              path,
+              branch: "wt",
+              created_by_collie: true,
+              created_branch: false,
+              created_on: null,
+              managed_by: "git",
+              workspace_id: null,
+              made_at: 1,
+              root_tab_id: null,
+              root_pane_id: null,
+            },
+          });
+          const settling = yield* settlingOf({
+            stateDir: rig.stateDir,
+            runs: [run],
+            views: [],
+            tasks: [task],
+            protect: [],
+          });
+          const [view] = yield* buildBoard({
+            env: readEnv({ COLLIE_STATE_DIR: rig.stateDir }),
+            runs: [run],
+            tasks: [task],
+            includeHistory: true,
+            offers: () => Effect.succeed([]),
+          });
+          expect(view?.unseen).toBe(true);
+          return settling.taskHolds.get(path);
+        });
+
+      expect(yield* holdOn(10 * 60_000)).toBe("its Task is still open");
+      expect(yield* holdOn(2 * 60 * 60_000)).toBeUndefined();
     }),
   ));

@@ -301,15 +301,18 @@ Nothing an older Collie recorded is read ([ADR-0027](adr/0027-one-engine-and-a-h
 and the host's cleanup sweep removes it once it has not changed for a day.
 
 None of it is kept for ever ([ADR-0045](adr/0045-collie-removes-what-it-made-once-nothing-needs-it.md)
-D5). A Task and every one of its Runs are forgotten together once the Task is Finished, no
-workspace of it is open, no agent it launched is alive, no checkout it made is on disk, no
-Run outside it names one of its Runs as parent or points an input into one of its run
-directories, and its last Run ended more than 30 days ago — the board's finish time, else the
-newest of its files. The rows go first, in one transaction under the Task's lock: each
+D5). A Task and every one of its Runs are forgotten together once the Task was archived more
+than a year ago — its `archived_at` in `collie_archive`, read from rows without building a
+board — no agent it launched is alive, no checkout it made is on disk, and no Run outside it
+names one of its Runs as parent or points an input into one of its run directories. The rows go first, in one transaction under the Task's lock: each
 execution's messages and replies, through `MessageStorage.clearAddress`, then its decisions,
 its own records and its `collie_runs` row; a row the engine never accepted is left for recovery. Then its
 `runs/`, `agents/` and `evidence/` directories, its markers, the steering ledgers that name
-only its Runs, and the Task's record. A file a failure leaves behind has no row any more,
+only its Runs, and the Task's record, whose removal keeps the Task's id in `collie_forgotten_tasks` in
+the same transaction, so a stop between them cannot leave one without the other. A start
+that found or carried the Task before then attaches its Run under the same lock, and opens a Task
+of its own if the record has gone; a carried Task with no record is still joined unless it was
+forgotten. A file a failure leaves behind has no row any more,
 and the next sweep's no-row rule removes it.
 
 <!-- prettier-ignore -->
@@ -508,8 +511,8 @@ A worktree is **settled**, and only then removed, when all five hold
    says what settled it, or, with neither, its branch is gone from the remote; an open
    merge request keeps it, and a board that could not be built leaves only the remote
    branch to go by;
-5. its Task record is closed. Task cleanup records that closure an hour after the Task
-   becomes Finished; it opens and closes no terminal workspace.
+5. its Task has been Finished for an hour, as the board's end time says, or is archived;
+   it opens and closes no terminal workspace.
 
 A checkout Collie made whose branch was switched since is still a candidate, by its path
 and the moment git wrote its `.git`, and is judged on what it holds now; `git branch -d`
@@ -968,7 +971,9 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   start was `removed`, and retrying on that is a start a few milliseconds, for good.
 - **Delivery** is `terminal.send`. One that answers `started: false` gets one Enter
   (`terminal.keys`), and the Run's log says so. Core's `blocked` refusal maps to Collie's
-  `agent_blocked`, so the Dispatcher holds the send.
+  `agent_blocked`, and its `unavailable` (a terminal still starting) stays `unavailable`;
+  the Dispatcher holds a step's send on either. A refused Enter, or either call left
+  unanswered for two minutes, is `unknown`: the text may already be typed.
 - **Status** is read from one `events.subscribe` per socket, kept for the host's life.
   OpenCode reports none of its own, so its launch adds Collie's reporter plugin
   (`opencodeReporter` in `src/harness.ts`) to `OPENCODE_CONFIG_CONTENT`, after the
@@ -1012,9 +1017,10 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   later operations that reused it. Older generations keep their own launch records;
   a missing session never borrows one from an earlier generation with the same name.
 - **A Task** is its record and the `task` label: placement opens no workspace, and a
-  Task's `workspace` is null. Cleanup's pass over Task workspaces writes the record's
-  `closed_at` an hour after the Task is Finished, which ends a start's join by branch;
-  rename, focus and close update no terminal layout. A Run that asked for a workspace of
+  Task's `workspace` is null. A start on a branch one of its Runs was placed on joins it,
+  archived or not, and makes it Live again; once Cleanup has removed that Run's checkout, its
+  branch is read in the repository it was started from. Its checkout is removable an hour after it is
+  Finished, seen or not. Rename, focus and close update no terminal layout. A Run that asked for a workspace of
   its own gets a git checkout (`checkoutFor` in `src/worktree.ts`).
 
 An agent's incarnation is its core terminal address, marked `backend: "core"`.
@@ -2042,8 +2048,9 @@ its time.
   It keeps each Run's disk inputs in memory, and a change dirties only the Runs it names:
   host writes before and after the write; a path another process wrote and told the host
   of through the front door's `wrote`; an agent's turn starting or ending, which reads its
-  Run's directories again; and another process's SQLite commit, seen within 250 ms through
-  `PRAGMA data_version`. Nothing is watched
+  Run's directories again. host.db has one writer, the host's main connection, which checks
+  share; nothing reads `PRAGMA data_version`, and a row another process wrote is not seen.
+  Nothing is watched
   ([ADR-draft-the-board-is-a-projection-of-facts-the-host-syncs](adr/draft-the-board-is-a-projection-of-facts-the-host-syncs.md)).
   A read overtaken by invalidation retries. A missing file is kept as its error's data, not
   as the error, since every live `Error` slows each collection of the heap. Engine status
@@ -2051,8 +2058,13 @@ its time.
   fields remain live. Each change to a Run takes the next number of the host's one sequence,
   and each board item carries the highest of its Runs' as its revision. `run_model: false`
   restores the from-disk build at the next host start; the model is then never filled. The
-  Run views `run show` and the `runs` RPC answer still read from disk. `collie run list`
-  asks the `runPage` RPC, which pages the Runs of the latest board built; its `cursor` is
+  Run views `run show` and the `runs` RPC answer still read from disk. The `runs` RPC
+  answers one scope (Live, a Task, a Run's children, descendants or relations, or named
+  Runs), each read through an index on `collie_runs`; none answers every Run. The board is
+  built from the Runs of Live Tasks, while the sweepers and the merge watch still read every
+  Run inside the host. `collie run list`
+  asks the `runPage` RPC, which pages the Runs of the latest board built, or with `--all`
+  or a finished state pages `collie_runs` by its `(admitted, run)` index; its `cursor` is
   the model's epoch and highest revision, and `--since` returns each Run whose facts or
   files moved past it, so a restart's new epoch makes an older token `stale_cursor`;
   the Flow that `run show` and `collie_run` carry is the record's, below.
@@ -2201,6 +2213,61 @@ the workflow. `bench/desktop-start/run.ts --rune` measures a native bundle's sta
 the same isolated host fixture. `bench/record-open/` holds the fixture, statistics,
 comparison and log analysis; browser measurements taken before the native app are not
 measurements of it.
+
+### Measuring what History costs the host
+
+`bench/history-size/` measures the host with a fixed Live board and growing History
+([ADR-draft-the-host-works-only-when-asked-or-told](adr/draft-the-host-works-only-when-asked-or-told.md) D15):
+
+```sh
+bun bench/history-size/prepare.ts
+bun bench/history-size/run.ts --history 10000
+```
+
+`prepare.ts` builds `bin/collie` when the tree moved and seeds one state directory per size
+(1,000 and 10,000, or the sizes given as arguments, such as `prepare.ts 1000`),
+kept under `.scratch/history-size/` until the tree or the bench changes. Each holds 20 Live
+Tasks, five each of Needs you, Waiting on you with a merge request, Working with a fake agent
+and Finished and Unseen, seeded through a real host on the suite's fake core with refusing
+forge and harness commands. Its History is one Task of two Runs, an agent's and its child's,
+with journals, deliveries, a launch and an artefact, moved a month back and copied in SQL to
+the size asked. A state directory keeps absolute paths, so a sample runs where its fixture was
+seeded, in a short directory under `TMPDIR`.
+
+`run.ts` copies the fixture, starts the binary on it with `COLLIE_COSTS_FILE` set, waits for
+its first board, then plays the same 60 s workload every time: agent turns ending and starting
+every 10 s, a question asked at 15 s and answered once the asked Run is waiting on it, a check at 30 s, a steer at 35 s, a
+`wrote` notice at 40 s, a board and a Desktop-shaped subscriber, and `run list` and
+`run show` every 5 s. Then nothing happens for 30 s. Its last line is one JSON object:
+`host_cpu_ms` and `idle_cpu_ms` (the host's utime and stime over the workload and the quiet),
+`build_p99_ms` (whole-board builds that ended during the workload and the quiet, and those still
+running at its end at the time they had taken), `first_board_ms` (spawn to first Snapshot), `rows_read`, `derivations`,
+`rss_kb`, `wakeups` (timer firings with a delay during the quiet, except the syncers' own:
+merge watch, Git sync, connection sync, the module backstop and peers) and `board_mismatches`, the cards the
+bench seeded and played that the host's board disagrees with once it has filled and in a
+fresh board read at the pinned end of the quiet. A subscriber whose socket a slow host drops
+subscribes again; one that gives up, a board that cannot be read, or an asked Run that is not
+answered and complete by the workload's end, counts in `harness_losses` and never in
+`board_mismatches`, and the final board is then not compared. The workload and the quiet are timed from the
+workload's start, however long the host takes to answer. A mismatch is a reading, so a
+Measurement keeps it; a workload step that failed, or whose reply says its work was not done,
+or a harness loss, exits 1. The host keeps those counters only under
+`COLLIE_COSTS_FILE`, in a file beside it that the bench maps and reads at each window's end
+however busy the host is, and writes its board builds' start and end times on `SIGUSR2`
+once the quiet is over (`src/costs.ts`).
+
+The baseline the host's next Changes are measured against, on vm-mk with 1.1.0's host
+architecture, 1 December 2026:
+
+| History | host_cpu_ms | idle_cpu_ms | build_p99_ms | first_board_ms | rows_read | derivations |  rss_kb | wakeups | board_mismatches |
+| ------: | ----------: | ----------: | -----------: | -------------: | --------: | ----------: | ------: | ------: | ---------------: |
+|   1,000 |      54,840 |      14,560 |        2,081 |            492 |   610,869 |       4,265 | 418,804 |   1,320 |                0 |
+|  10,000 |      85,830 |      39,700 |       40,173 |            512 |   477,995 |       5,919 | 783,348 |   1,424 |                0 |
+
+At 10,000 four whole-board builds fell in the 90 s (16.9 s, 40.2 s, 4.3 s and 0.06 s, one
+still running at the end counted until it), against 1,000's sixty, so it read fewer rows
+because it got less done. Its idle CPU is three
+times 1,000's and its memory nearly twice.
 
 ### Test-suite measurements, 26 October 2026
 

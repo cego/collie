@@ -714,7 +714,7 @@ export const request = Effect.fn("operations.request")(function* (
     return err("invalid_input", "A request with no actions changes nothing; say what to do.");
   }
   const named = [...new Set(Arr.flatMap(options.actions, (a) => ("run" in a ? [a.run] : [])))];
-  const known = yield* listRuns(env);
+  const known = yield* listRuns(env, { _tag: "runs", runs: named });
   const runs = new Map<string, RunFacts>();
   for (const id of named) {
     const run = Option.getOrUndefined(Arr.findFirst(known, (one) => one.id === id)) ?? null;
@@ -833,7 +833,7 @@ export const steer = Effect.fn("operations.steer")(function* (
   },
 ) {
   const target = options.target ?? null;
-  const known = yield* listRuns(env);
+  const known = target === null ? [] : yield* listRuns(env, { _tag: "related", run: target });
   const run =
     target === null
       ? null
@@ -986,7 +986,7 @@ const CARDS_IN_CONTEXT = 3;
 
 // WARNING: a steer is a question, never a command: its proposal stays pending even where Collie may correct drift.
 export const herdFacts = Effect.fn("operations.herdFacts")(function* (env: PluginEnv) {
-  const runs = yield* listRuns(env);
+  const runs = yield* listRuns(env, { _tag: "live" });
   const registered = yield* everyRegistered;
   const listed = runs.slice(0, HERD_LINES);
   const lines: Array<string> = [];
@@ -1205,7 +1205,10 @@ export const runFacts = Effect.fn("operations.runFacts")(function* (
 ) {
   const intent = yield* readIntent(run.dir).pipe(Effect.orElseSucceed(() => null));
   const attention = yield* attentionFor(run);
-  const started = Arr.filter(listed ?? (yield* listRuns(env)), (one) => one.parent === run.id);
+  const started = Arr.filter(
+    listed ?? (yield* listRuns(env, { _tag: "children", parent: run.id })),
+    (one) => one.parent === run.id,
+  );
   const agents = Arr.map(
     yield* launched ?? hostLaunches(env, run.id).pipe(Effect.orElseSucceed(() => [])),
     agentOfLaunch,

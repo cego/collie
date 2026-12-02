@@ -60,6 +60,7 @@ import { CHAT_TERMINAL, chatPath, HEARD_MAX, hear, writeChat } from "../src/chat
 import { connect as connectCore } from "../src/hc";
 import { selectionPath, writeSelection } from "../src/selection";
 import { newTask, writeTask } from "../src/task";
+import { CardRows } from "../src/card-rows";
 import { hosted, hostedRun, settledRun } from "./support/hosted";
 import { SETUP } from "./support/fake-hc";
 import type { FakeHc } from "./support/fake-hc";
@@ -1215,7 +1216,7 @@ export const register = (share: number) => {
         expect(said).toContain('put it in "inputs"');
         expect(said).toContain("update_intent");
         expect(said).toContain("Nothing was done");
-        expect(yield* listRuns(env)).toHaveLength(0);
+        expect(yield* listRuns(env, { _tag: "live" })).toHaveLength(0);
 
         expect(yield* call("collie_hold", { run: "r", untl: "14:00" })).toContain(
           "collie_hold refused the request (InvalidInput)",
@@ -1435,7 +1436,7 @@ export const register = (share: number) => {
         expect(yield* take("grade-it")).toContain(
           `take_offer: failed — run "${run.id}" does not offer "grade-it": its conditions are not met`,
         );
-        expect(Arr.map(yield* listRuns(env), (one) => one.id)).toEqual([run.id]);
+        expect(Arr.map(yield* listRuns(env, { _tag: "live" }), (one) => one.id)).toEqual([run.id]);
       }),
     ));
 
@@ -2124,7 +2125,8 @@ export const register = (share: number) => {
         const open = yield* newTask({ workspace: null, label: "picker", cwd: project, herd: null });
         const gone = yield* newTask({ workspace: null, label: "closed", cwd: project, herd: null });
         yield* writeTask(open);
-        yield* writeTask({ ...gone, closed_at: "2026-11-16T00:00:00.000Z" });
+        yield* writeTask(gone);
+        yield* CardRows.use((rows) => rows.write([], [], [{ task: gone.id, at: 1 }]));
 
         const said = yield* call("collie_workspaces");
         expect(said).toContain(`- task ${open.id} (picker): ${project}`);
@@ -2165,7 +2167,7 @@ export const register = (share: number) => {
           ],
         });
         expect(proposed).toContain('no directory "~/nowhere" on this Machine');
-        expect(yield* listRuns(env)).toEqual([]);
+        expect(yield* listRuns(env, { _tag: "live" })).toEqual([]);
       }),
     ));
 
@@ -2197,7 +2199,7 @@ export const register = (share: number) => {
         });
         expect(said).toContain("Collie's own namespace, not a checkout");
         expect(said).toContain("projects-root");
-        expect(yield* listRuns(env)).toEqual([]);
+        expect(yield* listRuns(env, { _tag: "live" })).toEqual([]);
       }),
     ));
 
@@ -2309,7 +2311,7 @@ export const register = (share: number) => {
         const client = yield* connect(stateDir).pipe(Effect.orDie);
         const web = Option.getOrThrow(
           Arr.findFirst(
-            yield* client.runs({ task: "task-fan" }).pipe(Effect.orDie),
+            yield* client.runs({ _tag: "task", task: "task-fan" }).pipe(Effect.orDie),
             (one) => one.mr === mrOf("web", 8),
           ),
         );

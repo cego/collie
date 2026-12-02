@@ -20,7 +20,7 @@ import { holderLives } from "../src/lock";
 import { readAudit } from "../src/audit";
 import { HealOutput, passedOver } from "../src/heal";
 import { healOwed, healNth, parkOf, parkWithRecovery } from "../src/park-cause";
-import { herdOf } from "../src/steering";
+import { herdOf, SENT_STATES } from "../src/steering";
 import { newsPath, pending, read as readNews } from "../src/news";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
@@ -64,7 +64,7 @@ const started = (world: World, id: string, inputs: Record<string, string>, extra
 type Client = Effect.Success<ReturnType<typeof started>>["client"];
 
 const healsOf = (client: Client, runId: string) =>
-  client.runs({ task: null }).pipe(
+  client.runs({ _tag: "live" }).pipe(
     Effect.map((views) => Arr.filter(views, (view) => view.heals === runId)),
     Effect.orDie,
   );
@@ -271,11 +271,17 @@ const asHealer = (
     Effect.orDie,
   );
 
+// WARNING: a launch is recorded before its agent is given its work, and queued outputs go to prompts in the order core took them.
 const launchOf = (client: Client, runId: string) =>
   until(
-    () => client.launches({ run: runId }).pipe(Effect.orDie),
-    (launches) => launches.length > 0,
-  ).pipe(Effect.map((launches) => launches[0]!));
+    () =>
+      Effect.all([client.launches({ run: runId }), client.deliveries({ runId })]).pipe(
+        Effect.orDie,
+      ),
+    ([launches, deliveries]) =>
+      launches.length > 0 &&
+      Arr.some(deliveries ?? [], (one) => one.cause.kind === "step" && SENT_STATES.has(one.state)),
+  ).pipe(Effect.map(([launches]) => launches[0]!));
 
 test("a Heal whose agent asks the reviewer for its Output recovers an output-absent park, and nobody is told it needed them", () =>
   proves(
@@ -536,7 +542,7 @@ test("a park whose Run is held, stopped or waiting on a Decision needs you at on
             (told) => told.includes("needs-you:parked:unknown"),
           );
         }
-        const listed = yield* held!.client.runs({ task: null }).pipe(Effect.orDie);
+        const listed = yield* held!.client.runs({ _tag: "live" }).pipe(Effect.orDie);
         expect(Arr.filter(listed, (view) => view.heals !== undefined)).toEqual([]);
       }),
     ["parks-on-cue.workflow.ts", "mender.workflow.ts"],
@@ -664,32 +670,34 @@ test("a hand-over-stale park is rechecked and never healed", () => {
   ).toBe("only what its recheck reads can clear its cause");
 });
 
-test("a herdr-unavailable park whose three resumes ran out needs you and is never healed", () => {
-  const resumed = (park: string) => ({
-    at: `2026-11-13T00:00:0${park}Z`,
-    kind: "recovery" as const,
-    subject: "r",
-    value: 0,
-    note: "",
-    cause: "herdr-unavailable" as const,
-    action: "resumed" as const,
-    outcome: "resumed" as const,
-    park,
+for (const cause of ["herdr-unavailable", "agent-not-ready"] as const) {
+  test(`a ${cause} park whose three resumes ran out needs you and is never healed`, () => {
+    const resumed = (park: string) => ({
+      at: `2026-11-13T00:00:0${park}Z`,
+      kind: "recovery" as const,
+      subject: "r",
+      value: 0,
+      note: "",
+      cause,
+      action: "resumed" as const,
+      outcome: "resumed" as const,
+      park,
+    });
+    const recoveries = Arr.map(["1", "2", "3"], resumed);
+    const park = parkWithRecovery({ ...parkOf(cause), id: "4" }, recoveries);
+    expect(park.kind).toBe("needs-you");
+    expect(
+      passedOver({
+        cause: park.cause,
+        isHeal: false,
+        slices: false,
+        on: true,
+        waitsOnYou: false,
+        recoveries,
+      }),
+    ).toBe("only what its recheck reads can clear its cause");
   });
-  const recoveries = Arr.map(["1", "2", "3"], resumed);
-  const park = parkWithRecovery({ ...parkOf("herdr-unavailable"), id: "4" }, recoveries);
-  expect(park.kind).toBe("needs-you");
-  expect(
-    passedOver({
-      cause: park.cause,
-      isHeal: false,
-      slices: false,
-      on: true,
-      waitsOnYou: false,
-      recoveries,
-    }),
-  ).toBe("only what its recheck reads can clear its cause");
-});
+}
 
 test("a park only a person can act on, or one raised while recovery.heal is off, needs you at once and starts no Heal", () =>
   proves(
@@ -731,7 +739,7 @@ test("a park only a person can act on, or one raised while recovery.heal is off,
           (yield* collie(world, ["settings", "set", "recovery.heal", "false"])).envelope.ok,
         ).toBe(true);
         const { client } = yield* passed("unknown", "recovery.heal is off");
-        const listed = yield* client.runs({ task: null }).pipe(Effect.orDie);
+        const listed = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
         expect(Arr.filter(listed, (view) => view.heals !== undefined)).toEqual([]);
       }),
     ["parks-on-cue.workflow.ts", "mender.workflow.ts"],
@@ -756,7 +764,7 @@ test("one Heal runs at a time on a Machine: the next park waits until the first 
           );
         }
         const { client } = parked[0]!;
-        const allHeals = client.runs({ task: null }).pipe(
+        const allHeals = client.runs({ _tag: "live" }).pipe(
           Effect.map((views) => Arr.filter(views, (view) => view.heals !== undefined)),
           Effect.orDie,
         );

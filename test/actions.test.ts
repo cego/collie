@@ -133,7 +133,7 @@ test("the board's follow-up words reach the follow-up's own input, whatever it i
         );
         expect(done).toMatchObject({ state: "applied" });
         const child = yield* until(
-          () => client.runs({ task: null }).pipe(Effect.orDie),
+          () => client.runs({ _tag: "live" }).pipe(Effect.orDie),
           (rows) => Arr.some(rows, (row) => row.parent === runId),
         );
         expect(
@@ -226,7 +226,7 @@ test("a follow-up of a Run still going is not offered and starts nothing, and a 
           .invoke({ runId, offer: "carry-on", input: {}, request: "act-1" })
           .pipe(Effect.flip, Effect.orDie);
         expect(refused.reason).toContain("is still going");
-        const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+        const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
         expect(Arr.map(runs, (row) => row.runId)).toEqual([runId]);
 
         yield* client
@@ -300,7 +300,7 @@ test("an offer the module no longer makes starts nothing, however recently it wa
           .invoke({ runId, offer: "grade-it", input: {}, request: "act-1" })
           .pipe(Effect.result);
         expect(refused._tag).toBe("Failure");
-        expect((yield* client.runs({ task: null }).pipe(Effect.orDie)).length).toBe(1);
+        expect((yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).length).toBe(1);
         yield* stopHost(world.state);
       }),
     [],
@@ -335,7 +335,7 @@ test("a Run someone has settled offers nothing more, and a follow-up asked for a
             .pipe(Effect.result);
           expect(refused._tag).toBe("Failure");
         }
-        expect((yield* client.runs({ task: null }).pipe(Effect.orDie)).length).toBe(1);
+        expect((yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).length).toBe(1);
         yield* stopHost(world.state);
       }),
     [],
@@ -359,13 +359,13 @@ test("arguments the child will not take are refused, and nothing is created", ()
           })
           .pipe(Effect.result);
         expect(refused._tag).toBe("Failure");
-        expect((yield* client.runs({ task: null }).pipe(Effect.orDie)).length).toBe(1);
+        expect((yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).length).toBe(1);
 
         const unknown = yield* client
           .invoke({ runId, offer: "make-coffee", input: {}, request: "act-2" })
           .pipe(Effect.result);
         expect(unknown._tag).toBe("Failure");
-        expect((yield* client.runs({ task: null }).pipe(Effect.orDie)).length).toBe(1);
+        expect((yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).length).toBe(1);
         yield* stopHost(world.state);
       }),
     [],
@@ -395,7 +395,7 @@ test("the command line lists and invokes the same offers the host makes", () =>
           "grade=pass",
         ]);
         expect(done.envelope.ok).toBe(true);
-        const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+        const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
         expect(Arr.map(runs, (one) => one.workflow).sort()).toEqual(["graded", "offered"]);
 
         const refused = yield* collie({ ...world, project }, [
@@ -405,7 +405,7 @@ test("the command line lists and invokes the same offers the host makes", () =>
           "make-coffee",
         ]);
         expect(refused.envelope.ok).toBe(false);
-        expect((yield* client.runs({ task: null }).pipe(Effect.orDie)).length).toBe(2);
+        expect((yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).length).toBe(2);
         yield* stopHost(world.state);
       }),
     [],

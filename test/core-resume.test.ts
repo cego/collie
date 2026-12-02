@@ -235,6 +235,7 @@ const Launch = Schema.Struct({
   name: Schema.String,
   cwd: Schema.String,
   argv: Schema.Array(Schema.String),
+  env: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
 });
 const launchesSince = (calls: ReadonlyArray<Call>, from: number) =>
   Effect.forEach(
@@ -252,6 +253,14 @@ const sendsSince = (calls: ReadonlyArray<Call>, from: number, cmd = "terminal.se
   );
 
 const after = (argv: ReadonlyArray<string>, flag: string) => argv[argv.indexOf(flag) + 1];
+
+const claudeWrote = (session: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    Effect.andThen(
+      fs.makeDirectory(`${rig.root}/.claude/projects/-elsewhere`, { recursive: true }),
+      fs.writeFileString(`${rig.root}/.claude/projects/-elsewhere/${session}.jsonl`, "{}\n"),
+    ),
+  ).pipe(Effect.orDie);
 
 test("a dead owned server on core resumes its conversation once despite competing recovery, and later stop reaches its replacement", () =>
   runEffect(
@@ -462,6 +471,7 @@ test("a core holder loss mid-Run starts each agent of the Run again in its own s
             opencode: yield* recordedSession(runId, "opencode"),
             pi: yield* recordedSession(runId, "pi"),
           };
+          yield* claudeWrote(sessions.claude.value);
           const before = coreCalls(yield* rig.calls()).length;
 
           yield* core.lose;
@@ -489,6 +499,14 @@ test("a core holder loss mid-Run starts each agent of the Run again in its own s
       }
       expect(after(of("claude").argv, "--resume")).toBe(sessions.claude.value);
       expect(of("claude").argv).not.toContain("--session-id");
+      expect(of("claude").argv.slice(0, 4)).toEqual([
+        "/usr/bin/env",
+        "-u",
+        "CLAUDE_CONFIG_DIR",
+        "claude",
+      ]);
+      expect(of("claude").env?.CLAUDE_CONFIG_DIR).toBeUndefined();
+      expect(of("claude").env?.HOME).toBe(rig.root);
       expect(of("codex").argv.slice(0, 3)).toEqual(["codex", "resume", THREAD]);
       // WARNING: Codex refuses permission overrides on a remote resume; the thread keeps its own.
       expect(of("codex").argv).not.toContain("--approve-for-me");
@@ -542,6 +560,7 @@ test("a host started after core lost a running Run's agents starts each again in
         claude: yield* recordedSession(running, "claude"),
         pi: yield* recordedSession(running, "pi"),
       };
+      yield* claudeWrote(sessions.claude.value);
       yield* core.lose;
       const before = coreCalls(yield* rig.calls()).length;
 
@@ -723,6 +742,7 @@ for (const [hasSession, sessionOnlyAnchor, outcome] of [
           yield* runRecords.setControl(RELAUNCH, runId, null, latest.agent);
           yield* runRecords.setControl(RELAUNCH, runId, moved, collided);
           yield* runRecords.setControl(RELAUNCH, runId, null, earlier.agent);
+          yield* claudeWrote(latest.agentSession?.value ?? "");
           yield* core.lose;
           const before = coreCalls(yield* rig.calls()).length;
 
@@ -763,6 +783,208 @@ for (const [hasSession, sessionOnlyAnchor, outcome] of [
       }),
     ));
 }
+
+const unwrittenClaude = (session: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    Effect.gen(function* () {
+      yield* fs.makeDirectory(`${rig.root}/host-claude/projects/-p/${session}.jsonl`, {
+        recursive: true,
+      });
+      yield* fs.writeFileString(`${rig.root}/host-claude/projects/.DS_Store`, "");
+      yield* claudeWrote(session);
+    }),
+  ).pipe(Effect.orDie);
+
+const hostClaude = () => ({
+  ...hostOf(),
+  env: rig.pluginEnv({
+    HC_SOCKET: `${rig.root}/hc.sock`,
+    CLAUDE_CONFIG_DIR: `${rig.root}/host-claude`,
+  }),
+});
+
+const agentsLog = (runId: string) =>
+  FileSystem.FileSystem.pipe(
+    Effect.flatMap((fs) => fs.readFileString(`${dir()}/agents/${runId}/agents.log`)),
+    Effect.orElseSucceed(() => ""),
+  );
+
+const freshLine = (session: string) =>
+  new RegExp(`in core terminal \\S+, [^\\n]*Claude had no conversation to resume under ${session}`);
+
+test("a Claude agent core lost before Claude wrote its conversation starts again under its session id, is given its step afresh, and its Run completes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      yield* rig.queueOutputs([null, null, null, { verdict: "fixed" }]);
+      const { runId, session, before, view } = yield* hosted(
+        Effect.gen(function* () {
+          const runId = yield* started("claude", "r1");
+          yield* remindersSpent(runId);
+          const session = (yield* recordedSession(runId, "claude")).value;
+          yield* unwrittenClaude(session);
+          const before = coreCalls(yield* rig.calls()).length;
+          yield* core.lose;
+          return { runId, session, before, view: yield* finished(runId) };
+        }),
+        hostClaude(),
+      );
+      expect(view?.status.status).toBe("complete");
+      const calls = yield* rig.calls();
+      const again = yield* launchesSince(calls, before);
+      expect(again).toHaveLength(1);
+      expect(again[0]!.argv).not.toContain("--resume");
+      expect(after(again[0]!.argv, "--session-id")).toBe(session);
+      expect(again[0]!.env?.CLAUDE_CONFIG_DIR).toBe(`${rig.root}/host-claude`);
+      expect(again[0]!.argv[0]).toBe("claude");
+      const sent = sendsSince(calls, before);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]!.text).toContain("claude.prompt.md");
+      expect(sent[0]!.text).not.toContain("You were restarted");
+      expect(yield* agentsLog(runId)).toMatch(freshLine(session));
+    }),
+  ));
+
+test("a Claude agent its Step starts again before Claude wrote its conversation starts under its session id, and its Run completes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* rig.startCore();
+      yield* rig.queueOutputs([null, null, null, { verdict: "fixed" }]);
+      const { runId, session, before, view } = yield* hosted(
+        Effect.gen(function* () {
+          const runId = yield* started("claude", "r1");
+          yield* remindersSpent(runId);
+          const session = (yield* recordedSession(runId, "claude")).value;
+          yield* unwrittenClaude(session);
+          const agent = agentName(runId, "claude", null, 1);
+          const launched = Option.getOrThrow(
+            Arr.findLast(yield* readLaunches(runId), (one) => one.agent === agent),
+          );
+          const before = coreCalls(yield* rig.calls()).length;
+          const ended = yield* endAgent(
+            { herdr: new Herdr(env()), stateDir: dir(), ports: {}, log: () => Effect.void },
+            launched,
+            "it ran out",
+            "close",
+          );
+          expect(ended).toEqual({ _tag: "Closed", ended: true });
+          return { runId, session, before, view: yield* finished(runId) };
+        }),
+        hostClaude(),
+      );
+      expect(view?.status.status).toBe("complete");
+      const log = yield* agentsLog(runId);
+      expect(log).toContain("gone before claude was written; starting it again");
+      const again = yield* launchesSince(yield* rig.calls(), before);
+      expect(again).toHaveLength(1);
+      expect(again[0]!.argv).not.toContain("--resume");
+      expect(after(again[0]!.argv, "--session-id")).toBe(session);
+      expect(again[0]!.env?.CLAUDE_CONFIG_DIR).toBe(`${rig.root}/host-claude`);
+      expect(again[0]!.argv[0]).toBe("claude");
+      expect(log).toMatch(freshLine(session));
+    }),
+  ));
+
+test.each([
+  [
+    "a relative CLAUDE_CONFIG_DIR its role sets, read from where Claude starts",
+    "relative",
+    "--resume",
+  ],
+  ["a CLAUDE_CONFIG_DIR its role holds in an environment file", "file", "--resume"],
+  ["a HOME its role sets and no CLAUDE_CONFIG_DIR", "home", "--resume"],
+  [
+    "a HOME its role holds in an environment file, with no conversation there",
+    "home-file",
+    "--session-id",
+  ],
+  [
+    "an empty HOME its role holds in an environment file, with its conversation in the login home",
+    "home-empty",
+    "--resume",
+  ],
+])("a Claude agent core lost with %s is started by what Claude keeps there", (_, form, flag) =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const held = `${rig.root}/claude-dir.env`;
+      yield* fs.writeFileString(
+        held,
+        form === "home-empty"
+          ? ""
+          : form === "home-file"
+            ? `${rig.root}/role-home\n`
+            : `${rig.root}/no-claude\n`,
+      );
+      yield* fs.chmod(held, 0o600);
+      yield* fs.writeFileString(
+        `${rig.userDir}/config.json`,
+        asJson({
+          compact_at_tokens: 0,
+          trust: "never",
+          agent_profile: asJson({
+            "*": {
+              env:
+                form === "home"
+                  ? { HOME: `${rig.root}/role-home` }
+                  : form === "home-file" || form === "home-empty"
+                    ? { HOME: { file: held } }
+                    : { CLAUDE_CONFIG_DIR: form === "relative" ? ".claude-local" : { file: held } },
+            },
+          }),
+        }),
+      );
+      const core = yield* rig.startCore();
+      yield* rig.queueOutputs([null, null, null, { verdict: "fixed" }]);
+      const { session, before, view } = yield* hosted(
+        Effect.gen(function* () {
+          const runId = yield* started("claude", "r1");
+          yield* remindersSpent(runId);
+          const session = (yield* recordedSession(runId, "claude")).value;
+          if (form === "relative" || form === "home") {
+            const [first] = yield* launchesSince(yield* rig.calls(), 0);
+            const project =
+              form === "relative"
+                ? `${first!.cwd}/.claude-local/projects/-p`
+                : `${rig.root}/role-home/.claude/projects/-p`;
+            yield* fs.makeDirectory(project, { recursive: true });
+            yield* fs.writeFileString(`${project}/${session}.jsonl`, "{}\n");
+          }
+          if (form === "home-empty") {
+            yield* claudeWrote(session);
+          }
+          const before = coreCalls(yield* rig.calls()).length;
+          yield* core.lose;
+          return { session, before, view: yield* finished(runId) };
+        }),
+      );
+      expect(view?.status.status).toBe("complete");
+      const again = yield* launchesSince(yield* rig.calls(), before);
+      expect(again).toHaveLength(1);
+      expect(after(again[0]!.argv, flag)).toBe(session);
+    }),
+  ),
+);
+
+test("a harness other than Claude keeps the blank HOME its role sets", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        `${rig.userDir}/config.json`,
+        asJson({
+          compact_at_tokens: 0,
+          trust: "never",
+          agent_profile: asJson({ "*": { env: { HOME: "" } } }),
+        }),
+      );
+      yield* rig.startCore();
+      yield* rig.queueOutputs([{ verdict: "fixed" }]);
+      yield* hosted(Effect.flatMap(started("pi", "r1"), finished));
+      const [first] = yield* launchesSince(yield* rig.calls(), 0);
+      expect(first?.env?.HOME).toBe("");
+    }),
+  ));
 
 test("quota incident publication waits for an admitted core recovery", () =>
   runEffect(
@@ -1124,7 +1346,7 @@ test("an agent ended while core's recovery is starting it again stays ended", ()
           );
         }
       }
-      const { ended, left } = yield* hosted(
+      const { ended, recovered, left } = yield* hosted(
         Effect.gen(function* () {
           const runId = yield* started("pi", "r1");
           const agent = agentName(runId, "pi", null, 1);
@@ -1152,18 +1374,22 @@ test("an agent ended while core's recovery is starting it again stays ended", ()
           yield* TestClock.withLive(Effect.sleep("500 millis"));
           yield* Deferred.succeed(go, undefined);
           const ended = yield* Fiber.join(ending);
-          yield* until(
+          const log = yield* until(
             () =>
               fs
                 .readFileString(`${dir()}/agents/${runId}/agents.log`)
                 .pipe(Effect.orElseSucceed(() => "")),
             Str.includes("started again on core"),
           );
-          return { ended, left: yield* herdr.agentList() };
+          // WARNING: the Step still awaits its Output, so its own revive may start the agent anew once it is ended.
+          const recovered =
+            /core terminal (\S+), permissions [^\n]*\n[^\n]*started again on core/.exec(log)?.[1];
+          return { ended, recovered, left: yield* herdr.agentList() };
         }),
         { ...hostOf(), herdr: new HeldLaunch(env()) },
       );
       expect(ended).toEqual({ _tag: "Closed", ended: true });
-      expect(left).toEqual([]);
+      expect(recovered).toBeDefined();
+      expect(Arr.map(left, (one) => one.terminalId)).not.toContain(recovered);
     }),
   ));

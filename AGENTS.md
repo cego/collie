@@ -43,6 +43,8 @@ here are in [`src/README.md`](src/README.md).
 - **Board** → [`docs/using.md`](docs/using.md#the-control-plane),
   [ADR-0009](docs/adr/0009-the-collie-tab-is-the-herds.md), [ADR-0013](docs/adr/0013-the-board-is-cards-of-tasks.md)
   (supersedes [ADR-0005](docs/adr/0005-collie-tab-is-an-application.md) on what it draws),
+  what the host works on and when: [ADR-draft-the-host-works-only-when-asked-or-told](docs/adr/draft-the-host-works-only-when-asked-or-told.md),
+  its History-size bench: `bench/history-size/`, `src/costs.ts`, `test/history-size-bench.test.ts`,
   `src/board-model.ts`, `src/board.ts`, the Home's board and chat
   terminals: `keepTerminals` in `src/side-jobs.ts`, `test/board-chat-terminals.test.ts`.
 - **Agent to agent, agent reports** → [ADR-0058](docs/adr/0058-an-agent-speaks-to-another-as-itself.md),
@@ -284,5 +286,5 @@ These tools inspect the native app without installing it or restarting the human
    Home). ADR-0009 supersedes only ADR-0006's sentence about where the Collie tab is
    created. A Run no longer stays in the workspace it was started from: it belongs to its
    Task, and a fresh start opens one of its own unless it is about a Task's work: a merge
-   request one of its Runs opened or was given, or a branch one of an open Task's Runs was
+   request one of its Runs opened or was given, or a branch one of a Task's Runs was
    placed on ([`CONTEXT.md`](CONTEXT.md), Task).

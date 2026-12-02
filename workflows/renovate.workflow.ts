@@ -543,7 +543,7 @@ export const renovation = (landing: Landing = shippedLanding) =>
           }
         }
         const head =
-          claim === null
+          claim === null || assessed.is_package
             ? null
             : yield* Activity.make({
                 name: "default-head",
@@ -557,9 +557,11 @@ export const renovation = (landing: Landing = shippedLanding) =>
         const outcome = `${tracked.issue}: ${recorded.status}${released.version ? ` ${released.version}` : ""}`;
         if (claim === null || head === null) {
           const left = Arr.map(jobs, (job) => `\`${job.name}\`${job.url ? ` at ${job.url}` : ""}`);
-          return left.length === 0
-            ? outcome
-            : `${outcome}; production jobs left to play: ${Arr.join(left, ", ")}`;
+          return yield* finished(
+            left.length === 0
+              ? outcome
+              : `${outcome}; production jobs left to play: ${Arr.join(left, ", ")}`,
+          );
         }
         // WARNING: the forge decides when production carries the merge, never the Output.
         const carried = yield* productionStep(

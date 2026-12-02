@@ -2,6 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { Schema } from "effect";
+import type { Mergeability } from "./board-model";
 
 export const QUIET_MS = 5 * 60_000;
 export const PIPELINE_CAP_MS = 30 * 60_000;
@@ -25,6 +26,7 @@ export interface MrReading {
   readonly state: "open" | "merged" | "closed";
   readonly head: string;
   readonly pipeline: string;
+  readonly mergeable?: Mergeability;
   readonly comments: ReadonlyArray<{ readonly id: string; readonly body: string }>;
 }
 

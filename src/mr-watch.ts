@@ -19,12 +19,16 @@ export interface Watches {
 
 export const readingOf: (panel: MrDetails) => MrReading = (panel) => {
   const state = Str.toLowerCase(panel.state);
-  return {
+  const returned: MrReading = {
     state: state === "merged" ? "merged" : state === "closed" ? "closed" : "open",
     head: panel.head ?? "",
     pipeline: panel.checks?.state ?? "unknown",
     comments: panel.comments ?? [],
   };
+  if (panel.mergeable === undefined) {
+    return returned;
+  }
+  return { ...returned, mergeable: panel.mergeable };
 };
 
 const sameObserved = (one: Observed | null, other: Observed) =>

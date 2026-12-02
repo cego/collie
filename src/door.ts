@@ -23,6 +23,7 @@ import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
 import { BoardMessage, IdentityRpc, RunDetailRpc, sortBoard } from "./board-model";
 import type { MrPanel, OfferView } from "./board-model";
 import { CardRows, cardRowsLayer } from "./card-rows";
+import { adoptCosts } from "./costs";
 import { mrOf } from "./merges";
 import type { PluginEnv } from "./env";
 import { foregroundLayer } from "./foreground";
@@ -56,6 +57,7 @@ export interface Opened {
         readonly installation: string;
       }
     | undefined;
+  readonly costs?: string | undefined;
 }
 
 export type Asked =
@@ -298,6 +300,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
       first = yield* Queue.take(inbox);
     }
     const { socket, env, identity } = first;
+    adoptCosts(first.costs);
     const scope = yield* Effect.scope;
     const model =
       first.model === undefined
@@ -515,9 +518,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
         );
         const rows = yield* Context.get(context, CardRows).all;
         const tasks = sortBoard(
-          Arr.flatMap(rows, (row) =>
-            row.view === null ? [] : [{ ...row.view, confirmed: false, asOf: row.at }],
-          ),
+          Arr.map(rows, (row) => ({ ...row.view, confirmed: false, asOf: row.at })),
         );
         if (tasks.length === 0) {
           return null;

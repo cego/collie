@@ -3,11 +3,14 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Result, Schema, flow } from "effect";
+import { Effect, FileSystem, Option, Result, Schema, flow } from "effect";
 import { PARKED, foundationLayer, runDir } from "../src/engine";
 import { RunRecords } from "../src/run-records";
 import { Store } from "../src/store";
+import { SqlClient } from "effect/sql";
 import { stopHost } from "./support/host";
+import { connect } from "../src/host";
+import { firstFound } from "../src/run-list";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 
@@ -49,6 +52,37 @@ const recorded = (world: World, count: number, parked: ReadonlyArray<number> = [
     }
   }).pipe(Effect.provide(foundationLayer({ dir: world.state })), Effect.scoped, Effect.orDie);
 
+const admitted = (
+  world: World,
+  runs: ReadonlyArray<{ readonly n: number; readonly task?: string; readonly parent?: number }>,
+  archived: ReadonlyArray<string> = [],
+) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const sql = yield* SqlClient.SqlClient;
+    for (const { n, task, parent } of runs) {
+      yield* store.admit({
+        request: idOf(n),
+        run: idOf(n),
+        workflow: "proof",
+        project: world.project,
+        input: {},
+        provenance: {},
+        options: {},
+        generation: "proof-1",
+        execution: idOf(n),
+        task: task ?? null,
+        parent: parent === undefined ? null : idOf(parent),
+      });
+    }
+    for (const card of archived) {
+      yield* sql`
+        INSERT INTO collie_archive (task, archived_at) VALUES (${card}, 1)
+        ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at
+      `;
+    }
+  }).pipe(Effect.provide(foundationLayer({ dir: world.state })), Effect.scoped, Effect.orDie);
+
 const list = (world: World, args: ReadonlyArray<string> = []) =>
   collie(world, ["run", "list", ...args]);
 
@@ -75,6 +109,129 @@ test("run list answers the 50 newest summaries, and following next pages through
         expect(page.complete).toBe(true);
         expect(page.omitted).toBe(0);
         expect(seen).toEqual(Arr.makeBy(120, (i) => idOf(119 - i)));
+      }),
+    [],
+  ));
+
+test("run list lists the Runs of Live Tasks, and --all pages History newest first with a next that new Runs do not move", () =>
+  proves(
+    "collie-run-list-history-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* admitted(
+          world,
+          Arr.makeBy(6, (n) => ({ n })),
+          [idOf(1), idOf(3)],
+        );
+        const live = yield* pageOf((yield* list(world)).envelope);
+        expect(Arr.map(live.runs, (one) => one.runId)).toEqual([
+          idOf(5),
+          idOf(4),
+          idOf(2),
+          idOf(0),
+        ]);
+        expect(live.complete).toBe(true);
+
+        const first = yield* pageOf((yield* list(world, ["--all", "--limit", "2"])).envelope);
+        const seen = Arr.map(first.runs, (one) => one.runId);
+        yield* admitted(world, [{ n: 6 }, { n: 7 }]);
+        let page = first;
+        while (page.next !== null) {
+          page = yield* pageOf((yield* list(world, ["--after", page.next])).envelope);
+          seen.push(...Arr.map(page.runs, (one) => one.runId));
+        }
+        expect(seen).toEqual(Arr.makeBy(6, (i) => idOf(5 - i)));
+        expect(page.complete).toBe(true);
+      }),
+    [],
+  ));
+
+test("the host answers at most 500 Runs a page and refuses to be asked for more, by page or by name", () =>
+  proves(
+    "collie-run-list-bounded-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* recorded(world, 501);
+        const refused = yield* list(world, ["--all", "--limit", "501"]);
+        expect(refused.envelope.error?.code).toBe("invalid_input");
+
+        const client = yield* connect(world.state);
+        const asked = {
+          task: null,
+          all: true,
+          states: [],
+          full: true,
+          after: null,
+          since: null,
+        } as const;
+        expect((yield* Effect.exit(client.runPage({ ...asked, limit: 10_000 })))._tag).toBe(
+          "Failure",
+        );
+        expect(
+          (yield* Effect.exit(client.runs({ _tag: "runs", runs: Arr.makeBy(501, idOf) })))._tag,
+        ).toBe("Failure");
+        const unbounded = yield* client.runPage({ ...asked, limit: null }).pipe(Effect.orDie);
+        expect(unbounded.runs.length).toBe(500);
+        expect(unbounded.views?.length).toBe(500);
+        expect(unbounded.omitted).toBe(1);
+        yield* stopHost(world.state);
+      }),
+    [],
+  ));
+
+test("a search through History reads page after page until it has found as many as it wants", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const runs = Arr.makeBy(120, (n) => ({ runId: idOf(119 - n), created: idOf(119 - n) }));
+      const read: Array<string | null> = [];
+      const page = (after: { readonly runId: string } | null) =>
+        Effect.sync(() => {
+          read.push(after?.runId ?? null);
+          const from =
+            after === null
+              ? 0
+              : Option.getOrElse(
+                  Arr.findFirstIndex(runs, (one) => one.runId === after.runId),
+                  () => -1,
+                ) + 1;
+          return {
+            runs: runs.slice(from, from + 50),
+            omitted: Math.max(0, runs.length - from - 50),
+          };
+        });
+      const planned = (run: string) => Effect.succeed(run === idOf(10) || run === idOf(5));
+
+      expect(yield* firstFound(page, planned, 5)).toEqual([idOf(10), idOf(5)]);
+      expect(read).toEqual([null, idOf(70), idOf(20)]);
+      read.length = 0;
+      expect(yield* firstFound(page, planned, 1)).toEqual([idOf(10)]);
+      expect(read).toEqual([null, idOf(70), idOf(20)]);
+    }),
+  ));
+
+test("run show lists the children of a Run whose Task is History", () =>
+  proves(
+    "collie-run-show-history-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* admitted(
+          world,
+          [
+            { n: 0, task: "task-h" },
+            { n: 1, task: "task-h", parent: 0 },
+            { n: 2, task: "task-h", parent: 0 },
+            { n: 3, task: "task-h", parent: 1 },
+          ],
+          ["task-h"],
+        );
+        expect((yield* pageOf((yield* list(world)).envelope)).runs).toEqual([]);
+        const client = yield* connect(world.state);
+        const shown = yield* client.shown({ runId: idOf(0) }).pipe(Effect.orDie);
+        expect(Arr.map(shown?.children ?? [], (one) => one.runId).sort()).toEqual([
+          idOf(1),
+          idOf(2),
+        ]);
+        yield* stopHost(world.state);
       }),
     [],
   ));
@@ -133,7 +290,7 @@ const FullView = Schema.Struct({
   complete: Schema.Boolean,
 });
 
-test("--fields full with no limit lists every Run in its whole view", () =>
+test("--fields full with no limit lists the newest 50 Runs in their whole view", () =>
   proves(
     "collie-run-list-full-",
     (world) =>
@@ -142,8 +299,8 @@ test("--fields full with no limit lists every Run in its whole view", () =>
         const full = yield* Schema.decodeUnknownEffect(FullView)(
           (yield* list(world, ["--fields", "full"])).envelope.data,
         ).pipe(Effect.orDie);
-        expect(full.runs.length).toBe(60);
-        expect(full.complete).toBe(true);
+        expect(full.runs.length).toBe(50);
+        expect(full.complete).toBe(false);
         expect(full.runs[0]?.input).toEqual({});
       }),
     [],

@@ -10,6 +10,7 @@ export const ParkCause = Schema.Literals([
   "ci-failed",
   "target-red",
   "forge-unavailable",
+  "remote-unavailable",
   "herdr-unavailable",
   "delivery-unsettled",
   "checkout-dirty-collie",
@@ -23,6 +24,8 @@ export const ParkCause = Schema.Literals([
   "predecessor-not-quiet",
   "hand-over-stale",
   "no-progress",
+  "production-absent",
+  "agent-not-ready",
   "unknown",
 ]);
 export type ParkCause = typeof ParkCause.Type;
@@ -58,6 +61,7 @@ export const PARK_CAUSES: Readonly<Record<ParkCause, Entry>> = {
   "ci-failed": { kind: "rechecks", neverHeals: true },
   "target-red": { kind: "rechecks" },
   "forge-unavailable": { kind: "rechecks" },
+  "remote-unavailable": { kind: "rechecks" },
   "herdr-unavailable": { kind: "rechecks", neverHeals: true },
   "delivery-unsettled": { kind: "rechecks", neverHeals: true },
   "checkout-dirty-collie": { kind: "rechecks" },
@@ -98,6 +102,13 @@ export const PARK_CAUSES: Readonly<Record<ParkCause, Entry>> = {
     reason: "its Slice's rounds stopped making progress on what failed",
     neverHeals: true,
   },
+  "production-absent": {
+    kind: "needs-you",
+    reason:
+      "its forge lists no production environment, and only you can add one or give the claim back",
+    neverHeals: true,
+  },
+  "agent-not-ready": { kind: "rechecks", neverHeals: true },
   unknown: { kind: "needs-you", reason: "nothing names why it parked" },
 };
 

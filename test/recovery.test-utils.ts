@@ -37,6 +37,8 @@ import {
   rememberStaleHandOver,
 } from "../src/park-recheck";
 import { processOf, startedOf } from "../src/processes";
+import { Herdr } from "../src/herdr";
+import { Rig } from "./support/recorder";
 import { SURVIVES_HANGUP, paneTree } from "./support/pane-tree";
 
 export const SHARES = 3;
@@ -87,7 +89,7 @@ export const register = (share: number) => {
           );
           expect(started.envelope).toMatchObject({ ok: true });
           const client = yield* connect(world.state).pipe(Effect.orDie);
-          const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+          const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
           const runId = runs[0]!.runId;
           yield* until(
             () => client.run({ runId }).pipe(Effect.orDie),
@@ -152,6 +154,83 @@ export const register = (share: number) => {
       ["rechecks.workflow.ts"],
     ));
 
+  test("a fetch of the default branch refused while integrating parks remote-unavailable, and one recovery round resumes it into the merge, with no Heal", () =>
+    proves(
+      "collie-recovery-remote-",
+      (world) =>
+        Effect.gen(function* () {
+          const git = (cwd: string, ...args: Array<string>) => exec(["git", ...args], { cwd });
+          const commit = (cwd: string, message: string) =>
+            git(
+              cwd,
+              "-c",
+              "user.name=t",
+              "-c",
+              "user.email=t@example.test",
+              "commit",
+              "-qm",
+              message,
+              "--allow-empty",
+            );
+          const origin = `${world.home}/origin.git`;
+          const upstream = `${world.home}/upstream`;
+          yield* git(world.project, "init", "-q", "-b", "master");
+          // WARNING: the integration's merge commits with the checkout's identity, and CI has no global one.
+          yield* git(world.project, "config", "user.name", "t");
+          yield* git(world.project, "config", "user.email", "t@example.test");
+          yield* commit(world.project, "initial");
+          yield* git(world.project, "init", "-q", "--bare", "-b", "master", origin);
+          yield* git(world.project, "remote", "add", "origin", origin);
+          yield* git(world.project, "push", "-q", "origin", "master");
+          yield* git(world.project, "checkout", "-q", "-b", "feature");
+          yield* git(world.home, "clone", "-q", origin, upstream);
+          yield* commit(upstream, "moved");
+          yield* git(upstream, "push", "-q", "origin", "master");
+          const moved = Str.trim((yield* git(upstream, "rev-parse", "HEAD")).stdout);
+          yield* git(world.project, "remote", "set-url", "origin", `${world.home}/gone.git`);
+          const on = yield* collie(world, ["settings", "set", "recovery.resume", "true"], {
+            COLLIE_RECOVERY_EVERY: "100 millis",
+          });
+          expect(on.envelope).toMatchObject({ ok: true });
+          const client = yield* connect(world.state).pipe(Effect.orDie);
+          const { runId } = yield* client
+            .start({ project: world.project, id: "integrates", request: "start", input: {} })
+            .pipe(Effect.orDie);
+          const parked = yield* until(
+            () => client.run({ runId }).pipe(Effect.orDie),
+            (view) => view?.park !== undefined && view.park !== null,
+          );
+          expect(parked?.park).toMatchObject({ cause: "remote-unavailable", kind: "rechecks" });
+          const refused = yield* until(
+            () => client.runMetrics({ runId }).pipe(Effect.orDie),
+            (lines) => Arr.some(lines, (line) => line.action === "rechecked"),
+          );
+          expect(Arr.some(refused, (line) => line.outcome === "cleared")).toBe(false);
+          yield* git(world.project, "remote", "set-url", "origin", origin);
+          const done = yield* until(
+            () => client.run({ runId }).pipe(Effect.orDie),
+            (view) => view?.status.status === "complete",
+          );
+          expect(done?.status.status).toBe("complete");
+          expect(
+            (yield* git(world.project, "merge-base", "--is-ancestor", moved, "HEAD")).exitCode,
+          ).toBe(0);
+          const lines = yield* until(
+            () => client.runMetrics({ runId }).pipe(Effect.orDie),
+            (lines) =>
+              Arr.some(lines, (line) => line.action === "resumed" && line.outcome === "resumed"),
+          );
+          expect(
+            Arr.map(
+              Arr.filter(lines, (line) => line.action === "resumed"),
+              (line) => line.outcome,
+            ),
+          ).toEqual(["claimed", "resumed"]);
+          expect(Arr.filter(lines, (line) => line.action === "healed")).toEqual([]);
+        }),
+      ["integrates.workflow.ts", "mender.workflow.ts"],
+    ));
+
   test("a checkout park does not clear while origin's branch it was pushed to is gone", () =>
     proves(
       "collie-recovery-pruned-",
@@ -182,7 +261,7 @@ export const register = (share: number) => {
           );
           expect(started.envelope).toMatchObject({ ok: true });
           const client = yield* connect(world.state).pipe(Effect.orDie);
-          const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+          const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
           const runId = runs[0]!.runId;
           yield* until(
             () => client.run({ runId }).pipe(Effect.orDie),
@@ -240,7 +319,7 @@ export const register = (share: number) => {
           );
           expect(started.envelope).toMatchObject({ ok: true });
           const client = yield* connect(world.state).pipe(Effect.orDie);
-          const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+          const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
           const runId = runs[0]!.runId;
           yield* until(
             () => client.run({ runId }).pipe(Effect.orDie),
@@ -395,7 +474,7 @@ export const register = (share: number) => {
           expect(Arr.some(down5, (line) => line.action === "resumed")).toBe(false);
           expect(
             Arr.filter(
-              yield* client.runs({ task: null }).pipe(Effect.orDie),
+              yield* client.runs({ _tag: "live" }).pipe(Effect.orDie),
               (view) => view.heals !== undefined,
             ),
           ).toEqual([]);
@@ -1203,7 +1282,7 @@ export const register = (share: number) => {
             }),
           );
           expect(Arr.filter(metrics, (line) => line.action === "healed")).toEqual([]);
-          expect(yield* client.runs({ task: null }).pipe(Effect.orDie)).toHaveLength(1);
+          expect(yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).toHaveLength(1);
         }),
       ["rechecks.workflow.ts"],
     ));
@@ -1528,6 +1607,90 @@ export const register = (share: number) => {
           error: false,
         });
       }).pipe(Effect.scoped, Effect.provide(forgeHttpOnPath)),
+    ));
+
+  test("a remote-unavailable park clears once origin lists the default branch, and asks core nothing", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "collie-remote-unavailable-" });
+        const repo = `${root}/repo`;
+        const origin = `${root}/origin.git`;
+        yield* fs.makeDirectory(repo);
+        const git = (...args: ReadonlyArray<string>) =>
+          Effect.promise(() => Bun.$`git ${args}`.cwd(repo).quiet().text());
+        yield* git("init", "-q", "-b", "master");
+        yield* git(
+          "-c",
+          "user.email=t@t",
+          "-c",
+          "user.name=t",
+          "commit",
+          "-q",
+          "--allow-empty",
+          "-m",
+          "c",
+        );
+        yield* git("init", "-q", "--bare", "-b", "master", origin);
+        yield* git("remote", "add", "origin", `${root}/gone.git`);
+        const recheck = recheckPark(
+          {
+            runId: "r1",
+            cwd: repo,
+            branch: null,
+            mr: null,
+            park: { cause: "remote-unavailable", kind: "rechecks" },
+          },
+          root,
+          { agentList: () => Effect.die("a remote's recheck asks core nothing") },
+        );
+        const refused = yield* recheck;
+        expect(refused).toMatchObject({ cleared: false, error: true });
+        expect(refused.note).toContain("gone.git");
+        yield* git("remote", "set-url", "origin", origin);
+        expect(yield* recheck).toMatchObject({ cleared: false, error: true });
+        yield* git("push", "-q", "origin", "master:release/master");
+        expect(yield* recheck).toMatchObject({ cleared: false, error: true });
+        yield* git("push", "-q", "origin", "master:release/refs/heads/master");
+        expect(yield* recheck).toMatchObject({ cleared: false, error: true });
+        yield* git("push", "-q", "origin", "master");
+        expect(yield* recheck).toEqual({
+          cleared: true,
+          note: "origin lists master",
+          error: false,
+        });
+      }).pipe(Effect.scoped, Effect.provide(forgeHttpOnPath)),
+    ));
+
+  test("an agent-not-ready park clears once core lists its agents, and stays parked with an error while it cannot", () =>
+    runEffect(
+      Effect.acquireUseRelease(
+        Rig.make(),
+        (rig) =>
+          Effect.gen(function* () {
+            const core = yield* rig.startCore();
+            const recheck = recheckPark(
+              {
+                runId: "r1",
+                cwd: rig.projectDir,
+                branch: null,
+                mr: null,
+                park: { cause: "agent-not-ready", kind: "rechecks" },
+              },
+              rig.root,
+              new Herdr(rig.pluginEnv()),
+            );
+            core.refuse("terminal.list", "unavailable", "core is starting");
+            expect(yield* recheck).toMatchObject({ cleared: false, error: true });
+            core.restore("terminal.list");
+            expect(yield* recheck).toEqual({
+              cleared: true,
+              note: "core listed its agents",
+              error: false,
+            });
+          }),
+        (rig) => rig.close(),
+      ).pipe(Effect.provide(forgeHttpOnPath)),
     ));
 
   const MENDED = {

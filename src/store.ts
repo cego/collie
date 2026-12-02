@@ -1,18 +1,7 @@
 import * as Struct from "effect/Struct";
 import * as Arr from "effect/Array";
 import type { FileSystem, Path, Stream } from "effect";
-import {
-  Context,
-  Effect,
-  Layer,
-  Option,
-  Order,
-  Schedule,
-  Schema,
-  Semaphore,
-  flow,
-  Result,
-} from "effect";
+import { Context, Effect, Layer, Option, Order, Schema, Semaphore, flow, Result } from "effect";
 import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 import * as Migrator from "effect/sql/Migrator";
 import * as Reactivity from "effect/reactivity/Reactivity";
@@ -32,6 +21,7 @@ import { StoreWrites } from "./store-writes";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
 import { RUN_RECORDS_MIGRATION } from "./run-records";
+import { archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
 import { RequestConflict, RunReport } from "./board-model";
 import type { Solution } from "./board-model";
@@ -63,23 +53,6 @@ const Run = Schema.Struct({
 export type RunRow = typeof Run.Type;
 
 const RUN_FIELDS = Struct.keys(Run.fields);
-
-const nearOf = (rows: ReadonlyArray<RunRow>, run: string) => {
-  const self = Option.getOrUndefined(Arr.findFirst(rows, (row) => row.run === run));
-  const own = Arr.filter(rows, (row) =>
-    self?.task == null ? row === self : row.task === self.task,
-  );
-  const runs = new Set(Arr.map(own, (row) => row.run));
-  const parents = new Set(Arr.map(own, (row) => row.parent));
-  return Arr.filter(
-    rows,
-    (row) =>
-      runs.has(row.run) ||
-      parents.has(row.run) ||
-      (row.parent !== null && runs.has(row.parent)) ||
-      /requestedby/i.test(row.placing ?? ""),
-  );
-};
 
 const byAdmission = Order.mapInput(
   Order.Tuple([Order.String, Order.String]),
@@ -161,6 +134,11 @@ const Generation = Schema.Struct({
 });
 export type GenerationRow = typeof Generation.Type;
 
+export interface StillArchived {
+  readonly card: string;
+  readonly archived: number;
+}
+
 export interface Admission {
   readonly request: string;
   readonly run: string;
@@ -191,6 +169,11 @@ export interface WatchRow {
   readonly cursor: WatchCursor;
   readonly observed: Observed | null;
   readonly woke: Woke | null;
+}
+
+export interface HistoryScope {
+  readonly task?: string;
+  readonly merging?: boolean;
 }
 
 export interface StoreApi {
@@ -248,11 +231,13 @@ export interface StoreApi {
   ) => Effect.Effect<RunRow>;
   readonly recordPlacing: (run: string, placing: string) => Effect.Effect<void>;
   readonly forget: (run: string) => Effect.Effect<void>;
-  // WARNING: a row the engine never accepted is left, for recovery to hand over.
+  readonly forgotten: (task: string) => Effect.Effect<boolean>;
+  // WARNING: a row the engine never accepted is left, for recovery to hand over; null is a card made Live since `still` was read.
   readonly retire: <E>(
     runs: ReadonlyArray<string>,
     clear: (row: RunRow) => Effect.Effect<void, E>,
-  ) => Effect.Effect<ReadonlyArray<string>, E>;
+    still?: StillArchived,
+  ) => Effect.Effect<ReadonlyArray<string> | null, E>;
   // WARNING: the engine has this work; a crash before this receipt is what recovery looks for.
   readonly accepted: (run: string) => Effect.Effect<void>;
   readonly pending: Effect.Effect<ReadonlyArray<RunRow>>;
@@ -263,7 +248,26 @@ export interface StoreApi {
   readonly releaseClaim: (row: RunRow) => Effect.Effect<void>;
   readonly requestedEnding: (suffix: string) => Effect.Effect<RunRow | null>;
   readonly runs: Effect.Effect<ReadonlyArray<RunRow>>;
-  readonly near: (run: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly related: (
+    run: string,
+    also: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly inTask: (task: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly children: (parent: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly descendants: (run: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly ofRuns: (runs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly live: Effect.Effect<ReadonlyArray<RunRow>>;
+  // WARNING: newest first, strictly before `after`, so a page's last row is the next page's key.
+  readonly history: (
+    after: { readonly admitted: string; readonly run: string } | null,
+    limit: number,
+    scope?: HistoryScope,
+  ) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly mrsUnread: (limit: number) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly mrsRead: (run: string, mrs: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly onBranch: (branches: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly onMergeRequest: (mr: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly noteMergeRequest: (run: string, mr: string) => Effect.Effect<void>;
   readonly watching: <A, E>(read: Effect.Effect<A, E>) => Stream.Stream<A, E>;
   readonly changes: Stream.Stream<ReadonlyArray<RunRow>>;
   readonly announce: Effect.Effect<void>;
@@ -287,6 +291,10 @@ export class Store extends Context.Service<Store, StoreApi>()("collie/Store") {}
 export const storeLayer = (stateDir?: string) => Layer.effect(Store)(makeStore(stateDir));
 
 export const RUNS = ["collie/runs"];
+
+const REQUESTER =
+  "CASE WHEN json_valid(placing) THEN json_extract(placing, '$.requestedBy.run') END";
+const BRANCH = "CASE WHEN json_valid(checkout) THEN json_extract(checkout, '$.branch') END";
 
 const field = (name: string) =>
   `CASE WHEN json_valid(line) THEN json_extract(line, '$.${name}') END`;
@@ -577,6 +585,38 @@ const migrations = (imports: {
       ) WITHOUT ROWID
     `;
   }),
+  "33_archive": archiveMigration,
+  // WARNING: a rollback keeps these, so each is made only where it is missing.
+  "34_run_relations": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_runs_task ON collie_runs (task, admitted, run)`;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_runs_parent ON collie_runs (parent, admitted, run)`;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_runs_admitted ON collie_runs (admitted, run)`;
+    yield* sql.unsafe(
+      `CREATE INDEX IF NOT EXISTS collie_runs_requester ON collie_runs ((${REQUESTER}), admitted, run)`,
+    );
+    yield* sql.unsafe(
+      `CREATE INDEX IF NOT EXISTS collie_runs_branch ON collie_runs ((${BRANCH}), admitted, run)`,
+    );
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_mrs (
+        mr TEXT NOT NULL,
+        run TEXT NOT NULL,
+        PRIMARY KEY (mr, run)
+      ) WITHOUT ROWID
+    `;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_run_mrs_run ON collie_run_mrs (run)`;
+    yield* sql`CREATE TABLE IF NOT EXISTS collie_run_mrs_unread (run TEXT PRIMARY KEY) WITHOUT ROWID`;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_run_mrs_forgotten AFTER DELETE ON collie_runs
+      BEGIN
+        DELETE FROM collie_run_mrs WHERE run = old.run;
+        DELETE FROM collie_run_mrs_unread WHERE run = old.run;
+      END
+    `;
+    // WARNING: which input is a Run's diff target is known only from its loaded module, so the engine reads these at its start.
+    yield* sql`INSERT OR IGNORE INTO collie_run_mrs_unread (run) SELECT run FROM collie_runs`;
+  }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -670,12 +710,8 @@ const migrations = (imports: {
   }),
 });
 
-const ELSEWHERE_EVERY = "250 millis";
-
-function makeStore(stateDir: string | undefined) {
-  return Effect.gen(function* () {
-    const sql = yield* SqlClient.SqlClient;
-    const reactivity = yield* Reactivity.Reactivity;
+export const migrate = (stateDir: string | undefined) =>
+  Effect.gen(function* () {
     const files = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
     const imported = (
       read: (
@@ -702,51 +738,44 @@ function makeStore(stateDir: string | undefined) {
       ),
       table: "collie_migrations",
     }).pipe(Effect.orDie);
-    // WARNING: SQLite moves data_version only for another connection's commits.
-    const dataVersion = sql<{ readonly data_version: number }>`PRAGMA data_version`.pipe(
-      Effect.map((rows) => rows[0]?.data_version ?? 0),
-      Effect.orElseSucceed(() => 0),
-    );
-    let seen = yield* dataVersion;
+  });
+
+function makeStore(stateDir: string | undefined) {
+  return Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const reactivity = yield* Reactivity.Reactivity;
+    yield* migrate(stateDir);
     let written = 0;
     let dirty: Set<string> | "all" = "all";
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
-    const wrote = (runs?: ReadonlyArray<string>) =>
+    const wrote = (runs: ReadonlyArray<string>) =>
       Effect.sync(() => {
         written++;
-        // WARNING: another connection's commit names no Run, and only the host writes a Run's row.
-        if (runs !== undefined) {
-          told?.(runs);
-        }
-        if (runs === undefined) {
-          dirty = "all";
-        } else if (dirty !== "all") {
+        told?.(runs);
+        if (dirty !== "all") {
           for (const run of runs) {
             dirty.add(run);
           }
         }
       });
-    const invalidate = Effect.andThen(wrote(), reactivity.invalidate(RUNS));
     const mutation = <A, E, R>(runs: ReadonlyArray<string>, effect: Effect.Effect<A, E, R>) =>
-      reactivity.mutation(RUNS, Effect.ensuring(effect, wrote(runs)));
-    let elsewhere = 0;
+      reactivity.mutation(
+        RUNS,
+        Effect.ensuring(
+          sql.withTransaction(
+            Effect.tap(effect, () =>
+              touchCardsOf(runs).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+            ),
+          ),
+          wrote(runs),
+        ),
+      );
     const decisions = new Map<string, number>();
     const decide = (run: string) =>
       Effect.sync(() => {
         decisions.set(run, (decisions.get(run) ?? 0) + 1);
         told?.([run]);
       });
-    yield* Effect.forkScoped(
-      Effect.gen(function* () {
-        const now = yield* dataVersion;
-        if (now === seen) {
-          return;
-        }
-        seen = now;
-        elsewhere++;
-        yield* invalidate;
-      }).pipe(Effect.repeat(Schedule.spaced(ELSEWHERE_EVERY))),
-    );
 
     const columns = sql`run, request, workflow, project, input, generation, execution, task, parent, provenance, options, checkout, asked, placing, report, admitted, accepted`;
 
@@ -774,6 +803,12 @@ function makeStore(stateDir: string | undefined) {
       Result: Run,
       execute: () => sql`SELECT ${columns} FROM collie_runs ORDER BY admitted, run`,
     });
+
+    const decodeRuns = Schema.decodeUnknownEffect(Schema.Array(Run));
+    const selected = <E>(rows: Effect.Effect<ReadonlyArray<unknown>, E>) =>
+      rows.pipe(Effect.flatMap(decodeRuns), Effect.orDie);
+    const requester = sql.literal(REQUESTER);
+    const branch = sql.literal(BRANCH);
 
     const unaccepted = SqlSchema.findAll({
       Request: Schema.Void,
@@ -1127,6 +1162,10 @@ function makeStore(stateDir: string | undefined) {
           return yield* Effect.die(new Error(`request "${admission.request}" claimed nothing`));
         }
         if (claimed.length > 0) {
+          yield* Effect.all([
+            reviveCards(admission.task === null ? [] : [admission.task]),
+            reviveCardsOf(admission.parent === null ? [] : [admission.parent]),
+          ]).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
           return { row, fresh: true };
         }
         if (
@@ -1158,6 +1197,10 @@ function makeStore(stateDir: string | undefined) {
               WHERE run = ${run}
             `,
         ).pipe(Effect.orDie);
+        yield* reviveCards(placed.task === null ? [] : [placed.task]).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.orDie,
+        );
         const [row] = yield* byRun(run).pipe(Effect.orDie);
         if (row === undefined) {
           return yield* Effect.die(new Error(`run "${run}" is not admitted`));
@@ -1176,11 +1219,23 @@ function makeStore(stateDir: string | undefined) {
           Effect.asVoid,
           Effect.orDie,
         ),
-      retire: <E>(runs: ReadonlyArray<string>, clear: (row: RunRow) => Effect.Effect<void, E>) =>
+      retire: <E>(
+        runs: ReadonlyArray<string>,
+        clear: (row: RunRow) => Effect.Effect<void, E>,
+        still?: StillArchived,
+      ) =>
         mutation(
           runs,
           sql.withTransaction(
             Effect.gen(function* () {
+              if (still !== undefined) {
+                const [row] = yield* sql<{ readonly archived_at: number | null }>`
+                  SELECT archived_at FROM collie_archive WHERE task = ${still.card}
+                `.pipe(Effect.orDie);
+                if (row?.archived_at !== still.archived) {
+                  return null;
+                }
+              }
               const gone: Array<string> = [];
               for (const run of runs) {
                 const row = (yield* byRun(run).pipe(Effect.orDie))[0];
@@ -1216,6 +1271,13 @@ function makeStore(stateDir: string | undefined) {
             }),
           ),
         ).pipe(Effect.catchTag("SqlError", Effect.die)),
+      forgotten: (task: string) =>
+        sql<{
+          readonly task: string;
+        }>`SELECT task FROM collie_forgotten_tasks WHERE task = ${task}`.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.orDie,
+        ),
       pending: unaccepted().pipe(Effect.orDie),
       reportsPending: reportsPending().pipe(Effect.orDie),
       reported: (run, report) =>
@@ -1224,7 +1286,98 @@ function makeStore(stateDir: string | undefined) {
           sql`UPDATE collie_runs SET report = ${encodeReport(report)} WHERE run = ${run}`,
         ).pipe(Effect.asVoid, Effect.orDie),
       runs: all,
-      near: (run: string) => Effect.map(all, (rows) => nearOf(rows, run)),
+      related: (run, also) =>
+        selected(sql`
+          WITH own AS MATERIALIZED (
+            SELECT run, parent FROM collie_runs
+            WHERE task = (SELECT task FROM collie_runs WHERE run = ${run})
+            UNION ALL
+            SELECT run, parent FROM collie_runs WHERE run = ${run} AND task IS NULL
+          ), connected AS MATERIALIZED (
+            SELECT run FROM own
+            UNION SELECT parent FROM own WHERE parent IS NOT NULL
+            UNION SELECT child.run FROM own CROSS JOIN collie_runs child ON child.parent = own.run
+            UNION SELECT asked.run FROM own CROSS JOIN collie_runs asked ON ${requester} = own.run
+          )
+          SELECT ${columns} FROM collie_runs
+          WHERE run IN (SELECT run FROM connected UNION SELECT run FROM collie_runs WHERE run IN ${sql.in(also.length === 0 ? [""] : also)})
+            AND EXISTS (SELECT 1 FROM own)
+          ORDER BY CASE WHEN run IN (SELECT run FROM connected) THEN 0 ELSE 1 END, admitted, run
+        `),
+      inTask: (task) =>
+        selected(
+          sql`SELECT ${columns} FROM collie_runs WHERE task = ${task} ORDER BY admitted, run`,
+        ),
+      children: (parent) =>
+        selected(
+          sql`SELECT ${columns} FROM collie_runs WHERE parent = ${parent} ORDER BY admitted, run`,
+        ),
+      descendants: (run) =>
+        selected(sql`
+          WITH RECURSIVE below(run) AS (
+            SELECT run FROM collie_runs WHERE parent = ${run}
+            UNION SELECT child.run FROM collie_runs AS child JOIN below ON child.parent = below.run
+          )
+          SELECT ${columns} FROM collie_runs WHERE run IN (SELECT run FROM below) ORDER BY admitted, run
+        `),
+      ofRuns: (runs) =>
+        runs.length === 0
+          ? Effect.succeed([])
+          : selected(
+              sql`SELECT ${columns} FROM collie_runs WHERE run IN ${sql.in(runs)} ORDER BY admitted, run`,
+            ),
+      live: selected(sql`
+        SELECT ${columns} FROM collie_runs runs
+        WHERE NOT EXISTS (
+          SELECT 1 FROM collie_archive archive
+          WHERE archive.task = COALESCE(runs.task, runs.run) AND archive.archived_at IS NOT NULL
+        )
+        ORDER BY admitted, run
+      `),
+      history: (after, limit, scope = {}) =>
+        selected(sql`
+          SELECT ${columns} FROM collie_runs WHERE ${sql.and([
+            after === null ? sql`1` : sql`(admitted, run) < (${after.admitted}, ${after.run})`,
+            scope.task === undefined ? sql`1` : sql`task = ${scope.task}`,
+            scope.merging === true ? sql`run IN (SELECT run FROM collie_run_mrs)` : sql`1`,
+          ])}
+          ORDER BY admitted DESC, run DESC LIMIT ${limit}
+        `),
+      mrsUnread: (limit) =>
+        sql`DELETE FROM collie_run_mrs_unread WHERE run NOT IN (SELECT run FROM collie_runs)`.pipe(
+          Effect.andThen(
+            selected(sql`
+              SELECT ${columns} FROM collie_runs
+              WHERE run IN (SELECT run FROM collie_run_mrs_unread LIMIT ${limit})
+            `),
+          ),
+          Effect.orDie,
+        ),
+      mrsRead: (run, mrs) =>
+        sql
+          .withTransaction(
+            Effect.forEach(
+              mrs,
+              (mr) => sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run) VALUES (${mr}, ${run})`,
+            ).pipe(Effect.andThen(sql`DELETE FROM collie_run_mrs_unread WHERE run = ${run}`)),
+          )
+          .pipe(Effect.asVoid, Effect.orDie),
+      onBranch: (branches) =>
+        branches.length === 0
+          ? Effect.succeed([])
+          : selected(
+              sql`SELECT ${columns} FROM collie_runs WHERE ${branch} IN ${sql.in(branches)} ORDER BY admitted, run`,
+            ),
+      onMergeRequest: (mr) =>
+        selected(sql`
+          SELECT ${columns} FROM collie_runs
+          WHERE run IN (SELECT run FROM collie_run_mrs WHERE mr = ${mr}) ORDER BY admitted, run
+        `),
+      noteMergeRequest: (run, mr) =>
+        sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run) VALUES (${mr}, ${run})`.pipe(
+          Effect.asVoid,
+          Effect.orDie,
+        ),
       run: (run: string) =>
         byRun(run).pipe(
           Effect.map((rows) => rows[0] ?? null),
@@ -1248,7 +1401,7 @@ function makeStore(stateDir: string | undefined) {
       watching: (read) => reactivity.stream(RUNS, read),
       changes: sql.reactive(RUNS, all),
       announce: reactivity.invalidate(RUNS),
-      decided: Effect.succeed((run: string) => elsewhere + (decisions.get(run) ?? 0)),
+      decided: Effect.succeed((run: string) => decisions.get(run) ?? 0),
       watch: (row) =>
         sql`
           INSERT INTO collie_watches (run, mr, name, cursor) VALUES (
