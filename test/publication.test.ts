@@ -253,6 +253,30 @@ test("a page read while others fill the cache still shares its one encoding", ()
     }),
   ));
 
+test("an older read finishing late does not replace the newer reply", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const counted = countedEncode();
+      const kept = keptByRevision(Named, 8, counted.encode);
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      const older = Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Deferred.await(gate)),
+        Effect.as({ name: "older" }),
+      );
+
+      const late = yield* Effect.forkChild(kept("page", "r1", older));
+      yield* Deferred.await(started);
+      const newer = yield* kept("page", "r2", Effect.succeed({ name: "newer" }));
+      yield* Deferred.succeed(gate, undefined);
+      yield* Fiber.join(late);
+      const again = yield* kept("page", "r2", Effect.succeed({ name: "ignored" }));
+
+      expect(again.wire).toBe(newer.wire);
+      expect(counted.encodes()).toBe(2);
+    }),
+  ));
+
 test("a reply that failed is read again by the next request for its revision", () =>
   runEffect(
     Effect.gen(function* () {

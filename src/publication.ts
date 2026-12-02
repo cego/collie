@@ -68,11 +68,14 @@ export const keptByRevision = <S extends Schema.Top & Schema.Codec<S["Type"], un
       reading.set(key, { revision, wired });
       return encoded.pipe(
         Effect.onExit((exit) => {
-          if (reading.get(key)?.wired === wired) {
+          const current = reading.get(key)?.wired === wired;
+          if (current) {
             reading.delete(key);
           }
           if (Exit.isSuccess(exit)) {
-            keep(kept, capacity, key, { revision, wired: exit.value });
+            if (current) {
+              keep(kept, capacity, key, { revision, wired: exit.value });
+            }
             return Deferred.succeed(wired, exit.value);
           }
           return Deferred.fail(wired, undefined);
