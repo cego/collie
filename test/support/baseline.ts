@@ -6165,33 +6165,39 @@ const briefBuilt = (runId: string, forge: Parameters<typeof deliveredAs>[0]) => 
   deliveredAs(forge, "passed"),
 ];
 
-// WARNING: the module stands in for the removed path's journal, which outcome.1 marks as built.
-const classicBuilt = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  // WARNING: named as the shipped module, so both share one execution and journal.
-  const entry = `${rig.root}/classic/${idOf("implement")}.workflow.ts`;
-  yield* fs.makeDirectory(`${rig.root}/classic`, { recursive: true });
-  yield* fs.writeFileString(
-    entry,
-    Arr.join(
-      [
-        `import shipped from "${shipped("implement")}";`,
-        `import { ask, defineWorkflow, step } from "collie";`,
-        `import { Effect, Schema } from "${ROOT}node_modules/effect/dist/index.js";`,
-        `import * as Activity from "${ROOT}node_modules/effect/dist/workflow/Activity.js";`,
-        'const next = step({ id: "next", title: "What next", description: "Its question.", kind: "question" });',
-        "export default defineWorkflow({ ...shipped, run: () => Effect.gen(function* () {",
-        '  yield* Activity.make({ name: "outcome.1", success: Schema.String, execute: Effect.succeed("") });',
-        '  return yield* next(ask({ name: "next", prompt: "What next?", options: ["Yes"] }), { round: 1 });',
-        "}) });",
-        "",
-      ],
-      "\n",
-    ),
-  );
-  return entry;
-}).pipe(Effect.orDie);
+// WARNING: the module stands in for the removed path's journal, which outcome.1 marks as built: it stops at What next, or parked in CI delivery.
+const classicAt = (at: "next" | "ci") =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    // WARNING: named as the shipped module, so both share one execution and journal.
+    const entry = `${rig.root}/classic-${at}/${idOf("implement")}.workflow.ts`;
+    yield* fs.makeDirectory(`${rig.root}/classic-${at}`, { recursive: true });
+    yield* fs.writeFileString(
+      entry,
+      Arr.join(
+        [
+          `import shipped from "${shipped("implement")}";`,
+          `import { Host, Run, ask, defineWorkflow, step } from "collie";`,
+          `import { Effect, Schema } from "${ROOT}node_modules/effect/dist/index.js";`,
+          `import * as Activity from "${ROOT}node_modules/effect/dist/workflow/Activity.js";`,
+          `import * as Workflow from "${ROOT}node_modules/effect/dist/workflow/Workflow.js";`,
+          `import { WorkflowInstance } from "${ROOT}node_modules/effect/dist/workflow/WorkflowEngine.js";`,
+          'const next = step({ id: "next", title: "What next", description: "Its question.", kind: "question" });',
+          "export default defineWorkflow({ ...shipped, run: () => Effect.gen(function* () {",
+          '  yield* Activity.make({ name: "outcome.1", success: Schema.String, execute: Effect.succeed("") });',
+          at === "next"
+            ? '  return yield* next(ask({ name: "next", prompt: "What next?", options: ["Release", "Finish"] }), { round: 1 });'
+            : '  yield* (yield* Host).parked((yield* Run).id, "nuxi is left to CI and unproved", "ci-job-absent");\n  return yield* Workflow.suspend(yield* WorkflowInstance);',
+          "}) });",
+          "",
+        ],
+        "\n",
+      ),
+    );
+    return entry;
+  }).pipe(Effect.orDie);
 const CLASSIC = `{"review_delta":true,"inline_plan":false}`;
+const KEEP_GOING = '"Keep going on this"';
 
 scenario(
   "an implement Run started on the path this release removed that built fails, pointing at Keep going on this",
@@ -6203,13 +6209,35 @@ scenario(
         yield* putFact(runId, "features.json", CLASSIC);
         const plan = yield* planOf(ONE_SLICE);
         const input = { plan, ...FINISH };
-        yield* parked({ entry: yield* classicBuilt, runId, input, decision: "next" });
+        yield* parked({ entry: yield* classicAt("next"), runId, input, decision: "next" });
         const result = yield* resumed({ entry: shipped("implement"), runId, input });
 
         expect(reasonOf(result)).toContain(
           `${runId} was started on the implement path this release removed`,
         );
-        expect(reasonOf(result)).toContain('"Keep going on this"');
+        expect(reasonOf(result)).toContain(KEEP_GOING);
+        expect(yield* prompts()).toEqual([]);
+      }),
+    ),
+);
+
+scenario(
+  "an implement Run started on the path this release removed that parked in CI delivery after recording its merge request fails, pointing at Keep going on this",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-classic-ci-parked";
+        yield* repository();
+        yield* putFact(runId, "features.json", CLASSIC);
+        yield* putFact(runId, MERGE_REQUEST, SLICES_MR);
+        const plan = yield* planOf(ONE_SLICE);
+        const input = { plan, ...FINISH };
+        expect(yield* parkedOn({ entry: yield* classicAt("ci"), runId, input })).toContain(
+          "left to CI",
+        );
+        const result = yield* resumed({ entry: shipped("implement"), runId, input });
+
+        expect(reasonOf(result)).toContain(KEEP_GOING);
         expect(yield* prompts()).toEqual([]);
       }),
     ),
@@ -6243,7 +6271,40 @@ scenario(
 );
 
 scenario(
-  "an implement Run started on the path this release removed that opened its merge request is asked What next, and builds nothing",
+  "an implement Run started on the path this release removed that built nothing, parked after its Slice-path merge request opened, goes on in Slices when resumed",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-classic-unbuilt-parked";
+        const { bin, forge } = yield* onSlices(runId);
+        yield* putFact(runId, "features.json", CLASSIC);
+        const plan = yield* planOf(ONE_SLICE);
+        const options = { entry: shipped("implement"), runId, input: { plan, ...FINISH } };
+        const parking = [
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          deliveredAs(forge, "failed"),
+          deliveredAs(forge, "failed"),
+        ];
+        yield* rig.queueOutputs(parking);
+        expect(yield* parkedOn(options)).toContain("delivery: pipeline failed again at");
+        expect(Str.trim((yield* factOf(runId, MERGE_REQUEST)) ?? "")).toBe(SLICES_MR);
+        // WARNING: the fake agents count what they answered, so the queue is given whole again.
+        yield* rig.queueOutputs([
+          ...parking,
+          deliveredAs(forge, "passed", SLICES_OPENED, committing("ci-fixed")),
+        ]);
+        const result = yield* resumed(options);
+        yield* bin.restore();
+
+        expect(said(result)).toBe(SLICES_MR);
+        expect(yield* wasAsked(runId, "mr.round-3")).toBe(true);
+      }),
+    ),
+);
+
+scenario(
+  "an implement Run started on the path this release removed that was at What next replays the question, and builds nothing",
   () =>
     runEffect(
       Effect.gen(function* () {
@@ -6253,15 +6314,79 @@ scenario(
         yield* putFact(runId, "features.json", CLASSIC);
         yield* putFact(runId, MERGE_REQUEST, SLICES_MR);
         const plan = yield* planOf(ONE_SLICE);
-        const rows = yield* parked({
+        const input = { plan };
+        yield* parked({ entry: yield* classicAt("next"), runId, input, decision: "next" });
+        const result = yield* answered({
           entry: shipped("implement"),
           runId,
-          input: { plan },
+          input,
           decision: "next",
+          value: "Finish",
         });
 
-        expect(recommendedOf(rows, "next")).toEqual({ recommended: "Release", shortfall: null });
+        expect(said(result)).toBe(SLICES_MR);
         expect(yield* prompts()).toEqual([]);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: an outcome changed after the Slices were reviewed gets one review of the whole change at Checks, and the gate agent is never handed a verdict",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-kind-changed";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf([
+          { file: "01-first.md", title: "the first one", checks: "unit, lint" },
+        ]);
+        const options = { entry: shipped("implement"), runId, input: { plan, ...FINISH } };
+        const parking = [slicedAs("made the first"), CLEAN_SYNTHESIS, slicedAs("cannot run lint")];
+        yield* rig.queueOutputs(parking);
+        expect(yield* parkedOn({ ...options, options: { outcome: "feature" } })).toContain(
+          "checks:",
+        );
+        expect(yield* asked(runId, "gate.round-2")).not.toContain("scope_met");
+        yield* putFact(
+          runId,
+          "intent.json",
+          asJson({
+            version: 2,
+            run: runId,
+            goal: null,
+            outcome: "refactor",
+            constraints: [],
+            authority: {
+              auto_correct: true,
+              max_corrections_per_constraint: 2,
+              now_allowed: false,
+              interrupt_allowed: false,
+              stop_allowed: false,
+              exclusive_steering: false,
+              run_verification: [],
+            },
+            parent: null,
+            history: [],
+          }),
+        );
+        yield* approve(runId, ["unit", "lint"]);
+        // WARNING: the fake agents count what they answered, so the queue is given whole again.
+        yield* rig.queueOutputs([
+          ...parking,
+          slicedAs("ran lint"),
+          { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+          deliveredAs(forge, "passed"),
+        ]);
+        const result = yield* resumed(options);
+        yield* bin.restore();
+
+        expect(said(result)).toBe(SLICES_MR);
+        const fs = yield* FileSystem.FileSystem;
+        const ops = yield* fs.readDirectory(`${dir}/agents/${runId}`);
+        expect(Arr.some(ops, (one) => pipe(one, Str.startsWith("gate.review-refactor.")))).toBe(
+          true,
+        );
+        expect(Arr.some(ops, (one) => pipe(one, Str.startsWith("gate.round-4")))).toBe(false);
       }),
     ),
 );
@@ -19486,6 +19611,220 @@ scenario(
         expect(
           Arr.filter(model.pipelinesOn?.[head] ?? [], (one) => one.source !== undefined),
         ).toHaveLength(1);
+      }),
+    ),
+);
+
+const ONE_PASSES = `printf ' 1 pass\\n 0 fail\\n' >&2`;
+const ONE_FAILS = `printf ' 0 pass\\n 1 fail\\n' >&2; exit 1`;
+const FAILS_AT_BASE = `n="\${4#^}"; printf '(fail) %s\\n 0 pass\\n 1 fail\\nRan 1 test across 1 file.\\n' "\${n%$}" >&2; exit 1`;
+
+// WARNING: the harness keeps unit green through every Cycle; it fails once cleanup takes the harness off, until a fix adds `fixed`. The base is the tree without the Cycle's `count`.
+const unitAfterCleanup = (
+  runId: string,
+  bin: Pick<FakeBin, "add">,
+  options: { readonly printed: string; readonly rerun: string; readonly atBase: string },
+) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* bin.add("bun", `if [ ! -e count ]; then ${options.atBase}; else ${options.rerun}; fi`);
+    yield* fs.writeFileString(`${rig.root}/printed`, `${options.printed}\n`);
+    yield* freeze(runId, [
+      {
+        name: "unit",
+        executable: "sh",
+        argv: ["-c", `[ -e bench ] || [ -e fixed ] || { cat '${rig.root}/printed' >&2; exit 1; }`],
+        cwd: "worktree",
+      },
+    ]);
+  }).pipe(Effect.orDie);
+const gateFixCommitting = (file: string) => ({
+  writes: [],
+  sh: inCheckout(`touch ${file} && git add ${file} && git commit -qm ${file}`),
+  output: GATE_FIX,
+});
+
+scenario(
+  "a tune-up whose check still fails alone on a test that fails at the base too reaches its merge request naming it, with no gate fix",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-tune-base-red";
+        const { bin } = yield* tuneForge;
+        yield* cycling(runId, [fasterTo(3), cleanedUp(), TUNE_REVIEWED, OPENED]);
+        yield* unitAfterCleanup(runId, bin, {
+          printed: GATE_FLAKY_OUTPUT,
+          rerun: ONE_FAILS,
+          atBase: FAILS_AT_BASE,
+        });
+        const result = yield* tunedUp(runId, TUNED);
+        yield* bin.restore();
+
+        expect(said(result)).toBe(OPENED.mr_url);
+        expect(flat(yield* asked(runId, "mr"))).toContain(
+          "- unit: the flaky one (test/one.test.ts) also fails at",
+        );
+        expect(yield* wasAsked(runId, "gate-fix-1")).toBe(false);
+      }),
+    ),
+);
+
+scenario(
+  "a tune-up whose test fails again when run alone, and passes at the base, goes to gate fix 1, whose finding names it",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-tune-flake-not";
+        const { bin } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          gateFixCommitting("fixed"),
+          TUNE_REVIEWED,
+          OPENED,
+        ]);
+        yield* unitAfterCleanup(runId, bin, {
+          printed: GATE_FLAKY_OUTPUT,
+          rerun: ONE_FAILS,
+          atBase: ONE_PASSES,
+        });
+        const result = yield* tunedUp(runId, TUNED);
+        yield* bin.restore();
+
+        expect(said(result)).toBe(OPENED.mr_url);
+        expect(yield* asked(runId, "gate-fix-1")).toContain(
+          "unit failed: the flaky one (test/one.test.ts)",
+        );
+        expect(yield* asked(runId, "mr")).not.toContain("a Flake");
+      }),
+    ),
+);
+
+scenario(
+  "a tune-up gate fix that moves the tree without fixing the check is followed by another, which fixes it",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-tune-gate-chain";
+        const { bin } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          gateFixCommitting("touched"),
+          TUNE_REVIEWED,
+          gateFixCommitting("fixed"),
+          TUNE_REVIEWED,
+          OPENED,
+        ]);
+        yield* unitAfterCleanup(runId, bin, { printed: "", rerun: ONE_FAILS, atBase: ONE_PASSES });
+        const result = yield* tunedUp(runId, TUNED);
+        yield* bin.restore();
+
+        expect(said(result)).toBe(OPENED.mr_url);
+        expect(yield* asked(runId, "gate-fix-2")).toContain("unit failed");
+        expect(yield* wasAsked(runId, "gate-fix-3")).toBe(false);
+      }),
+    ),
+);
+
+scenario(
+  "a tune-up CI fix round whose push leaves the head where it was parks the Run, saying so",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-tune-ci-unmoved";
+        const { bin, forge } = yield* tuneForge;
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          openedOn(forge, ciOn("OPENED_AT", ciFailing, "passed")),
+          GATE_FIX,
+        ]);
+        yield* leftToCi(runId, ["nuxi"]);
+        const why = yield* driven({ entry: shipped("tune-up"), runId, input: TUNED }, (run) =>
+          tunedUntilParked(run, runId),
+        );
+        yield* bin.restore();
+
+        const head = pipe(yield* headOf(), Str.slice(0, 12));
+        expect(why).toContain(`ci fix 1 pushed no new commit: the head is still ${head}`);
+        expect(yield* wasAsked(runId, "ci-fix-2")).toBe(false);
+      }),
+    ),
+);
+
+scenario(
+  "a tune-up delivery whose unsettled note GitLab refuses parks at Merge request, and a resume once it is repaired posts it once",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-tune-note-refused";
+        const { bin, forge } = yield* tuneForge;
+        const minor = { severity: "minor", title: "an approval is still needed" };
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          TUNE_REVIEWED,
+          openedOn(forge, onGitlab([MR_31], { refusesNote: 500 }), {
+            ...OPENED_CI,
+            verdict: "findings",
+            findings: [minor],
+          }),
+        ]);
+        const status = yield* driven({ entry: shipped("tune-up"), runId, input: TUNED }, (run) =>
+          Effect.gen(function* () {
+            const why = yield* tunedUntilParked(run, runId);
+            expect(why).toContain("500");
+            expect(yield* parkedCause(runId)).toBe("forge-unavailable");
+            const { refusesNote: _, ...repaired } = yield* forge.model();
+            yield* forge.set(repaired);
+            yield* run.resume;
+            return yield* ended(run.status);
+          }),
+        );
+        yield* bin.restore();
+
+        expect(status.status === "failed" ? status.reason : status.status).toBe("complete");
+        const noted = Arr.filter(yield* ciNotes(forge), Str.includes(minor.title));
+        expect(noted).toHaveLength(1);
+      }),
+    ),
+);
+
+scenario(
+  "a tune-up whose origin cannot be read once it is reviewed parks, and a resume once it can goes on to its merge request",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-tune-origin-unread";
+        const { bin, forge } = yield* tuneForge;
+        const down = `${rig.root}/origin-down`;
+        yield* bin.add(
+          "git",
+          `[ "$1" = ls-remote ] && [ -e "${down}" ] && echo "fatal: unable to access origin" >&2 && exit 128\nexec "${Bun.which("git")}" "$@"`,
+        );
+        yield* cycling(runId, [
+          fasterTo(3),
+          cleanedUp(),
+          { writes: [], sh: `touch '${down}'`, output: TUNE_REVIEWED },
+          openedOn(forge, onGitlab([MR_31])),
+        ]);
+        const status = yield* driven({ entry: shipped("tune-up"), runId, input: TUNED }, (run) =>
+          Effect.gen(function* () {
+            const why = yield* tunedUntilParked(run, runId);
+            expect(why).toContain("unable to access origin");
+            expect(why).toEndWith(`resume ${runId}.`);
+            yield* (yield* FileSystem.FileSystem).remove(down);
+            yield* run.resume;
+            return yield* ended(run.status);
+          }),
+        );
+        yield* bin.restore();
+
+        expect(status.status === "failed" ? status.reason : status.status).toBe("complete");
       }),
     ),
 );
