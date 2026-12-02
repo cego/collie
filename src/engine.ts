@@ -8770,7 +8770,7 @@ const makeRegistry: (
     const row = yield* store.run(
       Str.split(pipe(dirOfRun, Str.replace(/\/+$/, "")), "/").at(-1) ?? "",
     );
-    const generation = row === null ? undefined : live.get(row.generation);
+    const generation = row === null ? undefined : yield* onDemand(row.generation);
     if (row === null || generation === undefined) {
       return null;
     }
@@ -9201,7 +9201,9 @@ const makeRegistry: (
       Effect.gen(function* () {
         const claimed = yield* store.admit(admission);
         const row = yield* placeClaimed(claimed.row, claimed.fresh);
-        remember(row);
+        if (Arr.some(yield* store.runs, (one) => one.run === row.run)) {
+          remember(row);
+        }
         yield* pinToTask(row);
         return { row, fresh: claimed.fresh };
       }),
@@ -9671,7 +9673,7 @@ const makeRegistry: (
     };
     const { cwd, branch, workspace, worktree } = placedOf(row, admitted.options);
     const outcome = admitted.options.outcome ?? UNSPECIFIED;
-    const generation = live.get(row.generation);
+    const generation = yield* onDemand(row.generation);
     const controls = yield* runRecords.controlsIn([row.run]);
     const control = (name: string) =>
       Option.getOrNull(
@@ -11908,6 +11910,9 @@ const makeRegistry: (
         workflowNotice = `${options.runId} has finished (${status}). No Step reads this turn's Output. ${route}`;
       }
       const sent = yield* (yield* Agents).steer({ ...options, workflowNotice });
+      if (sent.delivered) {
+        yield* store.revive([options.runId]);
+      }
       yield* superseding(options.runId, options.actor, sent);
       const result: Types.Mutable<typeof Steered.Type> = { ...sent };
       if (workflowNotice !== undefined) {

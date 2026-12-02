@@ -385,6 +385,11 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
           index(run, undefined);
         }
       }
+      for (const group of groups.keys()) {
+        if (Str.startsWith("run/")(group) && !present.has(Str.slice(4)(group))) {
+          groups.delete(group);
+        }
+      }
     });
 
   const planned = (run: string) => {

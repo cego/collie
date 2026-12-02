@@ -1611,7 +1611,6 @@ const hostBoard = (dir: string) =>
             after,
             HISTORY_BATCH,
             scope,
-            model?.reading,
           );
           read.push(...Arr.map(batch, factsOf));
           const last: RunView | undefined = batch.at(-1);

@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, FileSystem, Layer } from "effect";
+import { Effect, FileSystem, Layer, Stream } from "effect";
 import type { Scope } from "effect";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import { Herdr } from "../src/herdr";
@@ -137,10 +137,12 @@ const withHistory = () =>
       yield* reaches(old.runId, "suspended");
       yield* registry.control({ runId: old.runId, control: STOP, set: true });
       const quiet = yield* loaded("quiet");
+      const done = yield* started(quiet, "done", {}, "task-old");
       const live = yield* started(quiet, "live", {}, "task-live");
+      yield* reaches(done.runId, "complete");
       yield* reaches(live.runId, "complete");
       yield* archive("task-old");
-      return { old, live, echo: echo.name, quiet: quiet.name };
+      return { old, done, live, echo: echo.name, quiet: quiet.name };
     }),
   );
 
@@ -172,6 +174,7 @@ test("a host started on History holds only Live Runs and registers only their ge
           yield* (yield* Registry).scoped({ _tag: "live" });
           expect(yield* liveNow).toEqual([seeded.live.runId]);
           expect(polls.has(seeded.old.execution)).toBe(false);
+          expect(polls.has(seeded.done.execution)).toBe(false);
           const live = yield* registered;
           expect(live).toContain(seeded.quiet);
           expect(live).not.toContain(seeded.echo);
@@ -196,7 +199,7 @@ test("resuming a History Run registers its generation, makes its Task Live and r
           expect(
             (yield* CardRows.use((rows) => rows.archive)).get("task-old")?.archived,
           ).toBeNull();
-          expect(yield* liveNow).toEqual([seeded.old.runId, seeded.live.runId]);
+          expect(yield* liveNow).toEqual([seeded.old.runId, seeded.done.runId, seeded.live.runId]);
           yield* reaches(seeded.old.runId, "suspended");
           yield* registry.answer({
             runId: seeded.old.runId,
@@ -205,6 +208,46 @@ test("resuming a History Run registers its generation, makes its Task Live and r
             request: "kept",
           });
           yield* reaches(seeded.old.runId, "complete");
+        }),
+      );
+    }),
+  ));
+
+test("a History Run is read with its own generation after a restart and stays History", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const seeded = yield* withHistory();
+      yield* hosted(
+        Effect.gen(function* () {
+          const view = yield* (yield* Registry).view(seeded.old.runId);
+
+          expect(view?.diagnostic ?? null).toBeNull();
+          expect(view?.status.status).toBe("suspended");
+          expect(yield* liveNow).toEqual([seeded.live.runId]);
+          expect(
+            (yield* CardRows.use((rows) => rows.archive)).get("task-old")?.archived,
+          ).not.toBeNull();
+        }),
+      );
+    }),
+  ));
+
+test("a replayed start of an archived Task's Run leaves it out of the engine's watch", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const seeded = yield* withHistory();
+      yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const quiet = yield* loaded("quiet");
+
+          const replayed = yield* started(quiet, "done", {}, "task-old");
+          yield* Effect.forkScoped(Stream.runDrain(registry.watch(seeded.live.runId)));
+          yield* Effect.sleep("3 seconds");
+
+          expect(replayed.runId).toBe(seeded.done.runId);
+          expect(yield* liveNow).toEqual([seeded.live.runId]);
+          expect(polls.has(seeded.done.execution)).toBe(false);
         }),
       );
     }),

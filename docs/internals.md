@@ -207,9 +207,10 @@ A starting host holds only Live Runs, the Runs of Tasks that are not archived: i
 engine's watch, its kept views and its start-up passes (recovery, answers, lost agents) read
 no History. It registers the generations its Live Runs and unaccepted admissions use before
 any of them is recovered; any other generation is registered when a Run is first routed to it,
-so a parent resumed in the swap still reads a child of any generation. A History Run is read
-by id when something touches it. A resume, a steer, a Follow-up or a new Run on its Task makes
-the Task Live, and its Runs join the Live set; archiving a Task drops them again.
+or read, so a parent resumed in the swap still reads a child of any generation. A History Run is
+read by id when something touches it, with its own generation, and stays History. A resume, a
+delivered steer, a Follow-up or a new Run on its Task makes the Task Live, and its Runs join the
+Live set; archiving a Task drops them again, and the Run model forgets what it read for them.
 
 A Run's own records are rows of the same file, kept by `src/run-records.ts`
 ([ADR-draft-a-runs-own-records-are-rows-in-the-hosts-database](adr/draft-a-runs-own-records-are-rows-in-the-hosts-database.md)).

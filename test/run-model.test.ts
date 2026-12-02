@@ -139,6 +139,26 @@ test("a Task written moves the Revision of its Runs, and no other Run's", () =>
     }),
   ));
 
+test("a Run the model no longer observes keeps none of its reads", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const log = `${dir}/runs/r1/log`;
+      yield* fs.makeDirectory(`${dir}/runs/r1`, { recursive: true });
+      yield* fs.writeFileString(log, "one\n");
+      yield* model.observe([runFacts({ id: "r1", task: "t1", dir: `${dir}/runs/r1` })]);
+      expect(yield* model.reading.readFileString(log)).toBe("one\n");
+      yield* fs.writeFileString(log, "two\n");
+      expect(yield* model.reading.readFileString(log)).toBe("one\n");
+
+      yield* model.observe([]);
+
+      expect(yield* model.reading.readFileString(log)).toBe("two\n");
+    }),
+  ));
+
 test("files the model keeps as missing read as missing, and keep no Error alive", () =>
   runEffect(
     Effect.gen(function* () {
