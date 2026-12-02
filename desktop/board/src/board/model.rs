@@ -691,6 +691,7 @@ pub fn not_live_title(state: &LostState, name: &str) -> String {
     match state {
         LostState::Unreachable => format!("{name} is out of reach"),
         LostState::Sso => format!("Waiting for SSO login on {name}"),
+        LostState::SshLogin => format!("Log in to reach {name}"),
         LostState::NoCollie => format!("Collie isn't installed on {name}"),
         LostState::UpdateDesktop => format!("Update Desktop to see {name}"),
     }

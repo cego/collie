@@ -67,7 +67,13 @@ export type KnownMachine = typeof KnownMachine.Type;
 export const MachineMessage = Schema.Struct({ machine: Machine, message: BoardMessage });
 export type MachineMessage = typeof MachineMessage.Type;
 
-export const NotLive = Schema.Literals(["unreachable", "sso", "no-collie", "update-desktop"]);
+export const NotLive = Schema.Literals([
+  "unreachable",
+  "sso",
+  "ssh-login",
+  "no-collie",
+  "update-desktop",
+]);
 export type NotLive = typeof NotLive.Type;
 
 export const QUEUE_KIND = "create_task";
@@ -82,6 +88,7 @@ export const queueUnsupported = (machine: string) =>
 export const NOT_LIVE: Record<NotLive, { icon: string; title: (name: string) => string }> = {
   unreachable: { icon: "i-lucide-unplug", title: (name) => `${name} is out of reach` },
   sso: { icon: "i-lucide-key-round", title: (name) => `Waiting for SSO login on ${name}` },
+  "ssh-login": { icon: "i-lucide-key-round", title: (name) => `Log in to reach ${name}` },
   "no-collie": { icon: "i-lucide-package-x", title: (name) => `Collie isn't installed on ${name}` },
   "update-desktop": {
     icon: "i-lucide-circle-arrow-up",
@@ -457,6 +464,7 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("updates", { success: DesktopUpdates, stream: true }),
   Rpc.make("checkForUpdates", { success: UpdateNews }),
   Rpc.make("restart", { error: ActionFailed }),
+  Rpc.make("ksshLogin", { success: Schema.String, error: ActionFailed }),
   Rpc.make("onboard", {
     payload: { profile: Schema.String, skip: Schema.optionalKey(Schema.Array(Skippable)) },
     success: Schema.String,
@@ -1117,6 +1125,7 @@ export const chatBoards = (flock: Flock, since: ReadonlyMap<string, number>) => 
 const LOST_SAID: Record<NotLive, (name: string) => string> = {
   unreachable: (name) => `${name} is out of reach`,
   sso: (name) => `${name} is waiting for an SSO login`,
+  "ssh-login": (name) => `${name} needs an SSH login (kssh login) on this computer`,
   "no-collie": (name) => `Collie isn't installed on ${name}`,
   "update-desktop": (name) => `${name} needs a newer Desktop`,
 };

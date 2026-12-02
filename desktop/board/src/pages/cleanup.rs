@@ -205,7 +205,7 @@ fn row_of(
         };
         let still = matches!(
             shown.state,
-            RowState::NotLive(LostState::Unreachable | LostState::Sso)
+            RowState::NotLive(LostState::Unreachable | LostState::Sso | LostState::SshLogin)
         );
         return RowView {
             note: still.then(|| STILL_SWEPT.to_string()),

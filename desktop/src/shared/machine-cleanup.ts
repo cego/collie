@@ -136,7 +136,10 @@ const rowOf = (
   if (shown.state !== "live") {
     const word = shown.state === "connecting" ? "Connecting" : NOT_LIVE_SAID[shown.state];
     return row(shown.reason === null ? word : `${word}: ${shown.reason}`, {
-      note: shown.state === "unreachable" || shown.state === "sso" ? STILL_SWEPT : null,
+      note:
+        shown.state === "unreachable" || shown.state === "sso" || shown.state === "ssh-login"
+          ? STILL_SWEPT
+          : null,
     });
   }
   if (read?.state === "reading") {

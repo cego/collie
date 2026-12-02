@@ -199,6 +199,10 @@ pub struct Board {
     /// The cards picked to be filed, by key, in the order they were picked.
     pub filing: Vec<String>,
     pub notices: Vec<Notice>,
+    /// `kssh login` is running from a Machine's callout.
+    pub logging_in: bool,
+    /// Why the last `kssh login` failed.
+    pub login_refused: Option<String>,
     told: usize,
     pub finished_open: bool,
     pub older_open: bool,
@@ -451,6 +455,21 @@ impl App {
     /// Retry now: a new subscription at once, whatever wait is under way.
     pub fn retry_flock(&mut self) {
         self.follow_flock();
+    }
+
+    /// Runs `kssh login` on this computer, which opens a browser login; Desktop then retries.
+    pub fn kssh_login(&mut self) {
+        let Some(core) = &self.core else { return };
+        self.board.logging_in = true;
+        self.board.login_refused = None;
+        core.request(
+            "ksshLogin",
+            (),
+            |app: &mut App, said: Result<String, CallError>| {
+                app.board.logging_in = false;
+                app.board.login_refused = said.err().map(|why| why.0);
+            },
+        );
     }
 
     /// Which credentials Desktop holds, read once the board has a core.
