@@ -2542,6 +2542,46 @@ test("a watched merge request a card finds from its branch is judged before the 
     }),
   ));
 
+test("a watched merge request whose watcher is off the board is not read after another card's merge request, when a shown card finds it from its branch", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const url116 = mrUrl("116");
+      const { stateDir, run, log, card } = yield* onBranch(
+        "gitlab",
+        [fromBranch("gitlab"), { project: GITLAB, iid: "116", state: "open", title: "Other" }],
+        { run: { state: "running" } },
+      );
+      const other = yield* madeRun(stateDir, {
+        id: "r-other",
+        task: "task-2",
+        state: "running",
+        mr: url116,
+        created: "2026-10-15T08:00:00Z",
+      });
+      const watched = ID115.gitlab;
+      yield* settleMerges({
+        stateDir,
+        cwd: "/project",
+        run: latest.get("gitlab")!.run,
+        views: [task({ run: "r-other", runs: ["r-other"], mr: url116 }), yield* card(TEN)],
+        runs: [run, other],
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: TEN,
+        checked: new Map([[watched, TEN - 2 * 60_000]]),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        demand: new Map([[watched, ["r-watcher"]]]),
+        judged: (id) => Effect.sync(() => void log.push(`judged ${id}`)),
+      });
+      const unrelated = Option.getOrThrow(
+        Arr.findFirstIndex(log, Str.includes("/merge_requests/116")),
+      );
+      expect(Arr.filter(log.slice(unrelated), Str.includes("/merge_requests/115"))).toEqual([]);
+    }),
+  ));
+
 test("a Task's one merge request is watched as the Run that owns it, so its merge leaves a newer Run on another branch going", () =>
   runWithForge(
     Effect.gen(function* () {

@@ -147,7 +147,9 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   const nudged = new Set(opts.nudged ?? []);
   opts.nudged?.clear();
   const isNudged = (mr: string, id: string) =>
-    nudged.has(mr) || nudged.has(id) || Arr.some([...nudged], (one) => mrId(one) === id);
+    nudged.has(mr) ||
+    nudged.has(id) ||
+    Arr.some([...nudged], (one) => mrId(one) === id || named.get(one) === id);
   const due = (id: string, visible: boolean) => {
     const known = opts.states.get(id);
     const every =
@@ -170,6 +172,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   const cwdOf = (run: string | null) =>
     Option.getOrUndefined(Arr.findFirst(opts.runs, (one) => one.id === run))?.cwd ?? opts.cwd;
   const onViews = new Set<string>();
+  const named = new Map<string, string>();
   for (const view of opts.views) {
     const refs: ReadonlyArray<readonly [string | null, string | null]> = [
       [view.mr, view.run],
@@ -177,9 +180,13 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       ...Arr.map(view.children, (child) => [child.mr, child.run ?? view.run] as const),
     ];
     for (const [mr, owner] of refs) {
-      const id = mr === null ? null : yield* mrIdIn(mr, cwdOf(owner), opts.run);
+      if (mr === null) {
+        continue;
+      }
+      const id = yield* mrIdIn(mr, cwdOf(owner), opts.run);
       if (id !== null) {
         onViews.add(id);
+        named.set(mr, id);
       }
     }
   }
@@ -333,8 +340,8 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     early.delete(id);
     if (
       readEarly !== undefined ||
-      // WARNING: a Run still watching it needs the read that ends its Watch, whatever production said.
-      ((known !== "in-prod" || demanded) && (isNudged(mr, id) || due(id, visible)))
+      // WARNING: a watched merge request is read only by the early pass, on the pace judged there.
+      (!demanded && known !== "in-prod" && (isNudged(mr, id) || due(id, visible)))
     ) {
       // WARNING: Stamped before asking, so a forge that cannot be asked is not asked every tick.
       opts.checked.set(id, opts.now);
@@ -346,12 +353,6 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
         (yield* readPanel(id, at, opts.run, opts.panels, answerTime).pipe(
           Effect.provideService(Asking, spent),
         ));
-      if (readEarly === undefined && demanded) {
-        yield* event(pollOf(id, read?.panel, spent, opts.now, settlesThis ? "task" : "watch"));
-        if (read !== null && opts.judged !== undefined) {
-          yield* opts.judged(id);
-        }
-      }
       const answered =
         read === null
           ? null
@@ -359,7 +360,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
               Effect.provideService(Asking, spent),
             );
       const now = isoOf(read?.asked ?? opts.now);
-      if (readEarly === undefined && !demanded) {
+      if (readEarly === undefined) {
         yield* event(pollOf(id, read?.panel, spent, opts.now, "task"));
       }
       if (answered === null) {

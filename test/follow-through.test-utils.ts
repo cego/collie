@@ -2775,7 +2775,7 @@ export const register = (share: number) => {
         yield* forge.set(model(first, { mrs: [mr(first), mr(first, { iid: "8" })] }));
         forge.before((url) =>
           /\/merge_requests\/8(?:[/?]|$)/.test(decodeURIComponent(url))
-            ? Effect.runPromiseWith(services)(Effect.sleep("4 minutes"))
+            ? Effect.runPromiseWith(services)(TestClock.adjust("4 minutes"))
             : Promise.resolve(),
         );
         yield* host.session(
@@ -2805,9 +2805,22 @@ export const register = (share: number) => {
               () => notesOf(forge),
               (notes) => notes.length === 2,
             );
-            yield* Effect.sleep("20 minutes");
-
-            const journal = yield* readWatchJournal(host.dir());
+            const journal = yield* until(
+              () => readWatchJournal(host.dir()),
+              (events) =>
+                watchMarks(events).length === 4 &&
+                Option.match(
+                  Arr.findFirstIndex(events, (one) => one._tag === "woke" && one.run === runId),
+                  {
+                    onNone: () => false,
+                    onSome: (at) =>
+                      Arr.some(
+                        events.slice(at),
+                        (one) => one._tag === "poll" && one.mr === `${PROJECT}!8`,
+                      ),
+                  },
+                ),
+            );
             const woken = Arr.filter(
               journal,
               (event): event is Extract<WatchEvent, { _tag: "woke" }> =>

@@ -387,7 +387,10 @@ export const mergeWatch = <E, R>(opts: {
           },
         });
         const still = yield* opts.asking;
-        yield* settle(Arr.filter(rows, (row) => !judged.has(row) && still.has(row.run)));
+        // WARNING: a Watch wakes only on a read of its merge request; the round's end only redelivers.
+        yield* settle(
+          Arr.filter(rows, (row) => !judged.has(row) && row.woke !== null && still.has(row.run)),
+        );
         yield* startRequested({
           env: opts.env,
           gitlabHost,
