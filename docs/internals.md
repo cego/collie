@@ -2949,7 +2949,8 @@ like a Live one's. A query is one phrase whose last word may be a prefix. The cu
 artefact is found by its slot; if it was detected again or removed since, the next page
 starts again at the top of its old millisecond, so it may repeat that millisecond's matches
 but skips none. A caller from before the index sends no `written`, and gets its old order and
-cursor: ties in a millisecond by Run and id, which sorts all the matches before the page. A host's coverage is zero unless the search names a Run, when it is one if the
+cursor: ties in a millisecond by Run and id. Its walk stops at the page's last millisecond,
+and only that millisecond's ties are sorted before any catalogue row is read. A host's coverage is zero unless the search names a Run, when it is one if the
 host holds that Run, found by its key in `collie_runs` without reading its record; clients from
 before this index route reads and changes by that coverage. Each Machine searches its own index,
 and a bare id held on two Machines is refused as ambiguous, whether or not both match. A read or a change finds the Run's owner apart from search, with `runOwner`,
