@@ -44,7 +44,7 @@ test.each([implement, tuneUp])(
         /glab (?:mr (?:create|note)|api)|gh pr (?:create|comment)|git push/,
       );
       expect(rendered).toContain("repository's own commands and results");
-      expect(rendered.includes("**Open questions**")).toBe(content === tuneUp);
+      expect(pipe(rendered, Str.includes("**Open questions**"))).toBe(content === tuneUp);
       expect(rendered).not.toContain("Not settled by the run");
     }
   },
