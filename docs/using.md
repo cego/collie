@@ -723,7 +723,9 @@ once its three tries are spent it needs you without a Heal too, since a Heal lau
 agent through core. A step prompt core kept refusing because its agent's terminal was still
 starting, past ten minutes of retries, reads `Parked: agent-not-ready · Collie rechecks`: it
 resumes once core lists its agents, sends the same prompt once more, and needs you without a
-Heal after three tries. Recheck parks stay quiet while Collie checks their facts and resumes
+Heal after three tries. An agent core lost that exits within seconds each time Collie starts it
+again is started at most three times; then its Run reads `Parked: relaunch-refused · needs you`,
+naming the agent, and `collie run resume` starts it once more. Recheck parks stay quiet while Collie checks their facts and resumes
 those whose cause clears. After three automatic tries for the same cause, another park
 needs you and lists the tries. Before a park tells you it needs you, the host first starts
 one **Heal**, a Run of the [`heal`](workflows.md#heal) workflow whose agent may only message

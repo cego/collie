@@ -523,7 +523,9 @@ integrating: it rechecks that origin lists that branch again, since the forge's 
 while git over SSH is refused. `no-progress` is a **Slice** stopped by **No progress**: it needs you and never
 starts a Heal. `agent-not-ready` is a step or repair delivery core kept refusing as still
 starting past its patience window: it rechecks that core lists its agents, the resume sends the
-same delivery again, and it never starts a Heal. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
+same delivery again, and it never starts a Heal. `relaunch-refused` is an agent that core lost and
+that exited within seconds of each of its last three consecutive starts again: it is not started
+again, it needs you and never starts a Heal, and a resume starts it once more with a fresh count. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
 
 **Recovery** — What the host does about a park, without being asked: an **Output reminder**
 to an agent whose turn ended without writing its Output, and a resume once a recheck shows the
