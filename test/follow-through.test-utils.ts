@@ -772,6 +772,32 @@ export const register = (share: number) => {
       ));
   }
 
+  test("a refused follow post asks what next with the reason, and never waits on the author", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        const { forge, entry } = yield* begun("review", [
+          review([{ ...F1, title: "the guard test is tautological" }]),
+        ]);
+        yield* host.session(
+          forge,
+          Effect.gen(function* () {
+            const { runId } = yield* host.started(entry, "cli-refused", { target: TARGET });
+            const rows = yield* until(
+              () => asked(runId),
+              (got) => Arr.some(got, (row) => Str.startsWith("post-")(row.decision)),
+            );
+            const menu = Option.getOrThrow(
+              Arr.findFirst(rows, (row) => Str.startsWith("post-")(row.decision)),
+            );
+            expect(menu.prompt).toContain("Review 1 was not posted");
+            expect(menu.prompt).toContain('"tautological"');
+            expect(yield* notesOf(forge)).toHaveLength(0);
+            expect(yield* host.watchOf(runId, TARGET)).toBeNull();
+          }),
+        );
+      }),
+    ));
+
   const follows = `${fixtures}/follows-mr.workflow.ts`;
 
   test("an expired Slack token leaves findings posted and names the missing reactions", () =>
