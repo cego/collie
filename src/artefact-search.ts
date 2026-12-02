@@ -109,15 +109,13 @@ const readCursor = (cursor: string | undefined) =>
     Effect.mapError(() => new HostRefused({ reason: "That search cursor is not one Collie gave" })),
   );
 
-// WARNING: pages compare newest detected first, then by installation, Run and id, which the cursor relies on.
+// WARNING: a stable sort keeps each installation's own page order, which the cursor relies on.
 const before = (
   a: { readonly installation: string; readonly item: Artefact },
   b: { readonly installation: string; readonly item: Artefact },
 ) =>
   Str.localeCompare(a.item.detectedAt)(b.item.detectedAt) ||
-  Str.localeCompare(b.installation)(a.installation) ||
-  Str.localeCompare(b.item.run)(a.item.run) ||
-  Str.localeCompare(b.item.id)(a.item.id);
+  Str.localeCompare(b.installation)(a.installation);
 
 const bounded = <A, R>(effect: Effect.Effect<A, Away, R>) =>
   effect.pipe(
@@ -167,15 +165,16 @@ export const searchFlock = Effect.fn("ArtefactSearch.flock")(function* <R>(
     asked.run === undefined ? -1 : Option.getOrElse(Str.indexOf(":")(asked.run), () => -1);
   const qualifier = separator < 0 ? undefined : Str.slice(0, separator)(asked.run!);
   const run = separator < 0 ? asked.run : Str.slice(separator + 1)(asked.run!);
-  let searched = doors;
-  if (qualifier !== undefined) {
-    searched = Arr.filter(
-      doors,
-      (one) => one.door.installation === qualifier || one.machine === qualifier,
-    );
-  } else if (run !== undefined) {
+  let searched =
+    qualifier === undefined
+      ? doors
+      : Arr.filter(
+          doors,
+          (one) => one.door.installation === qualifier || one.machine === qualifier,
+        );
+  if (run !== undefined) {
     const located = yield* Effect.forEach(
-      doors,
+      searched,
       (one) =>
         bounded(one.door.has(run)).pipe(
           Effect.result,
@@ -252,7 +251,7 @@ export const searchFlock = Effect.fn("ArtefactSearch.flock")(function* <R>(
       machine: page.machine,
       state: "searched",
       reason: null,
-      ...page.result.success.coverage,
+      ...(run === undefined ? page.result.success.coverage : { runs: 1, indexed: 1 }),
     });
     if (cursor[installation] !== "done") {
       merged.push(

@@ -18,7 +18,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { Artefact, RegisterArtefact } from "./artefact-model";
+import { Artefact, RegisterArtefact, SLOTS_PER_MS } from "./artefact-model";
 import type { ArtefactCollection, ArtefactMatches, ArtefactSearch } from "./artefact-model";
 import { ATTACHMENT_BYTES, mediaTypeOf, sha256Hex } from "./attachments";
 import { HostRefused, PART_BYTES, RequestConflict } from "./board-model";
@@ -849,35 +849,30 @@ const make = Effect.gen(function* () {
   const search = Effect.fn("Artefacts.search")(function* (asked: ArtefactSearch) {
     const limit = Math.min(Math.max(asked.limit ?? 50, 1), 200);
     const query = asked.query === undefined ? "" : Str.trim(asked.query);
-    const where = [
-      query === ""
+    const facet = (letter: string, value: string) =>
+      `facets : ${letter}${Buffer.from(value).toString("hex")}`;
+    const match = Arr.join(
+      [
+        "facets : all",
+        ...(query === "" ? [] : [`words : "${Str.replaceAll('"', '""')(query)}" *`]),
+        ...(asked.run === undefined ? [] : [facet("r", asked.run)]),
+        ...(asked.kind === undefined ? [] : [facet("k", asked.kind)]),
+        ...(asked.role === undefined ? [] : [facet("o", asked.role)]),
+        ...(asked.unseen === true ? ["facets : unseen"] : []),
+      ],
+      " AND ",
+    );
+    const after = asked.after;
+    const detected = after === undefined ? 0 : epochMs(after.detectedAt) || 0;
+    const older =
+      after === undefined
         ? sql`1`
-        : sql`collie_artefact_words MATCH ${`"${Str.replaceAll('"', '""')(query)}" *`}`,
-      asked.run === undefined ? sql`1` : sql`run = ${asked.run}`,
-      asked.kind === undefined ? sql`1` : sql`json_extract(data, '$.kind') = ${asked.kind}`,
-      asked.role === undefined ? sql`1` : sql`json_extract(data, '$.role') = ${asked.role}`,
-      asked.unseen === true
-        ? sql`coalesce(json_extract(data, '$.seen.revision'), 0) < json_extract(data, '$.revision')`
-        : sql`1`,
-      asked.after === undefined
-        ? sql`1`
-        : sql`(json_extract(data, '$.detectedAt') < ${asked.after.detectedAt} OR (json_extract(data, '$.detectedAt') = ${asked.after.detectedAt} AND (run > ${asked.after.run} OR (run = ${asked.after.run} AND id > ${asked.after.id}))))`,
-    ];
-    const from =
-      query === ""
-        ? sql`collie_artefacts`
-        : sql`collie_artefact_words JOIN collie_artefacts ON collie_artefacts.rowid = collie_artefact_words.rowid`;
+        : sql`collie_artefact_words.rowid < coalesce((SELECT slot FROM collie_artefact_slots WHERE run = ${after.run} AND id = ${after.id} AND slot / ${SLOTS_PER_MS} = ${detected}), ${detected} * ${SLOTS_PER_MS})`;
     const rows = yield* sql<{
       data: string;
-    }>`SELECT data FROM ${from} WHERE ${sql.and(where)} ORDER BY json_extract(data, '$.detectedAt') DESC, run, id LIMIT ${limit + 1}`.pipe(
+    }>`SELECT data FROM collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid JOIN collie_artefacts USING (run, id) WHERE collie_artefact_words MATCH ${match} AND ${older} ORDER BY collie_artefact_words.rowid DESC LIMIT ${limit + 1}`.pipe(
       Effect.orDie,
     );
-    const named =
-      asked.run === undefined
-        ? 0
-        : (yield* sql<{
-            run: string;
-          }>`SELECT run FROM collie_runs WHERE run = ${asked.run}`.pipe(Effect.orDie)).length;
     const now = yield* Clock.currentTimeMillis;
     return {
       items: yield* Effect.forEach(Arr.take(rows, limit), (row) =>
@@ -896,7 +891,7 @@ const make = Effect.gen(function* () {
         ),
       ),
       more: rows.length > limit,
-      coverage: { runs: named, indexed: named },
+      coverage: { runs: 0, indexed: 0 },
     } satisfies ArtefactMatches;
   });
   const read = Effect.fn("Artefacts.read")(function* (

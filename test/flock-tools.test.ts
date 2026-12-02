@@ -511,6 +511,8 @@ test("Flock chat searches every connected Machine once, by installation, and nam
                     coverage: { runs: 1, indexed: 1 },
                   };
                 }),
+              progress: ({ runId }: { readonly runId: string }) =>
+                Effect.succeed(runId === "r-1" ? {} : null),
             },
           },
         ] as const;

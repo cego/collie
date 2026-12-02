@@ -217,7 +217,12 @@ export const cloneHistory = (
       .all()
       .map((one) => one.name)
       // WARNING: the artefact word index and its shadow tables follow collie_artefacts through its triggers.
-      .filter((name) => !SKIPPED.has(name) && !name.startsWith("collie_artefact_words"));
+      .filter(
+        (name) =>
+          !SKIPPED.has(name) &&
+          !name.startsWith("collie_artefact_words") &&
+          name !== "collie_artefact_slots",
+      );
     db.transaction(() => {
       for (const table of tables) {
         const columns = db

@@ -2936,12 +2936,20 @@ None ships, so production registrations stay `untracked`.
 See [the material guide](artefacts.md#evidence-by-layer) for the checks at each layer and
 the native operator observations that remain pending.
 
-`artefactSearch` reads cached catalogue metadata with keyset pagination, ordered by
-detection date descending, then Run and id. A query is matched in `collie_artefact_words`,
-an SQLite FTS5 table that triggers on `collie_artefacts` keep in step with every write, as
-one phrase whose last word may be a prefix. A search reads only the rows it answers with,
-never the board or the Run list, so a History Run's material is found like a Live one's.
-Coverage counts the Run a search names when this host has recorded it, and nothing else.
+`artefactSearch` reads cached catalogue metadata newest detected first, a page at a time.
+Triggers on `collie_artefacts` keep `collie_artefact_words`, an SQLite FTS5 table, in step
+with every write. Each artefact's row there holds its words and facet tokens for its Run, kind,
+role and whether it is unseen, and its rowid is a slot in `collie_artefact_slots`: the
+detection time in milliseconds times 2^20, plus a counter for artefacts detected in the same
+millisecond, which come newest written first. Every search, filtered or not, is one FTS5
+match walked down that rowid and stopped at the page's end, so it visits only the catalogue
+rows it answers with and never the board or the Run list. A History Run's material is found
+like a Live one's. A query is one phrase whose last word may be a prefix. The cursor's
+artefact is found by its slot; if it was detected again since, the next page starts at its
+old millisecond. A host's own coverage is always zero. A search that names a Run first asks
+each Machine whether it holds that Run: the CLI asks its host for the Run's view, and Desktop
+for the Run's progress. Only the Machines that hold it are searched, and each reports one
+Run covered, which is how a read or a change finds the Run's owner.
 Discovery fills the catalogue in the side jobs' pass over Live Runs and on a catalogue read
 or refresh. Discovery processes at most eight source entries per Run per attempt. Its SQLite cursor
 advances after processing a source, so interruption retries that source after restart.

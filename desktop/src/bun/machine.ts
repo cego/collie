@@ -1964,6 +1964,9 @@ interface Searched {
       ArtefactMatches,
       HostRefused | RpcClientError.RpcClientError | RpcClientError.RpcClientDefect
     >;
+    readonly progress: (asked: {
+      readonly runId: string;
+    }) => Effect.Effect<unknown, RpcClientError.RpcClientError | RpcClientError.RpcClientDefect>;
   };
 }
 
@@ -1974,8 +1977,8 @@ export const searchDoorOn: (installation: string, door: Searched) => SearchDoor 
   installation,
   search: (asked) => awayFrom(door.desktop.artefactSearch(asked)),
   has: (run) =>
-    awayFrom(door.desktop.artefactSearch({ run, limit: 1 })).pipe(
-      Effect.map(({ coverage }) => coverage.runs > 0),
+    awayFrom(door.desktop.progress({ runId: run })).pipe(
+      Effect.map((progress) => progress !== null),
     ),
 });
 
