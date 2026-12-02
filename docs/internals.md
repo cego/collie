@@ -210,13 +210,14 @@ any of them is recovered; any other generation is registered when a Run is first
 or read by itself (its view, or its record and the Runs the record draws), so a parent resumed
 in the swap still reads a child of any generation. A listing or scan of History (`run list`, the
 board's sweeps, the merge watch) loads no module: a Run whose generation is not registered shows
-its recorded status, and its diff target is the one Input whose whole value names a merge
-request. The upgrade that indexes every Run's merge requests reads an unregistered generation's
-Runs the same way. A History Run is read by id when something touches it,
+its recorded status, and its strategies are the hints `collie_generations` kept when the
+generation was last registered. A generation registered before hints were kept falls back to
+the one Input whose whole value names a merge request, and to none when several do. The upgrade
+that indexes every Run's merge requests reads an unregistered generation's Runs the same way. A History Run is read by id when something touches it,
 with its own generation, and stays History; neither the Run model nor the door's copy of it
-keeps its reads, facts, indexes or record stamps. A resume, a delivered steer, a Follow-up or a new Run on its Task makes the Task Live,
+keeps its reads, facts, indexes, record or Step stamps, or rendered plan. A resume, a delivered steer, a Follow-up or a new Run on its Task makes the Task Live,
 and its Runs join the Live set; archiving a Task drops them again, and the Run model forgets
-what it read for them.
+what it read for them and the Task's card.
 
 A Run's own records are rows of the same file, kept by `src/run-records.ts`
 ([ADR-draft-a-runs-own-records-are-rows-in-the-hosts-database](adr/draft-a-runs-own-records-are-rows-in-the-hosts-database.md)).

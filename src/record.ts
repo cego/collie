@@ -25,7 +25,6 @@ import type { RunFacts } from "./runs";
 import { readTask } from "./task";
 import type { TaskRecord } from "./task";
 import { buildRunDetail, tailOf, textsOf } from "./views";
-import type { PlanCache } from "./views";
 
 export interface RecordSources {
   readonly env: PluginEnv;
@@ -37,7 +36,6 @@ export interface RecordSources {
   readonly alive: Effect.Effect<ReadonlyArray<AgentInfo>>;
   readonly offers: (runId: string) => Effect.Effect<ReadonlyArray<OfferView>>;
   readonly mr: (run: RunFacts, fresh: boolean) => Effect.Effect<MrPanel | null>;
-  readonly plans: PlanCache;
 }
 
 export interface RecordKey {
@@ -116,7 +114,7 @@ export const recordBase = (sources: RecordSources, runId: string, pages: number)
       runs,
       mr: null,
       pages,
-      plans: sources.plans,
+      plans: sources.model.plansOf(runId),
       flow,
       parts: false,
     });
@@ -202,7 +200,7 @@ export const recordFrames = (
           run,
           runs,
           pages: key.pages,
-          plans: sources.plans,
+          plans: model.plansOf(run.id),
         });
         return [
           part("texts", texts),

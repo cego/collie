@@ -7457,15 +7457,15 @@ const pointedAt: (
 
 const isText = Schema.is(Schema.String);
 
-// WARNING: without its module a Run's diff target is the one Input whose whole value names a merge request.
-const targetIn = (input: Readonly<Record<string, Schema.Json>>) =>
-  Rec.fromEntries(
-    Arr.flatMap(Rec.toEntries(input), ([field, value]) =>
-      isText(value) && (parseMrTarget(value) !== null || readMrUrl(value) !== null)
-        ? [[field, "diff-target" as const] as const]
-        : [],
-    ),
+// WARNING: for a generation registered before its hints were kept, the diff target is the only Input whose whole value names a merge request.
+const targetIn = (input: Readonly<Record<string, Schema.Json>>) => {
+  const named = Arr.filter(
+    Rec.toEntries(input),
+    ([, value]) => isText(value) && (parseMrTarget(value) !== null || readMrUrl(value) !== null),
   );
+  const [only, ...others] = named;
+  return only !== undefined && others.length === 0 ? { [only[0]]: "diff-target" } : {};
+};
 
 const noteOpened = (store: StoreApi, runId: string, url: string) => {
   const mr = mrId(url);
@@ -8620,13 +8620,15 @@ const makeRegistry: (
         ),
       ),
     );
+    const hints = entry.metadata?.hints ?? {};
+    yield* store.remember({ ...route, hints });
     const generation: Generation = {
       id: route.workflow,
       name: route.name,
       title: entry.title,
       entry: route.entry,
       fields: entry.input,
-      hints: entry.metadata?.hints ?? {},
+      hints,
       fixedOutcome: entry.metadata?.outcome?.fixed ?? null,
       closes: entry.metadata?.closes,
       follows: entry.metadata?.follows,
@@ -9556,6 +9558,8 @@ const makeRegistry: (
 
   const entryOf = (name: string) =>
     Option.getOrUndefined(Arr.findFirst(known, (route) => route.name === name))?.entry ?? "";
+  const keptHints = (name: string) =>
+    Option.getOrUndefined(Arr.findFirst(known, (route) => route.name === name))?.hints ?? undefined;
 
   const claimOf = (runId: string) =>
     recordedClaims(claimPath(dir, runId)).pipe(
@@ -9721,7 +9725,7 @@ const makeRegistry: (
     const about = {
       ...reading,
       ...admitted,
-      strategies: generation?.hints ?? targetIn(input),
+      strategies: generation?.hints ?? keptHints(row.generation) ?? targetIn(input),
       cwd,
       branch,
       workspace,
@@ -10622,8 +10626,7 @@ const makeRegistry: (
       entry: file,
     };
     const generation = yield* register(route, undefined, described);
-    known = [...known, route];
-    yield* store.remember(route);
+    known = [...known, { ...route, hints: generation.hints }];
     return generation;
   });
 
@@ -11275,7 +11278,9 @@ const makeRegistry: (
     }
     for (const row of unread) {
       const given = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
-      const recorded = live.get(row.generation) ?? { hints: targetIn(given) };
+      const recorded = live.get(row.generation) ?? {
+        hints: keptHints(row.generation) ?? targetIn(given),
+      };
       const cwd = placedOf(row, {}).cwd;
       const mrs = yield* Effect.forEach(
         [

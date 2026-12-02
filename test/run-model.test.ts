@@ -194,6 +194,40 @@ test("a record of a Run the model does not hold moves no revision when it change
     }),
   ));
 
+test("a Step finish of a Run outside the Live set is stamped anew once the Run is back", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["r1"]));
+      model.finishedAt("r1", "build", 5);
+      model.finishedAt("r2", "build", 6);
+
+      model.hold(new Set());
+      model.hold(new Set(["r1", "r2"]));
+
+      expect(model.finishedAt("r1", "build", 20)).toBe(20);
+      expect(model.finishedAt("r2", "build", 21)).toBe(21);
+    }),
+  ));
+
+test("a Task card whose Runs all left the Live set is kept by no stamp", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const view = card();
+      model.hold(new Set(["a", "b"]));
+      const [first] = model.stamp([view]);
+
+      model.hold(new Set(["c"]));
+
+      expect(model.stamp([view])[0]).not.toBe(first);
+    }),
+  ));
+
 test("files the model keeps as missing read as missing, and keep no Error alive", () =>
   runEffect(
     Effect.gen(function* () {

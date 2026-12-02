@@ -456,7 +456,6 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
                 return model.unfinished(run, step);
               },
             },
-            plans: new Map(),
             alive: Effect.sync(() => alive),
             offers: (runId) => {
               const held = offers.get(runId);

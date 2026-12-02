@@ -288,11 +288,14 @@ test("an upgrade keeps an archived Run's merge request without registering its g
         ).pipe(Effect.map(Arr.map((row) => row.mr)));
       const seeded = yield* hosted(
         Effect.gen(function* () {
-          const targeted = yield* loaded("targeted");
+          const targeted = yield* loaded("noted-target");
           const given = yield* started(
             targeted,
             "given",
-            { target: "https://gitlab.com/g/p/-/merge_requests/12" },
+            {
+              notes: "https://gitlab.com/g/p/-/merge_requests/5",
+              target: "https://gitlab.com/g/p/-/merge_requests/12",
+            },
             "task-mr",
           );
           yield* reaches(given.runId, "complete");

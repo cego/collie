@@ -15,6 +15,7 @@ import {
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as PlatformError from "effect/PlatformError";
 import type { TaskView } from "./board-model";
+import type { PlanCache } from "./views";
 import type { RunFacts } from "./runs";
 import { StoreWrites, TaskWrites } from "./store-writes";
 import { workSourceOf } from "./strategies";
@@ -386,6 +387,21 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
         records.delete(key);
       }
     }
+    for (const [task, card] of cards) {
+      if (!Arr.some(card.from.runs, (run) => present.has(run))) {
+        cards.delete(task);
+      }
+    }
+    for (const key of finishes.keys()) {
+      if (!present.has(pipe(key, Str.split("\0"), Arr.headNonEmpty))) {
+        finishes.delete(key);
+      }
+    }
+    for (const key of plans.keys()) {
+      if (!present.has(pipe(key, Str.split(":"), Arr.dropRight(1), Arr.join(":")))) {
+        plans.delete(key);
+      }
+    }
   };
 
   const observe = (runs: ReadonlyArray<RunFacts>) =>
@@ -491,9 +507,13 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       return was;
     }
     const at = seq ?? touch(run);
-    finishes.set(key, at);
+    if (holds(run)) {
+      finishes.set(key, at);
+    }
     return at;
   };
+  const plans: PlanCache = new Map();
+  const plansOf = (run: string) => (holds(run) ? plans : undefined);
   const unfinished = (run: string, step: string) => finishes.delete(`${run}\0${step}`);
 
   return {
@@ -522,6 +542,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     unfinished,
     holds,
     hold,
+    plansOf,
     planned,
     indexes: () => indexes,
     changed: Stream.fromPubSub(changes),

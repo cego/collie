@@ -218,7 +218,6 @@ import { takeUp } from "./take-up";
 import { ForgeHttp, forgeHttpLayer } from "./forge/http";
 import { fetchRef, followDetail } from "./run-detail";
 import { buildMachineOwn, buildRunDetail } from "./views";
-import type { PlanCache } from "./views";
 import {
   Answered,
   ASKED_KINDS,
@@ -929,7 +928,7 @@ const handlers = (
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const epoch =
         model?.epoch ?? `${installation}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
-      const sources = yield* recordSources({ panels: null, plans: new Map() });
+      const sources = yield* recordSources({ panels: null });
       const recordingLinks = yield* Semaphore.make(1);
       const env = yield* currentEnv.pipe(Effect.orDie);
       const catalogue = (project: string) =>
@@ -2062,7 +2061,7 @@ const targetOf = Schema.decodeUnknownOption(
   }),
 );
 
-const recordSources = (opts: { readonly panels: MrPanels | null; readonly plans: PlanCache }) =>
+const recordSources = (opts: { readonly panels: MrPanels | null }) =>
   Effect.gen(function* () {
     const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
     if (model === undefined) {
@@ -2076,7 +2075,6 @@ const recordSources = (opts: { readonly panels: MrPanels | null; readonly plans:
     return {
       env,
       model,
-      plans: opts.plans,
       alive,
       related: (runId, also) =>
         registry.related(runId, also, model.reading, kept).pipe(Effect.map(Arr.map(factsOf))),
@@ -2113,7 +2111,7 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
-      const record = yield* recordSources({ panels, plans: new Map() });
+      const record = yield* recordSources({ panels });
       if (model === undefined || record === undefined) {
         return;
       }
@@ -2389,8 +2387,7 @@ export const frontDoorHandlers = (
       // WARNING: Two doors acknowledging at once must still leave one seen line.
       const seeing = yield* Semaphore.make(1);
       // WARNING: Kept for the host's life: evict by age if a host lives for months.
-      const plans: PlanCache = new Map();
-      const record = yield* recordSources({ panels, plans });
+      const record = yield* recordSources({ panels });
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const told = (paths: ReadonlyArray<string>) =>
         Effect.forEach(
@@ -4730,7 +4727,15 @@ export const frontDoorHandlers = (
               },
               runId,
             ).pipe(Effect.orElseSucceed(() => null));
-            return yield* buildRunDetail({ env, runId, runs, mr, tail, pages, plans, flow });
+            return yield* buildRunDetail({
+              env,
+              runId,
+              runs,
+              mr,
+              tail,
+              pages,
+              flow,
+            });
           }).pipe(Effect.provideContext(bun));
           return followDetail(detail, changed).pipe(Stream.orDie);
         },

@@ -149,6 +149,7 @@ const Generation = Schema.Struct({
   name: Schema.String,
   workflow: Schema.String,
   entry: Schema.String,
+  hints: Schema.NullOr(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String))),
 });
 export type GenerationRow = typeof Generation.Type;
 
@@ -639,6 +640,13 @@ const migrations = (imports: {
     yield* sql`INSERT OR IGNORE INTO collie_run_mrs_unread (run) SELECT run FROM collie_runs`;
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
+  "35_generation_hints": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_generations)`;
+    if (!Arr.some(columns, (column) => column.name === "hints")) {
+      yield* sql`ALTER TABLE collie_generations ADD COLUMN hints TEXT`;
+    }
+  }),
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
@@ -934,7 +942,8 @@ function makeStore(stateDir: string | undefined) {
     const everyGeneration = SqlSchema.findAll({
       Request: Schema.Void,
       Result: Generation,
-      execute: () => sql`SELECT name, workflow, entry FROM collie_generations ORDER BY rowid`,
+      execute: () =>
+        sql`SELECT name, workflow, entry, hints FROM collie_generations ORDER BY rowid`,
     });
 
     let read: { readonly at: number; readonly rows: ReadonlyArray<RunRow> } | null = null;
@@ -1020,9 +1029,9 @@ function makeStore(stateDir: string | undefined) {
         Effect.gen(function* () {
           const at = yield* nowIso;
           yield* sql`
-            INSERT INTO collie_generations (name, workflow, entry, at)
-            VALUES (${generation.name}, ${generation.workflow}, ${generation.entry}, ${at})
-            ON CONFLICT(name) DO NOTHING
+            INSERT INTO collie_generations (name, workflow, entry, at, hints)
+            VALUES (${generation.name}, ${generation.workflow}, ${generation.entry}, ${at}, ${generation.hints === null ? null : asJsonText(generation.hints)})
+            ON CONFLICT(name) DO UPDATE SET hints = excluded.hints WHERE collie_generations.hints IS NULL
           `;
         }).pipe(Effect.orDie),
 
