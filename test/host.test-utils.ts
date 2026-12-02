@@ -953,8 +953,12 @@ export const register = (share: number) => {
           expect(yield* signalProcess(who.pid)).toBe(false);
           expect(yield* Effect.forEach(check, stillRunning)).toEqual([true, true]);
           const fs = yield* FileSystem.FileSystem;
-          const log = yield* fs.readFileString(`${state}/host.log`);
-          expect(log).toContain(`took over check held of ${runId} from host ${who.pid}`);
+          const tookOver = `took over check held of ${runId} from host ${who.pid}`;
+          // WARNING: host.log is flushed in batches, so a line logged before the host answered may land after.
+          const log = yield* until(
+            () => fs.readFileString(`${state}/host.log`),
+            (read) => read.includes(tookOver),
+          );
           expect(log).not.toContain(`ended check held of ${runId}`);
           expect(Arr.map(yield* checksAt(state), (one) => one.id)).toEqual(adopted);
 

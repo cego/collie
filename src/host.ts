@@ -2198,15 +2198,10 @@ const sideJobsLayer = (panels: MrPanels) =>
         runs,
         live,
       } = yield* SharedBoard;
-      // WARNING: every Run, so a History Task's reopened merge request still revives it.
-      const board = Effect.zipWith(
-        Stream.runHead(boards).pipe(
-          Effect.flatMap((latest) =>
-            latest._tag === "Some" ? Effect.succeed(latest.value) : Effect.never,
-          ),
+      const board = Stream.runHead(boards).pipe(
+        Effect.flatMap((latest) =>
+          latest._tag === "Some" ? Effect.succeed(latest.value) : Effect.never,
         ),
-        runs,
-        (latest, every) => ({ ...latest, runs: every }),
       );
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const cardRows = yield* CardRows;
@@ -2215,6 +2210,7 @@ const sideJobsLayer = (panels: MrPanels) =>
           env,
           herdr,
           board,
+          everyRun: runs,
           panels,
           record,
           stop,
