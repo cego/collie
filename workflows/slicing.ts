@@ -266,7 +266,7 @@ const claimsOf = (built: Built) =>
   Rec.fromEntries(
     Arr.flatMap(CLAIMS, (key) => (built[key] === undefined ? [] : [[key, built[key]] as const])),
   );
-const JUDGED = ["scope_met", "behavior_preserved", "supported"] as const;
+const JUDGED = ["scope_met", "behavior_preserved", "supported", "accurate", "compatible"] as const;
 
 const SliceSchema = Schema.Struct({
   file: text,
@@ -517,6 +517,7 @@ const provenBy = <R>(ask: {
   readonly tickets: ReadonlyArray<Slice>;
   readonly claimed: Readonly<Record<string, Schema.Json>>;
   readonly judged: Readonly<Record<string, boolean>>;
+  readonly base: string;
   readonly parks: (
     name: string,
     why: string,
@@ -530,12 +531,14 @@ const provenBy = <R>(ask: {
     const cwd = place.cwd;
     let from = ask.from;
     let claimed = ask.claimed;
+    let judged = ask.judged;
+    let reviewedFor: string | null = null;
     let rounds: Array<Round> = [];
     let since = "";
     for (let n = 1; ; n++) {
       const outputs = {
         build: { ...claimed, tickets_done: Arr.map(ask.tickets, (one) => one.title) },
-        synthesize: ask.judged,
+        synthesize: judged,
       };
       const now = yield* Activity.make({
         name: `gate.round-${n}.checks`,
@@ -543,6 +546,7 @@ const provenBy = <R>(ask: {
           kind: text,
           head: text,
           gaps: Schema.Array(text),
+          judgedOnly: Schema.Array(text),
           changed: Schema.Array(text),
         }),
         error: WorkflowError,
@@ -562,18 +566,20 @@ const provenBy = <R>(ask: {
             since === "" || since === head
               ? null
               : yield* git(cwd, ["diff", "--name-only", since, head]);
+          const proving = {
+            kind: isOutcome(kind) ? kind : "unspecified",
+            evidence,
+            approved,
+            outputs,
+            reviewed: ["synthesize"],
+            roots: evidenceRoots(place.dir, cwd, told.inputs.plan),
+            tickets: Arr.map(ask.tickets, (one) => ({ file: one.file, checks: one.checks })),
+          } as const;
           return {
             kind,
             head,
-            gaps: evidenceGapsOf({
-              kind: isOutcome(kind) ? kind : "unspecified",
-              evidence,
-              approved,
-              outputs,
-              reviewed: ["synthesize"],
-              roots: evidenceRoots(place.dir, cwd, told.inputs.plan),
-              tickets: Arr.map(ask.tickets, (one) => ({ file: one.file, checks: one.checks })),
-            }),
+            gaps: evidenceGapsOf(proving),
+            judgedOnly: reviewGapsOf(proving),
             changed: changed === null || changed === "" ? [] : Str.split(changed, "\n"),
           };
         }),
@@ -582,9 +588,38 @@ const provenBy = <R>(ask: {
       if (now.gaps.length === 0) {
         return { from, told: held };
       }
+      // WARNING: no gate agent can give a verdict; one the Slice reviews lack, as after set-outcome, takes a review.
+      const fixable = Arr.filter(now.gaps, (gap) => !now.judgedOnly.includes(gap));
+      if (fixable.length === 0) {
+        if (reviewedFor === now.kind) {
+          return yield* new WorkflowError({
+            reason: `${runId}: the review of the whole change for outcome ${now.kind || "unspecified"} did not find it proved: ${Arr.join(now.gaps, "; ")}`,
+          });
+        }
+        const report = yield* reviewPass({
+          alone: true,
+          target: "",
+          plan: told.inputs.plan,
+          proves: now.kind,
+          previous: "",
+          answered: "",
+          risks: "",
+          at: 1,
+          of: 1,
+          disputed: [],
+          prefix: `gate.review-${now.kind || "unspecified"}.`,
+          reviewers: `gate.review-${now.kind || "unspecified"}.r1.`,
+          base: ask.base,
+          source: null,
+          criteria: `This review is of the whole change since ${ask.base}, held to the outcome ${now.kind || "unspecified"}, which the Run was given after its Slices were reviewed.`,
+        });
+        judged = Rec.fromEntries(Arr.map(JUDGED, (key) => [key, report[key] === true]));
+        reviewedFor = now.kind;
+        continue;
+      }
       rounds.push({
         head: now.head,
-        failures: Arr.map(now.gaps, (key) => ({ key, files: null })),
+        failures: Arr.map(fixable, (key) => ({ key, files: null })),
         changedSinceLast: now.changed,
       });
       const stop = noProgress(rounds);
@@ -607,7 +642,7 @@ const provenBy = <R>(ask: {
           verify: renderApproved(yield* host.approved(runId)),
           round: String(n + 1),
           failures: Arr.join(
-            Arr.map(now.gaps, (one) => `- ${one}`),
+            Arr.map(fixable, (one) => `- ${one}`),
             "\n",
           ),
           proof: proofOf(held),
@@ -628,6 +663,7 @@ const deliverSlices = <R>(ask: {
   readonly assumed: ReadonlyArray<string>;
   readonly claimed: Readonly<Record<string, Schema.Json>>;
   readonly judged: Readonly<Record<string, boolean>>;
+  readonly base: string;
   readonly parks: (
     name: string,
     why: string,
@@ -816,12 +852,18 @@ export const slicePath = (ask: {
       recovers === undefined
         ? ""
         : (yield* host.place(Str.split(recovers, "/").at(-1) ?? recovers)).dir;
+    // WARNING: set-outcome changes the live kind; the Slices replay against the one they were built for.
+    const kind = yield* Activity.make({
+      name: "slices.outcome",
+      success: Schema.String,
+      execute: Effect.succeed(place.options.outcome ?? ""),
+    });
     let told = {
       inputs: {
         plan: source.value,
         plan_kind: source.kind,
         repo: place.options.repo ?? "",
-        outcome: place.options.outcome ?? "",
+        outcome: kind,
       },
       run: { dir: place.dir, id: runId },
     };
@@ -1077,7 +1119,7 @@ export const slicePath = (ask: {
           alone: true,
           target: "",
           plan: source.value,
-          proves: place.options.outcome ?? "",
+          proves: kind,
           previous: "",
           answered: r.at === 1 ? "" : agents.outputFor(runId, r.answered),
           risks: "",
@@ -1211,6 +1253,7 @@ export const slicePath = (ask: {
     const judged = new Map<string, SynthesisReport>();
     const done = new Set<string>();
     let holder: { readonly agent: string; readonly last: string } | null = null;
+    let firstBase = "";
     const buildSlice = (ticket: Slice) =>
       Effect.gen(function* () {
         const stem = pipe(ticket.file, Str.replace(/\.md$/, ""));
@@ -1231,6 +1274,9 @@ export const slicePath = (ask: {
           error: WorkflowError,
           execute: Effect.map(host.evidence(runId, cwd), ({ final }) => final.head_sha),
         });
+        if (firstBase === "") {
+          firstBase = base;
+        }
         const criteria =
           ticket.criteria.length === 0
             ? "None beyond what the ticket says."
@@ -1398,6 +1444,7 @@ export const slicePath = (ask: {
           judged.size > 0 && Arr.every([...judged.values()], (one) => one[key] === true),
         ]),
       ),
+      base: firstBase,
       parks,
     });
   });
