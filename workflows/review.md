@@ -123,7 +123,8 @@ For an MR no Run built, raise no finding about missing failing-first evidence.
 Mark a finding `"internal": true` when it exists only because of Collie's own process,
 such as missing Run evidence or a Tautology phrased in Collie's terms. Keep it in the
 review; it still blocks approval. Public findings about test strength or comments use
-ordinary words and cite the target repository's own testing or comment convention.
+ordinary words and cite the target repository's own testing or comment convention; never
+the word "tautology" or "tautological", which is refused before posting.
 
 Where you run something to check a finding, run it through the collector so the result
 is bound to the tree you checked it on: `collie verify -- <command>`; Collie records the result

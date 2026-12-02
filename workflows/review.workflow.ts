@@ -392,6 +392,7 @@ export default defineWorkflow({
             yield* host.record(run.id, message);
           }),
         });
+      let followRefused = "";
       const postedAt = (review: SynthesisReport, round: number) =>
         Effect.gen(function* () {
           const note = reviewNote(review, ledger, head);
@@ -414,6 +415,9 @@ export default defineWorkflow({
             }),
           });
           yield* fact(`follow-posted-${round}`, answer.message);
+          if (!answer.ok) {
+            followRefused = `Review ${round} was not posted: ${answer.message}`;
+          }
           const signature = answer.ok ? answer.signature : undefined;
           if (signature === undefined) {
             return review;
@@ -629,6 +633,9 @@ export default defineWorkflow({
               last = yield* postedAt(reviewed, round);
               ledger = last.findings;
               reviewedAt = head;
+              if (followRefused !== "") {
+                return { menu: last, at: round, refused: followRefused };
+              }
             }
             if (reviewed === null || !cleanAt(reviewed)) {
               woke = yield* watch(watching);
@@ -826,7 +833,7 @@ export default defineWorkflow({
       let rallied = 0;
       let seen: { readonly at: number; readonly keys: ReadonlyArray<string> } | null = null;
       let settled = "";
-      let postRefusal = "";
+      let postRefusal = (followed !== null && "refused" in followed ? followed.refused : "") ?? "";
       let disputed: ReadonlyArray<Finding> = [];
       const conflicts = new Set<string>();
       for (;;) {
