@@ -51,7 +51,8 @@ backstop, usage, peers), and one timer for the earliest card `due`.
 the board, in any section. A Task is **Archived** once it has been Finished for 24 hours and is
 not Unseen. That is recorded once, as `archived_at`, and never derived again. A steer to one of
 its agents, a resume, a Follow-up, or a new Run on its branch or merge request makes it Live
-again; its merge request reopening does not, since D9 never polls it. **History** is the Runs of archived Tasks.
+again, as does a read someone asked for, such as its detail, that finds its merge request reopened;
+D9 never polls it, so a reopening nobody reads waits for that read. **History** is the Runs of archived Tasks.
 
 **D3. The working set is the Live Tasks, whoever is viewing.** A client's filter or selection is
 applied when the host answers that client, and never changes what the host derives.

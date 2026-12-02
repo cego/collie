@@ -38,7 +38,7 @@ export const MERGE_SYNC_MS = 60_000;
 
 export type MrPanels = Map<string, { readonly at: number; readonly panel: MrPanel }>;
 
-export const watchedMr = Effect.fn("Merges.watchedMr")(function* <R>(opts: {
+export const watchedMr = Effect.fn("Merges.watchedMr")(function* <R, Revived = never>(opts: {
   readonly stateDir: string;
   readonly panels: MrPanels;
   readonly target: string;
@@ -46,6 +46,7 @@ export const watchedMr = Effect.fn("Merges.watchedMr")(function* <R>(opts: {
   readonly run: Runner<R>;
   readonly now: number;
   readonly fresh: boolean;
+  readonly revive?: Effect.Effect<void, never, Revived>;
 }) {
   const ref = mrRefOf(opts.target);
   if (ref === null) {
@@ -72,6 +73,9 @@ export const watchedMr = Effect.fn("Merges.watchedMr")(function* <R>(opts: {
     if (panel._tag === "Details") {
       const state = stateOf(panel.state);
       const known = states.get(id);
+      if (state === "open" && known !== undefined && known !== "open") {
+        yield* opts.revive ?? Effect.void;
+      }
       states.set(
         id,
         state === "merged" && (known === "on-stage" || known === "in-prod") ? known : state,
@@ -134,7 +138,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   let asked = false;
   const watched: Array<Watched & { readonly visible: boolean }> = [];
   const requests = yield* MergeRequests;
-  const nudged = new Set(opts.nudged ?? []);
+  const nudged = new Set(Arr.flatMap([...(opts.nudged ?? [])], (one) => [one, mrId(one) ?? one]));
   opts.nudged?.clear();
   for (const view of opts.views) {
     const adopted = yield* fromBranches(view, opts);

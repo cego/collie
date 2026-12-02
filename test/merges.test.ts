@@ -252,6 +252,48 @@ test("a fresh detail read also reconciles the board and a watch's older in-memor
     }),
   ));
 
+test("a fresh detail read that sees a merge request reopen revives its Task, once", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const { stateDir } = yield* seeded();
+      const id = `${GITLAB}!65`;
+      yield* writeMrStates(
+        stateDir,
+        new Map([[id, "merged"]]),
+        new Map([
+          [
+            id,
+            {
+              checks: { state: "passed" },
+              head: "merged-head",
+              read: "2026-09-16T10:00:00Z",
+              asked: "2026-09-16T10:00:00Z",
+            },
+          ],
+        ]),
+      );
+      const now = epochMs("2026-09-17T10:00:00Z");
+      let revived = 0;
+      const read = (at: number) =>
+        watchedMr({
+          stateDir,
+          panels: new Map(),
+          target: MR,
+          cwd: stateDir,
+          run: gitlab("open"),
+          now: at,
+          fresh: true,
+          revive: Effect.sync(() => {
+            revived += 1;
+          }),
+        });
+      yield* read(now);
+      expect(revived).toBe(1);
+      yield* read(now + 1000);
+      expect(revived).toBe(1);
+    }),
+  ));
+
 test("a delayed old answer cannot replace a newer forge state or its freshness", () =>
   runEffect(
     Effect.gen(function* () {

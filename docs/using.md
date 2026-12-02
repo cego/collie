@@ -807,8 +807,9 @@ behind `older…`.
 Only landed work goes behind `older…`: a Task that still owes a merge request stays on the
 board however old it is. Going behind it archives the Task, once: the host does not work its
 card out again until a steer to one of its agents, a resume, a Follow-up, or a new Run on its
-branch or merge request puts it back on the board. The forge is not asked about an archived
-Task's merge request, so its reopening alone does not.
+branch or merge request puts it back on the board. The forge is not polled about an archived
+Task's merge request; when you open its detail and the read finds it reopened, the Task is
+back on the board.
 An **Unseen** card — a Run that ended by itself with a report and nothing to land, which
 nobody has opened since — is drawn above that line, marked `● unseen`, and still counted in
 it, however old: it does not go behind `older…` until it is seen. Its sentence states how the Run ended and then quotes the report as the Run's own:

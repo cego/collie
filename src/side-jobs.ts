@@ -199,11 +199,14 @@ export const gitSync = <E, R>(
       );
       const moved = new Set<string>();
       for (const view of views) {
-        const at = `${view.revision?.epoch ?? ""}:${view.revision?.seq ?? ""}`;
-        if (!backstop && seen.get(view.id) === at) {
+        const at =
+          view.revision === undefined ? null : `${view.revision.epoch}:${view.revision.seq}`;
+        if (!backstop && at !== null && seen.get(view.id) === at) {
           continue;
         }
-        seen.set(view.id, at);
+        if (at !== null) {
+          seen.set(view.id, at);
+        }
         for (const id of view.runs) {
           const run = byId.get(id);
           if (run === undefined) {
@@ -333,56 +336,57 @@ export const mergeWatch = <E, R>(opts: {
   readonly requested: Requested;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
   readonly nudged?: Set<string>;
+  readonly nudges?: Stream.Stream<void>;
 }) => {
   const checked = new Map<string, number>();
   const states = new Map<string, MrState>();
   const logins = new Map<string, string>();
   const event = recordWatchEvent(opts.env.stateDir);
+  const round = Effect.gen(function* () {
+    const { runs, views } = yield* opts.board;
+    const gitlabHost = yield* gitlabHostOf(opts.env);
+    // WARNING: a held or stopped Run keeps its row, and asks for nothing, until it is resumed.
+    const asking = yield* opts.asking;
+    const rows = Arr.filter(yield* opts.watches.outstanding, (row) => asking.has(row.run));
+    yield* settleMerges({
+      stateDir: opts.env.stateDir,
+      cwd: opts.env.cwd,
+      run: shell,
+      views,
+      runs,
+      record: opts.record,
+      stop: opts.stop,
+      gitlabHost,
+      now: yield* Clock.currentTimeMillis,
+      checked,
+      states,
+      panels: opts.panels,
+      making: landingNow,
+      demand: demanding(rows),
+      event,
+      nudged: opts.nudged,
+    });
+    // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
+    const still = yield* opts.asking;
+    yield* settleWatches({
+      panels: opts.panels,
+      now: yield* Clock.currentTimeMillis,
+      rows: Arr.filter(rows, (row) => still.has(row.run)),
+      watches: opts.watches,
+      event,
+    });
+    yield* startRequested({
+      env: opts.env,
+      gitlabHost,
+      logins,
+      requested: opts.requested,
+    }).pipe(
+      Effect.catchCause((cause) => Effect.logWarning("could not list review requests", cause)),
+    );
+  }).pipe(Effect.catchCause((cause) => Effect.logWarning("a side job's round failed", cause)));
   return Effect.flatMap(mergesEvery, (spaced) =>
-    every(
-      spaced,
-      Effect.gen(function* () {
-        const { runs, views } = yield* opts.board;
-        const gitlabHost = yield* gitlabHostOf(opts.env);
-        // WARNING: a held or stopped Run keeps its row, and asks for nothing, until it is resumed.
-        const asking = yield* opts.asking;
-        const rows = Arr.filter(yield* opts.watches.outstanding, (row) => asking.has(row.run));
-        yield* settleMerges({
-          stateDir: opts.env.stateDir,
-          cwd: opts.env.cwd,
-          run: shell,
-          views,
-          runs,
-          record: opts.record,
-          stop: opts.stop,
-          gitlabHost,
-          now: yield* Clock.currentTimeMillis,
-          checked,
-          states,
-          panels: opts.panels,
-          making: landingNow,
-          demand: demanding(rows),
-          event,
-          nudged: opts.nudged,
-        });
-        // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
-        const still = yield* opts.asking;
-        yield* settleWatches({
-          panels: opts.panels,
-          now: yield* Clock.currentTimeMillis,
-          rows: Arr.filter(rows, (row) => still.has(row.run)),
-          watches: opts.watches,
-          event,
-        });
-        yield* startRequested({
-          env: opts.env,
-          gitlabHost,
-          logins,
-          requested: opts.requested,
-        }).pipe(
-          Effect.catchCause((cause) => Effect.logWarning("could not list review requests", cause)),
-        );
-      }),
+    Stream.merge(Stream.tick(spaced), opts.nudges ?? Stream.never).pipe(
+      Stream.runForEach(() => round),
     ),
   );
 };
@@ -392,6 +396,8 @@ export const sideJobs = <E, R>(opts: {
   readonly herdr: Herdr;
   readonly board: Effect.Effect<SyncedBoard, E, R>;
   readonly boards: Stream.Stream<SyncedBoard, E, R>;
+  readonly rows: Effect.Effect<SyncedBoard, E, R>;
+  readonly nudges?: Stream.Stream<void>;
   readonly panels: MrPanels;
   readonly record: (runId: string, url: string) => Effect.Effect<void>;
   readonly stop: (runId: string, reason: string) => Effect.Effect<void>;
@@ -417,7 +423,7 @@ export const sideJobs = <E, R>(opts: {
             yield* catalogue.pass(runs);
           }),
         ),
-        syncer(mergeWatch(opts)),
+        syncer(mergeWatch({ ...opts, board: opts.rows })),
         Effect.flatMap(lookEvery, (spaced) =>
           every(
             spaced,

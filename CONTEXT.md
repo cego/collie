@@ -630,7 +630,7 @@ one that still owes a merge request stays on the board however old it is.
 
 **Live Task** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): a Task that is not archived: every Task on the board, in any section. The host holds its Runs and keeps its card current. Not a section: Needs you, Waiting on you, Working and Finished are all Live.
 
-**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, or a new Run on its branch or merge request makes it Live again; its merge request is never asked about while it is archived, so its reopening alone does not. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
+**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, or a new Run on its branch or merge request makes it Live again, and so does its merge request seen reopened by a read someone asked for, such as opening its detail; the forge is never polled about it while it is archived. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
 
 **History** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): the Runs of archived Tasks. Kept a year, read on request, and never held, swept or derived by the host.
 

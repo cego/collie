@@ -258,6 +258,7 @@ test("News and the merge watch read the host's latest board, and list no Runs of
         herdr: new Herdr(env),
         board,
         boards,
+        rows: board,
         panels: new Map(),
         record: () => Effect.void,
         stop: () => Effect.void,

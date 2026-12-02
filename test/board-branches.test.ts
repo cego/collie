@@ -183,7 +183,13 @@ test("a push by a Run's agent is read on Git sync's next event, and no timer bef
 
       const pushed = yield* committed(dir, "two");
       yield* TestClock.adjust("4 minutes");
-      yield* TestClock.withLive(Effect.sleep("300 millis"));
+      yield* TestClock.withLive(Effect.sleep("100 millis"));
+      yield* branches.want({ cwd: dir, dir: `${dir}/run`, branch: "main", state: "running" });
+      yield* branches.all.pipe(
+        Effect.filterOrFail((rows) => rows.has(branchKey(dir, "main"))),
+        Effect.retry({ times: 200, schedule: Schedule.spaced("25 millis") }),
+        TestClock.withLive,
+      );
       expect(yield* headRead).toBe(head);
 
       yield* moved(2);
@@ -193,4 +199,33 @@ test("a push by a Run's agent is read on Git sync's next event, and no timer bef
       yield* TestClock.adjust("1 minute");
       yield* readAs(outside);
     }).pipe(Effect.provide(TestClock.layer())),
+  ));
+
+test("Git sync reads an unstamped card's branch again on each event", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, head } = yield* featureRepo;
+      const { env, run: finished } = yield* finishedOnFeature;
+      const run: RunFacts = { ...finished, cwd: dir, state: "running" };
+      const [view] = (yield* drawn(env, run)).views;
+      const boards = yield* Queue.unbounded<{
+        readonly runs: ReadonlyArray<RunFacts>;
+        readonly views: ReadonlyArray<TaskView>;
+      }>();
+      expect(view!.revision).toBeUndefined();
+      const told = Queue.offer(boards, { runs: [run], views: [view!] });
+      const branches = yield* Branches;
+      const readAs = (sha: string) =>
+        branches.all.pipe(
+          Effect.map((rows) => rows.get(branchKey(dir, "feature"))?.head ?? null),
+          Effect.filterOrFail((read) => read === sha),
+          Effect.retry({ times: 200, schedule: Schedule.spaced("25 millis") }),
+        );
+      yield* Effect.forkScoped(gitSync(Stream.fromQueue(boards)));
+      yield* told;
+      yield* readAs(head);
+      const pushed = yield* committed(dir, "two");
+      yield* told;
+      yield* readAs(pushed);
+    }),
   ));
