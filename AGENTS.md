@@ -286,5 +286,5 @@ These tools inspect the native app without installing it or restarting the human
    Home). ADR-0009 supersedes only ADR-0006's sentence about where the Collie tab is
    created. A Run no longer stays in the workspace it was started from: it belongs to its
    Task, and a fresh start opens one of its own unless it is about a Task's work: a merge
-   request one of its Runs opened or was given, or a branch one of an open Task's Runs was
+   request one of its Runs opened or was given, or a branch one of a Task's Runs was
    placed on ([`CONTEXT.md`](CONTEXT.md), Task).

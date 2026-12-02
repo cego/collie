@@ -20,10 +20,13 @@ import { STOP } from "./controls";
 import { RunRecords } from "./run-records";
 import { readEnv } from "./env";
 import { FrontDoor, mrLabel, sectionOf, Where, CleanupReport } from "./board-model";
-import type { Section, TaskView, CleanupItem, CleanupKept } from "./board-model";
+import type { TaskView, CleanupItem, CleanupKept } from "./board-model";
 import { herdrFailureReason } from "./herdr";
 import type { AgentInfo, AgentStatus, Herdr } from "./herdr";
-import { isOpen, readTask, removeTask, withTaskLock, writeTask } from "./task";
+import { isOpen, removeTask, withTaskLock } from "./task";
+import { CardRows } from "./card-rows";
+import type { Archived } from "./card-rows";
+import type { StillArchived } from "./store";
 import type { TaskRecord } from "./task";
 import { appendJournal, readJournal } from "./journal";
 import { mrIdIn, shell } from "./mr";
@@ -370,6 +373,8 @@ export const generationsSweeper: (dir: string) => Sweeper = (dir) => {
   };
 };
 
+const FINISHED_GRACE_MS = 60 * 60_000;
+
 export const settlingOf = (opts: {
   stateDir: string;
   runs: ReadonlyArray<RunFacts>;
@@ -465,12 +470,18 @@ export const settlingOf = (opts: {
     for (const path of owedAt) {
       taskHolds.set(path, "its Task still owes work");
     }
+    const now = yield* Clock.currentTimeMillis;
+    const finishedAWhile = (view: TaskView | undefined) =>
+      view !== undefined &&
+      sectionOf(view) === "finished" &&
+      view.ended !== null &&
+      now - view.ended >= FINISHED_GRACE_MS;
     for (const run of opts.runs) {
       if (run.worktree?.created_by_collie !== true || run.task === null) {
         continue;
       }
       const task = Option.getOrUndefined(Arr.findFirst(opts.tasks, (one) => one.id === run.task));
-      if (task !== undefined && isOpen(task)) {
+      if (task !== undefined && isOpen(task) && !finishedAWhile(viewOf.get(task.id))) {
         taskHolds.set(run.worktree.path, "its Task is still open");
       }
     }
@@ -926,113 +937,6 @@ export const runnersSweeper: (dir: string, running: string) => Sweeper = (dir, r
               : { keep: one.keep };
         }),
       ),
-  };
-};
-
-const FINISHED_GRACE_MS = 60 * 60_000;
-const SECTION_SAID: Record<Section, string> = {
-  "needs-you": "needs you",
-  "ready-to-ship": "ready to ship",
-  waiting: "waiting on you",
-  working: "working",
-  queued: "queued",
-  finished: "Finished",
-};
-
-// WARNING: a host restart only delays a close; the first-seen times are kept across sweeps, not persisted.
-export const tasksSweeper: (opts: {
-  tasks: ReadonlyArray<TaskRecord>;
-  views: ReadonlyArray<TaskView>;
-  seen: Map<string, number>;
-}) => Sweeper = (opts) => {
-  const kind = "workspace";
-
-  const finishedFor: (
-    task: TaskRecord,
-  ) => Effect.Effect<{ keep: string } | { ms: number; said: string } | null> = (task) =>
-    Effect.gen(function* () {
-      const view = Option.getOrUndefined(Arr.findFirst(opts.views, (one) => one.id === task.id));
-      if (view === undefined) {
-        return null;
-      }
-      const now = yield* Clock.currentTimeMillis;
-      const section = sectionOf(view);
-      if (section !== "finished") {
-        opts.seen.delete(task.id);
-        return { keep: SECTION_SAID[section] };
-      }
-      const since = opts.seen.get(task.id) ?? now;
-      opts.seen.set(task.id, since);
-      return {
-        ms: now - since,
-        said: `Finished ${Math.floor((now - since) / 60_000)} min ago`,
-      };
-    });
-
-  const closing = (task: TaskRecord) =>
-    Effect.gen(function* () {
-      if (task.closed_at !== undefined) {
-        return null;
-      }
-      const finished = yield* finishedFor(task);
-      if (finished === null || "keep" in finished) {
-        return finished;
-      }
-      if (finished.ms < FINISHED_GRACE_MS) {
-        return { keep: finished.said };
-      }
-      return { remove: finished.said };
-    });
-
-  return {
-    kind,
-    judge: Effect.gen(function* () {
-      const remove: Array<CleanupItem> = [];
-      const keep: Array<CleanupKept> = [];
-      for (const task of opts.tasks) {
-        const judged = yield* closing(task);
-        if (judged === null) {
-          continue;
-        }
-        if ("keep" in judged) {
-          keep.push({ kind, target: task.id, reason: judged.keep });
-        } else {
-          remove.push({
-            kind,
-            target: task.id,
-            bytes: 0,
-            reason: judged.remove,
-          });
-        }
-      }
-      return { remove, keep };
-    }),
-    remove: (item) =>
-      Effect.gen(function* () {
-        const task = Option.getOrUndefined(
-          Arr.findFirst(opts.tasks, (one) => one.id === item.target),
-        );
-        if (task === undefined) {
-          return { kept: "no Task names it any more" };
-        }
-        const judged = yield* closing(task);
-        if (judged === null) {
-          return { kept: "already closed" };
-        }
-        if ("keep" in judged) {
-          return { kept: judged.keep };
-        }
-        const closed = yield* withTaskLock(
-          task.id,
-          Effect.gen(function* () {
-            const now = yield* readTask(task.id);
-            if (now !== null) {
-              yield* writeTask({ ...now, closed_at: yield* nowIso });
-            }
-          }),
-        ).pipe(Effect.result);
-        return closed._tag === "Failure" ? { kept: "its Task is busy" } : { freed: 0 };
-      }),
   };
 };
 
@@ -1575,11 +1479,10 @@ export const buildCachesSweeper: (
   };
 };
 
-const RETAIN_MS = 30 * DAY_MS;
+const RETAIN_MS = 365 * DAY_MS;
 
 export interface RetentionFacts {
-  readonly tasks: ReadonlyArray<TaskRecord>;
-  readonly views: ReadonlyArray<TaskView>;
+  readonly archived: ReadonlyMap<string, Archived>;
   readonly runs: ReadonlyArray<RunFacts>;
 }
 
@@ -1590,35 +1493,37 @@ export const retentionSweeper: (opts: {
   facts: Effect.Effect<RetentionFacts, never, PlatformServices>;
   retire: (
     runs: ReadonlyArray<string>,
-  ) => Effect.Effect<ReadonlyArray<string>, never, PlatformServices>;
+    still: StillArchived,
+  ) => Effect.Effect<ReadonlyArray<string> | null, never, PlatformServices>;
 }) => Sweeper = (opts) => {
   const kind = "task";
+  const runsDir = `${opts.stateDir}/runs/`;
+  const indexOf = (facts: RetentionFacts) => {
+    const pointers = new Map<string, Array<RunFacts>>();
+    const point = (id: string, run: RunFacts) => {
+      const at = pointers.get(id);
+      if (at === undefined) {
+        pointers.set(id, [run]);
+      } else {
+        at.push(run);
+      }
+    };
+    for (const run of facts.runs) {
+      if (run.parent !== null) {
+        point(run.parent, run);
+      }
+      for (const value of Rec.values(run.settled.inputs)) {
+        if (pipe(value, Str.startsWith(runsDir))) {
+          point(pipe(value, Str.slice(runsDir.length), Str.split("/"))[0] ?? "", run);
+        }
+      }
+    }
+    return { byCard: Arr.groupBy(facts.runs, (run) => run.task ?? run.id), pointers };
+  };
   const filesOf = (ids: ReadonlyArray<string>) =>
     Arr.flatMap(ids, (id) =>
       Arr.map(["runs", "agents", "evidence"], (dir) => `${opts.stateDir}/${dir}/${id}`),
     );
-
-  const endedAt = (view: TaskView, ids: ReadonlyArray<string>) =>
-    Effect.gen(function* () {
-      if (view.ended !== null) {
-        return view.ended;
-      }
-      const fs = yield* FileSystem.FileSystem;
-      let newest = 0;
-      for (const dir of filesOf(ids)) {
-        const names = yield* fs
-          .readDirectory(dir, { recursive: true })
-          .pipe(Effect.orElseSucceed(() => []));
-        for (const path of [dir, ...Arr.map(names, (name) => `${dir}/${name}`)]) {
-          const info = yield* fs.stat(path).pipe(Effect.option);
-          if (Option.isSome(info)) {
-            newest = Math.max(newest, Option.getOrNull(info.value.mtime)?.getTime() ?? 0);
-          }
-        }
-      }
-      // WARNING: no time to go by counts as just ended, so nothing is forgotten on a guess.
-      return newest === 0 ? yield* Clock.currentTimeMillis : newest;
-    });
 
   const openNow = Effect.gen(function* () {
     const terminals = new Set<string>();
@@ -1635,29 +1540,31 @@ export const retentionSweeper: (opts: {
   });
 
   const verdict: (
-    task: TaskRecord,
+    card: string,
     facts: RetentionFacts,
+    index: ReturnType<typeof indexOf>,
     open: typeof openNow,
   ) => Effect.Effect<
-    { keep: string } | { remove: string; ids: ReadonlyArray<string> } | null,
+    { keep: string } | { remove: string; ids: ReadonlyArray<string>; archived: number } | null,
     never,
     PlatformServices | Records
-  > = (task, facts, open) =>
+  > = (card, facts, index, open) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const view = Option.getOrUndefined(Arr.findFirst(facts.views, (one) => one.id === task.id));
-      if (view === undefined) {
+      const archived = facts.archived.get(card)?.archived ?? null;
+      if (archived === null) {
         return null;
       }
-      const section = sectionOf(view);
-      if (section !== "finished") {
-        return { keep: SECTION_SAID[section] };
+      const since = (yield* Clock.currentTimeMillis) - archived;
+      const days = Math.floor(since / DAY_MS);
+      if (since < RETAIN_MS) {
+        return { keep: `archived ${days} day(s) ago` };
       }
       const seen = yield* open;
       if (seen === null) {
         return { keep: "could not ask core what is open" };
       }
-      const mine = Arr.filter(facts.runs, (run) => run.task === task.id);
+      const mine = index.byCard[card] ?? [];
       const ids = Arr.map(mine, (run) => run.id);
       const launched = [...(yield* launchesOf(ids)).values()].flat();
       if (Arr.some(launched, (one) => one.terminalId !== undefined && seen.has(one.terminalId))) {
@@ -1673,27 +1580,16 @@ export const retentionSweeper: (opts: {
           };
         }
       }
-      const dirs = Arr.map(ids, (id) => `${opts.stateDir}/runs/${id}`);
       const pointing = Option.getOrUndefined(
         Arr.findFirst(
-          facts.runs,
-          (run) =>
-            run.task !== task.id &&
-            ((run.parent !== null && ids.includes(run.parent)) ||
-              Arr.some(Rec.values(run.settled.inputs), (value) =>
-                Arr.some(dirs, (dir) => value === dir || pipe(value, Str.startsWith(`${dir}/`))),
-              )),
+          Arr.flatMap(ids, (id) => index.pointers.get(id) ?? []),
+          (run) => (run.task ?? run.id) !== card,
         ),
       );
       if (pointing !== undefined) {
         return { keep: `${pointing.id} still points into it` };
       }
-      const since = (yield* Clock.currentTimeMillis) - (yield* endedAt(view, ids));
-      const days = Math.floor(since / DAY_MS);
-      if (since < RETAIN_MS) {
-        return { keep: `its last Run ended ${days} day(s) ago` };
-      }
-      return { remove: `its last Run ended ${days} days ago`, ids };
+      return { remove: `archived ${days} days ago`, ids, archived };
     });
 
   return {
@@ -1703,19 +1599,20 @@ export const retentionSweeper: (opts: {
       const keep: Array<CleanupKept> = [];
       const facts = yield* opts.facts;
       const open = yield* Effect.cached(openNow);
-      for (const task of facts.tasks) {
-        const judged = yield* verdict(task, facts, open);
+      const index = indexOf(facts);
+      for (const card of facts.archived.keys()) {
+        const judged = yield* verdict(card, facts, index, open);
         if (judged === null) {
           continue;
         }
         if ("keep" in judged) {
-          keep.push({ kind, target: task.id, reason: judged.keep });
+          keep.push({ kind, target: card, reason: judged.keep });
           continue;
         }
         const sizes = yield* sizesOf(filesOf(judged.ids));
         remove.push({
           kind,
-          target: task.id,
+          target: card,
           bytes: Arr.reduce(sizes, 0, (sum, one) => sum + one),
           reason: judged.remove,
         });
@@ -1728,18 +1625,10 @@ export const retentionSweeper: (opts: {
           item.target,
           Effect.gen(function* () {
             const facts = yield* opts.facts;
-            const task = Option.getOrUndefined(
-              Arr.findFirst(facts.tasks, (one) => one.id === item.target),
-            );
-            if (task === undefined) {
-              return {
-                kept: "no such Task any more",
-              };
-            }
-            const judged = yield* verdict(task, facts, openNow);
+            const judged = yield* verdict(item.target, facts, indexOf(facts), openNow);
             if (judged === null) {
               return {
-                kept: "nothing to forget any more",
+                kept: "it is Live again",
               };
             }
             if ("keep" in judged) {
@@ -1753,7 +1642,15 @@ export const retentionSweeper: (opts: {
               0,
               (sum, one) => sum + one,
             );
-            const gone = yield* opts.retire(judged.ids);
+            const gone = yield* opts.retire(judged.ids, {
+              card: item.target,
+              archived: judged.archived,
+            });
+            if (gone === null) {
+              return {
+                kept: "it is Live again",
+              };
+            }
             yield* forgetDeliveries(gone);
             const markers = Arr.flatMap(gone, (id) =>
               Arr.map(MARKER_KINDS, (one) => `${opts.stateDir}/${one}.${id}`),
@@ -1771,7 +1668,8 @@ export const retentionSweeper: (opts: {
                 kept: "a Run of it was never accepted by the engine",
               };
             }
-            yield* removeTask(task.id).pipe(Effect.ignore);
+            yield* removeTask(item.target).pipe(Effect.ignore);
+            yield* CardRows.use((rows) => rows.forget([item.target]));
             return {
               freed,
             };

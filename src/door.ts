@@ -518,9 +518,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
         );
         const rows = yield* Context.get(context, CardRows).all;
         const tasks = sortBoard(
-          Arr.flatMap(rows, (row) =>
-            row.view === null ? [] : [{ ...row.view, confirmed: false, asOf: row.at }],
-          ),
+          Arr.map(rows, (row) => ({ ...row.view, confirmed: false, asOf: row.at })),
         );
         if (tasks.length === 0) {
           return null;

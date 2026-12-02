@@ -5,6 +5,7 @@ import { Clock, Context, Effect, Layer, Option } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { StoreWrites } from "./store-writes";
+import { touchCardsOf } from "./archive";
 
 export const RUN_RECORDS_MIGRATION_ID = 25;
 export const RUN_RECORDS_MIGRATION = `${RUN_RECORDS_MIGRATION_ID}_run_records`;
@@ -281,6 +282,8 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
+    const touched = (run: string) =>
+      touchCardsOf(run === "" ? [] : [run]).pipe(Effect.provideService(SqlClient.SqlClient, sql));
     const moved = (run: string) =>
       Effect.andThen(
         Effect.sync(() => told?.(run === "" ? [] : [run])),
@@ -384,6 +387,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
                 `;
               }
               yield* worked(run, journal);
+              yield* touched(run);
               if (journal === STEPS) {
                 yield* keepStepTimes(run).pipe(Effect.provideService(SqlClient.SqlClient, sql));
               }
@@ -405,6 +409,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
         `.pipe(Effect.orDie),
       put: (run, name, value) =>
         writeFact(run, name, value).pipe(
+          Effect.andThen(touched(run)),
           sql.withTransaction,
           Effect.andThen(moved(run)),
           Effect.orDie,
@@ -414,7 +419,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           const was = yield* readFact(run, name).pipe(Effect.orDie);
           const now = yield* change(was);
           if (now !== was) {
-            yield* writeFact(run, name, now).pipe(Effect.orDie);
+            yield* writeFact(run, name, now).pipe(Effect.andThen(touched(run)), Effect.orDie);
           }
           return now;
         }).pipe(
@@ -434,7 +439,13 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
       stepSamples: sql<{ readonly workflow: string; readonly step: string; readonly ms: number }>`
         SELECT workflow, step, ms FROM collie_step_times
       `.pipe(Effect.orDie),
-      touch: (run) => worked(run, "").pipe(Effect.andThen(moved(run)), Effect.orDie),
+      touch: (run) =>
+        worked(run, "").pipe(
+          Effect.andThen(touched(run)),
+          sql.withTransaction,
+          Effect.andThen(moved(run)),
+          Effect.orDie,
+        ),
       control: (control, run, key = "") =>
         sql<{ readonly data: string }>`
           SELECT data FROM collie_controls
@@ -473,7 +484,12 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               INSERT INTO collie_controls (control, run, key, data) VALUES (${control}, ${run}, ${key}, ${data})
               ON CONFLICT (control, run, key) DO UPDATE SET data = excluded.data
             `
-        ).pipe(Effect.andThen(moved(moves)), Effect.orDie),
+        ).pipe(
+          Effect.andThen(touched(moves)),
+          sql.withTransaction,
+          Effect.andThen(moved(moves)),
+          Effect.orDie,
+        ),
     };
     return returned;
   }),

@@ -2,15 +2,28 @@ import * as Arr from "effect/Array";
 import { Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TaskView } from "./board-model";
+import type { KeptCard, KeptCards } from "./board";
+import { reviveCards } from "./archive";
 
-// WARNING: `view` is null for a card folded into History.
 export interface CardRow {
   readonly task: string;
-  readonly view: TaskView | null;
+  readonly view: TaskView;
   // WARNING: by content, so it holds across a host restart.
   readonly digest: string;
   readonly due: number;
   readonly at: number;
+}
+
+export interface Archiving {
+  readonly task: string;
+  readonly at: number;
+  // WARNING: a pass gives the `moved` it read before its facts; without it the card is archived whatever moved since.
+  readonly moved?: number;
+}
+
+export interface Archived {
+  readonly archived: number | null;
+  readonly revived: number | null;
 }
 
 const ViewJson = Schema.fromJsonString(TaskView);
@@ -28,7 +41,17 @@ interface Stored {
 export interface CardRowsApi {
   // WARNING: a row whose view no longer decodes is left out.
   readonly all: Effect.Effect<ReadonlyArray<CardRow>>;
-  readonly write: (put: ReadonlyArray<CardRow>, drop: ReadonlyArray<string>) => Effect.Effect<void>;
+  // WARNING: an archived card's row goes in the transaction that records it archived.
+  readonly write: (
+    put: ReadonlyArray<CardRow>,
+    drop: ReadonlyArray<string>,
+    archive?: ReadonlyArray<Archiving>,
+  ) => Effect.Effect<void>;
+  readonly archive: Effect.Effect<ReadonlyMap<string, Archived>>;
+  // WARNING: read before a pass reads its facts; an archive written with it loses to any revival since.
+  readonly moved: Effect.Effect<number>;
+  readonly revive: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly forget: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
 }
 
 export class CardRows extends Context.Service<CardRows, CardRowsApi>()("collie/CardRows") {}
@@ -40,7 +63,7 @@ export const cardRowsLayer = Layer.effect(CardRows)(
       all: sql<Stored>`SELECT task, view, digest, due, at FROM collie_cards`.pipe(
         Effect.map(
           Arr.flatMap((row) => {
-            const view = row.view === null ? Option.some(null) : decodeView(row.view);
+            const view = row.view === null ? Option.none() : decodeView(row.view);
             const returned: ReadonlyArray<CardRow> = Option.isNone(view)
               ? []
               : [
@@ -57,8 +80,8 @@ export const cardRowsLayer = Layer.effect(CardRows)(
         ),
         Effect.orDie,
       ),
-      write: (put, drop) =>
-        put.length === 0 && drop.length === 0
+      write: (put, drop, archive = []) =>
+        put.length === 0 && drop.length === 0 && archive.length === 0
           ? Effect.void
           : sql
               .withTransaction(
@@ -66,18 +89,109 @@ export const cardRowsLayer = Layer.effect(CardRows)(
                   for (const row of put) {
                     yield* sql`
                       INSERT INTO collie_cards (task, view, digest, due, at)
-                      VALUES (${row.task}, ${row.view === null ? null : encodeView(row.view)},
+                      VALUES (${row.task}, ${encodeView(row.view)},
                         ${row.digest}, ${Number.isFinite(row.due) ? row.due : null}, ${row.at})
                       ON CONFLICT (task) DO UPDATE SET view = excluded.view,
                         digest = excluded.digest, due = excluded.due, at = excluded.at
                     `;
                   }
+                  for (const one of archive) {
+                    yield* sql`
+                      INSERT INTO collie_archive (task, archived_at) VALUES (${one.task}, ${one.at})
+                      ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at
+                      WHERE ${one.moved ?? null} IS NULL
+                        OR coalesce(collie_archive.moved, 0) <= ${one.moved ?? null}
+                    `;
+                  }
                   for (const chunk of Arr.chunksOf(drop, 500)) {
                     yield* sql`DELETE FROM collie_cards WHERE task IN ${sql.in(chunk)}`;
+                  }
+                  for (const chunk of Arr.chunksOf(
+                    Arr.map(archive, (one) => one.task),
+                    500,
+                  )) {
+                    yield* sql`
+                      DELETE FROM collie_cards WHERE task IN (
+                        SELECT task FROM collie_archive
+                        WHERE archived_at IS NOT NULL AND task IN ${sql.in(chunk)}
+                      )
+                    `;
                   }
                 }),
               )
               .pipe(Effect.orDie),
+      archive: sql<{
+        readonly task: string;
+        readonly archived_at: number | null;
+        readonly revived_at: number | null;
+      }>`SELECT task, archived_at, revived_at FROM collie_archive`.pipe(
+        Effect.map(
+          (rows) =>
+            new Map(
+              Arr.map(rows, (row) => [
+                row.task,
+                { archived: row.archived_at, revived: row.revived_at },
+              ]),
+            ),
+        ),
+        Effect.orDie,
+      ),
+      moved: sql<{
+        readonly moved: number | null;
+      }>`SELECT n AS moved FROM collie_archive_moves`.pipe(
+        Effect.map((rows) => rows[0]?.moved ?? 0),
+        Effect.orDie,
+      ),
+      revive: (cards) =>
+        reviveCards(cards).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie),
+      forget: (cards) =>
+        cards.length === 0
+          ? Effect.void
+          : sql`DELETE FROM collie_archive WHERE task IN ${sql.in(cards)}`.pipe(Effect.orDie),
     } satisfies CardRowsApi;
   }),
 );
+
+// WARNING: kept so a pass writes only the cards that moved.
+export type Written = Map<string, { readonly view: TaskView; readonly kept: KeptCard }>;
+
+export const cardWrites = (
+  cards: KeptCards,
+  written: Written,
+  views: ReadonlyArray<TaskView>,
+  at: number,
+  moved: number,
+) => {
+  const shown = new Map(Arr.map(views, (view) => [view.id, view] as const));
+  const put: Array<CardRow> = [];
+  const archive: Array<Archiving> = [];
+  for (const [task, kept] of cards.kept) {
+    if (kept.unconfirmed === true) {
+      continue;
+    }
+    if (kept.view === null) {
+      archive.push({ task, at, moved });
+      cards.kept.delete(task);
+      written.delete(task);
+      continue;
+    }
+    const view = shown.get(task);
+    const was = written.get(task);
+    if (
+      view === undefined ||
+      (was !== undefined &&
+        was.view === view &&
+        was.kept.digest === kept.digest &&
+        was.kept.due === kept.due)
+    ) {
+      continue;
+    }
+    written.set(task, { view, kept });
+    put.push({ task, view, digest: kept.digest, due: kept.due, at });
+  }
+  const drop = Arr.filter([...written.keys()], (task) => !cards.kept.has(task));
+  for (const task of drop) {
+    written.delete(task);
+  }
+  return { put, drop, archive };
+};

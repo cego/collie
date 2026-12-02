@@ -12,6 +12,7 @@ import { executorFor, resetExecutors } from "../src/executors";
 import { registerRunExecutors } from "../src/operations";
 import { scopeKey } from "../src/registry";
 import { listTasks, writeTask } from "../src/task";
+import { CardRows } from "../src/card-rows";
 import { runEffect } from "./support/effect";
 
 let stateDir: string;
@@ -183,14 +184,15 @@ test("a definition that is not there is refused, and writes nothing", () =>
     }),
   ));
 
-test("a cleanup forgets the closed Tasks no Run belongs to, and keeps the rest", () =>
+test("a cleanup forgets the archived Tasks no Run belongs to, and keeps the rest", () =>
   runEffect(
     Effect.gen(function* () {
       const at = { label: "t", cwd: stateDir, created_at: "2026-09-28T00:00:00Z", workspace: null };
       yield* writeTask({ ...at, id: "kept" });
-      yield* writeTask({ ...at, id: "gone", closed_at: "2026-09-29T00:00:00Z" });
+      yield* writeTask({ ...at, id: "gone" });
+      yield* CardRows.use((rows) => rows.write([], [], [{ task: "gone", at: 1 }]));
       const done = yield* carry({ kind: "home_cleanup" });
-      expect(done.note).toContain("forgot 1 closed Tasks");
+      expect(done.note).toContain("forgot 1 archived Tasks");
       expect(Arr.map(yield* listTasks, (task) => task.id)).toEqual(["kept"]);
     }),
   ));

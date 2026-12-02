@@ -288,7 +288,7 @@ import {
   storeLayer,
   supersededReason,
 } from "./store";
-import type { Superseded, Admission, DecisionRow, RunRow, StoreApi } from "./store";
+import type { Superseded, Admission, DecisionRow, RunRow, StillArchived, StoreApi } from "./store";
 import { HostRefused, RequestedBy, RunReport } from "./board-model";
 import type { Disposition } from "./board-model";
 import {
@@ -324,7 +324,16 @@ import { StartedSchema } from "./automode";
 import type { RunAuthority, Started } from "./automode";
 import { WorktreeRecordSchema } from "./run";
 import type { WorktreeRecord } from "./run";
-import { isOpen, isQueued, listTasks, newTask, readTask, taskOfWorkspace, writeTask } from "./task";
+import {
+  isOpen,
+  isQueued,
+  listTasks,
+  newTask,
+  readTask,
+  taskOfWorkspace,
+  withTaskLock,
+  writeTask,
+} from "./task";
 import { appendEvent, pinRun } from "./task-context";
 import { nowIso, epochMs, isoAt } from "./time";
 import { recordWatchEvent } from "./watch-journal";
@@ -8202,7 +8211,8 @@ export interface RegistryApi {
   readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
   readonly retire: (
     runs: ReadonlyArray<string>,
-  ) => Effect.Effect<ReadonlyArray<string>, never, MessageStorage.MessageStorage>;
+    still?: StillArchived,
+  ) => Effect.Effect<ReadonlyArray<string> | null, never, MessageStorage.MessageStorage>;
   readonly watch: (runId: string) => Stream.Stream<RunView | null>;
   readonly recover: Effect.Effect<typeof Registrations.Type, never, HostServices>;
   readonly resume: (
@@ -9022,21 +9032,28 @@ const makeRegistry: (
           return task;
         }
       }
-      if (branch === null || !isOpen(task) || unplaced(row)) {
+      if (branch === null || task.workspace !== null || unplaced(row)) {
         continue;
       }
       const at = placedOf(row, {});
       if (at.branch === null) {
         continue;
       }
+      const recorded = { branch: at.branch, name: row.run, inputs: {} };
+      // WARNING: Cleanup removes a Finished Task's checkout, so its branch is read from the repository it was started in.
       if (
-        (yield* about({ cwd: at.cwd, branch: at.branch, name: row.run, inputs: {} })) === branch
+        ((yield* about({ ...recorded, cwd: at.cwd })) ??
+          (yield* about({ ...recorded, cwd: row.project }))) === branch
       ) {
         return task;
       }
     }
     return null;
   }, Effect.provideContext(bun));
+
+  const herdHere = Effect.suspend(() =>
+    machineHerd(placing.env).pipe(Effect.orElseSucceed(() => null)),
+  );
 
   const claiming = yield* Effect.forEach(Array.from({ length: CLAIM_STRIPES }), () =>
     Semaphore.make(1),
@@ -9082,10 +9099,31 @@ const makeRegistry: (
         Effect.fail(new HostRefused({ reason: failure.reason })),
       ),
     );
-    return yield* store.place(row.run, {
-      checkout: encodePlaced(placement.placed),
-      task: placement.task,
-    });
+    const attach = (task: string | null) =>
+      store.place(row.run, { checkout: encodePlaced(placement.placed), task });
+    const joined = placement.task;
+    if (joined === null) {
+      return yield* attach(null);
+    }
+    // WARNING: retention forgets a Task under its lock, so a Task found or carried before then is read again under it; a carried Task may have no record yet.
+    return yield* withTaskLock(
+      joined,
+      Effect.gen(function* () {
+        if (
+          (yield* readTask(joined)) !== null ||
+          (joined === row.task && !(yield* store.forgotten(joined)))
+        ) {
+          return yield* attach(joined);
+        }
+        const made = yield* newTask({
+          workspace: null,
+          label: placing.value.taskLabel ?? row.workflow,
+          cwd: placement.placed.cwd,
+          herd: yield* herdHere,
+        }).pipe(Effect.flatMap(writeTask));
+        return yield* attach(made.id);
+      }),
+    ).pipe(Effect.orDie, Effect.provideContext(bun));
   });
 
   // WARNING: a Run admitted for a Task keeps the revision and the briefing it was admitted with, whatever the Task says later.
@@ -11104,10 +11142,13 @@ const makeRegistry: (
 
     waiting: asked,
     view,
-    retire: (runs) =>
+    retire: (runs, still) =>
       Effect.flatMap(Effect.context<MessageStorage.MessageStorage>(), (storage) =>
-        store.retire(runs, (row) =>
-          forgetExecution(row.generation, row.execution).pipe(Effect.provideContext(storage)),
+        store.retire(
+          runs,
+          (row) =>
+            forgetExecution(row.generation, row.execution).pipe(Effect.provideContext(storage)),
+          still,
         ),
       ),
     forgetClaim: (slug: string) =>

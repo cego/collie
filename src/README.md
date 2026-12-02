@@ -98,6 +98,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `run-link-delivery.ts`  | Admission and settlement notices sent to a requesting Run's paired host                                                     |
 | `side-jobs.ts`          | What the host does with no pane open: the merge watch, each Herd's News, cleanup, and the Home's terminals                  |
 | `cleanup.ts`            | What a sweep removes and keeps, one sweeper per kind, and the journal of what went (ADR-0045)                               |
+| `archive.ts`            | A card's `collie_archive` row: the migration that archives folded cards, and making a card Live again                       |
 | `bytes.ts`              | A size as `collie cleanup` and Desktop say it (pure)                                                                        |
 | `discovery.ts`          | Where a workflow module is looked for, which layer wins, and what counts as an edit                                         |
 | `authoring.ts`          | What a module says about itself, how it is checked, and the file an author starts from                                      |

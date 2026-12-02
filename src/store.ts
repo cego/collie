@@ -21,6 +21,7 @@ import { StoreWrites } from "./store-writes";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
 import { RUN_RECORDS_MIGRATION } from "./run-records";
+import { archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
 import { RequestConflict, RunReport } from "./board-model";
 import type { Solution } from "./board-model";
@@ -150,6 +151,11 @@ const Generation = Schema.Struct({
 });
 export type GenerationRow = typeof Generation.Type;
 
+export interface StillArchived {
+  readonly card: string;
+  readonly archived: number;
+}
+
 export interface Admission {
   readonly request: string;
   readonly run: string;
@@ -237,11 +243,13 @@ export interface StoreApi {
   ) => Effect.Effect<RunRow>;
   readonly recordPlacing: (run: string, placing: string) => Effect.Effect<void>;
   readonly forget: (run: string) => Effect.Effect<void>;
-  // WARNING: a row the engine never accepted is left, for recovery to hand over.
+  readonly forgotten: (task: string) => Effect.Effect<boolean>;
+  // WARNING: a row the engine never accepted is left, for recovery to hand over; null is a card made Live since `still` was read.
   readonly retire: <E>(
     runs: ReadonlyArray<string>,
     clear: (row: RunRow) => Effect.Effect<void, E>,
-  ) => Effect.Effect<ReadonlyArray<string>, E>;
+    still?: StillArchived,
+  ) => Effect.Effect<ReadonlyArray<string> | null, E>;
   // WARNING: the engine has this work; a crash before this receipt is what recovery looks for.
   readonly accepted: (run: string) => Effect.Effect<void>;
   readonly pending: Effect.Effect<ReadonlyArray<RunRow>>;
@@ -566,6 +574,7 @@ const migrations = (imports: {
       ) WITHOUT ROWID
     `;
   }),
+  "33_archive": archiveMigration,
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -708,7 +717,17 @@ function makeStore(stateDir: string | undefined) {
         }
       });
     const mutation = <A, E, R>(runs: ReadonlyArray<string>, effect: Effect.Effect<A, E, R>) =>
-      reactivity.mutation(RUNS, Effect.ensuring(effect, wrote(runs)));
+      reactivity.mutation(
+        RUNS,
+        Effect.ensuring(
+          sql.withTransaction(
+            Effect.tap(effect, () =>
+              touchCardsOf(runs).pipe(Effect.provideService(SqlClient.SqlClient, sql)),
+            ),
+          ),
+          wrote(runs),
+        ),
+      );
     const decisions = new Map<string, number>();
     const decide = (run: string) =>
       Effect.sync(() => {
@@ -1095,6 +1114,10 @@ function makeStore(stateDir: string | undefined) {
           return yield* Effect.die(new Error(`request "${admission.request}" claimed nothing`));
         }
         if (claimed.length > 0) {
+          yield* Effect.all([
+            reviveCards(admission.task === null ? [] : [admission.task]),
+            reviveCardsOf(admission.parent === null ? [] : [admission.parent]),
+          ]).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie);
           return { row, fresh: true };
         }
         if (
@@ -1126,6 +1149,10 @@ function makeStore(stateDir: string | undefined) {
               WHERE run = ${run}
             `,
         ).pipe(Effect.orDie);
+        yield* reviveCards(placed.task === null ? [] : [placed.task]).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          Effect.orDie,
+        );
         const [row] = yield* byRun(run).pipe(Effect.orDie);
         if (row === undefined) {
           return yield* Effect.die(new Error(`run "${run}" is not admitted`));
@@ -1144,11 +1171,23 @@ function makeStore(stateDir: string | undefined) {
           Effect.asVoid,
           Effect.orDie,
         ),
-      retire: <E>(runs: ReadonlyArray<string>, clear: (row: RunRow) => Effect.Effect<void, E>) =>
+      retire: <E>(
+        runs: ReadonlyArray<string>,
+        clear: (row: RunRow) => Effect.Effect<void, E>,
+        still?: StillArchived,
+      ) =>
         mutation(
           runs,
           sql.withTransaction(
             Effect.gen(function* () {
+              if (still !== undefined) {
+                const [row] = yield* sql<{ readonly archived_at: number | null }>`
+                  SELECT archived_at FROM collie_archive WHERE task = ${still.card}
+                `.pipe(Effect.orDie);
+                if (row?.archived_at !== still.archived) {
+                  return null;
+                }
+              }
               const gone: Array<string> = [];
               for (const run of runs) {
                 const row = (yield* byRun(run).pipe(Effect.orDie))[0];
@@ -1184,6 +1223,13 @@ function makeStore(stateDir: string | undefined) {
             }),
           ),
         ).pipe(Effect.catchTag("SqlError", Effect.die)),
+      forgotten: (task: string) =>
+        sql<{
+          readonly task: string;
+        }>`SELECT task FROM collie_forgotten_tasks WHERE task = ${task}`.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.orDie,
+        ),
       pending: unaccepted().pipe(Effect.orDie),
       reportsPending: reportsPending().pipe(Effect.orDie),
       reported: (run, report) =>

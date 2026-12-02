@@ -301,15 +301,18 @@ Nothing an older Collie recorded is read ([ADR-0027](adr/0027-one-engine-and-a-h
 and the host's cleanup sweep removes it once it has not changed for a day.
 
 None of it is kept for ever ([ADR-0045](adr/0045-collie-removes-what-it-made-once-nothing-needs-it.md)
-D5). A Task and every one of its Runs are forgotten together once the Task is Finished, no
-workspace of it is open, no agent it launched is alive, no checkout it made is on disk, no
-Run outside it names one of its Runs as parent or points an input into one of its run
-directories, and its last Run ended more than 30 days ago — the board's finish time, else the
-newest of its files. The rows go first, in one transaction under the Task's lock: each
+D5). A Task and every one of its Runs are forgotten together once the Task was archived more
+than a year ago — its `archived_at` in `collie_archive`, read from rows without building a
+board — no agent it launched is alive, no checkout it made is on disk, and no Run outside it
+names one of its Runs as parent or points an input into one of its run directories. The rows go first, in one transaction under the Task's lock: each
 execution's messages and replies, through `MessageStorage.clearAddress`, then its decisions,
 its own records and its `collie_runs` row; a row the engine never accepted is left for recovery. Then its
 `runs/`, `agents/` and `evidence/` directories, its markers, the steering ledgers that name
-only its Runs, and the Task's record. A file a failure leaves behind has no row any more,
+only its Runs, and the Task's record, whose removal keeps the Task's id in `collie_forgotten_tasks` in
+the same transaction, so a stop between them cannot leave one without the other. A start
+that found or carried the Task before then attaches its Run under the same lock, and opens a Task
+of its own if the record has gone; a carried Task with no record is still joined unless it was
+forgotten. A file a failure leaves behind has no row any more,
 and the next sweep's no-row rule removes it.
 
 <!-- prettier-ignore -->
@@ -508,8 +511,8 @@ A worktree is **settled**, and only then removed, when all five hold
    says what settled it, or, with neither, its branch is gone from the remote; an open
    merge request keeps it, and a board that could not be built leaves only the remote
    branch to go by;
-5. its Task record is closed. Task cleanup records that closure an hour after the Task
-   becomes Finished; it opens and closes no terminal workspace.
+5. its Task has been Finished for an hour, as the board's end time says, or is archived;
+   it opens and closes no terminal workspace.
 
 A checkout Collie made whose branch was switched since is still a candidate, by its path
 and the moment git wrote its `.git`, and is judged on what it holds now; `git branch -d`
@@ -1014,9 +1017,10 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   later operations that reused it. Older generations keep their own launch records;
   a missing session never borrows one from an earlier generation with the same name.
 - **A Task** is its record and the `task` label: placement opens no workspace, and a
-  Task's `workspace` is null. Cleanup's pass over Task workspaces writes the record's
-  `closed_at` an hour after the Task is Finished, which ends a start's join by branch;
-  rename, focus and close update no terminal layout. A Run that asked for a workspace of
+  Task's `workspace` is null. A start on a branch one of its Runs was placed on joins it,
+  archived or not, and makes it Live again; once Cleanup has removed that Run's checkout, its
+  branch is read in the repository it was started from. Its checkout is removable an hour after it is
+  Finished, seen or not. Rename, focus and close update no terminal layout. A Run that asked for a workspace of
   its own gets a git checkout (`checkoutFor` in `src/worktree.ts`).
 
 An agent's incarnation is its core terminal address, marked `backend: "core"`.
@@ -2227,7 +2231,7 @@ seeded, in a short directory under `TMPDIR`.
 
 `run.ts` copies the fixture, starts the binary on it with `COLLIE_COSTS_FILE` set, waits for
 its first board, then plays the same 60 s workload every time: agent turns ending and starting
-every 10 s, a question asked at 15 s and answered at 25 s, a check at 30 s, a steer at 35 s, a
+every 10 s, a question asked at 15 s and answered once the asked Run is waiting on it, a check at 30 s, a steer at 35 s, a
 `wrote` notice at 40 s, a board and a Desktop-shaped subscriber, and `run list` and
 `run show` every 5 s. Then nothing happens for 30 s. Its last line is one JSON object:
 `host_cpu_ms` and `idle_cpu_ms` (the host's utime and stime over the workload and the quiet),
@@ -2235,11 +2239,14 @@ every 10 s, a question asked at 15 s and answered at 25 s, a check at 30 s, a st
 running at its end at the time they had taken), `first_board_ms` (spawn to first Snapshot), `rows_read`, `derivations`,
 `rss_kb`, `wakeups` (timer firings with a delay during the quiet, except the syncers' own:
 merge watch, Git sync, connection sync, the module backstop and peers) and `board_mismatches`, the cards the
-bench seeded and played that the host's board disagrees with once it has filled and on the
-board stream at the pinned end of the quiet. The workload and the quiet are timed from the
+bench seeded and played that the host's board disagrees with once it has filled and in a
+fresh board read at the pinned end of the quiet. A subscriber whose socket a slow host drops
+subscribes again; one that gives up, a board that cannot be read, or an asked Run that is not
+answered and complete by the workload's end, counts in `harness_losses` and never in
+`board_mismatches`, and the final board is then not compared. The workload and the quiet are timed from the
 workload's start, however long the host takes to answer. A mismatch is a reading, so a
 Measurement keeps it; a workload step that failed, or whose reply says its work was not done,
-exits 1. The host keeps those counters only under
+or a harness loss, exits 1. The host keeps those counters only under
 `COLLIE_COSTS_FILE`, in a file beside it that the bench maps and reads at each window's end
 however busy the host is, and writes its board builds' start and end times on `SIGUSR2`
 once the quiet is over (`src/costs.ts`).

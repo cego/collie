@@ -805,7 +805,9 @@ The day counts from when the Task's Runs last worked: opening a record, or recor
 became of the work, is not work, so a month-old Task marked abandoned today goes straight
 behind `older…`.
 Only landed work goes behind `older…`: a Task that still owes a merge request stays on the
-board however old it is.
+board however old it is. Going behind it archives the Task, once: the host does not work its
+card out again until a steer to one of its agents, a resume, a Follow-up, a new Run on its
+branch or merge request, or its merge request reopening puts it back on the board.
 An **Unseen** card — a Run that ended by itself with a report and nothing to land, which
 nobody has opened since — is drawn above that line, marked `● unseen`, and still counted in
 it, however old: it does not go behind `older…` until it is seen. Its sentence states how the Run ended and then quotes the report as the Run's own:
@@ -3931,7 +3933,7 @@ keeps the checkout's path for when it fires.
 
 Each occurrence starts an ordinary Run, placed as a fresh start is — its own Task,
 unless it is about a Task's work: a merge request one of its Runs opened or
-was given, or a branch an open Task's Runs were placed on — and recorded as started by the
+was given, or a branch a Task's Runs were placed on — and recorded as started by the
 Schedule. A Schedule fires only on the Machine it was added on, and only while that
 Machine's host runs: the host is a process a client starts, not a service, so a Machine
 that is off or whose host nothing has started fires nothing. When the host is next up, the
@@ -4153,9 +4155,9 @@ Collie removes what it made once nothing needs it, and only what it can show it 
 ([ADR-0045](adr/0045-collie-removes-what-it-made-once-nothing-needs-it.md)). The host sweeps
 every ten minutes, whether or not a pane is open. A sweep removes:
 
-- **Task records** close an hour after the first sweep or listing that saw the Task
-  **Finished**. No external workspace is created or closed. A Task that stops being
-  Finished, because a new Run joined it or a steer reopened it, starts its hour again.
+- **A Task's checkouts** wait until an hour after the Task is **Finished**, seen or not.
+  No external workspace is created or closed. A Task that stops being Finished, because a
+  new Run joined it or a steer reopened it, waits again.
 
 - **Worktrees** Collie made, once they are **Settled** (see
   [What a run does to your repository](#what-a-run-does-to-your-repository)).
@@ -4197,8 +4199,8 @@ every ten minutes, whether or not a pane is open. A sweep removes:
   agent was closed: ended with SIGTERM, then SIGKILL. A live agent's processes, its open
   pane's own, and those of a Run this host does not know are kept
   ([internals](internals.md#agent-leftovers)).
-- **Tasks**, 30 days after their last Run ended, with every one of their Runs, once nothing
-  — an agent, a checkout, another Run — needs them.
+- **Tasks**, a year after they were archived, with every one of their Runs, once nothing
+  — an agent, a checkout, another Run — needs them. A Task still on the board is never judged.
 
 Finished Runs' idle agents are closed once idle for `idle_close_ms`. A Run with a
 Disposition counts as finished. A message you type into a Claude agent restarts its idle

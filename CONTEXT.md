@@ -455,9 +455,8 @@ Runs worked on: each branch one was placed on, other than the default branch, an
 merge request one opened or was given — read from their records, never from the checkout
 the Task was rooted at. A Run started fresh is a new Task, unless it is about that work —
 the merge request its diff target names is one of a Task's, whatever state that Task is
-in, or the branch it is placed on or its diff target names is one of an open Task's, one
-not yet closed, until an hour after it is **Finished** — and then it is the Task's that
-had it first. A Task is Collie's record and a `task` label on its agents' terminals:
+in, or the branch it is placed on or its diff target names is one of a Task's, archived
+or not — and then it is the Task's that had it first, which is Live again. A Task is Collie's record and a `task` label on its agents' terminals:
 naming or renaming it writes only the record. Joining is membership, not **Lineage**: a Run that joins has no parent. Anything
 else joins a Task only by an explicit **Continue task**. A child Run is its parent's
 Task's, unless it was started as work of its own (`ownTask`): then it is placed as a fresh
@@ -465,7 +464,7 @@ start is, and is still its parent's child (ADR-draft-a-tasks-work-is-what-its-ru
 
 **Task workspace** — A historical Herdr workspace id that older Task records may retain.
 Collie creates, focuses and closes no external workspace. An hour after a Task is
-**Finished**, Cleanup closes its record. A Task's label is inferred at creation —
+**Finished**, Cleanup may remove the checkouts it made. A Task's label is inferred at creation —
 `<Project or theme> | <what this work is>` — and is display only: it never decides
 membership, and a label a human changed is never overwritten. File and branch isolation
 belong to the Worktree.
@@ -624,8 +623,8 @@ read this one derivation ([ADR-draft-a-task-lands-when-what-it-owes-is-settled](
 is **Finished**, the board's last section, as long as none of its Runs is still going,
 asking or stalled and none of its agents is working. Finished is what **Cleanup** waits
 for before it closes anything of a Task, and a checkout any Task still owes something on
-is kept whatever a Run's line says. Only a landed Task folds into History a day after
-it ends; one that still owes a merge request stays on the board however old it is.
+is kept whatever a Run's line says. Only a landed Task is archived a day after it ends;
+one that still owes a merge request stays on the board however old it is.
 
 **Host** — The one process that holds a Machine's Runs and answers every front door on it. As proposed, it does work only when a front door asks or a fact it is told of moves, and publishes what changed; only its syncers keep a clock, for an outside world that cannot tell it (ADR-draft-the-host-works-only-when-asked-or-told). CLI, board and chat all reach it over the same local RPC, and closing any of them leaves its work running. It owns the directory under `host.lock`, keeps its Runs in SQLite until **Cleanup** forgets them, and on restart hands every accepted Run back to the engine, so completed work is reused rather than repeated. A check it runs ends with it, unless a build at least its own replaces it and the host that starts adopts it; a newer build does that whatever installation it is from, while at the host's own build only a client of its own installation does, and a check the host does not supervise, such as a measurement's, still ends. Whatever stops a host ends its checks' processes first: a stop signal, a lost lock or directory, and a crash. Only such a replacement hands them over before its lock goes, and only the host of the build the handover names adopts each one. A host that starts ends any check a previous host left running before it hands Runs back, so the check runs once more and never twice at once (ADR-draft-a-check-ends-with-the-host-that-runs-it). A client older than the host is refused, naming the build the host runs and, when the host does not answer, the one it recorded, and never restarts it — as is one whose build it cannot name, since a successor takes the lock before it records its build; a newer one of the same installation replaces it. `HostRpcs` is for a client of the host's own build (ADR-0015); `FrontDoorRpcs` serves any build (ADR-0038).
 

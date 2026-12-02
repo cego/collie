@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { parseArgs } from "node:util";
-import { Deferred, Effect, Fiber, Order, Schema, Stream, Tuple } from "effect";
+import { Deferred, Effect, Fiber, Option, Order, Schedule, Schema, Stream, Tuple } from "effect";
 import * as Arr from "effect/Array";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { connect, frontDoor, socketOf } from "../../src/host";
@@ -15,7 +15,6 @@ import type { Dump } from "../../src/costs";
 import { measuring, refusal, userStateDir } from "../record-open/guards";
 import { boardNow, mismatches } from "./seed";
 import type { Expected, Seeded } from "./seed";
-import type { TaskView } from "../../src/board-model";
 import { enter, keptOf, liveOf, waitFilled, worldOf } from "./world";
 
 const WORKLOAD_MS = 60_000;
@@ -77,6 +76,11 @@ const builtSince = (pid: number) =>
 
 const say = (line: string) => Effect.sync(() => console.error(line));
 
+type Door = Effect.Success<ReturnType<typeof frontDoor>>;
+const RECONNECT = Schedule.spaced("1 second");
+
+const RECONNECTS = 60;
+
 const sample = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const core = yield* serveFakeHc(
@@ -88,37 +92,54 @@ const sample = Effect.gen(function* () {
   core.adopt(manifest.terminals);
   yield* Effect.addFinalizer(() => stopHost(world.state));
   const errors: Array<string> = [];
-  const drain = <A, E>(stream: Stream.Stream<A, E>) =>
+  const lost: Array<string> = [];
+  const following = <E>(who: string, read: (door: Door) => Effect.Effect<void, E>) =>
     Effect.forkScoped(
-      Stream.runDrain(stream).pipe(
+      Effect.scoped(Effect.flatMap(frontDoor(socketOf(world.state)), read)).pipe(
+        Effect.tapCause((cause) => say(`${who} subscribes again after: ${String(cause)}`)),
+        Effect.retry({ schedule: RECONNECT, times: RECONNECTS }),
         Effect.catchCause((cause) =>
-          Effect.sync(() => void errors.push(`a subscriber: ${String(cause)}`)),
+          Effect.sync(() => void lost.push(`${who} gave up subscribing: ${String(cause)}`)),
         ),
       ),
+    );
+  // WARNING: a change that never reached the host leaves its board unknown, so that board is not compared.
+  const unsure: Array<string> = [];
+  const reaching = <A, E extends { readonly _tag: string }>(
+    name: string,
+    act: (client: Effect.Success<ReturnType<typeof connect>>) => Effect.Effect<A, E>,
+  ) =>
+    Effect.scoped(Effect.flatMap(connect(world.state), act)).pipe(
+      Effect.retry({
+        schedule: RECONNECT,
+        times: RECONNECTS,
+        while: (error) => error._tag === "RpcClientError" || error._tag === "HostUnavailable",
+      }),
+      Effect.tapError((error) =>
+        error._tag === "RpcClientError" || error._tag === "HostUnavailable"
+          ? Effect.sync(() => {
+              unsure.push(name);
+              lost.push(`${name} never reached the host: ${stringifyJson(error)}`);
+            })
+          : Effect.void,
+      ),
+    );
+  const boardRead = (when: string) =>
+    boardNow(world.state).pipe(
+      Effect.retry({ schedule: RECONNECT, times: RECONNECTS }),
+      Effect.tapCause((cause) =>
+        Effect.sync(() => void lost.push(`the ${when} board was never read: ${String(cause)}`)),
+      ),
+      Effect.option,
     );
 
   const began = performance.now();
   const client = yield* connect(world.state);
   const board = yield* frontDoor(socketOf(world.state));
   const shown = yield* Deferred.make<void>();
-  const published = new Map<string, TaskView>();
-  yield* drain(
-    board.board().pipe(
-      Stream.tap((frame) => {
-        if (frame._tag === "Snapshot") {
-          published.clear();
-          for (const task of frame.tasks) {
-            published.set(task.id, task);
-          }
-          return Deferred.succeed(shown, undefined);
-        }
-        if (frame._tag === "Upsert") {
-          published.set(frame.task.id, frame.task);
-        } else if (frame._tag === "Remove") {
-          published.delete(frame.id);
-        }
-        return Effect.void;
-      }),
+  yield* following("the board", (door) =>
+    Stream.runForEach(door.board(), (frame) =>
+      frame._tag === "Snapshot" ? Deferred.succeed(shown, undefined) : Effect.void,
     ),
   );
   yield* Deferred.await(shown).pipe(Effect.timeout("10 minutes"));
@@ -129,17 +150,34 @@ const sample = Effect.gen(function* () {
       -1,
     )?.[0] ?? "",
   );
-  const desktop = yield* frontDoor(socketOf(world.state));
-  yield* desktop.declare({ frontDoor: "desktop" });
-  yield* drain(desktop.board());
-  yield* drain(desktop.toasts());
-  const seededWrong = mismatches(manifest.live, yield* boardNow(world.state));
+  yield* following("Desktop", (desktop) =>
+    Effect.andThen(
+      desktop.declare({ frontDoor: "desktop" }),
+      Effect.all([Stream.runDrain(desktop.board()), Stream.runDrain(desktop.toasts())], {
+        concurrency: 2,
+      }),
+    ),
+  );
+  const seededWrong = Option.match(yield* boardRead("seeded"), {
+    onNone: () => [],
+    onSome: (tasks) => mismatches(manifest.live, tasks),
+  });
 
   const pid = hostPid();
   const request = random.uuidV4();
   const report = (at: number, state: "idle" | "working") =>
     core.report(manifest.working[at]!.agent, state);
   const asked: Array<string> = [];
+  const questioned = yield* Deferred.make<string>();
+  const reachedStatus = (runId: string, status: string) =>
+    Effect.scoped(Effect.flatMap(connect(world.state), (sent) => sent.run({ runId }))).pipe(
+      Effect.flatMap((view) =>
+        view?.status.status === status
+          ? Effect.succeed(runId)
+          : Effect.fail(`the asked Run is not ${status} yet`),
+      ),
+      Effect.retry({ schedule: RECONNECT }),
+    );
   const finished = manifest.finished;
   const step = <A, E>(name: string, act: Effect.Effect<A, E>) =>
     act.pipe(
@@ -173,13 +211,22 @@ const sample = Effect.gen(function* () {
         step(
           "a question is asked",
           Effect.flatMap(request, (id) =>
-            client.start({
-              project: world.project,
-              id: "bench-live",
-              request: id,
-              input: { on: "ask", mr: "" },
-            }),
-          ).pipe(Effect.tap(({ runId }) => Effect.sync(() => void asked.push(runId)))),
+            reaching("the question", (sent) =>
+              sent.start({
+                project: world.project,
+                id: "bench-live",
+                request: id,
+                input: { on: "ask", mr: "" },
+              }),
+            ),
+          ).pipe(
+            Effect.tap(({ runId }) =>
+              Effect.andThen(
+                Effect.sync(() => void asked.push(runId)),
+                Deferred.succeed(questioned, runId),
+              ),
+            ),
+          ),
         ),
       ),
       Tuple.make(
@@ -187,8 +234,25 @@ const sample = Effect.gen(function* () {
         step(
           "the question is answered",
           Effect.suspend(() =>
-            Effect.flatMap(request, (id) =>
-              client.answer({ runId: asked[0]!, decision: null, value: "yes", request: id }),
+            Deferred.await(questioned).pipe(
+              Effect.flatMap((runId) => reachedStatus(runId, "suspended")),
+              Effect.tap((runId) =>
+                Effect.flatMap(request, (id) =>
+                  reaching("the answer", (sent) =>
+                    sent.answer({ runId, decision: null, value: "yes", request: id }),
+                  ),
+                ),
+              ),
+              Effect.flatMap((runId) => reachedStatus(runId, "complete")),
+              Effect.timeout(Math.max(0, WORKLOAD_MS - (performance.now() - started))),
+              Effect.tapError((error) =>
+                Effect.sync(() => {
+                  unsure.push("the answer");
+                  lost.push(
+                    `the question was not answered and settled within the workload: ${stringifyJson(error)}`,
+                  );
+                }),
+              ),
             ),
           ),
         ),
@@ -221,7 +285,9 @@ const sample = Effect.gen(function* () {
         step(
           "a steer is delivered",
           Effect.flatMap(request, (id) =>
-            client.steer({ runId: manifest.working[1]!.run, text: "Carry on.", request: id }),
+            reaching("the steer", (sent) =>
+              sent.steer({ runId: manifest.working[1]!.run, text: "Carry on.", request: id }),
+            ),
           ).pipe(
             Effect.flatMap((steered) =>
               steered.delivered
@@ -258,22 +324,34 @@ const sample = Effect.gen(function* () {
   const costsWorked = counts();
   yield* say(`quiet until ${(WORKLOAD_MS + QUIET_MS) / 1000} s`);
   yield* until(WORKLOAD_MS + QUIET_MS);
-  const ended = [...published.values()];
   const quietTo = { cpu: cpuMs(pid), costs: counts() };
   const builds = buildTimes(yield* builtSince(pid), performance.now() - started);
   yield* Fiber.joinAll(fibers);
+  const ended = yield* boardRead("final");
 
   const after: ReadonlyArray<Expected> = [
     ...manifest.live,
     ...asked.map((id) => ({ id, section: "finished" as const, unseen: true, mr: null })),
   ];
-  const endedWrong = mismatches(after, ended);
+  if (unsure.length > 0) {
+    lost.push(`the final board is not compared: ${unsure.join(", ")} never reached the host`);
+  }
+  const endedWrong =
+    unsure.length > 0
+      ? []
+      : Option.match(ended, {
+          onNone: () => [],
+          onSome: (tasks) => mismatches(after, tasks),
+        });
   for (const id of asked) {
-    const view = yield* client.run({ runId: id });
-    yield* say(`the asked Run ${id} is ${view?.status.status ?? "not found"}`);
+    const status = yield* client.run({ runId: id }).pipe(
+      Effect.map((view) => view?.status.status ?? "not found"),
+      Effect.catchCause((cause) => Effect.succeed(`unread: ${String(cause)}`)),
+    );
+    yield* say(`the asked Run ${id} is ${status}`);
   }
   yield* say(`board builds, ms: ${stringifyJson(builds)}`);
-  for (const wrong of [...seededWrong, ...endedWrong, ...errors]) {
+  for (const wrong of [...seededWrong, ...endedWrong, ...errors, ...lost]) {
     yield* say(wrong);
   }
   return {
@@ -288,6 +366,7 @@ const sample = Effect.gen(function* () {
     wakeups: quietTo.costs.wakeups - costsWorked.wakeups,
     board_mismatches: seededWrong.length + endedWrong.length,
     workload_errors: errors.length,
+    harness_losses: lost.length,
   };
 });
 
@@ -324,6 +403,6 @@ const numbers = await runEffect(
 );
 console.error(stringifyJson(numbers, 2));
 console.log(stringifyJson(numbers));
-if (numbers.workload_errors !== 0) {
+if (numbers.workload_errors !== 0 || numbers.harness_losses !== 0) {
   process.exit(1);
 }

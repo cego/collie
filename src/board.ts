@@ -77,6 +77,7 @@ import { flowInputsFor, taskFlowFor } from "./flow-read";
 import { machineName, peersOf } from "./peers";
 import { Deliveries, deliveriesAhead, deliveriesOf, SENT_STATES, toldIn } from "./steering";
 import { finishedOnRecord } from "./cards";
+import { CardRows } from "./card-rows";
 import { owedLocally } from "./check-proof";
 import {
   Answered,
@@ -1280,6 +1281,9 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const machine = opts.env.machine ?? machineName();
   const all = newestFirst(opts.runs ?? (yield* listRuns(opts.env)));
   const tasks = new Map(Arr.map(opts.tasks ?? (yield* listTasks), (task) => [task.id, task]));
+  const archive = yield* CardRows.use((rows) => rows.archive);
+  const archived = (id: string) =>
+    opts.only === undefined && opts.includeHistory !== true && archive.get(id)?.archived != null;
   const registered = opts.registered ?? (yield* everyRegistered);
   const proposals = opts.proposals ?? (yield* everyProposal);
   const mrStates = opts.mrStates ?? (yield* readMrStates(stateDir));
@@ -1347,10 +1351,11 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     }
     return { id, runs, children, everyRun, leader: leaderOf(everyRun) };
   });
+  const unarchived = Arr.filter(grouped, ({ id }) => !archived(id));
 
   const flowInputs = yield* flowInputsFor(opts.env, all);
   const synced = yield* SyncedBranches;
-  const leaders = Arr.map(grouped, ({ leader }) => leader);
+  const leaders = Arr.map(unarchived, ({ leader }) => leader);
   const launches = yield* launchesAhead(
     yield* Launches,
     Arr.map(all, (run) => run.id),
@@ -1361,7 +1366,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     Arr.flatMap(leaders, (run) => (ended(run) ? [run.id] : [])),
   );
   const views = yield* Effect.forEach(
-    grouped,
+    unarchived,
     ({ id, runs, children, everyRun, leader }) =>
       Effect.gen(function* () {
         if (opts.only !== undefined && !Arr.some(everyRun, (run) => run.id === opts.only)) {
@@ -1504,7 +1509,10 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           run.finished === null
             ? touched.get(run.id) || epochMs(run.created)
             : epochMs(run.finished);
-        const last = Math.max(0, ...Arr.filter(Arr.map(runs, endedAt), Number.isFinite));
+        const last = Math.max(
+          archive.get(id)?.revived ?? 0,
+          ...Arr.filter(Arr.map(runs, endedAt), Number.isFinite),
+        );
         const fanned = Option.getOrUndefined(Arr.findFirst(runs, (run) => repoRunsOf.has(run.id)));
         const fan = fanned === undefined ? null : yield* fanOf(fanned, repoRunsOf.get(fanned.id)!);
         const entries = mrsOf(
@@ -2248,7 +2256,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   ).pipe(Effect.provideService(Launches, launches), Effect.provideService(Deliveries, deliveries));
   if (opts.only === undefined && opts.cards !== undefined) {
     for (const id of opts.cards.kept.keys()) {
-      if (!groups.has(id)) {
+      if (!groups.has(id) || archived(id)) {
         opts.cards.kept.delete(id);
       }
     }

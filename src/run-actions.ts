@@ -1039,7 +1039,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         }
         return {
           state: "applied" as const,
-          note: `forgot ${gone.length} closed Tasks`,
+          note: `forgot ${gone.length} archived Tasks`,
         };
       }),
     ),

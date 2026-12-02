@@ -7,6 +7,7 @@ import { Context, Data, Effect, FileSystem, Layer, Path, Schema, flow, Result } 
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { markWorked } from "./run-records";
+import { reviveCardsOf, touchCardsOf } from "./archive";
 import { readJournal } from "./journal";
 import type { Journal } from "./journal";
 import { ensureLockDir, withLock } from "./lock";
@@ -174,10 +175,15 @@ export const deliveriesLayer = Layer.effect(Deliveries)(
       append: (line) =>
         Effect.gen(function* () {
           const ledger = incarnationKey(line.incarnation);
-          yield* sql`INSERT INTO collie_deliveries (ledger, line) VALUES (${ledger}, ${encodeLedgerLine(line)})`;
-          if (isDelivery(line)) {
-            yield* markWorked(line.run).pipe(Effect.provideService(SqlClient.SqlClient, sql));
-          }
+          yield* Effect.gen(function* () {
+            yield* sql`INSERT INTO collie_deliveries (ledger, line) VALUES (${ledger}, ${encodeLedgerLine(line)})`;
+            if (isDelivery(line)) {
+              yield* markWorked(line.run).pipe(Effect.provideService(SqlClient.SqlClient, sql));
+              yield* (SENT_STATES.has(line.state) ? reviveCardsOf : touchCardsOf)([line.run]).pipe(
+                Effect.provideService(SqlClient.SqlClient, sql),
+              );
+            }
+          }).pipe(sql.withTransaction);
           const runs = isDelivery(line)
             ? [line.run]
             : Arr.map(

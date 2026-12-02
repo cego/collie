@@ -10,7 +10,6 @@ import { receive } from "../src/uploads";
 import { memoryRecords, runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import { madeRun } from "./support/records";
-import { task as view } from "./support/task";
 
 const DAY_MS = 24 * 60 * 60_000;
 
@@ -93,13 +92,12 @@ test("Run cleanup removes only its own catalogue and copies, and upload cleanup 
         created_at: "2026-09-01T00:00:00.000Z",
       });
       yield* writeTask(record("task-gone"));
-      const ended = (yield* Clock.currentTimeMillis) - 31 * DAY_MS;
+      const archived = (yield* Clock.currentTimeMillis) - 366 * DAY_MS;
       const retention = retentionSweeper({
         stateDir: rig.stateDir,
         sessions: [],
         facts: Effect.succeed({
-          tasks: [record("task-gone")],
-          views: [view({ id: "task-gone", state: "done", landed: true, ended })],
+          archived: new Map([["task-gone", { archived, revived: null }]]),
           runs: [gone, kept],
         }),
         retire: (ids) => store.retire(ids, () => Effect.void),
