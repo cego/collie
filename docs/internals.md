@@ -2947,9 +2947,10 @@ rows it answers with and never the board or the Run list. A History Run's materi
 like a Live one's. A query is one phrase whose last word may be a prefix. The cursor's
 artefact is found by its slot; if it was detected again or removed since, the next page
 starts again at the top of its old millisecond, so it may repeat that millisecond's matches
-but skips none. A host's own coverage is always zero. A search that names a Run reads no Run
-record: each Machine searches its own index, and a bare id matched on two Machines is refused
-as ambiguous. A read or a change finds the Run's owner apart from search, with `runOwner`,
+but skips none. A host's coverage is zero unless the search names a Run, when it is one if the
+host holds that Run, found by its key in `collie_runs` without reading its record; clients from
+before this index route reads and changes by that coverage. Each Machine searches its own index,
+and a bare id held on two Machines is refused as ambiguous, whether or not both match. A read or a change finds the Run's owner apart from search, with `runOwner`,
 which asks each Machine whether it holds that Run: the CLI asks its host for the Run's view,
 and Desktop for the Run's progress.
 Discovery fills the catalogue in the side jobs' pass over Live Runs and on a catalogue read

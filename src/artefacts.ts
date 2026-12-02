@@ -873,6 +873,14 @@ const make = Effect.gen(function* () {
     }>`SELECT data FROM collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid JOIN collie_artefacts USING (run, id) WHERE collie_artefact_words MATCH ${match} AND ${older} ORDER BY collie_artefact_words.rowid DESC LIMIT ${limit + 1}`.pipe(
       Effect.orDie,
     );
+    const held =
+      asked.run === undefined
+        ? 0
+        : (yield* sql<{
+            held: number;
+          }>`SELECT EXISTS (SELECT 1 FROM collie_runs WHERE run = ${asked.run}) AS held`.pipe(
+            Effect.orDie,
+          ))[0]!.held;
     const now = yield* Clock.currentTimeMillis;
     return {
       items: yield* Effect.forEach(Arr.take(rows, limit), (row) =>
@@ -891,7 +899,7 @@ const make = Effect.gen(function* () {
         ),
       ),
       more: rows.length > limit,
-      coverage: { runs: 0, indexed: 0 },
+      coverage: { runs: held, indexed: held },
     } satisfies ArtefactMatches;
   });
   const read = Effect.fn("Artefacts.read")(function* (

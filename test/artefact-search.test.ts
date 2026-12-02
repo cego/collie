@@ -276,7 +276,10 @@ const hostOf = (
       return {
         items: ordered.slice(0, limit),
         more: ordered.length > limit,
-        coverage: { runs: runs.length, indexed: runs.length },
+        coverage:
+          query.run === undefined
+            ? { runs: runs.length, indexed: runs.length }
+            : { runs: runs.includes(query.run) ? 1 : 0, indexed: runs.includes(query.run) ? 1 : 0 },
       } satisfies ArtefactMatches;
     }),
 });
@@ -602,6 +605,30 @@ test("a search that names a Run asks no Machine for it, and the owner lookup nam
     }),
   ));
 
+test("a bare Run id held on two Machines is refused even when only one has a match", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const sources: Array<SearchSource<never>> = [
+        {
+          machine: "a",
+          reach: Effect.succeed(
+            hostOf("inst-a", [found("inst-a", "r", "x", "2026-01-01")], ["r"], []),
+          ),
+        },
+        { machine: "b", reach: Effect.succeed(hostOf("inst-b", [], ["r"], [])) },
+      ];
+      expect(
+        yield* searchFlock(sources, { run: "r", query: "ledger" }).pipe(Effect.flip),
+      ).toMatchObject({
+        _tag: "AmbiguousRun",
+        run: "r",
+      });
+      expect(
+        Arr.map((yield* searchFlock(sources, { run: "inst-a:r" })).items, (one) => one.item.id),
+      ).toEqual(["x"]);
+    }),
+  ));
+
 const catalogueAt = (stateDir: string) =>
   Layer.build(recordsAt(stateDir)).pipe(Effect.map((built) => Context.get(built, Artefacts)));
 
@@ -663,8 +690,12 @@ test("a search reads the rows of its matches and none of the other Runs' materia
       expect(Arr.map(page.items, (one) => one.run)).toEqual(["r-7"]);
       expect(read).toBeLessThanOrEqual(page.items.length + 1);
       const [none, readForNone] = yield* readBy(catalogue.search({ run: "r-7", query: "absent" }));
-      expect(none.items).toEqual([]);
-      expect(readForNone).toBe(0);
+      expect(none).toMatchObject({ items: [], coverage: { runs: 1, indexed: 1 } });
+      expect(readForNone).toBeLessThanOrEqual(1);
+      expect((yield* catalogue.search({ run: "r-nobody" })).coverage).toEqual({
+        runs: 0,
+        indexed: 0,
+      });
     }),
   ));
 

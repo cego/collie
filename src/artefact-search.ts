@@ -259,7 +259,9 @@ export const searchFlock = Effect.fn("ArtefactSearch.flock")(function* <R>(
   }
   const holding = Arr.filter(
     pages,
-    (page) => page.result._tag === "Success" && page.result.success.items.length > 0,
+    (page) =>
+      page.result._tag === "Success" &&
+      (page.result.success.items.length > 0 || page.result.success.coverage.runs > 0),
   );
   if (run !== undefined && !qualified && holding.length > 1) {
     return yield* new AmbiguousRun({
