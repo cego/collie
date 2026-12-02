@@ -292,6 +292,14 @@ export const storeLayer = (stateDir?: string) => Layer.effect(Store)(makeStore(s
 
 export const RUNS = ["collie/runs"];
 
+const artefactWords = (data: string) =>
+  Arr.join(
+    Arr.map(
+      ["title", "description", "url", "source", "export.source"],
+      (field) => `coalesce(json_extract(${data}, '$.${field}'), '')`,
+    ),
+    " || ' ' || ",
+  );
 const REQUESTER =
   "CASE WHEN json_valid(placing) THEN json_extract(placing, '$.requestedBy.run') END";
 const BRANCH = "CASE WHEN json_valid(checkout) THEN json_extract(checkout, '$.branch') END";
@@ -616,6 +624,22 @@ const migrations = (imports: {
     `;
     // WARNING: which input is a Run's diff target is known only from its loaded module, so the engine reads these at its start.
     yield* sql`INSERT OR IGNORE INTO collie_run_mrs_unread (run) SELECT run FROM collie_runs`;
+  }),
+  "35_artefact_words": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE VIRTUAL TABLE IF NOT EXISTS collie_artefact_words USING fts5(words)`;
+    yield* sql.unsafe(
+      `CREATE TRIGGER IF NOT EXISTS collie_artefact_words_insert AFTER INSERT ON collie_artefacts BEGIN INSERT INTO collie_artefact_words (rowid, words) VALUES (new.rowid, ${artefactWords("new.data")}); END`,
+    );
+    yield* sql.unsafe(
+      `CREATE TRIGGER IF NOT EXISTS collie_artefact_words_update AFTER UPDATE OF data ON collie_artefacts BEGIN DELETE FROM collie_artefact_words WHERE rowid = old.rowid; INSERT INTO collie_artefact_words (rowid, words) VALUES (new.rowid, ${artefactWords("new.data")}); END`,
+    );
+    yield* sql`CREATE TRIGGER IF NOT EXISTS collie_artefact_words_delete AFTER DELETE ON collie_artefacts BEGIN DELETE FROM collie_artefact_words WHERE rowid = old.rowid; END`;
+    yield* sql`DELETE FROM collie_artefact_words`;
+    yield* sql.unsafe(
+      `INSERT INTO collie_artefact_words (rowid, words) SELECT rowid, ${artefactWords("data")} FROM collie_artefacts`,
+    );
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_artefacts_detected ON collie_artefacts (json_extract(data, '$.detectedAt') DESC, run, id)`;
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {

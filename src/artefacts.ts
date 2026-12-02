@@ -846,26 +846,13 @@ const make = Effect.gen(function* () {
   const pass = (runs: ReadonlyArray<RunFacts>) =>
     jobsFor(runs).pipe(Effect.flatMap(refreshing.pass));
   const schedule = (run: RunFacts) => jobsFor([run]).pipe(Effect.flatMap(refreshing.schedule));
-  const search = Effect.fn("Artefacts.search")(function* (
-    asked: ArtefactSearch,
-    eligible: ReadonlyArray<string>,
-  ) {
+  const search = Effect.fn("Artefacts.search")(function* (asked: ArtefactSearch) {
     const limit = Math.min(Math.max(asked.limit ?? 50, 1), 200);
-    const runs =
-      asked.run === undefined ? eligible : Arr.filter(eligible, (run) => run === asked.run);
     const query = asked.query === undefined ? "" : Str.trim(asked.query);
-    const field = (name: string) =>
-      sql.literal(`lower(coalesce(json_extract(data, '$.${name}'), ''))`);
     const where = [
-      runs.length === 0 ? sql`0` : sql`run IN ${sql.in(runs)}`,
       query === ""
         ? sql`1`
-        : sql.or(
-            Arr.map(
-              ["title", "description", "url", "source", "export.source"],
-              (name) => sql`instr(${field(name)}, lower(${query})) > 0`,
-            ),
-          ),
+        : sql`collie_artefact_words MATCH ${`"${Str.replaceAll('"', '""')(query)}" *`}`,
       asked.run === undefined ? sql`1` : sql`run = ${asked.run}`,
       asked.kind === undefined ? sql`1` : sql`json_extract(data, '$.kind') = ${asked.kind}`,
       asked.role === undefined ? sql`1` : sql`json_extract(data, '$.role') = ${asked.role}`,
@@ -876,19 +863,21 @@ const make = Effect.gen(function* () {
         ? sql`1`
         : sql`(json_extract(data, '$.detectedAt') < ${asked.after.detectedAt} OR (json_extract(data, '$.detectedAt') = ${asked.after.detectedAt} AND (run > ${asked.after.run} OR (run = ${asked.after.run} AND id > ${asked.after.id}))))`,
     ];
+    const from =
+      query === ""
+        ? sql`collie_artefacts`
+        : sql`collie_artefact_words JOIN collie_artefacts ON collie_artefacts.rowid = collie_artefact_words.rowid`;
     const rows = yield* sql<{
       data: string;
-    }>`SELECT data FROM collie_artefacts WHERE ${sql.and(where)} ORDER BY json_extract(data, '$.detectedAt') DESC, run, id LIMIT ${limit + 1}`.pipe(
+    }>`SELECT data FROM ${from} WHERE ${sql.and(where)} ORDER BY json_extract(data, '$.detectedAt') DESC, run, id LIMIT ${limit + 1}`.pipe(
       Effect.orDie,
     );
-    const done = new Set(
-      Arr.map(
-        yield* sql<{
-          run: string;
-        }>`SELECT run FROM collie_artefact_index WHERE done = 1`.pipe(Effect.orDie),
-        (row) => row.run,
-      ),
-    );
+    const named =
+      asked.run === undefined
+        ? 0
+        : (yield* sql<{
+            run: string;
+          }>`SELECT run FROM collie_runs WHERE run = ${asked.run}`.pipe(Effect.orDie)).length;
     const now = yield* Clock.currentTimeMillis;
     return {
       items: yield* Effect.forEach(Arr.take(rows, limit), (row) =>
@@ -907,10 +896,7 @@ const make = Effect.gen(function* () {
         ),
       ),
       more: rows.length > limit,
-      coverage: {
-        runs: runs.length,
-        indexed: Arr.filter(runs, (run) => done.has(run)).length,
-      },
+      coverage: { runs: named, indexed: named },
     } satisfies ArtefactMatches;
   });
   const read = Effect.fn("Artefacts.read")(function* (
@@ -1016,50 +1002,11 @@ const make = Effect.gen(function* () {
     }
     return answer;
   });
-  let indexing = false;
-  let indexedThrough = "";
-  const index = (runs: ReadonlyArray<RunFacts>) =>
-    Effect.suspend(() => {
-      if (indexing) {
-        return Effect.void;
-      }
-      indexing = true;
-      return indexRound(runs).pipe(Effect.ensuring(Effect.sync(() => (indexing = false))));
-    });
-  const indexRound = (runs: ReadonlyArray<RunFacts>) =>
-    Effect.gen(function* () {
-      const done = new Set(
-        Arr.map(
-          yield* sql<{
-            run: string;
-          }>`SELECT run FROM collie_artefact_index WHERE done = 1`.pipe(Effect.orDie),
-          (row) => row.run,
-        ),
-      );
-      const waiting = Arr.filter(runs, (run) => !done.has(run.id)).sort((a, b) =>
-        Str.localeCompare(b.id)(a.id),
-      );
-      const round = Arr.take(
-        [
-          ...Arr.filter(waiting, (run) => run.id > indexedThrough),
-          ...Arr.filter(waiting, (run) => run.id <= indexedThrough),
-        ],
-        4,
-      );
-      indexedThrough = round.at(-1)?.id ?? indexedThrough;
-      yield* Effect.forEach(
-        round,
-        (run) =>
-          reconciling.withPermit(reconcile(run, true)).pipe(Effect.timeoutOption("5 seconds")),
-        { discard: true, concurrency: 2 },
-      );
-    });
   return {
     reports: narratives.reports,
     prepareReports: (run: RunFacts) => reconciling.withPermit(narratives.reconcile(run, 8)),
     list,
     cached,
-    index,
     schedule,
     pass,
     search,

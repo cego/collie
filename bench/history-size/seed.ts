@@ -216,7 +216,8 @@ export const cloneHistory = (
       .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
       .all()
       .map((one) => one.name)
-      .filter((name) => !SKIPPED.has(name));
+      // WARNING: the artefact word index and its shadow tables follow collie_artefacts through its triggers.
+      .filter((name) => !SKIPPED.has(name) && !name.startsWith("collie_artefact_words"));
     db.transaction(() => {
       for (const table of tables) {
         const columns = db

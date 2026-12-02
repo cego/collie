@@ -2937,11 +2937,13 @@ See [the material guide](artefacts.md#evidence-by-layer) for the checks at each 
 the native operator observations that remain pending.
 
 `artefactSearch` reads cached catalogue metadata with keyset pagination, ordered by
-detection date descending, then Run and id. Coverage counts every retained Run in the
-host's registry, independently of current Task cards. Historical indexing runs outside
-board builds, in side jobs and coalesced search-triggered rounds. A round visits at most
-four unindexed Runs, rotating past unfinished ones, with a five-second attempt per Run.
-Discovery processes at most eight source entries per Run per attempt. Its SQLite cursor
+detection date descending, then Run and id. A query is matched in `collie_artefact_words`,
+an SQLite FTS5 table that triggers on `collie_artefacts` keep in step with every write, as
+one phrase whose last word may be a prefix. A search reads only the rows it answers with,
+never the board or the Run list, so a History Run's material is found like a Live one's.
+Coverage counts the Run a search names when this host has recorded it, and nothing else.
+Discovery fills the catalogue in the side jobs' pass over Live Runs and on a catalogue read
+or refresh. Discovery processes at most eight source entries per Run per attempt. Its SQLite cursor
 advances after processing a source, so interruption retries that source after restart.
 Receipts, ids, and provenance remain in the existing catalogue.
 Cold catalogue reads return cached metadata immediately and schedule discovery through the existing bounded refresh jobs.
