@@ -477,10 +477,12 @@ function parseRule(kind: string, args: Array<string>) {
           ? { kind, project: args[0], iid: args[1] }
           : { kind, project: args[0] }
         : wrong("<project>[:<iid>]");
-    case "output_field":
-      return args.length === 4 && (args[2] === "eq" || args[2] === "ne")
-        ? { kind, step: args[0]!, path: args[1]!, op: args[2], value: args[3]! }
+    case "output_field": {
+      const op = args[2];
+      return args.length === 4 && (op === "eq" || op === "ne")
+        ? { kind, step: args[0]!, path: args[1]!, op, value: args[3]! }
         : wrong("<step>:<path>:eq|ne:<value>");
+    }
     case "command_exit": {
       const expect = Number(args[1]);
       return args[0] && Number.isInteger(expect)
