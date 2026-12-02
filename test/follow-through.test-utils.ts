@@ -1808,7 +1808,6 @@ export const register = (share: number) => {
               const { runId } = yield* host.started(yield* entryOf("review"), "cli-1", {
                 target: TARGET,
               });
-              yield* host.mergeWatched;
               const done = yield* until(
                 () => host.status(runId),
                 (view) => view?.status.status === "failed",
