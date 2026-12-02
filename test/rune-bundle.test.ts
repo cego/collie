@@ -290,7 +290,7 @@ test("macOS signs each executable, then the app, with the Developer ID, the hard
     identity,
     path,
   ];
-  expect(macSignings({ ELECTROBUN_DEVELOPER_ID: identity }, ENTITLEMENTS, APP)).toEqual([
+  expect(macSignings({ COLLIE_DEVELOPER_ID: identity }, ENTITLEMENTS, APP)).toEqual([
     signed(`${APP}/Contents/MacOS/collie-core`),
     signed(`${APP}/Contents/MacOS/launcher`),
     signed(APP),
@@ -314,7 +314,7 @@ test("macOS signs ad hoc where no identity is set, still with the hardened runti
     adHoc(APP),
   ];
   expect(macSignings({}, ENTITLEMENTS, APP)).toEqual(expected);
-  expect(macSignings({ ELECTROBUN_DEVELOPER_ID: "-" }, ENTITLEMENTS, APP)).toEqual(expected);
+  expect(macSignings({ COLLIE_DEVELOPER_ID: "-" }, ENTITLEMENTS, APP)).toEqual(expected);
 });
 
 test("macOS notarises with the release's Apple ID or API key secrets, and not ad hoc", () => {
@@ -322,10 +322,10 @@ test("macOS notarises with the release's Apple ID or API key secrets, and not ad
   expect(
     notarizeArgs(
       {
-        ELECTROBUN_DEVELOPER_ID: id,
-        ELECTROBUN_APPLEID: "ci@cego.dk",
-        ELECTROBUN_APPLEIDPASS: "app-password",
-        ELECTROBUN_TEAMID: "TEAM123456",
+        COLLIE_DEVELOPER_ID: id,
+        COLLIE_APPLEID: "ci@cego.dk",
+        COLLIE_APPLEIDPASS: "app-password",
+        COLLIE_TEAMID: "TEAM123456",
       },
       "/dist/Collie.zip",
     ),
@@ -344,10 +344,10 @@ test("macOS notarises with the release's Apple ID or API key secrets, and not ad
   expect(
     notarizeArgs(
       {
-        ELECTROBUN_DEVELOPER_ID: id,
-        ELECTROBUN_APPLEAPIKEY: "KEY123",
-        ELECTROBUN_APPLEAPIISSUER: "issuer-uuid",
-        ELECTROBUN_APPLEAPIKEYPATH: "/tmp/AuthKey.p8",
+        COLLIE_DEVELOPER_ID: id,
+        COLLIE_APPLEAPIKEY: "KEY123",
+        COLLIE_APPLEAPIISSUER: "issuer-uuid",
+        COLLIE_APPLEAPIKEYPATH: "/tmp/AuthKey.p8",
       },
       "/dist/Collie.zip",
     ),
@@ -363,6 +363,6 @@ test("macOS notarises with the release's Apple ID or API key secrets, and not ad
     "--issuer",
     "issuer-uuid",
   ]);
-  expect(notarizeArgs({ ELECTROBUN_DEVELOPER_ID: "-" }, "/dist/Collie.zip")).toBeNull();
-  expect(notarizeArgs({ ELECTROBUN_DEVELOPER_ID: id }, "/dist/Collie.zip")).toBeNull();
+  expect(notarizeArgs({ COLLIE_DEVELOPER_ID: "-" }, "/dist/Collie.zip")).toBeNull();
+  expect(notarizeArgs({ COLLIE_DEVELOPER_ID: id }, "/dist/Collie.zip")).toBeNull();
 });

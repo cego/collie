@@ -486,8 +486,8 @@ reports no file drops on Wayland, so there Attach's help says to attach or paste
 every resize or scale change. On a Wayland session the spike is a native Wayland client, and
 winit 0.30.13 implements `wp_fractional_scale_v1`, so that is each monitor's own scale,
 fractions included. `src/shared/scale.ts` and ADR-0047's hyprctl correction exist
-because Electrobun's CEF is an XWayland client that Hyprland leaves unscaled. Neither applies
-here, so the rule is not ported. Each case of `test/desktop-scale.test.ts`:
+because the old shell's XWayland client is left unscaled by Hyprland. Rune is a native Wayland
+client, so the rule is not ported. Each case of `test/desktop-scale.test.ts`:
 
 | Case                                                                           | In the spike                                                                      |
 | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------- |
