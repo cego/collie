@@ -376,6 +376,35 @@ fn a_machine_without_collie_is_said_with_onboard_which_onboards_it_and_one_out_o
 }
 
 #[test]
+fn a_machine_that_needs_an_ssh_login_is_said_with_log_in_which_runs_kssh_login_once() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(
+        &harness,
+        vec![
+            snapshot(&pc(), vec![]),
+            json!({"_tag": "Lost", "machine": {"profile": "p-vm", "name": "vm-mk"},
+                "state": "ssh-login", "reason": "login required", "at": NOW}),
+        ],
+    );
+    let alert = node(&runtime, "lost-p-vm").expect("an alert for vm-mk");
+    assert_eq!(alert["description"], "login required");
+    press(&mut runtime, "kssh-login-p-vm");
+    press(&mut runtime, "kssh-login-p-vm");
+    assert_eq!(harness.fake.asked_of("ksshLogin").len(), 1);
+    harness.fake.answer(
+        "ksshLogin",
+        Err(CallError("kssh login exited 1: timed out".into())),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        node(&runtime, "lost-p-vm").unwrap()["description"],
+        "kssh login exited 1: timed out"
+    );
+    press(&mut runtime, "kssh-login-p-vm");
+    assert_eq!(harness.fake.asked_of("ksshLogin").len(), 2);
+}
+
+#[test]
 fn a_machine_that_drops_keeps_its_cards_as_of_when_and_they_open_nothing() {
     let harness = Harness::new();
     let mut app = app(

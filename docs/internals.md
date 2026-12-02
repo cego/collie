@@ -775,7 +775,11 @@ the remote Machine. Bounded shell calls carry commands and credentials over the 
 After an upgrade, `refresh` asks the Machine to run its new CLI and replace its host.
 Interactive logins ride the shared SSH connection with argv from `src/ssh-argv.ts`.
 Desktop opens that connection through `collie --json machine connect <label>`, displays
-SSO lines from stderr, and checks the master before its next use.
+SSO lines from stderr, and checks the master before its next use. Both that command and
+every bridge run with `KSSH_NO_BROWSER=true`. A kssh `ProxyCommand` without a key would
+otherwise open a browser login on each of Desktop's retries; with it, kssh fails saying
+"run 'kssh login'". `desktop/src/bun/kssh.ts` reads that as the `ssh-login` state, and the
+`ksshLogin` call runs `kssh login` on this computer, then wakes every route.
 
 Each Machine's `desktop` channel is its _door_, and Desktop holds one per shown Machine, by
 installation (`DoorMap` in `desktop/src/bun/machine.ts`), for as long as its board stream

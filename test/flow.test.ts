@@ -6,7 +6,6 @@ import { expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
 import {
   Clock,
-  DateTime,
   Effect,
   FileSystem,
   Option,
@@ -20,7 +19,7 @@ import type { Flow } from "../src/board-model";
 import { recordIn } from "../src/board-model";
 import { readStepLines } from "../src/steps";
 import { writeTask } from "../src/task";
-import { epochMs } from "../src/time";
+import { clockTime, epochMs } from "../src/time";
 import { runDir } from "../src/engine";
 import { frontDoor, ownerOf, socketOf } from "../src/host";
 import { until } from "./support/host";
@@ -463,8 +462,7 @@ test("a Step asleep on a durable timer is waiting, and says when it wakes", () =
         const flow = yield* until_(world, runId, (one) => nodeOf(one, "nap")?.state === "waiting");
         const nap = nodeOf(flow, "nap")!;
         expect(nap.wait).toBe("timer");
-        const wakes = (at: number) =>
-          `Wakes at ${pipe_(DateTime.formatIso(DateTime.makeUnsafe(at + 3_600_000)), Str.slice(11, 16))}`;
+        const wakes = (at: number) => `Wakes at ${clockTime(at + 3_600_000)}`;
         const after = yield* Clock.currentTimeMillis;
         expect([wakes(before), wakes(after)]).toContain(nap.said!);
       }),
