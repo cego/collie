@@ -4398,6 +4398,24 @@ export const register = (share: number) => {
       return control;
     });
 
+  const piOf = (agent: string, session = "one") =>
+    Effect.gen(function* () {
+      const control = yield* controlsFor(agent);
+      const extension: { default: (pi: PiHost) => void } = yield* Effect.promise(
+        () => import(`${control}/collie.ts`),
+      );
+      const handlers = new Map<string, PiHandler>();
+      extension.default({
+        on: (event, handler) => handlers.set(event, handler),
+        registerCommand: () => {},
+      });
+      const ctx: PiContext = {
+        sessionManager: { getSessionFile: () => `/home/mk/.pi/sessions/${session}.jsonl` },
+        getContextUsage: () => ({ tokens: 1 }),
+      };
+      return (event: string, payload: PiEvent = {}) => handlers.get(event)?.(payload, ctx);
+    });
+
   const stopsOnError = (
     agent: string,
     errors: string | ReadonlyArray<string>,
@@ -4420,26 +4438,14 @@ export const register = (share: number) => {
       while (!(yield* prompted(after))) {
         yield* TestClock.withLive(Effect.sleep("10 millis"));
       }
-      const control = yield* controlsFor(agent);
-      const extension: { default: (pi: PiHost) => void } = yield* Effect.promise(
-        () => import(`${control}/collie.ts`),
-      );
-      const handlers = new Map<string, PiHandler>();
-      extension.default({
-        on: (event, handler) => handlers.set(event, handler),
-        registerCommand: () => {},
-      });
-      const ctx: PiContext = {
-        sessionManager: { getSessionFile: () => `/home/mk/.pi/sessions/${session}.jsonl` },
-        getContextUsage: () => ({ tokens: 1 }),
-      };
+      const pi = yield* piOf(agent, session);
       // WARNING: the extension stamps wall time, which this Run's fast clock runs ahead of.
       const now = at ?? (yield* Clock.currentTimeMillis);
       try {
         for (const [index, error] of Arr.ensure(errors).entries()) {
           setSystemTime(now + ahead + index * apart);
-          handlers.get("turn_end")!({ message: { stopReason: "error", errorMessage: error } }, ctx);
-          handlers.get("agent_settled")!({ aborted: false }, ctx);
+          pi("turn_end", { message: { stopReason: "error", errorMessage: error } });
+          pi("agent_settled", { aborted: false });
         }
       } finally {
         setSystemTime();
@@ -4652,7 +4658,7 @@ export const register = (share: number) => {
           Effect.gen(function* () {
             yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
             yield* until(prompted("Your task for this step"));
-            yield* controlsFor(agentFor("r1"));
+            (yield* piOf(agentFor("r1")))("agent_start");
             yield* spend(1000);
             yield* core.report(agentFor("r1"), "idle");
             yield* spend(1500);
@@ -4660,6 +4666,31 @@ export const register = (share: number) => {
             yield* until(prompted(CARRY_ON));
             yield* spend(5000);
             expect(yield* reminders).toHaveLength(0);
+          }),
+          { ...piOver, herdr: new Herdr(rig.pluginEnv()) },
+        );
+      }),
+    ));
+
+  test("a turn its harness logged as settled is reminded without waiting out a late stop", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const midTurn = { writes: [], output: null, status: "working" };
+        yield* rig.queueOutputs([midTurn, midTurn]);
+        yield* session(
+          Effect.gen(function* () {
+            yield* work.execute({ runId: "r1", input: { skip: false } }, { discard: true });
+            yield* until(prompted("Your task for this step"));
+            const pi = yield* piOf(agentFor("r1"));
+            pi("agent_start");
+            yield* spend(1000);
+            pi("agent_settled", { aborted: false });
+            yield* core.report(agentFor("r1"), "idle");
+            const idleAt = yield* Clock.currentTimeMillis;
+            yield* until(Effect.map(reminders, (sent) => sent.length === 1));
+            const waited = (yield* Clock.currentTimeMillis) - idleAt;
+            expect(waited).toBeLessThan(piOver.pollMs * 3);
+            expect(yield* carryOns).toHaveLength(0);
           }),
           { ...piOver, herdr: new Herdr(rig.pluginEnv()) },
         );
