@@ -864,20 +864,6 @@ export const register = (share: number) => {
       return result._tag === "Failure" ? result.failure.reason : "";
     });
 
-  test("a Clearance with a line break, or past 400 characters, refuses the step before anything starts", () =>
-    runEffect(
-      Effect.gen(function* () {
-        clearing = { clears: ["pushing feat/x\nand anything else"] };
-        expect(yield* refusedStep("r1")).toBe(
-          "review: a Clearance is one line, and this one has a line break",
-        );
-        clearing = { clears: [pipe("x", Str.repeat(200)), pipe("y", Str.repeat(200))] };
-        expect(yield* refusedStep("r2")).toBe(
-          "review: its Clearance is 402 characters, over the 400 a Clearance may be",
-        );
-      }),
-    ));
-
   const LONG_CLEARANCE = pipe("c", Str.repeat(380));
 
   const stepMessage = (runId: string, skill = "") => {

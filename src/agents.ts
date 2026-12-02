@@ -686,10 +686,6 @@ export const agentWork: <
         reason: `operation "${work.operation}" ${unsafe}`,
       });
     }
-    const unclear = clearanceProblem(given.clears ?? []);
-    if (unclear !== null) {
-      return yield* new WorkflowError({ reason: `${work.operation}: ${unclear}` });
-    }
     const output = agents.outputFor(work.runId, work.operation);
     const role = work.role ?? work.operation;
     const skills = yield* agents.skills(skillsIn(work.instructions));
@@ -5326,18 +5322,6 @@ const SHELL_HABITS =
 
 const stepPointer = (file: string) =>
   `Your task for this step is in ${file} — read it and follow it.`;
-
-const CLEARANCE_CHARS = 400;
-
-const clearanceProblem: (clears: ReadonlyArray<string>) => string | null = (clears) => {
-  if (Arr.some(clears, (one) => /[\r\n]/.test(one))) {
-    return "a Clearance is one line, and this one has a line break";
-  }
-  const joined = Array.from(Arr.join(clears, "; ")).length;
-  return joined > CLEARANCE_CHARS
-    ? `its Clearance is ${joined} characters, over the ${CLEARANCE_CHARS} a Clearance may be`
-    : null;
-};
 
 const stepText = (
   adapter: { readonly skillCommand: (name: string) => string },

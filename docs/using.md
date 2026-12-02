@@ -3414,24 +3414,9 @@ See [Claude subagents](#claude-subagents).
 `role_tools` says which of Collie's tools each agent is offered: `all`, the default, or
 `role`. See [Collie's tools per role](#collies-tools-per-role).
 
-`inline_plan` says whether an implement Run given anything but a plan writes one into its
-own directory before building: `off`, the default, or `on`. A Run keeps the value it started
-with. See [`implement`](workflows.md#implement).
-
-`agent_sessions` says which agents an implement Run's work runs on: `run`, the default,
-builds everything on one agent; `ticket` gives each ticket after the first an agent of its
-own and delivery another; `round` also gives each review-fix round a fresh fixer. A Run
-keeps the value it started with. See
-[Which agent does a Run's work](#which-agent-does-a-runs-work).
-
-`slice_path` says whether an implement Run takes the Slice path, where each Slice is built
-by an agent of its own and handed back until it passes: `off`, the default, or `on`. Under
-`on`, a `plan` Run skips its Grill and Second opinion
-([`plan`](workflows.md#plan)). An implement Run under `on` builds a plan
-directory a Slice at a time ([`implement`](workflows.md#implement)). A Run keeps the value it started
-with, recorded as the feature `slices`; `collie run metrics` prints it as
-`path: slices` or `path: classic`. See
-[ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md).
+The `inline_plan`, `agent_sessions` and `slice_path` settings are gone: every implement Run
+plans a source that is not a plan and builds each Slice on an agent of its own. A value one
+of them still holds is read past.
 
 `output_submit` says how an agent hands in its Output: `file`, the default, or `tool`, which
 also offers it the `collie_submit` tool. See
@@ -3554,18 +3539,15 @@ every agent is told; [authoring](authoring.md#every-agent) says how.
 
 ### Which agent does a Run's work
 
-An implement Run starts one builder, `build`, and under `agent_sessions: run` it plans,
-builds every ticket, fixes and opens the merge request on it. Under `ticket`, each later
-ticket is built by `build-<ticket>` (the ticket's file name without `.md`), and the final
-review's fixes, the merge request and the CI fix by `deliver`. Under `round`, each
-review-fix round also gets its own fixer, `fix-<ticket>-<n>` or `fix-final-<n>`. Work that
-stays on `build`, such as a single ticket, never moves.
+An implement Run starts one builder, `build`, which plans where the source is not a plan
+and builds Slice 1. Each later Slice is built by `build-<ticket>` (the ticket's file name
+without `.md`), each Slice's review by a fresh reviewer, and the merge request by `deliver`.
 
 At each move the outgoing agent is ended and must be Quiet before the next one starts; one
 that will not stop parks the Run on `predecessor-not-quiet` until it has. The new agent's
-first message is the host's Hand-over: the head and plan it starts from, the criteria met
-and their proof, the open findings, the pending questions and what the outgoing agent said
-it decided. A wait, a repair, an answer or a restart stays with the agent doing the work.
+first message is the host's trimmed Hand-over: the ticket, one line per accepted Slice, the
+Checks, the branch and head, and the Task notes. A wait, a repair, an answer or a restart
+stays with the agent doing the work.
 On the board each builder is a tab, the live one marked, and Go to pane opens it.
 
 ### Collie's tools per role

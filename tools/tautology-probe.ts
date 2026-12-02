@@ -9,14 +9,14 @@ import { Duration, Effect, FileSystem, ManagedRuntime, Option, Schema, flow, Res
 import { decodeOutput, installedSkills, personaText, promptFor } from "../src/agents";
 import { readEnv } from "../src/env";
 import { HARNESSES, startArgs } from "../src/harness";
-import { SynthesisSchema } from "../src/output";
+import { SynthesisSchema, answerFor } from "../src/output";
+import type { Criterion } from "../src/output";
 import { renderRecordedChecks } from "../src/outcome";
 import { criteriaIn } from "../src/plan";
 import { jsonSchemaFor } from "../src/sdk";
 import { skillsIn } from "../src/template";
 import { nowIso } from "../src/time";
 import type { Verification } from "../src/verify";
-import { renderAnswered } from "../workflows/implement.workflow";
 import { REVIEW, REVIEWER, told } from "../workflows/reviewing";
 
 export interface KeyItem {
@@ -60,6 +60,40 @@ const repo = new URL("../", import.meta.url).pathname;
 const fixture = `${repo}tools/tautology-fixture`;
 
 const REVIEW_CEILING = Duration.minutes(45);
+
+interface Answered {
+  readonly item: string;
+  readonly criteria: ReadonlyArray<string>;
+  readonly answers: ReadonlyArray<Criterion>;
+  readonly assumptions: ReadonlyArray<string>;
+}
+
+const showsAnything = (one: Answered) => one.criteria.length > 0 || one.assumptions.length > 0;
+
+// WARNING: the words the classic implement path told its reviewers, kept as the fixture's reviewer reads them.
+const renderAnswered = (all: ReadonlyArray<Answered>) =>
+  Arr.some(all, showsAnything)
+    ? Arr.join(
+        [
+          "What the builder says of each acceptance criterion, and what it decided where the plan did not settle it. Check each answer against the code rather than taking it on its word, and raise an assumption the spec contradicts. Raise as blocking an `after merge` answer to a criterion this Run could have shown before its merge request:",
+          ...Arr.map(Arr.filter(all, showsAnything), (one) =>
+            Arr.join(
+              [
+                `\n${one.item}:`,
+                ...Arr.map(
+                  one.criteria,
+                  (criterion) =>
+                    `- ${criterion}\n  → ${answerFor(criterion, one.answers)?.met ?? "not answered"}`,
+                ),
+                ...Arr.map(one.assumptions, (assumption) => `- assumed: ${assumption}`),
+              ],
+              "\n",
+            ),
+          ),
+        ],
+        "\n",
+      )
+    : "";
 
 const KeySchema = Schema.Array(
   Schema.Struct({
