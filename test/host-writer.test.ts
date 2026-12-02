@@ -100,7 +100,7 @@ test("a check's writes through the host commit only on the writer, each naming i
         const kept: KeptViews = { revision: model.factsAt, views: new Map() };
         const viewed = () =>
           registry
-            .views(null, model.reading, kept)
+            .scoped({ _tag: "live" }, model.reading, kept)
             .pipe(
               Effect.map((views) => new Map(Arr.map(views, (view) => [view.runId, view] as const))),
             );

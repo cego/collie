@@ -2058,8 +2058,13 @@ its time.
   fields remain live. Each change to a Run takes the next number of the host's one sequence,
   and each board item carries the highest of its Runs' as its revision. `run_model: false`
   restores the from-disk build at the next host start; the model is then never filled. The
-  Run views `run show` and the `runs` RPC answer still read from disk. `collie run list`
-  asks the `runPage` RPC, which pages the Runs of the latest board built; its `cursor` is
+  Run views `run show` and the `runs` RPC answer still read from disk. The `runs` RPC
+  answers one scope (Live, a Task, a Run's children, descendants or relations, or named
+  Runs), each read through an index on `collie_runs`; none answers every Run. The board is
+  built from the Runs of Live Tasks, while the sweepers and the merge watch still read every
+  Run inside the host. `collie run list`
+  asks the `runPage` RPC, which pages the Runs of the latest board built, or with `--all`
+  or a finished state pages `collie_runs` by its `(admitted, run)` index; its `cursor` is
   the model's epoch and highest revision, and `--since` returns each Run whose facts or
   files moved past it, so a restart's new epoch makes an older token `stale_cursor`;
   the Flow that `run show` and `collie_run` carry is the record's, below.

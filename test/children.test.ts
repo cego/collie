@@ -112,7 +112,7 @@ test("input the child will not take makes no child at all, and says so at the pa
           reason: expect.stringContaining("grade"),
         });
 
-        const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+        const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
         expect(Arr.map(runs, (one) => one.runId)).toEqual([started.runId]);
         expect(yield* events(world.state, `${started.runId}.grade-n`)).toEqual([]);
         yield* stopHost(world.state);
@@ -142,7 +142,7 @@ test("replaying a parent reuses the children it admitted, and each invocation is
           (view) => Arr.some(view?.waiting ?? [], (one) => one.name === "sign-off"),
         );
         const children = Arr.filter(
-          yield* client.runs({ task: "task-9" }).pipe(Effect.orDie),
+          yield* client.runs({ _tag: "task", task: "task-9" }).pipe(Effect.orDie),
           (one) => one.parent === started.runId,
         );
         expect(sorted(Arr.map(children, (one) => one.runId))).toEqual([
@@ -175,7 +175,9 @@ test("replaying a parent reuses the children it admitted, and each invocation is
             `graded strict:${note}/pass`,
           ]);
         }
-        expect((yield* client.runs({ task: "task-9" }).pipe(Effect.orDie)).length).toBe(3);
+        expect(
+          (yield* client.runs({ _tag: "task", task: "task-9" }).pipe(Effect.orDie)).length,
+        ).toBe(3);
         yield* stopHost(world.state);
       }),
     [],
@@ -223,7 +225,7 @@ test("a child that is work of its own keeps its Task on replay, and still return
           value: "strict:one+strict:one/pass+ok",
         });
         expect(graded(yield* events(world.state, childId))).toEqual(["graded strict:one/pass"]);
-        const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+        const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
         expect(sorted(Arr.map(runs, (one) => one.runId))).toEqual([started.runId, childId]);
         expect((yield* client.run({ runId: childId }).pipe(Effect.orDie))?.task).toBe(child?.task);
         yield* stopHost(world.state);
@@ -361,7 +363,7 @@ test("a hold reaches a parent that has children, and what it replays under it ma
             `graded strict:${note}/pass`,
           ]);
         }
-        expect(yield* client.runs({ task: null }).pipe(Effect.orDie)).toHaveLength(3);
+        expect(yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).toHaveLength(3);
         yield* stopHost(world.state);
       }),
     [],
@@ -459,7 +461,7 @@ test("a host that replaces another comes back to the children the parent already
             `graded strict:${note}/pass`,
           ]);
         }
-        expect(yield* client.runs({ task: null }).pipe(Effect.orDie)).toHaveLength(3);
+        expect(yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).toHaveLength(3);
         yield* stopHost(world.state);
       }),
     [],

@@ -159,7 +159,7 @@ test("a start naming a missing file is refused, naming it, and no Run exists", (
       expect(refused.envelope.ok).toBe(false);
       expect(refused.envelope.error?.message).toContain(`${world.project}/gone.png`);
       const client = yield* connect(world.state).pipe(Effect.orDie);
-      expect(yield* client.runs({ task: null }).pipe(Effect.orDie)).toEqual([]);
+      expect(yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).toEqual([]);
     }),
   ));
 

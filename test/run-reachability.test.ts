@@ -11,6 +11,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import { RunView } from "../src/engine";
+import { RunsAsked } from "../src/run-list";
 import { BUILD, socketOf } from "../src/host";
 import { relayOf } from "../src/peers";
 import { RunMetrics } from "../src/run-record";
@@ -69,7 +70,7 @@ const Asked = RpcGroup.make(
     success: RunFeatures,
   }),
   Rpc.make("runs", {
-    payload: { task: Schema.NullOr(Schema.String) },
+    payload: RunsAsked,
     success: Schema.Array(RunView),
   }),
   Rpc.make("runUsage", {

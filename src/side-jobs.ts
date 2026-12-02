@@ -396,6 +396,8 @@ export const sideJobs = <E, R>(opts: {
   readonly requested: Requested;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
   readonly sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>;
+  // WARNING: History's Runs with a merge request too, so a History Task's reopened merge request still revives it.
+  readonly merging?: Effect.Effect<ReadonlyArray<RunFacts>, E, R>;
   readonly nudged?: Set<string>;
   readonly recover?: (runId: string) => Effect.Effect<void>;
   readonly revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
@@ -404,6 +406,16 @@ export const sideJobs = <E, R>(opts: {
   const kept = new Set<string>();
   const workedOn = new Set<string>();
   const finishedTold = new Map<string, Reopened>();
+  const withMerging =
+    opts.merging === undefined
+      ? opts.board
+      : Effect.zipWith(opts.board, opts.merging, (board, merging) => {
+          const live = new Set(Arr.map(board.runs, (run) => run.id));
+          return {
+            ...board,
+            runs: [...board.runs, ...Arr.filter(merging, (run) => !live.has(run.id))],
+          };
+        });
   return Effect.flatMap(Effect.cachedWithTTL(liveHerds(herdr, env), SESSIONS_EVERY), (herds) =>
     Effect.all(
       [
@@ -415,7 +427,7 @@ export const sideJobs = <E, R>(opts: {
             yield* catalogue.pass(runs);
           }),
         ),
-        syncer(mergeWatch(opts)),
+        syncer(mergeWatch({ ...opts, board: withMerging })),
         Effect.flatMap(lookEvery, (spaced) =>
           every(
             spaced,

@@ -204,7 +204,7 @@ export const openHost = Effect.fn("HostTest.open")(function* (
       }
       const claimed = new Set(Rec.values(known.runs));
       const unclaimed = Arr.filter(
-        yield* client.runs({ task: null }).pipe(Effect.orDie),
+        yield* client.runs({ _tag: "live" }).pipe(Effect.orDie),
         (view) => !claimed.has(view.runId),
       ).sort((one, other) => pipe_(one.created, Str.localeCompare(other.created)));
       const found = unclaimed[known.told.indexOf(runId)];

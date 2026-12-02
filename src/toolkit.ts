@@ -79,8 +79,15 @@ export const RunListInput = Schema.Struct({
   list: Schema.optionalKey(
     Schema.Boolean.annotate({ description: "List Runs instead of answering about one" }),
   ),
+  all: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description: "With list: History too, not only the Runs of Live Tasks",
+    }),
+  ),
   status: Schema.optionalKey(
-    Schema.Array(ListState).annotate({ description: "With list: only Runs in these states" }),
+    Schema.Array(ListState).annotate({
+      description: "With list: only Runs in these states; a finished state reads History",
+    }),
   ),
   limit: Schema.optionalKey(
     Schema.Int.annotate({

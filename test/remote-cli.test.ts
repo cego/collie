@@ -108,7 +108,7 @@ test("an empty caller reads a Run's records from its owning Machine, named or no
     Effect.gen(function* () {
       expect((yield* first.cli(["--machine", "second", "board"])).envelope.ok).toBe(true);
       const caller = yield* connect(first.world.state);
-      expect(yield* caller.runs({ task: null })).toEqual([]);
+      expect(yield* caller.runs({ _tag: "live" })).toEqual([]);
       for (const prefix of [[], ["--machine", "second"]]) {
         const outputs = (yield* first.cli([...prefix, "run", "output", runId, "--full"])).envelope;
         expect(outputs).toMatchObject({

@@ -219,7 +219,7 @@ test("what became of a Run and its follow-up are the host's to write, stamped wi
         const acted = yield* client.act(followUp);
         expect(yield* client.act(followUp)).toEqual(acted);
         const children = Arr.filter(
-          yield* client.runs({ task: null }),
+          yield* client.runs({ _tag: "live" }),
           (one) => one.parent === runId,
         );
         expect(children).toHaveLength(1);
@@ -234,7 +234,7 @@ test("what became of a Run and its follow-up are the host's to write, stamped wi
         yield* fs.remove(`${world.state}/herd/some-herd/operations.jsonl`);
         yield* client.propose(proposed);
         const afterPropose = Arr.filter(
-          yield* client.runs({ task: null }),
+          yield* client.runs({ _tag: "live" }),
           (one) => one.parent === runId,
         );
         expect(afterPropose).toHaveLength(2);

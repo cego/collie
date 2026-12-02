@@ -192,7 +192,7 @@ test("Run listings and related views given a reader still take intent and displa
         yield* RunRecords.use((records) =>
           records.setControl(HOLD, run.runId, "2026-09-14T10:00:00Z"),
         );
-        const all = yield* registry.views(null, fs);
+        const all = yield* registry.scoped({ _tag: "live" }, fs);
         expect(
           Option.getOrUndefined(Arr.findFirst(all, (view) => view.runId === run.runId)),
         ).toMatchObject({
@@ -224,7 +224,10 @@ test("a completed Run is polled at most once across two listings, and its record
         polls.delete(run.execution);
 
         const first = Option.getOrUndefined(
-          Arr.findFirst(yield* registry.views(null), (view) => view.runId === run.runId),
+          Arr.findFirst(
+            yield* registry.scoped({ _tag: "live" }),
+            (view) => view.runId === run.runId,
+          ),
         );
         expect(first?.report).toBeUndefined();
         expect(first?.controls).toEqual([]);
@@ -234,7 +237,10 @@ test("a completed Run is polled at most once across two listings, and its record
           records.setControl(HOLD, run.runId, "2026-09-14T10:00:00Z"),
         );
         const second = Option.getOrUndefined(
-          Arr.findFirst(yield* registry.views(null), (view) => view.runId === run.runId),
+          Arr.findFirst(
+            yield* registry.scoped({ _tag: "live" }),
+            (view) => view.runId === run.runId,
+          ),
         );
 
         expect(polls.get(run.execution) ?? 0).toBeLessThanOrEqual(1);
@@ -258,13 +264,19 @@ test("a failed Run is polled at most once, and says the claim it kept only while
 
         yield* write(claim, '{"slug":"project","claim":"mine"}');
         const held = Option.getOrUndefined(
-          Arr.findFirst(yield* registry.views(null), (view) => view.runId === run.runId),
+          Arr.findFirst(
+            yield* registry.scoped({ _tag: "live" }),
+            (view) => view.runId === run.runId,
+          ),
         );
         expect(held?.diagnostic).toContain("claim on project retained; recovery required");
 
         yield* FileSystem.FileSystem.pipe(Effect.flatMap((fs) => fs.remove(claim)));
         const gone = Option.getOrUndefined(
-          Arr.findFirst(yield* registry.views(null), (view) => view.runId === run.runId),
+          Arr.findFirst(
+            yield* registry.scoped({ _tag: "live" }),
+            (view) => view.runId === run.runId,
+          ),
         );
         expect(gone?.status.status).toBe("failed");
         expect(gone?.diagnostic).toBeNull();
@@ -283,8 +295,8 @@ test("a suspended Run is not polled again while the engine writes nothing for it
         yield* settled(run.runId, "suspended");
         polls.delete(run.execution);
 
-        yield* registry.views(null);
-        yield* registry.views(null);
+        yield* registry.scoped({ _tag: "live" });
+        yield* registry.scoped({ _tag: "live" });
         expect(polls.get(run.execution)).toBeUndefined();
 
         yield* registry.answer({
@@ -294,7 +306,7 @@ test("a suspended Run is not polled again while the engine writes nothing for it
           request: "a1",
         });
         const after = yield* until(
-          () => registry.views(null),
+          () => registry.scoped({ _tag: "live" }),
           (views) => Arr.some(views, (view) => view.status.status === "complete"),
         );
         expect(
@@ -327,7 +339,7 @@ test("a listing keeps every Run, finished ones included, in the store's order", 
         }
 
         const rows = yield* store.runs;
-        const all = yield* registry.views(null);
+        const all = yield* registry.scoped({ _tag: "live" });
         expect(Arr.map(all, (view) => view.runId)).toEqual(Arr.map(rows, (row) => row.run));
         expect(
           Arr.sortWith(
@@ -342,7 +354,7 @@ test("a listing keeps every Run, finished ones included, in the store's order", 
             (a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0),
           ),
         );
-        const ofTask = yield* registry.views("task-1");
+        const ofTask = yield* registry.scoped({ _tag: "task", task: "task-1" });
         expect(Arr.map(ofTask, (view) => view.runId)).toEqual(
           Arr.map(
             Arr.filter(rows, (row) => row.task === "task-1"),
@@ -373,8 +385,8 @@ const sweeping = Effect.gen(function* () {
           ...registry,
           view: (runId) =>
             Effect.sync(() => built.push(runId)).pipe(Effect.andThen(registry.view(runId))),
-          views: (task) =>
-            Effect.sync(() => built.push(task)).pipe(Effect.andThen(registry.views(task))),
+          scoped: (asked) =>
+            Effect.sync(() => built.push(asked._tag)).pipe(Effect.andThen(registry.scoped(asked))),
         }),
       ),
     ),

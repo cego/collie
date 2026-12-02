@@ -9,6 +9,7 @@ import { touchCardsOf } from "./archive";
 
 export const RUN_RECORDS_MIGRATION_ID = 25;
 export const RUN_RECORDS_MIGRATION = `${RUN_RECORDS_MIGRATION_ID}_run_records`;
+export const MERGE_REQUEST = "merge-request";
 
 export const AREAS = ["runs", "evidence"] as const;
 

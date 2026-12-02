@@ -211,7 +211,7 @@ for (const { target, stopped } of [
           yield* fs.remove(`${wf}/proof.workflow.ts`).pipe(Effect.orDie);
           const next = yield* openHost(state);
           const client = yield* connect(state).pipe(Effect.orDie);
-          const rows = yield* client.runs({ task: null }).pipe(Effect.orDie);
+          const rows = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
           const pending = Option.getOrUndefined(
             Arr.findFirst(rows, (one) => one.workflow === "proof"),
           )!;

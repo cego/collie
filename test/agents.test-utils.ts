@@ -4681,8 +4681,13 @@ export const register = (share: number) => {
             yield* stopsOnError(agentFor("r1"), FILTERED);
             yield* spend(1000);
             release();
-            yield* until(parkedSays(FILTERED));
-            expect(yield* controlOf(PARKED, "r1")).toContain("after it was told to carry on");
+            yield* until(
+              Effect.map(halts("r1"), (parks) =>
+                Arr.some(parks, (park) => pipe(park.note ?? "", Str.includes(FILTERED))),
+              ),
+            );
+            const [park] = yield* halts("r1");
+            expect(park?.note).toContain("after it was told to carry on");
             expect(yield* carryOns).toHaveLength(1);
           }),
           piOver,

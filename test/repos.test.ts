@@ -83,7 +83,7 @@ test("a plan over two repositories is two Runs, each with its own share and its 
         });
 
         const children = Arr.filter(
-          yield* client.runs({ task: "task-1" }).pipe(Effect.orDie),
+          yield* client.runs({ _tag: "task", task: "task-1" }).pipe(Effect.orDie),
           (one) => one.parent === started.runId,
         );
         expect(sorted(Arr.map(children, (one) => one.runId))).toEqual([
@@ -127,7 +127,7 @@ test("a repository with nowhere to work stops the plan before any Run is started
           reason: expect.stringContaining("missing-checkout"),
         });
         expect(
-          Arr.map(yield* client.runs({ task: null }).pipe(Effect.orDie), (one) => one.runId),
+          Arr.map(yield* client.runs({ _tag: "live" }).pipe(Effect.orDie), (one) => one.runId),
         ).toEqual([started.runId]);
         yield* stopHost(world.state);
       }),
@@ -157,7 +157,7 @@ test("replaying the parent comes back to the Runs it already started for each re
           .start({ project, id: "spread", request: "req-1", input: { plan, root: project } })
           .pipe(Effect.orDie);
         expect(again.runId).toBe(started.runId);
-        expect((yield* client.runs({ task: null }).pipe(Effect.orDie)).length).toBe(3);
+        expect((yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).length).toBe(3);
         yield* stopHost(world.state);
       }),
     [],
