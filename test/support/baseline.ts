@@ -3176,44 +3176,34 @@ for (const name of ["gitlab", "github"] as const) {
     ),
   );
 
-  scenario(
-    `a ${name} review refuses a leaking public summary and brings back the menu with the reason`,
-    () =>
-      runEffect(
-        Effect.gen(function* () {
-          const { bin, forge } = yield* reviewing();
-          const review = {
-            entry: shipped("review"),
-            runId: `r-review-${name}-leaking-summary`,
-            input: { target },
-          };
-          yield* rig.queueOutputs([
-            {
-              ...SYNTHESIS,
-              verdict: "clean",
-              summary: "This Run found no product issue.",
-              public_summary: "Check with collie verify before merging.",
-              findings: [],
-            },
-          ]);
-          yield* parked({ ...review, decision: "post-1" });
-          const rows = yield* answeredThen({
-            ...review,
-            decision: "post-1",
-            value: "Post and approve 1234567",
-            until: "post-2",
-          });
-          expect(
-            Option.getOrUndefined(Arr.findFirst(rows, (row) => row.decision === "post-2"))?.prompt,
-          ).toContain('"collie verify"');
-          expect(optionsOf(rows, "post-2")).toContain("Post and approve 1234567");
-          const model = yield* forge.model();
-          expect(model.notes ?? {}).toEqual({});
-          expect(model.approved ?? []).toEqual([]);
-          yield* answered({ ...review, decision: "post-2", value: "Don't post" });
-          yield* bin.restore();
-        }),
-      ),
+  scenario(`a ${name} review rewords a leaking public summary before it asks what next`, () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { bin, forge } = yield* reviewing();
+        const review = {
+          entry: shipped("review"),
+          runId: `r-review-${name}-leaking-summary`,
+          input: { target },
+        };
+        const leaking = {
+          ...SYNTHESIS,
+          verdict: "clean",
+          summary: "This Run found no product issue.",
+          public_summary: "Check with collie verify before merging.",
+          findings: [],
+        };
+        yield* rig.queueOutputs([
+          leaking,
+          { ...leaking, public_summary: "No product issue was found." },
+        ]);
+        yield* parked({ ...review, decision: "post-1" });
+        expect(Arr.some(yield* prompts(), Str.includes('"collie verify"'))).toBe(true);
+        const model = yield* forge.model();
+        expect(model.notes ?? {}).toEqual({});
+        yield* answered({ ...review, decision: "post-1", value: "Don't post" });
+        yield* bin.restore();
+      }),
+    ),
   );
 }
 

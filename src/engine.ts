@@ -2477,6 +2477,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
    * An \`mr:\` target's forge as a prompt says it — its name and noun, and the commands that
    * read the change and its description and check it out — or null for any other target.
    */
+  /** The repository whose merge requests may name Collie. */
+  export const COLLIE_REPOSITORY: string;
   export function mrForgeFacts(target: string): {
     readonly forge: string;
     readonly noun: string;
@@ -2541,6 +2543,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     }>;
   }, unknown, never, never>;
   export const SynthesisSchema: Schema.Codec<SynthesisReport, unknown, never, never>;
+  /** SynthesisSchema that refuses public text a merge request note would refuse, so the reviewer rewords it. */
+  export const PublicSynthesisSchema: Schema.Codec<SynthesisReport, unknown, never, never>;
   export const FixOutputSchema: Schema.Codec<FixReport & Outgoing, unknown, never, never>;
   export const MrOutputSchema: Schema.Codec<
     { readonly pushed: boolean; readonly mr_url?: string | null; readonly note?: string },

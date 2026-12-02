@@ -1692,7 +1692,9 @@ for a Run whose `Place.features` say `before_review`.
 write. Hand one to `agentWork` and what comes back is its own type — the same contract the
 shipped steps are held to, not a copy of it.
 
-`SynthesisSchema` accepts an optional `public_summary` for the MR's audience. A finding's
+`PublicSynthesisSchema` is `SynthesisSchema` that refuses, at submit, public text a merge
+request note would refuse, so the reviewer rewords it while it can; the shipped review uses
+it for a merge request outside `COLLIE_REPOSITORY`. `SynthesisSchema` accepts an optional `public_summary` for the MR's audience. A finding's
 optional `internal: true` marks a concern about Collie's own process. `renderReview`
 retains the complete review and fixed history for `review.md`; `renderPublicReview` uses
 the public summary and non-internal live findings, in severity order. With no public findings, it says there is
