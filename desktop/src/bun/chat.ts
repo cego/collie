@@ -223,6 +223,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   readonly setStandingDirection: FlockChat["setStandingDirection"];
   readonly inSync: FlockChat["inSync"];
   readonly searchArtefacts?: FlockChat["searchArtefacts"];
+  readonly artefactRunOwner?: FlockChat["artefactRunOwner"];
   readonly helle?: FlockChat["helle"];
   readonly choice: () => Effect.Effect<
     | { readonly ok: true; readonly choice: Resolved }
@@ -278,6 +279,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     setStandingDirection: opts.setStandingDirection,
     inSync: opts.inSync,
     searchArtefacts: opts.searchArtefacts,
+    artefactRunOwner: opts.artefactRunOwner,
     helle: opts.helle,
     chatHarness: opts.chatHarness,
     chatChoices: Effect.suspend(() =>

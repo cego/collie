@@ -3106,7 +3106,7 @@ test("after an upgrade a start joins the older Run given its merge request as it
       );
       const sql = yield* SqlClient.SqlClient;
       yield* sql`DELETE FROM collie_run_mrs`;
-      yield* sql`DELETE FROM collie_migrations WHERE migration_id = 34`;
+      yield* sql`DELETE FROM collie_migrations WHERE migration_id >= 34`;
       yield* migrate(undefined);
 
       const fresh = yield* hosted(

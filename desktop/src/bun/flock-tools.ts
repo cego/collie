@@ -39,7 +39,7 @@ import {
   searchesArtefacts,
   TAKES,
 } from "../../../src/toolkit";
-import { artefactOwner, FlockArtefacts } from "../../../src/artefact-search";
+import { FlockArtefacts } from "../../../src/artefact-search";
 import type { FlockSearch } from "../../../src/artefact-search";
 import type { Staged } from "../shared/attachments";
 import { runsAsOffered } from "../shared/chat-choices";
@@ -114,6 +114,9 @@ export interface FlockChat {
   readonly setStandingDirection: (text: string) => Effect.Effect<string | null>;
   readonly inSync: (sync: string | undefined) => Effect.Effect<string>;
   readonly searchArtefacts?: (asked: FlockSearch) => Effect.Effect<FlockArtefacts, ActionFailed>;
+  readonly artefactRunOwner?: (
+    named: string,
+  ) => Effect.Effect<{ readonly machine: string; readonly run: string }, ActionFailed>;
   readonly helle?: Effect.Effect<HelleCredentials | null, string>;
   readonly chatHarness: () => {
     readonly harness: string;
@@ -456,10 +459,9 @@ const runOwners = (known: Boards, named: string) => {
 };
 
 const placeArtefact = (flock: FlockChat, known: Boards, named: string) =>
-  flock.searchArtefacts === undefined
+  flock.artefactRunOwner === undefined
     ? runOwners(known, named).pipe(Effect.map((owners) => place(named, owners, "Run")))
-    : flock.searchArtefacts({ run: named, limit: 1 }).pipe(
-        Effect.flatMap((page) => artefactOwner(page, named)),
+    : flock.artefactRunOwner(named).pipe(
         Effect.map(({ machine: name, run }) => {
           const machine = Arr.findFirst(flock.machines(), (one) => one.name === name);
           return Option.isSome(machine)

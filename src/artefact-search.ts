@@ -69,37 +69,6 @@ export const FlockArtefacts = Schema.Struct({
 });
 export type FlockArtefacts = typeof FlockArtefacts.Type;
 
-export const artefactOwner = (page: FlockArtefacts, named: string) => {
-  const owner = Arr.findFirst(page.machines, (one) => one.state === "searched" && one.runs > 0);
-  if (Option.isNone(owner)) {
-    return Effect.fail(
-      new HostRefused({
-        reason: `Run ${named} was not found; ${Arr.join(
-          Arr.flatMap(page.machines, (one) =>
-            one.reason === null ? [] : [`${one.machine}: ${one.reason}`],
-          ),
-          "; ",
-        )}`,
-      }),
-    );
-  }
-  if (
-    !Str.includes(":")(named) &&
-    !page.complete &&
-    Arr.some(page.machines, (one) => one.state !== "searched")
-  ) {
-    return Effect.fail(
-      new HostRefused({
-        reason: `Other Machines could not be checked; name the Run as ${owner.value.installation}:${named}`,
-      }),
-    );
-  }
-  return Effect.succeed({
-    machine: owner.value.machine,
-    run: Str.slice(Option.getOrElse(Str.indexOf(":")(named), () => -1) + 1)(named),
-  });
-};
-
 const Cursor = Schema.Record(Schema.String, Schema.Union([ArtefactKey, Schema.Literal("done")]));
 const CursorText = Schema.fromJsonString(Cursor);
 const readCursor = (cursor: string | undefined) =>
@@ -109,15 +78,13 @@ const readCursor = (cursor: string | undefined) =>
     Effect.mapError(() => new HostRefused({ reason: "That search cursor is not one Collie gave" })),
   );
 
-// WARNING: pages compare newest detected first, then by installation, Run and id, which the cursor relies on.
+// WARNING: a stable sort keeps each installation's own page order, which the cursor relies on.
 const before = (
   a: { readonly installation: string; readonly item: Artefact },
   b: { readonly installation: string; readonly item: Artefact },
 ) =>
   Str.localeCompare(a.item.detectedAt)(b.item.detectedAt) ||
-  Str.localeCompare(b.installation)(a.installation) ||
-  Str.localeCompare(b.item.run)(a.item.run) ||
-  Str.localeCompare(b.item.id)(a.item.id);
+  Str.localeCompare(b.installation)(a.installation);
 
 const bounded = <A, R>(effect: Effect.Effect<A, Away, R>) =>
   effect.pipe(
@@ -128,88 +95,114 @@ const bounded = <A, R>(effect: Effect.Effect<A, Away, R>) =>
     }),
   );
 
+const reachAll = <R>(sources: ReadonlyArray<SearchSource<R>>) =>
+  Effect.gen(function* () {
+    const reached = yield* Effect.forEach(
+      sources,
+      (source) =>
+        source.reach.pipe(
+          bounded,
+          Effect.result,
+          Effect.map((result) => ({ machine: source.machine, result })),
+        ),
+      { concurrency: 4 },
+    );
+    const machines: Array<MachineSearched> = [];
+    const doors: Array<{ readonly machine: string; readonly door: SearchDoor }> = [];
+    for (const { machine, result } of reached) {
+      if (result._tag === "Failure") {
+        machines.push({
+          installation: null,
+          machine,
+          state: result.failure.state,
+          reason: result.failure.reason,
+          runs: 0,
+          indexed: 0,
+        });
+        continue;
+      }
+      if (Arr.some(doors, (one) => one.door.installation === result.success.installation)) {
+        continue;
+      }
+      doors.push({ machine, door: result.success });
+    }
+    return { machines, doors };
+  });
+
+const named = (
+  doors: ReadonlyArray<{ readonly machine: string; readonly door: SearchDoor }>,
+  asked: string | undefined,
+) => {
+  const separator = asked === undefined ? -1 : Option.getOrElse(Str.indexOf(":")(asked), () => -1);
+  const qualifier = separator < 0 ? undefined : Str.slice(0, separator)(asked!);
+  return {
+    qualified: qualifier !== undefined,
+    run: separator < 0 ? asked : Str.slice(separator + 1)(asked!),
+    doors:
+      qualifier === undefined
+        ? doors
+        : Arr.filter(
+            doors,
+            (one) => one.door.installation === qualifier || one.machine === qualifier,
+          ),
+  };
+};
+
+export const runOwner = Effect.fn("ArtefactSearch.owner")(function* <R>(
+  sources: ReadonlyArray<SearchSource<R>>,
+  asked: string,
+) {
+  const { machines, doors } = yield* reachAll(sources);
+  const { qualified, run, doors: searched } = named(doors, asked);
+  const located = yield* Effect.forEach(
+    searched,
+    (one) =>
+      bounded(one.door.has(run!)).pipe(
+        Effect.result,
+        Effect.map((result) => ({ ...one, result })),
+      ),
+    { concurrency: 4 },
+  );
+  const unread = [
+    ...Arr.flatMap(machines, (one) =>
+      one.reason === null ? [] : [`${one.machine}: ${one.reason}`],
+    ),
+    ...Arr.flatMap(located, (one) =>
+      one.result._tag === "Failure" ? [`${one.machine}: ${one.result.failure.reason}`] : [],
+    ),
+  ];
+  const holding = Arr.filter(located, (one) => one.result._tag === "Success" && one.result.success);
+  if (holding.length > 1) {
+    return yield* new AmbiguousRun({
+      run: run!,
+      candidates: Arr.map(holding, (one) => ({
+        installation: one.door.installation,
+        machine: one.machine,
+      })),
+    });
+  }
+  const [owner] = holding;
+  if (owner === undefined) {
+    return yield* new HostRefused({
+      reason: `Run ${asked} was not found; ${Arr.join(unread, "; ")}`,
+    });
+  }
+  if (!qualified && unread.length > 0) {
+    return yield* new HostRefused({
+      reason: `Other Machines could not be checked; name the Run as ${owner.door.installation}:${asked}`,
+    });
+  }
+  return { machine: owner.machine, run: run! };
+});
+
 export const searchFlock = Effect.fn("ArtefactSearch.flock")(function* <R>(
   sources: ReadonlyArray<SearchSource<R>>,
   asked: FlockSearch,
 ) {
   const cursor = { ...(yield* readCursor(asked.cursor)) };
   const limit = Math.min(Math.max(asked.limit ?? 50, 1), 200);
-  const reached = yield* Effect.forEach(
-    sources,
-    (source) =>
-      source.reach.pipe(
-        bounded,
-        Effect.result,
-        Effect.map((result) => ({ machine: source.machine, result })),
-      ),
-    { concurrency: 4 },
-  );
-  const machines: Array<MachineSearched> = [];
-  const doors: Array<{ readonly machine: string; readonly door: SearchDoor }> = [];
-  for (const { machine, result } of reached) {
-    if (result._tag === "Failure") {
-      machines.push({
-        installation: null,
-        machine,
-        state: result.failure.state,
-        reason: result.failure.reason,
-        runs: 0,
-        indexed: 0,
-      });
-      continue;
-    }
-    if (Arr.some(doors, (one) => one.door.installation === result.success.installation)) {
-      continue;
-    }
-    doors.push({ machine, door: result.success });
-  }
-  const separator =
-    asked.run === undefined ? -1 : Option.getOrElse(Str.indexOf(":")(asked.run), () => -1);
-  const qualifier = separator < 0 ? undefined : Str.slice(0, separator)(asked.run!);
-  const run = separator < 0 ? asked.run : Str.slice(separator + 1)(asked.run!);
-  let searched = doors;
-  if (qualifier !== undefined) {
-    searched = Arr.filter(
-      doors,
-      (one) => one.door.installation === qualifier || one.machine === qualifier,
-    );
-  } else if (run !== undefined) {
-    const located = yield* Effect.forEach(
-      doors,
-      (one) =>
-        bounded(one.door.has(run)).pipe(
-          Effect.result,
-          Effect.map((result) => ({ ...one, result })),
-        ),
-      { concurrency: 4 },
-    );
-    for (const one of located) {
-      if (one.result._tag === "Failure") {
-        machines.push({
-          installation: one.door.installation,
-          machine: one.machine,
-          state: one.result.failure.state,
-          reason: one.result.failure.reason,
-          runs: 0,
-          indexed: 0,
-        });
-      }
-    }
-    const holding = Arr.filter(
-      located,
-      (one) => one.result._tag === "Success" && one.result.success,
-    );
-    if (holding.length > 1) {
-      return yield* new AmbiguousRun({
-        run,
-        candidates: Arr.map(holding, (one) => ({
-          installation: one.door.installation,
-          machine: one.machine,
-        })),
-      });
-    }
-    searched = holding;
-  }
+  const { machines, doors } = yield* reachAll(sources);
+  const { qualified, run, doors: searched } = named(doors, asked.run);
   const query = Str.trim(asked.query ?? "");
   const pages = yield* Effect.forEach(
     searched,
@@ -224,6 +217,7 @@ export const searchFlock = Effect.fn("ArtefactSearch.flock")(function* <R>(
           unseen: asked.unseen === true ? true : undefined,
           after: after === "done" ? undefined : after,
           limit,
+          written: true,
         })
         .pipe(
           bounded,
@@ -263,6 +257,21 @@ export const searchFlock = Effect.fn("ArtefactSearch.flock")(function* <R>(
         })),
       );
     }
+  }
+  const holding = Arr.filter(
+    pages,
+    (page) =>
+      page.result._tag === "Success" &&
+      (page.result.success.items.length > 0 || page.result.success.coverage.runs > 0),
+  );
+  if (run !== undefined && !qualified && holding.length > 1) {
+    return yield* new AmbiguousRun({
+      run,
+      candidates: Arr.map(holding, (one) => ({
+        installation: one.door.installation,
+        machine: one.machine,
+      })),
+    });
   }
   const taken = Arr.take(merged.sort(before), limit);
   for (const page of pages) {

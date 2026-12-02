@@ -3689,13 +3689,13 @@ collie artefacts --query notes --cursor <next>
 collie run artefact show <installation>:<run> <id>
 ```
 
-`--query` matches titles, descriptions, URLs, and source paths, without reading file
-contents. `--run`, `--kind`, `--role`, and `--unseen` narrow the results. Each JSON page
+`--query` matches words in titles, descriptions, URLs, and source paths, the last of which
+may be a word's start, without reading file contents. `--run`, `--kind`, `--role`, and `--unseen` narrow the results. Each JSON page
 has `items`, `next` (null at the end), per-Machine `machines` coverage, and `complete`.
 Keep the filters unchanged when using `next` as `--cursor`. Pages contain at most 200
 entries and keep a stable order while the catalogue is unchanged.
 
-Partial coverage names offline Machines, unsupported hosts, and Runs still being indexed.
+Partial coverage names offline Machines, unsupported hosts, and Runs an older host is still indexing.
 An empty partial page does not prove that no material exists. An ambiguous bare Run id
 is refused with candidates. Qualify it by installation id or Machine name when reading,
 refreshing, registering, or marking an entry. Installation ids survive Machine renaming.

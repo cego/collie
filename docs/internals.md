@@ -2940,12 +2940,28 @@ None ships, so production registrations stay `untracked`.
 See [the material guide](artefacts.md#evidence-by-layer) for the checks at each layer and
 the native operator observations that remain pending.
 
-`artefactSearch` reads cached catalogue metadata with keyset pagination, ordered by
-detection date descending, then Run and id. Coverage counts every retained Run in the
-host's registry, independently of current Task cards. Historical indexing runs outside
-board builds, in side jobs and coalesced search-triggered rounds. A round visits at most
-four unindexed Runs, rotating past unfinished ones, with a five-second attempt per Run.
-Discovery processes at most eight source entries per Run per attempt. Its SQLite cursor
+`artefactSearch` reads cached catalogue metadata newest detected first, a page at a time.
+Triggers on `collie_artefacts` keep `collie_artefact_words`, an SQLite FTS5 table, in step
+with every write. Each artefact's row there holds its words and facet tokens for its Run, kind,
+role and whether it is unseen, and its rowid is a slot in `collie_artefact_slots`: the
+detection time in milliseconds times 2^20, plus a counter for artefacts detected in the same
+millisecond, which come newest written first. Every search that asks for that order with
+`written`, as `searchFlock` does, is one FTS5 match walked down that rowid and stopped at the
+page's end, so it visits only the catalogue
+rows it answers with and never the board or the Run list. A History Run's material is found
+like a Live one's. A query is one phrase whose last word may be a prefix. The cursor's
+artefact is found by its slot; if it was detected again or removed since, the next page
+starts again at the top of its old millisecond, so it may repeat that millisecond's matches
+but skips none. A caller from before the index sends no `written`, and gets its old order and
+cursor: ties in a millisecond by Run and id. Its walk stops at the page's last millisecond,
+and only that millisecond's ties are sorted before any catalogue row is read. A host's coverage is zero unless the search names a Run, when it is one if the
+host holds that Run, found by its key in `collie_runs` without reading its record; clients from
+before this index route reads and changes by that coverage. Each Machine searches its own index,
+and a bare id held on two Machines is refused as ambiguous, whether or not both match. A read or a change finds the Run's owner apart from search, with `runOwner`,
+which asks each Machine whether it holds that Run: the CLI asks its host for the Run's view,
+and Desktop for the Run's progress.
+Discovery fills the catalogue in the side jobs' pass over Live Runs and on a catalogue read
+or refresh. Discovery processes at most eight source entries per Run per attempt. Its SQLite cursor
 advances after processing a source, so interruption retries that source after restart.
 Receipts, ids, and provenance remain in the existing catalogue.
 Cold catalogue reads return cached metadata immediately and schedule discovery through the existing bounded refresh jobs.
