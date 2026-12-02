@@ -3,6 +3,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import {
+  Agents,
   FindingSchema,
   Children,
   Host,
@@ -20,7 +21,7 @@ import {
   step,
 } from "collie";
 import type { VerifySpec } from "collie";
-import { Effect, Schema } from "effect";
+import { Effect, FileSystem, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
 import markdown from "./plan.md" with { type: "text" };
 import { connection } from "./connections.ts";
@@ -67,6 +68,11 @@ const Spec = Schema.Struct({
     }),
   ),
   decided: Decided,
+});
+
+const Named = Schema.Struct({
+  slug: Schema.optionalKey(Schema.String),
+  outcome: Schema.optionalKey(Schema.String),
 });
 
 const Revised = Schema.Struct({
@@ -216,6 +222,7 @@ export default defineWorkflow({
     Effect.gen(function* () {
       const host = yield* Host;
       const children = yield* Children;
+      const agents = yield* Agents;
       const run = yield* Run;
       const place = yield* host.place(run.id);
       const nobodyAsked = asked.then === "implement";
@@ -243,9 +250,9 @@ export default defineWorkflow({
             ),
           ),
         });
-      const planner = { agent: PLANNER, role: "planner" };
+      const planner = { agent: PLANNER, role: "planner", repairs: "until-no-progress" } as const;
 
-      const named = yield* spec(
+      const specced = yield* spec(
         agentWork({
           ...planner,
           operation: "spec",
@@ -255,6 +262,20 @@ export default defineWorkflow({
           output: Spec,
         }),
       );
+      // WARNING: a plan started before grill was removed named its work in grill's Output.
+      const grilled =
+        place.features?.slices === true
+          ? null
+          : yield* Activity.make({
+              name: "grilled",
+              success: Schema.NullOr(Named),
+              execute: FileSystem.FileSystem.pipe(
+                Effect.flatMap((fs) => fs.readFileString(agents.outputFor(run.id, "grill"))),
+                Effect.flatMap(Schema.decodeUnknownEffect(Schema.fromJsonString(Named))),
+                Effect.orElseSucceed(() => null),
+              ),
+            });
+      const named = { ...specced, ...grilled };
       const written = yield* tickets(
         Effect.gen(function* () {
           const done = yield* agentWork({
@@ -344,6 +365,11 @@ export default defineWorkflow({
           });
           yield* children.result(child);
           return `${written.issues_dir}: ${chosen} as ${child.runId}`;
+        }
+
+        // WARNING: an answer no longer offered, such as a journaled Second opinion, starts nothing.
+        if (chosen !== OFFLOAD && chosen !== REFINE) {
+          continue;
         }
 
         if (chosen === OFFLOAD) {
