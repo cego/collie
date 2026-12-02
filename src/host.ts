@@ -2489,27 +2489,21 @@ export const frontDoorHandlers = (
       );
       const published = yield* publishBoard({
         head,
-        boards: boards.pipe(
-          Stream.mapEffect(({ covers, board }) =>
-            Effect.map(
-              Effect.forEach(board.tasks, (view) => fullOf(view, lastLinesOf)),
-              (tasks) => ({ covers, board: { ...board, tasks } }),
-            ),
-          ),
-        ),
+        boards,
         noted: shared.noted,
         bound: BOARD_OUTBOX_BYTES,
+        prepare: (board) =>
+          Effect.map(
+            Effect.forEach(board.tasks, (view) => fullOf(view, lastLinesOf)),
+            (tasks) => ({ ...board, tasks }),
+          ),
       });
       const faces = yield* publishBoard({
         head,
-        boards: boards.pipe(
-          Stream.map(({ covers, board }) => ({
-            covers,
-            board: { ...board, tasks: Arr.map(board.tasks, faceOf) },
-          })),
-        ),
+        boards,
         noted: shared.noted,
         bound: BOARD_OUTBOX_BYTES,
+        prepare: (board) => Effect.succeed({ ...board, tasks: Arr.map(board.tasks, faceOf) }),
       });
       const usage = yield* Usage;
       const harnesses = yield* HarnessCatalogues;

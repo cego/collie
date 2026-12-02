@@ -22,7 +22,8 @@ use answers::{Answering, Sitting, answer_key, open_questions};
 use cards::CardAction;
 use clicks::{BoardState, Gesture, Landed};
 use collie_desktop_protocol::generated::{
-    CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, OffersSuccessItem, Proposal, Question, WorkflowsSuccessItem,
+    CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, OffersSuccessItem,
+    Proposal, Question, WorkflowsSuccessItem,
 };
 use questionnaire::{Does, Event, Questionnaire};
 use rune::TextEdit;
@@ -144,6 +145,9 @@ pub enum Dialog {
     Check {
         card: String,
         detail: Option<CardDetailSuccessCheck>,
+        /// The read its detail is awaited from, and the card's check that read was for.
+        read: u64,
+        read_for: Option<collie_desktop_protocol::generated::Check>,
     },
     NewProject {
         edit: TextEdit,
@@ -195,6 +199,8 @@ pub struct Board {
     sends: u64,
     /// Each read of a queued Task's Workflows, so a late one lands only where it was asked for.
     lookups: u64,
+    /// Each read of a card's Check detail, so a late one lands only in the dialog that asked.
+    check_reads: u64,
     pub dialog: Option<Dialog>,
     /// The card whose actions menu is open, by key.
     pub menu: Option<String>,
@@ -354,6 +360,7 @@ impl App {
         }
         self.board.told = notices;
         self.settle_dialog();
+        self.settle_check();
         // A record closes when its card leaves the Flock.
         if let (Some(_), Some(key)) = (&self.open_run, self.board.opened.clone())
             && self.placed_by(&key).is_none()
@@ -998,13 +1005,6 @@ impl App {
             return;
         };
         let installation = card.installation.to_string();
-        let faced = card
-            .task
-            .check
-            .clone()
-            .flatten()
-            .is_some_and(|check| check.last_lines.is_none());
-        let task = card.task.id.clone();
         let (run, name, as_of, unseen) = (
             card.task.run.clone(),
             card.task.name.clone(),
@@ -1022,10 +1022,10 @@ impl App {
                 self.board.dialog = Some(Dialog::Check {
                     card: key.into(),
                     detail: None,
+                    read: 0,
+                    read_for: None,
                 });
-                if faced {
-                    self.read_check_detail(installation, task);
-                }
+                self.settle_check();
             }
             CardAction::Attach => {
                 self.attach_to(key);
@@ -1132,17 +1132,41 @@ impl App {
         }
     }
 
-    fn read_check_detail(&mut self, installation: String, task: String) {
+    /// An open Check dialog on a card's face reads the card's detail again each time its check moves.
+    fn settle_check(&mut self) {
+        let Some(Dialog::Check { card, read_for, .. }) = &self.board.dialog else {
+            return;
+        };
+        let Some(placed) = self.placed_by(card) else {
+            return;
+        };
+        let check = placed.task.check.clone().flatten();
+        if check
+            .as_ref()
+            .is_none_or(|check| check.last_lines.is_some())
+            || *read_for == check
+        {
+            return;
+        }
+        let (installation, task) = (placed.installation.to_string(), placed.task.id.clone());
+        self.board.check_reads += 1;
+        let asked = self.board.check_reads;
+        if let Some(Dialog::Check { read, read_for, .. }) = &mut self.board.dialog {
+            *read = asked;
+            *read_for = check;
+        }
         let Some(core) = self.core.clone() else {
             return;
         };
         core.request(
             "cardDetail",
             json!({"installation": installation, "task": task}),
-            |app: &mut App, read: Result<Option<CardDetailSuccess>, CallError>| match read {
-                Ok(read) => {
-                    if let Some(Dialog::Check { detail, .. }) = &mut app.board.dialog {
-                        *detail = read.and_then(|read| read.check);
+            move |app: &mut App, got: Result<Option<CardDetailSuccess>, CallError>| match got {
+                Ok(got) => {
+                    if let Some(Dialog::Check { detail, read, .. }) = &mut app.board.dialog
+                        && *read == asked
+                    {
+                        *detail = got.and_then(|got| got.check);
                     }
                 }
                 Err(failed) => app.notify(failed.0, false, None),

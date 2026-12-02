@@ -1,9 +1,11 @@
 use crate::App;
+use crate::calls::CallError;
 use collie_desktop_protocol::generated::{
-    Address, ArtefactCollection, ArtefactsPayload, Narrative, NarrativeState,
+    Address, ArtefactCollection, ArtefactsPayload, CardDetailSuccess, NarrativeState, Task,
 };
 use rune::{El, col, text};
 use rune_kit::{Button, Kit};
+use serde_json::json;
 
 pub fn concise(source: &str) -> String {
     let words = source.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -25,7 +27,57 @@ pub fn concise(source: &str) -> String {
     chars.into_iter().collect::<String>().trim().into()
 }
 
-pub fn report(report: &Narrative, k: &Kit) -> El {
+/// A card's latest report, as its face carries it or as a previous-version host's reports end.
+pub struct CardReport {
+    pub summary: String,
+    pub blocker: Option<String>,
+    pub next_action: Option<String>,
+    pub state: NarrativeState,
+    pub reason: Option<String>,
+    /// Its title where it opens, and its address where the card carries one.
+    pub opens: Option<(String, Option<Address>)>,
+    /// The installation and Run whose material a retry reads.
+    pub retries: Option<(String, String)>,
+}
+
+impl CardReport {
+    pub fn of(task: &Task) -> Option<CardReport> {
+        if let Some(face) = &task.latest_report {
+            return Some(CardReport {
+                summary: face.summary.clone(),
+                blocker: face.blocker.clone(),
+                next_action: face.next_action.clone(),
+                state: face.state.clone(),
+                reason: face.reason.clone(),
+                opens: face.title.clone().map(|title| (title, None)),
+                retries: face
+                    .retries
+                    .as_ref()
+                    .map(|one| (one.installation.clone(), one.run.clone())),
+            });
+        }
+        let report = task.narratives.as_ref()?.last()?;
+        Some(CardReport {
+            summary: report.summary.clone(),
+            blocker: report.blocker.clone(),
+            next_action: report.next_action.clone(),
+            state: report.state.clone(),
+            reason: report.reason.clone(),
+            opens: report
+                .address
+                .clone()
+                .filter(|_| report.state == NarrativeState::Ready)
+                .map(|address| (report.title.clone(), Some(address))),
+            retries: report
+                .origin
+                .as_ref()
+                .map(|origin| (origin.installation.clone(), origin.run.clone())),
+        })
+    }
+}
+
+/// A card's report; one its face carries opens at the address its card's detail reads.
+pub fn report(report: &CardReport, installation: &str, task: &str, k: &Kit) -> El {
     let mut block = col().w_full().gap(6.0);
     if let Some(blocker) = &report.blocker {
         block = block.child(
@@ -45,17 +97,17 @@ pub fn report(report: &Narrative, k: &Kit) -> El {
                 .w_full(),
         );
     }
-    if let Some(address) = report
-        .address
-        .as_ref()
-        .filter(|_| report.state == NarrativeState::Ready)
-    {
-        let address = address.clone();
+    if let Some((title, address)) = &report.opens {
+        let (address, installation, task) =
+            (address.clone(), installation.to_string(), task.to_string());
         block = block.child(
             Button::new("Open report")
-                .on_press(move |app: &mut App| app.open_report(address.clone()))
+                .on_press(move |app: &mut App| match &address {
+                    Some(address) => app.open_report(address.clone()),
+                    None => app.open_latest_report(installation.clone(), task.clone()),
+                })
                 .build(k)
-                .label(format!("Open report: {}", report.title))
+                .label(format!("Open report: {title}"))
                 .key("open-report"),
         );
     } else {
@@ -103,6 +155,29 @@ impl App {
                 if let Err(why) = result {
                     app.warn(format!("Report preparation failed: {why}"));
                 }
+            },
+        );
+    }
+
+    /// Opens the report a card's face points at, at the address its card's detail reads.
+    pub fn open_latest_report(&mut self, installation: String, task: String) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        core.request(
+            "cardDetail",
+            json!({"installation": installation, "task": task}),
+            |app: &mut App, read: Result<Option<CardDetailSuccess>, CallError>| match read {
+                Ok(read) => match read.and_then(|detail| {
+                    detail
+                        .narratives
+                        .last()
+                        .and_then(|report| report.address.clone())
+                }) {
+                    Some(address) => app.open_report(address),
+                    None => app.warn("Its report is no longer there.".into()),
+                },
+                Err(failed) => app.warn(failed.0),
             },
         );
     }

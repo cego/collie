@@ -2084,15 +2084,19 @@ its time.
   side job (`src/side-jobs.ts`), with a 5-minute backstop for what changed outside Collie.
   `bench/board-reads/first.ts` times host start to first Snapshot on a snapshot copy.
 - **A card is its face** (`src/card-face.ts`). The `faces` stream sends each card as
-  its face shows it: the latest narrative report without its address, and a running
-  Check without its log path or last lines. The rest is read when a client opens it:
-  `cardDetail` answers a Task's reports and its Check's log and tail with a revision of
-  them, and `Unchanged` when asked with the revision it holds. `capabilities` says what
-  the host serves, so a client asks it instead of subscribing to the board for the
-  `artefacts` flag. All three are additive under ADR-0038 D5 and leave `PROTOCOL` as it
-  is: `identity` says `faces: true`, Desktop then follows `faces` and asks `cardDetail`
-  as a card's check opens, and `board` still sends a previous-version client every card
-  whole, its Check tail read as it is published.
+  its face shows it: `latestReport` holds only what the card draws of its latest report
+  (summary, blocker, next action, readiness, a title where it opens, where a retry reads),
+  in place of `narratives`, and a running Check comes without its log path or last lines.
+  The rest is read when a client opens it: `cardDetail` answers a Task's reports and its
+  Check's log and tail with a revision of them, and `Unchanged` when asked with the
+  revision it holds. `capabilities` says what the host serves, so a client asks it
+  instead of subscribing to the board for the `artefacts` flag. All three are additive
+  under ADR-0038 D5 and leave `PROTOCOL` as it is: `identity` says `faces: true`, and
+  Desktop then follows `faces`, reads `cardDetail` for a report's address as Open report
+  opens its record, and reads it again each time an open Check dialog's check moves.
+  `board` still sends a previous-version client every card whole; a publication
+  prepares its cards (the whole form reads each Check's tail) only while a reader
+  follows it, so a host with no such client reads no tail.
 - **A Run's record is read from the model** (`src/record.ts`, D3 to D5 of that ADR). It
   reads only the Runs its Task's rows name (`related` in `src/engine.ts`): the Task's, their
   parents and children, Runs they asked for, and the Runs sharing its plan. A `runDetail`

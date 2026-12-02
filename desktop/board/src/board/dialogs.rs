@@ -471,7 +471,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }
-        Dialog::Check { card, detail } => check_output(app, k, card, detail.as_ref(), layer),
+        Dialog::Check { card, detail, .. } => check_output(app, k, card, detail.as_ref(), layer),
         Dialog::Proposal {
             card,
             proposal,
@@ -880,6 +880,7 @@ fn check_output(
                     .wrap()
                     .w_full(),
             );
+            let detail = detail.filter(|detail| detail.name == check.name);
             let tail = check
                 .last_lines
                 .clone()

@@ -172,6 +172,70 @@ fn failed_preparation_keeps_the_blocker_and_legacy_reader_with_an_explicit_retry
     assert!(harness.fake.asked_of("artefactSeen").is_empty());
 }
 
+fn faced(harness: &Harness<App>, face: Value) -> Runtime<App> {
+    let mut card = task(Value::Null);
+    card["latestReport"] = face;
+    let mut app = flock_app(harness);
+    app.apply(serde_json::from_value(json!({"machine":{"installation":"i-pc", "profile":"local", "name":"mk-pc"},
+        "message":{"_tag":"Snapshot", "installation":"i-pc", "build":"0.118.0", "protocol":7, "files":true,
+            "herds":[], "tasks":[card], "seq":1}})).unwrap());
+    runtime(app)
+}
+
+#[test]
+fn a_faces_report_opens_the_record_at_the_address_its_cards_detail_reads() {
+    let harness = Harness::<App>::new();
+    let mut runtime = faced(
+        &harness,
+        json!({"summary":"Healed: escalated.", "blocker":"Login missing",
+            "nextAction":"Restore the login on vm.", "state":"ready", "reason":null, "title":"Socket diagnosis"}),
+    );
+    assert!(said(&runtime, "Login missing"));
+    assert!(said(&runtime, "Restore the login on vm."));
+    let mut at = 100.0;
+    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("cardDetail"),
+        [json!({"installation":"i-pc", "task":"t-parent"})]
+    );
+    assert!(harness.fake.asked_of("runDetail").is_empty());
+    harness.fake.answer(
+        "cardDetail",
+        Ok(json!({"task":"t-parent", "revision":"d1", "narratives":[ready()], "check":null})),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("runDetail"),
+        [json!({"installation":"i-vm", "runId":"r-helper"})]
+    );
+    retained(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("artefactRead"),
+        [
+            json!({"installation":"i-vm", "runId":"r-helper", "id":"a-report", "revision":1, "offset":0})
+        ]
+    );
+}
+
+#[test]
+fn a_faces_failed_report_is_retried_where_it_was_prepared() {
+    let harness = Harness::<App>::new();
+    let mut runtime = faced(
+        &harness,
+        json!({"summary":"Healed: escalated.", "blocker":"Login missing", "nextAction":null,
+            "state":"failed", "reason":"Retained copy denied",
+            "retries":{"installation":"i-vm", "run":"r-helper"}}),
+    );
+    assert!(said(&runtime, "Retained copy denied"));
+    assert!(!said(&runtime, "Open report"));
+    let mut at = 100.0;
+    tap_label(&mut runtime, "Retry report preparation", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("artefacts"),
+        [json!({"installation":"i-vm", "runId":"r-helper", "refresh":true})]
+    );
+}
+
 #[test]
 fn a_failed_read_is_unseen_and_retry_reads_again_without_reopening_the_card() {
     use collie_desktop_board::calls::CallError;

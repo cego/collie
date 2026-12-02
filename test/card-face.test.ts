@@ -84,6 +84,32 @@ test("a changed report moves the detail's revision, not the face's", () =>
     }),
   ));
 
+test("a report change the face does not show leaves its encoded face as it was", () => {
+  const wire = (view: ReturnType<typeof checking>) =>
+    encodeBoardMessage({ _tag: "Upsert", seq: 1, task: faceOf(view) });
+  const before = checking([report(1, "Seeded the catalogue.")]);
+  const after = checking([
+    {
+      ...report(2, "Seeded the catalogue."),
+      key: "seed",
+      reason: "Kept only while a report is not ready.",
+      origin: { installation: "i2", run: "r2", step: "seed" },
+      at: "2026-09-17T08:00:00.000Z",
+    },
+  ]);
+  expect(wire(after)).toBe(wire(before));
+});
+
+test("a report's blocker, readiness and title move the face that shows them", () => {
+  const face = (one: NarrativeReport) => faceOf(checking([one]));
+  const ready = report(1, "Seeded the catalogue.");
+  expect(face({ ...ready, blocker: "The prod catalogue is locked." })).not.toEqual(face(ready));
+  expect(face({ ...ready, title: "Seed" })).not.toEqual(face(ready));
+  expect(face({ ...ready, state: "failed", reason: "The seeder exited 1." })).not.toEqual(
+    face(ready),
+  );
+});
+
 test("a changed report the face shows moves the face", () => {
   const before = checking([report(1, "Seeded the catalogue.")]);
   const after = checking([report(2, "Seeding failed on the prod catalogue.")]);

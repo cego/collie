@@ -112,6 +112,8 @@ pub struct Task {
     pub state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub narratives: Option<Vec<Narrative>>,
+    #[serde(rename = "latestReport", default, skip_serializing_if = "Option::is_none")]
+    pub latest_report: Option<LatestReport>,
     pub steps: Vec<Step>,
     pub sentence: String,
     pub age: String,
@@ -246,6 +248,26 @@ pub struct Origin {
     pub installation: String,
     pub run: String,
     pub step: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LatestReport {
+    pub summary: String,
+    pub blocker: Option<String>,
+    #[serde(rename = "nextAction")]
+    pub next_action: Option<String>,
+    pub state: NarrativeState,
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<Retries>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Retries {
+    pub installation: String,
+    pub run: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

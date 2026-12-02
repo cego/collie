@@ -1,12 +1,32 @@
 import { Effect } from "effect";
 import * as Struct from "effect/Struct";
 import type { Mutable } from "effect/Types";
-import type { CardDetail, RunningCheck, TaskView } from "./board-model";
+import type { CardDetail, ReportFace, RunningCheck, TaskView } from "./board-model";
+import type { NarrativeReport } from "./narrative-model";
 import { stringifyJson } from "./json";
 
 export type Tails = (log: string | null) => Effect.Effect<ReadonlyArray<string>>;
 
 const checkFace = (check: RunningCheck) => Struct.omit(check, ["log", "lastLines"]);
+
+const reportFace = (report: NarrativeReport) => {
+  const ready = report.state === "ready";
+  const face: Mutable<ReportFace> = {
+    summary: report.summary,
+    blocker: report.blocker,
+    nextAction: report.nextAction,
+    state: report.state,
+    reason: ready ? null : report.reason,
+  };
+  if (ready && report.address !== undefined) {
+    face.title = report.title;
+  }
+  if (!ready && report.origin !== undefined) {
+    face.retries = { installation: report.origin.installation, run: report.origin.run };
+  }
+  const returned: ReportFace = face;
+  return returned;
+};
 
 // WARNING: kept by the view's identity, so a board diff still skips a card that was not rebuilt.
 const faces = new WeakMap<TaskView, TaskView>();
@@ -18,13 +38,12 @@ export const faceOf = (view: TaskView) => {
     return known;
   }
   const face: Mutable<TaskView> = {
-    ...view,
+    ...Struct.omit(view, ["narratives"]),
     check: view.check === undefined || view.check === null ? view.check : checkFace(view.check),
   };
-  if (view.narratives !== undefined) {
-    const latest = view.narratives.at(-1);
-    face.narratives =
-      latest === undefined ? [] : [Struct.omit(latest, ["address", "origin", "observedAt"])];
+  const latest = view.narratives?.at(-1);
+  if (latest !== undefined) {
+    face.latestReport = reportFace(latest);
   }
   const returned: TaskView = face;
   faces.set(view, returned);

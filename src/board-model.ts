@@ -414,6 +414,17 @@ export const mrReadiness = (one: TaskMr, mrs: ReadonlyArray<TaskMr>) => {
   );
 };
 
+export const ReportFace = Schema.Struct({
+  summary: Schema.String,
+  blocker: Schema.NullOr(Schema.String),
+  nextAction: Schema.NullOr(Schema.String),
+  state: NarrativeReport.fields.state,
+  reason: Schema.NullOr(Schema.String),
+  title: Schema.optionalKey(Schema.String),
+  retries: Schema.optionalKey(Schema.Struct({ installation: Schema.String, run: Schema.String })),
+});
+export type ReportFace = typeof ReportFace.Type;
+
 export const TaskView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -421,6 +432,8 @@ export const TaskView = Schema.Struct({
   herd: Schema.optionalKey(Schema.String),
   state: TaskState,
   narratives: Schema.optionalKey(Schema.Array(NarrativeReport)),
+  // WARNING: a card's face carries its latest report here, and no `narratives`.
+  latestReport: Schema.optionalKey(ReportFace),
   steps: Schema.Array(BoardStep),
   sentence: Schema.String,
   age: Schema.String,
