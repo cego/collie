@@ -268,7 +268,7 @@ import {
 } from "./attachments";
 import type { Attached } from "./attachments";
 import { shareBoard } from "./board-stream";
-import { Wired, publishBoard } from "./publication";
+import { Wired, joinedObjects, keptByRevision, publishBoard } from "./publication";
 import { recordDisposition, refRuns, qualifiedRuns } from "./disposition";
 import { markSeenSince, readSeen, recordSeen } from "./seen";
 import { readReplies } from "./replies";
@@ -678,8 +678,19 @@ const BOARD_OUTBOX_BYTES = 4 * 1024 * 1024;
 const ServedFrontDoorRpcs = FrontDoorRpcs.omit("board").add(
   Rpc.make("board", { success: Wired, stream: true }),
 );
+const ServedHostRpcs = HostRpcs.omit("runPage", "shown").add(
+  Rpc.make("runPage", { payload: RunPageAsked, success: Wired }),
+  Rpc.make("shown", { payload: { runId: Schema.String }, success: Wired }),
+);
 const AllRpcs = HostRpcs.merge(FrontDoorRpcs);
-const ServedRpcs = HostRpcs.merge(ServedFrontDoorRpcs);
+const ServedRpcs = ServedHostRpcs.merge(ServedFrontDoorRpcs);
+const REPLIES_KEPT = 64;
+const ShownFresh = Schema.Struct(Struct.omit(RunShown.fields, ["view", "children"]));
+const ShownKept = Schema.Struct({ view: RunView, children: Schema.Array(RunView) });
+const encodeShownFresh = Schemaflow(
+  Schema.encodeResult(Schema.fromJsonString(ShownFresh)),
+  Result.getOrThrow,
+);
 
 // WARNING: Streams are timed to their first value: they are meant to stay open.
 export class SlowRpcs extends RpcMiddleware.Service<SlowRpcs>()("collie/SlowRpcs") {}
@@ -926,7 +937,7 @@ const handlers = (
   declared: Declared,
   peers: Peers,
 ) =>
-  HostRpcs.toLayer(
+  ServedHostRpcs.toLayer(
     Effect.gen(function* () {
       const registry = yield* Registry;
       const bun = yield* Effect.context<PlatformServices | Records>();
@@ -952,7 +963,19 @@ const handlers = (
           }),
           Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
         );
-      return HostRpcs.of({
+      const pages = keptByRevision(RunPageAnswer, REPLIES_KEPT);
+      const shownKept = keptByRevision(ShownKept, REPLIES_KEPT);
+      const builds = new WeakMap<Stream.Success<SharedBoard["Service"]["boards"]>, number>();
+      const buildOf = (built: Stream.Success<SharedBoard["Service"]["boards"]>) => {
+        const known = builds.get(built);
+        if (known !== undefined) {
+          return known;
+        }
+        builds.set(built, ++buildsSeen);
+        return buildsSeen;
+      };
+      let buildsSeen = 0;
+      return ServedHostRpcs.of({
         linkNotice: ({ notice, request }, { client }) =>
           Effect.gen(function* () {
             const actor = stampIn(declared, client);
@@ -1210,67 +1233,93 @@ const handlers = (
         runPage: (asked) =>
           Effect.gen(function* () {
             const built = yield* Stream.runHead(boards);
-            const live = Option.match(built, { onNone: () => [], onSome: (one) => one.runs });
-            const cards = Option.match(built, { onNone: () => [], onSome: (one) => one.views });
-            const marked = (facts: RunFacts) => ({
-              facts,
-              revision: model?.inputsAt([facts.id]) ?? 0,
-            });
-            const inTask = (facts: RunFacts) => asked.task === null || facts.task === asked.task;
-            // WARNING: With no Run model nothing says what moved, so every Run is marked as moved.
-            const filters = {
-              ...asked,
-              since: model === undefined ? null : asked.since,
-              limit: asked.limit ?? MAX_LIMIT,
-            };
-            const { page, omitted } = pagesHistory(asked)
-              ? yield* historyPage(filters, (view) => marked(factsOfView(dir, view)))
-              : pageOf(Arr.map(Arr.filter(live, inTask), marked), filters);
-            const ids = [
-              ...Arr.map(live, (run) => run.id),
-              ...Arr.map(page, ({ facts }) => facts.id),
-            ];
-            const cardOf = (run: string) =>
-              Option.getOrUndefined(Arr.findFirst(cards, (card) => card.runs.includes(run)));
             // WARNING: a listing asks git nothing; it reads the git syncer's rows.
             const branches = yield* Branches.use((rows) => rows.all).pipe(
               Effect.provideContext(bun),
             );
-            const runs = Arr.map(page, ({ facts }) =>
-              summaryOf(
-                facts,
-                cardOf(facts.id),
-                facts.branch === null
-                  ? null
-                  : (branches.get(branchKey(facts.cwd, facts.branch))?.head ?? null),
-              ),
+            const revision =
+              model === undefined
+                ? null
+                : `${model.latest()}:${Option.match(built, { onNone: () => 0, onSome: buildOf })}:${Arr.join(
+                    Arr.map([...branches], ([key, row]) => `${key}=${row.head}`),
+                    "\n",
+                  )}`;
+            return yield* pages(
+              stringifyJson(asked),
+              revision,
+              Effect.gen(function* () {
+                const live = Option.match(built, { onNone: () => [], onSome: (one) => one.runs });
+                const cards = Option.match(built, { onNone: () => [], onSome: (one) => one.views });
+                const marked = (facts: RunFacts) => ({
+                  facts,
+                  revision: model?.inputsAt([facts.id]) ?? 0,
+                });
+                const inTask = (facts: RunFacts) =>
+                  asked.task === null || facts.task === asked.task;
+                // WARNING: With no Run model nothing says what moved, so every Run is marked as moved.
+                const filters = {
+                  ...asked,
+                  since: model === undefined ? null : asked.since,
+                  limit: asked.limit ?? MAX_LIMIT,
+                };
+                const { page, omitted } = pagesHistory(asked)
+                  ? yield* historyPage(filters, (view) => marked(factsOfView(dir, view)))
+                  : pageOf(Arr.map(Arr.filter(live, inTask), marked), filters);
+                const ids = [
+                  ...Arr.map(live, (run) => run.id),
+                  ...Arr.map(page, ({ facts }) => facts.id),
+                ];
+                const cardOf = (run: string) =>
+                  Option.getOrUndefined(Arr.findFirst(cards, (card) => card.runs.includes(run)));
+                const runs = Arr.map(page, ({ facts }) =>
+                  summaryOf(
+                    facts,
+                    cardOf(facts.id),
+                    facts.branch === null
+                      ? null
+                      : (branches.get(branchKey(facts.cwd, facts.branch))?.head ?? null),
+                  ),
+                );
+                const views = asked.full
+                  ? yield* Effect.map(
+                      registry.scoped({
+                        _tag: "runs",
+                        runs: Arr.map(page, ({ facts }) => facts.id),
+                      }),
+                      (read) => {
+                        const byId = new Map(Arr.map(read, (view) => [view.runId, view]));
+                        return Arr.flatMap(page, ({ facts }) => {
+                          const view = byId.get(facts.id);
+                          return view === undefined ? [] : [view];
+                        });
+                      },
+                    )
+                  : null;
+                return { epoch, cursor: model?.inputsAt(ids) ?? 0, runs, views, omitted };
+              }),
             );
-            const views = asked.full
-              ? yield* Effect.map(
-                  registry.scoped({ _tag: "runs", runs: Arr.map(page, ({ facts }) => facts.id) }),
-                  (read) => {
-                    const byId = new Map(Arr.map(read, (view) => [view.runId, view]));
-                    return Arr.flatMap(page, ({ facts }) => {
-                      const view = byId.get(facts.id);
-                      return view === undefined ? [] : [view];
-                    });
-                  },
-                )
-              : null;
-            return { epoch, cursor: model?.inputsAt(ids) ?? 0, runs, views, omitted };
           }),
         watch: ({ runId }) => registry.watch(runId),
         recover: () => registry.recover,
         shown: ({ runId }) =>
           Effect.gen(function* () {
+            const revision = model === undefined ? null : String(model.latest());
             const view = yield* registry.view(runId);
             if (view === null) {
-              return null;
+              const none: Wired = { wire: "null" };
+              return none;
             }
             const related = yield* registry.scoped({ _tag: "related", run: runId });
             const hosted = yield* Effect.context<HostServices>();
-            return {
-              view,
+            const kept = yield* shownKept(
+              runId,
+              revision,
+              Effect.succeed({
+                view,
+                children: Arr.filter(related, (one) => one.parent === runId),
+              }),
+            );
+            const fresh = encodeShownFresh({
               branchProgress: yield* branchMovement({
                 cwd: view.cwd,
                 dir: runDir(dir, runId),
@@ -1281,7 +1330,6 @@ const handlers = (
               disposition: latest(
                 yield* readDispositions(runDir(dir, runId)).pipe(Effect.orElseSucceed(() => [])),
               ),
-              children: Arr.filter(related, (one) => one.parent === runId),
               startedBy: startedBy(
                 yield* readAudit(runDir(dir, runId)).pipe(Effect.orElseSucceed(() => [])),
                 { id: runId, parent: view.parent },
@@ -1312,7 +1360,9 @@ const handlers = (
                       },
                       runId,
                     ).pipe(Effect.orElseSucceed(() => null)),
-            };
+            });
+            const shown: Wired = { wire: joinedObjects(fresh, kept.wire) };
+            return shown;
           }).pipe(Effect.provideContext(bun)),
         invite: (asked) =>
           peers.invite({ installation: asked.for, name: asked.name, address: asked.address }),

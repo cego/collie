@@ -1,6 +1,16 @@
 import * as Arr from "effect/Array";
-import { Deferred, Effect, Exit, Result, Schema, Stream, SubscriptionRef } from "effect";
+import {
+  Deferred,
+  Effect,
+  Exit,
+  Result,
+  Schema,
+  Stream,
+  String as Str,
+  SubscriptionRef,
+} from "effect";
 import { BoardMessage } from "./board-model";
+import { Foreground } from "./foreground";
 import { boardDiff } from "./board-stream";
 import type { Board, BoardHead } from "./board-stream";
 import { stringifyJson } from "./json";
@@ -16,6 +26,39 @@ export const wiredChunk = (requestId: string | number, values: ReadonlyArray<Wir
     Arr.map(values, (one) => one.wire),
     ",",
   )}]}\n`;
+
+export const keptByRevision = <S extends Schema.Top & Schema.Codec<S["Type"], unknown>>(
+  schema: S,
+  capacity: number,
+  encode: (value: S["Type"]) => string = (value) =>
+    Result.getOrThrow(Schema.encodeResult(Schema.fromJsonString(schema))(value)),
+) => {
+  const kept = new Map<string, { readonly revision: string; readonly wired: Wired }>();
+  return <E, R>(key: string, revision: string | null, reply: Effect.Effect<S["Type"], E, R>) =>
+    Effect.suspend(() => {
+      const held = kept.get(key);
+      if (revision !== null && held?.revision === revision) {
+        return Effect.succeed(held.wired);
+      }
+      return Effect.map(reply, (value) => {
+        const wired: Wired = { wire: encode(value) };
+        kept.delete(key);
+        if (revision !== null) {
+          kept.set(key, { revision, wired });
+          if (kept.size > capacity) {
+            kept.delete(kept.keys().next().value!);
+          }
+        }
+        return wired;
+      });
+    });
+};
+
+export const wiredExit = (requestId: string | number, wire: string) =>
+  `{"_tag":"Exit","requestId":${stringifyJson(requestId)},"exit":{"_tag":"Success","value":${wire}}}\n`;
+
+export const joinedObjects = (one: string, other: string) =>
+  `${Str.slice(0, -1)(one)}${one === "{}" ? "" : ","}${Str.slice(1)(other)}`;
 
 interface Publication {
   readonly wire: string;
@@ -69,7 +112,6 @@ export const publishBoard = <R>(options: {
           box.pending.push(one);
           box.bytes += one.bytes;
         }
-        ring(box);
       }
     };
     yield* options.boards.pipe(
@@ -81,6 +123,8 @@ export const publishBoard = <R>(options: {
             for (const message of changes ?? []) {
               deliver(publication(message));
             }
+            // WARNING: a reader woken mid-build would be resynced before the rest of that build reaches it.
+            outboxes.forEach(ring);
           }
           return SubscriptionRef.update(moved, (n) => n + 1);
         }),
@@ -104,12 +148,15 @@ export const publishBoard = <R>(options: {
       }
       return snapshot.publication;
     };
+    const waiting = <A, E, Q>(effect: Effect.Effect<A, E, Q>) =>
+      Effect.flatMap(Foreground, ({ wait }) => wait(effect));
     const subscribe = Stream.unwrap(
       Effect.gen(function* () {
         const since = options.noted();
         yield* SubscriptionRef.changes(moved).pipe(
           Stream.filter(() => current !== null && current.covers >= since),
           Stream.runHead,
+          waiting,
         );
         const box: Outbox = { pending: [], bytes: 0, behind: true, wake: null };
         outboxes.add(box);
@@ -129,7 +176,7 @@ export const publishBoard = <R>(options: {
             }
             const wake = yield* Deferred.make<void>();
             box.wake = wake;
-            yield* Deferred.await(wake);
+            yield* waiting(Deferred.await(wake));
           }
         });
         return Stream.fromEffectRepeat(next).pipe(

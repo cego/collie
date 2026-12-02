@@ -1,9 +1,11 @@
 import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
-import { Effect, Queue, Result, Schema, Stream, flow } from "effect";
+import { Clock, Effect, Fiber, Queue, Result, Schema, Stream, String as Str, flow } from "effect";
+import { TestClock } from "effect/testing";
 import { BoardMessage, PROTOCOL } from "../src/board-model";
 import type { TaskView } from "../src/board-model";
-import { encodeBoardMessage, publishBoard } from "../src/publication";
+import { makeForeground } from "../src/foreground";
+import { encodeBoardMessage, keptByRevision, publishBoard } from "../src/publication";
 import { runEffect } from "./support/effect";
 import { task } from "./support/task";
 
@@ -37,7 +39,7 @@ const published = (bound: number) =>
       );
       return read;
     });
-    return { boards, reader, encodes: () => encodes, pull: Stream.toPull(subscribe) };
+    return { boards, reader, subscribe, encodes: () => encodes, pull: Stream.toPull(subscribe) };
   });
 
 test("subscribers of one publication share one encoding of it, byte for byte", () =>
@@ -97,5 +99,76 @@ test("a subscriber past its byte bound is resynced with a Snapshot, and a fast o
         last._tag === "Upsert" ? last.seq : -1,
         "Name 5",
       ]);
+    }),
+  ));
+
+test("a subscriber resynced mid-build is not sent that build's updates again", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { boards, reader } = yield* published(1024);
+      yield* Queue.offer(boards, [task({ id: "a", name: "A" }), task({ id: "b", name: "B" })]);
+      const read = yield* reader;
+      yield* Queue.take(read);
+
+      const big = task({ id: "a", name: Str.repeat(4096)("x") });
+      yield* Queue.offer(boards, [big, task({ id: "b", name: "B2" })]);
+      const resync = decoded(yield* Queue.take(read));
+      yield* Queue.offer(boards, [big, task({ id: "b", name: "B3" })]);
+      const after = decoded(yield* Queue.take(read));
+
+      expect(resync._tag).toBe("Snapshot");
+      expect(after._tag === "Upsert" ? after.task.name : after._tag).toBe("B3");
+      expect(after.seq ?? -1).toBeGreaterThan(resync.seq ?? Infinity);
+    }),
+  ));
+
+test("a reader waiting for its first board does not hold back the build it waits for", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const foreground = yield* makeForeground;
+      const { boards, subscribe } = yield* published(1 << 20);
+      const read = yield* foreground.serve(Stream.runHead(subscribe)).pipe(Effect.forkScoped);
+      const settle = Effect.forEach(Array.from({ length: 100 }), () => Effect.yieldNow, {
+        discard: true,
+      });
+      yield* settle;
+
+      const building = yield* foreground.boundary.pipe(
+        Effect.provideService(Clock.Clock, yield* TestClock.make()),
+        Effect.forkScoped,
+      );
+      yield* settle;
+      expect(building.pollUnsafe()).toBeDefined();
+
+      yield* Queue.offer(boards, [task({ id: "a", name: "First" })]);
+      const first = yield* Fiber.join(read);
+      expect(first._tag === "Some" ? decoded(first.value.wire)._tag : null).toBe("Snapshot");
+    }),
+  ));
+
+test("a reply is encoded once while its revision holds, and again once it moves", () =>
+  runEffect(
+    Effect.gen(function* () {
+      let encodes = 0;
+      const Named = Schema.Struct({ name: Schema.String });
+      const encode = Schema.encodeResult(Schema.fromJsonString(Named));
+      const kept = keptByRevision(Named, 8, (value) => {
+        encodes++;
+        return Result.getOrThrow(encode(value));
+      });
+      const reply = (name: string) => Effect.succeed({ name });
+
+      const first = yield* kept("run-1", "r1", reply("one"));
+      const again = yield* kept("run-1", "r1", reply("ignored"));
+      const moved = yield* kept("run-1", "r2", reply("two"));
+      const unrevised = yield* kept("run-1", null, reply("three"));
+
+      expect(again.wire).toBe(first.wire);
+      expect([first.wire, moved.wire, unrevised.wire]).toEqual([
+        '{"name":"one"}',
+        '{"name":"two"}',
+        '{"name":"three"}',
+      ]);
+      expect(encodes).toBe(3);
     }),
   ));

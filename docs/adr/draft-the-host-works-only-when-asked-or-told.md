@@ -83,7 +83,9 @@ gone. A card carries absolute times and its client renders ages.
 in bytes. The host diffs each board once for every reader, encodes each Snapshot, Upsert, Remove
 or Projects once, and the door writes those bytes into each reader's own frame. A reader whose
 unread publications pass 4 MiB is sent one fresh Snapshot in their place, and nobody else waits
-for it.
+for it. A `run list` page is encoded once while the Run model's counter, the board build and the
+git syncer's rows hold; `run show` encodes its view and children once while the counter holds, and
+reads its branch progress and agents again on every request, since nothing tells the host they moved.
 
 **D12. A card is its face, and its detail is read on demand.** Reports, Check tails and evidence
 are read by id and revision. Desktop adopts this as an additive protocol change under ADR-0038
