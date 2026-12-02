@@ -237,8 +237,16 @@ export default defineWorkflow({
         }
       }
       if (place.features?.slices !== true) {
-        // WARNING: one at What next replays its question; one that built on the removed path cannot replay that.
-        const opened = yield* host.recordedMergeRequest(runId);
+        // WARNING: only one that finished delivery, at What next, replays; journaled, so a later MR of the Slice path cannot change this answer.
+        const opened = yield* Activity.make({
+          name: "classic-mr",
+          success: Schema.NullOr(Schema.String),
+          execute: Effect.gen(function* () {
+            const mr = yield* host.recordedMergeRequest(runId);
+            const atNext = Arr.some(yield* host.asked(runId), (row) => row.name === "next");
+            return atNext ? mr : null;
+          }),
+        });
         if (opened !== null) {
           // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
           return yield* releasing({ mr: opened, cwd, then: asked.then ?? "" });
