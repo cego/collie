@@ -1,5 +1,4 @@
 import * as Arr from "effect/Array";
-import * as Str from "effect/String";
 import type { Agents } from "collie";
 import {
   FindingSchema,
@@ -11,6 +10,7 @@ import {
   contentOf,
   defineWorkflow,
   forecast,
+  readMrRef,
   step,
 } from "collie";
 import { Effect, Schema } from "effect";
@@ -486,7 +486,7 @@ export const renovation = (landing: Landing = shippedLanding) =>
             }),
           );
           const batch =
-            batched.mr_url === undefined || Str.isEmpty(Str.trim(batched.mr_url))
+            batched.mr_url === undefined || readMrRef(batched.mr_url) === null
               ? undefined
               : batched.mr_url;
           if (batch !== undefined) {
