@@ -3589,6 +3589,7 @@ export function engineLayer(options: {
 const ONE_SHARD = "default:1";
 
 // WARNING: a message on any other shard is never read again, so move them here before the cluster reads storage.
+// WARNING: `<>` scans the whole table on every start; two ranges search the shard index.
 const oneShard = Layer.effectDiscard(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -3597,8 +3598,8 @@ const oneShard = Layer.effectDiscard(
     }>`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cluster_messages', 'cluster_locks')`;
     for (const { name } of tables) {
       yield* name === "cluster_messages"
-        ? sql`UPDATE cluster_messages SET shard_id = ${ONE_SHARD} WHERE shard_id <> ${ONE_SHARD}`
-        : sql`DELETE FROM cluster_locks WHERE shard_id <> ${ONE_SHARD}`;
+        ? sql`UPDATE cluster_messages SET shard_id = ${ONE_SHARD} WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`
+        : sql`DELETE FROM cluster_locks WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`;
     }
   }).pipe(Effect.orDie),
 );

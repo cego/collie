@@ -24,6 +24,8 @@ import { encodeBoardMessage, wiredChunk, wiredExit } from "./publication";
 import type { Wired } from "./publication";
 import type { MrPanel, OfferView } from "./board-model";
 import { CardRows, cardRowsLayer } from "./card-rows";
+import { faceOf, fullOf } from "./card-face";
+import { lastLinesOf } from "./checks";
 import { adoptCosts } from "./costs";
 import { mrOf } from "./merges";
 import type { PluginEnv } from "./env";
@@ -121,6 +123,8 @@ const UNMODELLED = new Set(["identity"]);
 const OUTBOX_LIMIT = 4096;
 const WARMING = 10;
 const WIRED_REPLIES = new Set(["runPage", "shown"]);
+type BoardTag = "board" | "faces";
+const isBoard = (tag: string): tag is BoardTag => tag === "board" || tag === "faces";
 
 export interface Port<Out, In> {
   readonly post: (message: Out) => void;
@@ -512,54 +516,64 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
       ),
     );
     // WARNING: the engine answers a board only once started, which can take seconds; null where none can be read.
-    const projection = yield* Effect.cached(
-      Effect.gen(function* () {
-        const context = yield* Layer.buildWithScope(
-          cardRowsLayer.pipe(
-            Layer.provide(Layer.orDie(hostDatabase(env.stateDir, { readonly: true }))),
-          ),
-          scope,
-        );
-        const rows = yield* Context.get(context, CardRows).all;
-        const tasks = sortBoard(
-          Arr.map(rows, (row) => ({ ...row.view, confirmed: false, asOf: row.at })),
-        );
-        if (tasks.length === 0) {
-          return null;
-        }
-        const head = {
-          _tag: "Snapshot" as const,
-          installation: identity.installation ?? "",
-          build: identity.build,
-          protocol: identity.protocol ?? 0,
-          files: true,
-          artefacts: true,
-          herds: [],
-          tasks,
-          seq: 0,
-        };
-        const wired: Wired = {
-          wire: encodeBoardMessage(
-            identity.development === undefined
-              ? head
-              : { ...head, development: identity.development },
-          ),
-        };
-        return wired;
-      }).pipe(
-        Effect.provideContext(bun),
-        Effect.catchCause(() => Effect.succeed(null)),
-      ),
-    );
+    const projectionOf = (faced: boolean) =>
+      Effect.cached(
+        Effect.gen(function* () {
+          const context = yield* Layer.buildWithScope(
+            cardRowsLayer.pipe(
+              Layer.provide(Layer.orDie(hostDatabase(env.stateDir, { readonly: true }))),
+            ),
+            scope,
+          );
+          const rows = yield* Context.get(context, CardRows).all;
+          const views = yield* Effect.forEach(rows, (row) =>
+            faced ? Effect.succeed(faceOf(row.view)) : fullOf(row.view, lastLinesOf),
+          );
+          const tasks = sortBoard(
+            Arr.map(rows, (row, at) => ({ ...views[at]!, confirmed: false, asOf: row.at })),
+          );
+          if (tasks.length === 0) {
+            return null;
+          }
+          const head = {
+            _tag: "Snapshot" as const,
+            installation: identity.installation ?? "",
+            build: identity.build,
+            protocol: identity.protocol ?? 0,
+            files: true,
+            artefacts: true,
+            herds: [],
+            tasks,
+            seq: 0,
+          };
+          const wired: Wired = {
+            wire: encodeBoardMessage(
+              identity.development === undefined
+                ? head
+                : { ...head, development: identity.development },
+            ),
+          };
+          return wired;
+        }).pipe(
+          Effect.provideContext(bun),
+          Effect.catchCause(() => Effect.succeed(null)),
+        ),
+      );
+    // WARNING: the engine answers a board only once started, which can take seconds; null where none can be read.
+    const projections = {
+      board: yield* projectionOf(false),
+      faces: yield* projectionOf(true),
+    };
     const boardsFirst = new Map<string, { swallow: number; answered: boolean }>();
     const boardKey = (conn: number, id: string | number) => `${conn}:${id}`;
     const boardAsked = yield* Queue.unbounded<{
       readonly conn: number;
       readonly id: string | number;
+      readonly tag: BoardTag;
     }>();
     yield* Queue.take(boardAsked).pipe(
-      Effect.flatMap(({ conn, id }) =>
-        Effect.flatMap(projection, (snapshot) =>
+      Effect.flatMap(({ conn, id, tag }) =>
+        Effect.flatMap(projections[tag], (snapshot) =>
           Effect.suspend(() => {
             const key = boardKey(conn, id);
             const waiting = boardsFirst.get(key);
@@ -674,7 +688,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
       replies: Set<string | number>,
       frame: RpcMessage.FromClientEncoded,
     ) => {
-      if (frame._tag === "Request" && frame.tag === "board") {
+      if (frame._tag === "Request" && isBoard(frame.tag)) {
         boards.add(frame.id);
       }
       if (frame._tag === "Request" && WIRED_REPLIES.has(frame.tag)) {
@@ -692,9 +706,9 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
       if (mine || frame._tag === "Eof") {
         Queue.offerUnsafe(local, { conn, frame });
       }
-      if (frame._tag === "Request" && frame.tag === "board" && !engineServing) {
+      if (frame._tag === "Request" && isBoard(frame.tag) && !engineServing) {
         boardsFirst.set(boardKey(conn, frame.id), { swallow: 0, answered: false });
-        Queue.offerUnsafe(boardAsked, { conn, id: frame.id });
+        Queue.offerUnsafe(boardAsked, { conn, id: frame.id, tag: frame.tag });
       }
       // WARNING: the client's Ack of the door's own chunk is not the engine's to hear.
       if (frame._tag === "Ack") {

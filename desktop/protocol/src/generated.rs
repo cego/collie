@@ -212,8 +212,8 @@ pub struct Narrative {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
     pub at: Option<String>,
-    #[serde(rename = "observedAt")]
-    pub observed_at: String,
+    #[serde(rename = "observedAt", default, skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -626,9 +626,10 @@ pub struct Check {
     pub usual_ms: Option<f64>,
     pub others: f64,
     pub sentence: String,
-    pub log: Option<String>,
-    #[serde(rename = "lastLines")]
-    pub last_lines: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub log: Option<Option<String>>,
+    #[serde(rename = "lastLines", default, skip_serializing_if = "Option::is_none")]
+    pub last_lines: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3179,6 +3180,28 @@ pub enum Ships {
     Merge,
     #[serde(rename = "release")]
     Release,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CardDetailPayload {
+    pub installation: String,
+    pub task: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CardDetailSuccess {
+    pub task: String,
+    pub revision: String,
+    pub narratives: Vec<Narrative>,
+    pub check: Option<CardDetailSuccessCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CardDetailSuccessCheck {
+    pub name: String,
+    pub log: Option<String>,
+    #[serde(rename = "lastLines")]
+    pub last_lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

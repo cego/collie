@@ -372,7 +372,7 @@ export const openDoors = (
           record,
           chat,
           closed: Effect.raceAllFirst([desktop.closed, record.closed, chat.closed]),
-          board: desktop.board(),
+          board: identity.faces === true ? desktop.faces() : desktop.board(),
           toasts: desktop.toasts(),
         })),
       ),
@@ -1815,6 +1815,14 @@ export const focusOn = (door: Reached, request: string, runId: string, agent?: s
 export const offersOn = (door: Reached, runId: string) =>
   over(door, door.desktop.offers({ runId }));
 
+export const cardDetailOn = (door: Reached, task: string) =>
+  over(
+    door,
+    door.desktop
+      .cardDetail({ task })
+      .pipe(Effect.map((read) => (read === null || "_tag" in read ? null : read))),
+  );
+
 export const definitionsIn = (doors: ReadonlyMap<string, Reached>, installation: string) =>
   doorTo(doors, installation).pipe(
     Effect.flatMap((door) =>
@@ -2022,7 +2030,11 @@ export const artefactReadOn = (
 ) =>
   over(
     door,
-    withArtefacts(door.desktop.board(), door.desktop.artefactRead({ runId, id, revision, offset })),
+    withArtefacts(
+      door.desktop.capabilities(),
+      door.desktop.board(),
+      door.desktop.artefactRead({ runId, id, revision, offset }),
+    ),
   );
 export const artefactRegisterOn = (
   door: Reached,
@@ -2030,7 +2042,11 @@ export const artefactRegisterOn = (
 ) =>
   over(
     door,
-    withArtefacts(door.desktop.board(), door.desktop.artefactRegister(asked)),
+    withArtefacts(
+      door.desktop.capabilities(),
+      door.desktop.board(),
+      door.desktop.artefactRegister(asked),
+    ),
     asked.request,
   );
 export const artefactImportOn = (door: Reached, runId: string, path: string, request: string) =>
@@ -2039,6 +2055,7 @@ export const artefactImportOn = (door: Reached, runId: string, path: string, req
     : over(
         door,
         withArtefacts(
+          door.desktop.capabilities(),
           door.desktop.board(),
           uploadArtefact(door.desktop, path).pipe(
             Effect.flatMap((uploaded) =>
@@ -2058,6 +2075,7 @@ export const artefactSeenOn = (
   over(
     door,
     withArtefacts(
+      door.desktop.capabilities(),
       door.desktop.board(),
       door.desktop.artefactSeen({ runId, id, revision, request }),
     ),

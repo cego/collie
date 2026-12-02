@@ -364,8 +364,9 @@ export const RunningCheck = Schema.Struct({
   usualMs: Schema.NullOr(Schema.Finite),
   others: Schema.Finite,
   sentence: Schema.String,
-  log: Schema.NullOr(Schema.String),
-  lastLines: Schema.Array(Schema.String),
+  // WARNING: a card's face leaves its Check tail out; `cardDetail` reads it.
+  log: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  lastLines: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type RunningCheck = typeof RunningCheck.Type;
 
@@ -1364,8 +1365,34 @@ export const IdentityRpc = Rpc.make("identity", {
     development: Schema.optionalKey(Schema.String),
     protocol: Schema.optionalKey(Schema.Int),
     installation: Schema.optionalKey(Schema.String),
+    faces: Schema.optionalKey(Schema.Boolean),
   }),
 });
+
+export const CheckTail = Schema.Struct({
+  name: Schema.String,
+  log: Schema.NullOr(Schema.String),
+  lastLines: Schema.Array(Schema.String),
+});
+export type CheckTail = typeof CheckTail.Type;
+
+export const CardDetail = Schema.Struct({
+  task: Schema.String,
+  revision: Schema.String,
+  narratives: Schema.Array(NarrativeReport),
+  check: Schema.NullOr(CheckTail),
+});
+export type CardDetail = typeof CardDetail.Type;
+
+export const CardUnchanged = Schema.TaggedStruct("Unchanged", { revision: Schema.String });
+export type CardUnchanged = typeof CardUnchanged.Type;
+
+export const Capabilities = Schema.Struct({
+  files: Schema.Boolean,
+  artefacts: Schema.Boolean,
+  faces: Schema.Boolean,
+});
+export type Capabilities = typeof Capabilities.Type;
 
 export const RunDetailRpc = Rpc.make("runDetail", {
   payload: {
@@ -1395,6 +1422,12 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
   Rpc.make("board", { success: BoardMessage, stream: true }),
+  Rpc.make("faces", { success: BoardMessage, stream: true }),
+  Rpc.make("cardDetail", {
+    payload: { task: Schema.String, held: Schema.optionalKey(Schema.String) },
+    success: Schema.Union([CardDetail, CardUnchanged, Schema.Null]),
+  }),
+  Rpc.make("capabilities", { success: Capabilities }),
   // WARNING: nothing watches these paths; a helper or CLI that wrote them must send this.
   Rpc.make("wrote", { payload: { paths: Schema.Array(Schema.String) } }),
   // WARNING: a toast raised with nobody subscribed is dropped.

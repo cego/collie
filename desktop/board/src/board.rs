@@ -22,7 +22,7 @@ use answers::{Answering, Sitting, answer_key, open_questions};
 use cards::CardAction;
 use clicks::{BoardState, Gesture, Landed};
 use collie_desktop_protocol::generated::{
-    CredentialsSuccess, FlockItem, OffersSuccessItem, Proposal, Question, WorkflowsSuccessItem,
+    CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, OffersSuccessItem, Proposal, Question, WorkflowsSuccessItem,
 };
 use questionnaire::{Does, Event, Questionnaire};
 use rune::TextEdit;
@@ -139,9 +139,11 @@ pub enum Dialog {
         title: String,
         sitting: Sitting,
     },
-    /// A card's running check: what it is doing and its last lines, read off the live card.
+    /// A card's running check: what it is doing and its last lines, read off the live card,
+    /// or from its detail when the card is a face.
     Check {
         card: String,
+        detail: Option<CardDetailSuccessCheck>,
     },
     NewProject {
         edit: TextEdit,
@@ -996,6 +998,13 @@ impl App {
             return;
         };
         let installation = card.installation.to_string();
+        let faced = card
+            .task
+            .check
+            .clone()
+            .flatten()
+            .is_some_and(|check| check.last_lines.is_none());
+        let task = card.task.id.clone();
         let (run, name, as_of, unseen) = (
             card.task.run.clone(),
             card.task.name.clone(),
@@ -1010,7 +1019,13 @@ impl App {
                 }
             }
             CardAction::CheckOutput => {
-                self.board.dialog = Some(Dialog::Check { card: key.into() });
+                self.board.dialog = Some(Dialog::Check {
+                    card: key.into(),
+                    detail: None,
+                });
+                if faced {
+                    self.read_check_detail(installation, task);
+                }
             }
             CardAction::Attach => {
                 self.attach_to(key);
@@ -1115,6 +1130,24 @@ impl App {
                 |_: &mut App, _: Result<Value, CallError>| {},
             );
         }
+    }
+
+    fn read_check_detail(&mut self, installation: String, task: String) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        core.request(
+            "cardDetail",
+            json!({"installation": installation, "task": task}),
+            |app: &mut App, read: Result<Option<CardDetailSuccess>, CallError>| match read {
+                Ok(read) => {
+                    if let Some(Dialog::Check { detail, .. }) = &mut app.board.dialog {
+                        *detail = read.and_then(|read| read.check);
+                    }
+                }
+                Err(failed) => app.notify(failed.0, false, None),
+            },
+        );
     }
 
     /// Asks the Run what it offers now: its module's decision at this moment, not the card's.
@@ -1455,7 +1488,7 @@ impl App {
                 Dialog::Words { card, .. }
                 | Dialog::Offers { card, .. }
                 | Dialog::Proposal { card, .. }
-                | Dialog::Check { card },
+                | Dialog::Check { card, .. },
             ) => card.clone(),
             _ => return,
         };

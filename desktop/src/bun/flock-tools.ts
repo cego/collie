@@ -64,9 +64,9 @@ export const chatDoor = (door: Door) => ({
   dispose: (asked: Parameters<Door["dispose"]>[0]) => door.dispose(asked),
   seen: (asked: Parameters<Door["seen"]>[0]) => door.seen(asked),
   artefactSeen: (asked: Parameters<Door["artefactSeen"]>[0]) =>
-    withArtefacts(door.board(), door.artefactSeen(asked)),
+    withArtefacts(door.capabilities(), door.board(), door.artefactSeen(asked)),
   artefactRegister: (asked: Parameters<Door["artefactRegister"]>[0]) =>
-    withArtefacts(door.board(), door.artefactRegister(asked)),
+    withArtefacts(door.capabilities(), door.board(), door.artefactRegister(asked)),
   news: (asked: Parameters<Door["news"]>[0]) => door.news(asked),
   propose: (asked: Parameters<Door["propose"]>[0]) => door.propose(asked),
   readFile: (asked: Parameters<Door["readFile"]>[0]) => door.readFile(asked),

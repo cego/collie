@@ -1,27 +1,37 @@
 import { Effect, FileSystem, Option, Path, Stream } from "effect";
 import { HostRefused, PART_BYTES } from "./board-model";
-import type { BoardMessage } from "./board-model";
+import type { BoardMessage, Capabilities } from "./board-model";
 import type { RpcClientError } from "effect/rpc/RpcClientError";
 import type { PlatformError } from "effect/PlatformError";
 import type { HostClient } from "./host";
 import { ATTACHMENT_BYTES, sha256Hex } from "./attachments";
 
 export const withArtefacts = <A, E, R>(
+  capabilities: Effect.Effect<Capabilities, RpcClientError>,
   board: Stream.Stream<BoardMessage, RpcClientError>,
   operation: Effect.Effect<A, E, R>,
 ) =>
-  board.pipe(
-    Stream.runHead,
-    Effect.flatMap((head) => {
-      const returned: Effect.Effect<A, E | HostRefused, R> =
-        Option.isSome(head) && head.value._tag === "Snapshot" && head.value.artefacts === true
-          ? operation
-          : Effect.fail(
-              new HostRefused({
-                reason:
-                  "invalid_state: Upgrade this Machine's Collie host to use Artefacts. Legacy Plan and Evidence remain available.",
-              }),
-            );
+  capabilities.pipe(
+    Effect.map((capabilities) => capabilities.artefacts),
+    // WARNING: a previous-version host has no capabilities read; its board's head says.
+    Effect.catchCause(() =>
+      board.pipe(
+        Stream.runHead,
+        Effect.map(
+          (head) =>
+            Option.isSome(head) && head.value._tag === "Snapshot" && head.value.artefacts === true,
+        ),
+      ),
+    ),
+    Effect.flatMap((artefacts) => {
+      const returned: Effect.Effect<A, E | HostRefused, R> = artefacts
+        ? operation
+        : Effect.fail(
+            new HostRefused({
+              reason:
+                "invalid_state: Upgrade this Machine's Collie host to use Artefacts. Legacy Plan and Evidence remain available.",
+            }),
+          );
       return returned;
     }),
   );

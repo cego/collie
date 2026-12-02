@@ -1305,6 +1305,48 @@ fn check_output_shows_a_running_checks_last_lines_and_opens_its_record() {
     press(&mut runtime, "check-open-record");
     assert!(runtime.state.board.dialog.is_none());
     assert_eq!(runtime.state.board.opened.as_deref(), Some("inst-pc:t1"));
+    assert!(harness.fake.asked_of("cardDetail").is_empty());
+}
+
+#[test]
+fn check_output_on_a_cards_face_reads_its_last_lines_from_the_cards_detail() {
+    let harness = Harness::new();
+    let check = json!({"name": "unit", "pass": "gate", "round": null, "revision": "abc",
+        "base": null, "elapsedMs": 60_000, "usualMs": null, "others": 0,
+        "sentence": "Running unit, 1 min."});
+    let mut app = app(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task("t1", "Busy", "active", json!({"check": check}))],
+        )],
+    );
+    record_panes(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "card-t1-menu");
+    choose(&mut runtime, "Check output…");
+    assert_eq!(
+        harness.fake.asked_of("cardDetail"),
+        [json!({"installation": "inst-pc", "task": "t1"})]
+    );
+    harness.fake.answer(
+        "cardDetail",
+        Ok(json!({"task": "t1", "revision": "r1", "narratives": [],
+            "check": {"name": "unit", "log": "/tmp/unit.log",
+                "lastLines": ["ok 1 boards", "ok 2 cards"]}})),
+    );
+    settle(&harness, &mut runtime);
+    let lines = node(&runtime, "check-lines").unwrap();
+    assert!(
+        within(&lines)
+            .iter()
+            .any(|n| n["name"] == "ok 1 boards\nok 2 cards"),
+        "{lines:#}"
+    );
+    assert_eq!(
+        node(&runtime, "check-log").unwrap()["name"],
+        "Written to /tmp/unit.log on its Machine"
+    );
 }
 
 #[test]

@@ -2083,6 +2083,16 @@ its time.
   (`src/branches.ts`), `collie_module_revisions` and `collie_connections`. Each syncer is a
   side job (`src/side-jobs.ts`), with a 5-minute backstop for what changed outside Collie.
   `bench/board-reads/first.ts` times host start to first Snapshot on a snapshot copy.
+- **A card is its face** (`src/card-face.ts`). The `faces` stream sends each card as
+  its face shows it: the latest narrative report without its address, and a running
+  Check without its log path or last lines. The rest is read when a client opens it:
+  `cardDetail` answers a Task's reports and its Check's log and tail with a revision of
+  them, and `Unchanged` when asked with the revision it holds. `capabilities` says what
+  the host serves, so a client asks it instead of subscribing to the board for the
+  `artefacts` flag. All three are additive under ADR-0038 D5 and leave `PROTOCOL` as it
+  is: `identity` says `faces: true`, Desktop then follows `faces` and asks `cardDetail`
+  as a card's check opens, and `board` still sends a previous-version client every card
+  whole, its Check tail read as it is published.
 - **A Run's record is read from the model** (`src/record.ts`, D3 to D5 of that ADR). It
   reads only the Runs its Task's rows name (`related` in `src/engine.ts`): the Task's, their
   parents and children, Runs they asked for, and the Runs sharing its plan. A `runDetail`

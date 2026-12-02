@@ -203,6 +203,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
               runId,
               (client, runId) =>
                 withArtefacts(
+                  client.capabilities(),
                   client.board(),
                   client.artefactRead({
                     runId,
@@ -219,7 +220,11 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
             env,
             runId,
             (client, runId) =>
-              withArtefacts(client.board(), client.artefacts({ runId, refresh: input.refresh })),
+              withArtefacts(
+                client.capabilities(),
+                client.board(),
+                client.artefacts({ runId, refresh: input.refresh }),
+              ),
             door,
           );
           return done.ok
@@ -512,6 +517,7 @@ const settle = Effect.fn("Tools.settle")(function* (
       run,
       (client, run) =>
         withArtefacts(
+          client.capabilities(),
           client.board(),
           client.artefactRegister({ runId: run, request, ...input, kind: artefactKind }),
         ),
@@ -531,6 +537,7 @@ const settle = Effect.fn("Tools.settle")(function* (
       action.run,
       (client, run) =>
         withArtefacts(
+          client.capabilities(),
           client.board(),
           client.artefactSeen({
             runId: run,

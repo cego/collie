@@ -27,7 +27,7 @@ export const NarrativeReport = Schema.Struct({
     Schema.Struct({ installation: Schema.String, run: Schema.String, step: Schema.String }),
   ),
   at: Schema.NullOr(Schema.String),
-  observedAt: Schema.String,
+  observedAt: Schema.optionalKey(Schema.String),
 });
 export type NarrativeReport = typeof NarrativeReport.Type;
 
