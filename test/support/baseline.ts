@@ -14905,15 +14905,15 @@ scenario(
           { entry: shipped("renovate"), runId: "r-stage-blocked", input: {}, host: withoutHelle },
           (run) =>
             Effect.gen(function* () {
-              const first = yield* goAsked(run.asked, "stage-blocked-1");
-              expect(optionsOf([first], "stage-blocked-1")).toEqual(["stage-again", "leave"]);
-              expect(recommendedOf([first], "stage-blocked-1")).toEqual({
+              const first = yield* goAsked(run.asked, "stage-blocked");
+              expect(optionsOf([first], "stage-blocked")).toEqual(["stage-again", "leave"]);
+              expect(recommendedOf([first], "stage-blocked")).toEqual({
                 recommended: "stage-again",
                 shortfall: null,
               });
               expect(first.prompt).toContain("the stage secret STAGE_TOKEN is empty");
               expect(first.prompt).toContain("https://gitlab.example.com/x!99");
-              yield* run.answer("stage-blocked-1", "stage-again");
+              yield* run.answer("stage-blocked", "stage-again");
               yield* goAsked(run.asked, "stage-blocked-2");
               yield* run.answer("stage-blocked-2", "stage-again");
               return yield* ended(run.status);
@@ -14948,8 +14948,8 @@ scenario(
           { entry: shipped("renovate"), runId: "r-stage-left", input: {}, host: withoutHelle },
           (run) =>
             Effect.gen(function* () {
-              yield* goAsked(run.asked, "stage-blocked-1");
-              yield* run.answer("stage-blocked-1", "leave");
+              yield* goAsked(run.asked, "stage-blocked");
+              yield* run.answer("stage-blocked", "leave");
               return yield* ended(run.status);
             }),
         );
@@ -14962,6 +14962,32 @@ scenario(
         expect(yield* prompts()).toHaveLength(4);
         expect(claimed).toContain("claim r-stage-left");
         expect(claimed).not.toContain("release r-stage-left");
+      }),
+    ),
+);
+
+scenario(
+  "a blocked stage of a batch that named no merge request fails naming the blocker, asking nothing",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const bin = yield* renovatable();
+        yield* rig.queueOutputs([
+          TRACKED,
+          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+          { verdict: "clean", branch: "deps/batch" },
+          STAGE_BLOCKED,
+        ]);
+        const result = yield* ran({
+          entry: shipped("renovate"),
+          runId: "r-stage-unnamed",
+          input: {},
+          host: withoutHelle,
+        });
+        yield* bin.restore();
+        expect(reasonOf(result)).toContain("the stage secret STAGE_TOKEN is empty");
+        expect(reasonOf(result)).toContain("nothing is merged");
+        expect(yield* questions("r-stage-unnamed")).toEqual([]);
       }),
     ),
 );

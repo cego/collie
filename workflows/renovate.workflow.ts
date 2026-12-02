@@ -487,7 +487,7 @@ export const renovation = (landing: Landing = shippedLanding) =>
           if (batched.mr_url !== undefined) {
             yield* host.mergeRequest(runId, batched.mr_url);
           }
-          const batch = batched.mr_url ?? `the batch ${here.noun}`;
+          const batch = batched.mr_url;
           const staging = (round: number) =>
             stageStep(
               agentWork({
@@ -502,10 +502,14 @@ export const renovation = (landing: Landing = shippedLanding) =>
               }),
             );
           let staged = yield* staging(1);
-          for (let round = 1; !staged.verified && staged.blocked !== undefined; round++) {
+          for (
+            let round = 1;
+            !staged.verified && staged.blocked !== undefined && batch !== undefined;
+            round++
+          ) {
             const answer = yield* stageStep(
               ask({
-                name: `stage-blocked-${round}`,
+                name: round === 1 ? "stage-blocked" : `stage-blocked-${round}`,
                 prompt: `Stage of ${batch} was blocked before it tested anything: ${staged.blocked}. Stage again once that is fixed, or leave the batch unmerged and open, with the claim kept for recovery. Nothing is merged before stage is proven.`,
                 options: [
                   {
@@ -531,7 +535,10 @@ export const renovation = (landing: Landing = shippedLanding) =>
           // WARNING: nothing shows stage is back on its stable release, so the claim stays with this failed Run.
           if (!staged.verified) {
             return yield* new WorkflowError({
-              reason: `${tracked.issue}: stage was not verified, so nothing is merged`,
+              reason:
+                staged.blocked === undefined
+                  ? `${tracked.issue}: stage was not verified, so nothing is merged`
+                  : `${tracked.issue}: stage was blocked (${staged.blocked}) and the batch step named no ${here.noun}, so nothing is merged`,
             });
           }
           // WARNING: approved by another team member, never by the Run that wrote the batch.
