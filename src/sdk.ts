@@ -1110,6 +1110,8 @@ export interface HostApi {
    * its card links it, says it waits on it, and follows what the forge says of it.
    */
   readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
+  /** The merge request this Run recorded, or null where it recorded none. */
+  readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
   /**
    * Fetches the default branch and, where it has moved, merges it into the branch checked
    * out at `cwd`: a merge commit, never a rebase or a push. A checkout with uncommitted

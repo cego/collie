@@ -1226,6 +1226,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly release: (runId: string) => Effect.Effect<ReadonlyArray<string>>;
     /** Records the merge request this Run opened, as a fact its card reads. */
     readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
+    /** The merge request this Run recorded, or null where it recorded none. */
+    readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
     /**
      * Fetches the default branch and, where it has moved, merges it into the checkout at cwd:
      * a merge commit, never a rebase or a push. Uncommitted changes are left alone (\`waiting\`);
@@ -6828,6 +6830,7 @@ export const hostLayer: (options: {
             yield* waitOn(asked.runId, null);
             return carries;
           }).pipe(Effect.provideContext(services)),
+        recordedMergeRequest: (runId) => mergeRequestOf(runId).pipe(Effect.orDie),
         mergeRequest: (runId, url) =>
           runRecords.put(runId, MERGE_REQUEST, `${url}\n`).pipe(
             Effect.andThen(noteOpened(store, runId, url)),

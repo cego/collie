@@ -236,11 +236,24 @@ export default defineWorkflow({
           });
         }
       }
-      // WARNING: a Run started before the Slice path was the only one has a journal it cannot replay.
       if (place.features?.slices !== true) {
-        return yield* new WorkflowError({
-          reason: `${runId} was started on the implement path this release removed, so it cannot go on. Start "Keep going on this" from it to build on what it left.`,
+        // WARNING: one at What next replays its question; one that built on the removed path cannot replay that.
+        const opened = yield* host.recordedMergeRequest(runId);
+        if (opened !== null) {
+          // oxlint-disable-next-line unicorn/no-thenable -- implement's Input is named `then`
+          return yield* releasing({ mr: opened, cwd, then: asked.then ?? "" });
+        }
+        // WARNING: the removed path journaled the outcome kind just before its first build.
+        const built = yield* Activity.make({
+          name: "outcome.1",
+          success: Schema.NullOr(Schema.String),
+          execute: Effect.succeed(null),
         });
+        if (built !== null) {
+          return yield* new WorkflowError({
+            reason: `${runId} was started on the implement path this release removed, so it cannot go on. Start "Keep going on this" from it to build on what it left.`,
+          });
+        }
       }
       const delivered = yield* slicePath({ place, source, recovery: asked.recovery });
       if (!delivered.landed) {
