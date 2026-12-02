@@ -253,7 +253,7 @@ test("a module that is gone leaves its run pending and names the file, and anoth
       yield* fs.remove(`${wf}/proof.workflow.ts`);
       const second = yield* openHost(state);
       const registrations = yield* second.ask({ op: "registrations" });
-      expect(registrations.registrations).toEqual(["plain@1"]);
+      expect(registrations.registrations).toEqual([]);
       expect(
         Option.getOrUndefined(
           Option.map(Option.fromNullishOr(registrations.diagnostics), (present) =>

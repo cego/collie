@@ -1,7 +1,18 @@
 import * as Struct from "effect/Struct";
 import * as Arr from "effect/Array";
 import type { FileSystem, Path, Stream } from "effect";
-import { Context, Effect, Layer, Option, Order, Schema, Semaphore, flow, Result } from "effect";
+import {
+  Context,
+  Effect,
+  Layer,
+  Option,
+  Order,
+  Queue,
+  Schema,
+  Semaphore,
+  flow,
+  Result,
+} from "effect";
 import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
 import * as Migrator from "effect/sql/Migrator";
 import * as Reactivity from "effect/reactivity/Reactivity";
@@ -22,7 +33,7 @@ import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
 import { RUN_RECORDS_MIGRATION } from "./run-records";
-import { archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
+import { ARCHIVE, archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
 import { RequestConflict, RunReport } from "./board-model";
 import type { Solution } from "./board-model";
@@ -52,6 +63,13 @@ const Run = Schema.Struct({
   accepted: Schema.NullOr(Schema.String),
 });
 export type RunRow = typeof Run.Type;
+
+const cardOf = (row: RunRow) => row.task ?? row.run;
+
+export interface LiveMoved {
+  readonly left: ReadonlyArray<RunRow>;
+  readonly joined: ReadonlyArray<RunRow>;
+}
 
 const RUN_FIELDS = Struct.keys(Run.fields);
 
@@ -132,6 +150,7 @@ const Generation = Schema.Struct({
   name: Schema.String,
   workflow: Schema.String,
   entry: Schema.String,
+  hints: Schema.NullOr(Schema.fromJsonString(Schema.Record(Schema.String, Schema.String))),
 });
 export type GenerationRow = typeof Generation.Type;
 
@@ -174,7 +193,6 @@ export interface WatchRow {
 
 export interface HistoryScope {
   readonly task?: string;
-  readonly merging?: boolean;
 }
 
 export interface StoreApi {
@@ -248,7 +266,10 @@ export interface StoreApi {
   readonly requested: (request: string) => Effect.Effect<RunRow | null>;
   readonly releaseClaim: (row: RunRow) => Effect.Effect<void>;
   readonly requestedEnding: (suffix: string) => Effect.Effect<RunRow | null>;
+  // WARNING: Live Runs only; a History Run is read by id, Task or relation.
   readonly runs: Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly moved: (told: (moved: LiveMoved) => void) => Effect.Effect<void>;
+  readonly revive: (runs: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly related: (
     run: string,
     also: ReadonlyArray<string>,
@@ -665,6 +686,13 @@ const migrations = (imports: {
     );
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
+  "36_generation_hints": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_generations)`;
+    if (!Arr.some(columns, (column) => column.name === "hints")) {
+      yield* sql`ALTER TABLE collie_generations ADD COLUMN hints TEXT`;
+    }
+  }),
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
@@ -845,10 +873,26 @@ function makeStore(stateDir: string | undefined) {
       execute: (run) => sql`SELECT ${columns} FROM collie_runs WHERE run = ${run}`,
     });
 
-    const everyRun = SqlSchema.findAll({
+    const unarchived = sql`NOT EXISTS (
+      SELECT 1 FROM collie_archive archive
+      WHERE archive.task = COALESCE(runs.task, runs.run) AND archive.archived_at IS NOT NULL
+    )`;
+    const liveRuns = SqlSchema.findAll({
       Request: Schema.Void,
       Result: Run,
-      execute: () => sql`SELECT ${columns} FROM collie_runs ORDER BY admitted, run`,
+      execute: () =>
+        sql`SELECT ${columns} FROM collie_runs runs WHERE ${unarchived} ORDER BY admitted, run`,
+    });
+    // WARNING: a written Run is read with its whole card, since an admission can revive the card's other Runs.
+    const liveCardsOf = SqlSchema.findAll({
+      Request: Schema.Array(Schema.String),
+      Result: Run,
+      execute: (written) => sql`
+        SELECT ${columns} FROM collie_runs runs
+        WHERE (run IN ${sql.in(written)} OR task IN (
+          SELECT task FROM collie_runs WHERE run IN ${sql.in(written)} AND task IS NOT NULL
+        )) AND ${unarchived}
+      `,
     });
 
     const decodeRuns = Schema.decodeUnknownEffect(Schema.Array(Run));
@@ -944,7 +988,8 @@ function makeStore(stateDir: string | undefined) {
     const everyGeneration = SqlSchema.findAll({
       Request: Schema.Void,
       Result: Generation,
-      execute: () => sql`SELECT name, workflow, entry FROM collie_generations ORDER BY rowid`,
+      execute: () =>
+        sql`SELECT name, workflow, entry, hints FROM collie_generations ORDER BY rowid`,
     });
 
     let read: { readonly at: number; readonly rows: ReadonlyArray<RunRow> } | null = null;
@@ -954,17 +999,26 @@ function makeStore(stateDir: string | undefined) {
         return Effect.succeed(read.rows);
       }
       const at = written;
+      const had = read !== null;
       const which = dirty;
       dirty = new Set();
       const kept = read?.rows ?? [];
       const fresh =
         which === "all" || read === null
-          ? everyRun()
+          ? liveRuns()
           : Effect.map(
-              Effect.forEach([...which], (run) => byRun(run)),
+              Effect.forEach(Arr.chunksOf([...which], 500), (chunk) => liveCardsOf(chunk)),
               (written) => {
                 const now = new Map(Arr.map(written.flat(), (row) => [row.run, row] as const));
-                const rows = Arr.filter(kept, (row) => !which.has(row.run) || now.has(row.run));
+                const cards = new Set(
+                  Arr.flatMap([...now.values(), ...kept], (row) =>
+                    which.has(row.run) ? [cardOf(row)] : [],
+                  ),
+                );
+                const rows = Arr.filter(
+                  kept,
+                  (row) => !(which.has(row.run) || cards.has(cardOf(row))) || now.has(row.run),
+                );
                 const known = new Set(Arr.map(rows, (row) => row.run));
                 const added = Arr.filter([...now.values()], (row) => !known.has(row.run));
                 const merged = Arr.map(rows, (row) => now.get(row.run) ?? row);
@@ -980,6 +1034,14 @@ function makeStore(stateDir: string | undefined) {
             return was !== undefined && sameRow(was, row) ? was : row;
           });
           read = { at, rows };
+          const after = new Set(Arr.map(rows, (row) => row.run));
+          const left = Arr.filter(kept, (row) => !after.has(row.run));
+          const joined = Arr.filter(rows, (row) => !before.has(row.run));
+          if (had && (left.length > 0 || joined.length > 0)) {
+            for (const told of moving) {
+              told({ left, joined });
+            }
+          }
           return rows;
         }),
         Effect.onError(() =>
@@ -998,15 +1060,24 @@ function makeStore(stateDir: string | undefined) {
     const all = Effect.suspend(() =>
       read?.at === written ? Effect.succeed(read.rows) : refreshing.withPermit(refresh),
     );
+    const moving = new Set<(moved: LiveMoved) => void>();
+    const flips = yield* Queue.sliding<void>(1);
+    const unregister = reactivity.registerUnsafe(ARCHIVE, () => {
+      written++;
+      dirty = "all";
+      Queue.offerUnsafe(flips, undefined);
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(unregister));
+    yield* Effect.forkScoped(Effect.forever(Effect.andThen(Queue.take(flips), all)));
 
     const returned: StoreApi = {
       remember: (generation: GenerationRow) =>
         Effect.gen(function* () {
           const at = yield* nowIso;
           yield* sql`
-            INSERT INTO collie_generations (name, workflow, entry, at)
-            VALUES (${generation.name}, ${generation.workflow}, ${generation.entry}, ${at})
-            ON CONFLICT(name) DO NOTHING
+            INSERT INTO collie_generations (name, workflow, entry, at, hints)
+            VALUES (${generation.name}, ${generation.workflow}, ${generation.entry}, ${at}, ${generation.hints === null ? null : asJsonText(generation.hints)})
+            ON CONFLICT(name) DO UPDATE SET hints = excluded.hints WHERE collie_generations.hints IS NULL
           `;
         }).pipe(Effect.orDie),
 
@@ -1333,6 +1404,9 @@ function makeStore(stateDir: string | undefined) {
           sql`UPDATE collie_runs SET report = ${encodeReport(report)} WHERE run = ${run}`,
         ).pipe(Effect.asVoid, Effect.orDie),
       runs: all,
+      moved: (told) => Effect.sync(() => void moving.add(told)),
+      revive: (runs) =>
+        reviveCardsOf(runs).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie),
       related: (run, also) =>
         selected(sql`
           WITH own AS MATERIALIZED (
@@ -1386,7 +1460,6 @@ function makeStore(stateDir: string | undefined) {
           SELECT ${columns} FROM collie_runs WHERE ${sql.and([
             after === null ? sql`1` : sql`(admitted, run) < (${after.admitted}, ${after.run})`,
             scope.task === undefined ? sql`1` : sql`task = ${scope.task}`,
-            scope.merging === true ? sql`run IN (SELECT run FROM collie_run_mrs)` : sql`1`,
           ])}
           ORDER BY admitted DESC, run DESC LIMIT ${limit}
         `),

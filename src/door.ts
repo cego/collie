@@ -395,6 +395,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
               offers.set(run, offered);
             }
             model?.gone(message.gone);
+            model?.hold(new Set(facts.keys()));
             if (message.order !== null) {
               order = message.order;
             }
@@ -459,7 +460,6 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
                 return model.unfinished(run, step);
               },
             },
-            plans: new Map(),
             alive: Effect.sync(() => alive),
             offers: (runId) => {
               const held = offers.get(runId);
@@ -485,7 +485,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
                   runId,
                   also,
                 })) as ReadonlyArray<Listed>;
-                keep(runs);
+                keep(Arr.filter(runs, (one) => facts.has(one.fact.id)));
                 return Arr.map(runs, (one) => one.fact);
               }),
             mr: (run, fresh) =>

@@ -15,6 +15,7 @@ import {
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as PlatformError from "effect/PlatformError";
 import type { TaskView } from "./board-model";
+import type { PlanCache } from "./views";
 import type { RunFacts } from "./runs";
 import { StoreWrites, TaskWrites } from "./store-writes";
 import { workSourceOf } from "./strategies";
@@ -171,6 +172,8 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     return own !== null ? `run/${own[1]}` : "shared";
   };
   const groups = new Map<string, ReturnType<typeof readsOf>>();
+  let live: ReadonlySet<string> | null = null;
+  const holds = (run: string) => live === null || live.has(run);
   const readsOf = (group: string) => {
     // WARNING: the shared group holds a file per Task, so it needs the larger bound.
     const capacity = group === "shared" ? 65_536 : 1024;
@@ -240,7 +243,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   ) => {
     const attempt: () => Effect.Effect<A, E> = () => {
       const group = groupOf(path);
-      if (!enabled || group === null) {
+      if (!enabled || group === null || (group !== "shared" && !holds(Str.slice(4)(group)))) {
         return direct;
       }
       const before = generation;
@@ -369,12 +372,43 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       index(run, undefined);
     }
   };
-  const note = (runs: ReadonlyArray<RunFacts>) => Effect.sync(() => Arr.forEach(runs, seen));
+  const note = (runs: ReadonlyArray<RunFacts>) =>
+    Effect.sync(() => Arr.forEach(runs, (run) => holds(run.id) && seen(run)));
+
+  const hold = (present: ReadonlySet<string>) => {
+    live = present;
+    for (const group of groups.keys()) {
+      if (Str.startsWith("run/")(group) && !present.has(Str.slice(4)(group))) {
+        groups.delete(group);
+      }
+    }
+    for (const [key, record] of records) {
+      if (!present.has(record.run)) {
+        records.delete(key);
+      }
+    }
+    for (const [task, card] of cards) {
+      if (!Arr.some(card.from.runs, (run) => present.has(run))) {
+        cards.delete(task);
+      }
+    }
+    for (const key of finishes.keys()) {
+      if (!present.has(pipe(key, Str.split("\0"), Arr.headNonEmpty))) {
+        finishes.delete(key);
+      }
+    }
+    for (const key of plans.keys()) {
+      if (!present.has(pipe(key, Str.split(":"), Arr.dropRight(1), Arr.join(":")))) {
+        plans.delete(key);
+      }
+    }
+  };
 
   const observe = (runs: ReadonlyArray<RunFacts>) =>
     Effect.sync(() => {
       Arr.forEach(runs, seen);
       const present = new Set(Arr.map(runs, (run) => run.id));
+      hold(present);
       for (const run of facts.keys()) {
         if (!present.has(run)) {
           facts.delete(run);
@@ -431,15 +465,21 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       ",",
     );
 
-  const records = new Map<string, { readonly text: string; readonly seq: number }>();
+  const records = new Map<
+    string,
+    { readonly run: string; readonly text: string; readonly seq: number }
+  >();
   // WARNING: a record that moved while none of its Runs did moves its own Run, as an agent's or merge request's does.
   const stampRecord = (key: string, run: string, runs: ReadonlyArray<string>, text: string) => {
+    if (!holds(run)) {
+      return { epoch, seq: highest([run, ...runs]) };
+    }
     const was = records.get(key);
     if (was !== undefined && was.text !== text && highest([run, ...runs]) === was.seq) {
       touch(run);
     }
     const seq = highest([run, ...runs]);
-    records.set(key, { text, seq });
+    records.set(key, { run, text, seq });
     return { epoch, seq };
   };
 
@@ -469,8 +509,25 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       return was;
     }
     const at = seq ?? touch(run);
-    finishes.set(key, at);
+    if (holds(run)) {
+      finishes.set(key, at);
+    }
     return at;
+  };
+  const plans = new Map<string, Parameters<PlanCache["set"]>[1]>();
+  // WARNING: a render that began while its Run was Live may finish after the Run left.
+  const plansOf = (run: string) => {
+    const held: PlanCache | undefined = holds(run)
+      ? {
+          get: (key) => (holds(run) ? plans.get(key) : undefined),
+          set: (key, entry) => {
+            if (holds(run)) {
+              plans.set(key, entry);
+            }
+          },
+        }
+      : undefined;
+    return held;
   };
   const unfinished = (run: string, step: string) => finishes.delete(`${run}\0${step}`);
 
@@ -499,6 +556,9 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     stampRecord,
     finishedAt,
     unfinished,
+    holds,
+    hold,
+    plansOf,
     planned,
     indexes: () => indexes,
     changed: Stream.fromPubSub(changes),
