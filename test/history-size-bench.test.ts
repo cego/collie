@@ -37,9 +37,9 @@ test("the cards the bench expects over 20 Live Tasks and 50 History Runs are the
           Effect.timeout("30 seconds"),
         );
         expect(mismatches(seeded.live, yield* boardNow(world.state))).toEqual([]);
-        const views = yield* restarted.runs({ task: null });
-        expect(views.length).toBe(70);
-        expect(Arr.filter(views, (view) => view.status.status === "complete").length).toBe(60);
+        const views = yield* restarted.runs({ _tag: "live" });
+        expect(views.length).toBe(20);
+        expect(Arr.filter(views, (view) => view.status.status === "complete").length).toBe(10);
       }),
     [],
   ));

@@ -393,7 +393,7 @@ test("the first start of this version archives every folded card at its last Run
         }
         const steered = epochMs("2026-09-25T10:00:00Z");
         yield* sql`INSERT INTO collie_run_activity (run, at) VALUES ('r1', ${steered})`;
-        yield* sql`DELETE FROM collie_migrations WHERE migration_id = 33`;
+        yield* sql`DELETE FROM collie_migrations WHERE migration_id >= 33`;
         yield* sql`DROP TABLE collie_archive`;
         for (const [task, view] of [
           ["task-1", null],

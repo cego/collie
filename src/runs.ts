@@ -23,6 +23,7 @@ import type { AskedFact, Execution, UsageWait } from "./flow";
 import type { ShippingGo } from "./shipping";
 import type { NarrativeReport } from "./narrative-model";
 import { stringifyJson } from "./json";
+import type { RunsAsked } from "./run-list";
 
 export type RunState = "running" | "waiting" | "succeeded" | "ended" | "failed" | "stopped";
 
@@ -232,8 +233,8 @@ const executionOf: (view: RunView) => Execution = (view) => {
 type Client = FileSystem.FileSystem | ChildProcessSpawner.ChildProcessSpawner;
 
 // WARNING: a host that will not answer costs the caller its Runs, never the whole read.
-export const listRuns = Effect.fn("Runs.list")(function* (env: PluginEnv) {
-  const live = yield* runViews(env, null);
+export const listRuns = Effect.fn("Runs.list")(function* (env: PluginEnv, asked: RunsAsked) {
+  const live = yield* runViews(env, asked);
   return newestFirst(Arr.map(live.runs, (view) => factsOfView(env.stateDir, view)));
 });
 
@@ -257,7 +258,7 @@ export const settled: (run: Pick<RunFacts, "state">) => boolean = (run) =>
 export const liveCheckouts: (
   env: PluginEnv,
 ) => Effect.Effect<ReadonlyArray<string> | null, never, Client> = (env) =>
-  runViews(env, null).pipe(
+  runViews(env, { _tag: "live" }).pipe(
     Effect.map(({ runs, unreadable }) =>
       unreadable !== null
         ? null

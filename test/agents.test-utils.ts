@@ -4677,12 +4677,18 @@ export const register = (share: number) => {
             yield* spend(1000);
             const release = core.hold("terminal.send");
             yield* stopsOnError(agentFor("r1"), EXPIRED);
-            yield* spend(3000);
+            // WARNING: core logs the send before it holds it, so this stop comes after the hand-off.
+            yield* until(prompted(CARRY_ON));
             yield* stopsOnError(agentFor("r1"), FILTERED);
             yield* spend(1000);
             release();
-            yield* until(parkedSays(FILTERED));
-            expect(yield* controlOf(PARKED, "r1")).toContain("after it was told to carry on");
+            yield* until(
+              Effect.map(halts("r1"), (parks) =>
+                Arr.some(parks, (park) => pipe(park.note ?? "", Str.includes(FILTERED))),
+              ),
+            );
+            const [park] = yield* halts("r1");
+            expect(park?.note).toContain("after it was told to carry on");
             expect(yield* carryOns).toHaveLength(1);
           }),
           piOver,

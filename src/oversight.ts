@@ -60,7 +60,7 @@ import { shell } from "./mr";
 import { pendingFor, proposalsOf, record as recordProposal } from "./proposals";
 import { appendLine, deliveriesOf, newestById, overrideActive, readLedger } from "./steering";
 import type { Records } from "./records";
-import { RunRecords, runOfDir } from "./run-records";
+import { MERGE_REQUEST, RunRecords, runOfDir } from "./run-records";
 import { capabilitiesOf } from "./steering-caps";
 import { externalSubmissions } from "./compactors";
 import { controlDir } from "./compaction";
@@ -602,7 +602,7 @@ const committedWork: (cwd: string, head: string) => Effect.Effect<CrossRunDiff, 
     return { kind: "shown", blocks: splitDiff(ran.stdout) };
   });
 
-export const MERGE_REQUEST = "merge-request";
+export { MERGE_REQUEST } from "./run-records";
 
 const namedIn = (goal: string | null) =>
   Arr.flatMap(

@@ -111,7 +111,7 @@ test("a resume that keeps a Stop is refused while a Run under it is stopped, and
         const kid = yield* until(
           () =>
             registry
-              .views(null)
+              .scoped({ _tag: "live" })
               .pipe(Effect.map((runs) => Arr.findFirst(runs, (run) => run.parent === runId))),
           Option.isSome,
         ).pipe(Effect.map((found) => Option.getOrThrow(found).runId));

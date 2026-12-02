@@ -89,7 +89,7 @@ export const register = (share: number) => {
           );
           expect(started.envelope).toMatchObject({ ok: true });
           const client = yield* connect(world.state).pipe(Effect.orDie);
-          const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+          const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
           const runId = runs[0]!.runId;
           yield* until(
             () => client.run({ runId }).pipe(Effect.orDie),
@@ -261,7 +261,7 @@ export const register = (share: number) => {
           );
           expect(started.envelope).toMatchObject({ ok: true });
           const client = yield* connect(world.state).pipe(Effect.orDie);
-          const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+          const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
           const runId = runs[0]!.runId;
           yield* until(
             () => client.run({ runId }).pipe(Effect.orDie),
@@ -319,7 +319,7 @@ export const register = (share: number) => {
           );
           expect(started.envelope).toMatchObject({ ok: true });
           const client = yield* connect(world.state).pipe(Effect.orDie);
-          const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+          const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
           const runId = runs[0]!.runId;
           yield* until(
             () => client.run({ runId }).pipe(Effect.orDie),
@@ -474,7 +474,7 @@ export const register = (share: number) => {
           expect(Arr.some(down5, (line) => line.action === "resumed")).toBe(false);
           expect(
             Arr.filter(
-              yield* client.runs({ task: null }).pipe(Effect.orDie),
+              yield* client.runs({ _tag: "live" }).pipe(Effect.orDie),
               (view) => view.heals !== undefined,
             ),
           ).toEqual([]);
@@ -1282,7 +1282,7 @@ export const register = (share: number) => {
             }),
           );
           expect(Arr.filter(metrics, (line) => line.action === "healed")).toEqual([]);
-          expect(yield* client.runs({ task: null }).pipe(Effect.orDie)).toHaveLength(1);
+          expect(yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).toHaveLength(1);
         }),
       ["rechecks.workflow.ts"],
     ));

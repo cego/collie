@@ -741,9 +741,11 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   // WARNING: an amendment reaches agents already at work only at their next boundary; none is interrupted.
   const tellWorkingAgents = (env: PluginEnv, by: Actor, task: string, revision: number) =>
     Effect.gen(function* () {
-      const listed = yield* listRuns(env).pipe(Effect.orElseSucceed(() => [] as const));
+      const listed = yield* listRuns(env, { _tag: "task", task }).pipe(
+        Effect.orElseSucceed(() => [] as const),
+      );
       for (const run of listed) {
-        if (run.task !== task || run.state !== "running") {
+        if (run.state !== "running") {
           continue;
         }
         yield* steerRun(env, {
@@ -1028,12 +1030,17 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       elsewhereCleanup,
       Effect.gen(function* () {
         // WARNING: an unreadable listing keeps every Task, since it cannot prove any is unreachable.
-        const listing = yield* runViews(env, null);
-        const owned = new Set(Arr.map(listing.runs, (run) => run.task));
-        const gone =
-          listing.unreadable === null
-            ? Arr.filter(yield* listTasks, (task) => !isOpen(task) && !owned.has(task.id))
-            : [];
+        const listings = yield* Effect.forEach(
+          Arr.filter(yield* listTasks, (task) => !isOpen(task)),
+          (task) =>
+            Effect.map(runViews(env, { _tag: "task", task: task.id }), (listing) => ({
+              task,
+              listing,
+            })),
+        );
+        const gone = Arr.some(listings, ({ listing }) => listing.unreadable !== null)
+          ? []
+          : Arr.flatMap(listings, ({ task, listing }) => (listing.runs.length === 0 ? [task] : []));
         for (const task of gone) {
           yield* removeTask(task.id);
         }

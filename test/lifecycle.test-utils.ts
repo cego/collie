@@ -81,9 +81,11 @@ export const register = (share: number) => {
         });
 
         expect(
-          Arr.map(yield* client.runs({ task: null }).pipe(Effect.orDie), (one) => one.runId),
+          Arr.map(yield* client.runs({ _tag: "live" }).pipe(Effect.orDie), (one) => one.runId),
         ).toEqual([started.runId]);
-        expect(yield* client.runs({ task: "task-other" }).pipe(Effect.orDie)).toEqual([]);
+        expect(yield* client.runs({ _tag: "task", task: "task-other" }).pipe(Effect.orDie)).toEqual(
+          [],
+        );
         expect(yield* client.run({ runId: "run-nobody" }).pipe(Effect.orDie)).toBeNull();
         yield* stopHost(world.state);
       }),
@@ -118,7 +120,7 @@ export const register = (share: number) => {
         expect(view?.status).toEqual({ status: "pending" });
         expect(view?.diagnostic).toContain("proof.workflow.ts");
         expect(view?.entry).toBe(`${world.user}/proof.workflow.ts`);
-        expect((yield* client.runs({ task: null }).pipe(Effect.orDie))[0]?.runId).toBe(runId);
+        expect((yield* client.runs({ _tag: "live" }).pipe(Effect.orDie))[0]?.runId).toBe(runId);
 
         const beside = yield* client
           .start({ project: world.project, id: "plain", request: "req-2", input: { note: "fine" } })
@@ -1056,7 +1058,7 @@ export const register = (share: number) => {
           );
           const web = Option.getOrThrow(
             Arr.findFirst(
-              yield* client.runs({ task: "task-1" }).pipe(Effect.orDie),
+              yield* client.runs({ _tag: "task", task: "task-1" }).pipe(Effect.orDie),
               (one) => one.mr === mrUrl("web", 8),
             ),
           );

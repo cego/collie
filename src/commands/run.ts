@@ -441,17 +441,21 @@ const runList = Command.make(
   "list",
   {
     status: Flag.String("status").pipe(
-      Flag.withDescription(`Only Runs in this state, repeatable: ${Arr.join(LIST_STATES, ", ")}`),
+      Flag.withDescription(
+        `Only Runs in this state, repeatable: ${Arr.join(LIST_STATES, ", ")}; a finished state reads History`,
+      ),
       Flag.atLeast(0),
+    ),
+    all: Flag.Boolean("all").pipe(
+      Flag.withDescription("History too, newest first, not only the Runs of Live Tasks"),
+      Flag.withDefault(false),
     ),
     limit: Flag.String("limit").pipe(
       Flag.withDescription(`At most this many Runs, newest first; ${DEFAULT_LIMIT} by default`),
       Flag.optional,
     ),
     fields: Flag.String("fields").pipe(
-      Flag.withDescription(
-        "summary (the default) or full, each Run's whole view; full with no --limit is every Run",
-      ),
+      Flag.withDescription("summary (the default) or full, each Run's whole view"),
       Flag.optional,
     ),
     after: Flag.String("after").pipe(
@@ -475,6 +479,7 @@ const runList = Command.make(
           const read = listAsked(
             {
               status: flags.status,
+              all: flags.all,
               limit: Option.getOrNull(flags.limit),
               fields: Option.getOrNull(flags.fields),
               after: Option.getOrNull(flags.after),
@@ -526,7 +531,7 @@ const runList = Command.make(
     }),
 ).pipe(
   Command.withDescription(
-    "List Runs in the selected workspace, or everywhere without one: a page of summaries, newest first",
+    "List the Runs of Live Tasks in the selected workspace, or everywhere without one: a page of summaries, newest first",
   ),
 );
 
@@ -1631,7 +1636,10 @@ const holdTask = Effect.fn("run.holdTask")(function* (
   if (task === null) {
     return err("task_not_found", `Task "${id}" was not found.`, { task: id });
   }
-  const runs = Arr.filter((yield* runViews(env, task.id)).runs, (view) => !isSettled(view));
+  const runs = Arr.filter(
+    (yield* runViews(env, { _tag: "task", task: task.id })).runs,
+    (view) => !isSettled(view),
+  );
   const held: Array<string> = [];
   const door = yield* cliDoor(env);
   for (const view of runs) {

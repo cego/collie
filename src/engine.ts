@@ -138,6 +138,7 @@ import { currentPid, signalProcess } from "./lock";
 import { skillDirs, skillFile } from "./definitions";
 import type { CheckoutKind, InputStrategy } from "./definitions";
 import { EXCLUSIVE_STRATEGIES } from "./strategies";
+import type { RunsAsked } from "./run-list";
 import {
   appendMetric,
   noteRound,
@@ -288,7 +289,15 @@ import {
   storeLayer,
   supersededReason,
 } from "./store";
-import type { Superseded, Admission, DecisionRow, RunRow, StillArchived, StoreApi } from "./store";
+import type {
+  Superseded,
+  Admission,
+  DecisionRow,
+  HistoryScope,
+  RunRow,
+  StillArchived,
+  StoreApi,
+} from "./store";
 import { HostRefused, RequestedBy, RunReport } from "./board-model";
 import type { Disposition } from "./board-model";
 import {
@@ -6820,6 +6829,7 @@ export const hostLayer: (options: {
           }).pipe(Effect.provideContext(services)),
         mergeRequest: (runId, url) =>
           runRecords.put(runId, MERGE_REQUEST, `${url}\n`).pipe(
+            Effect.andThen(noteOpened(store, runId, url)),
             Effect.andThen(store.announce),
             Effect.orDie,
             Effect.andThen(
@@ -7435,6 +7445,11 @@ const pointedAt: (
 };
 
 const isText = Schema.is(Schema.String);
+
+const noteOpened = (store: StoreApi, runId: string, url: string) => {
+  const mr = mrId(url);
+  return mr === null ? Effect.void : store.noteMergeRequest(runId, mr);
+};
 
 const mrIdOf = (said: string | null, cwd: string) =>
   said === null ? Effect.succeed(null) : mrIdIn(mrRefsIn(said)[0] ?? "", cwd, runShell);
@@ -8082,6 +8097,7 @@ const WAKE_INTERVAL = "250 millis";
 const WAKE_TRIES = 8;
 
 const VIEW_CONCURRENCY = 8;
+const MRS_READ_BATCH = 200;
 
 export interface KeptViews {
   readonly revision: (run: string) => number;
@@ -8200,14 +8216,21 @@ export interface RegistryApi {
   readonly waiting: (runId: string) => Effect.Effect<ReadonlyArray<OpenDecision>>;
   readonly view: (runId: string) => Effect.Effect<RunView | null>;
   readonly forgetClaim: (slug: string) => Effect.Effect<ReadonlyArray<string>>;
-  readonly views: (
-    task: string | null,
-    read?: FileSystem.FileSystem,
-    kept?: KeptViews,
-  ) => Effect.Effect<ReadonlyArray<RunView>>;
   readonly related: (
     runId: string,
     also: ReadonlyArray<string>,
+    read?: FileSystem.FileSystem,
+    kept?: KeptViews,
+  ) => Effect.Effect<ReadonlyArray<RunView>>;
+  readonly scoped: (
+    asked: RunsAsked,
+    read?: FileSystem.FileSystem,
+    kept?: KeptViews,
+  ) => Effect.Effect<ReadonlyArray<RunView>>;
+  readonly history: (
+    after: { readonly admitted: string; readonly run: string } | null,
+    limit: number,
+    scope?: HistoryScope,
     read?: FileSystem.FileSystem,
     kept?: KeptViews,
   ) => Effect.Effect<ReadonlyArray<RunView>>;
@@ -8942,6 +8965,10 @@ const makeRegistry: (
         yield* said({ runDir: runDir(dir, ask.runId) }, checkout.note);
       }
     }
+    const pointed = yield* mrIdOf(pointedAt(generation, ask.input), placed.cwd);
+    if (pointed !== null) {
+      yield* store.noteMergeRequest(ask.runId, pointed);
+    }
     if (ask.taskLabel === undefined) {
       // WARNING: the first Run of a queued Task adopts where it was placed; until then the Task had none.
       const queued =
@@ -8959,7 +8986,7 @@ const makeRegistry: (
     }
     // WARNING: a start about a Task's work joins that Task's workspace, wherever it came from.
     if (ask.workspace === undefined && opened === null) {
-      const joined = yield* taskWorking(generation, ask, placed);
+      const joined = yield* taskWorking(generation, ask, placed, pointed);
       if (joined !== null) {
         return { placed, task: joined.id };
       }
@@ -8994,6 +9021,7 @@ const makeRegistry: (
       readonly options: Readonly<Record<string, string>>;
     },
     placed: Placed,
+    mr: string | null,
   ) {
     const about = (ask: Parameters<typeof workOf>[0]) =>
       workOf(ask, runShell).pipe(Effect.orElseSucceed(() => null));
@@ -9005,37 +9033,29 @@ const makeRegistry: (
       strategies: generation.hints,
       sources: ask.provenance,
     });
-    const mr = yield* mrIdOf(pointedAt(generation, ask.input), placed.cwd);
-    if (branch === null && mr === null) {
-      return null;
-    }
-    const tasks = new Map(
-      Arr.map(
-        yield* listTasks.pipe(Effect.orElseSucceed(() => [])),
-        (task) => [task.id, task] as const,
-      ),
-    );
-    for (const row of yield* store.runs) {
-      const task = row.task === null || row.run === ask.runId ? undefined : tasks.get(row.task);
-      if (task === undefined) {
-        continue;
-      }
-      if (mr !== null) {
-        const recorded = live.get(row.generation);
-        const given = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
-        const cwd = placedOf(row, {}).cwd;
-        const mrs = yield* Effect.forEach(
-          [
-            yield* mergeRequestOf(row.run),
-            recorded === undefined ? null : pointedAt(recorded, given),
-          ],
-          (said) => mrIdOf(said, cwd),
-        );
-        if (mrs.includes(mr)) {
+    const taskOf = (row: RunRow) =>
+      row.task === null || row.run === ask.runId
+        ? Effect.succeed(null)
+        : readTask(row.task).pipe(Effect.orElseSucceed(() => null));
+    if (mr !== null) {
+      for (const row of yield* store.onMergeRequest(mr)) {
+        const task = yield* taskOf(row);
+        if (task !== null) {
           return task;
         }
       }
-      if (branch === null || task.workspace !== null || unplaced(row)) {
+    }
+    if (branch === null) {
+      return null;
+    }
+    // WARNING: a work key is `<repo>#<branch>` and either may hold a "#", so each split names a branch.
+    const parts = Str.split(branch, "#");
+    const named = Arr.map(Arr.range(1, Math.max(1, parts.length - 1)), (at) =>
+      Arr.join(parts.slice(at), "#"),
+    );
+    for (const row of yield* store.onBranch(named)) {
+      const task = yield* taskOf(row);
+      if (task === null || task.workspace !== null || unplaced(row)) {
         continue;
       }
       const at = placedOf(row, {});
@@ -10027,6 +10047,28 @@ const makeRegistry: (
       // WARNING: every slot a hit left empty was filled by its keepView above.
       return views as Array<RunView>;
     });
+
+  const rowsAsked = (asked: RunsAsked) => {
+    switch (asked._tag) {
+      case "live":
+        return store.live;
+      case "task":
+        return store.inTask(asked.task);
+      case "children":
+        return store.children(asked.parent);
+      case "descendants":
+        return store.descendants(asked.run);
+      case "related":
+        return Effect.flatMap(store.descendants(asked.run), (below) =>
+          store.related(
+            asked.run,
+            Arr.map(below, (row) => row.run),
+          ),
+        );
+      case "runs":
+        return store.ofRuns(asked.runs);
+    }
+  };
 
   const view = (runId: string) =>
     store
@@ -11099,6 +11141,29 @@ const makeRegistry: (
     );
   }
 
+  for (;;) {
+    const unread = yield* store.mrsUnread(MRS_READ_BATCH);
+    if (unread.length === 0) {
+      break;
+    }
+    for (const row of unread) {
+      const recorded = live.get(row.generation);
+      const given = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
+      const cwd = placedOf(row, {}).cwd;
+      const mrs = yield* Effect.forEach(
+        [
+          yield* mergeRequestOf(row.run),
+          recorded === undefined ? null : pointedAt(recorded, given),
+        ],
+        (said) => mrIdOf(said, cwd),
+      );
+      yield* store.mrsRead(
+        row.run,
+        Arr.filter(mrs, (mr) => mr !== null),
+      );
+    }
+  }
+
   yield* Deferred.succeed(generationsRegistered, undefined);
 
   yield* Effect.forkScoped(
@@ -11167,86 +11232,46 @@ const makeRegistry: (
         }
         return dropped;
       }).pipe(Effect.orDie, Effect.provideContext(bun)),
-    views: (task: string | null, read?: FileSystem.FileSystem, kept?: KeptViews) => {
-      const keeping = kept ?? shared;
-      return store.runs.pipe(
-        Effect.flatMap((rows) =>
-          keptViews(
-            task === null ? rows : Arr.filter(rows, (row) => row.task === task),
-            kept === undefined ? VIEW_CONCURRENCY : 1,
-            read ?? (keeping === undefined ? undefined : options?.keep?.reading),
-            keeping,
-          ).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                if (keeping === undefined || task !== null) {
-                  return;
-                }
-                const present = new Set(Arr.map(rows, (row) => row.run));
-                for (const run of keeping.views.keys()) {
-                  if (!present.has(run)) {
-                    keeping.views.delete(run);
-                  }
-                }
-              }),
-            ),
-          ),
-        ),
-      );
-    },
     related: (
       runId: string,
       also: ReadonlyArray<string>,
       read?: FileSystem.FileSystem,
       kept?: KeptViews,
     ) =>
-      Effect.all([store.near(runId), store.runs]).pipe(
-        Effect.map(([near, every]) => [
-          ...new Map(
-            Arr.map([...near, ...Arr.filter(every, (row) => also.includes(row.run))], (row) => [
-              row.run,
-              row,
-            ]),
-          ).values(),
-        ]),
-        Effect.flatMap((rows) => {
-          const self = Option.getOrUndefined(Arr.findFirst(rows, (row) => row.run === runId));
-          if (self === undefined) {
-            return Effect.succeed([]);
-          }
-          const inTask = new Set(
-            Arr.map(
-              Arr.filter(rows, (row) =>
-                self.task === null ? row.run === runId : row.task === self.task,
-              ),
-              (row) => row.run,
-            ),
-          );
-          const parents = new Set(
-            Arr.map(rows, (row) => (inTask.has(row.run) ? row.parent : null)),
-          );
-          const asked = (row: RunRow) =>
-            Str.includes("requestedBy")(row.placing ?? "") &&
-            inTask.has(Option.getOrUndefined(decodePlacing(row.placing))?.requestedBy?.run ?? "");
-          return keptViews(
-            Arr.filter(
-              rows,
-              (row) =>
-                inTask.has(row.run) ||
-                parents.has(row.run) ||
-                inTask.has(row.parent ?? "") ||
-                also.includes(row.run) ||
-                asked(row),
-            ),
-            VIEW_CONCURRENCY,
-            read,
-            kept,
-          );
-        }),
-      ),
+      store
+        .related(runId, also)
+        .pipe(Effect.flatMap((rows) => keptViews(rows, VIEW_CONCURRENCY, read, kept))),
+    scoped: (asked: RunsAsked, read?: FileSystem.FileSystem, kept?: KeptViews) => {
+      const keeping = kept ?? shared;
+      return rowsAsked(asked).pipe(
+        Effect.flatMap((rows) =>
+          keptViews(
+            rows,
+            kept === undefined ? VIEW_CONCURRENCY : 1,
+            read ?? (keeping === undefined ? undefined : options?.keep?.reading),
+            keeping,
+          ),
+        ),
+      );
+    },
+    history: (
+      after: { readonly admitted: string; readonly run: string } | null,
+      limit: number,
+      scope?: HistoryScope,
+      read?: FileSystem.FileSystem,
+      kept?: KeptViews,
+    ) =>
+      store
+        .history(after, limit, scope)
+        .pipe(
+          Effect.flatMap((rows) =>
+            keptViews(rows, kept === undefined ? VIEW_CONCURRENCY : 1, read, kept),
+          ),
+        ),
     mergeRequest: (runId: string, url: string) =>
       RunRecords.use((records) => records.put(runId, MERGE_REQUEST, `${url}\n`)).pipe(
         Effect.provideContext(bun),
+        Effect.andThen(noteOpened(store, runId, url)),
         Effect.andThen(store.announce),
       ),
     watch: (runId: string) =>

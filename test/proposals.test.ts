@@ -480,7 +480,7 @@ test("chat's start names projects-root and every Input, or is told each one it l
       });
       expect(started.ok).toBe(true);
       const client = yield* connect(world.state).pipe(Effect.orDie);
-      const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+      const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
       expect(Arr.map(runs, (one) => one.cwd)).toEqual([root]);
 
       const short = yield* carry({

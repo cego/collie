@@ -1233,7 +1233,7 @@ const nextChange = (then: number, now: number) => {
 // WARNING: Herd-wide on purpose: one board per Herd, and a workspace is a filter over it.
 export const buildBoard = Effect.fn("Board.build")(
   function* (opts: BoardOptions) {
-    const runs = newestFirst(opts.runs ?? (yield* listRuns(opts.env)));
+    const runs = newestFirst(opts.runs ?? (yield* listRuns(opts.env, { _tag: "live" })));
     const records = yield* RunRecords;
     return yield* drawBoard({ ...opts, runs }, records).pipe(
       withSyncedBranches,
@@ -1279,7 +1279,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const now = opts.now ?? wall;
   const quietMs = opts.quietMs ?? DEFAULT_QUIET_MS;
   const machine = opts.env.machine ?? machineName();
-  const all = newestFirst(opts.runs ?? (yield* listRuns(opts.env)));
+  const all = newestFirst(opts.runs ?? (yield* listRuns(opts.env, { _tag: "live" })));
   const tasks = new Map(Arr.map(opts.tasks ?? (yield* listTasks), (task) => [task.id, task]));
   const archive = yield* CardRows.use((rows) => rows.archive);
   const archived = (id: string) =>
