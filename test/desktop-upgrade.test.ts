@@ -112,7 +112,7 @@ const staged = (data: string) =>
     );
   });
 
-test("an older released Desktop gets the new version staged, verified, as Electrobun's download would leave it", () => {
+test("an older released Desktop gets the new version staged, verified, as the old updater's download would leave it", () => {
   const key = pair();
   return run((data) =>
     Effect.gen(function* () {
@@ -359,7 +359,7 @@ test("collie upgrade shows the Desktop step in its text and steps, and stages no
   );
 });
 
-test("Desktop's data is looked for where Electrobun keeps it: XDG on Linux, Application Support on macOS", () => {
+test("Desktop's data is looked for where the old updater keeps it: XDG on Linux, Application Support on macOS", () => {
   expect(dataHomeOf("/home/mk", undefined, "linux")).toBe("/home/mk/.local/share");
   expect(dataHomeOf("/home/mk", "/data", "linux")).toBe("/data");
   expect(dataHomeOf("/home/mk", "relative", "linux")).toBe("/home/mk/.local/share");

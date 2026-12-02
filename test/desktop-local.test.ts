@@ -32,6 +32,7 @@ import {
   syncNow,
 } from "../desktop/src/bun/machine";
 import type { Route, RouteChange } from "../desktop/src/bun/machine";
+import { ksshLogin } from "../desktop/src/bun/kssh";
 import type { FlockItem } from "../desktop/src/shared/flock";
 import { TestClock } from "effect/testing";
 import { fastForward, runEffect, suiteEnv } from "./support/effect";
@@ -153,12 +154,7 @@ test("Desktop's main process never reaches Collie's own host client", () =>
         Bun.build({
           entrypoints: [`${root}desktop/src/bun/index.ts`],
           target: "bun",
-          external: [
-            "electrobun",
-            "electrobun/*",
-            "@anthropic-ai/claude-agent-sdk",
-            "@modelcontextprotocol/sdk/*",
-          ],
+          external: ["@anthropic-ai/claude-agent-sdk", "@modelcontextprotocol/sdk/*"],
           plugins: [
             {
               name: "host-client",
@@ -471,6 +467,35 @@ test("a bridge whose shell finds no collie is a Machine without Collie, in the s
       ]).pipe(Effect.flip);
       expect(other).toEqual({ state: "unreachable", reason: "Permission denied" });
     }).pipe(Effect.scoped),
+  ));
+
+test("a bridge's kssh is told not to open a browser, and one that wants a login says so", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const refused =
+        "login required: no valid key in the ssh agent; run 'kssh login' in a terminal";
+      const failed = yield* openBridge([
+        "/bin/sh",
+        "-c",
+        `[ "$KSSH_NO_BROWSER" = true ] && echo "${refused}" >&2; exit 255`,
+      ]).pipe(Effect.flip);
+      expect(failed).toEqual({ state: "ssh-login", reason: refused });
+    }).pipe(Effect.scoped),
+  ));
+
+test("kssh login is said done when it exits cleanly, and by its last words when it does not", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      expect(yield* ksshLogin(["/bin/sh", "-c", "echo opening >&2"])).toBe("Logged in with kssh");
+      const failed = yield* ksshLogin([
+        "/bin/sh",
+        "-c",
+        "echo opening >&2; echo timed out >&2; exit 1",
+      ]).pipe(Effect.flip);
+      expect(failed).toContain("exited 1: timed out");
+      const missing = yield* ksshLogin(["/nonexistent/kssh", "login"]).pipe(Effect.flip);
+      expect(missing).toContain("is kssh installed?");
+    }),
   ));
 
 test("a bridge starts in the home directory, never Desktop's app folder an update deletes", () =>

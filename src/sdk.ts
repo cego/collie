@@ -98,11 +98,11 @@ export { ParkCause } from "./park-cause";
  * Why a Slice's unaccepted rounds, oldest first, stop on No progress, or null to hand the
  * failures back again. A failure's `files` is null when it names none.
  */
-export { noProgress, ROUNDS, type Failure, type Round } from "./no-progress";
+export { MAX_ROUNDS, noProgress, ROUNDS, type Failure, type Round } from "./no-progress";
 /** Backoff for a failure that clears on its own: from 5 s, doubling, at most 5 min apart, for an hour. */
 export { TRANSIENT } from "./transient";
 export { repoArgs } from "./forge/gitlab";
-export { mrForgeFacts } from "./forge/forge";
+export { COLLIE_REPOSITORY, mrForgeFacts } from "./forge/forge";
 /** How much of a Subscription is used, as the host reads it (ADR-0049). */
 export { subscriptionOf, usedFor, type UsageReading } from "./usage-model";
 export {
@@ -188,6 +188,7 @@ export {
   MrOutputSchema,
   PlanOutputSchema,
   ReviewOutputSchema,
+  PublicSynthesisSchema,
   ReassessmentSchema,
   SynthesisSchema,
 } from "./output";

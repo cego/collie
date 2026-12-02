@@ -18,6 +18,7 @@ import {
   importRunRecords,
 } from "./records-import";
 import { StoreWrites } from "./store-writes";
+import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
 import { RUN_RECORDS_MIGRATION } from "./run-records";
@@ -291,6 +292,21 @@ export const storeLayer = (stateDir?: string) => Layer.effect(Store)(makeStore(s
 
 export const RUNS = ["collie/runs"];
 
+const artefactWords = (data: string) =>
+  Arr.join(
+    Arr.map(
+      ["title", "description", "url", "source", "export.source"],
+      (field) => `coalesce(json_extract(${data}, '$.${field}'), '')`,
+    ),
+    " || ' ' || ",
+  );
+// WARNING: a slot orders by detection time to the millisecond, so a page is read newest first off the word index alone.
+const detectedMs = (data: string) =>
+  `coalesce(CAST(round(unixepoch(json_extract(${data}, '$.detectedAt'), 'subsec') * 1000) AS INTEGER), 0)`;
+const freeSlot = (ms: string) =>
+  `(SELECT coalesce(max(slot) + 1, ${ms} * ${SLOTS_PER_MS}) FROM collie_artefact_slots WHERE slot >= ${ms} * ${SLOTS_PER_MS} AND slot < (${ms} + 1) * ${SLOTS_PER_MS})`;
+const artefactFacets = (data: string, run: string) =>
+  `'all r' || hex(${run}) || ' k' || hex(coalesce(json_extract(${data}, '$.kind'), '')) || ' o' || hex(coalesce(json_extract(${data}, '$.role'), '')) || CASE WHEN coalesce(json_extract(${data}, '$.seen.revision'), 0) < json_extract(${data}, '$.revision') THEN ' unseen' ELSE '' END`;
 const REQUESTER =
   "CASE WHEN json_valid(placing) THEN json_extract(placing, '$.requestedBy.run') END";
 const BRANCH = "CASE WHEN json_valid(checkout) THEN json_extract(checkout, '$.branch') END";
@@ -615,6 +631,37 @@ const migrations = (imports: {
     `;
     // WARNING: which input is a Run's diff target is known only from its loaded module, so the engine reads these at its start.
     yield* sql`INSERT OR IGNORE INTO collie_run_mrs_unread (run) SELECT run FROM collie_runs`;
+  }),
+  "35_artefact_words": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    for (const trigger of ["insert", "update", "delete"]) {
+      yield* sql.unsafe(`DROP TRIGGER IF EXISTS collie_artefact_words_${trigger}`);
+    }
+    yield* sql`DROP TABLE IF EXISTS collie_artefact_words`;
+    yield* sql`DROP TABLE IF EXISTS collie_artefact_slots`;
+    yield* sql`DROP INDEX IF EXISTS collie_artefacts_detected`;
+    yield* sql`CREATE TABLE collie_artefact_slots (slot INTEGER PRIMARY KEY, run TEXT NOT NULL, id TEXT NOT NULL, UNIQUE (run, id))`;
+    yield* sql`CREATE VIRTUAL TABLE collie_artefact_words USING fts5(words, facets)`;
+    const slotOf = (run: string, id: string) =>
+      `(SELECT slot FROM collie_artefact_slots WHERE run = ${run} AND id = ${id})`;
+    const indexed = (row: string) =>
+      `INSERT INTO collie_artefact_words (rowid, words, facets) VALUES (${slotOf(`${row}.run`, `${row}.id`)}, ${artefactWords(`${row}.data`)}, ${artefactFacets(`${row}.data`, `${row}.run`)})`;
+    const unindexed = `DELETE FROM collie_artefact_words WHERE rowid = ${slotOf("old.run", "old.id")}`;
+    yield* sql.unsafe(
+      `CREATE TRIGGER collie_artefact_words_insert AFTER INSERT ON collie_artefacts BEGIN INSERT INTO collie_artefact_slots (slot, run, id) VALUES (${freeSlot(detectedMs("new.data"))}, new.run, new.id); ${indexed("new")}; END`,
+    );
+    yield* sql.unsafe(
+      `CREATE TRIGGER collie_artefact_words_update AFTER UPDATE OF data ON collie_artefacts BEGIN ${unindexed}; UPDATE collie_artefact_slots SET slot = ${freeSlot(detectedMs("new.data"))} WHERE run = old.run AND id = old.id AND slot / ${SLOTS_PER_MS} != ${detectedMs("new.data")}; ${indexed("new")}; END`,
+    );
+    yield* sql.unsafe(
+      `CREATE TRIGGER collie_artefact_words_delete AFTER DELETE ON collie_artefacts BEGIN ${unindexed}; DELETE FROM collie_artefact_slots WHERE run = old.run AND id = old.id; END`,
+    );
+    yield* sql.unsafe(
+      `INSERT INTO collie_artefact_slots (slot, run, id) SELECT ms * ${SLOTS_PER_MS} + row_number() OVER (PARTITION BY ms ORDER BY run DESC, id DESC) - 1, run, id FROM (SELECT ${detectedMs("data")} AS ms, run, id FROM collie_artefacts)`,
+    );
+    yield* sql.unsafe(
+      `INSERT INTO collie_artefact_words (rowid, words, facets) SELECT slot, ${artefactWords("data")}, ${artefactFacets("data", "collie_artefacts.run")} FROM collie_artefact_slots JOIN collie_artefacts USING (run, id)`,
+    );
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {

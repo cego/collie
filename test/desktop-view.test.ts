@@ -121,6 +121,7 @@ const served = (main: Channel<ToView, ToMain>) =>
         openSlack: () => Effect.die("not asked"),
         copyText: () => Effect.die("not asked"),
         claudeLogin: () => Effect.die("not asked"),
+        ksshLogin: () => Effect.die("not asked"),
         pasteCode: () => Effect.die("not asked"),
         terminal: () => Stream.die("not asked"),
         terminalSend: () => Effect.die("not asked"),

@@ -43,7 +43,7 @@ import { Herdr, herdrFailureReason } from "./herdr";
 import type { HerdrError } from "./herdr";
 import { viaCommand } from "./ssh-argv";
 import { machineName, pairWith, peersOf } from "./peers";
-import { artefactOwner, awayFrom, searchDoorOf, searchFlock } from "./artefact-search";
+import { awayFrom, runOwner, searchDoorOf, searchFlock } from "./artefact-search";
 import type { FlockSearch } from "./artefact-search";
 import { openConnection } from "./ssh-connection";
 import { MachineUnreachable } from "./peers-model";
@@ -858,38 +858,36 @@ export const flockRunPage = Effect.fn("Lifecycle.flockRunPage")(function* (
   };
 });
 
+const flockSources = (env: PluginEnv) =>
+  Effect.gen(function* () {
+    const here = env.machine ?? machineName();
+    const paired =
+      env.machine === undefined ? Arr.map(yield* peersOf(env.stateDir), (peer) => peer.name) : [];
+    const peers =
+      env.machine !== undefined
+        ? []
+        : [
+            ...new Set([
+              ...paired,
+              ...(env.pairs === true
+                ? Arr.map(yield* herdrMachines(env), (machine) => machine.label)
+                : []),
+            ]),
+          ];
+    return [
+      {
+        machine: here,
+        reach: awayFrom(reach(env, env.machine ?? null)).pipe(Effect.flatMap(searchDoorOf)),
+      },
+      ...Arr.map(peers, (machine) => ({
+        machine,
+        reach: awayFrom(reach(env, machine)).pipe(Effect.flatMap(searchDoorOf)),
+      })),
+    ];
+  });
+
 export const flockArtefacts = (env: PluginEnv, asked: FlockSearch) =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const here = env.machine ?? machineName();
-      const paired =
-        env.machine === undefined ? Arr.map(yield* peersOf(env.stateDir), (peer) => peer.name) : [];
-      const peers =
-        env.machine !== undefined
-          ? []
-          : [
-              ...new Set([
-                ...paired,
-                ...(env.pairs === true
-                  ? Arr.map(yield* herdrMachines(env), (machine) => machine.label)
-                  : []),
-              ]),
-            ];
-      return yield* searchFlock(
-        [
-          {
-            machine: here,
-            reach: awayFrom(reach(env, env.machine ?? null)).pipe(Effect.flatMap(searchDoorOf)),
-          },
-          ...Arr.map(peers, (machine) => ({
-            machine,
-            reach: awayFrom(reach(env, machine)).pipe(Effect.flatMap(searchDoorOf)),
-          })),
-        ],
-        asked,
-      );
-    }),
-  );
+  Effect.scoped(flockSources(env).pipe(Effect.flatMap((sources) => searchFlock(sources, asked))));
 
 export const asksArtefactRun = <A>(
   env: PluginEnv,
@@ -897,8 +895,7 @@ export const asksArtefactRun = <A>(
   question: (client: HostClient, run: string) => Effect.Effect<A, HostFailure>,
   door?: Door,
 ) =>
-  flockArtefacts(env, { run: named, limit: 1 }).pipe(
-    Effect.flatMap((page) => artefactOwner(page, named)),
+  Effect.scoped(flockSources(env).pipe(Effect.flatMap((sources) => runOwner(sources, named)))).pipe(
     Effect.flatMap(({ machine, run }) =>
       asks(
         { ...env, machine: machine === machineName() ? undefined : machine },

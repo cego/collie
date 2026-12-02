@@ -11,6 +11,7 @@ import type { CheckCommand, Snapshot, Verification } from "./verify";
 import { isYamlMap, YamlValueJsonSchema } from "./yaml";
 import type { YamlValue } from "./yaml";
 import { OutgoingFields } from "./hand-over";
+import { leaksIn, refusal } from "./public-text";
 
 const said = (field: string) =>
   Schema.refine<Schema.String, string>((value): value is string => Str.trim(value) !== "", {
@@ -177,6 +178,24 @@ export const SynthesisSchema = Schema.Struct({
   fixed: optionalList(FixedSchema),
   ...JUDGEMENTS,
 }).pipe(listed());
+
+// WARNING: refused at submit, while the reviewer can still reword, not at post, where nobody can.
+export const PublicSynthesisSchema = SynthesisSchema.check(
+  Schema.makeFilter((review) => {
+    const leaks = leaksIn(
+      Arr.join(
+        [
+          renderPublicReview(review),
+          ...Arr.flatMap(review.findings, (one) =>
+            one.internal === true ? [] : [one.rebuttal ?? "", one.reason ?? ""],
+          ),
+        ],
+        "\n",
+      ),
+    );
+    return leaks.length === 0 ? undefined : refusal(leaks);
+  }),
+);
 
 export const CheckSchema = Schema.Struct({
   name: Schema.String.pipe(said("name")),

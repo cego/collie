@@ -3,7 +3,7 @@ import { Artefacts } from "./artefacts";
 import { submitOutput } from "./output-submit";
 import { Artefact } from "./artefact-model";
 
-import { requestedOver } from "./review-requests";
+import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
 import { branchMovement } from "./recovery";
@@ -17,7 +17,7 @@ import type { Socket as NetSocket } from "node:net";
 import { withdrawStepNote } from "./step-steering";
 import * as BunSocket from "@effect/platform-bun/BunSocket";
 import type { PlatformServices } from "./platform";
-import type { Exit, Scope } from "effect";
+import type { Exit } from "effect";
 import {
   Cause,
   Clock,
@@ -39,6 +39,7 @@ import {
   Path,
   Schedule,
   Schema,
+  Scope,
   Semaphore,
   Stream,
   Struct,
@@ -267,7 +268,8 @@ import {
   sha256Hex,
 } from "./attachments";
 import type { Attached } from "./attachments";
-import { boardMessages, shareBoard } from "./board-stream";
+import { shareBoard } from "./board-stream";
+import { Wired, keptByRevision, keptWhileSame, publishBoard } from "./publication";
 import { recordDisposition, refRuns, qualifiedRuns } from "./disposition";
 import { markSeenSince, readSeen, recordSeen } from "./seen";
 import { readReplies } from "./replies";
@@ -673,7 +675,17 @@ export const HostRpcs = RpcGroup.make(
 );
 
 // WARNING: A client of another build uses FrontDoorRpcs alone.
+const BOARD_OUTBOX_BYTES = 4 * 1024 * 1024;
+const ServedFrontDoorRpcs = FrontDoorRpcs.omit("board").add(
+  Rpc.make("board", { success: Wired, stream: true }),
+);
+const ServedHostRpcs = HostRpcs.omit("runPage", "shown").add(
+  Rpc.make("runPage", { payload: RunPageAsked, success: Wired }),
+  Rpc.make("shown", { payload: { runId: Schema.String }, success: Wired }),
+);
 const AllRpcs = HostRpcs.merge(FrontDoorRpcs);
+const ServedRpcs = ServedHostRpcs.merge(ServedFrontDoorRpcs);
+const REPLIES_KEPT = 64;
 
 // WARNING: Streams are timed to their first value: they are meant to stay open.
 export class SlowRpcs extends RpcMiddleware.Service<SlowRpcs>()("collie/SlowRpcs") {}
@@ -920,7 +932,7 @@ const handlers = (
   declared: Declared,
   peers: Peers,
 ) =>
-  HostRpcs.toLayer(
+  ServedHostRpcs.toLayer(
     Effect.gen(function* () {
       const registry = yield* Registry;
       const bun = yield* Effect.context<PlatformServices | Records>();
@@ -946,7 +958,19 @@ const handlers = (
           }),
           Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
         );
-      return HostRpcs.of({
+      const pages = keptByRevision(RunPageAnswer, REPLIES_KEPT);
+      const shownKept = keptWhileSame(RunShown, REPLIES_KEPT);
+      const builds = new WeakMap<Stream.Success<SharedBoard["Service"]["boards"]>, number>();
+      const buildOf = (built: Stream.Success<SharedBoard["Service"]["boards"]>) => {
+        const known = builds.get(built);
+        if (known !== undefined) {
+          return known;
+        }
+        builds.set(built, ++buildsSeen);
+        return buildsSeen;
+      };
+      let buildsSeen = 0;
+      return ServedHostRpcs.of({
         linkNotice: ({ notice, request }, { client }) =>
           Effect.gen(function* () {
             const actor = stampIn(declared, client);
@@ -1204,54 +1228,71 @@ const handlers = (
         runPage: (asked) =>
           Effect.gen(function* () {
             const built = yield* Stream.runHead(boards);
-            const live = Option.match(built, { onNone: () => [], onSome: (one) => one.runs });
-            const cards = Option.match(built, { onNone: () => [], onSome: (one) => one.views });
-            const marked = (facts: RunFacts) => ({
-              facts,
-              revision: model?.inputsAt([facts.id]) ?? 0,
-            });
-            const inTask = (facts: RunFacts) => asked.task === null || facts.task === asked.task;
-            // WARNING: With no Run model nothing says what moved, so every Run is marked as moved.
-            const filters = {
-              ...asked,
-              since: model === undefined ? null : asked.since,
-              limit: asked.limit ?? MAX_LIMIT,
-            };
-            const { page, omitted } = pagesHistory(asked)
-              ? yield* historyPage(filters, (view) => marked(factsOfView(dir, view)))
-              : pageOf(Arr.map(Arr.filter(live, inTask), marked), filters);
-            const ids = [
-              ...Arr.map(live, (run) => run.id),
-              ...Arr.map(page, ({ facts }) => facts.id),
-            ];
-            const cardOf = (run: string) =>
-              Option.getOrUndefined(Arr.findFirst(cards, (card) => card.runs.includes(run)));
             // WARNING: a listing asks git nothing; it reads the git syncer's rows.
             const branches = yield* Branches.use((rows) => rows.all).pipe(
               Effect.provideContext(bun),
             );
-            const runs = Arr.map(page, ({ facts }) =>
-              summaryOf(
-                facts,
-                cardOf(facts.id),
-                facts.branch === null
-                  ? null
-                  : (branches.get(branchKey(facts.cwd, facts.branch))?.head ?? null),
-              ),
+            const revision =
+              model === undefined
+                ? null
+                : `${model.latest()}:${Option.match(built, { onNone: () => 0, onSome: buildOf })}:${Arr.join(
+                    Arr.map([...branches], ([key, row]) => `${key}=${row.head}`),
+                    "\n",
+                  )}`;
+            return yield* pages(
+              stringifyJson(asked),
+              revision,
+              Effect.gen(function* () {
+                const live = Option.match(built, { onNone: () => [], onSome: (one) => one.runs });
+                const cards = Option.match(built, { onNone: () => [], onSome: (one) => one.views });
+                const marked = (facts: RunFacts) => ({
+                  facts,
+                  revision: model?.inputsAt([facts.id]) ?? 0,
+                });
+                const inTask = (facts: RunFacts) =>
+                  asked.task === null || facts.task === asked.task;
+                // WARNING: With no Run model nothing says what moved, so every Run is marked as moved.
+                const filters = {
+                  ...asked,
+                  since: model === undefined ? null : asked.since,
+                  limit: asked.limit ?? MAX_LIMIT,
+                };
+                const { page, omitted } = pagesHistory(asked)
+                  ? yield* historyPage(filters, (view) => marked(factsOfView(dir, view)))
+                  : pageOf(Arr.map(Arr.filter(live, inTask), marked), filters);
+                const ids = [
+                  ...Arr.map(live, (run) => run.id),
+                  ...Arr.map(page, ({ facts }) => facts.id),
+                ];
+                const cardOf = (run: string) =>
+                  Option.getOrUndefined(Arr.findFirst(cards, (card) => card.runs.includes(run)));
+                const runs = Arr.map(page, ({ facts }) =>
+                  summaryOf(
+                    facts,
+                    cardOf(facts.id),
+                    facts.branch === null
+                      ? null
+                      : (branches.get(branchKey(facts.cwd, facts.branch))?.head ?? null),
+                  ),
+                );
+                const views = asked.full
+                  ? yield* Effect.map(
+                      registry.scoped({
+                        _tag: "runs",
+                        runs: Arr.map(page, ({ facts }) => facts.id),
+                      }),
+                      (read) => {
+                        const byId = new Map(Arr.map(read, (view) => [view.runId, view]));
+                        return Arr.flatMap(page, ({ facts }) => {
+                          const view = byId.get(facts.id);
+                          return view === undefined ? [] : [view];
+                        });
+                      },
+                    )
+                  : null;
+                return { epoch, cursor: model?.inputsAt(ids) ?? 0, runs, views, omitted };
+              }),
             );
-            const views = asked.full
-              ? yield* Effect.map(
-                  registry.scoped({ _tag: "runs", runs: Arr.map(page, ({ facts }) => facts.id) }),
-                  (read) => {
-                    const byId = new Map(Arr.map(read, (view) => [view.runId, view]));
-                    return Arr.flatMap(page, ({ facts }) => {
-                      const view = byId.get(facts.id);
-                      return view === undefined ? [] : [view];
-                    });
-                  },
-                )
-              : null;
-            return { epoch, cursor: model?.inputsAt(ids) ?? 0, runs, views, omitted };
           }),
         watch: ({ runId }) => registry.watch(runId),
         recover: () => registry.recover,
@@ -1259,12 +1300,14 @@ const handlers = (
           Effect.gen(function* () {
             const view = yield* registry.view(runId);
             if (view === null) {
-              return null;
+              const none: Wired = { wire: "null" };
+              return none;
             }
             const related = yield* registry.scoped({ _tag: "related", run: runId });
             const hosted = yield* Effect.context<HostServices>();
-            return {
+            return shownKept(runId, {
               view,
+              children: Arr.filter(related, (one) => one.parent === runId),
               branchProgress: yield* branchMovement({
                 cwd: view.cwd,
                 dir: runDir(dir, runId),
@@ -1275,7 +1318,6 @@ const handlers = (
               disposition: latest(
                 yield* readDispositions(runDir(dir, runId)).pipe(Effect.orElseSucceed(() => [])),
               ),
-              children: Arr.filter(related, (one) => one.parent === runId),
               startedBy: startedBy(
                 yield* readAudit(runDir(dir, runId)).pipe(Effect.orElseSucceed(() => [])),
                 { id: runId, parent: view.parent },
@@ -1306,7 +1348,7 @@ const handlers = (
                       },
                       runId,
                     ).pipe(Effect.orElseSucceed(() => null)),
-            };
+            });
           }).pipe(Effect.provideContext(bun)),
         invite: (asked) =>
           peers.invite({ installation: asked.for, name: asked.name, address: asked.address }),
@@ -1985,6 +2027,14 @@ class SharedBoard extends Context.Service<
       readonly alive: ReadonlyArray<AgentInfo>;
       readonly projects: ReadonlyArray<ProjectView>;
     }>;
+    readonly built: Stream.Stream<{
+      readonly covers: number;
+      readonly board: {
+        readonly views: ReadonlyArray<TaskView>;
+        readonly projects: ReadonlyArray<ProjectView>;
+      };
+    }>;
+    readonly noted: () => number;
     readonly listed: Effect.Success<ReturnType<typeof hostBoard>>["sweepers"];
     readonly projectsOf: Effect.Success<ReturnType<typeof hostBoard>>["projectsOf"];
   }
@@ -2042,7 +2092,7 @@ export const sharedBoardLayer = (dir: string) =>
         Stream.share({ capacity: 1, strategy: "sliding" }),
       );
       const changed = Stream.merge(writes, refresh);
-      const { boards, latest } = yield* shareBoard({
+      const { boards, latest, built, noted } = yield* shareBoard({
         build: listing,
         changed: writes,
         refresh,
@@ -2052,7 +2102,7 @@ export const sharedBoardLayer = (dir: string) =>
         runs: board.runs,
         views: () => Effect.map(latest, (built) => built.views),
       });
-      return { ...board, changed, writes, boards, listed };
+      return { ...board, changed, writes, boards, built, noted, listed };
     }),
   );
 
@@ -2224,7 +2274,13 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
     }),
   );
 
-const sideJobsLayer = (panels: MrPanels) =>
+const sideJobsLayer = (
+  panels: MrPanels,
+  peers: Peers,
+  dir: string,
+  installation: string,
+  stamp: string,
+) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const {
@@ -2271,6 +2327,20 @@ const sideJobsLayer = (panels: MrPanels) =>
           stop,
           watches,
           requested,
+          intake: {
+            me: { installation, host: machineName() },
+            peers: peers.list,
+            ask: (peer, claim) =>
+              Effect.scoped(
+                connectPeer(dir, peer, { as: "host", client: machineName(), stamp }).pipe(
+                  Effect.flatMap((client) => client.reviewIntake({ claim })),
+                ),
+              ).pipe(
+                Effect.timeout(ASK_TIMEOUT),
+                Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+                Effect.provideContext(bun),
+              ),
+          },
           asking: Effect.map(live, askingOf),
           sweepers,
           nudged,
@@ -2367,7 +2437,7 @@ export const frontDoorHandlers = (
   reconnects: Effect.Effect<number>,
   userDirMoved: Effect.Effect<void>,
 ) =>
-  FrontDoorRpcs.toLayer(
+  ServedFrontDoorRpcs.toLayer(
     Effect.gen(function* () {
       const registry = yield* Registry;
       const layerScope = yield* Effect.scope;
@@ -2390,9 +2460,45 @@ export const frontDoorHandlers = (
       } = yield* SharedBoard;
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
-      const boards = shared.boards.pipe(
-        Stream.map((built) => ({ tasks: built.views, projects: built.projects })),
-      );
+      const first = projected();
+      const published = yield* publishBoard({
+        head: liveHerds(herdr, env).pipe(
+          Effect.map((sessions) => ({
+            installation,
+            build: BUILD,
+            ...development,
+            protocol: PROTOCOL,
+            files: true,
+            artefacts: true,
+            herds: Arr.flatMap(sessions, ({ herd }) => (herd === null ? [] : [{ id: herd }])),
+          })),
+          Effect.provideContext(bun),
+          Effect.orDie,
+        ),
+        boards: Stream.concat(
+          first === null
+            ? Stream.empty
+            : Stream.fromEffect(
+                projectsOf(first).pipe(
+                  Effect.provideContext(bun),
+                  Effect.orDie,
+                  // WARNING: the projection is served to every reader until the first build, as covering what it has seen.
+                  Effect.map((projects) => ({
+                    covers: Number.POSITIVE_INFINITY,
+                    board: { tasks: first, projects },
+                  })),
+                ),
+              ),
+          shared.built.pipe(
+            Stream.map(({ covers, board }) => ({
+              covers,
+              board: { tasks: board.views, projects: board.projects },
+            })),
+          ),
+        ),
+        noted: shared.noted,
+        bound: BOARD_OUTBOX_BYTES,
+      });
       const usage = yield* Usage;
       const harnesses = yield* HarnessCatalogues;
       const schedules = yield* Schedules;
@@ -2879,10 +2985,10 @@ export const frontDoorHandlers = (
           if (view === null) {
             return null;
           }
-          const board = Option.getOrElse(yield* Stream.runHead(boards), () => ({
-            tasks: [],
-            projects: [],
-          })).tasks;
+          const board = Option.match(yield* Stream.runHead(shared.boards), {
+            onNone: () => [],
+            onSome: (built) => built.views,
+          });
           const card = Option.getOrUndefined(
             Arr.findFirst(board, (one) => one.runs.includes(runId)),
           );
@@ -2966,7 +3072,7 @@ export const frontDoorHandlers = (
           host: Context.get(hosted, Host),
         }).pipe(Effect.provideContext(hosted)),
       );
-      return FrontDoorRpcs.of({
+      return ServedFrontDoorRpcs.of({
         declare: (
           { frontDoor, session: _herdrSession, from, stamp: stamped, ...voice },
           { client },
@@ -3341,6 +3447,7 @@ export const frontDoorHandlers = (
                 }),
               ),
           ),
+        reviewIntake: ({ claim }) => answerIntake(shared.requested.claimed, claim, machineName()),
         settings: () =>
           sharedSettings(env.userDir).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
@@ -4767,19 +4874,7 @@ export const frontDoorHandlers = (
             ),
             Effect.provideContext(bun),
           ),
-        artefactSearch: (asked) =>
-          Effect.gen(function* () {
-            const latest = yield* Stream.runHead(shared.boards);
-            const runs = latest._tag === "Some" ? latest.value.runs : [];
-            const found = yield* artefacts.search(
-              asked,
-              Arr.map(runs, (run) => run.id),
-            );
-            if (found.coverage.indexed < found.coverage.runs) {
-              yield* artefacts.index(runs).pipe(Effect.forkIn(controls));
-            }
-            return found;
-          }).pipe(Effect.provideContext(bun)),
+        artefactSearch: (asked) => artefacts.search(asked),
         artefactRead: ({ runId, id, revision, offset }) =>
           known(runId).pipe(
             Effect.flatMap((view) =>
@@ -4870,37 +4965,7 @@ export const frontDoorHandlers = (
           ),
         toasts: () => Stream.fromPubSub(toasted),
         wrote: ({ paths }) => told(paths).pipe(Effect.provideContext(bun)),
-        board: () =>
-          Stream.unwrap(
-            liveHerds(herdr, env).pipe(
-              Effect.map((sessions) =>
-                boardMessages({
-                  head: {
-                    installation,
-                    build: BUILD,
-                    ...development,
-                    protocol: PROTOCOL,
-                    files: true,
-                    artefacts: true,
-                    herds: Arr.flatMap(sessions, ({ herd }) =>
-                      herd === null ? [] : [{ id: herd }],
-                    ),
-                  },
-                  boards: Stream.unwrap(
-                    Effect.gen(function* () {
-                      const first = projected();
-                      if (first === null) {
-                        return boards;
-                      }
-                      const projects = yield* projectsOf(first).pipe(Effect.provideContext(bun));
-                      return Stream.concat(Stream.make({ tasks: first, projects }), boards);
-                    }),
-                  ),
-                }),
-              ),
-              Effect.provideContext(bun),
-            ),
-          ).pipe(Stream.orDie),
+        board: () => published.subscribe,
       });
     }).pipe(Effect.map(timingFirstValues), Effect.flatMap(healerBound(declared, dir))),
   );
@@ -4989,6 +5054,7 @@ export const serve: (
     });
     const lock = lockOf(dir);
     yield* ensureLockDir(lock);
+    const outer = yield* Scope.Scope;
     // WARNING: withLock breaks a dead holder's claim before its last attempt, so nothing is left for a human to clear.
     return yield* withLock(
       lock,
@@ -5047,7 +5113,7 @@ export const serve: (
                 }),
               ),
             );
-        const stop = yield* boundedStop(dir, lock, checks);
+        const stop = yield* boundedStop(dir, lock, checks).pipe(Scope.provide(outer));
         yield* Effect.logInfo(`collie ${BUILD} host started, pid ${process.pid}`);
         yield* Effect.forkScoped(
           rotateInPlace(outputOf(dir)).pipe(Effect.repeat(Schedule.spaced("1 minute"))),
@@ -5061,7 +5127,11 @@ export const serve: (
           orphaned(dir).pipe(Effect.flatMap(stop)),
           gone.pipe(Effect.flatMap(() => stop(StopReason.DoorGone()))),
         ]);
-      }).pipe(Effect.provide(Logger.layer([hostLogger(logOf(dir))], { mergeWithExisting: true }))),
+      }).pipe(
+        // WARNING: Closed inside the lock: a successor that takes it must find this host's socket gone.
+        Effect.scoped,
+        Effect.provide(Logger.layer([hostLogger(logOf(dir))], { mergeWithExisting: true })),
+      ),
       0,
     );
   }).pipe(
@@ -5392,7 +5462,7 @@ const own = (
     return yield* Effect.scoped(
       Effect.gen(function* () {
         yield* Layer.build(
-          RpcServer.layer(AllRpcs.middleware(SlowRpcs)).pipe(
+          RpcServer.layer(ServedRpcs.middleware(SlowRpcs)).pipe(
             Layer.provide(
               Layer.mergeAll(
                 handlers(dir, installation, development, declared, peers),
@@ -5407,7 +5477,7 @@ const own = (
                   Ref.get(reconnects),
                   peers.userDirMoved,
                 ),
-                sideJobsLayer(panels),
+                sideJobsLayer(panels, peers, dir, installation, stamp),
                 doorFeedLayer(door, panels),
                 questionsLayer,
                 slowRpcsLayer,

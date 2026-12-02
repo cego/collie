@@ -43,6 +43,8 @@ export const suiteEnv = Config.all({
   COLLIE_MEMORY_EVERY: Config.String("COLLIE_MEMORY_EVERY").pipe(Config.withDefault("")),
   // WARNING: a host holds no file watch; one that comes back fails the test that started it.
   COLLIE_HOST_REFUSES: Config.succeed("true"),
+  // WARNING: bun test runs in UTC, not the machine's zone a child would otherwise read the time in.
+  TZ: Config.succeed(Intl.DateTimeFormat().resolvedOptions().timeZone),
   // WARNING: never the human's core; a test that wants one starts the rig's and names its socket.
   HC_SOCKET: Config.succeed("/nonexistent/collie-test/hc.sock"),
 }).pipe(Config.map((env) => ({ ...env, ...GIT_QUIET })));

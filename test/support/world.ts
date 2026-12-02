@@ -144,8 +144,9 @@ const fakesIn = Effect.fn("World.fakesIn")(function* (dir: string) {
       { mode: 0o755 },
     )
     .pipe(Effect.orDie);
-  for (const harness of ["codex", "pi", "opencode"]) {
-    yield* fs.writeFileString(`${harnesses}/${harness}`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  // WARNING: /usr/bin may hold the machine's own glab and gh, which doctor would ask a real forge.
+  for (const tool of ["codex", "pi", "opencode", "glab", "gh"]) {
+    yield* fs.writeFileString(`${harnesses}/${tool}`, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   }
   const socket = `${dir}/hc.sock`;
   const core = yield* serveFakeHc(

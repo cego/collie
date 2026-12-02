@@ -28,7 +28,7 @@ const Status = Schema.Struct({
 });
 type Status = typeof Status.Type;
 
-export interface ElectrobunUpdaterApi {
+export interface BundleUpdaterApi {
   readonly getLocalInfo: () => Promise<LocalInfo>;
   readonly appDataFolder: () => Promise<string>;
   readonly checkForUpdate: () => Promise<Checked>;
@@ -38,7 +38,7 @@ export interface ElectrobunUpdaterApi {
   readonly getStatusHistory: () => ReadonlyArray<Status>;
 }
 
-export const electrobunUpdater = (updater: ElectrobunUpdaterApi) =>
+export const bundleUpdater = (updater: BundleUpdaterApi) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const info = yield* promised(() => updater.getLocalInfo()).pipe(
@@ -104,7 +104,7 @@ export const electrobunUpdater = (updater: ElectrobunUpdaterApi) =>
           const last = history.at(-1);
           return last?.restarting === true
             ? Effect.void
-            : Effect.fail(last?.message ?? "Electrobun did not install it");
+            : Effect.fail(last?.message ?? "the updater did not install it");
         }),
         Effect.mapError(String),
       ),

@@ -18,7 +18,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { Artefact, RegisterArtefact } from "./artefact-model";
+import { Artefact, RegisterArtefact, SLOTS_PER_MS } from "./artefact-model";
 import type { ArtefactCollection, ArtefactMatches, ArtefactSearch } from "./artefact-model";
 import { ATTACHMENT_BYTES, mediaTypeOf, sha256Hex } from "./attachments";
 import { HostRefused, PART_BYTES, RequestConflict } from "./board-model";
@@ -846,49 +846,49 @@ const make = Effect.gen(function* () {
   const pass = (runs: ReadonlyArray<RunFacts>) =>
     jobsFor(runs).pipe(Effect.flatMap(refreshing.pass));
   const schedule = (run: RunFacts) => jobsFor([run]).pipe(Effect.flatMap(refreshing.schedule));
-  const search = Effect.fn("Artefacts.search")(function* (
-    asked: ArtefactSearch,
-    eligible: ReadonlyArray<string>,
-  ) {
+  const search = Effect.fn("Artefacts.search")(function* (asked: ArtefactSearch) {
     const limit = Math.min(Math.max(asked.limit ?? 50, 1), 200);
-    const runs =
-      asked.run === undefined ? eligible : Arr.filter(eligible, (run) => run === asked.run);
     const query = asked.query === undefined ? "" : Str.trim(asked.query);
-    const field = (name: string) =>
-      sql.literal(`lower(coalesce(json_extract(data, '$.${name}'), ''))`);
-    const where = [
-      runs.length === 0 ? sql`0` : sql`run IN ${sql.in(runs)}`,
-      query === ""
-        ? sql`1`
-        : sql.or(
-            Arr.map(
-              ["title", "description", "url", "source", "export.source"],
-              (name) => sql`instr(${field(name)}, lower(${query})) > 0`,
-            ),
-          ),
-      asked.run === undefined ? sql`1` : sql`run = ${asked.run}`,
-      asked.kind === undefined ? sql`1` : sql`json_extract(data, '$.kind') = ${asked.kind}`,
-      asked.role === undefined ? sql`1` : sql`json_extract(data, '$.role') = ${asked.role}`,
-      asked.unseen === true
-        ? sql`coalesce(json_extract(data, '$.seen.revision'), 0) < json_extract(data, '$.revision')`
-        : sql`1`,
-      asked.after === undefined
-        ? sql`1`
-        : sql`(json_extract(data, '$.detectedAt') < ${asked.after.detectedAt} OR (json_extract(data, '$.detectedAt') = ${asked.after.detectedAt} AND (run > ${asked.after.run} OR (run = ${asked.after.run} AND id > ${asked.after.id}))))`,
-    ];
-    const rows = yield* sql<{
-      data: string;
-    }>`SELECT data FROM collie_artefacts WHERE ${sql.and(where)} ORDER BY json_extract(data, '$.detectedAt') DESC, run, id LIMIT ${limit + 1}`.pipe(
-      Effect.orDie,
+    const facet = (letter: string, value: string) =>
+      `facets : ${letter}${Buffer.from(value).toString("hex")}`;
+    const match = Arr.join(
+      [
+        "facets : all",
+        ...(query === "" ? [] : [`words : "${Str.replaceAll('"', '""')(query)}" *`]),
+        ...(asked.run === undefined ? [] : [facet("r", asked.run)]),
+        ...(asked.kind === undefined ? [] : [facet("k", asked.kind)]),
+        ...(asked.role === undefined ? [] : [facet("o", asked.role)]),
+        ...(asked.unseen === true ? ["facets : unseen"] : []),
+      ],
+      " AND ",
     );
-    const done = new Set(
-      Arr.map(
-        yield* sql<{
-          run: string;
-        }>`SELECT run FROM collie_artefact_index WHERE done = 1`.pipe(Effect.orDie),
-        (row) => row.run,
-      ),
-    );
+    const after = asked.after;
+    const detected = after === undefined ? 0 : epochMs(after.detectedAt) || 0;
+    const ms = sql`collie_artefact_words.rowid / ${SLOTS_PER_MS}`;
+    const older =
+      after === undefined
+        ? sql`1`
+        : asked.written !== true
+          ? sql`(collie_artefact_words.rowid < ${detected} * ${SLOTS_PER_MS} OR (${ms} = ${detected} AND (collie_artefact_slots.run, collie_artefact_slots.id) > (${after.run}, ${after.id})))`
+          : sql`collie_artefact_words.rowid < coalesce((SELECT slot FROM collie_artefact_slots WHERE run = ${after.run} AND id = ${after.id} AND slot / ${SLOTS_PER_MS} = ${detected}), (${detected} + 1) * ${SLOTS_PER_MS})`;
+    const hits = sql`collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid WHERE collie_artefact_words MATCH ${match} AND ${older}`;
+    const rows = yield* (
+      asked.written === true
+        ? sql<{
+            data: string;
+          }>`SELECT data FROM collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid JOIN collie_artefacts USING (run, id) WHERE collie_artefact_words MATCH ${match} AND ${older} ORDER BY collie_artefact_words.rowid DESC LIMIT ${limit + 1}`
+        : sql<{
+            data: string;
+          }>`WITH edge AS (SELECT ${ms} AS ms FROM ${hits} ORDER BY collie_artefact_words.rowid DESC LIMIT 1 OFFSET ${limit}), page AS (SELECT ${ms} AS ms, run, id FROM ${hits} AND collie_artefact_words.rowid >= coalesce((SELECT ms FROM edge), 0) * ${SLOTS_PER_MS} ORDER BY ms DESC, run, id LIMIT ${limit + 1}) SELECT data FROM page JOIN collie_artefacts USING (run, id) ORDER BY page.ms DESC, page.run, page.id`
+    ).pipe(Effect.orDie);
+    const held =
+      asked.run === undefined
+        ? 0
+        : (yield* sql<{
+            held: number;
+          }>`SELECT EXISTS (SELECT 1 FROM collie_runs WHERE run = ${asked.run}) AS held`.pipe(
+            Effect.orDie,
+          ))[0]!.held;
     const now = yield* Clock.currentTimeMillis;
     return {
       items: yield* Effect.forEach(Arr.take(rows, limit), (row) =>
@@ -907,10 +907,7 @@ const make = Effect.gen(function* () {
         ),
       ),
       more: rows.length > limit,
-      coverage: {
-        runs: runs.length,
-        indexed: Arr.filter(runs, (run) => done.has(run)).length,
-      },
+      coverage: { runs: held, indexed: held },
     } satisfies ArtefactMatches;
   });
   const read = Effect.fn("Artefacts.read")(function* (
@@ -1016,50 +1013,11 @@ const make = Effect.gen(function* () {
     }
     return answer;
   });
-  let indexing = false;
-  let indexedThrough = "";
-  const index = (runs: ReadonlyArray<RunFacts>) =>
-    Effect.suspend(() => {
-      if (indexing) {
-        return Effect.void;
-      }
-      indexing = true;
-      return indexRound(runs).pipe(Effect.ensuring(Effect.sync(() => (indexing = false))));
-    });
-  const indexRound = (runs: ReadonlyArray<RunFacts>) =>
-    Effect.gen(function* () {
-      const done = new Set(
-        Arr.map(
-          yield* sql<{
-            run: string;
-          }>`SELECT run FROM collie_artefact_index WHERE done = 1`.pipe(Effect.orDie),
-          (row) => row.run,
-        ),
-      );
-      const waiting = Arr.filter(runs, (run) => !done.has(run.id)).sort((a, b) =>
-        Str.localeCompare(b.id)(a.id),
-      );
-      const round = Arr.take(
-        [
-          ...Arr.filter(waiting, (run) => run.id > indexedThrough),
-          ...Arr.filter(waiting, (run) => run.id <= indexedThrough),
-        ],
-        4,
-      );
-      indexedThrough = round.at(-1)?.id ?? indexedThrough;
-      yield* Effect.forEach(
-        round,
-        (run) =>
-          reconciling.withPermit(reconcile(run, true)).pipe(Effect.timeoutOption("5 seconds")),
-        { discard: true, concurrency: 2 },
-      );
-    });
   return {
     reports: narratives.reports,
     prepareReports: (run: RunFacts) => reconciling.withPermit(narratives.reconcile(run, 8)),
     list,
     cached,
-    index,
     schedule,
     pass,
     search,

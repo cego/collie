@@ -633,7 +633,8 @@ whose launch Input is a goal — `plan`, `architecture` — starts at the
 that each ticket's `Repo:` is a path relative to it.
 
 Any other workflow is **placed from your words** in one of the checkouts under the
-Projects root. A merge request or repository URL is matched to the checkout whose `origin`
+Projects root. Collie looks for checkouts up to seven directories below the root; one deeper
+is not found, and the refusal says so: clone it there, or set `projects.root` closer to it. A merge request or repository URL is matched to the checkout whose `origin`
 or `upstream` remote is that project, with no model asked. Otherwise one small model call
 (`haiku`, low effort, recorded in the Herd's `budget.jsonl` like task naming) is shown the
 checkouts and your words and names one of them, several, or none. One checkout is shown as
@@ -1326,7 +1327,7 @@ environment (`$SHELL -ilc`), including its PATH, finding `hc`, `collie`, `claude
 Desktop runs local scripts and `collie` in a plain `/bin/sh -c`, since a login shell's
 profile may reset PATH. If the shell fails or does not answer within five seconds, Desktop
 keeps the environment it was given, runs them in a login shell as before, and logs why.
-Children never get what Electrobun's launcher sets for Desktop itself.
+Children never get what the old launcher set for Desktop itself.
 
 The SSH agent is the one exception. An rc file may start an agent of its own, such as
 `eval $(keychain --eval id_rsa)`, that holds a key only once a terminal has asked for its
@@ -1351,7 +1352,7 @@ than refusing the update. **Settings**, under **About**, shows
 Desktop's own version with **Check for updates**, which checks now and says what it found: "Collie 0.34.0
 is up to date", "Downloading 0.35.0", the ready notice below, or why the check failed. A
 check asked for while one runs joins it rather than downloading twice. It installs nothing until the
-tar it would install verifies against the same key, because Electrobun's bundle hash is
+tar it would install verifies against the same key, because the updater's bundle hash is
 not authentication. An update that is unsigned or does not match is thrown away and said
 so. One that verifies is announced above whichever page is open, the board, a record or
 Settings, with the chat open or not: "Collie 0.33.0 is ready", with **Restart now** and
@@ -1414,6 +1415,10 @@ A Machine Desktop cannot show live says why above the board, by name:
   sshd printed a line naming SSO, to `collie machine connect` or to a paired Machine's
   bridge). Its board appears once the login clears; nothing has to be
   pressed.
+- **Log in to reach _name_** — the SSH connection goes through kssh, and its ssh agent
+  holds no valid key. Desktop runs kssh with `KSSH_NO_BROWSER=true`, so its retries never
+  open a login tab. **Log in** runs `kssh login` on this computer, which opens one; once it
+  finishes, Desktop connects again, and if it fails the callout says why.
 - **Collie isn't installed on _name_** — the machine answered, but its login shell has no
   `collie`. **Onboard** onboards it, as below. Until it has a host, it is known by its
   core Machine name. Once a host there answers, it becomes the Machine that host's
@@ -1560,7 +1565,7 @@ path, size and reason; **Kept N** opens to what Collie keeps there and why. A Ma
 nothing to remove says "Nothing to remove now". Every Machine that listed starts chosen,
 **All** and **None** change that, and a line under the list says what the chosen Machines
 would free together, sized as `collie cleanup` prints it. A Machine Desktop doesn't reach
-shows its state and why, and can't be chosen; one Out of reach or Waiting for SSO adds that
+shows its state and why, and can't be chosen; one Out of reach, Waiting for SSO or Needs an SSH login adds that
 its host still cleans up there every ten minutes. Each connected Machine is read on its own,
 and its row fills as soon as that Machine answers, so a slow one holds back no other; until
 then it says how long it has waited, "Reading… 23 s", and can't be chosen. A listing is
@@ -1599,7 +1604,7 @@ The page opens with one line saying whether the whole Flock is **In sync** with 
 it lags on. Each Machine's row shows the Collie it runs — "Collie 0.35.0", "development build
 0.35.0+abc1234", or "Build not known yet" for one never seen live — and one state: **In
 sync**, **Behind**, **Connecting**, or why it isn't live (**Out of reach**, **Waiting for
-SSO**, **Collie isn't installed**, **Update Desktop**) with what it said, and **Check for
+SSO**, **Needs an SSH login**, **Collie isn't installed**, **Update Desktop**) with what it said, and **Check for
 updates** where it needs a newer Desktop. A live Machine is behind on its
 version when it runs a release older than Desktop's, which the row says with both versions;
 never on a development checkout, and never while Desktop itself isn't a release. It is
@@ -2525,7 +2530,7 @@ One its host never confirms is said as not confirmed ("answer: not confirmed —
 not confirm …"), and nothing after it in the same call is sent. Every Machine the window
 shows is one the chat knows by name, and one with no live board is named with why: still
 connecting, and how long Desktop has waited for its first board; out of reach, waiting
-for SSO, without Collie or needing a newer Desktop, in its connection's own words; or only
+for SSO or an SSH login, without Collie or needing a newer Desktop, in its connection's own words; or only
 a board Desktop saved, and when. That reason is what `collie_herd`, `collie_workspaces` and
 `collie_news` say of it, and what a write to it is refused with ("… Nothing was done on
 vm-mk."); a bare id another Machine has is refused while that one cannot be checked. A
@@ -3036,6 +3041,24 @@ With the setting on, each merge-watch round also lists your GitLab review reques
 Each starts a Follow-through, except for merge requests you authored. Starting the same
 merge request by hand returns that Run.
 
+Paired Machines may use the same GitLab account, so only one of them takes review requests:
+the Machine whose host name **Machine that takes review requests** (`review.intake_machine`)
+gives, ignoring case, matched on the whole name first and then on its first label (`VM-MK`
+is `vm-mk.example.com`; where two share a first label, the first of them by name). When the
+setting is empty or names no Machine, it is the first by host name of this Machine and your
+paired Machines. A paired Machine that is up is known by the host name it reports; one that
+is away, by the name you gave it when pairing, so name a Machine by its host name.
+
+Only the intake Machine lists your review requests. Before it starts a review it asks every
+paired Machine that is up whether it already started one for that merge request, and starts
+nothing when one did or could not answer; the next round asks again. While the intake Machine
+is away the others start nothing: each names in its News, once per review request, the request
+that waits, and it starts on the intake Machine when that is back. Moving the setting while a
+round is running can start a review on both Machines once.
+
+Pairing does not share logins: sign in to GitLab on the intake Machine itself, or its
+review requests wait unseen. `collie doctor` there shows whether it is signed in.
+
 The repository must have one matching checkout under your [Projects root](../CONTEXT.md).
 If none matches, News names the repository to clone there; the next round tries again.
 Exactly one saved workflow in that checkout must declare that it follows this setting.
@@ -3346,7 +3369,7 @@ its host restarts Its title is the repository and what the task is called —
 `collie · Offer banner fix finished` — or the run's id where it belongs to no task.
 The host sends each toast to every Desktop connected to it, over a paired link too, and
 Desktop shows it as an OS notification whose body starts with the Machine and the Run
-(`vm-mk · run-1a2b3c4d`). Clicking it does nothing: Electrobun reports no click. With no
+(`vm-mk · run-1a2b3c4d`). Clicking it does nothing: the shell reports no click. With no
 Desktop connected the toast is dropped, not kept for one that connects later; Slack, where
 it is set up, still gets it.
 
@@ -4422,8 +4445,7 @@ See [Authoring](authoring.md#skills) for how a workflow refers to one, and
 
 Open **Artefacts** in Desktop's navigation to search across retained Runs and Machines,
 including earlier Runs absent from today's board. Filter by Run, kind, role, or unseen
-revision. Coverage shows historical indexing progress and Machines that could not be
-searched. Select **Open** to inspect a result on its owning Run; **Back** returns to search.
+revision. Coverage shows Machines that could not be searched. Select **Open** to inspect a result on its owning Run; **Back** returns to search.
 See [Finding material across Runs and Machines](artefacts.md#finding-material-across-runs-and-machines)
 for stale results, owner qualification, and CLI/chat routes.
 

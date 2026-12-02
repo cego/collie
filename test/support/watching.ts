@@ -31,6 +31,7 @@ import type { AgentHost } from "../../src/agents";
 import { Registry, foundationLayer, registryLayer } from "../../src/engine";
 import type { Generation, HostServices } from "../../src/engine";
 import { Store } from "../../src/store";
+import { gitlabHostOf } from "../../src/config";
 import { HOLD, STOP } from "../../src/controls";
 import { Host } from "../../src/sdk";
 import { buildBoard } from "../../src/board";
@@ -38,7 +39,8 @@ import { FrontDoorRpcs, mrId } from "../../src/board-model";
 import type { Toasted } from "../../src/board-model";
 import { factsOfView } from "../../src/runs";
 import { askingOf, mergeWatch } from "../../src/side-jobs";
-import { requestedOver } from "../../src/review-requests";
+import { requestedOver, startRequested } from "../../src/review-requests";
+import type { Intake } from "../../src/review-requests";
 import { recoverParks } from "../../src/park-recovery";
 import { Woke } from "../../src/mr-watch-model";
 import type { MrPanels } from "../../src/merges";
@@ -212,6 +214,11 @@ export const watching = (
           ),
           nudged,
           nudges: Stream.fromQueue(nudges),
+          intake: {
+            me: { installation: "here", host: "here" },
+            peers: Effect.succeed([]),
+            ask: () => Effect.die("no peers"),
+          },
         }).pipe(
           Effect.provide(
             ConfigProvider.layerAdd(
@@ -234,6 +241,24 @@ export const watching = (
       return { board, nudge };
     });
   const mergeWatched = mergeWatchedWith();
+  const reviewRound = (intake: Intake) =>
+    Effect.gen(function* () {
+      const registry = yield* Registry;
+      const store = yield* Store;
+      const hosted = yield* Effect.context<HostServices>();
+      yield* startRequested({
+        env: env(),
+        gitlabHost: yield* gitlabHostOf(env()),
+        logins: new Map(),
+        intake,
+        requested: requestedOver(
+          (suffix) => Effect.map(store.requestedEnding(suffix), (row) => row !== null),
+          registry,
+          env(),
+          hosted,
+        ),
+      });
+    });
 
   const started = Effect.fn("Watching.started")(function* (
     entry: string,
@@ -372,6 +397,7 @@ export const watching = (
     session,
     mergeWatched,
     mergeWatchedWith,
+    reviewRound,
     door,
     recovering,
     started,

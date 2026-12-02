@@ -134,6 +134,7 @@ test("the CLI's search finds a paired Machine's material by its installation and
           yield* second.cli(["run", "wait", runId]);
           yield* first.lists([second]);
           expect((yield* first.cli(["run", "show", runId])).envelope.ok).toBe(true);
+          yield* (yield* connect(second.world.state)).artefacts({ runId, refresh: true });
           const remote = Str.trim(yield* fs.readFileString(`${second.world.state}/installation`));
           const Found = Schema.Struct({
             items: Schema.Array(

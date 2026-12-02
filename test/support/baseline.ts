@@ -3176,44 +3176,34 @@ for (const name of ["gitlab", "github"] as const) {
     ),
   );
 
-  scenario(
-    `a ${name} review refuses a leaking public summary and brings back the menu with the reason`,
-    () =>
-      runEffect(
-        Effect.gen(function* () {
-          const { bin, forge } = yield* reviewing();
-          const review = {
-            entry: shipped("review"),
-            runId: `r-review-${name}-leaking-summary`,
-            input: { target },
-          };
-          yield* rig.queueOutputs([
-            {
-              ...SYNTHESIS,
-              verdict: "clean",
-              summary: "This Run found no product issue.",
-              public_summary: "Check with collie verify before merging.",
-              findings: [],
-            },
-          ]);
-          yield* parked({ ...review, decision: "post-1" });
-          const rows = yield* answeredThen({
-            ...review,
-            decision: "post-1",
-            value: "Post and approve 1234567",
-            until: "post-2",
-          });
-          expect(
-            Option.getOrUndefined(Arr.findFirst(rows, (row) => row.decision === "post-2"))?.prompt,
-          ).toContain('"collie verify"');
-          expect(optionsOf(rows, "post-2")).toContain("Post and approve 1234567");
-          const model = yield* forge.model();
-          expect(model.notes ?? {}).toEqual({});
-          expect(model.approved ?? []).toEqual([]);
-          yield* answered({ ...review, decision: "post-2", value: "Don't post" });
-          yield* bin.restore();
-        }),
-      ),
+  scenario(`a ${name} review rewords a leaking public summary before it asks what next`, () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { bin, forge } = yield* reviewing();
+        const review = {
+          entry: shipped("review"),
+          runId: `r-review-${name}-leaking-summary`,
+          input: { target },
+        };
+        const leaking = {
+          ...SYNTHESIS,
+          verdict: "clean",
+          summary: "This Run found no product issue.",
+          public_summary: "Check with collie verify before merging.",
+          findings: [],
+        };
+        yield* rig.queueOutputs([
+          leaking,
+          { ...leaking, public_summary: "No product issue was found." },
+        ]);
+        yield* parked({ ...review, decision: "post-1" });
+        expect(Arr.some(yield* prompts(), Str.includes('"collie verify"'))).toBe(true);
+        const model = yield* forge.model();
+        expect(model.notes ?? {}).toEqual({});
+        yield* answered({ ...review, decision: "post-1", value: "Don't post" });
+        yield* bin.restore();
+      }),
+    ),
   );
 }
 
@@ -5789,7 +5779,7 @@ scenario(
 );
 
 scenario(
-  "slice path: three rounds without the Slice accepted park, and a resume gives a fresh budget",
+  "slice path: three rounds that bring back the same failure park, and a resume gives a fresh budget",
   () =>
     runEffect(
       Effect.gen(function* () {
@@ -5801,6 +5791,7 @@ scenario(
           slicedAs("made a", committing("a")),
           slicedAs("made b", committing("b")),
           slicedAs("made c", committing("c")),
+          slicedAs("made d", committing("d")),
           slicedAs("fixed it", committing("fixed")),
           CLEAN_SYNTHESIS,
           deliveredAs(forge, "passed"),
@@ -5808,14 +5799,14 @@ scenario(
         const options = { entry: shipped("implement"), runId, input: { plan, ...FINISH } };
         const why = yield* parkedOn(options);
 
-        expect(why).toContain("3 rounds ended without the Slice accepted");
+        expect(why).toContain("3 rounds brought back a failure from the round before");
         expect(yield* parkedCause(runId)).toBe("no-progress");
-        expect(yield* prompts()).toHaveLength(3);
+        expect(yield* prompts()).toHaveLength(4);
         expect(said(yield* resumed(options))).toBe(SLICES_MR);
         expect(yield* asked(runId, "mr")).toContain("- 01-first.md — fixed it");
         yield* bin.restore();
         expect(yield* parkedWhy(runId)).toBe("");
-        expect(yield* asked(runId, "01-first.round-4")).toContain("Round 4 of 01-first.md");
+        expect(yield* asked(runId, "01-first.round-5")).toContain("Round 5 of 01-first.md");
       }),
     ),
 );

@@ -30,6 +30,7 @@ export const CREDENTIAL_SAID = {
 export const NOT_LIVE_SAID = {
   unreachable: "Out of reach",
   sso: "Waiting for SSO",
+  "ssh-login": "Needs an SSH login",
   "no-collie": "Collie isn't installed",
   "update-desktop": "Update Desktop",
 } satisfies Record<NotLive, string>;

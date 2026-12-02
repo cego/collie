@@ -81,7 +81,13 @@ whole derivation happens only at host start. The 500 ms engine sweep and the 5 s
 gone. A card carries absolute times and its client renders ages.
 
 **D11. A publication is encoded once** and shared by every subscriber, through an outbox bounded
-in bytes.
+in bytes. The host diffs each board once for every reader, encodes each Snapshot, Upsert, Remove
+or Projects once, and the door writes those bytes into each reader's own frame. A reader whose
+unread publications pass 4 MiB is sent one fresh Snapshot in their place, and nobody else waits
+for it. A `run list` page is encoded once while the Run model's counter, the board build and the
+git syncer's rows hold, and requests arriving while it is read share that one encoding. `run show`
+reads its branch progress and agents again on every request, since nothing tells the host they moved,
+and is encoded again only when what it read differs from the last reply's.
 
 **D12. A card is its face, and its detail is read on demand.** Reports, Check tails and evidence
 are read by id and revision. Desktop adopts this as an additive protocol change under ADR-0038

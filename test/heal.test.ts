@@ -20,7 +20,7 @@ import { holderLives } from "../src/lock";
 import { readAudit } from "../src/audit";
 import { HealOutput, passedOver } from "../src/heal";
 import { healOwed, healNth, parkOf, parkWithRecovery } from "../src/park-cause";
-import { herdOf } from "../src/steering";
+import { herdOf, SENT_STATES } from "../src/steering";
 import { newsPath, pending, read as readNews } from "../src/news";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
@@ -271,11 +271,17 @@ const asHealer = (
     Effect.orDie,
   );
 
+// WARNING: a launch is recorded before its agent is given its work, and queued outputs go to prompts in the order core took them.
 const launchOf = (client: Client, runId: string) =>
   until(
-    () => client.launches({ run: runId }).pipe(Effect.orDie),
-    (launches) => launches.length > 0,
-  ).pipe(Effect.map((launches) => launches[0]!));
+    () =>
+      Effect.all([client.launches({ run: runId }), client.deliveries({ runId })]).pipe(
+        Effect.orDie,
+      ),
+    ([launches, deliveries]) =>
+      launches.length > 0 &&
+      Arr.some(deliveries ?? [], (one) => one.cause.kind === "step" && SENT_STATES.has(one.state)),
+  ).pipe(Effect.map(([launches]) => launches[0]!));
 
 test("a Heal whose agent asks the reviewer for its Output recovers an output-absent park, and nobody is told it needed them", () =>
   proves(

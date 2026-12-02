@@ -416,6 +416,16 @@ pub fn settings() -> Vec<Setting> {
                 "Whether a review of a merge request posts its findings, waits for the author's changes with no agent, reviews each new head, and asks you only whether to approve. Read at each round: off, a running one asks what to do next as before.",
             ),
         ),
+        of(
+            "review.intake_machine",
+            Text,
+            "",
+            words(
+                "Runs",
+                "Machine that takes review requests",
+                "The one Machine that polls and starts reviews of your GitLab review requests, by its host name or its first label. Empty, or naming no Machine: the first paired Machine by host name. While it is away the others start nothing and name each waiting request in News.",
+            ),
+        ),
         choice(
             "inline_plan",
             &["off", "on"],

@@ -85,8 +85,8 @@ replaces it. A client starts the host in its state directory, and the host `chdi
 itself as it starts, so a host started from any directory outlives that directory: one
 left in a deleted directory could not start `claude`, `git` or Bun's shell. Neither can begin
 in a directory already deleted — a compiled Bun program refuses to start there — which is
-why each is started somewhere that lasts. Electrobun's
-launcher variables (`ELECTROBUN_*` and CEF's `LD_PRELOAD`) are stripped from what Desktop
+why each is started somewhere that lasts. The old
+launcher's variables (`ELECTROBUN_*` and CEF's `LD_PRELOAD`) are stripped from what Desktop
 gives a child, again from what a client gives a host, and from the host's own environment
 as it starts (`withoutLauncher` and `leaveLauncher` in `src/env.ts`), so neither the host
 nor anything it starts preloads CEF. Without Desktop's `bin` to match, a host keeps
@@ -775,7 +775,11 @@ the remote Machine. Bounded shell calls carry commands and credentials over the 
 After an upgrade, `refresh` asks the Machine to run its new CLI and replace its host.
 Interactive logins ride the shared SSH connection with argv from `src/ssh-argv.ts`.
 Desktop opens that connection through `collie --json machine connect <label>`, displays
-SSO lines from stderr, and checks the master before its next use.
+SSO lines from stderr, and checks the master before its next use. Both that command and
+every bridge run with `KSSH_NO_BROWSER=true`. A kssh `ProxyCommand` without a key would
+otherwise open a browser login on each of Desktop's retries; with it, kssh fails saying
+"run 'kssh login'". `desktop/src/bun/kssh.ts` reads that as the `ssh-login` state, and the
+`ksshLogin` call runs `kssh login` on this computer, then wakes every route.
 
 Each Machine's `desktop` channel is its _door_, and Desktop holds one per shown Machine, by
 installation (`DoorMap` in `desktop/src/bun/machine.ts`), for as long as its board stream
@@ -1689,11 +1693,11 @@ and metadata the old app's updater accepts, so its next update replaces the webv
 place. Credentials, saved Machines, conversations and settings keep their existing paths.
 See [the cutover decision](adr/0067-collie-replaces-the-webview-desktop-in-place.md).
 
-On macOS the bundle is signed with `ELECTROBUN_DEVELOPER_ID` (ad hoc without one) and
+On macOS the bundle is signed with `COLLIE_DEVELOPER_ID` (ad hoc without one) and
 notarised when the Apple credentials are complete. `desktop/scripts/mac-signing.ts` owns
 that policy. `tools/verify-mac-app.sh` checks both the built app and the update archive's
-app with `codesign --verify --deep --strict`. The legacy environment variable names are
-retained for the release's existing secrets.
+app with `codesign --verify --deep --strict`. The release's existing secrets keep their `ELECTROBUN_`
+names; the workflow maps them to these variables.
 
 `tools/sign.ts` signs the installers, update manifests, compressed archives and the
 decompressed update tar. The one-line installer verifies its signed download; both the
@@ -2942,12 +2946,28 @@ None ships, so production registrations stay `untracked`.
 See [the material guide](artefacts.md#evidence-by-layer) for the checks at each layer and
 the native operator observations that remain pending.
 
-`artefactSearch` reads cached catalogue metadata with keyset pagination, ordered by
-detection date descending, then Run and id. Coverage counts every retained Run in the
-host's registry, independently of current Task cards. Historical indexing runs outside
-board builds, in side jobs and coalesced search-triggered rounds. A round visits at most
-four unindexed Runs, rotating past unfinished ones, with a five-second attempt per Run.
-Discovery processes at most eight source entries per Run per attempt. Its SQLite cursor
+`artefactSearch` reads cached catalogue metadata newest detected first, a page at a time.
+Triggers on `collie_artefacts` keep `collie_artefact_words`, an SQLite FTS5 table, in step
+with every write. Each artefact's row there holds its words and facet tokens for its Run, kind,
+role and whether it is unseen, and its rowid is a slot in `collie_artefact_slots`: the
+detection time in milliseconds times 2^20, plus a counter for artefacts detected in the same
+millisecond, which come newest written first. Every search that asks for that order with
+`written`, as `searchFlock` does, is one FTS5 match walked down that rowid and stopped at the
+page's end, so it visits only the catalogue
+rows it answers with and never the board or the Run list. A History Run's material is found
+like a Live one's. A query is one phrase whose last word may be a prefix. The cursor's
+artefact is found by its slot; if it was detected again or removed since, the next page
+starts again at the top of its old millisecond, so it may repeat that millisecond's matches
+but skips none. A caller from before the index sends no `written`, and gets its old order and
+cursor: ties in a millisecond by Run and id. Its walk stops at the page's last millisecond,
+and only that millisecond's ties are sorted before any catalogue row is read. A host's coverage is zero unless the search names a Run, when it is one if the
+host holds that Run, found by its key in `collie_runs` without reading its record; clients from
+before this index route reads and changes by that coverage. Each Machine searches its own index,
+and a bare id held on two Machines is refused as ambiguous, whether or not both match. A read or a change finds the Run's owner apart from search, with `runOwner`,
+which asks each Machine whether it holds that Run: the CLI asks its host for the Run's view,
+and Desktop for the Run's progress.
+Discovery fills the catalogue in the side jobs' pass over Live Runs and on a catalogue read
+or refresh. Discovery processes at most eight source entries per Run per attempt. Its SQLite cursor
 advances after processing a source, so interruption retries that source after restart.
 Receipts, ids, and provenance remain in the existing catalogue.
 Cold catalogue reads return cached metadata immediately and schedule discovery through the existing bounded refresh jobs.
