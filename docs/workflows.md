@@ -424,8 +424,9 @@ go back to the Slice's agent as the next round. A finding the agent disputes ask
 **Reviewer stands** hands it back, **Builder stands** drops it for the Slice, and **Hold**
 parks the Run until a resume asks again. The Slice is accepted when its Checks pass at its
 pushed head and the review is clean. The Run parks `no-progress` when the same
-failure comes back with nothing it points at changed, or after 3 rounds; a resume or a
-ruling gives the Slice a fresh 3. Once every Slice is accepted, the agent
+failure comes back with nothing it points at changed, after 3 rounds that each bring back a
+failure from the round before, or after 6 rounds; a resume or a ruling gives the Slice a
+fresh budget. Once every Slice is accepted, the agent
 `deliver` takes over from the last builder with the trimmed Hand-over and opens the merge
 request (D4). Collie then waits for the pipeline at the pushed head, reading the merge
 request every 30 s for up to 2 hours. Forge errors are retried for up to an hour. A missing
