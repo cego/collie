@@ -31,7 +31,8 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `audit.ts`              | A Run's audit trail: each operation, the Actor that asked for it, and what came of it                                       |
 | `attachments.ts`        | Files a Run is given: refused or copied into `runs/<id>/attachments/`, and listed for its prompts                           |
 | `bridge.ts`             | `collie bridge`: a front door's stdio piped to this Machine's host, declared as it                                          |
-| `board-stream.ts`       | The board a host serves one client: a snapshot, then each Task that changed                                                 |
+| `board-stream.ts`       | The board's builds, shared, and its diff: a snapshot, then each Task that changed                                           |
+| `publication.ts`        | Board publications and run replies encoded once for every reader; an outbox bounded in bytes, a Snapshot to catch up        |
 | `run-model.ts`          | The host's Run model: each Run's disk inputs and facts in memory, dirtied per Run, with Run revisions                       |
 | `record.ts`             | A Run's record read from the model: its Task's Runs only, the Flow first, each part after, a frame only when it moved       |
 | `door.ts`               | The host's door: a Worker that owns `host.sock`, reads records itself, passes the rest to the engine                        |
