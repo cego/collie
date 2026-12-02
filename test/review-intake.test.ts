@@ -132,7 +132,7 @@ const loaded = Registry.pipe(
   Effect.orDie,
 );
 
-const runsHere = Registry.pipe(Effect.flatMap((registry) => registry.views(null)));
+const runsHere = Registry.pipe(Effect.flatMap((registry) => registry.scoped({ _tag: "live" })));
 const targets = Effect.map(runsHere, (views) => Arr.map(views, (view) => view.input));
 
 const listings = (forge: { readonly requests: () => ReadonlyArray<{ readonly url: string }> }) =>
