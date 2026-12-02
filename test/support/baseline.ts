@@ -3924,6 +3924,9 @@ const repository = () =>
     ),
   );
 
+// WARNING: Slices push their branch; pushed to the default branch, the Run has nothing to land.
+const workBranch = () => exec(["git", "checkout", "-q", "-b", "work"], { cwd: rig.projectDir });
+
 const reviewedBranch = () =>
   Effect.gen(function* () {
     yield* repository();
@@ -4044,6 +4047,7 @@ scenario("an empty recovery is new work, built as an ordinary start", () =>
       const bin = yield* FakeBin.make(`${rig.root}/bin`);
       const forge = yield* noGitlabMrs(bin);
       yield* repository();
+      yield* workBranch();
       const plan = yield* planOf([{ file: "01-work.md", title: "work", checks: "unit" }]);
       yield* approve("r-empty-recovery", ["unit"]);
       yield* rig.queueOutputs([
@@ -5490,6 +5494,7 @@ scenario(
         const bin = yield* FakeBin.make(`${rig.root}/bin`);
         const forge = yield* noGitlabMrs(bin);
         yield* repository();
+        yield* workBranch();
         const plan = yield* planOf([{ file: "01-only.md", title: "the only one", checks: "unit" }]);
         yield* approve("r-impl-mr", ["unit"]);
         yield* rig.queueOutputs([
@@ -5532,6 +5537,7 @@ const changeRunOpening = (runId: string, options: Readonly<Record<string, string
     const bin = yield* FakeBin.make(`${rig.root}/bin`);
     const forge = yield* noGitlabMrs(bin);
     yield* repository();
+    yield* workBranch();
     const plan = yield* planOf([
       {
         file: "01-schema.md",
@@ -5586,6 +5592,7 @@ const delivering = (runId: string) =>
     const bin = yield* FakeBin.make(`${rig.root}/bin`);
     const forge = yield* noGitlabMrs(bin);
     yield* repository();
+    yield* workBranch();
     const plan = yield* planOf([{ file: "01-only.md", title: "the only one", checks: "unit" }]);
     yield* approve(runId, ["unit"]);
     yield* rig.queueOutputs([
@@ -5787,6 +5794,7 @@ scenario(
           ],
         });
         yield* repository();
+        yield* workBranch();
         yield* exec(["git", "branch", "feature"], { cwd: rig.projectDir });
         const first = `${rig.root}/.collie/worktrees/${Str.split(rig.projectDir, "/").pop()}/feature`;
         for (const slot of [first, `${first}-2`, `${first}-3`]) {
@@ -5968,6 +5976,7 @@ scenario(
 
         expect(statesOf(yield* laneNow(runId, "succeeded"))).toEqual([
           ["build", "done"],
+          ["checks", "done"],
           ["merge-request", "done"],
         ]);
         expect(yield* questions(runId)).toEqual([]);
@@ -5992,6 +6001,7 @@ scenario(
 
         expect(statesOf(yield* laneNow(runId, "succeeded"))).toEqual([
           ["build", "done"],
+          ["checks", "done"],
           ["merge-request", "done"],
         ]);
         expect(started).toEqual([RELEASE_STARTED]);
@@ -6618,6 +6628,7 @@ const deliveringOn = (name: MrForge, mrs: ForgeModel["mrs"] = []) =>
       mrs: [],
     });
     yield* repository();
+    yield* workBranch();
     yield* exec(["git", "remote", "set-url", "upstream", DELIVERY[name].origin], {
       cwd: rig.projectDir,
     });
@@ -6686,12 +6697,12 @@ for (const name of ["gitlab", "github"] as const) {
     runEffect(
       Effect.gen(function* () {
         const { bin, forge } = yield* deliveringOn(name, [
-          { project: PROJECT[name], iid: "31", state: "open", sourceBranch: "master" },
+          { project: PROJECT[name], iid: "31", state: "open", sourceBranch: "work" },
         ]);
         const plan = yield* planOf([{ file: "01-only.md", title: "the only one", checks: "unit" }]);
         const runId = `r-impl-${name}-existing`;
         yield* approve(runId, ["unit"]);
-        yield* rig.queueOutputs(builtOn(forge, { sourceBranch: "master" }));
+        yield* rig.queueOutputs(builtOn(forge, { sourceBranch: "work" }));
         yield* ran({
           entry: shipped("implement"),
           runId,
@@ -6712,7 +6723,7 @@ for (const name of ["gitlab", "github"] as const) {
   );
 
   const autoMerging: (autoMerge: boolean) => ForgeModel["mrs"] = (autoMerge) => [
-    { project: PROJECT[name], iid: "31", state: "open", sourceBranch: "master", autoMerge },
+    { project: PROJECT[name], iid: "31", state: "open", sourceBranch: "work", autoMerge },
   ];
   const MR_31 =
     name === "gitlab"
@@ -6739,7 +6750,7 @@ for (const name of ["gitlab", "github"] as const) {
           input: { plan, ...FINISH },
         };
         yield* approve(options.runId, ["unit"]);
-        yield* rig.queueOutputs(builtOn(forge, { sourceBranch: "master" }));
+        yield* rig.queueOutputs(builtOn(forge, { sourceBranch: "work" }));
         expect(yield* stalled(options)).toBe("suspended");
         expect(yield* prompts()).toHaveLength(0);
         expect(yield* parkedWhy(options.runId)).toStartWith(notPushed);
@@ -6767,7 +6778,7 @@ for (const name of ["gitlab", "github"] as const) {
         const plan = yield* planOf([{ file: "01-only.md", title: "the only one", checks: "unit" }]);
         const runId = `r-impl-${name}-merges-itself`;
         yield* approve(runId, ["unit"]);
-        yield* rig.queueOutputs(builtOn(forge, { sourceBranch: "master", autoMerge: true }));
+        yield* rig.queueOutputs(builtOn(forge, { sourceBranch: "work", autoMerge: true }));
 
         const result = yield* ran({ entry: shipped("implement"), runId, input: { plan } });
         yield* bin.restore();
@@ -6790,12 +6801,13 @@ for (const name of ["gitlab", "github"] as const) {
           ]);
           const runId = `r-impl-${name}-merges-itself-flow`;
           yield* approve(runId, ["unit"]);
-          yield* rig.queueOutputs(builtOn(forge, { sourceBranch: "master", autoMerge: true }));
+          yield* rig.queueOutputs(builtOn(forge, { sourceBranch: "work", autoMerge: true }));
           yield* ran({ entry: shipped("implement"), runId, input: { plan } });
           yield* bin.restore();
 
           expect(statesOf(yield* laneNow(runId, "succeeded"))).toEqual([
             ["build", "done"],
+            ["checks", "done"],
             ["merge-request", "done"],
           ]);
         }),
@@ -20352,6 +20364,7 @@ scenario(
         const bin = yield* FakeBin.make(`${rig.root}/bin`);
         const forge = yield* noGitlabMrs(bin);
         yield* repository();
+        yield* workBranch();
         const plan = yield* planOf([
           { file: "01-first.md", title: "the first one", checks: "unit" },
           { file: "02-second.md", title: "the second one", checks: "unit" },
@@ -20384,7 +20397,10 @@ scenario(
           ["02-second.md", "running"],
           ["03-third.md", "expected"],
         ]);
-        expect(statesOf(lane).slice(1)).toEqual([["merge-request", "expected"]]);
+        expect(statesOf(lane).slice(1)).toEqual([
+          ["checks", "expected"],
+          ["merge-request", "expected"],
+        ]);
       }),
     ),
 );
