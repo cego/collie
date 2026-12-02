@@ -1210,7 +1210,8 @@ the forge is asked; it becomes landed with the merged commit when the forge answ
 this call merged it, and withdrawn on a refusal, a moved head, or a merge someone else made
 first.
 
-**The merge watch** (`settleMerges` in `src/merges.ts`) stops every running or waiting Run
+**The merge watch** (`settleMerges` in `src/merges.ts`) reads the merge requests of Live
+Tasks' cards and of Runs still watching one, and never an archived Task's. It stops every running or waiting Run
 whose work is a merge request, and that began before it merged: the work landed, so what is
 still building it is done. A Run's work is that merge request, by MR id and whatever Task it
 is in, when it opened it, was given it as its target, or is on its source branch in the
@@ -2065,8 +2066,13 @@ its time.
   Run views `run show` and the `runs` RPC answer still read from disk. The `runs` RPC
   answers one scope (Live, a Task, a Run's children, descendants or relations, or named
   Runs), each read through an index on `collie_runs`; none answers every Run. The board is
-  built from the Runs of Live Tasks, while the sweepers and the merge watch still read every
-  Run inside the host. `collie run list`
+  built from the Runs of Live Tasks. The merge watch reads Live Tasks' rows: their cards in
+  `collie_cards` (the latest board's when `run_model` is off) and the Live Runs; it runs on
+  the forge's clock and at once on a publish; a publish's nudge waits, up to a minute, for the
+  card that shows its merge request, and the card's write wakes the watch. A round reads and
+  writes only its Live merge requests' rows in `collie_merge_requests`. Cleanup's worktree settling judges only Live
+  Runs against the latest board's cards. Neither builds a board; the other sweepers still read
+  every Run inside the host. `collie run list`
   asks the `runPage` RPC, which pages the Runs of the latest board built, or with `--all`
   or a finished state pages `collie_runs` by its `(admitted, run)` index; its `cursor` is
   the model's epoch and highest revision, and `--since` returns each Run whose facts or

@@ -6,7 +6,6 @@ import type { Path } from "effect";
 import { MergeRequests } from "./merge-requests";
 import type { MergeRequestsApi, MrEntry } from "./merge-requests";
 import type { ForgeFacts } from "./board";
-import { readEnv } from "./env";
 import { mrId, mrIdProject, mrLabel, mrRefOf, parseMrTarget, readMrRef } from "./board-model";
 import type { MrPanel, MrState, TaskView } from "./board-model";
 import { latest, readDispositions, recordDisposition } from "./disposition";
@@ -39,7 +38,7 @@ export const MERGE_SYNC_MS = 60_000;
 
 export type MrPanels = Map<string, { readonly at: number; readonly panel: MrPanel }>;
 
-export const watchedMr = Effect.fn("Merges.watchedMr")(function* <R>(opts: {
+export const watchedMr = Effect.fn("Merges.watchedMr")(function* <R, Revived = never>(opts: {
   readonly stateDir: string;
   readonly panels: MrPanels;
   readonly target: string;
@@ -47,6 +46,7 @@ export const watchedMr = Effect.fn("Merges.watchedMr")(function* <R>(opts: {
   readonly run: Runner<R>;
   readonly now: number;
   readonly fresh: boolean;
+  readonly revive?: Effect.Effect<void, never, Revived>;
 }) {
   const ref = mrRefOf(opts.target);
   if (ref === null) {
@@ -67,12 +67,15 @@ export const watchedMr = Effect.fn("Merges.watchedMr")(function* <R>(opts: {
     opts.panels.set(id, { at: opts.now, panel });
   }
   if (id !== null) {
-    const states = yield* readMrStates(opts.stateDir);
-    const facts = yield* readForge(opts.stateDir);
+    const states = yield* readMrStates(opts.stateDir, [id]);
+    const facts = yield* readForge(opts.stateDir, [id]);
     const now = DateTime.formatIso(DateTime.makeUnsafe(opts.now));
     if (panel._tag === "Details") {
       const state = stateOf(panel.state);
       const known = states.get(id);
+      if (state === "open" && known !== undefined && known !== "open") {
+        yield* opts.revive ?? Effect.void;
+      }
       states.set(
         id,
         state === "merged" && (known === "on-stage" || known === "in-prod") ? known : state,
@@ -119,46 +122,18 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   making: ReadonlySet<string>;
   demand?: ReadonlyMap<string, ReadonlyArray<string>>;
   event?: (event: WatchEvent) => Effect.Effect<void, never, FileSystem.FileSystem | Path.Path>;
-  nudged?: Set<string>;
-  revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
+  nudged?: Map<string, number>;
 }) {
   const event: (
     event: WatchEvent,
   ) => Effect.Effect<void, never, FileSystem.FileSystem | Path.Path> =
     opts.event ?? (() => Effect.void);
   const fs = yield* FileSystem.FileSystem;
-  // WARNING: Earlier hosts' answers are merged in, so a fresh host does not re-ask what already landed.
-  for (const [label, state] of yield* readMrStates(opts.stateDir)) {
-    opts.states.set(label, state);
-  }
-  const forge = new Map(yield* readForge(opts.stateDir));
   const demandByMr = opts.demand ?? new Map();
   let asked = false;
   const watched: Array<Watched & { readonly visible: boolean }> = [];
   const requests = yield* MergeRequests;
-  const nudged = new Set(opts.nudged ?? []);
-  opts.nudged?.clear();
-  const shown = new Set(
-    Arr.flatMap(opts.views, (view) => [
-      ...view.runs,
-      ...Arr.flatMap(view.children, (child) => (child.run === null ? [] : [child.run])),
-    ]),
-  );
-  const hidden = Arr.some(opts.runs, (run) => !shown.has(run.id))
-    ? yield* (yield* Effect.promise(() => import("./board"))).buildBoard({
-        env: readEnv({ COLLIE_STATE_DIR: opts.stateDir, COLLIE_CWD: opts.cwd }),
-        runs: opts.runs,
-        includeHistory: true,
-        now: opts.now,
-        offers: () => Effect.succeed([]),
-      })
-    : [];
-  const visible = new Set(opts.views);
-  for (const view of [
-    ...opts.views,
-    ...Arr.filter(hidden, (view) => !Arr.some(view.runs, (run) => shown.has(run))),
-  ]) {
-    const onBoard = visible.has(view);
+  for (const view of opts.views) {
     const adopted = yield* fromBranches(view, opts);
     const found = view.mr === null ? adopted[0] : undefined;
     const mr = view.mr ?? found?.url ?? null;
@@ -176,7 +151,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
         );
     if (mr !== null && !several) {
       watched.push({
-        visible: onBoard,
+        visible: true,
         mr,
         abandoned: view.mrs?.[0]?.settled === "abandoned",
         runs: shown === undefined ? view.runs : [...view.runs, shown.run],
@@ -187,7 +162,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     for (const repo of repos) {
       if (repo !== shown) {
         watched.push({
-          visible: onBoard,
+          visible: true,
           mr: repo.mr,
           abandoned: yield* abandonedIn(runDir(opts.stateDir, repo.run)),
           runs: [repo.run],
@@ -199,7 +174,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     for (const one of adopted) {
       if (one !== found) {
         watched.push({
-          visible: onBoard,
+          visible: true,
           mr: one.url,
           abandoned: false,
           runs: [one.run],
@@ -212,7 +187,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       for (const entry of view.mrs!) {
         if (!Arr.some(repos, (repo) => repo.run === entry.run)) {
           watched.push({
-            visible: onBoard,
+            visible: true,
             mr: entry.mr,
             abandoned: entry.settled === "abandoned",
             runs: [entry.run],
@@ -237,36 +212,66 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       settles: false,
     });
   }
-  for (const { mr, abandoned, runs, owner, settles, visible } of watched) {
-    const label = mrLabel(mr);
-    if (mrRefOf(mr) === null) {
+  const resolved: Array<Watched & { readonly visible: boolean; at: string; id: string }> = [];
+  for (const one of watched) {
+    if (mrRefOf(one.mr) === null) {
       continue;
     }
     const checkout =
-      Option.getOrUndefined(Arr.findFirst(opts.runs, (run) => run.id === owner))?.cwd ?? opts.cwd;
+      Option.getOrUndefined(Arr.findFirst(opts.runs, (run) => run.id === one.owner))?.cwd ??
+      opts.cwd;
     const at = (yield* fs.exists(checkout))
       ? checkout
       : (yield* fs.exists(opts.cwd))
         ? opts.cwd
         : opts.stateDir;
-    const id = yield* mrIdIn(mr, checkout, opts.run);
-    if (id === null) {
-      continue;
+    const id = yield* mrIdIn(one.mr, checkout, opts.run);
+    if (id !== null) {
+      resolved.push({ ...one, at, id });
     }
+  }
+  const ids = [...new Set(Arr.map(resolved, (one) => one.id))];
+  for (const id of opts.states.keys()) {
+    if (!ids.includes(id)) {
+      opts.states.delete(id);
+    }
+  }
+  // WARNING: Earlier hosts' answers are merged in, so a fresh host does not re-ask what already landed.
+  for (const [label, state] of yield* readMrStates(opts.stateDir, ids)) {
+    opts.states.set(label, state);
+  }
+  const forge = new Map(yield* readForge(opts.stateDir, ids));
+  const readNow = new Set<string>();
+  const kept = new Set(
+    Arr.map(
+      Arr.filter(resolved, (one) => !one.abandoned),
+      (one) => one.id,
+    ),
+  );
+  for (const { mr, abandoned, runs, owner, settles, visible, at, id } of resolved) {
+    const label = mrLabel(mr);
+    const nudges = Arr.filter(
+      [...(opts.nudged?.keys() ?? [])],
+      (url) => url === mr || mrId(url) === id,
+    );
     const demanded = opts.demand?.has(id) ?? false;
+    const known = opts.states.get(id);
+    if (!demanded && (!kept.has(id) || known === "in-prod")) {
+      for (const url of nudges) {
+        opts.nudged?.delete(url);
+      }
+    }
     if (abandoned && !demanded) {
       continue;
     }
     const settlesThis = settles && !abandoned;
     const dirs = Arr.map(runs, (run) => runDir(opts.stateDir, run));
-    const known = opts.states.get(id);
     const every =
       visible && (known === undefined || known === "open") ? MERGE_SYNC_MS : MERGE_POLL_MS;
     if (
       // WARNING: a Run still watching it needs the read that ends its Watch, whatever production said.
       (known !== "in-prod" || demanded) &&
-      (nudged.has(mr) ||
-        nudged.has(id) ||
+      (nudges.length > 0 ||
         Math.max(
           opts.checked.get(id) ?? 0,
           epochMs(forge.get(id)?.asked ?? forge.get(id)?.read ?? "") || 0,
@@ -276,7 +281,12 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     ) {
       // WARNING: Stamped before asking, so a forge that cannot be asked is not asked every tick.
       opts.checked.set(id, opts.now);
+      // WARNING: acknowledged before the read, so a publish that lands during it keeps its nudge.
+      for (const url of nudges) {
+        opts.nudged?.delete(url);
+      }
       asked = true;
+      readNow.add(id);
       // WARNING: counted here, not from the host's total, so a concurrent read is not this poll's.
       const spent: Asked = { attempts: 0, limited: 0 };
       const answered = yield* forgeAnswer(`mr:${id}`, at, opts.run, (panel) =>
@@ -302,18 +312,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
         forge.set(id, { ...(known ?? { checks: { state: "unknown" }, head: null }), asked: now });
       } else {
         const { state, facts, by, mergedAt } = answered;
-        const was = opts.states.get(id);
         opts.states.set(id, state);
-        if (state === "open" && was !== undefined && was !== "open" && opts.revive !== undefined) {
-          yield* opts.revive(
-            Arr.map(
-              runs,
-              (one) =>
-                Option.getOrUndefined(Arr.findFirst(opts.runs, (run) => run.id === one))?.task ??
-                one,
-            ),
-          );
-        }
         forge.set(id, { ...facts, read: now, asked: now });
         yield* keepLogin(requests, id, at, opts.run, opts.now);
         if (
@@ -376,8 +375,18 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       }
     }
   }
+  // WARNING: a nudge waits for the card that shows its merge request, but not past a visible card's own sync.
+  for (const [url, since] of opts.nudged ?? []) {
+    if (since + MERGE_SYNC_MS <= opts.now) {
+      opts.nudged?.delete(url);
+    }
+  }
   if (asked) {
-    yield* writeMrStates(opts.stateDir, opts.states, forge);
+    yield* writeMrStates(
+      opts.stateDir,
+      new Map(Arr.filter([...opts.states], ([id]) => readNow.has(id))),
+      new Map(Arr.filter([...forge], ([id]) => readNow.has(id))),
+    );
   }
 });
 
@@ -654,7 +663,7 @@ export const writeMrStates = Effect.fn("Merges.write")(function* (
   forge: ReadonlyMap<string, ForgeFacts> = new Map(),
 ) {
   const requests = yield* MergeRequests;
-  const known = yield* requests.entries;
+  const known = yield* requests.entriesOf([...new Set([...states.keys(), ...forge.keys()])]);
   const entries = new Map<string, Entry>();
   for (const [label, state] of states) {
     const facts = forge.get(label) ?? factsOf(known.get(label));
@@ -668,8 +677,13 @@ export const writeMrStates = Effect.fn("Merges.write")(function* (
   yield* requests.merge(entries);
 });
 
-const readEntries = Effect.fn("Merges.readEntries")(function* (_stateDir: string) {
-  return yield* MergeRequests.use((requests) => requests.entries);
+const readEntries = Effect.fn("Merges.readEntries")(function* (
+  _stateDir: string,
+  ids?: ReadonlyArray<string>,
+) {
+  return yield* MergeRequests.use((requests) =>
+    ids === undefined ? requests.entries : requests.entriesOf(ids),
+  );
 });
 
 const factsOf: (entry: Entry | undefined) => ForgeFacts | null = (entry) => {
@@ -679,21 +693,33 @@ const factsOf: (entry: Entry | undefined) => ForgeFacts | null = (entry) => {
   return { ...Struct.omit(entry, ["state"]), checks: entry.checks, head: entry.head ?? null };
 };
 
-const answers = Effect.fn("Merges.answers")(function* (stateDir: string) {
-  return Arr.filter([...(yield* readEntries(stateDir))], ([, entry]) => entry.read !== undefined);
+const answers = Effect.fn("Merges.answers")(function* (
+  stateDir: string,
+  ids?: ReadonlyArray<string>,
+) {
+  return Arr.filter(
+    [...(yield* readEntries(stateDir, ids))],
+    ([, entry]) => entry.read !== undefined,
+  );
 });
 
-export const readMrStates = Effect.fn("Merges.read")(function* (stateDir: string) {
+export const readMrStates = Effect.fn("Merges.read")(function* (
+  stateDir: string,
+  ids?: ReadonlyArray<string>,
+) {
   return new Map(
-    Arr.flatMap(yield* answers(stateDir), ([label, entry]) =>
+    Arr.flatMap(yield* answers(stateDir, ids), ([label, entry]) =>
       entry.state === undefined ? [] : [[label, entry.state] as const],
     ),
   );
 });
 
-export const readForge = Effect.fn("Merges.readForge")(function* (stateDir: string) {
+export const readForge = Effect.fn("Merges.readForge")(function* (
+  stateDir: string,
+  ids?: ReadonlyArray<string>,
+) {
   const found = new Map<string, ForgeFacts>();
-  for (const [label, entry] of yield* readEntries(stateDir)) {
+  for (const [label, entry] of yield* readEntries(stateDir, ids)) {
     if (entry.read === undefined && entry.asked === undefined) {
       continue;
     }

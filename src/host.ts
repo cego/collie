@@ -1674,7 +1674,6 @@ const hostBoard = (dir: string) =>
         }
       }),
     );
-    const merging = historyRuns({ merging: true });
     const live = registry
       .scoped({ _tag: "live" }, model?.reading, kept)
       .pipe(Effect.map(Arr.map(factsOf)));
@@ -1899,7 +1898,7 @@ const hostBoard = (dir: string) =>
             cwd: env.cwd,
             settling: settlingOf({
               stateDir: env.stateDir,
-              runs: all,
+              runs: yield* live,
               views: Option.getOrNull(views),
               tasks,
               protect: [env.pluginRoot],
@@ -1972,6 +1971,7 @@ const hostBoard = (dir: string) =>
         Effect.provideContext(bun),
         Effect.catchCause((cause) => Effect.logWarning(`could not stop ${runId}`, cause)),
       );
+    const nudges = yield* Queue.sliding<void>(1);
     return {
       env,
       herdr,
@@ -1980,10 +1980,10 @@ const hostBoard = (dir: string) =>
       projected: () => projected,
       projectsOf,
       // WARNING: read on the forge syncer's next round, however recently it last read them.
-      nudged: new Set<string>(),
+      nudged: new Map<string, number>(),
+      nudges,
       recover: (runId: string) => registry.syncRecovery(runId).pipe(Effect.provideContext(hosted)),
       runs,
-      merging,
       live,
       kept,
       factsOf,
@@ -2152,6 +2152,7 @@ const recordSources = (opts: { readonly panels: MrPanels | null; readonly plans:
               run: shell,
               now,
               fresh,
+              revive: CardRows.use((rows) => rows.revive([run.task ?? run.id])),
             }),
           ),
           Effect.provideContext(bun),
@@ -2293,8 +2294,8 @@ const sideJobsLayer = (
         watches,
         requested,
         nudged,
+        nudges,
         recover,
-        merging,
         live,
       } = yield* SharedBoard;
       const board = Stream.runHead(boards).pipe(
@@ -2303,13 +2304,24 @@ const sideJobsLayer = (
         ),
       );
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
-      const cardRows = yield* CardRows;
+      const rows = Effect.all({
+        runs: live,
+        views:
+          model === undefined
+            ? Effect.map(board, (built) => built.views)
+            : CardRows.use((cards) => cards.all).pipe(
+                Effect.map(Arr.map((row) => row.view)),
+                Effect.provideContext(bun),
+              ),
+      });
       yield* Effect.forkScoped(
         sideJobs({
           env,
           herdr,
           board,
-          merging,
+          boards,
+          rows,
+          nudges: Stream.fromQueue(nudges),
           panels,
           record,
           stop,
@@ -2333,7 +2345,6 @@ const sideJobsLayer = (
           sweepers,
           nudged,
           recover,
-          revive: cardRows.revive,
         }).pipe(
           (jobs) =>
             model === undefined
@@ -2444,6 +2455,7 @@ export const frontDoorHandlers = (
         projected,
         projectsOf,
         nudged,
+        nudges,
         ...shared
       } = yield* SharedBoard;
       const collecting = yield* Collecting;
@@ -3301,7 +3313,8 @@ export const frontDoorHandlers = (
                 }
                 // WARNING: a push reaches its card on the forge syncer's next round, not its next minute.
                 if (published.url !== "") {
-                  nudged.add(published.url);
+                  nudged.set(published.url, yield* Clock.currentTimeMillis);
+                  Queue.offerUnsafe(nudges, undefined);
                 }
                 return published;
               }),
@@ -4820,6 +4833,7 @@ export const frontDoorHandlers = (
                     run: shell,
                     now: yield* Clock.currentTimeMillis,
                     fresh,
+                    revive: CardRows.use((rows) => rows.revive([run.task ?? run.id])),
                   });
             fresh = false;
             const runs = Arr.map(yield* registry.scoped({ _tag: "related", run: runId }), (one) =>
