@@ -2112,7 +2112,8 @@ its time.
   The rest is read when a client opens it: `cardDetail` answers a Task's reports and its
   Check's log and tail with a revision of them, and `Unchanged` when asked with the
   revision it holds. `capabilities` says what the host serves, so a client asks it
-  instead of subscribing to the board for the `artefacts` flag. All three are additive
+  instead of subscribing to the board for the `artefacts` flag; the door thread answers
+  it, so asking first does not hold a client's first board until the engine serves. All three are additive
   under ADR-0038 D5 and leave `PROTOCOL` as it is: `identity` says `faces: true`, and
   Desktop then follows `faces`, reads `cardDetail` for a report's address as Open report
   opens its record, and reads it again each time an open Check dialog's check moves.

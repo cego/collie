@@ -234,6 +234,7 @@ import {
   Seen,
   FrontDoorRpcs,
   IdentityRpc,
+  OFFERED,
   HostRefused,
   StaleAct,
   NewsBatch,
@@ -4989,7 +4990,7 @@ export const frontDoorHandlers = (
         wrote: ({ paths }) => told(paths).pipe(Effect.provideContext(bun)),
         board: () => published.subscribe,
         faces: () => faces.subscribe,
-        capabilities: () => Effect.succeed({ files: true, artefacts: true, faces: true }),
+        capabilities: () => Effect.succeed(OFFERED),
         cardDetail: ({ task, held }) =>
           Effect.gen(function* () {
             const view = Option.getOrUndefined(

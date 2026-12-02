@@ -19,7 +19,7 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import * as SocketServer from "effect/socket/SocketServer";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
-import { IdentityRpc, RunDetailRpc, sortBoard } from "./board-model";
+import { CapabilitiesRpc, IdentityRpc, OFFERED, RunDetailRpc, sortBoard } from "./board-model";
 import { encodeBoardMessage, wiredChunk, wiredExit } from "./publication";
 import type { Wired } from "./publication";
 import type { MrPanel, OfferView } from "./board-model";
@@ -116,9 +116,9 @@ export type FromDoor =
   | { readonly _tag: "Warmed"; readonly runs: number; readonly ms: number }
   | { readonly _tag: "Slow"; readonly rpc: string; readonly ms: number };
 
-const DoorRpcs = RpcGroup.make(IdentityRpc, RunDetailRpc);
-const MODELLED = new Set(["identity", "runDetail"]);
-const UNMODELLED = new Set(["identity"]);
+const DoorRpcs = RpcGroup.make(IdentityRpc, RunDetailRpc, CapabilitiesRpc);
+const MODELLED = new Set(["identity", "runDetail", "capabilities"]);
+const UNMODELLED = new Set(["identity", "capabilities"]);
 // WARNING: a client that stops reading is ended at this limit, or it holds the host's memory for as long as it lives.
 const OUTBOX_LIMIT = 4096;
 const WARMING = 10;
@@ -597,6 +597,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
     );
     const handlers = DoorRpcs.toLayer({
       identity: () => Effect.succeed(identity),
+      capabilities: () => Effect.succeed(OFFERED),
       runDetail: (key) =>
         sources === undefined
           ? Stream.die("the door reads no record without the Run model")

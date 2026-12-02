@@ -1406,6 +1406,8 @@ export const Capabilities = Schema.Struct({
   faces: Schema.Boolean,
 });
 export type Capabilities = typeof Capabilities.Type;
+export const OFFERED: Capabilities = { files: true, artefacts: true, faces: true };
+export const CapabilitiesRpc = Rpc.make("capabilities", { success: Capabilities });
 
 export const RunDetailRpc = Rpc.make("runDetail", {
   payload: {
@@ -1440,7 +1442,7 @@ export const FrontDoorRpcs = RpcGroup.make(
     payload: { task: Schema.String, held: Schema.optionalKey(Schema.String) },
     success: Schema.Union([CardDetail, CardUnchanged, Schema.Null]),
   }),
-  Rpc.make("capabilities", { success: Capabilities }),
+  CapabilitiesRpc,
   // WARNING: nothing watches these paths; a helper or CLI that wrote them must send this.
   Rpc.make("wrote", { payload: { paths: Schema.Array(Schema.String) } }),
   // WARNING: a toast raised with nobody subscribed is dropped.
