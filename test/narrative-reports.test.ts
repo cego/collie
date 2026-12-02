@@ -114,7 +114,7 @@ test("a retained recovery report keeps every episode and full source text withou
         '{"summary":"original Output"}\n',
       );
       expect(yield* fs.readFileString(`${run.evidence}/proof.txt`)).toBe("original evidence\n");
-      yield* catalogue.index([hidden]);
+      yield* catalogue.pass([hidden]);
       expect((yield* catalogue.reports(hidden.id))[0]?.state).toBe("ready");
     }).pipe(Effect.provide(recordsAt(rig.stateDir))),
   ));

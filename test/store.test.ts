@@ -857,7 +857,7 @@ test("an upgrade leaves each older Run's merge requests for the engine to read o
       const store = yield* Store;
       const sql = yield* SqlClient.SqlClient;
       yield* store.admit(admission("older", "older", {}));
-      yield* sql`DELETE FROM collie_migrations WHERE migration_id = 34`;
+      yield* sql`DELETE FROM collie_migrations WHERE migration_id >= 34`;
       yield* migrate(undefined);
       yield* store.admit(admission("newer", "newer", {}));
 
