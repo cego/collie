@@ -3,7 +3,7 @@ import { Artefacts } from "./artefacts";
 import { submitOutput } from "./output-submit";
 import { Artefact } from "./artefact-model";
 
-import { requestedOver } from "./review-requests";
+import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
 import { branchMovement } from "./recovery";
@@ -2224,7 +2224,13 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
     }),
   );
 
-const sideJobsLayer = (panels: MrPanels) =>
+const sideJobsLayer = (
+  panels: MrPanels,
+  peers: Peers,
+  dir: string,
+  installation: string,
+  stamp: string,
+) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const {
@@ -2260,6 +2266,20 @@ const sideJobsLayer = (panels: MrPanels) =>
           stop,
           watches,
           requested,
+          intake: {
+            me: { installation, host: machineName() },
+            peers: peers.list,
+            ask: (peer, claim) =>
+              Effect.scoped(
+                connectPeer(dir, peer, { as: "host", client: machineName(), stamp }).pipe(
+                  Effect.flatMap((client) => client.reviewIntake({ claim })),
+                ),
+              ).pipe(
+                Effect.timeout(ASK_TIMEOUT),
+                Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+                Effect.provideContext(bun),
+              ),
+          },
           asking: Effect.map(live, askingOf),
           sweepers,
           nudged,
@@ -3329,6 +3349,7 @@ export const frontDoorHandlers = (
                 }),
               ),
           ),
+        reviewIntake: ({ claim }) => answerIntake(shared.requested.claimed, claim, machineName()),
         settings: () =>
           sharedSettings(env.userDir).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
@@ -5399,7 +5420,7 @@ const own = (
                   Ref.get(reconnects),
                   peers.userDirMoved,
                 ),
-                sideJobsLayer(panels),
+                sideJobsLayer(panels, peers, dir, installation, stamp),
                 doorFeedLayer(door, panels),
                 questionsLayer,
                 slowRpcsLayer,

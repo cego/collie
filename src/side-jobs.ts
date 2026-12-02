@@ -17,7 +17,7 @@ import type { MrPanels } from "./merges";
 import { settleWatches } from "./mr-watch";
 import type { Watches } from "./mr-watch";
 import { startRequested } from "./review-requests";
-import type { Requested } from "./review-requests";
+import type { Intake, Requested } from "./review-requests";
 import { recordWatchEvent } from "./watch-journal";
 import type { WatchRow } from "./store";
 import { shell } from "./mr";
@@ -323,6 +323,7 @@ export const mergeWatch = <E, R>(opts: {
   readonly stop: (runId: string, reason: string) => Effect.Effect<void>;
   readonly watches: Watches;
   readonly requested: Requested;
+  readonly intake: Intake;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
   readonly nudged?: Set<string>;
   readonly revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
@@ -373,6 +374,7 @@ export const mergeWatch = <E, R>(opts: {
           gitlabHost,
           logins,
           requested: opts.requested,
+          intake: opts.intake,
         }).pipe(
           Effect.catchCause((cause) => Effect.logWarning("could not list review requests", cause)),
         );
@@ -394,6 +396,7 @@ export const sideJobs = <E, R>(opts: {
   readonly stop: (runId: string, reason: string) => Effect.Effect<void>;
   readonly watches: Watches;
   readonly requested: Requested;
+  readonly intake: Intake;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
   readonly sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>;
   // WARNING: History's Runs with a merge request too, so a History Task's reopened merge request still revives it.
