@@ -98,6 +98,7 @@ import {
   takeHarnessQuestions,
   ranOutSince,
   stoppedSince,
+  turnSettled,
   submittedDelivery,
   piQuestionTool,
   lastTyped,
@@ -428,7 +429,8 @@ export interface AgentsApi {
     since?: number,
     skip?: number,
   ) => Effect.Effect<{ readonly why: string; readonly at: number } | null>;
-  readonly logsStops: (launched: Launched) => Effect.Effect<boolean>;
+  // WARNING: true also for an agent whose harness logs no stop at all.
+  readonly turnSettled: (launched: Launched) => Effect.Effect<boolean>;
   readonly carryOn: (
     launched: Launched,
     why: string,
@@ -872,12 +874,14 @@ export const agentWork: <
         if (yield* held) {
           return true;
         }
-        // WARNING: only Collie's controls log a stop, so without them none is coming.
-        if (!(yield* agents.logsStops(on))) {
-          return false;
-        }
-        // WARNING: a harness can log its stop after core already shows the turn idle.
-        yield* Effect.sleep(Duration.millis(agents.pollMs * 3));
+        // WARNING: a harness can log its stop after core already shows the turn idle; the bound is for one that never logs the turn's end.
+        yield* agents.turnSettled(on).pipe(
+          Effect.repeat({
+            until: (settled) => settled,
+            schedule: Schedule.spaced(Duration.millis(agents.pollMs / 20)),
+          }),
+          Effect.timeoutOption(Duration.millis(agents.pollMs * 3)),
+        );
         return yield* held;
       });
     const turnOf = (on: Launched, stop: { readonly at: number }) =>
@@ -5121,12 +5125,14 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           return stop === null ? null : { why: stop.why, at: stop.at };
         }).pipe(Effect.orDie),
       ),
-    logsStops: (launched) =>
+    turnSettled: (launched) =>
       under(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
-          return yield* fs.exists(yield* controlDir(host.env.stateDir, launched.agent));
-        }).pipe(Effect.orElseSucceed(() => false)),
+          const dir = yield* controlDir(host.env.stateDir, launched.agent);
+          // WARNING: only Collie's controls log a stop, so without them none is coming.
+          return !(yield* fs.exists(dir)) || (yield* turnSettled(dir, launched.harness));
+        }).pipe(Effect.orElseSucceed(() => true)),
       ),
     carryOn,
     turn: (launched) =>
