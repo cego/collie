@@ -4,6 +4,7 @@ import { recordsAt } from "./support/records";
 import { MR_STATES_FILE, MergeRequests } from "../src/merge-requests";
 import * as Option from "effect/Option";
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
 import type { Records } from "../src/records";
@@ -370,6 +371,54 @@ test("a publish that lands while a round reads its merge request keeps its nudge
         nudged,
       });
       expect([...nudged]).toEqual([[MR, now + 1000]]);
+    }),
+  ));
+
+test("a publish for a merge request the round passes over keeps its nudge until a read covers it", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const { stateDir, run, board } = yield* seeded();
+      const now = epochMs("2026-09-17T10:00:00Z");
+      const [card] = yield* board({ now });
+      const later = `${GITLAB}!66`;
+      const nudged = new Map<string, number>();
+      const log: Array<string> = [];
+      const runner = forge("gitlab", { mrs: [mr65({}), mr65({ iid: "66" })] }, log);
+      const read = latest.get("gitlab")!;
+      let published = false;
+      latest.set("gitlab", {
+        ...read,
+        fetch: (input, init) =>
+          read.fetch(input, init).then((answered) => {
+            if (!published) {
+              published = true;
+              nudged.set(mrUrl("66"), now);
+            }
+            return answered;
+          }),
+      });
+      const checked = new Map([[later, now]]);
+      const round = (at: number) =>
+        settleMerges({
+          stateDir,
+          cwd: stateDir,
+          runs: [run],
+          views: [card!],
+          run: runner,
+          record: () => Effect.void,
+          stop: () => Effect.void,
+          now: at,
+          checked,
+          states: new Map(),
+          panels: new Map(),
+          making: new Set(),
+          demand: new Map([[later, [run.id]]]),
+          nudged,
+        });
+      yield* round(now + 1000);
+      yield* round(now + 2000);
+      expect(Arr.some(log, Str.includes("merge_requests/66"))).toBe(true);
+      expect(nudged.size).toBe(0);
     }),
   ));
 

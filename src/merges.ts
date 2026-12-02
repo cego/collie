@@ -133,9 +133,6 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   let asked = false;
   const watched: Array<Watched & { readonly visible: boolean }> = [];
   const requests = yield* MergeRequests;
-  const nudged = new Set(
-    Arr.flatMap([...(opts.nudged?.keys() ?? [])], (one) => [one, mrId(one) ?? one]),
-  );
   for (const view of opts.views) {
     const adopted = yield* fromBranches(view, opts);
     const found = view.mr === null ? adopted[0] : undefined;
@@ -247,12 +244,10 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   const readNow = new Set<string>();
   for (const { mr, abandoned, runs, owner, settles, visible, at, id } of resolved) {
     const label = mrLabel(mr);
-    // WARNING: acknowledged before its read, so a publish that lands during the read keeps its nudge.
-    for (const url of opts.nudged?.keys() ?? []) {
-      if (url === mr || url === id || mrId(url) === id) {
-        opts.nudged?.delete(url);
-      }
-    }
+    const nudges = Arr.filter(
+      [...(opts.nudged?.keys() ?? [])],
+      (url) => url === mr || mrId(url) === id,
+    );
     const demanded = opts.demand?.has(id) ?? false;
     if (abandoned && !demanded) {
       continue;
@@ -265,8 +260,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     if (
       // WARNING: a Run still watching it needs the read that ends its Watch, whatever production said.
       (known !== "in-prod" || demanded) &&
-      (nudged.has(mr) ||
-        nudged.has(id) ||
+      (nudges.length > 0 ||
         Math.max(
           opts.checked.get(id) ?? 0,
           epochMs(forge.get(id)?.asked ?? forge.get(id)?.read ?? "") || 0,
@@ -276,6 +270,10 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     ) {
       // WARNING: Stamped before asking, so a forge that cannot be asked is not asked every tick.
       opts.checked.set(id, opts.now);
+      // WARNING: acknowledged before the read, so a publish that lands during it keeps its nudge.
+      for (const url of nudges) {
+        opts.nudged?.delete(url);
+      }
       asked = true;
       readNow.add(id);
       // WARNING: counted here, not from the host's total, so a concurrent read is not this poll's.
