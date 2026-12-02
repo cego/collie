@@ -14875,6 +14875,97 @@ scenario(
     ),
 );
 
+const STAGE_BLOCKED = {
+  verdict: "findings",
+  findings: [],
+  verified: false,
+  blocked: "every stage job failed before testing: the stage secret STAGE_TOKEN is empty",
+};
+
+scenario(
+  "a stage blocked before testing asks the Run what next, offering only staging again or leaving the batch",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const bin = yield* renovatable();
+        claimed.length = 0;
+        yield* rig.queueOutputs([
+          TRACKED,
+          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+          { verdict: "clean", mr_url: "https://gitlab.example.com/x!99", branch: "deps/batch" },
+          STAGE_BLOCKED,
+          STAGE_BLOCKED,
+          { verdict: "clean", verified: true, verified_by: "e2e-stage" },
+          { verdict: "clean", approved_by: ["a-teammate"], head_sha: "abc" },
+          MERGED,
+          RELEASED,
+          RECORDED,
+        ]);
+        const status = yield* driven(
+          { entry: shipped("renovate"), runId: "r-stage-blocked", input: {}, host: withoutHelle },
+          (run) =>
+            Effect.gen(function* () {
+              const first = yield* goAsked(run.asked, "stage-blocked-1");
+              expect(optionsOf([first], "stage-blocked-1")).toEqual(["stage-again", "leave"]);
+              expect(recommendedOf([first], "stage-blocked-1")).toEqual({
+                recommended: "stage-again",
+                shortfall: null,
+              });
+              expect(first.prompt).toContain("the stage secret STAGE_TOKEN is empty");
+              expect(first.prompt).toContain("https://gitlab.example.com/x!99");
+              yield* run.answer("stage-blocked-1", "stage-again");
+              yield* goAsked(run.asked, "stage-blocked-2");
+              yield* run.answer("stage-blocked-2", "stage-again");
+              return yield* ended(run.status);
+            }),
+        );
+        yield* bin.restore();
+        expect(status).toMatchObject({
+          status: "complete",
+          value: "REN-1: renovated 1.2.0; production carries it",
+        });
+        expect(yield* asked("r-stage-blocked", "stage-3")).toContain("logs.example.invalid");
+        expect(yield* prompts()).toHaveLength(10);
+        expect(claimed).toContain("release r-stage-blocked");
+      }),
+    ),
+);
+
+scenario(
+  "leaving a blocked stage merges nothing, names the blocker, and keeps the claim for recovery",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const bin = yield* renovatable();
+        claimed.length = 0;
+        yield* rig.queueOutputs([
+          TRACKED,
+          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+          { verdict: "clean", mr_url: "https://gitlab.example.com/x!99", branch: "deps/batch" },
+          STAGE_BLOCKED,
+        ]);
+        const status = yield* driven(
+          { entry: shipped("renovate"), runId: "r-stage-left", input: {}, host: withoutHelle },
+          (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "stage-blocked-1");
+              yield* run.answer("stage-blocked-1", "leave");
+              return yield* ended(run.status);
+            }),
+        );
+        yield* bin.restore();
+        expect(status).toMatchObject({ status: "failed" });
+        const reason = status.status === "failed" ? status.reason : "";
+        expect(reason).toContain("the stage secret STAGE_TOKEN is empty");
+        expect(reason).toContain("nothing is merged");
+        expect(reason).toContain("https://gitlab.example.com/x!99 is left open");
+        expect(yield* prompts()).toHaveLength(4);
+        expect(claimed).toContain("claim r-stage-left");
+        expect(claimed).not.toContain("release r-stage-left");
+      }),
+    ),
+);
+
 scenario("a batch nobody approved merges nothing, and gives the claim back", () =>
   runEffect(
     Effect.gen(function* () {

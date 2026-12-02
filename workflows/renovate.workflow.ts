@@ -113,6 +113,10 @@ const Staged = Schema.Struct({
     description: "e2e-stage, smoke or manual check",
   }),
   verified: Schema.Boolean,
+  blocked: Schema.optionalKey(Schema.String).annotate({
+    description:
+      "what stopped stage before it tested anything, and what would unblock it; absent where stage was tried",
+  }),
   attempts: Schema.optionalKey(Schema.Int),
   rollbacks: Schema.optionalKey(
     Schema.Array(
@@ -483,17 +487,47 @@ export const renovation = (landing: Landing = shippedLanding) =>
           if (batched.mr_url !== undefined) {
             yield* host.mergeRequest(runId, batched.mr_url);
           }
-          const staged = yield* stageStep(
-            agentWork({
-              ...asRenovator(here, "stage"),
-              clears: [
-                `playing, retrying and watching the stage deploy, e2e-stage and smoke jobs of ${here.url}'s pipelines`,
-                "rolling stage back to the newest tag whose production deploy succeeded, never a production job",
-              ],
-              instructions: steps.stage,
-              output: Staged,
-            }),
-          );
+          const batch = batched.mr_url ?? `the batch ${here.noun}`;
+          const staging = (round: number) =>
+            stageStep(
+              agentWork({
+                ...asRenovator(here, "stage"),
+                operation: round === 1 ? "stage" : `stage-${round}`,
+                clears: [
+                  `playing, retrying and watching the stage deploy, e2e-stage and smoke jobs of ${here.url}'s pipelines`,
+                  "rolling stage back to the newest tag whose production deploy succeeded, never a production job",
+                ],
+                instructions: steps.stage,
+                output: Staged,
+              }),
+            );
+          let staged = yield* staging(1);
+          for (let round = 1; !staged.verified && staged.blocked !== undefined; round++) {
+            const answer = yield* stageStep(
+              ask({
+                name: `stage-blocked-${round}`,
+                prompt: `Stage of ${batch} was blocked before it tested anything: ${staged.blocked}. Stage again once that is fixed, or leave the batch unmerged and open, with the claim kept for recovery. Nothing is merged before stage is proven.`,
+                options: [
+                  {
+                    id: "stage-again",
+                    detail:
+                      "Runs the stage step again; approval and merge still wait for a proven stage.",
+                    recommended: true,
+                  },
+                  {
+                    id: "leave",
+                    detail: `Fails this Run with nothing merged and ${batch} left open; the claim is kept for Recover the retained claim.`,
+                  },
+                ],
+              }),
+            );
+            if (answer !== "stage-again") {
+              return yield* new WorkflowError({
+                reason: `${tracked.issue}: stage was blocked (${staged.blocked}), so nothing is merged and ${batch} is left open`,
+              });
+            }
+            staged = yield* staging(round + 1);
+          }
           // WARNING: nothing shows stage is back on its stable release, so the claim stays with this failed Run.
           if (!staged.verified) {
             return yield* new WorkflowError({

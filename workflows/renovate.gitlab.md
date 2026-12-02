@@ -139,6 +139,14 @@ Prove the batch branch deploys to stage without issue:
      or logs that name nothing — is a report of no progress and a consultation with the
      claim held and stage on its stable release. Never leave stage on a broken batch while
      you wait for me.
+- Something that stops stage before it tests anything — an empty or missing secret, no
+  runner, a deploy job that cannot start — and that no fix on the batch branch can clear is
+  a **blocker**: stop, roll stage back if you changed it, and write your Output with
+  `verified` false and `blocked` naming what stopped stage and what would unblock it.
+  Collie then asks me whether to stage again or leave the batch. Do not ask me yourself,
+  and never offer a way past stage: not merging first, not proving on the default branch,
+  not skipping a stage job. No answer, mine or a teammate's, is consent to merge; only
+  the `merge` step merges, and only after stage is proven and the batch approved.
 - Never deploy the batch branch to production, and never merge here.
 
 Then write your Output. `verified` is what decides whether anything is merged, so it is
