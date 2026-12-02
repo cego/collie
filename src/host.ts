@@ -268,7 +268,7 @@ import {
 } from "./attachments";
 import type { Attached } from "./attachments";
 import { shareBoard } from "./board-stream";
-import { Wired, joinedObjects, keptByRevision, publishBoard } from "./publication";
+import { Wired, keptByRevision, keptWhileSame, publishBoard } from "./publication";
 import { recordDisposition, refRuns, qualifiedRuns } from "./disposition";
 import { markSeenSince, readSeen, recordSeen } from "./seen";
 import { readReplies } from "./replies";
@@ -685,12 +685,6 @@ const ServedHostRpcs = HostRpcs.omit("runPage", "shown").add(
 const AllRpcs = HostRpcs.merge(FrontDoorRpcs);
 const ServedRpcs = ServedHostRpcs.merge(ServedFrontDoorRpcs);
 const REPLIES_KEPT = 64;
-const ShownFresh = Schema.Struct(Struct.omit(RunShown.fields, ["view", "children"]));
-const ShownKept = Schema.Struct({ view: RunView, children: Schema.Array(RunView) });
-const encodeShownFresh = Schemaflow(
-  Schema.encodeResult(Schema.fromJsonString(ShownFresh)),
-  Result.getOrThrow,
-);
 
 // WARNING: Streams are timed to their first value: they are meant to stay open.
 export class SlowRpcs extends RpcMiddleware.Service<SlowRpcs>()("collie/SlowRpcs") {}
@@ -964,7 +958,7 @@ const handlers = (
           Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
         );
       const pages = keptByRevision(RunPageAnswer, REPLIES_KEPT);
-      const shownKept = keptByRevision(ShownKept, REPLIES_KEPT);
+      const shownKept = keptWhileSame(RunShown, REPLIES_KEPT);
       const builds = new WeakMap<Stream.Success<SharedBoard["Service"]["boards"]>, number>();
       const buildOf = (built: Stream.Success<SharedBoard["Service"]["boards"]>) => {
         const known = builds.get(built);
@@ -1303,7 +1297,6 @@ const handlers = (
         recover: () => registry.recover,
         shown: ({ runId }) =>
           Effect.gen(function* () {
-            const revision = model === undefined ? null : String(model.latest());
             const view = yield* registry.view(runId);
             if (view === null) {
               const none: Wired = { wire: "null" };
@@ -1311,15 +1304,9 @@ const handlers = (
             }
             const related = yield* registry.scoped({ _tag: "related", run: runId });
             const hosted = yield* Effect.context<HostServices>();
-            const kept = yield* shownKept(
-              runId,
-              revision,
-              Effect.succeed({
-                view,
-                children: Arr.filter(related, (one) => one.parent === runId),
-              }),
-            );
-            const fresh = encodeShownFresh({
+            return shownKept(runId, {
+              view,
+              children: Arr.filter(related, (one) => one.parent === runId),
               branchProgress: yield* branchMovement({
                 cwd: view.cwd,
                 dir: runDir(dir, runId),
@@ -1361,8 +1348,6 @@ const handlers = (
                       runId,
                     ).pipe(Effect.orElseSucceed(() => null)),
             });
-            const shown: Wired = { wire: joinedObjects(fresh, kept.wire) };
-            return shown;
           }).pipe(Effect.provideContext(bun)),
         invite: (asked) =>
           peers.invite({ installation: asked.for, name: asked.name, address: asked.address }),

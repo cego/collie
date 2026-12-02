@@ -1,14 +1,5 @@
 import * as Arr from "effect/Array";
-import {
-  Deferred,
-  Effect,
-  Exit,
-  Result,
-  Schema,
-  Stream,
-  String as Str,
-  SubscriptionRef,
-} from "effect";
+import { Deferred, Effect, Equal, Exit, Result, Schema, Stream, SubscriptionRef } from "effect";
 import { BoardMessage } from "./board-model";
 import { Foreground } from "./foreground";
 import { boardDiff } from "./board-stream";
@@ -27,38 +18,83 @@ export const wiredChunk = (requestId: string | number, values: ReadonlyArray<Wir
     ",",
   )}]}\n`;
 
+const encoderOf =
+  <S extends Schema.Top & Schema.Codec<S["Type"], unknown>>(schema: S) =>
+  (value: S["Type"]) =>
+    Result.getOrThrow(Schema.encodeResult(Schema.fromJsonString(schema))(value));
+
+const keep = <V>(kept: Map<string, V>, capacity: number, key: string, value: V) => {
+  kept.delete(key);
+  kept.set(key, value);
+  if (kept.size > capacity) {
+    kept.delete(kept.keys().next().value!);
+  }
+};
+
 export const keptByRevision = <S extends Schema.Top & Schema.Codec<S["Type"], unknown>>(
   schema: S,
   capacity: number,
-  encode: (value: S["Type"]) => string = (value) =>
-    Result.getOrThrow(Schema.encodeResult(Schema.fromJsonString(schema))(value)),
+  encode: (value: S["Type"]) => string = encoderOf(schema),
 ) => {
-  const kept = new Map<string, { readonly revision: string; readonly wired: Wired }>();
-  return <E, R>(key: string, revision: string | null, reply: Effect.Effect<S["Type"], E, R>) =>
+  const kept = new Map<
+    string,
+    { readonly revision: string; readonly wired: Deferred.Deferred<Wired, void> }
+  >();
+  const reused: <E, R>(
+    key: string,
+    revision: string | null,
+    reply: Effect.Effect<S["Type"], E, R>,
+  ) => Effect.Effect<Wired, E, R> = (key, revision, reply) =>
     Effect.suspend(() => {
-      const held = kept.get(key);
-      if (revision !== null && held?.revision === revision) {
-        return Effect.succeed(held.wired);
-      }
-      return Effect.map(reply, (value) => {
+      const encoded = Effect.map(reply, (value) => {
         const wired: Wired = { wire: encode(value) };
-        kept.delete(key);
-        if (revision !== null) {
-          kept.set(key, { revision, wired });
-          if (kept.size > capacity) {
-            kept.delete(kept.keys().next().value!);
-          }
-        }
         return wired;
       });
+      if (revision === null) {
+        return encoded;
+      }
+      const held = kept.get(key);
+      if (held?.revision === revision) {
+        return Deferred.await(held.wired).pipe(
+          Effect.catchCause(() => reused(key, revision, reply)),
+        );
+      }
+      const wired = Deferred.makeUnsafe<Wired, void>();
+      keep(kept, capacity, key, { revision, wired });
+      return encoded.pipe(
+        Effect.onExit((exit) => {
+          if (Exit.isSuccess(exit)) {
+            return Deferred.succeed(wired, exit.value);
+          }
+          if (kept.get(key)?.wired === wired) {
+            kept.delete(key);
+          }
+          return Deferred.fail(wired, undefined);
+        }),
+      );
     });
+  return reused;
+};
+
+export const keptWhileSame = <S extends Schema.Top & Schema.Codec<S["Type"], unknown>>(
+  schema: S,
+  capacity: number,
+  encode: (value: S["Type"]) => string = encoderOf(schema),
+) => {
+  const kept = new Map<string, { readonly value: S["Type"]; readonly wired: Wired }>();
+  return (key: string, value: S["Type"]) => {
+    const held = kept.get(key);
+    if (held !== undefined && Equal.equals(held.value, value)) {
+      return held.wired;
+    }
+    const wired: Wired = { wire: encode(value) };
+    keep(kept, capacity, key, { value, wired });
+    return wired;
+  };
 };
 
 export const wiredExit = (requestId: string | number, wire: string) =>
   `{"_tag":"Exit","requestId":${stringifyJson(requestId)},"exit":{"_tag":"Success","value":${wire}}}\n`;
-
-export const joinedObjects = (one: string, other: string) =>
-  `${Str.slice(0, -1)(one)}${one === "{}" ? "" : ","}${Str.slice(1)(other)}`;
 
 interface Publication {
   readonly wire: string;

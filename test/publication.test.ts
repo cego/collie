@@ -1,11 +1,27 @@
 import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
-import { Clock, Effect, Fiber, Queue, Result, Schema, Stream, String as Str, flow } from "effect";
+import {
+  Clock,
+  Deferred,
+  Effect,
+  Fiber,
+  Queue,
+  Result,
+  Schema,
+  Stream,
+  String as Str,
+  flow,
+} from "effect";
 import { TestClock } from "effect/testing";
 import { BoardMessage, PROTOCOL } from "../src/board-model";
 import type { TaskView } from "../src/board-model";
 import { makeForeground } from "../src/foreground";
-import { encodeBoardMessage, keptByRevision, publishBoard } from "../src/publication";
+import {
+  encodeBoardMessage,
+  keptByRevision,
+  keptWhileSame,
+  publishBoard,
+} from "../src/publication";
 import { runEffect } from "./support/effect";
 import { task } from "./support/task";
 
@@ -170,5 +186,71 @@ test("a reply is encoded once while its revision holds, and again once it moves"
         '{"name":"three"}',
       ]);
       expect(encodes).toBe(3);
+    }),
+  ));
+
+const Named = Schema.Struct({ name: Schema.String });
+const countedEncode = () => {
+  const encode = Schema.encodeResult(Schema.fromJsonString(Named));
+  let encodes = 0;
+  return {
+    encode: (value: typeof Named.Type) => {
+      encodes++;
+      return Result.getOrThrow(encode(value));
+    },
+    encodes: () => encodes,
+  };
+};
+
+test("overlapping requests for one revision share one encoding", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const counted = countedEncode();
+      const kept = keptByRevision(Named, 8, counted.encode);
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      const reply = Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Deferred.await(gate)),
+        Effect.as({ name: "one" }),
+      );
+      const opened = Deferred.await(started).pipe(
+        Effect.andThen(Effect.yieldNow),
+        Effect.andThen(Deferred.succeed(gate, undefined)),
+      );
+
+      const [first, second] = yield* Effect.all(
+        [kept("page", "r1", reply), kept("page", "r1", reply), opened],
+        { concurrency: "unbounded" },
+      );
+
+      expect(second.wire).toBe(first.wire);
+      expect(counted.encodes()).toBe(1);
+    }),
+  ));
+
+test("a reply that failed is read again by the next request for its revision", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const kept = keptByRevision(Named, 8);
+      const failed = yield* Effect.flip(kept("page", "r1", Effect.fail("unread")));
+      const next = yield* kept("page", "r1", Effect.succeed({ name: "one" }));
+
+      expect([failed, next.wire]).toEqual(["unread", '{"name":"one"}']);
+    }),
+  ));
+
+test("a reply read afresh is encoded again only once what it read has changed", () =>
+  runEffect(
+    Effect.sync(() => {
+      const counted = countedEncode();
+      const kept = keptWhileSame(Named, 8, counted.encode);
+
+      const first = kept("run-1", { name: "one" });
+      const again = kept("run-1", { name: "one" });
+      const moved = kept("run-1", { name: "two" });
+
+      expect(again.wire).toBe(first.wire);
+      expect(moved.wire).toBe('{"name":"two"}');
+      expect(counted.encodes()).toBe(2);
     }),
   ));
