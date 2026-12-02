@@ -168,6 +168,7 @@ const refine = step({
 
 export default defineWorkflow({
   id: "plan",
+  slices: true,
   connections: {
     uses: {
       linear: {

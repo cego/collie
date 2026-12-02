@@ -448,9 +448,9 @@ Skipped work is work you do not ask for: return without calling `agentWork` and 
 opens, no agent starts and no Output is fabricated. Say why in what you return.
 
 A workflow that declares `slices: true` is built in Slices: its Runs record the feature
-`slices` when they start, and the host never Heals them. The shipped `implement` declares
-it, and reads a Run without the feature as one started before the Slice path was its only
-one.
+`slices` when they start, and the host never Heals them. The shipped `plan` and
+`implement` declare it; `implement` reads a Run without the feature as one started before
+the Slice path was its only one.
 
 On a Run with the feature `slices`, work that core or the forge cannot answer
 (`herdr-unavailable`, `forge-unavailable`) is retried under `TRANSIENT` rather than
