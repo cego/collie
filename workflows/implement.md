@@ -159,7 +159,7 @@ before it are built and accepted on this branch: build this one, and do not redo
 
 Its acceptance criteria:
 
-{{criteria}}
+{{criteria}}{{measure}}
 
 Where the list of verifications at the top says no check is named, name them before you
 change anything: the commands that prove work in this repository, from what it says

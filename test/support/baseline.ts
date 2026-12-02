@@ -1178,27 +1178,31 @@ scenario(
     ),
 );
 
-scenario("plan asks for decisions on the Task, and implements under the spec's slug", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const runId = "r-plan-slices";
-      const named = { ...SPEC, slug: "one-store", outcome: "refactor", decided: ["keep ids"] };
-      yield* rig.queueOutputs([named, TICKETS]);
-      const plan = { entry: shipped("plan"), runId, input: GOAL };
-      yield* parked({ ...plan, task: "t-slices", decision: "next-1" });
+scenario(
+  "plan is built in Slices, asks for decisions on the Task, and implements under the spec's slug",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-plan-slices";
+        const named = { ...SPEC, slug: "one-store", outcome: "refactor", decided: ["keep ids"] };
+        yield* rig.queueOutputs([named, TICKETS]);
+        const plan = { entry: shipped("plan"), runId, input: GOAL };
+        yield* parked({ ...plan, task: "t-slices", decision: "next-1" });
 
-      expect(yield* prompts()).toHaveLength(2);
-      const told = pipe(yield* asked(runId, "spec"), Str.replaceAll(/\s+/g, " "));
-      expect(told).toContain("decide rather than ask");
-      expect(told).toContain("Name the work with a short kebab-case `slug`");
-      expect(told).toContain(`{"kind":"task_decision","task":"t-slices",`);
+        expect(yield* prompts()).toHaveLength(2);
+        // WARNING: slices is what keeps plan from healing and retries its herdr or forge outage.
+        expect(yield* factOf(runId, FEATURES_FILE)).toContain('"slices":true');
+        const told = pipe(yield* asked(runId, "spec"), Str.replaceAll(/\s+/g, " "));
+        expect(told).toContain("decide rather than ask");
+        expect(told).toContain("Name the work with a short kebab-case `slug`");
+        expect(told).toContain(`{"kind":"task_decision","task":"t-slices",`);
 
-      yield* answered({ ...plan, decision: "next-1", value: "Implement now" });
-      expect(Arr.map(started, (one) => [one.workflow, one.options])).toEqual([
-        ["implement", { task: "one-store", outcome: "refactor" }],
-      ]);
-    }),
-  ),
+        yield* answered({ ...plan, decision: "next-1", value: "Implement now" });
+        expect(Arr.map(started, (one) => [one.workflow, one.options])).toEqual([
+          ["implement", { task: "one-store", outcome: "refactor" }],
+        ]);
+      }),
+    ),
 );
 
 scenario("architecture first starts the architect on the plan's own goal", () =>
@@ -1709,13 +1713,16 @@ const unrooted = (prompt: string) =>
   );
 
 scenario(
-  "a plan chained into implement writes a speed-up ticket's benchmark plan, and builds its plain ticket from the golden Slice prompt",
+  "a plan chained into implement writes a speed-up ticket's criterion as a Measurement, which its Slice builder takes with collie measure, and a plain ticket as before",
   () =>
     runEffect(
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
         const build = "r-plan-speed-implement";
         const { bin, forge } = yield* onSlices(build);
-        yield* ticketed(
+        const harness = yield* harnessCommit({ "bench/bench.sh": CYCLE_BENCH });
+        yield* exec(["git", "push", "-q", "origin", "HEAD"], { cwd: rig.projectDir });
+        const benchmark = yield* ticketed(
           "r-plan-speed",
           "01-faster.md",
           "search answers in less time",
@@ -1725,7 +1732,7 @@ scenario(
         yield* rig.queueOutputs([
           SPEC,
           TICKETS,
-          slicedAs("made search faster"),
+          { writes: [], output: null, status: "working" },
           CLEAN_SYNTHESIS,
           slicedAs("made search read its own index"),
           CLEAN_SYNTHESIS,
@@ -1742,19 +1749,72 @@ scenario(
           ["implement", input],
         ]);
 
-        const result = yield* ran({
-          entry: shipped("implement"),
-          runId: build,
-          input,
-          options: started[0]!.options,
+        const ready = yield* Deferred.make<Effect.Success<typeof Host>>();
+        const running = yield* Effect.forkChild(
+          ran({
+            entry: shipped("implement"),
+            runId: build,
+            input,
+            options: started[0]!.options,
+            host: Layer.effect(Host)(
+              Host.pipe(Effect.tap((host) => Deferred.succeed(ready, host))),
+            ),
+          }),
+        );
+        const agents = `${dir}/agents/${build}`;
+        yield* until(
+          () =>
+            fs.exists(`${agents}/01-faster.md.prompt.md`).pipe(Effect.orElseSucceed(() => false)),
+          (there) => there,
+        );
+        const faster = pipe(yield* asked(build, "01-faster.md"), Str.replaceAll(/\s+/g, " "));
+        for (const pass of ["calibration", "final"]) {
+          expect(faster).toMatch(
+            new RegExp(`collie measure --base \\S+ --plan ${benchmark} --pass ${pass}`),
+          );
+        }
+
+        const plan = { ...speedUp([STEADY_PRIMARY, SIZE_GUARDRAIL]) };
+        yield* fs.writeFileString(
+          benchmark,
+          asJson({ ...plan, harness: { ...plan.harness, commits: [harness] } }),
+        );
+        const base = yield* originHead();
+        const host = yield* Deferred.await(ready);
+        const measured = (pass: string) =>
+          host.measure({
+            runId: build,
+            base,
+            cwd: rig.projectDir,
+            plan: { ...plan, harness: { ...plan.harness, commits: [harness] } },
+            pass,
+          });
+        yield* measured("calibration");
+        yield* exec(["sh", "-c", "echo 3 > count && git add count && git commit -qm faster"], {
+          cwd: rig.projectDir,
         });
+        const { measurement: final } = yield* measured("final");
+        yield* exec(["git", "push", "-q", "origin", "HEAD"], { cwd: rig.projectDir });
+        yield* fs.writeFileString(
+          `${agents}/01-faster.md.json`,
+          asJson({ ...SLICE_BUILT, changed: "made search faster" }),
+        );
+        yield* (yield* rig.startCore()).report(`${build}-build-r1`, "idle");
+        expect(said(yield* Fiber.join(running))).toBe(SLICES_MR);
         yield* bin.restore();
 
-        expect(said(result)).toBe(SLICES_MR);
         const plain = yield* asked(build, "02-plain.md");
-        expect(plain).toContain("search reads its own index");
+        expect(plain).not.toContain("collie measure");
         yield* matchGolden(unrooted(plain));
         expect(unrooted(plain)).toBe(yield* readText(GOLDEN));
+
+        const mr = pipe(yield* asked(build, "mr"), Str.replaceAll(/\s+/g, " "));
+        expect(verdictsOf(final)).toEqual(["bench.count gain", "bench.size no-change"]);
+        expect(mr).toContain(`final Measurement ${final.id}: bench.count gain`);
+        expect(mr).toContain("bench.size no-change");
+        expect(mr).toContain(
+          "For measurements, report the measured results and metric verdicts in ordinary terms.",
+        );
       }),
     ),
 );

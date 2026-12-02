@@ -13,6 +13,7 @@ import {
   MAX_ROUNDS,
   ROUNDS,
   agentWork,
+  benchmarkFile,
   ask as askUser,
   conflictsWithTarget,
   contentOf,
@@ -43,6 +44,7 @@ import * as Activity from "effect/workflow/Activity";
 import markdown from "./implement.md" with { type: "text" };
 import { mergeRequest, remoteHead } from "./delivering.ts";
 import { connection } from "./connections.ts";
+import { measuredBy } from "./measuring.ts";
 import { reviewPass } from "./reviewing.ts";
 
 export const building = step({
@@ -79,10 +81,17 @@ const prompts = {
     source: text,
     refusal: text,
   }),
-  slice: content.template("slice", { ...Told, criteria: text, conflict: text, deciding: text }),
+  slice: content.template("slice", {
+    ...Told,
+    criteria: text,
+    measure: text,
+    conflict: text,
+    deciding: text,
+  }),
   recovery: content.template("slice.recovery", {
     ...Told,
     criteria: text,
+    measure: text,
     conflict: text,
     deciding: text,
     parent: text,
@@ -1020,6 +1029,10 @@ export const slicePath = (ask: {
             ...about,
             verify: yield* checksNow,
             criteria,
+            measure:
+              ticket.benchmark === null
+                ? ""
+                : measuredBy("measure", benchmarkFile(told.inputs.plan, ticket.benchmark)),
             conflict,
             deciding:
               place.task === null

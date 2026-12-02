@@ -66,7 +66,8 @@ script. The planner writes a benchmark plan beside the ticket, `NN-<slug>.benchm
 in `plan/issues/`, as the JSON [`collie measure --plan`](cli.md#measure) takes: the harness's
 `paths` and no `commits` yet. The ticket names it on a `**Benchmark:**` line. A benchmark
 plan `collie measure` would refuse fails the Tickets step with its reason, before any
-`implement` starts.
+`implement` starts. The Slice that builds such a ticket is told to calibrate the base and
+measure its head with `collie measure`, and the final Measurement reaches the merge request.
 
 **Ends with a menu:** and you can answer it in conversation. Telling the planner
 "proceed", "implement", "build" or "go" makes it answer the menu with
