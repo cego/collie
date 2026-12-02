@@ -249,12 +249,17 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       (url) => url === mr || mrId(url) === id,
     );
     const demanded = opts.demand?.has(id) ?? false;
+    const known = opts.states.get(id);
+    if (!demanded && (abandoned || known === "in-prod")) {
+      for (const url of nudges) {
+        opts.nudged?.delete(url);
+      }
+    }
     if (abandoned && !demanded) {
       continue;
     }
     const settlesThis = settles && !abandoned;
     const dirs = Arr.map(runs, (run) => runDir(opts.stateDir, run));
-    const known = opts.states.get(id);
     const every =
       visible && (known === undefined || known === "open") ? MERGE_SYNC_MS : MERGE_POLL_MS;
     if (

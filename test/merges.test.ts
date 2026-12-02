@@ -746,6 +746,49 @@ test("a merged card follows its deploy jobs: on stage, then in production, then 
     }),
   ));
 
+test("a round drops the nudges of merge requests it will not read, and keeps one no card shows yet", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-merges-" });
+      yield* storedAnswers(stateDir, new Map([[`${GITLAB}!65`, "in-prod"]]));
+      const log: Array<string> = [];
+      const nudged = new Map([
+        [MR, 0],
+        [mrUrl("68"), 0],
+        [mrUrl("70"), 0],
+      ]);
+      yield* settleMerges({
+        stateDir,
+        cwd: "/project",
+        run: forge("gitlab", { mrs: [mr65({ state: "merged" }), mr65({ iid: "68" })] }, log),
+        views: [
+          task({ id: "shipped", state: "done", landed: true, mr: MR, run: "r-shipped" }),
+          task({
+            id: "abandoned",
+            state: "done",
+            landed: true,
+            mr: mrUrl("68"),
+            run: "r-abandoned",
+            disposition: "abandoned",
+            mrs: [taskMr("mk/collie", 68, { run: "r-abandoned", settled: "abandoned" })],
+          }),
+        ],
+        runs: [],
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: 1000,
+        checked: new Map(),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        nudged,
+      });
+      expect(Arr.filter(log, Str.includes("merge_requests/"))).toEqual([]);
+      expect([...nudged.keys()]).toEqual([mrUrl("70")]);
+    }),
+  ));
+
 test("what is working or still owed is asked about, and what was abandoned is not", () =>
   runWithForge(
     Effect.gen(function* () {
