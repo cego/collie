@@ -1,0 +1,101 @@
+import * as Arr from "effect/Array";
+import { expect, test } from "bun:test";
+import { Effect, Queue, Result, Schema, Stream, flow } from "effect";
+import { BoardMessage, PROTOCOL } from "../src/board-model";
+import type { TaskView } from "../src/board-model";
+import { encodeBoardMessage, publishBoard } from "../src/publication";
+import { runEffect } from "./support/effect";
+import { task } from "./support/task";
+
+const HEAD = { installation: "i", build: "b", protocol: PROTOCOL, herds: [] };
+const decoded = flow(
+  Schema.decodeUnknownResult(Schema.fromJsonString(BoardMessage)),
+  Result.getOrThrow,
+);
+
+const published = (bound: number) =>
+  Effect.gen(function* () {
+    const boards = yield* Queue.unbounded<ReadonlyArray<TaskView>>();
+    let encodes = 0;
+    const { subscribe } = yield* publishBoard({
+      head: Effect.succeed(HEAD),
+      boards: Stream.fromQueue(boards).pipe(
+        Stream.map((tasks) => ({ covers: 0, board: { tasks, projects: [] } })),
+      ),
+      noted: () => 0,
+      bound,
+      encode: (message) => {
+        encodes++;
+        return encodeBoardMessage(message);
+      },
+    });
+    const reader = Effect.gen(function* () {
+      const read = yield* Queue.unbounded<string>();
+      yield* subscribe.pipe(
+        Stream.runForEach((one) => Queue.offer(read, one.wire)),
+        Effect.forkScoped,
+      );
+      return read;
+    });
+    return { boards, reader, encodes: () => encodes, pull: Stream.toPull(subscribe) };
+  });
+
+test("subscribers of one publication share one encoding of it, byte for byte", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { boards, reader, encodes } = yield* published(1 << 20);
+      yield* Queue.offer(boards, [task({ id: "a", name: "First" })]);
+      const readers = yield* Effect.all([reader, reader, reader]);
+      const snapshots = yield* Effect.forEach(readers, Queue.take);
+      expect(decoded(snapshots[0])._tag).toBe("Snapshot");
+      expect(new Set(snapshots).size).toBe(1);
+      const before = encodes();
+
+      yield* Queue.offer(boards, [task({ id: "a", name: "Renamed" })]);
+      const upserts = yield* Effect.forEach(readers, Queue.take);
+
+      expect(encodes() - before).toBe(1);
+      expect(new Set(upserts).size).toBe(1);
+      const upsert = decoded(upserts[0]);
+      expect(upsert._tag === "Upsert" && upsert.task.name).toBe("Renamed");
+    }),
+  ));
+
+test("a subscriber past its byte bound is resynced with a Snapshot, and a fast one reads on", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { boards, reader, pull } = yield* published(
+        new TextEncoder().encode(
+          encodeBoardMessage({ _tag: "Upsert", seq: 1, task: task({ id: "a", name: "Name 1" }) }),
+        ).byteLength * 2,
+      );
+      yield* Queue.offer(boards, [task({ id: "a", name: "Name 0" })]);
+      const fast = yield* reader;
+      const slow = yield* pull;
+      expect(Arr.map(yield* slow, (one) => decoded(one.wire)._tag)).toEqual(["Snapshot"]);
+      yield* Queue.take(fast);
+
+      for (const n of [1, 2, 3, 4, 5]) {
+        yield* Queue.offer(boards, [task({ id: "a", name: `Name ${n}` })]);
+      }
+      const read = Arr.map(yield* Effect.forEach([1, 2, 3, 4, 5], () => Queue.take(fast)), (wire) =>
+        decoded(wire),
+      );
+      expect(Arr.map(read, (one) => (one._tag === "Upsert" ? one.task.name : one._tag))).toEqual([
+        "Name 1",
+        "Name 2",
+        "Name 3",
+        "Name 4",
+        "Name 5",
+      ]);
+      const last = read[4]!;
+
+      const caught = Arr.map(yield* slow, (one) => decoded(one.wire));
+      expect(caught.length).toBe(1);
+      const resync = caught[0];
+      expect(resync._tag === "Snapshot" ? [resync.seq, resync.tasks[0]?.name] : null).toEqual([
+        last._tag === "Upsert" ? last.seq : -1,
+        "Name 5",
+      ]);
+    }),
+  ));

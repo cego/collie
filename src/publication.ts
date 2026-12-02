@@ -1,0 +1,142 @@
+import * as Arr from "effect/Array";
+import { Deferred, Effect, Exit, Result, Schema, Stream, SubscriptionRef } from "effect";
+import { BoardMessage } from "./board-model";
+import { boardDiff } from "./board-stream";
+import type { Board, BoardHead } from "./board-stream";
+import { stringifyJson } from "./json";
+
+export const Wired = Schema.Struct({ wire: Schema.String });
+export type Wired = typeof Wired.Type;
+
+const encoded = Schema.encodeResult(Schema.fromJsonString(BoardMessage));
+export const encodeBoardMessage = (message: BoardMessage) => Result.getOrThrow(encoded(message));
+
+export const wiredChunk = (requestId: string | number, values: ReadonlyArray<Wired>) =>
+  `{"_tag":"Chunk","requestId":${stringifyJson(requestId)},"values":[${Arr.join(
+    Arr.map(values, (one) => one.wire),
+    ",",
+  )}]}\n`;
+
+interface Publication {
+  readonly wire: string;
+  readonly bytes: number;
+}
+
+interface Outbox {
+  pending: Array<Publication>;
+  bytes: number;
+  behind: boolean;
+  wake: Deferred.Deferred<void> | null;
+}
+
+export const publishBoard = <R>(options: {
+  readonly head: Effect.Effect<BoardHead, never, R>;
+  readonly boards: Stream.Stream<{ readonly covers: number; readonly board: Board }>;
+  readonly noted: () => number;
+  readonly bound: number;
+  readonly encode?: (message: BoardMessage) => string;
+}) =>
+  Effect.gen(function* () {
+    const encode = options.encode ?? encodeBoardMessage;
+    const publication = (message: BoardMessage) => {
+      const wire = encode(message);
+      const returned: Publication = { wire, bytes: Buffer.byteLength(wire) };
+      return returned;
+    };
+    const diff = boardDiff();
+    let current: { readonly covers: number; readonly board: Board; readonly seq: number } | null =
+      null;
+    let snapshot: { readonly key: string; readonly publication: Publication } | null = null;
+    const outboxes = new Set<Outbox>();
+    const moved = yield* SubscriptionRef.make(0);
+    const ring = (box: Outbox) => {
+      const wake = box.wake;
+      box.wake = null;
+      if (wake !== null) {
+        Deferred.doneUnsafe(wake, Exit.void);
+      }
+    };
+    const deliver = (one: Publication) => {
+      for (const box of outboxes) {
+        if (box.behind) {
+          continue;
+        }
+        if (box.bytes + one.bytes > options.bound) {
+          box.pending = [];
+          box.bytes = 0;
+          box.behind = true;
+        } else {
+          box.pending.push(one);
+          box.bytes += one.bytes;
+        }
+        ring(box);
+      }
+    };
+    yield* options.boards.pipe(
+      Stream.runForEach(({ covers, board }) =>
+        Effect.suspend(() => {
+          const { seq, changes } = diff(board);
+          current = { covers, board, seq };
+          if (outboxes.size > 0) {
+            for (const message of changes ?? []) {
+              deliver(publication(message));
+            }
+          }
+          return SubscriptionRef.update(moved, (n) => n + 1);
+        }),
+      ),
+      Effect.forkScoped,
+    );
+    const snapshotOf = (head: BoardHead) => {
+      const { board, seq } = current!;
+      const key = `${seq}:${stringifyJson(head)}`;
+      if (snapshot?.key !== key) {
+        snapshot = {
+          key,
+          publication: publication({
+            _tag: "Snapshot",
+            ...head,
+            projects: board.projects,
+            tasks: board.tasks,
+            seq,
+          }),
+        };
+      }
+      return snapshot.publication;
+    };
+    const subscribe = Stream.unwrap(
+      Effect.gen(function* () {
+        const since = options.noted();
+        yield* SubscriptionRef.changes(moved).pipe(
+          Stream.filter(() => current !== null && current.covers >= since),
+          Stream.runHead,
+        );
+        const box: Outbox = { pending: [], bytes: 0, behind: true, wake: null };
+        outboxes.add(box);
+        const next = Effect.gen(function* () {
+          for (;;) {
+            if (box.behind) {
+              const head = yield* options.head;
+              box.behind = false;
+              box.pending = [];
+              box.bytes = 0;
+              return snapshotOf(head);
+            }
+            const one = box.pending.shift();
+            if (one !== undefined) {
+              box.bytes -= one.bytes;
+              return one;
+            }
+            const wake = yield* Deferred.make<void>();
+            box.wake = wake;
+            yield* Deferred.await(wake);
+          }
+        });
+        return Stream.fromEffectRepeat(next).pipe(
+          Stream.map((one) => ({ wire: one.wire })),
+          Stream.ensuring(Effect.sync(() => outboxes.delete(box))),
+        );
+      }),
+    );
+    return { subscribe };
+  });

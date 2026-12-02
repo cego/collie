@@ -267,7 +267,8 @@ import {
   sha256Hex,
 } from "./attachments";
 import type { Attached } from "./attachments";
-import { boardMessages, shareBoard } from "./board-stream";
+import { shareBoard } from "./board-stream";
+import { Wired, publishBoard } from "./publication";
 import { recordDisposition, refRuns, qualifiedRuns } from "./disposition";
 import { markSeenSince, readSeen, recordSeen } from "./seen";
 import { readReplies } from "./replies";
@@ -673,7 +674,12 @@ export const HostRpcs = RpcGroup.make(
 );
 
 // WARNING: A client of another build uses FrontDoorRpcs alone.
+const BOARD_OUTBOX_BYTES = 4 * 1024 * 1024;
+const ServedFrontDoorRpcs = FrontDoorRpcs.omit("board").add(
+  Rpc.make("board", { success: Wired, stream: true }),
+);
 const AllRpcs = HostRpcs.merge(FrontDoorRpcs);
+const ServedRpcs = HostRpcs.merge(ServedFrontDoorRpcs);
 
 // WARNING: Streams are timed to their first value: they are meant to stay open.
 export class SlowRpcs extends RpcMiddleware.Service<SlowRpcs>()("collie/SlowRpcs") {}
@@ -1985,6 +1991,14 @@ class SharedBoard extends Context.Service<
       readonly alive: ReadonlyArray<AgentInfo>;
       readonly projects: ReadonlyArray<ProjectView>;
     }>;
+    readonly built: Stream.Stream<{
+      readonly covers: number;
+      readonly board: {
+        readonly views: ReadonlyArray<TaskView>;
+        readonly projects: ReadonlyArray<ProjectView>;
+      };
+    }>;
+    readonly noted: () => number;
     readonly listed: Effect.Success<ReturnType<typeof hostBoard>>["sweepers"];
     readonly projectsOf: Effect.Success<ReturnType<typeof hostBoard>>["projectsOf"];
   }
@@ -2042,7 +2056,7 @@ export const sharedBoardLayer = (dir: string) =>
         Stream.share({ capacity: 1, strategy: "sliding" }),
       );
       const changed = Stream.merge(writes, refresh);
-      const { boards, latest } = yield* shareBoard({
+      const { boards, latest, built, noted } = yield* shareBoard({
         build: listing,
         changed: writes,
         refresh,
@@ -2052,7 +2066,7 @@ export const sharedBoardLayer = (dir: string) =>
         runs: board.runs,
         views: () => Effect.map(latest, (built) => built.views),
       });
-      return { ...board, changed, writes, boards, listed };
+      return { ...board, changed, writes, boards, built, noted, listed };
     }),
   );
 
@@ -2356,7 +2370,7 @@ export const frontDoorHandlers = (
   reconnects: Effect.Effect<number>,
   userDirMoved: Effect.Effect<void>,
 ) =>
-  FrontDoorRpcs.toLayer(
+  ServedFrontDoorRpcs.toLayer(
     Effect.gen(function* () {
       const registry = yield* Registry;
       const layerScope = yield* Effect.scope;
@@ -2378,9 +2392,45 @@ export const frontDoorHandlers = (
       } = yield* SharedBoard;
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
-      const boards = shared.boards.pipe(
-        Stream.map((built) => ({ tasks: built.views, projects: built.projects })),
-      );
+      const first = projected();
+      const published = yield* publishBoard({
+        head: liveHerds(herdr, env).pipe(
+          Effect.map((sessions) => ({
+            installation,
+            build: BUILD,
+            ...development,
+            protocol: PROTOCOL,
+            files: true,
+            artefacts: true,
+            herds: Arr.flatMap(sessions, ({ herd }) => (herd === null ? [] : [{ id: herd }])),
+          })),
+          Effect.provideContext(bun),
+          Effect.orDie,
+        ),
+        boards: Stream.concat(
+          first === null
+            ? Stream.empty
+            : Stream.fromEffect(
+                projectsOf(first).pipe(
+                  Effect.provideContext(bun),
+                  Effect.orDie,
+                  // WARNING: the projection is served to every reader until the first build, as covering what it has seen.
+                  Effect.map((projects) => ({
+                    covers: Number.POSITIVE_INFINITY,
+                    board: { tasks: first, projects },
+                  })),
+                ),
+              ),
+          shared.built.pipe(
+            Stream.map(({ covers, board }) => ({
+              covers,
+              board: { tasks: board.views, projects: board.projects },
+            })),
+          ),
+        ),
+        noted: shared.noted,
+        bound: BOARD_OUTBOX_BYTES,
+      });
       const usage = yield* Usage;
       const harnesses = yield* HarnessCatalogues;
       const schedules = yield* Schedules;
@@ -2867,10 +2917,10 @@ export const frontDoorHandlers = (
           if (view === null) {
             return null;
           }
-          const board = Option.getOrElse(yield* Stream.runHead(boards), () => ({
-            tasks: [],
-            projects: [],
-          })).tasks;
+          const board = Option.match(yield* Stream.runHead(shared.boards), {
+            onNone: () => [],
+            onSome: (built) => built.views,
+          });
           const card = Option.getOrUndefined(
             Arr.findFirst(board, (one) => one.runs.includes(runId)),
           );
@@ -2954,7 +3004,7 @@ export const frontDoorHandlers = (
           host: Context.get(hosted, Host),
         }).pipe(Effect.provideContext(hosted)),
       );
-      return FrontDoorRpcs.of({
+      return ServedFrontDoorRpcs.of({
         declare: (
           { frontDoor, session: _herdrSession, from, stamp: stamped, ...voice },
           { client },
@@ -4856,37 +4906,7 @@ export const frontDoorHandlers = (
           ),
         toasts: () => Stream.fromPubSub(toasted),
         wrote: ({ paths }) => told(paths).pipe(Effect.provideContext(bun)),
-        board: () =>
-          Stream.unwrap(
-            liveHerds(herdr, env).pipe(
-              Effect.map((sessions) =>
-                boardMessages({
-                  head: {
-                    installation,
-                    build: BUILD,
-                    ...development,
-                    protocol: PROTOCOL,
-                    files: true,
-                    artefacts: true,
-                    herds: Arr.flatMap(sessions, ({ herd }) =>
-                      herd === null ? [] : [{ id: herd }],
-                    ),
-                  },
-                  boards: Stream.unwrap(
-                    Effect.gen(function* () {
-                      const first = projected();
-                      if (first === null) {
-                        return boards;
-                      }
-                      const projects = yield* projectsOf(first).pipe(Effect.provideContext(bun));
-                      return Stream.concat(Stream.make({ tasks: first, projects }), boards);
-                    }),
-                  ),
-                }),
-              ),
-              Effect.provideContext(bun),
-            ),
-          ).pipe(Stream.orDie),
+        board: () => published.subscribe,
       });
     }).pipe(Effect.map(timingFirstValues), Effect.flatMap(healerBound(declared, dir))),
   );
@@ -5378,7 +5398,7 @@ const own = (
     return yield* Effect.scoped(
       Effect.gen(function* () {
         yield* Layer.build(
-          RpcServer.layer(AllRpcs.middleware(SlowRpcs)).pipe(
+          RpcServer.layer(ServedRpcs.middleware(SlowRpcs)).pipe(
             Layer.provide(
               Layer.mergeAll(
                 handlers(dir, installation, development, declared, peers),
