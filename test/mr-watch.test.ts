@@ -25,6 +25,8 @@ import { forgeOf } from "../src/forge/forge";
 import { readForge, watchedMr } from "../src/merges";
 import type { MrPanels } from "../src/merges";
 import { shell } from "../src/mr";
+import type { Runner } from "../src/mr";
+import type { ChildProcessSpawner } from "effect/process";
 import { QUIET_MS } from "../src/mr-watch-model";
 
 const PROJECT = "gitlab.cego.dk/mk/collie";
@@ -228,9 +230,15 @@ test("a new head's quiet period counts from the forge's answer, so a round longe
     Effect.gen(function* () {
       const forge = yield* gitlab;
       const services = yield* Effect.context<never>();
+      const answered: Array<number> = [];
       const slow = (iid: string, minutes: number) => (url: string) =>
         new RegExp(`/merge_requests/${iid}(?:[/?]|$)`).test(decodeURIComponent(url))
-          ? Effect.runPromiseWith(services)(Effect.sleep(`${minutes} minutes`))
+          ? Effect.runPromiseWith(services)(
+              Effect.sleep(`${minutes} minutes`).pipe(
+                Effect.andThen(Clock.currentTimeMillis),
+                Effect.map((at) => void (iid === "7" && answered.push(at))),
+              ),
+            )
           : null;
       forge.before((url) => slow("7", 2)(url) ?? slow("8", 7)(url) ?? Promise.resolve());
       yield* session(
@@ -266,6 +274,12 @@ test("a new head's quiet period counts from the forge's answer, so a round longe
           const woken = Arr.filter(tagged(journal, "woke"), (one) => one.run === runId);
           expect(Arr.map(woken, (one) => one.head)).toEqual([H2]);
           expect(epochMs(woken[0]!.at) - observed.since).toBeGreaterThanOrEqual(QUIET_MS);
+          const eligible = Option.getOrThrow(
+            Arr.findFirst(answered, (at) => at - observed.since >= QUIET_MS),
+          );
+          expect(epochMs(woken[0]!.at)).toBeGreaterThanOrEqual(eligible);
+          const sinceSeen = journal.slice(journal.indexOf(observed), journal.indexOf(woken[0]!));
+          expect(Arr.some(pollsIn(sinceSeen), (one) => one.head === H2)).toBe(true);
           const slowReads = Arr.filter(
             journal.slice(0, journal.indexOf(woken[0]!)),
             (one) => one._tag === "poll" && one.mr === mrId(UNWATCHED),
@@ -286,25 +300,34 @@ test("a refreshed merge request is kept as read when the forge answered, and its
           ? Effect.runPromiseWith(services)(Effect.sleep("2 minutes"))
           : Promise.resolve(),
       );
+      const slowRemote: Runner<ChildProcessSpawner.ChildProcessSpawner> = (cmd, args, cwd) =>
+        cmd === "git" && args[0] === "remote"
+          ? Effect.as(Effect.sleep("2 minutes"), {
+              code: 0,
+              stdout: `git@gitlab.cego.dk:mk/collie.git\n`,
+              stderr: "",
+            })
+          : shell(cmd, args, cwd);
       yield* session(
         forge,
         Effect.gen(function* () {
           const panels: MrPanels = new Map();
-          const asked = yield* Clock.currentTimeMillis;
+          const called = yield* Clock.currentTimeMillis;
           yield* watchedMr({
             stateDir: host.dir(),
             panels,
-            target: WATCHED,
+            target: "mr:7",
             cwd: rig.projectDir,
-            run: shell,
-            now: asked,
+            run: slowRemote,
+            now: called,
             fresh: true,
           });
           const id = mrId(WATCHED)!;
-          expect(panels.get(id)!.at - asked).toBeGreaterThanOrEqual(2 * 60_000);
           const kept = (yield* readForge(host.dir())).get(id);
+          const asked = epochMs(kept!.asked!);
+          expect(asked - called).toBeGreaterThanOrEqual(2 * 60_000);
+          expect(panels.get(id)!.at - asked).toBeGreaterThanOrEqual(2 * 60_000);
           expect(epochMs(kept!.read!)).toBe(panels.get(id)!.at);
-          expect(epochMs(kept!.asked!)).toBe(asked);
         }),
       );
     }),

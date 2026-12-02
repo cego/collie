@@ -4,6 +4,7 @@ import { recordsAt } from "./support/records";
 import { MR_STATES_FILE, MergeRequests } from "../src/merge-requests";
 import * as Option from "effect/Option";
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
 import type { Records } from "../src/records";
@@ -1015,7 +1016,7 @@ const onBranch = Effect.fn("merges.onBranch")(function* (
       making: new Set(),
     });
   });
-  return { run: made, log, recorded, card, round };
+  return { stateDir, run: made, log, recorded, card, round };
 });
 
 const TEN = epochMs("2026-10-15T10:00:00Z");
@@ -2447,6 +2448,97 @@ test("a legacy bare merge request is asked about in its owner's checkout, not th
 
       expect(states.get("gitlab.cego.dk/group/a!42")).toBe("open");
       expect(stops).toEqual([]);
+    }),
+  ));
+
+test("a watched merge request a card names bare is judged before another card's merge request is read", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-bare-watch-" });
+      const of = (id: string, target: string) =>
+        madeRun(stateDir, {
+          id,
+          task: id,
+          cwd: "/checkout-a",
+          project: "/checkout-a",
+          state: "running",
+          created: "2026-10-15T08:00:00Z",
+          settled: { inputs: { target }, strategies: { target: "diff-target" }, sources: {} },
+        });
+      const other = "https://gitlab.cego.dk/group/a/-/merge_requests/43";
+      const runs = [yield* of("r-other", other), yield* of("r-a", "mr:42")];
+      const log: Array<string> = [];
+      const fake = forge(
+        "gitlab",
+        {
+          mrs: [
+            { project: "gitlab.cego.dk/group/a", iid: "42", state: "open", title: "A" },
+            { project: "gitlab.cego.dk/group/a", iid: "43", state: "open", title: "B" },
+          ],
+        },
+        log,
+      );
+      const run: Runner = (cmd, args, cwd) =>
+        cmd === "git" && args[0] === "remote"
+          ? Effect.succeed({ code: 0, stdout: "git@gitlab.cego.dk:group/a.git\n", stderr: "" })
+          : fake(cmd, args, cwd);
+      const watched = "gitlab.cego.dk/group/a!42";
+      yield* settleMerges({
+        stateDir,
+        cwd: "/checkout-a",
+        run,
+        views: [
+          task({ run: "r-other", runs: ["r-other"], mr: other, branch: null }),
+          task({ run: "r-a", runs: ["r-a"], mr: "mr:42", branch: null }),
+        ],
+        runs,
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: TEN,
+        checked: new Map([[watched, TEN - 2 * 60_000]]),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        demand: new Map([[watched, ["r-a"]]]),
+        judged: (id) => Effect.sync(() => void log.push(`judged ${id}`)),
+      });
+      const judged = log.indexOf(`judged ${watched}`);
+      expect(judged).toBeGreaterThanOrEqual(0);
+      expect(judged).toBeLessThan(
+        Option.getOrThrow(Arr.findFirstIndex(log, Str.includes("/merge_requests/43"))),
+      );
+    }),
+  ));
+
+test("a watched merge request a card finds from its branch is judged before the branch is looked up", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const { stateDir, run, log, card } = yield* onBranch("gitlab", [fromBranch("gitlab")], {
+        run: { state: "running" },
+      });
+      const watched = ID115.gitlab;
+      yield* settleMerges({
+        stateDir,
+        cwd: "/project",
+        run: latest.get("gitlab")!.run,
+        views: [yield* card(TEN)],
+        runs: [run],
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: TEN,
+        checked: new Map([[watched, TEN - 2 * 60_000]]),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        demand: new Map([[watched, [run.id]]]),
+        judged: (id) => Effect.sync(() => void log.push(`judged ${id}`)),
+      });
+      const judged = log.indexOf(`judged ${watched}`);
+      expect(judged).toBeGreaterThanOrEqual(0);
+      expect(judged).toBeLessThan(
+        Option.getOrThrow(Arr.findFirstIndex(log, Str.includes("source_branch"))),
+      );
     }),
   ));
 

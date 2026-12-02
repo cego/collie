@@ -52,6 +52,8 @@ export const watchedMr = Effect.fn("Merges.watchedMr")(function* <R>(opts: {
   if (ref === null) {
     return null;
   }
+  const began = yield* Clock.currentTimeMillis;
+  const since = Effect.map(Clock.currentTimeMillis, (at) => opts.now + at - began);
   const id = yield* mrIdIn(opts.target, opts.cwd, opts.run);
   const known = id === null ? undefined : opts.panels.get(id);
   if (known !== undefined && !opts.fresh && known.at + MERGE_POLL_MS > opts.now) {
@@ -62,16 +64,16 @@ export const watchedMr = Effect.fn("Merges.watchedMr")(function* <R>(opts: {
     ? opts.cwd
     : opts.stateDir;
   const resolved = id === null ? ref : mrRefOf(`mr:${id}`)!;
-  const began = yield* Clock.currentTimeMillis;
+  const askedAt = yield* since;
   const panel = yield* forgeOf(resolved).details(resolved, cwd, opts.run);
-  const answeredAt = opts.now + (yield* Clock.currentTimeMillis) - began;
+  const answeredAt = yield* since;
   if (id !== null) {
     opts.panels.set(id, { at: answeredAt, panel });
   }
   if (id !== null) {
     const states = yield* readMrStates(opts.stateDir);
     const facts = yield* readForge(opts.stateDir);
-    const now = isoOf(opts.now);
+    const now = isoOf(askedAt);
     if (panel._tag === "Details") {
       const state = stateOf(panel.state);
       const known = states.get(id);
@@ -138,7 +140,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     opts.states.set(label, state);
   }
   const forge = new Map(yield* readForge(opts.stateDir));
-  const demandByMr = opts.demand ?? new Map();
+  const demandByMr: ReadonlyMap<string, ReadonlyArray<string>> = opts.demand ?? new Map();
   let asked = false;
   const watched: Array<Watched & { readonly visible: boolean }> = [];
   const requests = yield* MergeRequests;
@@ -159,25 +161,34 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       opts.now
     );
   };
-  const onViews = new Set(
-    Arr.flatMap(opts.views, (view) =>
-      Arr.flatMap(
-        [
-          view.mr,
-          ...Arr.map(view.mrs ?? [], (one) => one.mr),
-          ...Arr.map(view.children, (child) => child.mr),
-        ],
-        (mr) => {
-          const id = mr === null ? null : mrId(mr);
-          return id === null ? [] : [id];
-        },
-      ),
-    ),
+  const shown = new Set(
+    Arr.flatMap(opts.views, (view) => [
+      ...view.runs,
+      ...Arr.flatMap(view.children, (child) => (child.run === null ? [] : [child.run])),
+    ]),
   );
+  const cwdOf = (run: string | null) =>
+    Option.getOrUndefined(Arr.findFirst(opts.runs, (one) => one.id === run))?.cwd ?? opts.cwd;
+  const onViews = new Set<string>();
+  for (const view of opts.views) {
+    const refs: ReadonlyArray<readonly [string | null, string | null]> = [
+      [view.mr, view.run],
+      ...Arr.map(view.mrs ?? [], (one) => [one.mr, one.run] as const),
+      ...Arr.map(view.children, (child) => [child.mr, child.run ?? view.run] as const),
+    ];
+    for (const [mr, owner] of refs) {
+      const id = mr === null ? null : yield* mrIdIn(mr, cwdOf(owner), opts.run);
+      if (id !== null) {
+        onViews.add(id);
+      }
+    }
+  }
   // WARNING: a Watch's merge request is read and judged before any other forge lookup of the round.
   const early = new Map<string, { readonly read: Read; readonly spent: Asked }>();
   for (const [id, watchers] of demandByMr) {
-    if (!isNudged(`mr:${id}`, id) && !due(id, onViews.has(id))) {
+    // WARNING: a watcher on a shown card may see its merge request only once its branch is looked up.
+    const visible = onViews.has(id) || Arr.some(watchers, (run) => shown.has(run));
+    if (!isNudged(`mr:${id}`, id) && !due(id, visible)) {
       continue;
     }
     const checkout =
@@ -202,12 +213,6 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       yield* opts.judged(id);
     }
   }
-  const shown = new Set(
-    Arr.flatMap(opts.views, (view) => [
-      ...view.runs,
-      ...Arr.flatMap(view.children, (child) => (child.run === null ? [] : [child.run])),
-    ]),
-  );
   const hidden = Arr.some(opts.runs, (run) => !shown.has(run.id))
     ? yield* (yield* Effect.promise(() => import("./board"))).buildBoard({
         env: readEnv({ COLLIE_STATE_DIR: opts.stateDir, COLLIE_CWD: opts.cwd }),
@@ -341,17 +346,21 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
         (yield* readPanel(id, at, opts.run, opts.panels, answerTime).pipe(
           Effect.provideService(Asking, spent),
         ));
+      if (readEarly === undefined && demanded) {
+        yield* event(pollOf(id, read?.panel, spent, opts.now, settlesThis ? "task" : "watch"));
+        if (read !== null && opts.judged !== undefined) {
+          yield* opts.judged(id);
+        }
+      }
       const answered =
         read === null
           ? null
           : yield* forgeAnswer(`mr:${id}`, at, opts.run, read.panel).pipe(
               Effect.provideService(Asking, spent),
             );
-      const now = isoOf(opts.now);
-      if (readEarly === undefined) {
-        yield* event(
-          pollOf(id, read?.panel, spent, opts.now, demanded && !settlesThis ? "watch" : "task"),
-        );
+      const now = isoOf(read?.asked ?? opts.now);
+      if (readEarly === undefined && !demanded) {
+        yield* event(pollOf(id, read?.panel, spent, opts.now, "task"));
       }
       if (answered === null) {
         const known = forge.get(id);
@@ -664,6 +673,7 @@ const isoOf = (ms: number) => DateTime.formatIso(DateTime.makeUnsafe(ms));
 interface Read {
   readonly panel: MrPanel;
   readonly at: number;
+  readonly asked: number;
 }
 
 const readPanel = Effect.fn("Merges.readPanel")(function* <R>(
@@ -677,9 +687,10 @@ const readPanel = Effect.fn("Merges.readPanel")(function* <R>(
   if (ref === null) {
     return null;
   }
+  const asked = yield* answerTime;
   const panel = yield* forgeOf(ref).details(ref, cwd, run);
-  const read: Read = { panel, at: yield* answerTime };
-  panels.set(id, read);
+  const read: Read = { panel, at: yield* answerTime, asked };
+  panels.set(id, { panel, at: read.at });
   return read;
 });
 
