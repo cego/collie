@@ -3010,18 +3010,15 @@ the Machine whose host name **Machine that takes review requests** (`review.inta
 gives, ignoring case, matched on the whole name first and then on its first label (`VM-MK`
 is `vm-mk.example.com`; where two share a first label, the first of them by name). When the
 setting is empty or names no Machine, it is the first by host name of this Machine and your
-paired Machines.
-Every Machine works this out the same way once it has heard from every paired Machine, so
-a Machine newly paired while another is away waits until that one has been up once.
+paired Machines. A paired Machine that is up is known by the host name it reports; one that
+is away, by the name you gave it when pairing, so name a Machine by its host name.
 
-The intake Machine asks every paired Machine that is up whether it already started a review
-and which Machine its setting names, and starts one only when none did and all name it. A
-paired Machine that is away or cannot answer holds back only the requests it has not answered
-for since the setting last moved; one that said it started a review holds that request back
-even once it is away or unpaired. When the setting moves to another Machine, or back, that
-Machine starts nothing until every paired Machine has been up and agrees, since one that is
-away may have started a review it cannot see. While the intake Machine is away the others start nothing: each
-names in its News, once per review request, the request that waits and why.
+Only the intake Machine lists your review requests. Before it starts a review it asks every
+paired Machine that is up whether it already started one for that merge request, and starts
+nothing when one did or could not answer; the next round asks again. While the intake Machine
+is away the others start nothing: each names in its News, once per review request, the request
+that waits, and it starts on the intake Machine when that is back. Moving the setting while a
+round is running can start a review on both Machines once.
 
 Pairing does not share logins: sign in to GitLab on the intake Machine itself, or its
 review requests wait unseen. `collie doctor` there shows whether it is signed in.

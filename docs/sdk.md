@@ -1252,8 +1252,8 @@ It starts the sole saved workflow declaring `follows` for that setting in the ma
 Projects-root checkout. Multiple matching workflows or no matching checkout produce News
 instead of a start; later rounds retry. The login's own merge requests are excluded.
 Automatic and manual starts share the same merge-request-and-login claim.
-Of paired Machines, only the one `review.intake_machine` picks starts them, once every paired Machine
-has answered since it took over, and only when no paired Machine that is up has claimed it or names another.
+Of paired Machines, only the one `review.intake_machine` picks lists and starts them, and only
+when every paired Machine that is up answers that it has not claimed it.
 
 `host.reviewSlack({ runId, target, cwd, permalink, wanted })` reconciles the human's reactions inside an Activity.
 It keeps the correlation and wanted reactions in the Run's record, then reads Slack before adding anything.

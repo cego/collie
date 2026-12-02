@@ -35,7 +35,7 @@ import { FrontDoorRpcs, mrId } from "../../src/board-model";
 import type { Toasted } from "../../src/board-model";
 import { factsOfView } from "../../src/runs";
 import { askingOf, mergeWatch } from "../../src/side-jobs";
-import { answerIntake, requestedOver, startRequested } from "../../src/review-requests";
+import { requestedOver, startRequested } from "../../src/review-requests";
 import type { Intake } from "../../src/review-requests";
 import { recoverParks } from "../../src/park-recovery";
 import { Woke } from "../../src/mr-watch-model";
@@ -204,11 +204,7 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
     );
     return { board };
   });
-  const reviewRound = (
-    intake: Intake,
-    checking: Effect.Effect<void> = Effect.void,
-    resolving: Effect.Effect<void> = Effect.void,
-  ) =>
+  const reviewRound = (intake: Intake) =>
     Effect.gen(function* () {
       const registry = yield* Registry;
       const store = yield* Store;
@@ -219,29 +215,13 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
         logins: new Map(),
         intake,
         requested: requestedOver(
-          (suffix) =>
-            Effect.andThen(
-              checking,
-              Effect.map(store.requestedEnding(suffix), (row) => row !== null),
-            ),
-          {
-            ...registry,
-            resolve: (options) => Effect.andThen(resolving, registry.resolve(options)),
-          },
+          (suffix) => Effect.map(store.requestedEnding(suffix), (row) => row !== null),
+          registry,
           env(),
           hosted,
         ),
       });
     });
-  const reviewAnswer = (claim: string) =>
-    Effect.flatMap(Store, (store) =>
-      answerIntake(
-        env(),
-        (suffix) => Effect.map(store.requestedEnding(suffix), (row) => row !== null),
-        claim,
-        "here",
-      ),
-    );
 
   const started = Effect.fn("Watching.started")(function* (
     entry: string,
@@ -380,7 +360,6 @@ export const watching = (rig: Rig, slack?: typeof slackApi) => {
     session,
     mergeWatched,
     reviewRound,
-    reviewAnswer,
     door,
     recovering,
     started,

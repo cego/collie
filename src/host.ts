@@ -3217,10 +3217,7 @@ export const frontDoorHandlers = (
                 }),
               ),
           ),
-        reviewIntake: ({ claim }) =>
-          answerIntake(env, shared.requested.claimed, claim, machineName()).pipe(
-            Effect.provideContext(bun),
-          ),
+        reviewIntake: ({ claim }) => answerIntake(shared.requested.claimed, claim, machineName()),
         settings: () =>
           sharedSettings(env.userDir).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
