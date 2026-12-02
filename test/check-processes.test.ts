@@ -1357,18 +1357,33 @@ const collected = (
     ...(options.log !== undefined && { log: options.log }),
   }).pipe(Effect.provideService(CheckProcesses, checks));
 
-test("a check's two streams reach its log in the order they were written", () =>
+// WARNING: two pipes give a late reader no order, so stderr is written only once stdout was read.
+test("a check's two streams reach its log in the order they were read, even past a slow append", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const one = yield* world;
       const log = `${one.root}/check.log`;
-      yield* collected(
-        one,
-        "i=0; while [ $i -lt 8 ]; do if [ $((i % 2)) -eq 0 ]; then echo $i; else echo $i >&2; fi; i=$((i + 1)); sleep 0.01; done",
-        { cwd: one.notes, log },
-      );
-      expect(yield* fs.readFileString(log)).toBe("0\n1\n2\n3\n4\n5\n6\n7\n");
+      const appending = `${one.notes}/appending`;
+      const wrote = `${one.notes}/wrote`;
+      const slow: FileSystem.FileSystem = {
+        ...fs,
+        writeFileString: (path, data, options) =>
+          path === log && data === "0\n"
+            ? fs
+                .writeFileString(appending, "")
+                .pipe(
+                  Effect.andThen(until(() => fs.exists(wrote), Boolean)),
+                  Effect.andThen(fs.writeFileString(path, data, options)),
+                )
+            : fs.writeFileString(path, data, options),
+      };
+      yield* collected(one, 'echo 0; until [ -e "$1" ]; do :; done; echo 1 >&2; : >"$2"', {
+        cwd: one.notes,
+        log,
+        argv: ["streams", appending, wrote],
+      }).pipe(Effect.provideService(FileSystem.FileSystem, slow));
+      expect(yield* fs.readFileString(log)).toBe("0\n1\n");
     }),
   ));
 
