@@ -3,7 +3,7 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem, Schedule } from "effect";
-import { endAgentLeftover, endLeftover } from "../src/agent-leftovers";
+import { endAgentLeftover, endLeftover, executableOf } from "../src/agent-leftovers";
 import type { Eligible } from "../src/agent-leftovers";
 import { procArgsOf } from "../src/darwin-processes";
 import { recordDisposition } from "../src/disposition";
@@ -49,6 +49,13 @@ const marked = (
       ...argv,
     ]);
     yield* Effect.addFinalizer(() => signalProcess(pid, "SIGKILL"));
+    // WARNING: until env has exec'd, the process carries the spawner's environment, not the markers.
+    yield* bindingsOf(pid, Rec.keys(env)).pipe(
+      Effect.filterOrFail((bound) =>
+        Arr.every(Rec.toEntries(env), ([name, value]) => bound?.[name] === value),
+      ),
+      Effect.retry(Schedule.spaced("10 millis")),
+    );
     return { pid, started: (yield* startedOf(pid)) ?? "" };
   });
 
@@ -394,7 +401,15 @@ test.skipIf(process.platform !== "linux")(
   () =>
     runEffect(
       Effect.gen(function* () {
-        yield* marked(agentOf(rig.stateDir, "r1", "impl"), ["bash", "-c", "exec -a '' sleep 120"]);
+        const left = yield* marked(agentOf(rig.stateDir, "r1", "impl"), [
+          "bash",
+          "-c",
+          "exec -a '' sleep 120",
+        ]);
+        yield* executableOf(left.pid).pipe(
+          Effect.filterOrFail((name) => name === "sleep"),
+          Effect.retry(Schedule.spaced("10 millis")),
+        );
         const listed = yield* sweeper([runFacts({ id: "r1", state: "succeeded" })]).judge;
         expect(Arr.map(ofKind(listed.remove), (item) => item.reason)).toEqual([
           "sleep; its Run succeeded",
