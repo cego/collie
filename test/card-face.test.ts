@@ -99,3 +99,16 @@ test("a card for a previous-version client carries its Check tail as before", ()
       expect(full.narratives?.[1]?.address?.id).toBe("report-1");
     }),
   ));
+
+test("a card that was not rebuilt keeps its face and reads its Check tail once", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const view = checking([report(1, "Seeded the catalogue.")]);
+      expect(faceOf(view)).toBe(faceOf(view));
+      let read = 0;
+      const counted = (log: string | null) => Effect.sync(() => (read++, TAIL));
+      const first = yield* fullOf(view, counted);
+      expect(yield* fullOf(view, counted)).toBe(first);
+      expect(read).toBe(1);
+    }),
+  ));
