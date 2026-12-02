@@ -17,7 +17,7 @@ import type { Socket as NetSocket } from "node:net";
 import { withdrawStepNote } from "./step-steering";
 import * as BunSocket from "@effect/platform-bun/BunSocket";
 import type { PlatformServices } from "./platform";
-import type { Exit, Scope } from "effect";
+import type { Exit } from "effect";
 import {
   Cause,
   Clock,
@@ -39,6 +39,7 @@ import {
   Path,
   Schedule,
   Schema,
+  Scope,
   Semaphore,
   Stream,
   Struct,
@@ -4975,6 +4976,7 @@ export const serve: (
     });
     const lock = lockOf(dir);
     yield* ensureLockDir(lock);
+    const outer = yield* Scope.Scope;
     // WARNING: withLock breaks a dead holder's claim before its last attempt, so nothing is left for a human to clear.
     return yield* withLock(
       lock,
@@ -5033,7 +5035,7 @@ export const serve: (
                 }),
               ),
             );
-        const stop = yield* boundedStop(dir, lock, checks);
+        const stop = yield* boundedStop(dir, lock, checks).pipe(Scope.provide(outer));
         yield* Effect.logInfo(`collie ${BUILD} host started, pid ${process.pid}`);
         yield* Effect.forkScoped(
           rotateInPlace(outputOf(dir)).pipe(Effect.repeat(Schedule.spaced("1 minute"))),
@@ -5047,7 +5049,11 @@ export const serve: (
           orphaned(dir).pipe(Effect.flatMap(stop)),
           gone.pipe(Effect.flatMap(() => stop(StopReason.DoorGone()))),
         ]);
-      }).pipe(Effect.provide(Logger.layer([hostLogger(logOf(dir))], { mergeWithExisting: true }))),
+      }).pipe(
+        // WARNING: Closed inside the lock: a successor that takes it must find this host's socket gone.
+        Effect.scoped,
+        Effect.provide(Logger.layer([hostLogger(logOf(dir))], { mergeWithExisting: true })),
+      ),
       0,
     );
   }).pipe(
