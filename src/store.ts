@@ -20,10 +20,10 @@ import {
 import { StoreWrites } from "./store-writes";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
-import { MERGE_REQUEST, RUN_RECORDS_MIGRATION } from "./run-records";
+import { RUN_RECORDS_MIGRATION } from "./run-records";
 import { archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
-import { RequestConflict, RunReport, mrId } from "./board-model";
+import { RequestConflict, RunReport } from "./board-model";
 import type { Solution } from "./board-model";
 import { nowIso } from "./time";
 import { Observed, WatchCursor, Woke } from "./mr-watch-model";
@@ -171,6 +171,11 @@ export interface WatchRow {
   readonly woke: Woke | null;
 }
 
+export interface HistoryScope {
+  readonly task?: string;
+  readonly merging?: boolean;
+}
+
 export interface StoreApi {
   readonly remember: (generation: GenerationRow) => Effect.Effect<void>;
   // WARNING: replaying the wait says it again and changes nothing.
@@ -256,7 +261,10 @@ export interface StoreApi {
   readonly history: (
     after: { readonly admitted: string; readonly run: string } | null,
     limit: number,
+    scope?: HistoryScope,
   ) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly mrsUnread: (limit: number) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly mrsRead: (run: string, mrs: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly onBranch: (branches: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly onMergeRequest: (mr: string) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly noteMergeRequest: (run: string, mr: string) => Effect.Effect<void>;
@@ -598,24 +606,16 @@ const migrations = (imports: {
       ) WITHOUT ROWID
     `;
     yield* sql`CREATE INDEX IF NOT EXISTS collie_run_mrs_run ON collie_run_mrs (run)`;
+    yield* sql`CREATE TABLE IF NOT EXISTS collie_run_mrs_unread (run TEXT PRIMARY KEY) WITHOUT ROWID`;
     yield* sql`
       CREATE TRIGGER IF NOT EXISTS collie_run_mrs_forgotten AFTER DELETE ON collie_runs
-      BEGIN DELETE FROM collie_run_mrs WHERE run = old.run; END
+      BEGIN
+        DELETE FROM collie_run_mrs WHERE run = old.run;
+        DELETE FROM collie_run_mrs_unread WHERE run = old.run;
+      END
     `;
-    const opened = yield* sql<{ readonly run: string; readonly said: string }>`
-      SELECT run, data AS said FROM collie_run_facts WHERE name = ${MERGE_REQUEST}
-    `;
-    // WARNING: a module's diff-target field is not known here, so an older Run is matched by any input that is wholly a merge request.
-    const given = yield* sql<{ readonly run: string; readonly said: string }>`
-      SELECT runs.run, inputs.value AS said FROM collie_runs runs, json_each(runs.input) inputs
-      WHERE json_valid(runs.input) AND inputs.type = 'text'
-    `;
-    for (const { run, said } of [...opened, ...given]) {
-      const mr = mrId(said);
-      if (mr !== null) {
-        yield* sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run) VALUES (${mr}, ${run})`;
-      }
-    }
+    // WARNING: which input is a Run's diff target is known only from its loaded module, so the engine reads these at its start.
+    yield* sql`INSERT OR IGNORE INTO collie_run_mrs_unread (run) SELECT run FROM collie_runs`;
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
@@ -1334,15 +1334,34 @@ function makeStore(stateDir: string | undefined) {
         )
         ORDER BY admitted, run
       `),
-      history: (after, limit) =>
-        selected(
-          after === null
-            ? sql`SELECT ${columns} FROM collie_runs ORDER BY admitted DESC, run DESC LIMIT ${limit}`
-            : sql`
-                SELECT ${columns} FROM collie_runs WHERE (admitted, run) < (${after.admitted}, ${after.run})
-                ORDER BY admitted DESC, run DESC LIMIT ${limit}
-              `,
+      history: (after, limit, scope = {}) =>
+        selected(sql`
+          SELECT ${columns} FROM collie_runs WHERE ${sql.and([
+            after === null ? sql`1` : sql`(admitted, run) < (${after.admitted}, ${after.run})`,
+            scope.task === undefined ? sql`1` : sql`task = ${scope.task}`,
+            scope.merging === true ? sql`run IN (SELECT run FROM collie_run_mrs)` : sql`1`,
+          ])}
+          ORDER BY admitted DESC, run DESC LIMIT ${limit}
+        `),
+      mrsUnread: (limit) =>
+        sql`DELETE FROM collie_run_mrs_unread WHERE run NOT IN (SELECT run FROM collie_runs)`.pipe(
+          Effect.andThen(
+            selected(sql`
+              SELECT ${columns} FROM collie_runs
+              WHERE run IN (SELECT run FROM collie_run_mrs_unread LIMIT ${limit})
+            `),
+          ),
+          Effect.orDie,
         ),
+      mrsRead: (run, mrs) =>
+        sql
+          .withTransaction(
+            Effect.forEach(
+              mrs,
+              (mr) => sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run) VALUES (${mr}, ${run})`,
+            ).pipe(Effect.andThen(sql`DELETE FROM collie_run_mrs_unread WHERE run = ${run}`)),
+          )
+          .pipe(Effect.asVoid, Effect.orDie),
       onBranch: (branches) =>
         branches.length === 0
           ? Effect.succeed([])

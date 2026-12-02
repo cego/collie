@@ -3,13 +3,14 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Result, Schema, flow } from "effect";
+import { Effect, FileSystem, Option, Result, Schema, flow } from "effect";
 import { PARKED, foundationLayer, runDir } from "../src/engine";
 import { RunRecords } from "../src/run-records";
 import { Store } from "../src/store";
 import { SqlClient } from "effect/sql";
 import { stopHost } from "./support/host";
 import { connect } from "../src/host";
+import { firstFound } from "../src/run-list";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 
@@ -143,6 +144,69 @@ test("run list lists the Runs of Live Tasks, and --all pages History newest firs
         expect(page.complete).toBe(true);
       }),
     [],
+  ));
+
+test("the host answers at most 500 Runs a page and refuses to be asked for more, by page or by name", () =>
+  proves(
+    "collie-run-list-bounded-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* recorded(world, 501);
+        const refused = yield* list(world, ["--all", "--limit", "501"]);
+        expect(refused.envelope.error?.code).toBe("invalid_input");
+
+        const client = yield* connect(world.state);
+        const asked = {
+          task: null,
+          all: true,
+          states: [],
+          full: true,
+          after: null,
+          since: null,
+        } as const;
+        expect((yield* Effect.exit(client.runPage({ ...asked, limit: 10_000 })))._tag).toBe(
+          "Failure",
+        );
+        expect(
+          (yield* Effect.exit(client.runs({ _tag: "runs", runs: Arr.makeBy(501, idOf) })))._tag,
+        ).toBe("Failure");
+        const unbounded = yield* client.runPage({ ...asked, limit: null }).pipe(Effect.orDie);
+        expect(unbounded.runs.length).toBe(500);
+        expect(unbounded.views?.length).toBe(500);
+        expect(unbounded.omitted).toBe(1);
+        yield* stopHost(world.state);
+      }),
+    [],
+  ));
+
+test("a search through History reads page after page until it has found as many as it wants", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const runs = Arr.makeBy(120, (n) => ({ runId: idOf(119 - n), created: idOf(119 - n) }));
+      const read: Array<string | null> = [];
+      const page = (after: { readonly runId: string } | null) =>
+        Effect.sync(() => {
+          read.push(after?.runId ?? null);
+          const from =
+            after === null
+              ? 0
+              : Option.getOrElse(
+                  Arr.findFirstIndex(runs, (one) => one.runId === after.runId),
+                  () => -1,
+                ) + 1;
+          return {
+            runs: runs.slice(from, from + 50),
+            omitted: Math.max(0, runs.length - from - 50),
+          };
+        });
+      const planned = (run: string) => Effect.succeed(run === idOf(10) || run === idOf(5));
+
+      expect(yield* firstFound(page, planned, 5)).toEqual([idOf(10), idOf(5)]);
+      expect(read).toEqual([null, idOf(70), idOf(20)]);
+      read.length = 0;
+      expect(yield* firstFound(page, planned, 1)).toEqual([idOf(10)]);
+      expect(read).toEqual([null, idOf(70), idOf(20)]);
+    }),
   ));
 
 test("run show lists the children of a Run whose Task is History", () =>

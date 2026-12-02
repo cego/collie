@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
-import { Option, Result, Schema, flow, pipe } from "effect";
+import { Effect, Option, Result, Schema, flow, pipe } from "effect";
 import { isoAt } from "./time";
 import type { TaskView } from "./board-model";
 import { ParkCause } from "./park-cause";
@@ -21,6 +21,7 @@ export const ListState = Schema.Literals(LIST_STATES);
 export type ListState = typeof ListState.Type;
 
 export const DEFAULT_LIMIT = 50;
+export const MAX_LIMIT = 500;
 
 export const RunsAsked = Schema.Union([
   Schema.TaggedStruct("live", {}),
@@ -28,7 +29,9 @@ export const RunsAsked = Schema.Union([
   Schema.TaggedStruct("children", { parent: Schema.String }),
   Schema.TaggedStruct("descendants", { run: Schema.String }),
   Schema.TaggedStruct("related", { run: Schema.String }),
-  Schema.TaggedStruct("runs", { runs: Schema.Array(Schema.String) }),
+  Schema.TaggedStruct("runs", {
+    runs: Schema.Array(Schema.String).check(Schema.isMaxLength(MAX_LIMIT)),
+  }),
 ]);
 export type RunsAsked = typeof RunsAsked.Type;
 
@@ -114,7 +117,7 @@ export const RunPageAsked = Schema.Struct({
   task: Schema.NullOr(Schema.String),
   all: Schema.Boolean,
   states: Schema.Array(ListState),
-  limit: Schema.NullOr(Schema.Int),
+  limit: Schema.NullOr(Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: MAX_LIMIT }))),
   full: Schema.Boolean,
   after: Schema.NullOr(Position),
   since: Schema.NullOr(Schema.Finite),
@@ -137,6 +140,37 @@ export const pageOf = <A extends Pageable>(runs: ReadonlyArray<A>, asked: RunPag
   const page = asked.limit === null ? matching : matching.slice(0, asked.limit);
   return { page, omitted: matching.length - page.length };
 };
+
+interface Found {
+  readonly runs: ReadonlyArray<Position>;
+  readonly omitted: number;
+}
+
+export const firstFound = <E, R, F, S>(
+  page: (after: Position | null) => Effect.Effect<Found | null, E, R>,
+  wanted: (run: string) => Effect.Effect<boolean, F, S>,
+  count: number,
+) =>
+  Effect.gen(function* () {
+    const found: Array<string> = [];
+    let after: Position | null = null;
+    for (;;) {
+      const read: Found | null = yield* page(after);
+      for (const run of read?.runs ?? []) {
+        if (yield* wanted(run.runId)) {
+          found.push(run.runId);
+          if (found.length >= count) {
+            return found;
+          }
+        }
+      }
+      const last: Position | undefined = read?.runs.at(-1);
+      if (read === null || read.omitted === 0 || last === undefined) {
+        return found;
+      }
+      after = { created: last.created, runId: last.runId };
+    }
+  });
 
 const FINISHED: ReadonlySet<ListState> = new Set(["succeeded", "failed", "stopped"]);
 
@@ -272,10 +306,10 @@ export const listAsked: (
   }
   const full = flags.fields === "full";
   const limit = flags.limit === null ? DEFAULT_LIMIT : Number(flags.limit);
-  if (!Number.isInteger(limit) || limit < 1) {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
     return {
       ok: false,
-      message: `--limit takes a whole number of Runs, 1 or more; not ${flags.limit}.`,
+      message: `--limit takes a whole number of Runs from 1 to ${MAX_LIMIT}; not ${flags.limit}.`,
     };
   }
   const since = flags.since === null ? null : readToken(flags.since, "cursor");

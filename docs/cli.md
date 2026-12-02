@@ -202,7 +202,7 @@ question it asks, or why it is parked or failed), `agent` (its agent on the boar
 - `--status <state>`, repeatable: `live`, `parked`, `needs-you`, `succeeded`, `failed` or
   `stopped`. A finished state (`succeeded`, `failed` or `stopped`) reads History, as
   `--all` does.
-- `--limit <n>`: at most this many Runs; 50 by default.
+- `--limit <n>`: at most this many Runs, from 1 to 500; 50 by default.
 - `--fields summary|full`: `full` gives each Run's whole view, as `run show` reads it.
 - `--after <next>`: the page after the one that gave `next`, under the same filters. It
   takes no other flag.

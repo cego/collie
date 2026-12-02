@@ -157,7 +157,9 @@ export const watching = (
     const platform = yield* Effect.context<PlatformServices>();
     const panels: MrPanels = new Map();
     const board = Effect.gen(function* () {
-      const runs = Arr.map(yield* registry.views(null), (view) => factsOfView(dir(), view));
+      const runs = Arr.map(yield* registry.scoped({ _tag: "live" }), (view) =>
+        factsOfView(dir(), view),
+      );
       const views = yield* buildBoard({
         env: env(),
         runs,
@@ -171,7 +173,7 @@ export const watching = (
       mergeWatch({
         env: env(),
         board,
-        asking: Effect.map(registry.views(null), (views) =>
+        asking: Effect.map(registry.scoped({ _tag: "live" }), (views) =>
           askingOf(Arr.map(views, (view) => factsOfView(dir(), view))),
         ),
         panels,
@@ -284,7 +286,7 @@ export const watching = (
       recoverParks({
         env: env(),
         herdr: new Herdr(env()),
-        views: registry.views(null),
+        views: registry.scoped({ _tag: "live" }),
         reconnects: Effect.succeed(0),
         panels: new Map(),
         resume: (view, _request, park) => registry.resume(view.runId, park),

@@ -1575,7 +1575,9 @@ test("the cleanup sweep removes a clean roaming checkout an ended Run left past 
             return yield* Effect.die(next.failure);
           }
           yield* finished(next.success.runId);
-          return Arr.map(yield* registry.views(null), (view) => factsOfView(dir(), view));
+          return Arr.map(yield* registry.scoped({ _tag: "live" }), (view) =>
+            factsOfView(dir(), view),
+          );
         }),
       );
       const herdr = new Herdr(env());
@@ -1813,7 +1815,7 @@ test("a roaming claim that fails past a kept checkout leaves nothing behind, and
             yield* start(roams!, { request: "r3", text: { work: "next" } }),
           );
           yield* fs.chmod(`${rig.root}/.collie/worktrees/project`, 0o755);
-          const recorded = Arr.flatMap(yield* registry.views(null), (view) =>
+          const recorded = Arr.flatMap(yield* registry.scoped({ _tag: "live" }), (view) =>
             view.worktree === null ? [] : [view.worktree.path],
           );
           const next = yield* start(roams!, { request: "r4", text: { work: "next" } });
@@ -3073,6 +3075,60 @@ test("a legacy bare merge request target joins the Task given it in full in its 
     }).pipe(Effect.provide(recordsAt(dir()))),
   ));
 
+test("after an upgrade a start joins the older Run given its merge request as its target, never one that only mentions it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const older = yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const [noted, targeted] = yield* loaded(registry, [
+            `${fixtures}/noted.workflow.ts`,
+            `${fixtures}/targeted.workflow.ts`,
+          ]);
+          const mentions = yield* start(noted!, {
+            request: "r-mentions",
+            text: { note: MR_URL },
+            taskLabel: "Project | Mentions",
+          });
+          const given = yield* start(targeted!, {
+            request: "r-given",
+            text: { target: "mr:355" },
+            taskLabel: "Project | Given",
+          });
+          if (mentions._tag === "Failure" || given._tag === "Failure") {
+            return yield* Effect.die("an older Run was not started");
+          }
+          return {
+            mentions: (yield* registry.view(mentions.success.runId))?.task,
+            given: (yield* finished(given.success.runId))?.task,
+          };
+        }),
+      );
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`DELETE FROM collie_run_mrs`;
+      yield* sql`DELETE FROM collie_migrations WHERE migration_id = 34`;
+      yield* migrate(undefined);
+
+      const fresh = yield* hosted(
+        Effect.gen(function* () {
+          const [targeted] = yield* loaded(yield* Registry, [`${fixtures}/targeted.workflow.ts`]);
+          const started = yield* start(targeted!, {
+            request: "r-fresh",
+            text: { target: MR_TARGET },
+            taskLabel: "Project | Fresh",
+          });
+          if (started._tag === "Failure") {
+            return yield* Effect.die(started.failure);
+          }
+          return yield* finished(started.success.runId);
+        }),
+      );
+
+      expect(older.mentions).not.toBe(older.given);
+      expect(fresh?.task).toBe(older.given);
+    }).pipe(Effect.provide(recordsAt(dir()))),
+  ));
+
 for (const [closed, given] of [
   [
     "kept in a Herdr 1 workspace",
@@ -3176,7 +3232,7 @@ test("forgetting a Run removes its row, its launches and what the engine kept of
             forgotten,
             view: yield* registry.view(gone),
             other: yield* registry.view(kept),
-            listed: Arr.map(yield* registry.views(null), (one) => one.runId),
+            listed: Arr.map(yield* registry.scoped({ _tag: "live" }), (one) => one.runId),
             claim: yield* store.run("run-claimed"),
             before,
             messages: messages[0]?.n,
@@ -3636,7 +3692,7 @@ test("a start on the branch of an archived Task joins it and makes it Live again
       yield* archive(first);
       const runs = yield* hosted(
         Effect.map(
-          Effect.flatMap(Registry, (registry) => registry.views(null)),
+          Effect.flatMap(Registry, (registry) => registry.history(null, 100)),
           (views) => Arr.map(views, (view) => factsOfView(dir(), view)),
         ),
       );

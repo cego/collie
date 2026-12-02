@@ -289,7 +289,15 @@ import {
   storeLayer,
   supersededReason,
 } from "./store";
-import type { Superseded, Admission, DecisionRow, RunRow, StillArchived, StoreApi } from "./store";
+import type {
+  Superseded,
+  Admission,
+  DecisionRow,
+  HistoryScope,
+  RunRow,
+  StillArchived,
+  StoreApi,
+} from "./store";
 import { HostRefused, RequestedBy, RunReport } from "./board-model";
 import type { Disposition } from "./board-model";
 import {
@@ -8086,6 +8094,7 @@ const WAKE_INTERVAL = "250 millis";
 const WAKE_TRIES = 8;
 
 const VIEW_CONCURRENCY = 8;
+const MRS_READ_BATCH = 200;
 
 export interface KeptViews {
   readonly revision: (run: string) => number;
@@ -8204,11 +8213,6 @@ export interface RegistryApi {
   readonly waiting: (runId: string) => Effect.Effect<ReadonlyArray<OpenDecision>>;
   readonly view: (runId: string) => Effect.Effect<RunView | null>;
   readonly forgetClaim: (slug: string) => Effect.Effect<ReadonlyArray<string>>;
-  readonly views: (
-    task: string | null,
-    read?: FileSystem.FileSystem,
-    kept?: KeptViews,
-  ) => Effect.Effect<ReadonlyArray<RunView>>;
   readonly related: (
     runId: string,
     also: ReadonlyArray<string>,
@@ -8223,6 +8227,9 @@ export interface RegistryApi {
   readonly history: (
     after: { readonly admitted: string; readonly run: string } | null,
     limit: number,
+    scope?: HistoryScope,
+    read?: FileSystem.FileSystem,
+    kept?: KeptViews,
   ) => Effect.Effect<ReadonlyArray<RunView>>;
   readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
   readonly retire: (
@@ -11131,6 +11138,29 @@ const makeRegistry: (
     );
   }
 
+  for (;;) {
+    const unread = yield* store.mrsUnread(MRS_READ_BATCH);
+    if (unread.length === 0) {
+      break;
+    }
+    for (const row of unread) {
+      const recorded = live.get(row.generation);
+      const given = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
+      const cwd = placedOf(row, {}).cwd;
+      const mrs = yield* Effect.forEach(
+        [
+          yield* mergeRequestOf(row.run),
+          recorded === undefined ? null : pointedAt(recorded, given),
+        ],
+        (said) => mrIdOf(said, cwd),
+      );
+      yield* store.mrsRead(
+        row.run,
+        Arr.filter(mrs, (mr) => mr !== null),
+      );
+    }
+  }
+
   yield* Deferred.succeed(generationsRegistered, undefined);
 
   yield* Effect.forkScoped(
@@ -11199,33 +11229,6 @@ const makeRegistry: (
         }
         return dropped;
       }).pipe(Effect.orDie, Effect.provideContext(bun)),
-    views: (task: string | null, read?: FileSystem.FileSystem, kept?: KeptViews) => {
-      const keeping = kept ?? shared;
-      return store.runs.pipe(
-        Effect.flatMap((rows) =>
-          keptViews(
-            task === null ? rows : Arr.filter(rows, (row) => row.task === task),
-            kept === undefined ? VIEW_CONCURRENCY : 1,
-            read ?? (keeping === undefined ? undefined : options?.keep?.reading),
-            keeping,
-          ).pipe(
-            Effect.tap(() =>
-              Effect.sync(() => {
-                if (keeping === undefined || task !== null) {
-                  return;
-                }
-                const present = new Set(Arr.map(rows, (row) => row.run));
-                for (const run of keeping.views.keys()) {
-                  if (!present.has(run)) {
-                    keeping.views.delete(run);
-                  }
-                }
-              }),
-            ),
-          ),
-        ),
-      );
-    },
     related: (
       runId: string,
       also: ReadonlyArray<string>,
@@ -11248,10 +11251,20 @@ const makeRegistry: (
         ),
       );
     },
-    history: (after: { readonly admitted: string; readonly run: string } | null, limit: number) =>
+    history: (
+      after: { readonly admitted: string; readonly run: string } | null,
+      limit: number,
+      scope?: HistoryScope,
+      read?: FileSystem.FileSystem,
+      kept?: KeptViews,
+    ) =>
       store
-        .history(after, limit)
-        .pipe(Effect.flatMap((rows) => keptViews(rows, VIEW_CONCURRENCY, undefined, undefined))),
+        .history(after, limit, scope)
+        .pipe(
+          Effect.flatMap((rows) =>
+            keptViews(rows, kept === undefined ? VIEW_CONCURRENCY : 1, read, kept),
+          ),
+        ),
     mergeRequest: (runId: string, url: string) =>
       RunRecords.use((records) => records.put(runId, MERGE_REQUEST, `${url}\n`)).pipe(
         Effect.provideContext(bun),

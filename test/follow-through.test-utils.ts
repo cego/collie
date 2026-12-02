@@ -182,7 +182,7 @@ export const register = (share: number) => {
     return yield* Registry.pipe(Effect.flatMap((registry) => registry.load(entry)));
   }).pipe(Effect.orDie);
 
-  const runsHere = Registry.pipe(Effect.flatMap((registry) => registry.views(null)));
+  const runsHere = Registry.pipe(Effect.flatMap((registry) => registry.scoped({ _tag: "live" })));
 
   const listings = (forge: { readonly requests: () => ReadonlyArray<{ readonly url: string }> }) =>
     Arr.filter(forge.requests(), (one) => Str.includes("reviewer_username=mk")(one.url));

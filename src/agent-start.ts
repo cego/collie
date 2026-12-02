@@ -99,16 +99,13 @@ export const agentStartRefusal = Effect.fn("AgentStart.refusal")(function* (
       }
     }
     if (field.strategy === "work-source" || field.strategy === "plan-dir") {
-      const dirs = yield* succeededRunDirs(env);
-      for (const dir of dirs) {
-        if (facts.length >= PLANS_OFFERED) {
-          break;
-        }
-        const plan = path.join(dir, "plan");
-        if (yield* fs.exists(path.join(plan, "SPEC.md")).pipe(Effect.orElseSucceed(() => false))) {
-          facts.push(plan);
-        }
-      }
+      const dirs = yield* succeededRunDirs(
+        env,
+        (dir) =>
+          fs.exists(path.join(dir, "plan", "SPEC.md")).pipe(Effect.orElseSucceed(() => false)),
+        PLANS_OFFERED,
+      );
+      facts.push(...Arr.map(dirs, (dir) => path.join(dir, "plan")));
     }
     missing.push({ name: field.name, meaning: meaningOf(field), facts });
   }

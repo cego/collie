@@ -11,7 +11,7 @@ import type { Path } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { RunModel, runModelLayer } from "../src/run-model";
 import { Store, migrate, storeLayer } from "../src/store";
-import { RunReport, mrId } from "../src/board-model";
+import { RunReport } from "../src/board-model";
 import { runEffect } from "./support/effect";
 
 const ReportJson = Schema.fromJsonString(RunReport);
@@ -838,6 +838,8 @@ test("History is read through indexes, never by scanning every Run", () =>
           store.descendants("lead"),
           store.related("lead", ["old-3"]),
           store.history({ admitted: "2026-01-01", run: "x" }, 10),
+          store.history(null, 10, { task: "t1" }),
+          store.history(null, 10, { merging: true }),
           store.onBranch(["old-5"]),
           store.onMergeRequest("gitlab.com/g/p!7"),
         ]),
@@ -848,21 +850,20 @@ test("History is read through indexes, never by scanning every Run", () =>
     }),
   ));
 
-test("an upgrade names each older Run by the merge request it opened or was wholly given", () =>
+test("an upgrade leaves each older Run's merge requests for the engine to read once", () =>
   onStore(
     "collie-store-mrs-upgrade-",
     Effect.gen(function* () {
       const store = yield* Store;
       const sql = yield* SqlClient.SqlClient;
-      const url = "https://gitlab.com/g/p/-/merge_requests/12";
-      yield* store.admit(admission("opener", "opener", {}));
-      yield* store.admit(admission("reviewer", "reviewer", { target: ` ${url} ` }));
-      yield* store.admit(admission("chatty", "chatty", { note: `see ${url} for why` }));
-      yield* sql`INSERT INTO collie_run_facts (run, name, data) VALUES ('opener', 'merge-request', ${`${url}\n`})`;
+      yield* store.admit(admission("older", "older", {}));
       yield* sql`DELETE FROM collie_migrations WHERE migration_id = 34`;
-
       yield* migrate(undefined);
+      yield* store.admit(admission("newer", "newer", {}));
 
-      expect(ids(yield* store.onMergeRequest(mrId(url)!)).sort()).toEqual(["opener", "reviewer"]);
+      expect(ids(yield* store.mrsUnread(10))).toEqual(["older"]);
+      yield* store.mrsRead("older", ["gitlab.com/g/p!12"]);
+      expect(yield* store.mrsUnread(10)).toEqual([]);
+      expect(ids(yield* store.onMergeRequest("gitlab.com/g/p!12"))).toEqual(["older"]);
     }),
   ));

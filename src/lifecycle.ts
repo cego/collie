@@ -4,7 +4,14 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { awaitingLine } from "./awaiting";
-import { DEFAULT_LIMIT, cursorToken, newerFirst, pageToken, restarted } from "./run-list";
+import {
+  DEFAULT_LIMIT,
+  cursorToken,
+  firstFound,
+  newerFirst,
+  pageToken,
+  restarted,
+} from "./run-list";
 import type { Position, RunListAsked, RunSummary, RunsAsked } from "./run-list";
 import { redactedField, withNotice } from "./redact";
 import type { SettingValue } from "./settings";
@@ -689,28 +696,33 @@ export const runViews: (
     ),
   );
 
-export const succeededRunDirs = (env: PluginEnv) =>
+export const succeededRunDirs = <E, R>(
+  env: PluginEnv,
+  wanted: (dir: string) => Effect.Effect<boolean, E, R>,
+  count: number,
+) =>
   anyRuns(env).pipe(
     Effect.flatMap((any) =>
       any || env.machine !== undefined
-        ? asks(env, (client) =>
-            client.runPage({
-              task: null,
-              all: false,
-              states: ["succeeded"],
-              limit: DEFAULT_LIMIT,
-              full: false,
-              after: null,
-              since: null,
-            }),
+        ? firstFound(
+            (after) =>
+              asks(env, (client) =>
+                client.runPage({
+                  task: null,
+                  all: false,
+                  states: ["succeeded"],
+                  limit: DEFAULT_LIMIT,
+                  full: false,
+                  after,
+                  since: null,
+                }),
+              ).pipe(Effect.map((answered) => (answered.ok ? answered.value : null))),
+            (run) => wanted(runDir(env.stateDir, run)),
+            count,
           )
-        : Effect.succeed(null),
+        : Effect.succeed([]),
     ),
-    Effect.map((answered) =>
-      answered?.ok === true
-        ? Arr.map(answered.value.runs, (run) => runDir(env.stateDir, run.runId))
-        : [],
-    ),
+    Effect.map(Arr.map((run) => runDir(env.stateDir, run))),
   );
 
 const historySince = (env: PluginEnv, since: string | null) =>

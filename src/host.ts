@@ -59,7 +59,7 @@ import * as RpcServer from "effect/rpc/RpcServer";
 import manifest from "../package.json";
 import { RunModel, runModelLayer } from "./run-model";
 import {
-  DEFAULT_LIMIT,
+  MAX_LIMIT,
   RunPageAsked,
   RunSummary,
   RunsAsked,
@@ -360,6 +360,7 @@ import {
 import { factsOfView, newestFirst, settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { migrate, RUNS, Store } from "./store";
+import type { HistoryScope } from "./store";
 import type { Woke } from "./mr-watch-model";
 import { SESSIONS_EVERY, agentsIn, focusPane, herdChanges, liveHerds } from "./herds";
 import {
@@ -1211,9 +1212,13 @@ const handlers = (
             });
             const inTask = (facts: RunFacts) => asked.task === null || facts.task === asked.task;
             // WARNING: With no Run model nothing says what moved, so every Run is marked as moved.
-            const filters = model === undefined ? { ...asked, since: null } : asked;
+            const filters = {
+              ...asked,
+              since: model === undefined ? null : asked.since,
+              limit: asked.limit ?? MAX_LIMIT,
+            };
             const { page, omitted } = pagesHistory(asked)
-              ? yield* historyPage(filters, (view) => marked(factsOfView(dir, view)), inTask)
+              ? yield* historyPage(filters, (view) => marked(factsOfView(dir, view)))
               : pageOf(Arr.map(Arr.filter(live, inTask), marked), filters);
             const ids = [
               ...Arr.map(live, (run) => run.id),
@@ -1510,27 +1515,34 @@ const factsOfRun = (registry: typeof Registry.Service, dir: string, runId: strin
 
 // WARNING: History is not counted, so omitted is 1 while a further page exists.
 const historyPage = <A extends { readonly facts: RunFacts; readonly revision: number }>(
-  asked: RunPageAsked,
+  asked: RunPageAsked & { readonly limit: number },
   markOf: (view: RunView) => A,
-  kept: (facts: RunFacts) => boolean,
 ) =>
   Effect.gen(function* () {
     const registry = yield* Registry;
-    const limit = asked.limit ?? DEFAULT_LIMIT;
-    const read: Array<A> = [];
+    const batchOf = Math.max(asked.limit + 1, HISTORY_BATCH);
+    const matched: Array<A> = [];
     let after =
       asked.after === null ? null : { admitted: asked.after.created, run: asked.after.runId };
     for (;;) {
-      const batch = yield* registry.history(after, limit + 1);
-      read.push(...Arr.filter(Arr.map(batch, markOf), (one) => kept(one.facts)));
-      const matched = pageOf(read, { ...asked, after: null, limit: null }).page;
+      const batch = yield* registry.history(
+        after,
+        batchOf,
+        asked.task === null ? {} : { task: asked.task },
+      );
+      matched.push(...pageOf(Arr.map(batch, markOf), { ...asked, after: null, limit: null }).page);
       const last = batch.at(-1);
-      if (matched.length > limit || last === undefined || batch.length <= limit) {
-        return { page: matched.slice(0, limit), omitted: matched.length > limit ? 1 : 0 };
+      if (matched.length > asked.limit || last === undefined || batch.length < batchOf) {
+        return {
+          page: matched.slice(0, asked.limit),
+          omitted: matched.length > asked.limit ? 1 : 0,
+        };
       }
       after = { admitted: last.created, run: last.runId };
     }
   });
+
+const HISTORY_BATCH = 200;
 
 const servingEnv = (dir: string) =>
   currentEnv.pipe(
@@ -1590,7 +1602,37 @@ const hostBoard = (dir: string) =>
       facts.set(view, made);
       return made;
     };
-    const runs = registry.views(null, model?.reading, kept).pipe(Effect.map(Arr.map(factsOf)));
+    const historyRuns = (scope: HistoryScope) =>
+      Effect.gen(function* () {
+        const read: Array<RunFacts> = [];
+        let after: { readonly admitted: string; readonly run: string } | null = null;
+        for (;;) {
+          const batch: ReadonlyArray<RunView> = yield* registry.history(
+            after,
+            HISTORY_BATCH,
+            scope,
+            model?.reading,
+            kept,
+          );
+          read.push(...Arr.map(batch, factsOf));
+          const last: RunView | undefined = batch.at(-1);
+          if (last === undefined || batch.length < HISTORY_BATCH) {
+            return Arr.reverse(read);
+          }
+          after = { admitted: last.created, run: last.runId };
+        }
+      });
+    const runs = Effect.tap(historyRuns({}), (all) =>
+      Effect.sync(() => {
+        const present = new Set(Arr.map(all, (run) => run.id));
+        for (const run of kept?.views.keys() ?? []) {
+          if (!present.has(run)) {
+            kept?.views.delete(run);
+          }
+        }
+      }),
+    );
+    const merging = historyRuns({ merging: true });
     const live = registry
       .scoped({ _tag: "live" }, model?.reading, kept)
       .pipe(Effect.map(Arr.map(factsOf)));
@@ -1899,6 +1941,7 @@ const hostBoard = (dir: string) =>
       nudged: new Set<string>(),
       recover: (runId: string) => registry.syncRecovery(runId).pipe(Effect.provideContext(hosted)),
       runs,
+      merging,
       live,
       kept,
       factsOf,
@@ -2195,7 +2238,7 @@ const sideJobsLayer = (panels: MrPanels) =>
         requested,
         nudged,
         recover,
-        runs,
+        merging,
         live,
       } = yield* SharedBoard;
       const board = Stream.runHead(boards).pipe(
@@ -2210,7 +2253,7 @@ const sideJobsLayer = (panels: MrPanels) =>
           env,
           herdr,
           board,
-          everyRun: runs,
+          merging,
           panels,
           record,
           stop,
