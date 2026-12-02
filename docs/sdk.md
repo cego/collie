@@ -229,7 +229,7 @@ export default defineWorkflow({
 ```
 
 The shipped workflows put every choice they make for a role there — review's and
-implement's reviewer, implement's implementer, plan's second opinion — rather than on the
+implement's reviewer, implement's implementer — rather than on the
 work itself, so a fork like this reaches all of it and an upgrade still reaches the fork.
 
 A fork that changes part of what a workflow does imports the rest. Where a shipped module
@@ -429,11 +429,10 @@ const verdict =
   line is the agent's user turn, where Claude Code's auto mode reads it as the user asking
   for exactly that action; an instruction in the prompt file is tool output to it. It is
   typed to every harness, and a resend types it again.
-  - An entry is one line, and the entries joined are at most 400 characters. The whole
-    step message — token, pointer with its real path, command line where `skill` starts
-    one, and the Clearance — must fit 700 characters, the budget Claude Code still shows as
-    typed. Past either, `agentWork` fails naming the operation (and, for the message, its
-    length and prompt path) before anything starts. Work without `clears` is never
+  - The whole step message — token, pointer with its real path, command line where
+    `skill` starts one, and the Clearance — must fit 700 characters, the budget Claude Code
+    still shows as typed. Past it, `agentWork` fails naming the operation, the message's
+    length and its prompt path before anything starts. Work without `clears` is never
     refused for length.
   - Compose it from facts Collie holds — the checkout's branch, `host.mr`'s `url`, a merge
     request the forge adapter found — never from an Output, which an agent wrote.
@@ -448,9 +447,10 @@ const verdict =
 Skipped work is work you do not ask for: return without calling `agentWork` and no tab
 opens, no agent starts and no Output is fabricated. Say why in what you return.
 
-A workflow that declares `slices: true` takes the Slice path while the `slice_path`
-setting is on: its Runs record the feature `slices` when they start, and the host never
-Heals them. The shipped `implement` and `plan` declare it.
+A workflow that declares `slices: true` is built in Slices: its Runs record the feature
+`slices` when they start, and the host never Heals them. The shipped `implement` declares
+it, and reads a Run without the feature as one started before the Slice path was its only
+one.
 
 On a Run with the feature `slices`, work that core or the forge cannot answer
 (`herdr-unavailable`, `forge-unavailable`) is retried under `TRANSIENT` rather than
@@ -739,10 +739,9 @@ const place = yield * host.place((yield * Run).id);
 // place.authority — the branch this Run created, whether it roams, and the human door and
 //                   words that started it: what a Claude agent's auto mode is told
 // place.features  — what its workflow does, fixed when it started: `review_delta` where its
-//                   follow-up review rounds are given a delta, `findings_ledger` where
-//                   implement's give findings ledger ids, `inline_plan` where implement
-//                   plans a source that is not a plan, `slices` where implement takes
-//                   the Slice path; absent on a Run started earlier
+//                   follow-up review rounds are given a delta, `before_review` where its
+//                   marked checks run before review, `slices` where it is built in
+//                   Slices; absent on a Run started earlier
 ```
 
 `place.cwd` is decided before your body runs. A workflow that
@@ -1557,8 +1556,7 @@ a list of _work_ needs.
   own Output. Give an item a new `agent` with `takesOver: { agent, why }` and the agent
   before it is ended and found Quiet first, and the new one's first delivery is the
   host's **Hand-over** ([`CONTEXT.md`](../CONTEXT.md)). The shipped `implement` does that
-  per ticket under the shared setting `agent_sessions: ticket`, recorded on the Run as
-  `place.features.agent_sessions`.
+  for each Slice after the first.
 
 ```ts
 const tickets = yield * orderedTicketsOf(asked.plan);
@@ -1592,10 +1590,9 @@ for (const [at, ticket] of tickets.entries()) {
 }
 ```
 
-The shipped `implement` reads its tickets this way from a plan directory. Under the shared
-setting `inline_plan: on`, recorded on the Run as `place.features.inline_plan`, it first plans
+The shipped `implement` reads its tickets this way from a plan directory. It first plans
 any other source into the Run's own `plan/` with one `agentWork` and checks it before reading
-it back. Where the setting is off, a source that is not a plan is one item.
+it back.
 
 `orderedTickets` (and `orderedTicketsOf`) reads a plan directory as tickets in an order they
 can be built in — `Blocked by` before blocked, plan order among the rest — narrowed to one
@@ -2181,25 +2178,15 @@ dispute awaits a decision or a new head. Merged and closed still end the wait.
 `CriterionSchema` is how a builder answers one of its ticket's acceptance criteria:
 `criterion`, copied from the ticket, and `met`, the test or file that shows it, or
 `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show
-it. Implement's `Built` carries them as an optional `criteria` list.
+it, for a workflow that has its builder answer them as an optional `criteria` list.
 `unmetCriteria(ticket, criteria, answers)` turns each criterion left unanswered or not met
 into a blocking finding against the ticket; an `after merge` answer is neither.
-`afterMergeAnswers(criteria, answers)` is each criterion answered `after merge`, which
-shipped `implement` names in its merge request under **Open questions**, without ticket filenames.
+`afterMergeAnswers(criteria, answers)` is each criterion answered `after merge`.
 `answerFor(criterion, answers)` is the
 answer a criterion has: one to its whole wording, where a copy that dropped the criterion's
-formatting still counts, so an answer to earlier wording does not answer an amended criterion. Shipped
-`implement` hands what is unmet back to the builder before any reviewer is launched, and
-asks about any still unmet after two hand-backs (`<ticket>.criteria-unmet-<n>`), so no
-reviewer starts on it. A hand-back that leaves the tree's content unchanged and
-reports a blocking finding is handed back once without asking, which the Run's log records
-as Collie's, and asked about sooner the next time (`<ticket>.criteria-stalled-<n>`). To
-either, `Hand back` reads the ticket again and, if any criterion is still unmet, hands it
-back with two tries fresh; `Stop` stops the work. A text work
-source's criteria are its own checkboxes; a Linear issue's are read from `plan/SPEC.md`, the
-copy of its description the builder makes, and a copy that cannot be read stops the work. The reviewer's prompt
-shows every criterion, its answer and the builder's assumptions. A workflow that never reads
-the field is unaffected.
+formatting still counts, so an answer to earlier wording does not answer an amended criterion.
+Shipped `implement` reads none of them: its Slice reviewer is shown the ticket's criteria and
+judges them. A workflow that never reads the field is unaffected.
 
 They are deliberately loose where judgement lives. `severity` is free text: `blocker`,
 `major` and `minor` are what the shipped prompts ask for, but a fork's own word is a

@@ -1818,8 +1818,8 @@ how many passed, failed or were unstable and how many Collie ran itself, how man
 landed (each ticket once, by its name), how much rework (review rounds past the first, and
 halts), and the largest context sample any of its agents reported. Plus the outcome it is
 being held to, what the evidence gate found missing, and the obstacle where there is one.
-`path` is `slices` for an implement Run started under `slice_path: on`, and `classic`
-otherwise.
+`path` is `slices` for a Run built on the Slice path, and `classic` for an implement Run
+started before it was the only one, or any other Run.
 
 `usage` is the Run's token ledger, read from each agent's own harness records — Claude's
 transcript and its sub-agents' beside it, Codex's thread events, Pi's session, and what
