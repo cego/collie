@@ -517,7 +517,6 @@ const provenBy = <R>(ask: {
   readonly tickets: ReadonlyArray<Slice>;
   readonly claimed: Readonly<Record<string, Schema.Json>>;
   readonly judged: Readonly<Record<string, boolean>>;
-  readonly base: string;
   readonly parks: (
     name: string,
     why: string,
@@ -532,9 +531,81 @@ const provenBy = <R>(ask: {
     let from = ask.from;
     let claimed = ask.claimed;
     let judged = ask.judged;
-    let reviewedFor: string | null = null;
+    let reviewOwed = false;
+    let reviews = 0;
     let rounds: Array<Round> = [];
     let since = "";
+    const agents = yield* Agents;
+    // WARNING: from the merge base, as the merge request diffs, so a Keep going Run's inherited work is reviewed too.
+    const reviewedWhole = (r: {
+      readonly n: number;
+      readonly kind: string;
+      readonly at: number;
+      readonly answered: string;
+    }) =>
+      Effect.gen(function* () {
+        const outcome = r.kind || "unspecified";
+        const base = yield* Activity.make({
+          name: `gate.review-${r.n}.base`,
+          success: Schema.NullOr(text),
+          execute: Effect.map(host.evidence(runId, cwd), (got) => got.mergeBase ?? null),
+        });
+        if (base === null) {
+          return yield* new WorkflowError({
+            reason: `${cwd} has no merge base with its default branch to review the whole change from`,
+          });
+        }
+        const report = yield* reviewPass({
+          alone: true,
+          target: "",
+          plan: told.inputs.plan,
+          proves: r.kind,
+          previous: "",
+          answered: r.answered === "" ? "" : agents.outputFor(runId, r.answered),
+          risks: "",
+          at: r.at,
+          of: MAX_ROUNDS,
+          disputed: [],
+          prefix: `gate.review-${r.n}.`,
+          reviewers: `gate.review-${r.n}.r1.`,
+          base,
+          source: null,
+          criteria: `This review is of the whole change since ${base}, held to the outcome ${outcome}, which the Run was given after its Slices were reviewed.`,
+        });
+        const unjudged = yield* Activity.make({
+          name: `gate.review-${r.n}.unjudged`,
+          success: Schema.Array(text),
+          execute: Effect.map(host.evidence(runId, cwd), (evidence) =>
+            reviewGapsOf({
+              kind: isOutcome(r.kind) ? r.kind : "unspecified",
+              evidence,
+              approved: [],
+              outputs: { synthesize: { ...report } },
+              reviewed: ["synthesize"],
+              roots: [],
+              tickets: [],
+            }),
+          ),
+        });
+        const blocking = Arr.filter([...report.findings, ...report.disputed], isBlocking);
+        return {
+          report,
+          failures: [
+            ...Arr.map(blocking, (finding, i) =>
+              handedBack({ label: `R${r.at}-${i + 1}`, finding }),
+            ),
+            ...Arr.map(
+              unjudged,
+              (gap) =>
+                ({
+                  key: `judged:${gap}`,
+                  files: null,
+                  said: `Its review of the whole change did not find outcome ${outcome} proved: ${gap}`,
+                }) satisfies Failed,
+            ),
+          ],
+        };
+      });
     for (let n = 1; ; n++) {
       const outputs = {
         build: { ...claimed, tickets_done: Arr.map(ask.tickets, (one) => one.title) },
@@ -585,41 +656,33 @@ const provenBy = <R>(ask: {
         }),
       });
       const held = { ...told, inputs: { ...told.inputs, outcome: now.kind } };
-      if (now.gaps.length === 0) {
-        return { from, told: held };
-      }
       // WARNING: no gate agent can give a verdict; one the Slice reviews lack, as after set-outcome, takes a review.
       const fixable = Arr.filter(now.gaps, (gap) => !now.judgedOnly.includes(gap));
+      let failures: Array<Failed> = Arr.map(fixable, (key) => ({ key, files: null, said: key }));
+      let said = "";
       if (fixable.length === 0) {
-        if (reviewedFor === now.kind) {
-          return yield* new WorkflowError({
-            reason: `${runId}: the review of the whole change for outcome ${now.kind || "unspecified"} did not find it proved: ${Arr.join(now.gaps, "; ")}`,
-          });
+        if (now.judgedOnly.length === 0 && !reviewOwed) {
+          return { from, told: held };
         }
-        const report = yield* reviewPass({
-          alone: true,
-          target: "",
-          plan: told.inputs.plan,
-          proves: now.kind,
-          previous: "",
-          answered: "",
-          risks: "",
-          at: 1,
-          of: 1,
-          disputed: [],
-          prefix: `gate.review-${now.kind || "unspecified"}.`,
-          reviewers: `gate.review-${now.kind || "unspecified"}.r1.`,
-          base: ask.base,
-          source: null,
-          criteria: `This review is of the whole change since ${ask.base}, held to the outcome ${now.kind || "unspecified"}, which the Run was given after its Slices were reviewed.`,
+        reviews += 1;
+        const review = yield* reviewedWhole({
+          n,
+          kind: now.kind,
+          at: reviews,
+          answered: reviews === 1 ? "" : from.last,
         });
-        judged = Rec.fromEntries(Arr.map(JUDGED, (key) => [key, report[key] === true]));
-        reviewedFor = now.kind;
-        continue;
+        judged = Rec.fromEntries(Arr.map(JUDGED, (key) => [key, review.report[key] === true]));
+        failures = [...review.failures];
+        said = review.report.summary;
+        // WARNING: findings handed back are confirmed fixed by the next review, never by the agent.
+        reviewOwed = failures.length > 0;
+        if (!reviewOwed) {
+          continue;
+        }
       }
       rounds.push({
         head: now.head,
-        failures: Arr.map(fixable, (key) => ({ key, files: null })),
+        failures: Arr.map(failures, ({ key, files }) => ({ key, files })),
         changedSinceLast: now.changed,
       });
       const stop = noProgress(rounds);
@@ -642,7 +705,10 @@ const provenBy = <R>(ask: {
           verify: renderApproved(yield* host.approved(runId)),
           round: String(n + 1),
           failures: Arr.join(
-            Arr.map(fixable, (one) => `- ${one}`),
+            [
+              ...Arr.map(failures, (one) => `- ${one.said}`),
+              ...(said === "" ? [] : [`\nThe review of the whole change said: ${said}`]),
+            ],
             "\n",
           ),
           proof: proofOf(held),
@@ -663,7 +729,6 @@ const deliverSlices = <R>(ask: {
   readonly assumed: ReadonlyArray<string>;
   readonly claimed: Readonly<Record<string, Schema.Json>>;
   readonly judged: Readonly<Record<string, boolean>>;
-  readonly base: string;
   readonly parks: (
     name: string,
     why: string,
@@ -1253,7 +1318,6 @@ export const slicePath = (ask: {
     const judged = new Map<string, SynthesisReport>();
     const done = new Set<string>();
     let holder: { readonly agent: string; readonly last: string } | null = null;
-    let firstBase = "";
     const buildSlice = (ticket: Slice) =>
       Effect.gen(function* () {
         const stem = pipe(ticket.file, Str.replace(/\.md$/, ""));
@@ -1274,9 +1338,6 @@ export const slicePath = (ask: {
           error: WorkflowError,
           execute: Effect.map(host.evidence(runId, cwd), ({ final }) => final.head_sha),
         });
-        if (firstBase === "") {
-          firstBase = base;
-        }
         const criteria =
           ticket.criteria.length === 0
             ? "None beyond what the ticket says."
@@ -1444,7 +1505,6 @@ export const slicePath = (ask: {
           judged.size > 0 && Arr.every([...judged.values()], (one) => one[key] === true),
         ]),
       ),
-      base: firstBase,
       parks,
     });
   });

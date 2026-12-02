@@ -1731,10 +1731,12 @@ says what is missing. In `implement` it runs once every Slice is accepted; the r
 verdicts come from each Slice's own review, which hands a verdict it did not give back to
 that Slice's builder. What is missing goes to the agent that built the last Slice, a round at
 a time, until a round changes nothing against the one before it: the Run then parks with the
-gaps named, and resuming it proves it again. A verdict only a review can give is never handed
-to that agent: where the Slices' reviews lack it, as after `set-outcome` changed the kind,
-one review of the whole change for the kind as it stands gives it, and if that review does
-not either, the Run fails naming the gaps. In `tune-up`, a check
+gaps named, and resuming it proves it again. A verdict only a review can give is never asked
+of that agent: where the Slices' reviews lack it, as after `set-outcome` changed the kind, a
+review of the whole change since the merge base, for the kind as it stands, gives it. The
+verdict it does not give and the blocking findings it reports go to that agent with its
+summary, and the whole change is reviewed again after that round, until it is proved or a
+round changes nothing and the Run parks; no merge request opens on blocking findings. In `tune-up`, a check
 that failed and named its failing tests has each of them run once more alone (`rerun`); one
 that passes is a Flake, which is neither a gap nor a pass and is named in the merge request,
 unless the branch adds or changes that test: then it is never a Flake but a gap, which goes to

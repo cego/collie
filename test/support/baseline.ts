@@ -6363,63 +6363,170 @@ scenario(
     ),
 );
 
+// WARNING: parks at Checks, then sets the outcome to refactor, which no Slice review judged.
+const outcomeChangedAtChecks = (
+  runId: string,
+  after: (forge: Parameters<typeof deliveredAs>[0]) => ReadonlyArray<Schema.Json>,
+  recovery = false,
+) =>
+  Effect.gen(function* () {
+    const { bin, forge } = yield* onSlices(runId);
+    // WARNING: a recovery's single Slice demands no check, so an approved unit that fails parks it at Checks.
+    if (recovery) {
+      yield* exec(
+        ["sh", "-c", "touch inherited && git add inherited && git commit -qm inherited"],
+        {
+          cwd: rig.projectDir,
+        },
+      );
+      yield* freeze(runId, [{ name: "unit", executable: "false", argv: [], cwd: rig.projectDir }]);
+    }
+    const input = recovery
+      ? { plan: "Count the registries.", recovery: "r-slices-parent", ...FINISH }
+      : {
+          plan: yield* planOf([
+            { file: "01-first.md", title: "the first one", checks: "unit, lint" },
+          ]),
+          ...FINISH,
+        };
+    const options = { entry: shipped("implement"), runId, input };
+    const parking = recovery
+      ? [slicedAs("made the first"), slicedAs("cannot make unit pass")]
+      : [slicedAs("made the first"), CLEAN_SYNTHESIS, slicedAs("cannot run lint")];
+    yield* rig.queueOutputs(parking);
+    expect(yield* parkedOn({ ...options, options: { outcome: "feature" } })).toContain(
+      recovery ? "recovery: check:unit" : "checks:",
+    );
+    if (!recovery) {
+      expect(yield* asked(runId, "gate.round-2")).not.toContain("scope_met");
+    }
+    yield* putFact(
+      runId,
+      "intent.json",
+      asJson({
+        version: 2,
+        run: runId,
+        goal: null,
+        outcome: "refactor",
+        constraints: [],
+        authority: {
+          auto_correct: true,
+          max_corrections_per_constraint: 2,
+          now_allowed: false,
+          interrupt_allowed: false,
+          stop_allowed: false,
+          exclusive_steering: false,
+          run_verification: [],
+        },
+        parent: null,
+        history: [],
+      }),
+    );
+    yield* approve(runId, ["unit", "lint"]);
+    // WARNING: the fake agents count what they answered, so the queue is given whole again.
+    yield* rig.queueOutputs([
+      ...parking,
+      ...(recovery ? [slicedAs("made unit pass"), CLEAN_SYNTHESIS] : [slicedAs("ran lint")]),
+      ...after(forge),
+    ]);
+    const result = yield* resumed(options);
+    yield* bin.restore();
+    const fs = yield* FileSystem.FileSystem;
+    const ops = yield* fs.readDirectory(`${dir}/agents/${runId}`);
+    return { result, ops };
+  });
+const opened = (ops: ReadonlyArray<string>, prefix: string) =>
+  Arr.some(ops, (one) => pipe(one, Str.startsWith(prefix)));
+
 scenario(
   "slice path: an outcome changed after the Slices were reviewed gets one review of the whole change at Checks, and the gate agent is never handed a verdict",
   () =>
     runEffect(
       Effect.gen(function* () {
-        const runId = "r-slices-kind-changed";
-        const { bin, forge } = yield* onSlices(runId);
-        const plan = yield* planOf([
-          { file: "01-first.md", title: "the first one", checks: "unit, lint" },
-        ]);
-        const options = { entry: shipped("implement"), runId, input: { plan, ...FINISH } };
-        const parking = [slicedAs("made the first"), CLEAN_SYNTHESIS, slicedAs("cannot run lint")];
-        yield* rig.queueOutputs(parking);
-        expect(yield* parkedOn({ ...options, options: { outcome: "feature" } })).toContain(
-          "checks:",
-        );
-        expect(yield* asked(runId, "gate.round-2")).not.toContain("scope_met");
-        yield* putFact(
-          runId,
-          "intent.json",
-          asJson({
-            version: 2,
-            run: runId,
-            goal: null,
-            outcome: "refactor",
-            constraints: [],
-            authority: {
-              auto_correct: true,
-              max_corrections_per_constraint: 2,
-              now_allowed: false,
-              interrupt_allowed: false,
-              stop_allowed: false,
-              exclusive_steering: false,
-              run_verification: [],
-            },
-            parent: null,
-            history: [],
-          }),
-        );
-        yield* approve(runId, ["unit", "lint"]);
-        // WARNING: the fake agents count what they answered, so the queue is given whole again.
-        yield* rig.queueOutputs([
-          ...parking,
-          slicedAs("ran lint"),
+        const { result, ops } = yield* outcomeChangedAtChecks("r-slices-kind-changed", (forge) => [
           { ...CLEAN_SYNTHESIS, behavior_preserved: true },
           deliveredAs(forge, "passed"),
         ]);
-        const result = yield* resumed(options);
-        yield* bin.restore();
 
         expect(said(result)).toBe(SLICES_MR);
-        const fs = yield* FileSystem.FileSystem;
-        const ops = yield* fs.readDirectory(`${dir}/agents/${runId}`);
-        expect(Arr.some(ops, (one) => pipe(one, Str.startsWith("gate.review-refactor.")))).toBe(
+        expect(opened(ops, "gate.review-3.")).toBe(true);
+        expect(opened(ops, "gate.round-4")).toBe(false);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a Keep going Run's whole-change review reads from the merge base, so the work it inherited is reviewed too",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-recovery";
+        const { result, ops } = yield* outcomeChangedAtChecks(
+          runId,
+          (forge) => [
+            { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+            deliveredAs(forge, "passed"),
+          ],
           true,
         );
-        expect(Arr.some(ops, (one) => pipe(one, Str.startsWith("gate.round-4")))).toBe(false);
+
+        expect(said(result)).toBe(SLICES_MR);
+        expect(opened(ops, "gate.review-1.")).toBe(true);
+        const shaOf = (argv: ReadonlyArray<string>) =>
+          exec(argv, { cwd: rig.projectDir }).pipe(Effect.map((got) => Str.trim(got.stdout)));
+        const merged = yield* shaOf(["git", "merge-base", "origin/master", "feature"]);
+        const inherited = yield* shaOf(["git", "rev-list", "-1", "feature", "--", "inherited"]);
+        const reviewing = yield* asked(runId, "gate.review-1.review-1");
+        expect(reviewing).toContain(`the whole change since ${merged}`);
+        expect(reviewing).not.toContain(inherited);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a verdict the whole-change review does not give goes to the gate agent with its summary, and the next round's review gives it",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-unjudged";
+        const { result, ops } = yield* outcomeChangedAtChecks(runId, (forge) => [
+          { ...CLEAN_SYNTHESIS, summary: "It never shows the behavior is kept." },
+          slicedAs("showed the behavior is kept", committing("kept")),
+          { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+          deliveredAs(forge, "passed"),
+        ]);
+
+        expect(said(result)).toBe(SLICES_MR);
+        const handed = yield* asked(runId, "gate.round-4");
+        expect(handed).toContain("did not find outcome refactor proved");
+        expect(handed).toContain("It never shows the behavior is kept.");
+        expect(opened(ops, "gate.review-3.")).toBe(true);
+        expect(opened(ops, "gate.review-4.")).toBe(true);
+        expect(opened(ops, "gate.round-5")).toBe(false);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: blocking findings of a whole-change review that gives the verdict go to the gate agent before the merge request opens",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-found";
+        const { result, ops } = yield* outcomeChangedAtChecks(runId, (forge) => [
+          { ...FOUND, behavior_preserved: true },
+          slicedAs("fixed the count", committing("count")),
+          { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+          deliveredAs(forge, "passed"),
+        ]);
+
+        expect(said(result)).toBe(SLICES_MR);
+        const handed = yield* asked(runId, "gate.round-4");
+        expect(handed).toContain("[R1-1] [major] the count is off by one (src/count.ts)");
+        expect(handed).toContain("It counts rows. It counts one too many.");
+        expect(handed).not.toContain("did not find outcome");
+        expect(opened(ops, "gate.review-4.")).toBe(true);
+        expect(yield* wasAsked(runId, "mr")).toBe(true);
       }),
     ),
 );
