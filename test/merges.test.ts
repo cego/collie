@@ -789,6 +789,44 @@ test("a round drops the nudges of merge requests it will not read, and keeps one
     }),
   ));
 
+test("an abandoned card does not drop the nudge an active card on the same merge request reads by", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-merges-" });
+      const log: Array<string> = [];
+      const nudged = new Map([[MR, 0]]);
+      yield* settleMerges({
+        stateDir,
+        cwd: "/project",
+        run: forge("gitlab", { mrs: [mr65({})] }, log),
+        views: [
+          task({
+            id: "abandoned",
+            state: "done",
+            landed: true,
+            mr: MR,
+            run: "r-abandoned",
+            disposition: "abandoned",
+            mrs: [taskMr("mk/collie", 65, { run: "r-abandoned", settled: "abandoned" })],
+          }),
+          task({ id: "working", state: "active", mr: MR, run: "r-working" }),
+        ],
+        runs: [],
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: 1000,
+        checked: new Map([[`${GITLAB}!65`, 1000]]),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        nudged,
+      });
+      expect(Arr.some(log, Str.includes("merge_requests/65"))).toBe(true);
+      expect(nudged.size).toBe(0);
+    }),
+  ));
+
 test("what is working or still owed is asked about, and what was abandoned is not", () =>
   runWithForge(
     Effect.gen(function* () {

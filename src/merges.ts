@@ -242,6 +242,12 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   }
   const forge = new Map(yield* readForge(opts.stateDir, ids));
   const readNow = new Set<string>();
+  const kept = new Set(
+    Arr.map(
+      Arr.filter(resolved, (one) => !one.abandoned),
+      (one) => one.id,
+    ),
+  );
   for (const { mr, abandoned, runs, owner, settles, visible, at, id } of resolved) {
     const label = mrLabel(mr);
     const nudges = Arr.filter(
@@ -250,7 +256,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     );
     const demanded = opts.demand?.has(id) ?? false;
     const known = opts.states.get(id);
-    if (!demanded && (abandoned || known === "in-prod")) {
+    if (!demanded && (!kept.has(id) || known === "in-prod")) {
       for (const url of nudges) {
         opts.nudged?.delete(url);
       }
