@@ -777,27 +777,33 @@ const startPrepared = Effect.fn("Verify.startPrepared")(function* (
     }
   }
   // WARNING: only each stream's tail is kept, so a long-running check cannot grow memory.
-  const drain = (stream: typeof handle.stdout, shown?: (text: string) => Effect.Effect<void>) =>
+  const shownBy = (stream: typeof handle.stdout, shown?: (text: string) => Effect.Effect<void>) =>
     stream.pipe(
       Stream.decodeText(),
-      Stream.tap((chunk) => toLog(chunk)),
-      Stream.tap((chunk) => (shown === undefined ? Effect.void : shown(chunk))),
-      Stream.runDrain,
+      Stream.map((chunk) => ({ chunk, shown })),
     );
+  // WARNING: one merged stream appends in arrival order; two drains let a slow append be overtaken.
+  const drained = Stream.merge(
+    shownBy(handle.stdout, echo?.stdout),
+    shownBy(handle.stderr, echo?.stderr),
+  ).pipe(
+    Stream.runForEach(({ chunk, shown }) =>
+      toLog(chunk).pipe(Effect.andThen(shown === undefined ? Effect.void : shown(chunk))),
+    ),
+  );
   return {
     id: handle.id,
     exit: handle
       .collected(
         Effect.all(
           [
-            drain(handle.stdout, echo?.stdout).pipe(Effect.orDie),
-            drain(handle.stderr, echo?.stderr).pipe(Effect.orDie),
+            drained.pipe(Effect.orDie),
             handle.exit.pipe(Effect.mapError(noVerdict(what.name, "exit status", "read"))),
           ],
           { concurrency: "unbounded" },
         ),
       )
-      .pipe(Effect.map(([, , exit]) => exit)),
+      .pipe(Effect.map(([, exit]) => exit)),
   };
 });
 
