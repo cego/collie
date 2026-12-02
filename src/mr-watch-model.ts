@@ -87,16 +87,18 @@ export function judge(options: {
   readonly observed: Observed | null;
   readonly reading: MrReading;
   readonly now: number;
+  readonly read?: number;
   readonly descends?: boolean;
   readonly run?: string;
 }) {
   const { cursor, reading, now } = options;
+  const read = options.read ?? now;
   const before = options.observed?.head === reading.head ? options.observed : null;
   const running = reading.pipeline === "running";
   const observed: Observed = {
     head: reading.head,
-    since: before?.since ?? now,
-    running: running ? (before?.running ?? now) : null,
+    since: before?.since ?? read,
+    running: running ? (before?.running ?? read) : null,
   };
   if (reading.state !== "open") {
     const returned: Judgement = { verdict: { _tag: "Ended", state: reading.state }, observed };

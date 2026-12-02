@@ -174,6 +174,121 @@ test("a Run waits on its merge request with no agent, and resumes once on a new 
     }),
   ));
 
+test("a watched merge request is read first and judged as it is read, before a slow read of another one in the same round", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const forge = yield* gitlab;
+      const services = yield* Effect.context<never>();
+      forge.before((url) =>
+        /\/merge_requests\/8(?:[/?]|$)/.test(decodeURIComponent(url))
+          ? Effect.runPromiseWith(services)(Effect.sleep("4 minutes"))
+          : Promise.resolve(),
+      );
+      yield* session(
+        forge,
+        Effect.gen(function* () {
+          yield* started("targeted", "u1", { target: UNWATCHED });
+          const runId = yield* started("watches-mr", "w1", {
+            target: WATCHED,
+            head: H1,
+            cwd: rig.projectDir,
+          });
+          yield* until(
+            () => watchOf(runId),
+            (row) => row !== null,
+          );
+          yield* forge.set(PUSHED);
+          yield* watchingMerges;
+          yield* until(
+            () => status(runId),
+            (view) => view?.status.status === "complete",
+          );
+          yield* Effect.sleep("10 minutes");
+          const journal = yield* readWatchJournal(host.dir());
+          const woken = Arr.filter(tagged(journal, "woke"), (one) => one.run === runId);
+          expect(Arr.map(woken, (one) => one.head)).toEqual([H2]);
+          const wokeAt = journal.indexOf(woken[0]!);
+          const round = Option.getOrThrow(
+            Arr.findLast(pollsIn(journal.slice(0, wokeAt)), (one) => one.head === H2),
+          ).at;
+          const other = Arr.findFirstIndex(
+            journal,
+            (one) => one._tag === "poll" && one.mr === mrId(UNWATCHED) && one.at === round,
+          );
+          expect(Option.getOrThrow(other)).toBeGreaterThan(wokeAt);
+        }),
+      );
+    }),
+  ));
+
+test("a new head's quiet period counts from when the forge answered with it, not from when the round ended", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const forge = yield* gitlab;
+      yield* session(
+        forge,
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const store = yield* Store;
+          const hosted = yield* Effect.context<HostServices>();
+          const runId = yield* started("watches-mr", "w1", {
+            target: WATCHED,
+            head: H1,
+            cwd: rig.projectDir,
+          });
+          yield* until(
+            () => watchOf(runId),
+            (row) => row !== null,
+          );
+          const read = yield* Clock.currentTimeMillis;
+          const panel: MrPanel = {
+            _tag: "Details",
+            iid: "7",
+            project: PROJECT,
+            title: "A review",
+            state: "open",
+            author: "ann",
+            assignees: [],
+            sourceBranch: "follow",
+            targetBranch: "master",
+            pipeline: "passed",
+            checks: { state: "passed" },
+            approvals: "",
+            unresolved: false,
+            notes: 0,
+            headSha: H2,
+            head: H2,
+            mergedSha: "",
+            updatedAt: read,
+            url: WATCHED,
+          };
+          yield* settleWatches({
+            panels: new Map([[mrId(WATCHED)!, { at: read, panel }]]),
+            now: read + QUIET_MS + 60_000,
+            rows: yield* store.outstanding,
+            watches: {
+              outstanding: store.outstanding,
+              still: () => Effect.succeed(true),
+              observe: store.observe,
+              unavailable: () => Effect.void,
+              wake: (run, name, woke) =>
+                registry.wake(run, name, woke).pipe(Effect.provideContext(hosted)),
+            },
+            event: recordWatchEvent(host.dir()),
+          });
+          const journal = yield* readWatchJournal(host.dir());
+          expect(Arr.map(tagged(journal, "observed"), (one) => one.since)).toEqual([read]);
+          expect(
+            Arr.map(
+              Arr.filter(tagged(journal, "woke"), (one) => one.run === runId),
+              (one) => one.head,
+            ),
+          ).toEqual([H2]);
+        }),
+      );
+    }),
+  ));
+
 test("a host killed while a Run waits leaves it waiting, and the next host wakes it once, on time from what the first one saw", () =>
   runEffect(
     Effect.gen(function* () {

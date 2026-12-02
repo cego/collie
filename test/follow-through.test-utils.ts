@@ -2765,4 +2765,81 @@ export const register = (share: number) => {
         );
       }),
     ));
+
+  test("!669: a Review waiting on its author wakes once at the new head as it is read, before a slow read of another merge request", () =>
+    host.runEffect(
+      Effect.gen(function* () {
+        const other = `https://${PROJECT}/-/merge_requests/8`;
+        const { first, forge, entry } = yield* begun("review", [review([F1]), review([F1, F2])]);
+        const services = yield* Effect.context<never>();
+        yield* forge.set(model(first, { mrs: [mr(first), mr(first, { iid: "8" })] }));
+        forge.before((url) =>
+          /\/merge_requests\/8(?:[/?]|$)/.test(decodeURIComponent(url))
+            ? Effect.runPromiseWith(services)(Effect.sleep("4 minutes"))
+            : Promise.resolve(),
+        );
+        yield* host.session(
+          forge,
+          Effect.gen(function* () {
+            yield* host.started(`${fixtures}/targeted.workflow.ts`, "u1", { target: other });
+            const runId = yield* startedWaiting(entry);
+            yield* until(
+              () => notesOf(forge),
+              (notes) => notes.length === 1,
+            );
+            const second = yield* pushed("close the handle");
+            const now = yield* forge.model();
+            yield* forge.set({
+              ...now,
+              mrs: [
+                mr(second, {
+                  comments: [
+                    { id: 669, author: "ann", at: "2026-12-02T12:16:46Z", body: "Pushed a fix." },
+                  ],
+                }),
+                mr(first, { iid: "8" }),
+              ],
+              ancestry: { [second]: [first] },
+            });
+            yield* until(
+              () => notesOf(forge),
+              (notes) => notes.length === 2,
+            );
+            yield* Effect.sleep("20 minutes");
+
+            const journal = yield* readWatchJournal(host.dir());
+            const woken = Arr.filter(
+              journal,
+              (event): event is Extract<WatchEvent, { _tag: "woke" }> =>
+                event._tag === "woke" && event.run === runId,
+            );
+            expect(Arr.map(woken, (event) => event.head)).toEqual([second]);
+            const wokeAt = journal.indexOf(woken[0]!);
+            const round = Option.getOrThrow(
+              Arr.findLast(
+                journal.slice(0, wokeAt),
+                (event) =>
+                  event._tag === "poll" && event.mr === `${PROJECT}!7` && event.head === second,
+              ),
+            ).at;
+            const slow = Arr.findFirstIndex(
+              journal,
+              (event) => event._tag === "poll" && event.mr === `${PROJECT}!8` && event.at === round,
+            );
+            expect(Option.getOrThrow(slow)).toBeGreaterThan(wokeAt);
+            expect(watchMarks(journal)).toEqual([
+              "started follow-1",
+              "completed follow-1",
+              "started follow-2",
+              "completed follow-2",
+            ]);
+            expect(signatures(yield* notesOf(forge))).toEqual([
+              `<!-- collie:${runId} round 1 at ${first} by mk -->`,
+              `<!-- collie:${runId} round 2 at ${second} by mk -->`,
+            ]);
+            expect(yield* host.agentStarts).toHaveLength(2);
+          }),
+        );
+      }),
+    ));
 };

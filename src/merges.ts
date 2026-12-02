@@ -1,7 +1,7 @@
 import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import * as Struct from "effect/Struct";
-import { DateTime, Effect, FileSystem, Option } from "effect";
+import { Clock, DateTime, Effect, FileSystem, Option, Order } from "effect";
 import type { Path } from "effect";
 import { MergeRequests } from "./merge-requests";
 import type { MergeRequestsApi, MrEntry } from "./merge-requests";
@@ -121,6 +121,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   event?: (event: WatchEvent) => Effect.Effect<void, never, FileSystem.FileSystem | Path.Path>;
   nudged?: Set<string>;
   revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
+  judged?: (id: string) => Effect.Effect<void>;
 }) {
   const event: (
     event: WatchEvent,
@@ -237,7 +238,12 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       settles: false,
     });
   }
-  for (const { mr, abandoned, runs, owner, settles, visible } of watched) {
+  const watchedFirst = Arr.sortWith(
+    watched,
+    (one) => (demandByMr.has(mrId(one.mr) ?? "") ? 0 : 1),
+    Order.Number,
+  );
+  for (const { mr, abandoned, runs, owner, settles, visible } of watchedFirst) {
     const label = mrLabel(mr);
     if (mrRefOf(mr) === null) {
       continue;
@@ -280,7 +286,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       // WARNING: counted here, not from the host's total, so a concurrent read is not this poll's.
       const spent: Asked = { attempts: 0, limited: 0 };
       const answered = yield* forgeAnswer(`mr:${id}`, at, opts.run, (panel) =>
-        opts.panels.set(id, { at: opts.now, panel }),
+        Effect.map(Clock.currentTimeMillis, (read) => opts.panels.set(id, { at: read, panel })),
       ).pipe(Effect.provideService(Asking, spent));
       const now = DateTime.formatIso(DateTime.makeUnsafe(opts.now));
       const read = opts.panels.get(id)?.panel;
@@ -297,6 +303,9 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
         head: read?._tag === "Details" ? (read.head ?? null) : null,
       };
       yield* event(refused === null ? poll : { ...poll, reason: refused });
+      if (demanded && opts.judged !== undefined) {
+        yield* opts.judged(id);
+      }
       if (answered === null) {
         const known = forge.get(id);
         forge.set(id, { ...(known ?? { checks: { state: "unknown" }, head: null }), asked: now });
@@ -608,7 +617,7 @@ const forgeAnswer = Effect.fn("Merges.forgeAnswer")(function* <R>(
   mr: string,
   cwd: string,
   run: Runner<R>,
-  remember: (panel: MrPanel) => void,
+  remember: (panel: MrPanel) => Effect.Effect<unknown>,
 ) {
   const ref = mrRefOf(mr);
   if (ref === null) {
@@ -616,7 +625,7 @@ const forgeAnswer = Effect.fn("Merges.forgeAnswer")(function* <R>(
   }
   const forge = forgeOf(ref);
   const panel = yield* forge.details(ref, cwd, run);
-  remember(panel);
+  yield* remember(panel);
   if (panel._tag !== "Details") {
     return null;
   }
