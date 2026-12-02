@@ -337,6 +337,42 @@ test("a publish's nudge waits for the card that shows its merge request, then ha
     }),
   ));
 
+test("a publish that lands while a round reads its merge request keeps its nudge for the next round", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const { stateDir, run, board } = yield* seeded();
+      const now = epochMs("2026-09-17T10:00:00Z");
+      const [card] = yield* board({ now });
+      const nudged = new Map([[MR, now]]);
+      const runner = gitlab("open");
+      const read = latest.get("gitlab")!;
+      latest.set("gitlab", {
+        ...read,
+        fetch: (input, init) =>
+          read.fetch(input, init).then((answered) => {
+            nudged.set(MR, now + 1000);
+            return answered;
+          }),
+      });
+      yield* settleMerges({
+        stateDir,
+        cwd: stateDir,
+        runs: [run],
+        views: [card!],
+        run: runner,
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: now + 1000,
+        checked: new Map(),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        nudged,
+      });
+      expect([...nudged]).toEqual([[MR, now + 1000]]);
+    }),
+  ));
+
 test("the merge watch's round holds no archived Task's merge request", () =>
   runWithForge(
     Effect.gen(function* () {

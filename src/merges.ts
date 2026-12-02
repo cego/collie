@@ -136,7 +136,6 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   const nudged = new Set(
     Arr.flatMap([...(opts.nudged?.keys() ?? [])], (one) => [one, mrId(one) ?? one]),
   );
-  const matched = new Set<string>();
   for (const view of opts.views) {
     const adopted = yield* fromBranches(view, opts);
     const found = view.mr === null ? adopted[0] : undefined;
@@ -248,9 +247,11 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   const readNow = new Set<string>();
   for (const { mr, abandoned, runs, owner, settles, visible, at, id } of resolved) {
     const label = mrLabel(mr);
-    if (nudged.has(mr) || nudged.has(id)) {
-      matched.add(mr);
-      matched.add(id);
+    // WARNING: acknowledged before its read, so a publish that lands during the read keeps its nudge.
+    for (const url of opts.nudged?.keys() ?? []) {
+      if (url === mr || url === id || mrId(url) === id) {
+        opts.nudged?.delete(url);
+      }
     }
     const demanded = opts.demand?.has(id) ?? false;
     if (abandoned && !demanded) {
@@ -367,7 +368,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   }
   // WARNING: a nudge waits for the card that shows its merge request, but not past a visible card's own sync.
   for (const [url, since] of opts.nudged ?? []) {
-    if (matched.has(url) || matched.has(mrId(url) ?? url) || since + MERGE_SYNC_MS <= opts.now) {
+    if (since + MERGE_SYNC_MS <= opts.now) {
       opts.nudged?.delete(url);
     }
   }
