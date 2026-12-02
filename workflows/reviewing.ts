@@ -8,6 +8,8 @@ import {
   ReviewScope,
   Run,
   SynthesisSchema,
+  PublicSynthesisSchema,
+  COLLIE_REPOSITORY,
   WorkflowError,
   agentWork,
   contentOf,
@@ -334,6 +336,10 @@ export const reviewPass = (ask: ReviewAsk) =>
       }).pipe(Effect.orDie),
     });
     const input = told({ ...ask, base: scope?.target ?? ask.base }, { dir, id });
+    const synthesized =
+      targetKind(ask.target) === "mr" && parseMrTarget(ask.target)?.project !== COLLIE_REPOSITORY
+        ? PublicSynthesisSchema
+        : SynthesisSchema;
     const recordReview = (review: SynthesisReport) =>
       Activity.make({
         name: `${synthesis}.record`,
@@ -350,7 +356,7 @@ export const reviewPass = (ask: ReviewAsk) =>
         seat: only.seat,
         instructions: REVIEW,
         input: { ...input, checks, criteria: ask.criteria ?? "" },
-        output: SynthesisSchema,
+        output: synthesized,
       });
       return yield* record(alone);
     }
@@ -382,7 +388,7 @@ export const reviewPass = (ask: ReviewAsk) =>
             "\n",
           ),
         },
-        output: SynthesisSchema,
+        output: synthesized,
       }),
     );
     return yield* record(reconciled);

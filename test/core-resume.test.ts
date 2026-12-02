@@ -1393,3 +1393,67 @@ test("an agent ended while core's recovery is starting it again stays ended", ()
       expect(Arr.map(left, (one) => one.terminalId)).not.toContain(recovered);
     }),
   ));
+
+test("an agent that exits at once on each start after core lost it is started again 3 times, then its Run parks relaunch-refused, and a resume starts it again", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      yield* rig.queueOutputs([null]);
+      const host: AgentHost = { ...hostOf(), quickExitMs: 600_000 };
+      const { runId, agent } = yield* hosted(
+        Effect.gen(function* () {
+          const runId = yield* started("pi", "r1");
+          const agent = agentName(runId, "pi", null, 1);
+          yield* idleAfterItsStep(agent);
+          return { runId, agent };
+        }),
+        host,
+      );
+      yield* core.lose;
+      const before = coreCalls(yield* rig.calls()).length;
+      const starts = () =>
+        Effect.flatMap(rig.calls(), (calls) => launchesSince(calls, before)).pipe(
+          Effect.map((launches) => Arr.filter(launches, (one) => one.name === agent).length),
+        );
+      const cause = () =>
+        hostRecords(
+          dir(),
+          RunRecords.use((records) => records.control(PARK_CAUSE, runId)),
+        ).pipe(Effect.orElseSucceed(() => null));
+      const exited: Array<string> = [];
+      const exitAtOnce = Effect.gen(function* () {
+        const listed = yield* until(
+          () => new Herdr(env()).agentList(),
+          (agents) =>
+            Arr.some(agents, (one) => one.name === agent && !exited.includes(one.terminalId ?? "")),
+        );
+        const terminal = Option.getOrThrow(
+          Arr.findFirst(
+            listed,
+            (one) => one.name === agent && !exited.includes(one.terminalId ?? ""),
+          ).pipe(Option.flatMap((one) => Option.fromNullishOr(one.terminalId))),
+        );
+        exited.push(terminal);
+        yield* core.exit(terminal, 1);
+      });
+      const outcome = yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          for (let start = 0; start < 3; start++) {
+            yield* exitAtOnce;
+          }
+          const parked = yield* until(cause, (now) => now === "relaunch-refused");
+          yield* until(
+            () => registry.view(runId),
+            (view) => view?.status.status === "suspended",
+          );
+          const relaunched = yield* starts();
+          yield* registry.resume(runId);
+          const resumed = yield* until(starts, (now) => now > relaunched);
+          return { parked, relaunched, resumed };
+        }),
+        host,
+      );
+      expect(outcome).toEqual({ parked: "relaunch-refused", relaunched: 3, resumed: 4 });
+    }),
+  ));

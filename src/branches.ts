@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
+import { Context, Effect, Layer, Option, Queue, Result, Schema, Stream, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { readFinalCard } from "./cards";
@@ -36,6 +36,7 @@ export interface BranchesApi {
   readonly put: (rows: ReadonlyMap<string, Branch>) => Effect.Effect<void>;
   readonly want: (run: BranchRun) => Effect.Effect<void>;
   readonly wanted: Effect.Effect<ReadonlyArray<BranchRun>>;
+  readonly wants: Stream.Stream<void>;
 }
 
 export class Branches extends Context.Service<Branches, BranchesApi>()("collie/Branches") {}
@@ -63,9 +64,15 @@ export const branchesLayer = Layer.effect(Branches)(
       Effect.orDie,
     );
     let asked = new Map<string, BranchRun>();
+    const wants = yield* Queue.sliding<void>(1);
     return {
       all,
-      want: (run) => Effect.sync(() => void asked.set(branchKey(run.cwd, run.branch), run)),
+      want: (run) =>
+        Effect.sync(() => {
+          asked.set(branchKey(run.cwd, run.branch), run);
+          Queue.offerUnsafe(wants, undefined);
+        }),
+      wants: Stream.fromQueue(wants),
       wanted: Effect.sync(() => {
         const taken = [...asked.values()];
         asked = new Map();

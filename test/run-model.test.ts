@@ -139,6 +139,112 @@ test("a Task written moves the Revision of its Runs, and no other Run's", () =>
     }),
   ));
 
+test("a Run the model no longer observes keeps none of its reads", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const log = `${dir}/runs/r1/log`;
+      yield* fs.makeDirectory(`${dir}/runs/r1`, { recursive: true });
+      yield* fs.writeFileString(log, "one\n");
+      yield* model.observe([runFacts({ id: "r1", task: "t1", dir: `${dir}/runs/r1` })]);
+      expect(yield* model.reading.readFileString(log)).toBe("one\n");
+      yield* fs.writeFileString(log, "two\n");
+      expect(yield* model.reading.readFileString(log)).toBe("one\n");
+
+      yield* model.observe([]);
+
+      expect(yield* model.reading.readFileString(log)).toBe("two\n");
+    }),
+  ));
+
+test("a Run outside the observed Live set is read from disk and noted nowhere", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const log = `${dir}/runs/r2/log`;
+      yield* fs.makeDirectory(`${dir}/runs/r2`, { recursive: true });
+      yield* fs.writeFileString(log, "one\n");
+      yield* model.observe([runFacts({ id: "r1", task: "t1", dir: `${dir}/runs/r1` })]);
+
+      expect(yield* model.reading.readFileString(log)).toBe("one\n");
+      yield* fs.writeFileString(log, "two\n");
+      expect(yield* model.reading.readFileString(log)).toBe("two\n");
+      yield* model.note([runFacts({ id: "r2", task: "t2", dir: `${dir}/runs/r2` })]);
+      expect(model.indexes().byTask.has("t2")).toBe(false);
+    }),
+  ));
+
+test("a record of a Run the model does not hold moves no revision when it changes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["r1"]));
+      const before = model.revision("r2");
+
+      model.stampRecord("r2-record", "r2", [], "one");
+      model.stampRecord("r2-record", "r2", [], "two");
+
+      expect(model.revision("r2")).toEqual(before);
+    }),
+  ));
+
+test("a Step finish of a Run outside the Live set is stamped anew once the Run is back", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["r1"]));
+      model.finishedAt("r1", "build", 5);
+      model.finishedAt("r2", "build", 6);
+
+      model.hold(new Set());
+      model.hold(new Set(["r1", "r2"]));
+
+      expect(model.finishedAt("r1", "build", 20)).toBe(20);
+      expect(model.finishedAt("r2", "build", 21)).toBe(21);
+    }),
+  ));
+
+test("a Task card whose Runs all left the Live set is kept by no stamp", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const view = card();
+      model.hold(new Set(["a", "b"]));
+      const [first] = model.stamp([view]);
+
+      model.hold(new Set(["c"]));
+
+      expect(model.stamp([view])[0]).not.toBe(first);
+    }),
+  ));
+
+test("a plan rendered for a Run that left the Live set mid-render is kept nowhere", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["r1"]));
+      const rendering = model.plansOf("r1");
+
+      model.hold(new Set());
+      rendering?.set("r1:1", { stamps: "s", plan: null });
+      model.hold(new Set(["r1"]));
+
+      expect(model.plansOf("r1")?.get("r1:1")).toBeUndefined();
+    }),
+  ));
+
 test("files the model keeps as missing read as missing, and keep no Error alive", () =>
   runEffect(
     Effect.gen(function* () {

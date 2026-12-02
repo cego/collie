@@ -400,8 +400,9 @@ const verdict =
   collecting. Only a stop logged once core was handed the carry-on attempt it took, even before core answers, parks the Run as `output-absent`, quoting the
   harness; a carry-on that cannot be delivered parks it at once. A turn that ended on such a
   stop gets no Output reminder once the stop is logged, including while its carry-on waits to
-  be sent; a stop the harness logs more than three polls after core shows the turn idle can
-  come after one reminder, and still gets its carry-on. The park clears
+  be sent. Collie waits for the harness to log the turn's end before it reminds; a stop
+  logged after that, or more than three polls after core shows the turn idle when the harness
+  logs no end, can come after one reminder, and still gets its carry-on. The park clears
   by itself when the agent starts a new turn, which core shows as `working` on a turn past
   the one that stopped, and a further stop parks it again. A restart sends no second carry-on for the
   same collection, however the harness's log has changed since.
@@ -1692,7 +1693,9 @@ for a Run whose `Place.features` say `before_review`.
 write. Hand one to `agentWork` and what comes back is its own type — the same contract the
 shipped steps are held to, not a copy of it.
 
-`SynthesisSchema` accepts an optional `public_summary` for the MR's audience. A finding's
+`PublicSynthesisSchema` is `SynthesisSchema` that refuses, at submit, public text a merge
+request note would refuse, so the reviewer rewords it while it can; the shipped review uses
+it for a merge request outside `COLLIE_REPOSITORY`. `SynthesisSchema` accepts an optional `public_summary` for the MR's audience. A finding's
 optional `internal: true` marks a concern about Collie's own process. `renderReview`
 retains the complete review and fixed history for `review.md`; `renderPublicReview` uses
 the public summary and non-internal live findings, in severity order. With no public findings, it says there is

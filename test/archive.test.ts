@@ -244,6 +244,41 @@ test("a steer delivered to an archived Task's agent makes it Live, and its card 
     ),
   ));
 
+test("a steer delivered to an archived Task's agent puts its Runs back in the Store's Live set", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const { dir } = yield* scratch();
+        const store = yield* Store;
+        yield* store.admit(admission({}));
+        yield* archivedTask(dir);
+        const liveRuns = Effect.map(
+          store.runs,
+          Arr.map((row) => row.run),
+        );
+        expect(yield* liveRuns).toEqual([]);
+
+        yield* appendLine({
+          id: "d-1",
+          at: "2026-09-15T11:00:00.000Z",
+          run: "r1",
+          incarnation: "term-1",
+          agent: "builder",
+          causal_key: "k-r1",
+          request_id: "q",
+          cause: { kind: "steer" as const, ref: "s" },
+          mode: "boundary" as const,
+          text_hash: "h",
+          intent_version: 1,
+          attempt: 1,
+          state: "acknowledged",
+        });
+
+        expect(yield* liveRuns).toEqual(["r1"]);
+      }),
+    ),
+  ));
+
 test("a Run admitted into a Task while a pass reads keeps it Live, though that pass found it folded", () =>
   runEffect(
     inStore(

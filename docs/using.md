@@ -723,7 +723,9 @@ once its three tries are spent it needs you without a Heal too, since a Heal lau
 agent through core. A step prompt core kept refusing because its agent's terminal was still
 starting, past ten minutes of retries, reads `Parked: agent-not-ready · Collie rechecks`: it
 resumes once core lists its agents, sends the same prompt once more, and needs you without a
-Heal after three tries. Recheck parks stay quiet while Collie checks their facts and resumes
+Heal after three tries. An agent core lost that exits within seconds each time Collie starts it
+again is started at most three times; then its Run reads `Parked: relaunch-refused · needs you`,
+naming the agent, and `collie run resume` starts it once more. Recheck parks stay quiet while Collie checks their facts and resumes
 those whose cause clears. After three automatic tries for the same cause, another park
 needs you and lists the tries. Before a park tells you it needs you, the host first starts
 one **Heal**, a Run of the [`heal`](workflows.md#heal) workflow whose agent may only message
@@ -807,8 +809,10 @@ became of the work, is not work, so a month-old Task marked abandoned today goes
 behind `older…`.
 Only landed work goes behind `older…`: a Task that still owes a merge request stays on the
 board however old it is. Going behind it archives the Task, once: the host does not work its
-card out again until a steer to one of its agents, a resume, a Follow-up, a new Run on its
-branch or merge request, or its merge request reopening puts it back on the board.
+card out again until a steer to one of its agents, a resume, a Follow-up, or a new Run on its
+branch or merge request puts it back on the board. The forge is not polled about an archived
+Task's merge request; when you open its detail and the read finds it reopened, the Task is
+back on the board.
 An **Unseen** card — a Run that ended by itself with a report and nothing to land, which
 nobody has opened since — is drawn above that line, marked `● unseen`, and still counted in
 it, however old: it does not go behind `older…` until it is seen. Its sentence states how the Run ended and then quotes the report as the Run's own:
@@ -4443,8 +4447,7 @@ See [Authoring](authoring.md#skills) for how a workflow refers to one, and
 
 Open **Artefacts** in Desktop's navigation to search across retained Runs and Machines,
 including earlier Runs absent from today's board. Filter by Run, kind, role, or unseen
-revision. Coverage shows historical indexing progress and Machines that could not be
-searched. Select **Open** to inspect a result on its owning Run; **Back** returns to search.
+revision. Coverage shows Machines that could not be searched. Select **Open** to inspect a result on its owning Run; **Back** returns to search.
 See [Finding material across Runs and Machines](artefacts.md#finding-material-across-runs-and-machines)
 for stale results, owner qualification, and CLI/chat routes.
 

@@ -53,6 +53,25 @@ export const ownerOf = (env: Readonly<Record<string, string>>, own: AgentMark) =
         [OWNER_AGENT]: own.agent,
       };
 
+// WARNING: the host for an agent's own state directory serves every Run, so it must not carry that agent's marks; a nested host for another directory keeps them.
+export const withoutOwnMarks = (
+  env: Readonly<Record<string, string | undefined>>,
+  dirs: ReadonlyArray<string>,
+) => {
+  const marked = env[OWNER_STATE_DIR] || env.COLLIE_STATE_DIR;
+  if (!marked || !Arr.contains(dirs, marked)) {
+    return env;
+  }
+  const { COLLIE_RUN: _run, COLLIE_AGENT: _agent, ...rest } = env;
+  const {
+    [OWNER_STATE_DIR]: _dir,
+    [OWNER_RUN]: _ownerRun,
+    [OWNER_AGENT]: _ownerAgent,
+    ...kept
+  } = rest;
+  return kept;
+};
+
 const markOf = (
   bound: Readonly<Record<string, string>>,
   names: readonly [string, string, string],

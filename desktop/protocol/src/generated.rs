@@ -350,6 +350,8 @@ pub enum Cause {
     ProductionAbsent,
     #[serde(rename = "agent-not-ready")]
     AgentNotReady,
+    #[serde(rename = "relaunch-refused")]
+    RelaunchRefused,
     #[serde(rename = "unknown")]
     Unknown,
 }
