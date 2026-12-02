@@ -131,7 +131,7 @@ test("a fan-out card invokes Release on its Change, and the card keeps its Offer
             ),
         );
         expect(projection(after!)).toEqual(projection(going!));
-        const rows = yield* client.runs({ task: null });
+        const rows = yield* client.runs({ _tag: "live" });
         expect(
           Arr.map(
             Arr.filter(rows, (row) => row.workflow === "ships"),

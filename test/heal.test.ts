@@ -64,7 +64,7 @@ const started = (world: World, id: string, inputs: Record<string, string>, extra
 type Client = Effect.Success<ReturnType<typeof started>>["client"];
 
 const healsOf = (client: Client, runId: string) =>
-  client.runs({ task: null }).pipe(
+  client.runs({ _tag: "live" }).pipe(
     Effect.map((views) => Arr.filter(views, (view) => view.heals === runId)),
     Effect.orDie,
   );
@@ -536,7 +536,7 @@ test("a park whose Run is held, stopped or waiting on a Decision needs you at on
             (told) => told.includes("needs-you:parked:unknown"),
           );
         }
-        const listed = yield* held!.client.runs({ task: null }).pipe(Effect.orDie);
+        const listed = yield* held!.client.runs({ _tag: "live" }).pipe(Effect.orDie);
         expect(Arr.filter(listed, (view) => view.heals !== undefined)).toEqual([]);
       }),
     ["parks-on-cue.workflow.ts", "mender.workflow.ts"],
@@ -733,7 +733,7 @@ test("a park only a person can act on, or one raised while recovery.heal is off,
           (yield* collie(world, ["settings", "set", "recovery.heal", "false"])).envelope.ok,
         ).toBe(true);
         const { client } = yield* passed("unknown", "recovery.heal is off");
-        const listed = yield* client.runs({ task: null }).pipe(Effect.orDie);
+        const listed = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
         expect(Arr.filter(listed, (view) => view.heals !== undefined)).toEqual([]);
       }),
     ["parks-on-cue.workflow.ts", "mender.workflow.ts"],
@@ -758,7 +758,7 @@ test("one Heal runs at a time on a Machine: the next park waits until the first 
           );
         }
         const { client } = parked[0]!;
-        const allHeals = client.runs({ task: null }).pipe(
+        const allHeals = client.runs({ _tag: "live" }).pipe(
           Effect.map((views) => Arr.filter(views, (view) => view.heals !== undefined)),
           Effect.orDie,
         );

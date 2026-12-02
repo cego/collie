@@ -20,10 +20,10 @@ import {
 import { StoreWrites } from "./store-writes";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
-import { RUN_RECORDS_MIGRATION } from "./run-records";
+import { MERGE_REQUEST, RUN_RECORDS_MIGRATION } from "./run-records";
 import { archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
-import { RequestConflict, RunReport } from "./board-model";
+import { RequestConflict, RunReport, mrId } from "./board-model";
 import type { Solution } from "./board-model";
 import { nowIso } from "./time";
 import { Observed, WatchCursor, Woke } from "./mr-watch-model";
@@ -53,23 +53,6 @@ const Run = Schema.Struct({
 export type RunRow = typeof Run.Type;
 
 const RUN_FIELDS = Struct.keys(Run.fields);
-
-const nearOf = (rows: ReadonlyArray<RunRow>, run: string) => {
-  const self = Option.getOrUndefined(Arr.findFirst(rows, (row) => row.run === run));
-  const own = Arr.filter(rows, (row) =>
-    self?.task == null ? row === self : row.task === self.task,
-  );
-  const runs = new Set(Arr.map(own, (row) => row.run));
-  const parents = new Set(Arr.map(own, (row) => row.parent));
-  return Arr.filter(
-    rows,
-    (row) =>
-      runs.has(row.run) ||
-      parents.has(row.run) ||
-      (row.parent !== null && runs.has(row.parent)) ||
-      /requestedby/i.test(row.placing ?? ""),
-  );
-};
 
 const byAdmission = Order.mapInput(
   Order.Tuple([Order.String, Order.String]),
@@ -260,7 +243,23 @@ export interface StoreApi {
   readonly releaseClaim: (row: RunRow) => Effect.Effect<void>;
   readonly requestedEnding: (suffix: string) => Effect.Effect<RunRow | null>;
   readonly runs: Effect.Effect<ReadonlyArray<RunRow>>;
-  readonly near: (run: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly related: (
+    run: string,
+    also: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly inTask: (task: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly children: (parent: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly descendants: (run: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly ofRuns: (runs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly live: Effect.Effect<ReadonlyArray<RunRow>>;
+  // WARNING: newest first, strictly before `after`, so a page's last row is the next page's key.
+  readonly history: (
+    after: { readonly admitted: string; readonly run: string } | null,
+    limit: number,
+  ) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly onBranch: (branches: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly onMergeRequest: (mr: string) => Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly noteMergeRequest: (run: string, mr: string) => Effect.Effect<void>;
   readonly watching: <A, E>(read: Effect.Effect<A, E>) => Stream.Stream<A, E>;
   readonly changes: Stream.Stream<ReadonlyArray<RunRow>>;
   readonly announce: Effect.Effect<void>;
@@ -284,6 +283,10 @@ export class Store extends Context.Service<Store, StoreApi>()("collie/Store") {}
 export const storeLayer = (stateDir?: string) => Layer.effect(Store)(makeStore(stateDir));
 
 export const RUNS = ["collie/runs"];
+
+const REQUESTER =
+  "CASE WHEN json_valid(placing) THEN json_extract(placing, '$.requestedBy.run') END";
+const BRANCH = "CASE WHEN json_valid(checkout) THEN json_extract(checkout, '$.branch') END";
 
 const field = (name: string) =>
   `CASE WHEN json_valid(line) THEN json_extract(line, '$.${name}') END`;
@@ -575,6 +578,45 @@ const migrations = (imports: {
     `;
   }),
   "33_archive": archiveMigration,
+  // WARNING: a rollback keeps these, so each is made only where it is missing.
+  "34_run_relations": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_runs_task ON collie_runs (task, admitted, run)`;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_runs_parent ON collie_runs (parent, admitted, run)`;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_runs_admitted ON collie_runs (admitted, run)`;
+    yield* sql.unsafe(
+      `CREATE INDEX IF NOT EXISTS collie_runs_requester ON collie_runs ((${REQUESTER}), admitted, run)`,
+    );
+    yield* sql.unsafe(
+      `CREATE INDEX IF NOT EXISTS collie_runs_branch ON collie_runs ((${BRANCH}), admitted, run)`,
+    );
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_run_mrs (
+        mr TEXT NOT NULL,
+        run TEXT NOT NULL,
+        PRIMARY KEY (mr, run)
+      ) WITHOUT ROWID
+    `;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_run_mrs_run ON collie_run_mrs (run)`;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_run_mrs_forgotten AFTER DELETE ON collie_runs
+      BEGIN DELETE FROM collie_run_mrs WHERE run = old.run; END
+    `;
+    const opened = yield* sql<{ readonly run: string; readonly said: string }>`
+      SELECT run, data AS said FROM collie_run_facts WHERE name = ${MERGE_REQUEST}
+    `;
+    // WARNING: a module's diff-target field is not known here, so an older Run is matched by any input that is wholly a merge request.
+    const given = yield* sql<{ readonly run: string; readonly said: string }>`
+      SELECT runs.run, inputs.value AS said FROM collie_runs runs, json_each(runs.input) inputs
+      WHERE json_valid(runs.input) AND inputs.type = 'text'
+    `;
+    for (const { run, said } of [...opened, ...given]) {
+      const mr = mrId(said);
+      if (mr !== null) {
+        yield* sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run) VALUES (${mr}, ${run})`;
+      }
+    }
+  }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -761,6 +803,12 @@ function makeStore(stateDir: string | undefined) {
       Result: Run,
       execute: () => sql`SELECT ${columns} FROM collie_runs ORDER BY admitted, run`,
     });
+
+    const decodeRuns = Schema.decodeUnknownEffect(Schema.Array(Run));
+    const selected = <E>(rows: Effect.Effect<ReadonlyArray<unknown>, E>) =>
+      rows.pipe(Effect.flatMap(decodeRuns), Effect.orDie);
+    const requester = sql.literal(REQUESTER);
+    const branch = sql.literal(BRANCH);
 
     const unaccepted = SqlSchema.findAll({
       Request: Schema.Void,
@@ -1238,7 +1286,79 @@ function makeStore(stateDir: string | undefined) {
           sql`UPDATE collie_runs SET report = ${encodeReport(report)} WHERE run = ${run}`,
         ).pipe(Effect.asVoid, Effect.orDie),
       runs: all,
-      near: (run: string) => Effect.map(all, (rows) => nearOf(rows, run)),
+      related: (run, also) =>
+        selected(sql`
+          WITH own AS MATERIALIZED (
+            SELECT run, parent FROM collie_runs
+            WHERE task = (SELECT task FROM collie_runs WHERE run = ${run})
+            UNION ALL
+            SELECT run, parent FROM collie_runs WHERE run = ${run} AND task IS NULL
+          ), connected AS MATERIALIZED (
+            SELECT run FROM own
+            UNION SELECT parent FROM own WHERE parent IS NOT NULL
+            UNION SELECT child.run FROM own CROSS JOIN collie_runs child ON child.parent = own.run
+            UNION SELECT asked.run FROM own CROSS JOIN collie_runs asked ON ${requester} = own.run
+          )
+          SELECT ${columns} FROM collie_runs
+          WHERE run IN (SELECT run FROM connected UNION SELECT run FROM collie_runs WHERE run IN ${sql.in(also.length === 0 ? [""] : also)})
+            AND EXISTS (SELECT 1 FROM own)
+          ORDER BY CASE WHEN run IN (SELECT run FROM connected) THEN 0 ELSE 1 END, admitted, run
+        `),
+      inTask: (task) =>
+        selected(
+          sql`SELECT ${columns} FROM collie_runs WHERE task = ${task} ORDER BY admitted, run`,
+        ),
+      children: (parent) =>
+        selected(
+          sql`SELECT ${columns} FROM collie_runs WHERE parent = ${parent} ORDER BY admitted, run`,
+        ),
+      descendants: (run) =>
+        selected(sql`
+          WITH RECURSIVE below(run) AS (
+            SELECT run FROM collie_runs WHERE parent = ${run}
+            UNION SELECT child.run FROM collie_runs AS child JOIN below ON child.parent = below.run
+          )
+          SELECT ${columns} FROM collie_runs WHERE run IN (SELECT run FROM below) ORDER BY admitted, run
+        `),
+      ofRuns: (runs) =>
+        runs.length === 0
+          ? Effect.succeed([])
+          : selected(
+              sql`SELECT ${columns} FROM collie_runs WHERE run IN ${sql.in(runs)} ORDER BY admitted, run`,
+            ),
+      live: selected(sql`
+        SELECT ${columns} FROM collie_runs runs
+        WHERE NOT EXISTS (
+          SELECT 1 FROM collie_archive archive
+          WHERE archive.task = COALESCE(runs.task, runs.run) AND archive.archived_at IS NOT NULL
+        )
+        ORDER BY admitted, run
+      `),
+      history: (after, limit) =>
+        selected(
+          after === null
+            ? sql`SELECT ${columns} FROM collie_runs ORDER BY admitted DESC, run DESC LIMIT ${limit}`
+            : sql`
+                SELECT ${columns} FROM collie_runs WHERE (admitted, run) < (${after.admitted}, ${after.run})
+                ORDER BY admitted DESC, run DESC LIMIT ${limit}
+              `,
+        ),
+      onBranch: (branches) =>
+        branches.length === 0
+          ? Effect.succeed([])
+          : selected(
+              sql`SELECT ${columns} FROM collie_runs WHERE ${branch} IN ${sql.in(branches)} ORDER BY admitted, run`,
+            ),
+      onMergeRequest: (mr) =>
+        selected(sql`
+          SELECT ${columns} FROM collie_runs
+          WHERE run IN (SELECT run FROM collie_run_mrs WHERE mr = ${mr}) ORDER BY admitted, run
+        `),
+      noteMergeRequest: (run, mr) =>
+        sql`INSERT OR IGNORE INTO collie_run_mrs (mr, run) VALUES (${mr}, ${run})`.pipe(
+          Effect.asVoid,
+          Effect.orDie,
+        ),
       run: (run: string) =>
         byRun(run).pipe(
           Effect.map((rows) => rows[0] ?? null),

@@ -190,14 +190,18 @@ JSON includes `machines`, naming any peer that was away. A selected Task narrows
 to that Task; peer Runs stay visible. `--machine` lists only that Machine. See
 [Tasks](#tasks).
 
-It answers one bounded page: the 50 newest Runs, each as a summary. A summary is the
+It answers one bounded page: the 50 newest Runs of Live Tasks, each as a summary. A Task
+folded into History is left out unless the listing asks for History. A summary is the
 board's facts about the Run: `runId`, `machine`, `workflow`, `task`, `state`, `created`,
 `updated` (when its card last changed), `park` (the park cause, or null), `blocker` (the
 question it asks, or why it is parked or failed), `agent` (its agent on the board),
 `branch`, `head`, and `next` (what it waits for next: an answer, CI, a timer). The flags:
 
+- `--all`: History too. The host reads Runs newest first by when each was admitted, a
+  page at a time, so a Run admitted while you page does not move the next page.
 - `--status <state>`, repeatable: `live`, `parked`, `needs-you`, `succeeded`, `failed` or
-  `stopped`.
+  `stopped`. A finished state (`succeeded`, `failed` or `stopped`) reads History, as
+  `--all` does.
 - `--limit <n>`: at most this many Runs; 50 by default.
 - `--fields summary|full`: `full` gives each Run's whole view, as `run show` reads it.
 - `--after <next>`: the page after the one that gave `next`, under the same filters. It
@@ -205,17 +209,18 @@ question it asks, or why it is parked or failed), `agent` (its agent on the boar
 - `--since <cursor>`: only the Runs changed after the answer that gave `cursor`.
 
 Every answer carries `complete` (true only when nothing was left out and no Machine was
-away), `omitted` (how many matching Runs it left out), `next` (the token for `--after`, or
+away), `omitted` (how many matching Runs it left out; a page read from History is not
+counted, so there `omitted` is 1 while another page follows), `next` (the token for `--after`, or
 null on the last page) and `cursor` (the token for a later `--since`). A `cursor` given to
 `--after`, or a `next` given to `--since`, is refused with `invalid_input` naming the right
 flag. Each token carries its host's start, so one given before that host started again is
 refused with `stale_cursor`: list again from the first page or a fresh `cursor`. The text
 output ends with how many were left out and the command that continues.
 
-The whole listing of every Run, as `run list` gave it before it was bounded, is
-`collie --json run list --fields full`: `full` with no `--limit` returns every Run. Chat
-lists the same page with `collie_run` and `"list": true`, taking the same filters as
-`status`, `limit`, `fields`, `after` and `since`.
+No call answers every Run at once: `--fields full` is bounded by `--limit` like a summary,
+so read History by following `next` with `--all`. Chat lists the same page with
+`collie_run` and `"list": true`, taking the same filters as `all`, `status`, `limit`,
+`fields`, `after` and `since`.
 
 ## Discover what is available
 

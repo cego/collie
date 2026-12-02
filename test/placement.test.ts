@@ -141,6 +141,26 @@ const lockingWatched = Layer.effect(Tasks)(
   }),
 );
 
+const storeReads: Array<string> = [];
+const readsWatched = Layer.effect(Store)(
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const read =
+      (seam: string) =>
+      <R extends { readonly run: string }, E>(rows: Effect.Effect<ReadonlyArray<R>, E>) =>
+        Effect.tap(rows, (found) =>
+          Effect.sync(() => storeReads.push(...Arr.map(found, (row) => `${seam}:${row.run}`))),
+        );
+    const watched: typeof store = {
+      ...store,
+      runs: read("every")(store.runs),
+      onBranch: (branches) => read("branch")(store.onBranch(branches)),
+      onMergeRequest: (mr) => read("mr")(store.onMergeRequest(mr)),
+    };
+    return watched;
+  }),
+);
+
 const hosted = <A, E>(
   run: Effect.Effect<
     A,
@@ -159,6 +179,7 @@ const hosted = <A, E>(
         userDir: rig.userDir,
       }).pipe(
         Layer.provideMerge(lockingWatched),
+        Layer.provideMerge(readsWatched),
         Layer.provideMerge(
           agentsLayer({
             ...hostOf(),
@@ -2582,6 +2603,20 @@ const builtByAChild = (
     return started.success.runId;
   });
 
+const elsewhere = (hello: Generation) =>
+  Effect.gen(function* () {
+    const started = yield* start(hello, {
+      request: "r-elsewhere",
+      text: { name: "you" },
+      taskLabel: "Project | Elsewhere",
+    });
+    if (started._tag === "Failure") {
+      return yield* Effect.die(started.failure);
+    }
+    yield* finished(started.success.runId);
+    return started.success.runId;
+  });
+
 const MR_URL = "https://gitlab.example.com/group/app/-/merge_requests/355";
 const MR_TARGET = "mr:gitlab.example.com/group/app!355";
 
@@ -2593,25 +2628,30 @@ test("a fresh start on the branch an open Task's child built joins that Task, wi
       const review = yield* hosted(
         Effect.gen(function* () {
           const registry = yield* Registry;
-          const [chains, , targeted] = yield* loaded(registry, [
+          const [chains, , targeted, hello] = yield* loaded(registry, [
             `${fixtures}/chains.workflow.ts`,
             `${fixtures}/builds.workflow.ts`,
             `${fixtures}/targeted.workflow.ts`,
+            `${fixtures}/hello.workflow.ts`,
           ]);
-          yield* builtByAChild(registry, chains!, task.id);
+          const other = yield* elsewhere(hello!);
+          const built = yield* builtByAChild(registry, chains!, task.id);
+          storeReads.length = 0;
           const started = yield* start(targeted!, {
             request: "r-review",
             text: { target: `branch:master...${LOGIN}/add-a-picker` },
             taskLabel: "Project | Review",
           });
+          const read = [...storeReads];
           if (started._tag === "Failure") {
             return yield* Effect.die(started.failure);
           }
-          return yield* finished(started.success.runId);
+          return { view: yield* finished(started.success.runId), read, other, built };
         }),
       );
 
-      expect(review).toMatchObject({ task: "task-1", parent: null });
+      expect(review.view).toMatchObject({ task: "task-1", parent: null });
+      expect(review.read).toEqual([`branch:${review.built}.build`]);
     }).pipe(Effect.provide(recordsAt(dir()))),
   ));
 
@@ -2622,25 +2662,38 @@ test("a fresh start on the merge request an open Task's child opened joins that 
       const release = yield* hosted(
         Effect.gen(function* () {
           const registry = yield* Registry;
-          const [chains, , targeted] = yield* loaded(registry, [
+          const [chains, , targeted, hello] = yield* loaded(registry, [
             `${fixtures}/chains-and-opens.workflow.ts`,
             `${fixtures}/opens.workflow.ts`,
             `${fixtures}/targeted.workflow.ts`,
+            `${fixtures}/hello.workflow.ts`,
           ]);
-          yield* builtByAChild(registry, chains!, task.id, MR_URL);
+          yield* elsewhere(hello!);
+          const built = yield* builtByAChild(registry, chains!, task.id, MR_URL);
+          storeReads.length = 0;
           const started = yield* start(targeted!, {
             request: "r-release",
             text: { target: MR_TARGET },
             taskLabel: "Project | Release",
           });
+          const read = [...storeReads];
           if (started._tag === "Failure") {
             return yield* Effect.die(started.failure);
           }
-          return yield* finished(started.success.runId);
+          return {
+            view: yield* finished(started.success.runId),
+            read,
+            built,
+            placed: started.success.runId,
+          };
         }),
       );
 
-      expect(release).toMatchObject({ task: "task-1", parent: null });
+      expect(release.view).toMatchObject({ task: "task-1", parent: null });
+      expect(new Set(release.read)).toEqual(
+        new Set([`mr:${release.built}.build`, `mr:${release.placed}`]),
+      );
+      expect(release.read).toHaveLength(2);
     }).pipe(Effect.provide(recordsAt(dir()))),
   ));
 
@@ -2833,7 +2886,7 @@ test("the first start of this version archives a folded Task, and run show still
         INSERT INTO collie_cards (task, view, digest, due, at) VALUES (${task}, NULL, 'd', NULL, 1)
         ON CONFLICT (task) DO UPDATE SET view = NULL
       `;
-      yield* sql`DELETE FROM collie_migrations WHERE migration_id = 33`;
+      yield* sql`DELETE FROM collie_migrations WHERE migration_id >= 33`;
       yield* sql`DROP TABLE collie_archive`;
 
       yield* migrate(undefined);

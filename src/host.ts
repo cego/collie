@@ -58,7 +58,15 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import manifest from "../package.json";
 import { RunModel, runModelLayer } from "./run-model";
-import { RunPageAsked, RunSummary, pageOf, summaryOf } from "./run-list";
+import {
+  DEFAULT_LIMIT,
+  RunPageAsked,
+  RunSummary,
+  RunsAsked,
+  pageOf,
+  pagesHistory,
+  summaryOf,
+} from "./run-list";
 import { hostDatabase } from "./records";
 import { StoreWrites } from "./store-writes";
 import type * as SqlClient from "effect/sql/SqlClient";
@@ -613,10 +621,7 @@ export const HostRpcs = RpcGroup.make(
   Rpc.make("proposal", { payload: { id: Schema.String }, success: Schema.NullOr(RecordSchema) }),
   Rpc.make("registered", { success: Schema.Array(AgentEntrySchema) }),
   Rpc.make("launches", { payload: { run: Schema.String }, success: Schema.Array(Launched) }),
-  Rpc.make("runs", {
-    payload: { task: Schema.NullOr(Schema.String) },
-    success: Schema.Array(RunView),
-  }),
+  Rpc.make("runs", { payload: RunsAsked, success: Schema.Array(RunView) }),
   Rpc.make("runPage", { payload: RunPageAsked, success: RunPageAnswer }),
   Rpc.make("watch", {
     payload: { runId: Schema.String },
@@ -1117,9 +1122,10 @@ const handlers = (
         runOutputs: ({ runId }) => record(runId, outputsOf(dir, runId)),
         runChecks: ({ runId }) =>
           Effect.gen(function* () {
-            const views = yield* registry.views(null);
-            const runs = Arr.map(views, (view) => factsOfView(dir, view));
-            const run = Option.getOrUndefined(Arr.findFirst(runs, (one) => one.id === runId));
+            const runs = Arr.map(yield* registry.scoped({ _tag: "live" }), (view) =>
+              factsOfView(dir, view),
+            );
+            const run = yield* factsOfRun(registry, dir, runId);
             if (run === undefined) {
               return yield* new HostRefused({ reason: `No Run "${runId}".` });
             }
@@ -1136,9 +1142,10 @@ const handlers = (
         checkLog: ({ runId }) =>
           Stream.unwrap(
             Effect.gen(function* () {
-              const views = yield* registry.views(null);
-              const runs = Arr.map(views, (view) => factsOfView(dir, view));
-              const run = Option.getOrUndefined(Arr.findFirst(runs, (one) => one.id === runId));
+              const runs = Arr.map(yield* registry.scoped({ _tag: "live" }), (view) =>
+                factsOfView(dir, view),
+              );
+              const run = yield* factsOfRun(registry, dir, runId);
               if (run === undefined) {
                 return yield* new HostRefused({ reason: `No Run "${runId}".` });
               }
@@ -1192,21 +1199,26 @@ const handlers = (
                 ) ?? null,
             ),
           ),
-        runs: ({ task }) => registry.views(task),
+        runs: (asked) => registry.scoped(asked),
         runPage: (asked) =>
           Effect.gen(function* () {
             const built = yield* Stream.runHead(boards);
-            const all = Option.match(built, { onNone: () => [], onSome: (one) => one.runs });
+            const live = Option.match(built, { onNone: () => [], onSome: (one) => one.runs });
             const cards = Option.match(built, { onNone: () => [], onSome: (one) => one.views });
-            const ids = Arr.map(all, (run) => run.id);
-            const { page, omitted } = pageOf(
-              Arr.map(
-                Arr.filter(all, (run) => asked.task === null || run.task === asked.task),
-                (facts) => ({ facts, revision: model?.inputsAt([facts.id]) ?? 0 }),
-              ),
-              // WARNING: With no Run model nothing says what moved, so every Run is marked as moved.
-              model === undefined ? { ...asked, since: null } : asked,
-            );
+            const marked = (facts: RunFacts) => ({
+              facts,
+              revision: model?.inputsAt([facts.id]) ?? 0,
+            });
+            const inTask = (facts: RunFacts) => asked.task === null || facts.task === asked.task;
+            // WARNING: With no Run model nothing says what moved, so every Run is marked as moved.
+            const filters = model === undefined ? { ...asked, since: null } : asked;
+            const { page, omitted } = pagesHistory(asked)
+              ? yield* historyPage(filters, (view) => marked(factsOfView(dir, view)), inTask)
+              : pageOf(Arr.map(Arr.filter(live, inTask), marked), filters);
+            const ids = [
+              ...Arr.map(live, (run) => run.id),
+              ...Arr.map(page, ({ facts }) => facts.id),
+            ];
             const cardOf = (run: string) =>
               Option.getOrUndefined(Arr.findFirst(cards, (card) => card.runs.includes(run)));
             // WARNING: a listing asks git nothing; it reads the git syncer's rows.
@@ -1223,13 +1235,16 @@ const handlers = (
               ),
             );
             const views = asked.full
-              ? yield* Effect.map(registry.views(asked.task), (every) => {
-                  const byId = new Map(Arr.map(every, (view) => [view.runId, view]));
-                  return Arr.flatMap(page, ({ facts }) => {
-                    const view = byId.get(facts.id);
-                    return view === undefined ? [] : [view];
-                  });
-                })
+              ? yield* Effect.map(
+                  registry.scoped({ _tag: "runs", runs: Arr.map(page, ({ facts }) => facts.id) }),
+                  (read) => {
+                    const byId = new Map(Arr.map(read, (view) => [view.runId, view]));
+                    return Arr.flatMap(page, ({ facts }) => {
+                      const view = byId.get(facts.id);
+                      return view === undefined ? [] : [view];
+                    });
+                  },
+                )
               : null;
             return { epoch, cursor: model?.inputsAt(ids) ?? 0, runs, views, omitted };
           }),
@@ -1241,7 +1256,7 @@ const handlers = (
             if (view === null) {
               return null;
             }
-            const all = yield* registry.views(null);
+            const related = yield* registry.scoped({ _tag: "related", run: runId });
             const hosted = yield* Effect.context<HostServices>();
             return {
               view,
@@ -1255,7 +1270,7 @@ const handlers = (
               disposition: latest(
                 yield* readDispositions(runDir(dir, runId)).pipe(Effect.orElseSucceed(() => [])),
               ),
-              children: Arr.filter(all, (one) => one.parent === runId),
+              children: Arr.filter(related, (one) => one.parent === runId),
               startedBy: startedBy(
                 yield* readAudit(runDir(dir, runId)).pipe(Effect.orElseSucceed(() => [])),
                 { id: runId, parent: view.parent },
@@ -1276,7 +1291,7 @@ const handlers = (
                   : yield* taskFlowOf(
                       {
                         env,
-                        runs: Arr.map(all, (one) => factsOfView(env.stateDir, one)),
+                        runs: Arr.map(related, (one) => factsOfView(env.stateDir, one)),
                         alive: yield* aliveNow,
                         offers: (id) =>
                           registry.offers(id).pipe(
@@ -1490,6 +1505,33 @@ const boardTick = Config.Duration("COLLIE_BOARD_TICK").pipe(
   Effect.orDie,
 );
 
+const factsOfRun = (registry: typeof Registry.Service, dir: string, runId: string) =>
+  Effect.map(registry.view(runId), (view) => (view === null ? undefined : factsOfView(dir, view)));
+
+// WARNING: History is not counted, so omitted is 1 while a further page exists.
+const historyPage = <A extends { readonly facts: RunFacts; readonly revision: number }>(
+  asked: RunPageAsked,
+  markOf: (view: RunView) => A,
+  kept: (facts: RunFacts) => boolean,
+) =>
+  Effect.gen(function* () {
+    const registry = yield* Registry;
+    const limit = asked.limit ?? DEFAULT_LIMIT;
+    const read: Array<A> = [];
+    let after =
+      asked.after === null ? null : { admitted: asked.after.created, run: asked.after.runId };
+    for (;;) {
+      const batch = yield* registry.history(after, limit + 1);
+      read.push(...Arr.filter(Arr.map(batch, markOf), (one) => kept(one.facts)));
+      const matched = pageOf(read, { ...asked, after: null, limit: null }).page;
+      const last = batch.at(-1);
+      if (matched.length > limit || last === undefined || batch.length <= limit) {
+        return { page: matched.slice(0, limit), omitted: matched.length > limit ? 1 : 0 };
+      }
+      after = { admitted: last.created, run: last.runId };
+    }
+  });
+
 const servingEnv = (dir: string) =>
   currentEnv.pipe(
     Effect.orDie,
@@ -1549,6 +1591,9 @@ const hostBoard = (dir: string) =>
       return made;
     };
     const runs = registry.views(null, model?.reading, kept).pipe(Effect.map(Arr.map(factsOf)));
+    const live = registry
+      .scoped({ _tag: "live" }, model?.reading, kept)
+      .pipe(Effect.map(Arr.map(factsOf)));
     // WARNING: read with each board, so a star or an archive reaches the sidebar by itself.
     const projectsOf = (views: ReadonlyArray<TaskView>) =>
       Effect.gen(function* () {
@@ -1702,7 +1747,7 @@ const hostBoard = (dir: string) =>
         const { alive } = yield* agents.pipe(Effect.provideContext(bun));
         yield* turned(alive);
         noteIdle(idle, alive, yield* Clock.currentTimeMillis);
-        const facts = yield* runs;
+        const facts = yield* live;
         // WARNING: Observed before the build, so each card's key holds the revisions as read.
         if (model !== undefined) {
           yield* model.observe(facts);
@@ -1854,6 +1899,7 @@ const hostBoard = (dir: string) =>
       nudged: new Set<string>(),
       recover: (runId: string) => registry.syncRecovery(runId).pipe(Effect.provideContext(hosted)),
       runs,
+      live,
       kept,
       factsOf,
       offered,
@@ -1960,7 +2006,7 @@ export const sharedBoardLayer = (dir: string) =>
         written: () => written,
       });
       const listed = board.sweepersOver({
-        runs: Effect.map(latest, (built) => built.runs),
+        runs: board.runs,
         views: () => Effect.map(latest, (built) => built.views),
       });
       return { ...board, changed, writes, boards, listed };
@@ -2150,11 +2196,17 @@ const sideJobsLayer = (panels: MrPanels) =>
         nudged,
         recover,
         runs,
+        live,
       } = yield* SharedBoard;
-      const board = Stream.runHead(boards).pipe(
-        Effect.flatMap((latest) =>
-          latest._tag === "Some" ? Effect.succeed(latest.value) : Effect.never,
+      // WARNING: every Run, so a History Task's reopened merge request still revives it.
+      const board = Effect.zipWith(
+        Stream.runHead(boards).pipe(
+          Effect.flatMap((latest) =>
+            latest._tag === "Some" ? Effect.succeed(latest.value) : Effect.never,
+          ),
         ),
+        runs,
+        (latest, every) => ({ ...latest, runs: every }),
       );
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const cardRows = yield* CardRows;
@@ -2168,7 +2220,7 @@ const sideJobsLayer = (panels: MrPanels) =>
           stop,
           watches,
           requested,
-          asking: Effect.map(runs, askingOf),
+          asking: Effect.map(live, askingOf),
           sweepers,
           nudged,
           recover,
@@ -2501,7 +2553,8 @@ export const frontDoorHandlers = (
         );
       const mrsOfTask = (view: RunView) =>
         Effect.gen(function* () {
-          const runs = view.task === null ? [view] : yield* registry.views(view.task);
+          const runs =
+            view.task === null ? [view] : yield* registry.scoped({ _tag: "task", task: view.task });
           return yield* ownedMrs(Arr.map(runs, (one) => factsOfView(env.stateDir, one)));
         }).pipe(Effect.provideContext(bun));
       const offersOn = Effect.fn("Host.offersOn")(function* (runId: string) {
@@ -2796,7 +2849,7 @@ export const frontDoorHandlers = (
         recoverParks({
           env,
           herdr,
-          views: registry.views(null),
+          views: registry.scoped({ _tag: "live" }),
           reconnects,
           panels,
           resume: (view, request, park) =>
@@ -2824,7 +2877,7 @@ export const frontDoorHandlers = (
         healParks({
           env,
           herdr,
-          views: registry.views(null),
+          views: registry.scoped({ _tag: "live" }),
           start: (view, healer, request, park) =>
             Effect.gen(function* () {
               const admitted = yield* registry.start({
@@ -3386,7 +3439,7 @@ export const frontDoorHandlers = (
           plainly(
             Effect.gen(function* () {
               const unfinished = Arr.filter(
-                yield* registry.views(null),
+                yield* registry.scoped({ _tag: "live" }),
                 (view) => !settled(factsOfView(env.stateDir, view)),
               );
               const launches = yield* launchesOf(Arr.map(unfinished, (view) => view.runId));
@@ -4187,8 +4240,8 @@ export const frontDoorHandlers = (
                 const propagated: Array<string> = [];
                 if (spread && next !== null) {
                   for (const child of Arr.filter(
-                    yield* registry.views(null),
-                    (view) => view.parent === runId && !terminalStatus(view.status),
+                    yield* registry.scoped({ _tag: "children", parent: runId }),
+                    (view) => !terminalStatus(view.status),
                   )) {
                     yield* updateIntent(runDir(env.stateDir, child.runId), (current) => {
                       if (current === null) {
@@ -4519,7 +4572,7 @@ export const frontDoorHandlers = (
                 const { describeOffers, refusal } = yield* Effect.promise(
                   () => import("./lifecycle"),
                 );
-                const runs = Effect.map(shared.runs, newestFirst);
+                const runs = Effect.map(shared.live, newestFirst);
                 const runId = Option.getOrUndefined(
                   Schema.decodeUnknownOption(Schema.String)(input.run),
                 );
@@ -4536,7 +4589,17 @@ export const frontDoorHandlers = (
                           ),
                         ])
                         .pipe(Effect.map(newestFirst))
-                    : runs,
+                    : runId === undefined
+                      ? runs
+                      : registry
+                          .scoped({ _tag: "related", run: runId })
+                          .pipe(
+                            Effect.map((views) =>
+                              newestFirst(
+                                Arr.map(views, (view) => factsOfView(env.stateDir, view)),
+                              ),
+                            ),
+                          ),
                 );
                 const offers = (id: string) =>
                   registry.offers(id).pipe(Effect.provideContext(hosted));
@@ -4613,7 +4676,7 @@ export const frontDoorHandlers = (
                     fresh,
                   });
             fresh = false;
-            const runs = Arr.map(yield* registry.views(null), (one) =>
+            const runs = Arr.map(yield* registry.scoped({ _tag: "related", run: runId }), (one) =>
               factsOfView(env.stateDir, one),
             );
             const hosted = yield* Effect.context<HostServices>();

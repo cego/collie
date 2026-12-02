@@ -128,7 +128,7 @@ test("an offer refuses a value for what it binds or for an internal input, and s
             .pipe(Effect.flip, Effect.orDie);
           expect("reason" in refused ? refused.reason : String(refused)).toContain(`"${named}"`);
         }
-        expect((yield* client.runs({ task: null }).pipe(Effect.orDie)).length).toBe(1);
+        expect((yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).length).toBe(1);
         yield* stopHost(world.state);
       }),
     [],

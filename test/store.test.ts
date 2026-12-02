@@ -5,11 +5,13 @@ import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as SqlClient from "effect/sql/SqlClient";
-import { Deferred, Effect, Fiber, FileSystem, Layer, Order, Schema, Stream } from "effect";
+import * as Statement from "effect/sql/Statement";
+import { Deferred, Effect, Fiber, FileSystem, Layer, Schema, Stream } from "effect";
+import type { Path } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import { RunModel, runModelLayer } from "../src/run-model";
-import { Store, storeLayer } from "../src/store";
-import { RunReport } from "../src/board-model";
+import { Store, migrate, storeLayer } from "../src/store";
+import { RunReport, mrId } from "../src/board-model";
 import { runEffect } from "./support/effect";
 
 const ReportJson = Schema.fromJsonString(RunReport);
@@ -40,7 +42,10 @@ const admission = (
   parent: belongs?.parent ?? null,
 });
 
-const onStore = <A, E>(prefix: string, body: Effect.Effect<A, E, Store | SqlClient.SqlClient>) =>
+const onStore = <A, E>(
+  prefix: string,
+  body: Effect.Effect<A, E, Store | SqlClient.SqlClient | FileSystem.FileSystem | Path.Path>,
+) =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -544,51 +549,6 @@ test("a subscriber is told once the change is committed", () =>
     }),
   ));
 
-test("a Run's near rows are its Task's, their parents and children, and the Runs asked for", () =>
-  onStore(
-    "collie-store-near-",
-    Effect.gen(function* () {
-      const store = yield* Store;
-      const admit = (run: string, belongs: { task?: string; parent?: string }, placing?: string) =>
-        store.admit({ ...admission(`req-${run}`, run, {}, belongs), ...(placing && { placing }) });
-      yield* admit("parent", { task: "elsewhere" });
-      yield* admit("lead", { task: "t1" });
-      yield* admit("follow", { task: "t1", parent: "parent" });
-      yield* admit("child", { task: "t2", parent: "lead" });
-      yield* admit("asked", { task: "t3" }, '{"requestedBy":{"run":"lead"}}');
-      yield* admit("unrelated", { task: "t4" });
-      yield* admit("alone", {});
-
-      const near = (run: string) =>
-        Effect.map(store.near(run), (rows) =>
-          Arr.sort(
-            Arr.map(rows, (row) => row.run),
-            Order.String,
-          ),
-        );
-
-      expect(yield* near("lead")).toEqual(["asked", "child", "follow", "lead", "parent"]);
-      expect(yield* near("alone")).toEqual(["alone", "asked"]);
-    }),
-  ));
-
-test("a Run's near rows, with nothing written, are the rows read before", () =>
-  onStore(
-    "collie-store-near-kept-",
-    Effect.gen(function* () {
-      const store = yield* Store;
-      yield* store.admit(admission("req-lead", "lead", {}, { task: "t1" }));
-      yield* store.admit(admission("req-follow", "follow", {}, { task: "t1" }));
-      const every = yield* store.runs;
-
-      const near = yield* store.near("lead");
-      expect(near.length).toBe(2);
-      for (const row of near) {
-        expect(every).toContain(row);
-      }
-    }),
-  ));
-
 test("Runs read again with nothing written are the rows read before, and a write renews only its Run's", () =>
   onStore(
     "collie-store-kept-rows-",
@@ -714,4 +674,195 @@ test("a write to a Run's row moves that Run's revision in the host's Run model, 
         ),
       );
     }).pipe(Effect.scoped),
+  ));
+
+const ids = (rows: ReadonlyArray<{ readonly run: string }>) => Arr.map(rows, (row) => row.run);
+
+const scanned = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const queries: Array<readonly [string, ReadonlyArray<unknown>]> = [];
+    const value = yield* read.pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) => {
+        queries.push(statement.compile());
+        return Effect.succeed(statement);
+      }),
+    );
+    const plans = yield* Effect.forEach(queries, ([query, params]) =>
+      sql.unsafe<{ readonly detail: string }>(`EXPLAIN QUERY PLAN ${query}`, params),
+    );
+    return { value, plan: Arr.map(plans.flat(), (row) => row.detail) };
+  });
+
+const withHistory = (count: number) =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (sql) => sql`WITH RECURSIVE history(n) AS (
+      SELECT 1 UNION ALL SELECT n + 1 FROM history WHERE n < ${count}
+    ) INSERT INTO collie_runs (run, request, workflow, project, input, generation, execution, task, parent, placing, checkout, admitted)
+      SELECT 'old-' || n, 'old-' || n, 'proof', '/work', '{}', 'proof@1', 'old-' || n, 'task-' || n, 'old-' || (n + 1),
+        '{"requestedBy":{"run":"somebody-else"}}', '{"cwd":"/old","branch":"old-' || n || '","workspace":null,"worktree":null}',
+        '2020-01-01' FROM history`,
+  );
+
+test("History is paged newest first by admission, and a page's next stays put as Runs are admitted", () =>
+  onStore(
+    "collie-store-history-",
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const sql = yield* SqlClient.SqlClient;
+      for (const [run, at] of [
+        ["a", "2026-01-01"],
+        ["b", "2026-01-02"],
+        ["c", "2026-01-02"],
+        ["d", "2026-01-03"],
+      ] as const) {
+        yield* store.admit(admission(run, run, {}));
+        yield* sql`UPDATE collie_runs SET admitted = ${at} WHERE run = ${run}`;
+      }
+
+      const first = yield* store.history(null, 2);
+      expect(ids(first)).toEqual(["d", "c"]);
+      yield* store.admit(admission("e", "e", {}));
+      const next = { admitted: first[1]!.admitted, run: first[1]!.run };
+      expect(ids(yield* store.history(next, 2))).toEqual(["b", "a"]);
+      expect(ids(yield* store.history({ admitted: "2026-01-01", run: "a" }, 2))).toEqual([]);
+    }),
+  ));
+
+test("the Live Runs are those of every card not archived, a lone Run's card being its own", () =>
+  onStore(
+    "collie-store-live-",
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const sql = yield* SqlClient.SqlClient;
+      yield* store.admit(admission("kept", "kept", {}, { task: "t-live" }));
+      yield* store.admit(admission("folded", "folded", {}, { task: "t-old" }));
+      yield* store.admit(admission("alone", "alone", {}));
+      yield* store.admit(admission("alone-old", "alone-old", {}));
+      yield* store.admit(admission("revived", "revived", {}, { task: "t-revived" }));
+      yield* sql`
+        INSERT INTO collie_archive (task, archived_at) VALUES ('t-old', 1), ('alone-old', 1), ('t-revived', NULL)
+        ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at
+      `;
+
+      expect(ids(yield* store.live).sort()).toEqual(["alone", "kept", "revived"]);
+    }),
+  ));
+
+test("a Run's children, its Task's Runs and the Runs on a branch are read by their own keys", () =>
+  onStore(
+    "collie-store-keys-",
+    Effect.gen(function* () {
+      const store = yield* Store;
+      yield* store.admit(admission("root", "root", {}, { task: "t1" }));
+      yield* store.admit(admission("child", "child", {}, { task: "t2", parent: "root" }));
+      yield* store.admit(admission("nested", "nested", {}, { parent: "child" }));
+      yield* store.admit(admission("sibling", "sibling", {}, { task: "t1", parent: "root" }));
+      yield* store.place("child", {
+        checkout: '{"cwd":"/w","branch":"mk/pick","workspace":null,"worktree":null}',
+        task: "t2",
+      });
+
+      expect(ids(yield* store.children("root")).sort()).toEqual(["child", "sibling"]);
+      expect(ids(yield* store.descendants("root")).sort()).toEqual(["child", "nested", "sibling"]);
+      expect(ids(yield* store.inTask("t1")).sort()).toEqual(["root", "sibling"]);
+      expect(ids(yield* store.ofRuns(["nested", "missing", "root"])).sort()).toEqual([
+        "nested",
+        "root",
+      ]);
+      expect(ids(yield* store.onBranch(["mk/pick", "other"]))).toEqual(["child"]);
+      expect(yield* store.onBranch([])).toEqual([]);
+    }),
+  ));
+
+test("a merge request a Run was given or opened names it until the Run is forgotten", () =>
+  onStore(
+    "collie-store-mrs-",
+    Effect.gen(function* () {
+      const store = yield* Store;
+      yield* store.admit(admission("opener", "opener", {}, { task: "t1" }));
+      yield* store.admit(admission("reviewer", "reviewer", {}, { task: "t2" }));
+      yield* store.noteMergeRequest("opener", "gitlab.com/g/p!12");
+      yield* store.noteMergeRequest("opener", "gitlab.com/g/p!12");
+      yield* store.noteMergeRequest("reviewer", "gitlab.com/g/p!12");
+      yield* store.noteMergeRequest("reviewer", "gitlab.com/g/p!13");
+
+      expect(ids(yield* store.onMergeRequest("gitlab.com/g/p!12")).sort()).toEqual([
+        "opener",
+        "reviewer",
+      ]);
+      yield* store.forget("reviewer");
+      expect(ids(yield* store.onMergeRequest("gitlab.com/g/p!12"))).toEqual(["opener"]);
+      expect(yield* store.onMergeRequest("gitlab.com/g/p!13")).toEqual([]);
+    }),
+  ));
+
+test("a Run's related rows are its Task's, their parents and children, the Runs they asked, and those named", () =>
+  onStore(
+    "collie-store-related-",
+    Effect.gen(function* () {
+      const store = yield* Store;
+      yield* store.admit(admission("parent", "parent", {}, { task: "t0" }));
+      yield* store.admit(admission("lead", "lead", {}, { task: "t1", parent: "parent" }));
+      yield* store.admit(admission("follow", "follow", {}, { task: "t1" }));
+      yield* store.admit(admission("child", "child", {}, { task: "t2", parent: "follow" }));
+      yield* store.admit({
+        ...admission("asked", "asked", {}, { task: "t3" }),
+        placing:
+          '{"from":"/work","taskLabel":null,"requestedBy":{"run":"lead","agent":"a","machine":{"installation":"i","name":"here"}}}',
+      });
+      yield* store.admit(admission("other", "other", {}, { task: "t4" }));
+      yield* store.admit(admission("alone", "alone", {}));
+
+      const related = (run: string, also: ReadonlyArray<string> = []) =>
+        Effect.map(store.related(run, also), (rows) => ids(rows).sort());
+      expect(yield* related("lead")).toEqual(["asked", "child", "follow", "lead", "parent"]);
+      expect(yield* related("alone", ["other"])).toEqual(["alone", "other"]);
+      expect(yield* store.related("missing", ["lead"])).toEqual([]);
+    }),
+  ));
+
+test("History is read through indexes, never by scanning every Run", () =>
+  onStore(
+    "collie-store-indexed-",
+    Effect.gen(function* () {
+      const store = yield* Store;
+      yield* store.admit(admission("lead", "lead", {}, { task: "t1" }));
+      yield* withHistory(1000);
+      yield* store.noteMergeRequest("old-7", "gitlab.com/g/p!7");
+      const { plan } = yield* scanned(
+        Effect.all([
+          store.inTask("t1"),
+          store.children("lead"),
+          store.descendants("lead"),
+          store.related("lead", ["old-3"]),
+          store.history({ admitted: "2026-01-01", run: "x" }, 10),
+          store.onBranch(["old-5"]),
+          store.onMergeRequest("gitlab.com/g/p!7"),
+        ]),
+      );
+      expect(Arr.filter(plan, (detail) => /SCAN (collie_runs|runs|child)\b/.test(detail))).toEqual(
+        [],
+      );
+    }),
+  ));
+
+test("an upgrade names each older Run by the merge request it opened or was wholly given", () =>
+  onStore(
+    "collie-store-mrs-upgrade-",
+    Effect.gen(function* () {
+      const store = yield* Store;
+      const sql = yield* SqlClient.SqlClient;
+      const url = "https://gitlab.com/g/p/-/merge_requests/12";
+      yield* store.admit(admission("opener", "opener", {}));
+      yield* store.admit(admission("reviewer", "reviewer", { target: ` ${url} ` }));
+      yield* store.admit(admission("chatty", "chatty", { note: `see ${url} for why` }));
+      yield* sql`INSERT INTO collie_run_facts (run, name, data) VALUES ('opener', 'merge-request', ${`${url}\n`})`;
+      yield* sql`DELETE FROM collie_migrations WHERE migration_id = 34`;
+
+      yield* migrate(undefined);
+
+      expect(ids(yield* store.onMergeRequest(mrId(url)!)).sort()).toEqual(["opener", "reviewer"]);
+    }),
   ));

@@ -631,7 +631,9 @@ const runAnswer = Effect.fn("Tools.runAnswer")(function* (
   run: RunFacts,
   reads?: RunAnswerReads,
 ) {
-  const runs = yield* reads?.related ?? reads?.runs ?? listRuns(env);
+  const runs = yield* (
+    reads?.related ?? reads?.runs ?? listRuns(env, { _tag: "related", run: run.id })
+  );
   const facts = yield* runFacts(env, run, runs, reads?.launches(run.id));
   const running = yield* checkLines(run, runs, yield* Clock.currentTimeMillis, reads?.runs);
   const kept = Arr.filter(yield* donePasses(run), (one) => one.log !== null);
@@ -724,7 +726,7 @@ const boardFacts = Effect.fn("Tools.boardFacts")(function* (env: PluginEnv, afte
   return herdLines(views, now, skip);
 });
 
-const LIST_FILTERS = ["status", "limit", "fields", "after", "since"] as const;
+const LIST_FILTERS = ["all", "status", "limit", "fields", "after", "since"] as const;
 const LINE_FIELDS = ["start", "count", "search"] as const;
 
 const linesAsked = (input: {
@@ -767,6 +769,7 @@ const runListFacts = Effect.fn("Tools.runListFacts")(function* (
   const read = listAsked(
     {
       status: input.status ?? [],
+      all: input.all ?? false,
       limit: input.limit === undefined ? null : String(input.limit),
       fields: input.fields ?? null,
       after: input.after ?? null,
@@ -898,7 +901,10 @@ const holdsFor = Effect.fn("Tools.holdsFor")(function* (
   task: string,
   reason: string,
 ) {
-  const runs = Arr.filter((yield* runViews(env, task)).runs, (view) => !isSettled(view));
+  const runs = Arr.filter(
+    (yield* runViews(env, { _tag: "task", task })).runs,
+    (view) => !isSettled(view),
+  );
   return Arr.map(runs, (view) => ({ kind: "hold" as const, run: view.runId, reason }));
 });
 

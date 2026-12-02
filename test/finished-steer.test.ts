@@ -396,7 +396,7 @@ for (const [status, terminal, offer] of [
           const before = yield* client.run({ runId }).pipe(Effect.orDie);
           const history = yield* client.shown({ runId }).pipe(Effect.orDie);
           expect(history?.flow?.lanes[0]?.nodes.length).toBeGreaterThan(0);
-          const runs = yield* client.runs({ task: null }).pipe(Effect.orDie);
+          const runs = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
           const [launch] = yield* client.launches({ run: runId }).pipe(Effect.orDie);
           const fs = yield* FileSystem.FileSystem;
           const check = (words: string) => {
@@ -477,7 +477,7 @@ for (const [status, terminal, offer] of [
           expect((yield* client.shown({ runId }).pipe(Effect.orDie))?.flow?.lanes).toEqual(
             history?.flow?.lanes,
           );
-          expect(yield* client.runs({ task: null }).pipe(Effect.orDie)).toHaveLength(runs.length);
+          expect(yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).toHaveLength(runs.length);
         }),
       [{ verdict: status === "failed" ? "failed" : "built" }, { verdict: "corrected" }],
       ["terminal-delivery.workflow.ts"],

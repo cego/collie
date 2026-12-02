@@ -13,7 +13,7 @@ import { inferInput, shell } from "./inputs";
 import { err } from "./operations";
 import type { Failure } from "./operations";
 import { checkoutsUnder, PROJECTS_ROOT_OPTION, projectsRoot, repositoryCheckout } from "./projects";
-import { listRuns } from "./runs";
+import { succeededRunDirs } from "./lifecycle";
 import { RESERVED_INPUTS } from "./sdk";
 import { strategyMeaning } from "./strategies";
 import { repositoryName } from "./worktree";
@@ -99,15 +99,12 @@ export const agentStartRefusal = Effect.fn("AgentStart.refusal")(function* (
       }
     }
     if (field.strategy === "work-source" || field.strategy === "plan-dir") {
-      const runs = yield* listRuns(env).pipe(Effect.orElseSucceed(() => []));
-      for (const run of runs) {
+      const dirs = yield* succeededRunDirs(env);
+      for (const dir of dirs) {
         if (facts.length >= PLANS_OFFERED) {
           break;
         }
-        if (run.state !== "succeeded") {
-          continue;
-        }
-        const plan = path.join(run.dir, "plan");
+        const plan = path.join(dir, "plan");
         if (yield* fs.exists(path.join(plan, "SPEC.md")).pipe(Effect.orElseSucceed(() => false))) {
           facts.push(plan);
         }

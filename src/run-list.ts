@@ -22,6 +22,16 @@ export type ListState = typeof ListState.Type;
 
 export const DEFAULT_LIMIT = 50;
 
+export const RunsAsked = Schema.Union([
+  Schema.TaggedStruct("live", {}),
+  Schema.TaggedStruct("task", { task: Schema.String }),
+  Schema.TaggedStruct("children", { parent: Schema.String }),
+  Schema.TaggedStruct("descendants", { run: Schema.String }),
+  Schema.TaggedStruct("related", { run: Schema.String }),
+  Schema.TaggedStruct("runs", { runs: Schema.Array(Schema.String) }),
+]);
+export type RunsAsked = typeof RunsAsked.Type;
+
 export const listStateOf: (run: RunFacts) => ListState = (run) => {
   switch (run.state) {
     case "stopped":
@@ -102,6 +112,7 @@ export const newerFirst: (a: Position, b: Position) => number = (a, b) =>
 
 export const RunPageAsked = Schema.Struct({
   task: Schema.NullOr(Schema.String),
+  all: Schema.Boolean,
   states: Schema.Array(ListState),
   limit: Schema.NullOr(Schema.Int),
   full: Schema.Boolean,
@@ -127,6 +138,11 @@ export const pageOf = <A extends Pageable>(runs: ReadonlyArray<A>, asked: RunPag
   return { page, omitted: matching.length - page.length };
 };
 
+const FINISHED: ReadonlySet<ListState> = new Set(["succeeded", "failed", "stopped"]);
+
+export const pagesHistory: (asked: Pick<RunPageAsked, "all" | "states">) => boolean = (asked) =>
+  asked.all || Arr.some(asked.states, (state) => FINISHED.has(state));
+
 const positionOf: (run: RunFacts) => Position = (run) => ({ created: run.created, runId: run.id });
 
 const Marks = Schema.Record(
@@ -138,6 +154,7 @@ type Marks = typeof Marks.Type;
 const Token = Schema.Union([
   Schema.TaggedStruct("page", {
     task: Schema.NullOr(Schema.String),
+    all: Schema.optionalKey(Schema.Boolean),
     states: Schema.Array(ListState),
     limit: Schema.NullOr(Schema.Int),
     full: Schema.Boolean,
@@ -200,6 +217,7 @@ export const restarted: (
 
 export interface RunListAsked {
   readonly task: string | null;
+  readonly all: boolean;
   readonly states: ReadonlyArray<ListState>;
   readonly limit: number | null;
   readonly full: boolean;
@@ -210,6 +228,7 @@ export interface RunListAsked {
 
 export interface ListFlags {
   readonly status: ReadonlyArray<string>;
+  readonly all: boolean;
   readonly limit: string | null;
   readonly fields: string | null;
   readonly after: string | null;
@@ -223,6 +242,7 @@ export const listAsked: (
 ) => { ok: true; asked: RunListAsked } | { ok: false; message: string } = (flags, task) => {
   if (flags.after !== null) {
     if (
+      flags.all ||
       flags.status.length > 0 ||
       flags.limit !== null ||
       flags.fields !== null ||
@@ -237,8 +257,8 @@ export const listAsked: (
     if (!read.ok) {
       return read;
     }
-    const { _tag, ...token } = read.token;
-    return { ok: true, asked: token };
+    const { _tag, all, ...token } = read.token;
+    return { ok: true, asked: { ...token, all: all ?? false } };
   }
   const states = Arr.filter(flags.status, (one) => !Schema.is(ListState)(one));
   if (states.length > 0) {
@@ -251,8 +271,8 @@ export const listAsked: (
     return { ok: false, message: `--fields takes summary or full; not ${flags.fields}.` };
   }
   const full = flags.fields === "full";
-  const limit = flags.limit === null ? (full ? null : DEFAULT_LIMIT) : Number(flags.limit);
-  if (limit !== null && (!Number.isInteger(limit) || limit < 1)) {
+  const limit = flags.limit === null ? DEFAULT_LIMIT : Number(flags.limit);
+  if (!Number.isInteger(limit) || limit < 1) {
     return {
       ok: false,
       message: `--limit takes a whole number of Runs, 1 or more; not ${flags.limit}.`,
@@ -266,6 +286,7 @@ export const listAsked: (
     ok: true,
     asked: {
       task,
+      all: flags.all,
       // WARNING: each was checked against LIST_STATES above.
       states: flags.status as ReadonlyArray<ListState>,
       limit,

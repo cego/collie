@@ -174,7 +174,7 @@ test("each change made outside the host reaches the board once the host is told 
         const told = (path: string) => tellHost(world.state, [path]);
         const spawning = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>();
         const fromDisk = Effect.gen(function* () {
-          const views = yield* client.runs({ task: null }).pipe(Effect.orDie);
+          const views = yield* client.runs({ _tag: "live" }).pipe(Effect.orDie);
           const { alive } = yield* liveHerds(new Herdr(env), env).pipe(Effect.flatMap(agentsIn));
           const built = yield* buildBoard({
             env,
@@ -227,7 +227,7 @@ test("each change made outside the host reaches the board once the host is told 
           env.stateDir,
           Option.getOrThrow(
             Arr.findFirst(
-              yield* client.runs({ task: null }).pipe(Effect.orDie),
+              yield* client.runs({ _tag: "live" }).pipe(Effect.orDie),
               (view) => view.runId === branched,
             ),
           ),

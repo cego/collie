@@ -47,14 +47,12 @@ const list = Command.make("list", {}, () =>
   answering((env) =>
     Effect.gen(function* () {
       const tasks = yield* hostTasks(env);
-      const runs = yield* listRuns(env);
-      const data = Arr.map(tasks, (task) => ({
-        ...task,
-        runs: Arr.map(
-          Arr.filter(runs, (run) => run.task === task.id),
-          (run) => run.id,
-        ),
-      }));
+      const data = yield* Effect.forEach(tasks, (task) =>
+        Effect.map(listRuns(env, { _tag: "task", task: task.id }), (runs) => ({
+          ...task,
+          runs: Arr.map(runs, (run) => run.id),
+        })),
+      );
       return {
         ok: true,
         data: { tasks: data },

@@ -7,7 +7,9 @@ import { Effect, FileSystem, Result, Schema, flow } from "effect";
 import { PARKED, foundationLayer, runDir } from "../src/engine";
 import { RunRecords } from "../src/run-records";
 import { Store } from "../src/store";
+import { SqlClient } from "effect/sql";
 import { stopHost } from "./support/host";
+import { connect } from "../src/host";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 
@@ -49,6 +51,37 @@ const recorded = (world: World, count: number, parked: ReadonlyArray<number> = [
     }
   }).pipe(Effect.provide(foundationLayer({ dir: world.state })), Effect.scoped, Effect.orDie);
 
+const admitted = (
+  world: World,
+  runs: ReadonlyArray<{ readonly n: number; readonly task?: string; readonly parent?: number }>,
+  archived: ReadonlyArray<string> = [],
+) =>
+  Effect.gen(function* () {
+    const store = yield* Store;
+    const sql = yield* SqlClient.SqlClient;
+    for (const { n, task, parent } of runs) {
+      yield* store.admit({
+        request: idOf(n),
+        run: idOf(n),
+        workflow: "proof",
+        project: world.project,
+        input: {},
+        provenance: {},
+        options: {},
+        generation: "proof-1",
+        execution: idOf(n),
+        task: task ?? null,
+        parent: parent === undefined ? null : idOf(parent),
+      });
+    }
+    for (const card of archived) {
+      yield* sql`
+        INSERT INTO collie_archive (task, archived_at) VALUES (${card}, 1)
+        ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at
+      `;
+    }
+  }).pipe(Effect.provide(foundationLayer({ dir: world.state })), Effect.scoped, Effect.orDie);
+
 const list = (world: World, args: ReadonlyArray<string> = []) =>
   collie(world, ["run", "list", ...args]);
 
@@ -75,6 +108,66 @@ test("run list answers the 50 newest summaries, and following next pages through
         expect(page.complete).toBe(true);
         expect(page.omitted).toBe(0);
         expect(seen).toEqual(Arr.makeBy(120, (i) => idOf(119 - i)));
+      }),
+    [],
+  ));
+
+test("run list lists the Runs of Live Tasks, and --all pages History newest first with a next that new Runs do not move", () =>
+  proves(
+    "collie-run-list-history-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* admitted(
+          world,
+          Arr.makeBy(6, (n) => ({ n })),
+          [idOf(1), idOf(3)],
+        );
+        const live = yield* pageOf((yield* list(world)).envelope);
+        expect(Arr.map(live.runs, (one) => one.runId)).toEqual([
+          idOf(5),
+          idOf(4),
+          idOf(2),
+          idOf(0),
+        ]);
+        expect(live.complete).toBe(true);
+
+        const first = yield* pageOf((yield* list(world, ["--all", "--limit", "2"])).envelope);
+        const seen = Arr.map(first.runs, (one) => one.runId);
+        yield* admitted(world, [{ n: 6 }, { n: 7 }]);
+        let page = first;
+        while (page.next !== null) {
+          page = yield* pageOf((yield* list(world, ["--after", page.next])).envelope);
+          seen.push(...Arr.map(page.runs, (one) => one.runId));
+        }
+        expect(seen).toEqual(Arr.makeBy(6, (i) => idOf(5 - i)));
+        expect(page.complete).toBe(true);
+      }),
+    [],
+  ));
+
+test("run show lists the children of a Run whose Task is History", () =>
+  proves(
+    "collie-run-show-history-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* admitted(
+          world,
+          [
+            { n: 0, task: "task-h" },
+            { n: 1, task: "task-h", parent: 0 },
+            { n: 2, task: "task-h", parent: 0 },
+            { n: 3, task: "task-h", parent: 1 },
+          ],
+          ["task-h"],
+        );
+        expect((yield* pageOf((yield* list(world)).envelope)).runs).toEqual([]);
+        const client = yield* connect(world.state);
+        const shown = yield* client.shown({ runId: idOf(0) }).pipe(Effect.orDie);
+        expect(Arr.map(shown?.children ?? [], (one) => one.runId).sort()).toEqual([
+          idOf(1),
+          idOf(2),
+        ]);
+        yield* stopHost(world.state);
       }),
     [],
   ));
@@ -133,7 +226,7 @@ const FullView = Schema.Struct({
   complete: Schema.Boolean,
 });
 
-test("--fields full with no limit lists every Run in its whole view", () =>
+test("--fields full with no limit lists the newest 50 Runs in their whole view", () =>
   proves(
     "collie-run-list-full-",
     (world) =>
@@ -142,8 +235,8 @@ test("--fields full with no limit lists every Run in its whole view", () =>
         const full = yield* Schema.decodeUnknownEffect(FullView)(
           (yield* list(world, ["--fields", "full"])).envelope.data,
         ).pipe(Effect.orDie);
-        expect(full.runs.length).toBe(60);
-        expect(full.complete).toBe(true);
+        expect(full.runs.length).toBe(50);
+        expect(full.complete).toBe(false);
         expect(full.runs[0]?.input).toEqual({});
       }),
     [],
