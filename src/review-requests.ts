@@ -116,10 +116,14 @@ export const startRequested = Effect.fn("ReviewRequests.start")(function* (opts:
     }
     const checkout = yield* repositoryCheckout(env, `https://${ref.project}`);
     if (checkout === null || !("path" in checkout)) {
+      const why =
+        checkout === null
+          ? `no checkout under the Projects root has ${ref.project} as its remote.`
+          : checkout.error;
       yield* sayOnce(
         env,
         `review-requested-unplaced:${mr}`,
-        `${url} asks you to review it, and no checkout under the Projects root has ${ref.project} as its remote: clone it there and it starts on the next round.`,
+        `${url} asks you to review it, and it cannot start. ${why} Its review starts on the next round once the checkout is found.`,
       );
       continue;
     }
