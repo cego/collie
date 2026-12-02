@@ -839,7 +839,6 @@ test("History is read through indexes, never by scanning every Run", () =>
           store.related("lead", ["old-3"]),
           store.history({ admitted: "2026-01-01", run: "x" }, 10),
           store.history(null, 10, { task: "t1" }),
-          store.history(null, 10, { merging: true }),
           store.onBranch(["old-5"]),
           store.onMergeRequest("gitlab.com/g/p!7"),
         ]),

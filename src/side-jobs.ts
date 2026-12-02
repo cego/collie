@@ -177,25 +177,21 @@ export const connectionSync = (env: PluginEnv) =>
 const GIT_SYNC_EVERY = "2 seconds";
 const GIT_SLOW_MS = 5000;
 
+interface SyncedBoard {
+  readonly runs: ReadonlyArray<RunFacts>;
+  readonly views: ReadonlyArray<TaskView>;
+}
+
 export const gitSync = <E, R>(
-  board: Effect.Effect<
-    { readonly runs: ReadonlyArray<RunFacts>; readonly views: ReadonlyArray<TaskView> },
-    E,
-    R
-  >,
+  boards: Stream.Stream<SyncedBoard, E, R>,
   recover: (runId: string) => Effect.Effect<void> = () => Effect.void,
 ) => {
   const seen = new Map<string, string>();
-  let backstopAt = Number.NEGATIVE_INFINITY;
-  return every(
-    GIT_SYNC_EVERY,
+  let board: SyncedBoard = { runs: [], views: [] };
+  const round = (backstop: boolean) =>
     Effect.gen(function* () {
-      const { runs, views } = yield* board;
+      const { runs, views } = board;
       const start = yield* Clock.currentTimeMillis;
-      const backstop = start - backstopAt >= BACKSTOP_MS;
-      if (backstop) {
-        backstopAt = start;
-      }
       const byId = new Map(Arr.map(runs, (run) => [run.id, run] as const));
       const branches = yield* Branches;
       const due = new Map<string, BranchRun>(
@@ -232,7 +228,19 @@ export const gitSync = <E, R>(
       if (took >= GIT_SLOW_MS) {
         yield* Effect.logWarning(`git sync read ${due.size} branches in ${took} ms`);
       }
-    }),
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("a Git sync round failed", cause)));
+  return Effect.flatMap(Branches, (branches) =>
+    Stream.mergeAll(
+      [
+        Stream.map(boards, (next) => {
+          board = next;
+          return false;
+        }),
+        Stream.map(branches.wants, () => false),
+        Stream.map(Stream.drop(Stream.tick(BACKSTOP_EVERY), 1), () => true),
+      ],
+      { concurrency: "unbounded" },
+    ).pipe(Stream.runForEach(round)),
   );
 };
 
@@ -325,7 +333,6 @@ export const mergeWatch = <E, R>(opts: {
   readonly requested: Requested;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
   readonly nudged?: Set<string>;
-  readonly revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
 }) => {
   const checked = new Map<string, number>();
   const states = new Map<string, MrState>();
@@ -357,7 +364,6 @@ export const mergeWatch = <E, R>(opts: {
           demand: demanding(rows),
           event,
           nudged: opts.nudged,
-          revive: opts.revive,
         });
         // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
         const still = yield* opts.asking;
@@ -384,11 +390,8 @@ export const mergeWatch = <E, R>(opts: {
 export const sideJobs = <E, R>(opts: {
   readonly env: PluginEnv;
   readonly herdr: Herdr;
-  readonly board: Effect.Effect<
-    { readonly runs: ReadonlyArray<RunFacts>; readonly views: ReadonlyArray<TaskView> },
-    E,
-    R
-  >;
+  readonly board: Effect.Effect<SyncedBoard, E, R>;
+  readonly boards: Stream.Stream<SyncedBoard, E, R>;
   readonly panels: MrPanels;
   readonly record: (runId: string, url: string) => Effect.Effect<void>;
   readonly stop: (runId: string, reason: string) => Effect.Effect<void>;
@@ -396,26 +399,13 @@ export const sideJobs = <E, R>(opts: {
   readonly requested: Requested;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
   readonly sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>;
-  // WARNING: History's Runs with a merge request too, so a History Task's reopened merge request still revives it.
-  readonly merging?: Effect.Effect<ReadonlyArray<RunFacts>, E, R>;
   readonly nudged?: Set<string>;
   readonly recover?: (runId: string) => Effect.Effect<void>;
-  readonly revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
 }) => {
   const { env, herdr } = opts;
   const kept = new Set<string>();
   const workedOn = new Set<string>();
   const finishedTold = new Map<string, Reopened>();
-  const withMerging =
-    opts.merging === undefined
-      ? opts.board
-      : Effect.zipWith(opts.board, opts.merging, (board, merging) => {
-          const live = new Set(Arr.map(board.runs, (run) => run.id));
-          return {
-            ...board,
-            runs: [...board.runs, ...Arr.filter(merging, (run) => !live.has(run.id))],
-          };
-        });
   return Effect.flatMap(Effect.cachedWithTTL(liveHerds(herdr, env), SESSIONS_EVERY), (herds) =>
     Effect.all(
       [
@@ -427,7 +417,7 @@ export const sideJobs = <E, R>(opts: {
             yield* catalogue.pass(runs);
           }),
         ),
-        syncer(mergeWatch({ ...opts, board: withMerging })),
+        syncer(mergeWatch(opts)),
         Effect.flatMap(lookEvery, (spaced) =>
           every(
             spaced,
@@ -442,7 +432,7 @@ export const sideJobs = <E, R>(opts: {
           ),
         ),
         sweepEvery(env.stateDir, opts.sweepers),
-        syncer(gitSync(opts.board, opts.recover)),
+        syncer(gitSync(opts.boards, opts.recover)),
         syncer(connectionSync(env)),
         syncer(
           every(

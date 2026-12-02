@@ -1632,7 +1632,6 @@ const hostBoard = (dir: string) =>
         }
       }),
     );
-    const merging = historyRuns({ merging: true });
     const live = registry
       .scoped({ _tag: "live" }, model?.reading, kept)
       .pipe(Effect.map(Arr.map(factsOf)));
@@ -1941,7 +1940,6 @@ const hostBoard = (dir: string) =>
       nudged: new Set<string>(),
       recover: (runId: string) => registry.syncRecovery(runId).pipe(Effect.provideContext(hosted)),
       runs,
-      merging,
       live,
       kept,
       factsOf,
@@ -2238,7 +2236,6 @@ const sideJobsLayer = (panels: MrPanels) =>
         requested,
         nudged,
         recover,
-        merging,
         live,
       } = yield* SharedBoard;
       const board = Stream.runHead(boards).pipe(
@@ -2247,13 +2244,12 @@ const sideJobsLayer = (panels: MrPanels) =>
         ),
       );
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
-      const cardRows = yield* CardRows;
       yield* Effect.forkScoped(
         sideJobs({
           env,
           herdr,
           board,
-          merging,
+          boards,
           panels,
           record,
           stop,
@@ -2263,7 +2259,6 @@ const sideJobsLayer = (panels: MrPanels) =>
           sweepers,
           nudged,
           recover,
-          revive: cardRows.revive,
         }).pipe(
           (jobs) =>
             model === undefined

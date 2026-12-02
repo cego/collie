@@ -1206,7 +1206,8 @@ the forge is asked; it becomes landed with the merged commit when the forge answ
 this call merged it, and withdrawn on a refusal, a moved head, or a merge someone else made
 first.
 
-**The merge watch** (`settleMerges` in `src/merges.ts`) stops every running or waiting Run
+**The merge watch** (`settleMerges` in `src/merges.ts`) reads the merge requests of Live
+Tasks' cards and of Runs still watching one, and never an archived Task's. It stops every running or waiting Run
 whose work is a merge request, and that began before it merged: the work landed, so what is
 still building it is done. A Run's work is that merge request, by MR id and whatever Task it
 is in, when it opened it, was given it as its target, or is on its source branch in the
@@ -2061,7 +2062,8 @@ its time.
   Run views `run show` and the `runs` RPC answer still read from disk. The `runs` RPC
   answers one scope (Live, a Task, a Run's children, descendants or relations, or named
   Runs), each read through an index on `collie_runs`; none answers every Run. The board is
-  built from the Runs of Live Tasks, while the sweepers and the merge watch still read every
+  built from the Runs of Live Tasks, and the merge watch and cleanup's worktree settling read
+  that board's cards and Runs, never a board of their own; the other sweepers still read every
   Run inside the host. `collie run list`
   asks the `runPage` RPC, which pages the Runs of the latest board built, or with `--all`
   or a finished state pages `collie_runs` by its `(admitted, run)` index; its `cursor` is

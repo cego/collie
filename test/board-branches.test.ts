@@ -1,7 +1,8 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schedule } from "effect";
+import { Effect, FileSystem, Queue, Schedule, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { ChildProcessSpawner } from "effect/process";
 import { buildBoard } from "../src/board";
 import { Branches, branchKey } from "../src/branches";
@@ -9,6 +10,7 @@ import { appendCard, buildCard } from "../src/cards";
 import { readEnv } from "../src/env";
 import { shell } from "../src/mr";
 import type { RunFacts } from "../src/runs";
+import type { TaskView } from "../src/board-model";
 import { gitSync } from "../src/side-jobs";
 import { epochMs } from "../src/time";
 import { runEffect } from "./support/effect";
@@ -122,31 +124,27 @@ test("a card whose synced row records the branch moving says so", () =>
     }),
   ));
 
+const committed = (dir: string, message: string) =>
+  Effect.gen(function* () {
+    const args = ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-q"];
+    expect((yield* shell("git", [...args, "--allow-empty", "-m", message], dir)).code).toBe(0);
+    return Str.trim((yield* shell("git", ["rev-parse", "HEAD"], dir)).stdout);
+  });
+
+const featureRepo = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-git-sync-" });
+  expect((yield* shell("git", ["init", "-q", "-b", "feature"], dir)).code).toBe(0);
+  return { dir, head: yield* committed(dir, "one") };
+});
+
 test("Git sync reads a branch a build asked for on its next round", () =>
   runEffect(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-git-sync-" });
-      for (const args of [
-        ["init", "-q", "-b", "feature"],
-        [
-          "-c",
-          "user.email=t@example.com",
-          "-c",
-          "user.name=t",
-          "commit",
-          "-q",
-          "--allow-empty",
-          "-m",
-          "one",
-        ],
-      ]) {
-        expect((yield* shell("git", args, dir)).code).toBe(0);
-      }
-      const head = Str.trim((yield* shell("git", ["rev-parse", "HEAD"], dir)).stdout);
+      const { dir, head } = yield* featureRepo;
       const branches = yield* Branches;
       yield* branches.want({ cwd: dir, dir: `${dir}/run`, branch: "feature", state: "running" });
-      yield* Effect.forkScoped(gitSync(Effect.succeed({ runs: [], views: [] })));
+      yield* Effect.forkScoped(gitSync(Stream.make({ runs: [], views: [] })));
       const row = yield* branches.all.pipe(
         Effect.map((rows) => rows.get(branchKey(dir, "feature"))),
         Effect.filterOrFail((found) => found !== undefined),
@@ -154,4 +152,45 @@ test("Git sync reads a branch a build asked for on its next round", () =>
       );
       expect(row?.head).toBe(head);
     }),
+  ));
+
+test("a push by a Run's agent is read on Git sync's next event, and no timer before the backstop reads it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, head } = yield* featureRepo;
+      const { env, run: finished } = yield* finishedOnFeature;
+      const run: RunFacts = { ...finished, cwd: dir, state: "running" };
+      const [view] = (yield* drawn(env, run)).views;
+      const boards = yield* Queue.unbounded<{
+        readonly runs: ReadonlyArray<RunFacts>;
+        readonly views: ReadonlyArray<TaskView>;
+      }>();
+      const moved = (seq: number) =>
+        Queue.offer(boards, { runs: [run], views: [{ ...view!, revision: { epoch: "e", seq } }] });
+      const branches = yield* Branches;
+      const headRead = branches.all.pipe(
+        Effect.map((rows) => rows.get(branchKey(dir, "feature"))?.head ?? null),
+      );
+      const readAs = (sha: string) =>
+        headRead.pipe(
+          Effect.filterOrFail((read) => read === sha),
+          Effect.retry({ times: 200, schedule: Schedule.spaced("25 millis") }),
+          TestClock.withLive,
+        );
+      yield* Effect.forkScoped(gitSync(Stream.fromQueue(boards)));
+      yield* moved(1);
+      yield* readAs(head);
+
+      const pushed = yield* committed(dir, "two");
+      yield* TestClock.adjust("4 minutes");
+      yield* TestClock.withLive(Effect.sleep("300 millis"));
+      expect(yield* headRead).toBe(head);
+
+      yield* moved(2);
+      yield* readAs(pushed);
+
+      const outside = yield* committed(dir, "three");
+      yield* TestClock.adjust("1 minute");
+      yield* readAs(outside);
+    }).pipe(Effect.provide(TestClock.layer())),
   ));

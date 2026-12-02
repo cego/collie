@@ -630,7 +630,7 @@ one that still owes a merge request stays on the board however old it is.
 
 **Live Task** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): a Task that is not archived: every Task on the board, in any section. The host holds its Runs and keeps its card current. Not a section: Needs you, Waiting on you, Working and Finished are all Live.
 
-**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, a new Run on its branch or merge request, or its merge request reopening makes it Live again. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
+**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, or a new Run on its branch or merge request makes it Live again; its merge request is never asked about while it is archived, so its reopening alone does not. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
 
 **History** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): the Runs of archived Tasks. Kept a year, read on request, and never held, swept or derived by the host.
 
@@ -639,7 +639,7 @@ became of it, every minute for one on a card and every 5 minutes for the rest, a
 after a Run publishes it, and records `merged` as that forge's word when it merged. What it
 reads is the only forge answer a card or a listing's offers see; taking an offer asks again
 (ADR-draft-the-board-is-a-projection-of-facts-the-host-syncs). It asks about every merge
-request a Task owes, whatever its section, age or the Dispositions of its Runs, follows a
+request a Live Task owes, whatever its section, age or the Dispositions of its Runs, follows a
 merged one to production, and keeps asking about a closed one in case it is reopened. Only a
 merge request settled by `abandoned` is not asked about, unless a Run's own Watch is still
 watching it. Each answer it keeps carries the time it was read and the head it was read at,

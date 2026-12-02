@@ -6,7 +6,6 @@ import type { Path } from "effect";
 import { MergeRequests } from "./merge-requests";
 import type { MergeRequestsApi, MrEntry } from "./merge-requests";
 import type { ForgeFacts } from "./board";
-import { readEnv } from "./env";
 import { mrId, mrIdProject, mrLabel, mrRefOf, parseMrTarget, readMrRef } from "./board-model";
 import type { MrPanel, MrState, TaskView } from "./board-model";
 import { latest, readDispositions, recordDisposition } from "./disposition";
@@ -120,7 +119,6 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   demand?: ReadonlyMap<string, ReadonlyArray<string>>;
   event?: (event: WatchEvent) => Effect.Effect<void, never, FileSystem.FileSystem | Path.Path>;
   nudged?: Set<string>;
-  revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
 }) {
   const event: (
     event: WatchEvent,
@@ -138,27 +136,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
   const requests = yield* MergeRequests;
   const nudged = new Set(opts.nudged ?? []);
   opts.nudged?.clear();
-  const shown = new Set(
-    Arr.flatMap(opts.views, (view) => [
-      ...view.runs,
-      ...Arr.flatMap(view.children, (child) => (child.run === null ? [] : [child.run])),
-    ]),
-  );
-  const hidden = Arr.some(opts.runs, (run) => !shown.has(run.id))
-    ? yield* (yield* Effect.promise(() => import("./board"))).buildBoard({
-        env: readEnv({ COLLIE_STATE_DIR: opts.stateDir, COLLIE_CWD: opts.cwd }),
-        runs: opts.runs,
-        includeHistory: true,
-        now: opts.now,
-        offers: () => Effect.succeed([]),
-      })
-    : [];
-  const visible = new Set(opts.views);
-  for (const view of [
-    ...opts.views,
-    ...Arr.filter(hidden, (view) => !Arr.some(view.runs, (run) => shown.has(run))),
-  ]) {
-    const onBoard = visible.has(view);
+  for (const view of opts.views) {
     const adopted = yield* fromBranches(view, opts);
     const found = view.mr === null ? adopted[0] : undefined;
     const mr = view.mr ?? found?.url ?? null;
@@ -176,7 +154,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
         );
     if (mr !== null && !several) {
       watched.push({
-        visible: onBoard,
+        visible: true,
         mr,
         abandoned: view.mrs?.[0]?.settled === "abandoned",
         runs: shown === undefined ? view.runs : [...view.runs, shown.run],
@@ -187,7 +165,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     for (const repo of repos) {
       if (repo !== shown) {
         watched.push({
-          visible: onBoard,
+          visible: true,
           mr: repo.mr,
           abandoned: yield* abandonedIn(runDir(opts.stateDir, repo.run)),
           runs: [repo.run],
@@ -199,7 +177,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
     for (const one of adopted) {
       if (one !== found) {
         watched.push({
-          visible: onBoard,
+          visible: true,
           mr: one.url,
           abandoned: false,
           runs: [one.run],
@@ -212,7 +190,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       for (const entry of view.mrs!) {
         if (!Arr.some(repos, (repo) => repo.run === entry.run)) {
           watched.push({
-            visible: onBoard,
+            visible: true,
             mr: entry.mr,
             abandoned: entry.settled === "abandoned",
             runs: [entry.run],
@@ -302,18 +280,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
         forge.set(id, { ...(known ?? { checks: { state: "unknown" }, head: null }), asked: now });
       } else {
         const { state, facts, by, mergedAt } = answered;
-        const was = opts.states.get(id);
         opts.states.set(id, state);
-        if (state === "open" && was !== undefined && was !== "open" && opts.revive !== undefined) {
-          yield* opts.revive(
-            Arr.map(
-              runs,
-              (one) =>
-                Option.getOrUndefined(Arr.findFirst(opts.runs, (run) => run.id === one))?.task ??
-                one,
-            ),
-          );
-        }
         forge.set(id, { ...facts, read: now, asked: now });
         yield* keepLogin(requests, id, at, opts.run, opts.now);
         if (

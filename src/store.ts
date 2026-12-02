@@ -173,7 +173,6 @@ export interface WatchRow {
 
 export interface HistoryScope {
   readonly task?: string;
-  readonly merging?: boolean;
 }
 
 export interface StoreApi {
@@ -1339,7 +1338,6 @@ function makeStore(stateDir: string | undefined) {
           SELECT ${columns} FROM collie_runs WHERE ${sql.and([
             after === null ? sql`1` : sql`(admitted, run) < (${after.admitted}, ${after.run})`,
             scope.task === undefined ? sql`1` : sql`task = ${scope.task}`,
-            scope.merging === true ? sql`run IN (SELECT run FROM collie_run_mrs)` : sql`1`,
           ])}
           ORDER BY admitted DESC, run DESC LIMIT ${limit}
         `),
