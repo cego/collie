@@ -6367,37 +6367,89 @@ scenario(
 const outcomeChangedAtChecks = (
   runId: string,
   after: (forge: Parameters<typeof deliveredAs>[0]) => ReadonlyArray<Schema.Json>,
-  recovery = false,
+  how: {
+    readonly recovery?: boolean;
+    readonly stacked?: boolean;
+    readonly slices?: ReadonlyArray<Schema.Json>;
+    readonly first?: Readonly<Record<string, string>>;
+    readonly last?: Readonly<Record<string, string>>;
+    readonly parksWith?: string;
+  } = {},
 ) =>
   Effect.gen(function* () {
     const { bin, forge } = yield* onSlices(runId);
+    const committed = (file: string) =>
+      exec(["sh", "-c", `touch ${file} && git add ${file} && git commit -qm ${file}`], {
+        cwd: rig.projectDir,
+      });
     // WARNING: a recovery's single Slice demands no check, so an approved unit that fails parks it at Checks.
-    if (recovery) {
-      yield* exec(
-        ["sh", "-c", "touch inherited && git add inherited && git commit -qm inherited"],
-        {
-          cwd: rig.projectDir,
-        },
-      );
+    if (how.recovery === true) {
+      yield* committed("inherited");
       yield* freeze(runId, [{ name: "unit", executable: "false", argv: [], cwd: rig.projectDir }]);
     }
-    const input = recovery
-      ? { plan: "Count the registries.", recovery: "r-slices-parent", ...FINISH }
-      : {
-          plan: yield* planOf([
-            { file: "01-first.md", title: "the first one", checks: "unit, lint" },
-          ]),
-          ...FINISH,
-        };
-    const options = { entry: shipped("implement"), runId, input };
-    const parking = recovery
-      ? [slicedAs("made the first"), slicedAs("cannot make unit pass")]
-      : [slicedAs("made the first"), CLEAN_SYNTHESIS, slicedAs("cannot run lint")];
+    if (how.stacked === true) {
+      yield* committed("blocker");
+      yield* exec(["git", "push", "-q", "origin", "HEAD:mk/one-registry"], { cwd: rig.projectDir });
+    }
+    const input =
+      how.recovery === true
+        ? { plan: "Count the registries.", recovery: "r-slices-parent", ...FINISH }
+        : {
+            plan: yield* planOf([
+              {
+                file: "01-first.md",
+                title: "the first one",
+                checks: "unit, lint",
+                body: how.stacked === true ? "\n**Repo:** .\n\n**Change:** schema\n" : "",
+              },
+            ]),
+            ...FINISH,
+          };
+    const host = how.stacked === true ? placedOn("mk/one-registry--schema") : undefined;
+    const options = { entry: shipped("implement"), runId, input, host };
+    const parking =
+      how.recovery === true
+        ? [slicedAs("made the first"), slicedAs("cannot make unit pass")]
+        : [
+            ...(how.slices ?? [slicedAs("made the first"), CLEAN_SYNTHESIS]),
+            slicedAs("cannot run lint"),
+          ];
     yield* rig.queueOutputs(parking);
-    expect(yield* parkedOn({ ...options, options: { outcome: "feature" } })).toContain(
-      recovery ? "recovery: check:unit" : "checks:",
-    );
-    if (!recovery) {
+    const answering = (
+      run: Parameters<Parameters<typeof driven>[1]>[0],
+      answers: Readonly<Record<string, string>>,
+    ) =>
+      Effect.forEach(Rec.toEntries(answers), ([question, value]) =>
+        stallAsked(run, question).pipe(Effect.andThen(run.answer(question, value))),
+      );
+    const placed = {
+      ...options,
+      options: Rec.fromEntries(
+        how.stacked === true
+          ? [
+              ["outcome", "feature"],
+              ["repo", "."],
+              ["change", "schema"],
+              ["stacked", "."],
+            ]
+          : [["outcome", "feature"]],
+      ),
+    };
+    const why =
+      how.first === undefined
+        ? yield* parkedOn(placed)
+        : yield* driven(placed, (run) =>
+            answering(run, how.first ?? {}).pipe(
+              Effect.andThen(
+                until(
+                  () => parkedWhy(runId),
+                  (got) => got !== "",
+                ),
+              ),
+            ),
+          );
+    expect(why).toContain(how.recovery === true ? "recovery: check:unit" : "checks:");
+    if (how.recovery !== true) {
       expect(yield* asked(runId, "gate.round-2")).not.toContain("scope_met");
     }
     yield* putFact(
@@ -6426,14 +6478,31 @@ const outcomeChangedAtChecks = (
     // WARNING: the fake agents count what they answered, so the queue is given whole again.
     yield* rig.queueOutputs([
       ...parking,
-      ...(recovery ? [slicedAs("made unit pass"), CLEAN_SYNTHESIS] : [slicedAs("ran lint")]),
+      ...(how.recovery === true
+        ? [slicedAs("made unit pass"), CLEAN_SYNTHESIS]
+        : [slicedAs("ran lint")]),
       ...after(forge),
     ]);
-    const result = yield* resumed(options);
+    const ending =
+      how.last === undefined && how.parksWith === undefined
+        ? said(yield* resumed(options))
+        : yield* driven({ ...options, restarted: true }, (run) =>
+            run.resume.pipe(
+              Effect.andThen(answering(run, how.last ?? {})),
+              Effect.andThen(
+                how.parksWith === undefined
+                  ? Effect.map(ended(run.status), outcomeText)
+                  : until(
+                      () => parkedWhy(runId),
+                      (got) => pipe(got, Str.includes(how.parksWith ?? "")),
+                    ),
+              ),
+            ),
+          );
     yield* bin.restore();
     const fs = yield* FileSystem.FileSystem;
     const ops = yield* fs.readDirectory(`${dir}/agents/${runId}`);
-    return { result, ops };
+    return { said: ending, ops };
   });
 const opened = (ops: ReadonlyArray<string>, prefix: string) =>
   Arr.some(ops, (one) => pipe(one, Str.startsWith(prefix)));
@@ -6443,12 +6512,15 @@ scenario(
   () =>
     runEffect(
       Effect.gen(function* () {
-        const { result, ops } = yield* outcomeChangedAtChecks("r-slices-kind-changed", (forge) => [
-          { ...CLEAN_SYNTHESIS, behavior_preserved: true },
-          deliveredAs(forge, "passed"),
-        ]);
+        const { said: result, ops } = yield* outcomeChangedAtChecks(
+          "r-slices-kind-changed",
+          (forge) => [
+            { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+            deliveredAs(forge, "passed"),
+          ],
+        );
 
-        expect(said(result)).toBe(SLICES_MR);
+        expect(result).toBe(SLICES_MR);
         expect(opened(ops, "gate.review-3.")).toBe(true);
         expect(opened(ops, "gate.round-4")).toBe(false);
       }),
@@ -6461,16 +6533,16 @@ scenario(
     runEffect(
       Effect.gen(function* () {
         const runId = "r-slices-whole-recovery";
-        const { result, ops } = yield* outcomeChangedAtChecks(
+        const { said: result, ops } = yield* outcomeChangedAtChecks(
           runId,
           (forge) => [
             { ...CLEAN_SYNTHESIS, behavior_preserved: true },
             deliveredAs(forge, "passed"),
           ],
-          true,
+          { recovery: true },
         );
 
-        expect(said(result)).toBe(SLICES_MR);
+        expect(result).toBe(SLICES_MR);
         expect(opened(ops, "gate.review-1.")).toBe(true);
         const shaOf = (argv: ReadonlyArray<string>) =>
           exec(argv, { cwd: rig.projectDir }).pipe(Effect.map((got) => Str.trim(got.stdout)));
@@ -6484,19 +6556,130 @@ scenario(
 );
 
 scenario(
+  "slice path: a stacked Change's whole-change review reads from its merge base with its blocker's branch",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-stacked";
+        const { said: result, ops } = yield* outcomeChangedAtChecks(
+          runId,
+          (forge) => [
+            { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+            deliveredAs(forge, "passed"),
+          ],
+          { stacked: true },
+        );
+
+        expect(result).toBe(SLICES_MR);
+        expect(opened(ops, "gate.review-3.")).toBe(true);
+        const shaOf = (argv: ReadonlyArray<string>) =>
+          exec(argv, { cwd: rig.projectDir }).pipe(Effect.map((got) => Str.trim(got.stdout)));
+        const blocker = yield* shaOf(["git", "rev-parse", "origin/mk/one-registry"]);
+        const reviewing = yield* asked(runId, "gate.review-3.review-1");
+        expect(reviewing).toContain(`the whole change since ${blocker}`);
+        expect(reviewing).not.toContain(yield* shaOf(["git", "rev-parse", "origin/master"]));
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a whole-change review that rejects again with nothing changed parks no-progress",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-stuck";
+        const { said: result, ops } = yield* outcomeChangedAtChecks(
+          runId,
+          () => [CLEAN_SYNTHESIS, slicedAs("changed nothing"), CLEAN_SYNTHESIS],
+          { parksWith: "checks: judged:" },
+        );
+
+        expect(result).toContain("failed again at");
+        expect(yield* parkedCause(runId)).toBe("no-progress");
+        expect(opened(ops, "gate.review-4.")).toBe(true);
+        expect(opened(ops, "mr.")).toBe(false);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a finding the user overruled at a Slice is not raised again by the whole-change review",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-overruled";
+        const disputing = slicedAs("kept the count");
+        const { said: result, ops } = yield* outcomeChangedAtChecks(
+          runId,
+          (forge) => [{ ...FOUND, behavior_preserved: true }, deliveredAs(forge, "passed")],
+          {
+            slices: [
+              slicedAs("made the first"),
+              FOUND,
+              {
+                ...disputing,
+                output: { ...disputing.output, disputed: ["R1-1: the header is data here"] },
+              },
+              CLEAN_SYNTHESIS,
+            ],
+            first: { "01-first.dispute-2": "Builder stands" },
+          },
+        );
+
+        expect(result).toBe(SLICES_MR);
+        expect(yield* asked(runId, "gate.review-3.review-1")).toContain("the count is off by one");
+        expect(opened(ops, "gate.round-4")).toBe(false);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a whole-change review finding the gate agent disputes asks the user, and Builder stands drops it",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-disputed";
+        const disputing = slicedAs("kept the count");
+        const { said: result, ops } = yield* outcomeChangedAtChecks(
+          runId,
+          (forge) => [
+            { ...FOUND, behavior_preserved: true },
+            {
+              ...disputing,
+              output: { ...disputing.output, disputed: ["R1-1: the header is data here"] },
+            },
+            { ...FOUND, behavior_preserved: true },
+            deliveredAs(forge, "passed"),
+          ],
+          { last: { "gate.dispute-4": "Builder stands" } },
+        );
+
+        expect(result).toBe(SLICES_MR);
+        expect(yield* asked(runId, "gate.review-4.review-2-1")).toContain(
+          "the count is off by one",
+        );
+        expect(opened(ops, "gate.round-5")).toBe(false);
+        expect(yield* runLog(runId)).toContain(
+          "The whole change: the user ruled for the builder: R1-1: the header is data here",
+        );
+      }),
+    ),
+);
+
+scenario(
   "slice path: a verdict the whole-change review does not give goes to the gate agent with its summary, and the next round's review gives it",
   () =>
     runEffect(
       Effect.gen(function* () {
         const runId = "r-slices-whole-unjudged";
-        const { result, ops } = yield* outcomeChangedAtChecks(runId, (forge) => [
+        const { said: result, ops } = yield* outcomeChangedAtChecks(runId, (forge) => [
           { ...CLEAN_SYNTHESIS, summary: "It never shows the behavior is kept." },
           slicedAs("showed the behavior is kept", committing("kept")),
           { ...CLEAN_SYNTHESIS, behavior_preserved: true },
           deliveredAs(forge, "passed"),
         ]);
 
-        expect(said(result)).toBe(SLICES_MR);
+        expect(result).toBe(SLICES_MR);
         const handed = yield* asked(runId, "gate.round-4");
         expect(handed).toContain("did not find outcome refactor proved");
         expect(handed).toContain("It never shows the behavior is kept.");
@@ -6513,14 +6696,14 @@ scenario(
     runEffect(
       Effect.gen(function* () {
         const runId = "r-slices-whole-found";
-        const { result, ops } = yield* outcomeChangedAtChecks(runId, (forge) => [
+        const { said: result, ops } = yield* outcomeChangedAtChecks(runId, (forge) => [
           { ...FOUND, behavior_preserved: true },
           slicedAs("fixed the count", committing("count")),
           { ...CLEAN_SYNTHESIS, behavior_preserved: true },
           deliveredAs(forge, "passed"),
         ]);
 
-        expect(said(result)).toBe(SLICES_MR);
+        expect(result).toBe(SLICES_MR);
         const handed = yield* asked(runId, "gate.round-4");
         expect(handed).toContain("[R1-1] [major] the count is off by one (src/count.ts)");
         expect(handed).toContain("It counts rows. It counts one too many.");
@@ -8620,7 +8803,12 @@ const driven = <A, E>(
                 ),
             });
       if (options.restarted !== true) {
-        yield* admit({ runId: options.runId, workflow: made.workflow.name, input: options.input });
+        yield* admit({
+          runId: options.runId,
+          workflow: made.workflow.name,
+          input: options.input,
+          options: options.options,
+        });
       }
       const payload = { runId: options.runId, input: options.input };
       return yield* Effect.gen(function* () {

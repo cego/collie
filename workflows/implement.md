@@ -262,7 +262,9 @@ What this run has to prove:
 Close each one, whatever its cause: run what proves it through `collie verify -- <command>`,
 fix what is wrong, commit, and push with
 `collie run publish {{run.id}} --push-only --skip-ci --request-id <request>`. A round that
-changes nothing a gap points at stops the Run for the human.
+changes nothing a gap points at stops the Run for the human. A review finding carries a label
+such as `[R1-1]`. Where you are sure one is wrong, leave it and list it under `disputed` as
+`R1-1: why`; the user rules on it, and a finding ruled against you comes back.
 
 A `collie verify` you started in the background is reported to you when it ends,
 so you may end your turn waiting on it. Never end a turn waiting on any other

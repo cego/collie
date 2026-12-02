@@ -1736,7 +1736,11 @@ of that agent: where the Slices' reviews lack it, as after `set-outcome` changed
 review of the whole change since the merge base, for the kind as it stands, gives it. The
 verdict it does not give and the blocking findings it reports go to that agent with its
 summary, and the whole change is reviewed again after that round, until it is proved or a
-round changes nothing and the Run parks; no merge request opens on blocking findings. In `tune-up`, a check
+round changes nothing and the Run parks; no merge request opens on blocking findings. A
+stacked Change's review reads from its merge base with its blocker's branch, and a Run with
+no merge base from its first Slice's base. The agent may dispute a finding, as a Slice's
+builder may, and the user rules; a finding ruled for the builder, at a Slice or here, is not
+raised again for the rest of the Run. In `tune-up`, a check
 that failed and named its failing tests has each of them run once more alone (`rerun`); one
 that passes is a Flake, which is neither a gap nor a pass and is named in the merge request,
 unless the branch adds or changes that test: then it is never a Flake but a gap, which goes to

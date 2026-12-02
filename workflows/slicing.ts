@@ -312,6 +312,18 @@ interface Handed {
   readonly label: string;
   readonly finding: Finding;
 }
+interface Settling {
+  readonly stem: string;
+  readonly about: string;
+  readonly round: number;
+  readonly handed: ReadonlyArray<Handed>;
+  readonly disputes: ReadonlyArray<string>;
+  readonly overruled: Array<Finding>;
+}
+interface Settled {
+  readonly again: ReadonlyArray<Handed>;
+  readonly failures: ReadonlyArray<Failed>;
+}
 const REVIEWER_STANDS = "Reviewer stands";
 const BUILDER_STANDS = "Builder stands";
 const HOLD = "Hold";
@@ -509,14 +521,27 @@ const deliveryOf = (ask: {
     };
   });
 
+// WARNING: a stacked Change's merge request opens onto its blocker's branch.
+const ontoOf = (place: Place) =>
+  place.options.stacked === undefined || place.branch === null
+    ? null
+    : stackedBranch(place.branch, {
+        repo: place.options.repo ?? ".",
+        change: place.options.change,
+        stacked: place.options.stacked,
+      });
+
 // WARNING: the outcome is proved on the tree the merge request opens with, so a gap goes back before it.
-const provenBy = <R>(ask: {
+const provenBy = <R, RS, ES>(ask: {
   readonly place: Place;
   readonly told: Omit<Schema.Struct<typeof Given>["Type"], "verify">;
   readonly from: { readonly agent: string; readonly last: string };
   readonly tickets: ReadonlyArray<Slice>;
   readonly claimed: Readonly<Record<string, Schema.Json>>;
   readonly judged: Readonly<Record<string, boolean>>;
+  readonly base: string;
+  readonly overruled: Array<Finding>;
+  readonly settle: (s: Settling) => Effect.Effect<Settled | null, ES, RS>;
   readonly parks: (
     name: string,
     why: string,
@@ -533,9 +558,12 @@ const provenBy = <R>(ask: {
     let judged = ask.judged;
     let reviewOwed = false;
     let reviews = 0;
+    let handed: ReadonlyArray<Handed> = [];
+    let disputes: ReadonlyArray<string> = [];
     let rounds: Array<Round> = [];
     let since = "";
     const agents = yield* Agents;
+    const onto = ontoOf(place);
     // WARNING: from the merge base, as the merge request diffs, so a Keep going Run's inherited work is reviewed too.
     const reviewedWhole = (r: {
       readonly n: number;
@@ -545,16 +573,20 @@ const provenBy = <R>(ask: {
     }) =>
       Effect.gen(function* () {
         const outcome = r.kind || "unspecified";
-        const base = yield* Activity.make({
+        const merged = yield* Activity.make({
           name: `gate.review-${r.n}.base`,
           success: Schema.NullOr(text),
-          execute: Effect.map(host.evidence(runId, cwd), (got) => got.mergeBase ?? null),
+          execute:
+            onto === null
+              ? Effect.map(host.evidence(runId, cwd), (got) => got.mergeBase ?? null)
+              : git(cwd, ["merge-base", "HEAD", `origin/${onto}`]).pipe(
+                  Effect.filterOrElse(
+                    (found) => found !== null,
+                    () => git(cwd, ["merge-base", "HEAD", onto]),
+                  ),
+                ),
         });
-        if (base === null) {
-          return yield* new WorkflowError({
-            reason: `${cwd} has no merge base with its default branch to review the whole change from`,
-          });
-        }
+        const base = merged ?? ask.base;
         const report = yield* reviewPass({
           alone: true,
           target: "",
@@ -565,7 +597,7 @@ const provenBy = <R>(ask: {
           risks: "",
           at: r.at,
           of: MAX_ROUNDS,
-          disputed: [],
+          disputed: ask.overruled,
           prefix: `gate.review-${r.n}.`,
           reviewers: `gate.review-${r.n}.r1.`,
           base,
@@ -587,26 +619,42 @@ const provenBy = <R>(ask: {
             }),
           ),
         });
-        const blocking = Arr.filter([...report.findings, ...report.disputed], isBlocking);
+        const ruled = new Set(Arr.map(ask.overruled, findingKey));
+        const blocking = Arr.filter(
+          [...report.findings, ...report.disputed],
+          (one) => isBlocking(one) && !ruled.has(findingKey(one)),
+        );
         return {
           report,
-          failures: [
-            ...Arr.map(blocking, (finding, i) =>
-              handedBack({ label: `R${r.at}-${i + 1}`, finding }),
-            ),
-            ...Arr.map(
-              unjudged,
-              (gap) =>
-                ({
-                  key: `judged:${gap}`,
-                  files: null,
-                  said: `Its review of the whole change did not find outcome ${outcome} proved: ${gap}`,
-                }) satisfies Failed,
-            ),
-          ],
+          handed: Arr.map(
+            blocking,
+            (finding, i) => ({ label: `R${r.at}-${i + 1}`, finding }) satisfies Handed,
+          ),
+          unjudged: Arr.map(
+            unjudged,
+            (gap) =>
+              ({
+                key: `judged:${gap}`,
+                files: null,
+                said: `Its review of the whole change did not find outcome ${outcome} proved: ${gap}`,
+              }) satisfies Failed,
+          ),
         };
       });
     for (let n = 1; ; n++) {
+      const ruled = yield* ask.settle({
+        stem: "gate",
+        about: "The whole change",
+        round: n,
+        handed,
+        disputes,
+        overruled: ask.overruled,
+      });
+      if (ruled !== null) {
+        // WARNING: a ruling is progress no diff shows, so the rounds start afresh.
+        rounds = [];
+      }
+      handed = ruled?.again ?? [];
       const outputs = {
         build: { ...claimed, tickets_done: Arr.map(ask.tickets, (one) => one.title) },
         synthesize: judged,
@@ -658,9 +706,12 @@ const provenBy = <R>(ask: {
       const held = { ...told, inputs: { ...told.inputs, outcome: now.kind } };
       // WARNING: no gate agent can give a verdict; one the Slice reviews lack, as after set-outcome, takes a review.
       const fixable = Arr.filter(now.gaps, (gap) => !now.judgedOnly.includes(gap));
-      let failures: Array<Failed> = Arr.map(fixable, (key) => ({ key, files: null, said: key }));
+      let failures: Array<Failed> = [
+        ...Arr.map(fixable, (key) => ({ key, files: null, said: key })),
+        ...(ruled?.failures ?? []),
+      ];
       let said = "";
-      if (fixable.length === 0) {
+      if (failures.length === 0) {
         if (now.judgedOnly.length === 0 && !reviewOwed) {
           return { from, told: held };
         }
@@ -672,7 +723,8 @@ const provenBy = <R>(ask: {
           answered: reviews === 1 ? "" : from.last,
         });
         judged = Rec.fromEntries(Arr.map(JUDGED, (key) => [key, review.report[key] === true]));
-        failures = [...review.failures];
+        handed = review.handed;
+        failures = [...Arr.map(handed, (one) => handedBack(one)), ...review.unjudged];
         said = review.report.summary;
         // WARNING: findings handed back are confirmed fixed by the next review, never by the agent.
         reviewOwed = failures.length > 0;
@@ -716,10 +768,11 @@ const provenBy = <R>(ask: {
       });
       claimed = { ...claimed, ...claimsOf(built) };
       from = { agent: from.agent, last: operation };
+      disputes = built.disputed ?? [];
     }
   });
 
-const deliverSlices = <R>(ask: {
+const deliverSlices = <R, RS, ES>(ask: {
   readonly place: Place;
   readonly source: { readonly kind: string; readonly value: string };
   readonly told: Omit<Schema.Struct<typeof Given>["Type"], "verify">;
@@ -729,6 +782,9 @@ const deliverSlices = <R>(ask: {
   readonly assumed: ReadonlyArray<string>;
   readonly claimed: Readonly<Record<string, Schema.Json>>;
   readonly judged: Readonly<Record<string, boolean>>;
+  readonly base: string;
+  readonly overruled: Array<Finding>;
+  readonly settle: (s: Settling) => Effect.Effect<Settled | null, ES, RS>;
   readonly parks: (
     name: string,
     why: string,
@@ -783,14 +839,7 @@ const deliverSlices = <R>(ask: {
             return Arr.map(read.flat(), (line) => `after merge: ${line}`);
           }),
         });
-        const onto =
-          place.options.stacked === undefined || place.branch === null
-            ? null
-            : stackedBranch(place.branch, {
-                repo: place.options.repo ?? ".",
-                change: place.options.change,
-                stacked: place.options.stacked,
-              });
+        const onto = ontoOf(place);
         const publish = Result.getOrThrow(
           CommandLine.join([
             "collie",
@@ -1244,14 +1293,7 @@ export const slicePath = (ask: {
       });
 
     // WARNING: the user settles a dispute while no Project Manager runs (D7).
-    const settle = (s: {
-      readonly stem: string;
-      readonly ticket: Slice;
-      readonly round: number;
-      readonly handed: ReadonlyArray<Handed>;
-      readonly disputes: ReadonlyArray<string>;
-      readonly overruled: Array<Finding>;
-    }) =>
+    const settle = (s: Settling) =>
       Effect.gen(function* () {
         if (s.handed.length === 0 || s.disputes.length === 0) {
           return null;
@@ -1260,7 +1302,7 @@ export const slicePath = (ask: {
           line,
           one: Option.getOrUndefined(Arr.findFirst(s.handed, (h) => h.label === labelOf(line))),
         }));
-        const prompt = `${s.ticket.file}: its builder disputes review findings it was handed back.\n\nIts disputes:\n${Arr.join(
+        const prompt = `${s.about}: its builder disputes review findings it was handed back.\n\nIts disputes:\n${Arr.join(
           Arr.map(s.disputes, (line) => `- ${line}`),
           "\n",
         )}\n\nThe findings it was handed:\n${Arr.join(
@@ -1284,7 +1326,7 @@ export const slicePath = (ask: {
             }
             yield* host.record(
               runId,
-              `${s.ticket.file}: the user ruled for the builder: ${Arr.join(s.disputes, "; ")}`,
+              `${s.about}: the user ruled for the builder: ${Arr.join(s.disputes, "; ")}`,
             );
             return { again: [], failures: [] };
           }
@@ -1305,7 +1347,7 @@ export const slicePath = (ask: {
           }
           yield* parks(
             `${s.stem}.dispute-${s.round}-held-${held}`,
-            `${s.ticket.file}: its builder disputes review findings, and you held the ruling. Resume ${runId} to be asked again.`,
+            `${s.about}: its builder disputes review findings, and you held the ruling. Resume ${runId} to be asked again.`,
             "step-failed",
           );
         }
@@ -1318,6 +1360,9 @@ export const slicePath = (ask: {
     const judged = new Map<string, SynthesisReport>();
     const done = new Set<string>();
     let holder: { readonly agent: string; readonly last: string } | null = null;
+    let firstBase = "";
+    // WARNING: a ruling holds for the whole Run, so a later Slice's or the gate's review cannot raise it again.
+    const overruled: Array<Finding> = [];
     const buildSlice = (ticket: Slice) =>
       Effect.gen(function* () {
         const stem = pipe(ticket.file, Str.replace(/\.md$/, ""));
@@ -1338,6 +1383,9 @@ export const slicePath = (ask: {
           error: WorkflowError,
           execute: Effect.map(host.evidence(runId, cwd), ({ final }) => final.head_sha),
         });
+        if (firstBase === "") {
+          firstBase = base;
+        }
         const criteria =
           ticket.criteria.length === 0
             ? "None beyond what the ticket says."
@@ -1388,11 +1436,10 @@ export const slicePath = (ask: {
         let reviews = 0;
         const notes = [noteOf(built)];
         const builds = [built];
-        const overruled: Array<Finding> = [];
         for (let n = 1; ; n++) {
           const ruled = yield* settle({
             stem,
-            ticket,
+            about: ticket.file,
             round: n,
             handed,
             disputes: built.disputed ?? [],
@@ -1505,6 +1552,9 @@ export const slicePath = (ask: {
           judged.size > 0 && Arr.every([...judged.values()], (one) => one[key] === true),
         ]),
       ),
+      base: firstBase,
+      overruled,
+      settle,
       parks,
     });
   });
