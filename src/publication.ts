@@ -36,7 +36,8 @@ export const keptByRevision = <S extends Schema.Top & Schema.Codec<S["Type"], un
   capacity: number,
   encode: (value: S["Type"]) => string = encoderOf(schema),
 ) => {
-  const kept = new Map<
+  const kept = new Map<string, { readonly revision: string; readonly wired: Wired }>();
+  const reading = new Map<
     string,
     { readonly revision: string; readonly wired: Deferred.Deferred<Wired, void> }
   >();
@@ -55,19 +56,24 @@ export const keptByRevision = <S extends Schema.Top & Schema.Codec<S["Type"], un
       }
       const held = kept.get(key);
       if (held?.revision === revision) {
-        return Deferred.await(held.wired).pipe(
+        return Effect.succeed(held.wired);
+      }
+      const pending = reading.get(key);
+      if (pending?.revision === revision) {
+        return Deferred.await(pending.wired).pipe(
           Effect.catchCause(() => reused(key, revision, reply)),
         );
       }
       const wired = Deferred.makeUnsafe<Wired, void>();
-      keep(kept, capacity, key, { revision, wired });
+      reading.set(key, { revision, wired });
       return encoded.pipe(
         Effect.onExit((exit) => {
-          if (Exit.isSuccess(exit)) {
-            return Deferred.succeed(wired, exit.value);
+          if (reading.get(key)?.wired === wired) {
+            reading.delete(key);
           }
-          if (kept.get(key)?.wired === wired) {
-            kept.delete(key);
+          if (Exit.isSuccess(exit)) {
+            keep(kept, capacity, key, { revision, wired: exit.value });
+            return Deferred.succeed(wired, exit.value);
           }
           return Deferred.fail(wired, undefined);
         }),

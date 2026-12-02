@@ -228,6 +228,31 @@ test("overlapping requests for one revision share one encoding", () =>
     }),
   ));
 
+test("a page read while others fill the cache still shares its one encoding", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const counted = countedEncode();
+      const kept = keptByRevision(Named, 2, counted.encode);
+      const started = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      const held = Deferred.succeed(started, undefined).pipe(
+        Effect.andThen(Deferred.await(gate)),
+        Effect.as({ name: "held" }),
+      );
+
+      const first = yield* Effect.forkChild(kept("held", "r1", held));
+      yield* Deferred.await(started);
+      yield* kept("other-1", "r1", Effect.succeed({ name: "other-1" }));
+      yield* kept("other-2", "r1", Effect.succeed({ name: "other-2" }));
+      const second = yield* Effect.forkChild(kept("held", "r1", held));
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(gate, undefined);
+
+      expect((yield* Fiber.join(second)).wire).toBe((yield* Fiber.join(first)).wire);
+      expect(counted.encodes()).toBe(3);
+    }),
+  ));
+
 test("a reply that failed is read again by the next request for its revision", () =>
   runEffect(
     Effect.gen(function* () {
