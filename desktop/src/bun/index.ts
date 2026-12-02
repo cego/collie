@@ -141,6 +141,7 @@ import { recordKeeper } from "./records";
 import { givenCredentials } from "./given";
 import { slackUserSession } from "./slack-user";
 import { connectionsOn, githubLogin, readBack, reuseGitlab } from "./connection-reuse";
+import { ksshLogin } from "./kssh";
 import { flockInSyncSaid, inSync } from "../shared/in-sync";
 import { inTerminal, launched, openTerminal } from "./terminal";
 import {
@@ -1203,6 +1204,15 @@ const main = Effect.gen(function* () {
       ),
     slackUserChannels: () =>
       slackUser.channels.pipe(Effect.mapError((reason) => new ActionFailed({ reason }))),
+    ksshLogin: () =>
+      ksshLogin().pipe(
+        Effect.tap(() =>
+          Effect.forEach(routes.keys(), (profile) =>
+            PubSub.publish(changes, { _tag: "Wake", profile }),
+          ),
+        ),
+        Effect.mapError((reason) => new ActionFailed({ reason })),
+      ),
     claudeLogin: ({ profile }) =>
       Effect.gen(function* () {
         const route = routes.get(profile)?.route;

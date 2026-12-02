@@ -1412,6 +1412,10 @@ A Machine Desktop cannot show live says why above the board, by name:
   sshd printed a line naming SSO, to `collie machine connect` or to a paired Machine's
   bridge). Its board appears once the login clears; nothing has to be
   pressed.
+- **Log in to reach _name_** — the SSH connection goes through kssh, and its ssh agent
+  holds no valid key. Desktop runs kssh with `KSSH_NO_BROWSER=true`, so its retries never
+  open a login tab. **Log in** runs `kssh login` on this computer, which opens one; once it
+  finishes, Desktop connects again, and if it fails the callout says why.
 - **Collie isn't installed on _name_** — the machine answered, but its login shell has no
   `collie`. **Onboard** onboards it, as below. Until it has a host, it is known by its
   core Machine name. Once a host there answers, it becomes the Machine that host's
@@ -1558,7 +1562,7 @@ path, size and reason; **Kept N** opens to what Collie keeps there and why. A Ma
 nothing to remove says "Nothing to remove now". Every Machine that listed starts chosen,
 **All** and **None** change that, and a line under the list says what the chosen Machines
 would free together, sized as `collie cleanup` prints it. A Machine Desktop doesn't reach
-shows its state and why, and can't be chosen; one Out of reach or Waiting for SSO adds that
+shows its state and why, and can't be chosen; one Out of reach, Waiting for SSO or Needs an SSH login adds that
 its host still cleans up there every ten minutes. Each connected Machine is read on its own,
 and its row fills as soon as that Machine answers, so a slow one holds back no other; until
 then it says how long it has waited, "Reading… 23 s", and can't be chosen. A listing is
@@ -1597,7 +1601,7 @@ The page opens with one line saying whether the whole Flock is **In sync** with 
 it lags on. Each Machine's row shows the Collie it runs — "Collie 0.35.0", "development build
 0.35.0+abc1234", or "Build not known yet" for one never seen live — and one state: **In
 sync**, **Behind**, **Connecting**, or why it isn't live (**Out of reach**, **Waiting for
-SSO**, **Collie isn't installed**, **Update Desktop**) with what it said, and **Check for
+SSO**, **Needs an SSH login**, **Collie isn't installed**, **Update Desktop**) with what it said, and **Check for
 updates** where it needs a newer Desktop. A live Machine is behind on its
 version when it runs a release older than Desktop's, which the row says with both versions;
 never on a development checkout, and never while Desktop itself isn't a release. It is
@@ -2523,7 +2527,7 @@ One its host never confirms is said as not confirmed ("answer: not confirmed —
 not confirm …"), and nothing after it in the same call is sent. Every Machine the window
 shows is one the chat knows by name, and one with no live board is named with why: still
 connecting, and how long Desktop has waited for its first board; out of reach, waiting
-for SSO, without Collie or needing a newer Desktop, in its connection's own words; or only
+for SSO or an SSH login, without Collie or needing a newer Desktop, in its connection's own words; or only
 a board Desktop saved, and when. That reason is what `collie_herd`, `collie_workspaces` and
 `collie_news` say of it, and what a write to it is refused with ("… Nothing was done on
 vm-mk."); a bare id another Machine has is refused while that one cannot be checked. A
