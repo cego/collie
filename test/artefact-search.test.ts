@@ -718,7 +718,8 @@ test("a page visits no catalogue row beyond its own, whatever its filters", () =
           actor,
         );
       }
-      const kept = (yield* catalogue.search({ query: "ledger", limit: 2 })).items;
+      yield* sql`UPDATE collie_artefacts SET data = json_set(data, '$.detectedAt', printf('2026-01-01T00:00:%02d.000Z', CAST(substr(run, 3) AS INTEGER)))`;
+      const kept = (yield* catalogue.search({ query: "ledger", limit: 2, written: true })).items;
       expect(kept).toHaveLength(2);
       yield* sql`DROP TRIGGER collie_artefact_words_update`;
       yield* sql`UPDATE collie_artefacts SET data = 'not json' WHERE NOT ((run = ${kept[0]!.run} AND id = ${kept[0]!.id}) OR (run = ${kept[1]!.run} AND id = ${kept[1]!.id}))`;
@@ -732,6 +733,12 @@ test("a page visits no catalogue row beyond its own, whatever its filters", () =
       expect(
         (yield* catalogue.search({ run: "r-1", query: "ledger", written: true })).items,
       ).toEqual([]);
+
+      yield* sql`ALTER TABLE collie_artefacts RENAME TO collie_artefacts_kept`;
+      yield* sql`CREATE VIEW collie_artefacts AS SELECT run, id, origin, json(data) AS data FROM collie_artefacts_kept`;
+      const old = yield* catalogue.search({ query: "ledger", limit: 1 });
+      expect(Arr.map(old.items, (one) => one.title)).toEqual([kept[0]!.title]);
+      expect(old.more).toBe(true);
     }),
   ));
 

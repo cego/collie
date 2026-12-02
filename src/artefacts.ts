@@ -871,11 +871,16 @@ const make = Effect.gen(function* () {
         : asked.written !== true
           ? sql`(collie_artefact_words.rowid < ${detected} * ${SLOTS_PER_MS} OR (${ms} = ${detected} AND (collie_artefact_slots.run, collie_artefact_slots.id) > (${after.run}, ${after.id})))`
           : sql`collie_artefact_words.rowid < coalesce((SELECT slot FROM collie_artefact_slots WHERE run = ${after.run} AND id = ${after.id} AND slot / ${SLOTS_PER_MS} = ${detected}), (${detected} + 1) * ${SLOTS_PER_MS})`;
-    const rows = yield* sql<{
-      data: string;
-    }>`SELECT data FROM collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid JOIN collie_artefacts USING (run, id) WHERE collie_artefact_words MATCH ${match} AND ${older} ORDER BY ${asked.written === true ? sql`collie_artefact_words.rowid DESC` : sql`${ms} DESC, collie_artefact_slots.run, collie_artefact_slots.id`} LIMIT ${limit + 1}`.pipe(
-      Effect.orDie,
-    );
+    const hits = sql`collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid WHERE collie_artefact_words MATCH ${match} AND ${older}`;
+    const rows = yield* (
+      asked.written === true
+        ? sql<{
+            data: string;
+          }>`SELECT data FROM collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid JOIN collie_artefacts USING (run, id) WHERE collie_artefact_words MATCH ${match} AND ${older} ORDER BY collie_artefact_words.rowid DESC LIMIT ${limit + 1}`
+        : sql<{
+            data: string;
+          }>`WITH edge AS (SELECT ${ms} AS ms FROM ${hits} ORDER BY collie_artefact_words.rowid DESC LIMIT 1 OFFSET ${limit}), page AS (SELECT ${ms} AS ms, run, id FROM ${hits} AND collie_artefact_words.rowid >= coalesce((SELECT ms FROM edge), 0) * ${SLOTS_PER_MS} ORDER BY ms DESC, run, id LIMIT ${limit + 1}) SELECT data FROM page JOIN collie_artefacts USING (run, id) ORDER BY page.ms DESC, page.run, page.id`
+    ).pipe(Effect.orDie);
     const held =
       asked.run === undefined
         ? 0
