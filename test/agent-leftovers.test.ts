@@ -3,7 +3,12 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem, Schedule } from "effect";
-import { endAgentLeftover, endLeftover, executableOf } from "../src/agent-leftovers";
+import {
+  endAgentLeftover,
+  endLeftover,
+  executableOf,
+  withoutOwnMarks,
+} from "../src/agent-leftovers";
 import type { Eligible } from "../src/agent-leftovers";
 import { procArgsOf } from "../src/darwin-processes";
 import { recordDisposition } from "../src/disposition";
@@ -692,3 +697,21 @@ test.skipIf(process.platform !== "linux")(
       }),
     ),
 );
+
+test("a host started for an agent's own state directory sheds that agent's marks; a nested host keeps them", () => {
+  const agent = {
+    PATH: "/usr/bin",
+    COLLIE_STATE_DIR: "/state",
+    COLLIE_RUN: "run-1",
+    COLLIE_AGENT: "run-1-build",
+    COLLIE_OWNER_STATE_DIR: "/state",
+    COLLIE_OWNER_RUN: "run-1",
+    COLLIE_OWNER_AGENT: "run-1-build",
+  };
+  expect(withoutOwnMarks(agent, ["/state"])).toEqual({
+    PATH: "/usr/bin",
+    COLLIE_STATE_DIR: "/state",
+  });
+  expect(withoutOwnMarks(agent, ["/dev/shm/test-host"])).toEqual(agent);
+  expect(withoutOwnMarks({ PATH: "/usr/bin" }, ["/state"])).toEqual({ PATH: "/usr/bin" });
+});
