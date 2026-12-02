@@ -658,7 +658,6 @@ test("a fan-out's record has a panel per merge request by wave, and refreshes on
         offers: () => Effect.succeed([]),
         mr: (run, fresh) =>
           Effect.succeed({ _tag: "Unavailable", reason: `${run.id} fresh ${fresh}` }),
-        plans: new Map(),
       };
       const recordOf = (key: { refreshMr: boolean; refreshMrId?: string }) =>
         recordFrames(sources, { runId: "r-fan", tail: false, pages: 1, ...key }, Stream.never).pipe(

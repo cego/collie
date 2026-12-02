@@ -5,6 +5,7 @@ import { NarrativeReport } from "./narrative-model";
 import * as Struct from "effect/Struct";
 import * as Rec from "effect/Record";
 import * as Arr from "effect/Array";
+import * as Order from "effect/Order";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { speaksForHuman } from "./proposals";
@@ -216,6 +217,7 @@ import {
   mrWords,
   parseMrTarget,
   readMrRef,
+  readMrUrl,
   RecordedSolution,
   recommendedFirst,
 } from "./board-model";
@@ -5131,7 +5133,19 @@ export const hostLayer: (options: {
           if (prerequisites.length === 0) {
             return { _tag: "Landed" } satisfies PrerequisiteStanding;
           }
-          const rows = yield* store.runs;
+          const live = yield* store.runs;
+          const named = Arr.map(prerequisites, (one) => one.run);
+          const others: ReadonlyArray<RunRow> = [
+            ...(yield* store.ofRuns(named)),
+            ...Arr.flatten(yield* Effect.forEach(named, store.descendants)),
+          ];
+          const rows: ReadonlyArray<RunRow> = Arr.dedupeWith(
+            Arr.sort(
+              [...live, ...others],
+              Order.mapInput(Order.String, (row: RunRow) => `${row.admitted}\0${row.run}`),
+            ),
+            (a, b) => a.run === b.run,
+          );
           const optionsOf = (run: string) =>
             decodeStrings(
               Option.getOrUndefined(Arr.findFirst(rows, (row) => row.run === run))?.options ?? "{}",
@@ -7438,7 +7452,7 @@ const reasonOf: (cause: Cause.Cause<unknown>) => string = (cause) => {
 
 // WARNING: the field's name is the author's; read it by strategy, never by name.
 const pointedAt: (
-  generation: Generation,
+  generation: Pick<Generation, "hints">,
   input: Readonly<Record<string, Schema.Json>>,
 ) => string | null = (generation, input) => {
   const field = Option.getOrUndefined(
@@ -7449,6 +7463,16 @@ const pointedAt: (
 };
 
 const isText = Schema.is(Schema.String);
+
+// WARNING: for a generation registered before its hints were kept, the diff target is the only Input whose whole value names a merge request.
+const targetIn = (input: Readonly<Record<string, Schema.Json>>) => {
+  const named = Arr.filter(
+    Rec.toEntries(input),
+    ([, value]) => isText(value) && (parseMrTarget(value) !== null || readMrUrl(value) !== null),
+  );
+  const [only, ...others] = named;
+  return only !== undefined && others.length === 0 ? { [only[0]]: "diff-target" } : {};
+};
 
 const noteOpened = (store: StoreApi, runId: string, url: string) => {
   const mr = mrId(url);
@@ -8096,6 +8120,7 @@ const encodeView = flow(Schema.encodeResult(Schema.fromJsonString(RunView)), Res
 
 const SWEEP_INTERVAL = "500 millis";
 const WHOLE_SWEEP_EVERY = 60;
+const REPORT_PAGE = 500;
 
 const WAKE_INTERVAL = "250 millis";
 const WAKE_TRIES = 8;
@@ -8602,13 +8627,15 @@ const makeRegistry: (
         ),
       ),
     );
+    const hints = entry.metadata?.hints ?? {};
+    yield* store.remember({ ...route, hints });
     const generation: Generation = {
       id: route.workflow,
       name: route.name,
       title: entry.title,
       entry: route.entry,
       fields: entry.input,
-      hints: entry.metadata?.hints ?? {},
+      hints,
       fixedOutcome: entry.metadata?.outcome?.fixed ?? null,
       closes: entry.metadata?.closes,
       follows: entry.metadata?.follows,
@@ -8623,7 +8650,15 @@ const makeRegistry: (
     };
     live.set(route.name, generation);
     unavailable.delete(route.name);
-    newestOf.set(route.workflow, route.name);
+    const indexOf = (name: string | undefined) =>
+      Option.getOrElse(
+        Arr.findFirstIndex(known, (one) => one.name === name),
+        () => -1,
+      );
+    const at = indexOf(route.name);
+    if (at === -1 || at >= indexOf(newestOf.get(route.workflow))) {
+      newestOf.set(route.workflow, route.name);
+    }
     for (const { row, parked } of pending) {
       const accepted = yield* handOver(row, false).pipe(
         Effect.catchTag("HostRefused", () => Effect.succeed(false)),
@@ -8673,7 +8708,18 @@ const makeRegistry: (
     if (!Number.isFinite(from)) {
       return yield* new WorkflowError({ reason: `since is not a date: ${since}` });
     }
-    const rows = Arr.filter(yield* store.runs, (row) => epochMs(row.admitted) >= from);
+    const rows: Array<RunRow> = [];
+    let after: { readonly admitted: string; readonly run: string } | null = null;
+    for (;;) {
+      const page: ReadonlyArray<RunRow> = yield* store.history(after, REPORT_PAGE);
+      const since = Arr.filter(page, (row) => epochMs(row.admitted) >= from);
+      rows.unshift(...Arr.reverse(since));
+      const last: RunRow | undefined = page.at(-1);
+      if (last === undefined || since.length < page.length || page.length < REPORT_PAGE) {
+        break;
+      }
+      after = { admitted: last.admitted, run: last.run };
+    }
     const views = yield* Effect.forEach(rows, (row) => viewOf(row));
     const metrics = new Map<string, Metrics>();
     const recorded = new Map<string, Recorded>();
@@ -8744,7 +8790,7 @@ const makeRegistry: (
     const row = yield* store.run(
       Str.split(pipe(dirOfRun, Str.replace(/\/+$/, "")), "/").at(-1) ?? "",
     );
-    const generation = row === null ? undefined : live.get(row.generation);
+    const generation = row === null ? undefined : yield* onDemand(row.generation);
     if (row === null || generation === undefined) {
       return null;
     }
@@ -9175,7 +9221,9 @@ const makeRegistry: (
       Effect.gen(function* () {
         const claimed = yield* store.admit(admission);
         const row = yield* placeClaimed(claimed.row, claimed.fresh);
-        remember(row);
+        if (claimed.fresh || liveExecutions.has(row.execution)) {
+          remember(row);
+        }
         yield* pinToTask(row);
         return { row, fresh: claimed.fresh };
       }),
@@ -9517,6 +9565,8 @@ const makeRegistry: (
 
   const entryOf = (name: string) =>
     Option.getOrUndefined(Arr.findFirst(known, (route) => route.name === name))?.entry ?? "";
+  const keptHints = (name: string) =>
+    Option.getOrUndefined(Arr.findFirst(known, (route) => route.name === name))?.hints ?? undefined;
 
   const claimOf = (runId: string) =>
     recordedClaims(claimPath(dir, runId)).pipe(
@@ -9531,6 +9581,8 @@ const makeRegistry: (
       Effect.provideService(FileSystem.FileSystem, fs),
     );
 
+  // WARNING: only a Live Run's engine status is kept; a History Run's is read and dropped.
+  const liveExecutions = new Set(Arr.map(yield* store.runs, (row) => row.execution));
   const finished = new Map<string, typeof RunStatus.Type>();
   const shared: KeptViews | undefined =
     options?.keep === undefined ? undefined : { revision: options.keep.revision, views: new Map() };
@@ -9542,7 +9594,10 @@ const makeRegistry: (
       workflow.successSchema,
       workflow.errorSchema,
     );
-    if (status.status === "complete" || status.status === "failed") {
+    if (
+      (status.status === "complete" || status.status === "failed") &&
+      liveExecutions.has(execution)
+    ) {
       finished.set(execution, status);
     }
     return status;
@@ -9590,13 +9645,17 @@ const makeRegistry: (
       return { status, wakes: null };
     }
     const read = { status, wakes: yield* wakeOf(execution), at: at ?? Number.NaN };
-    if (at !== undefined) {
+    if (at !== undefined && liveExecutions.has(execution)) {
       asleep.set(execution, read);
     }
     return read;
   });
 
-  const viewOf = Effect.fn("Engine.viewOf")(function* (row: RunRow, read?: FileSystem.FileSystem) {
+  const viewOf = Effect.fn("Engine.viewOf")(function* (
+    row: RunRow,
+    read?: FileSystem.FileSystem,
+    load = false,
+  ) {
     const fs = read ?? hostFs;
     const input = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
     const placing = Option.getOrUndefined(decodePlacing(row.placing ?? ""));
@@ -9640,7 +9699,8 @@ const makeRegistry: (
     };
     const { cwd, branch, workspace, worktree } = placedOf(row, admitted.options);
     const outcome = admitted.options.outcome ?? UNSPECIFIED;
-    const generation = live.get(row.generation);
+    // WARNING: only a Run asked for by itself registers its generation; a scan over History must not.
+    const generation = load ? yield* onDemand(row.generation) : live.get(row.generation);
     const controls = yield* runRecords.controlsIn([row.run]);
     const control = (name: string) =>
       Option.getOrNull(
@@ -9672,7 +9732,7 @@ const makeRegistry: (
     const about = {
       ...reading,
       ...admitted,
-      strategies: generation?.hints ?? {},
+      strategies: generation?.hints ?? keptHints(row.generation) ?? targetIn(input),
       cwd,
       branch,
       workspace,
@@ -10003,11 +10063,14 @@ const makeRegistry: (
       : undefined;
   };
 
+  const keeping = new Set<KeptViews>();
   const keepView = (
     row: RunRow,
     decided: (run: string) => number,
     kept: KeptViews,
+    isLive: boolean,
     read?: FileSystem.FileSystem,
+    load?: boolean,
   ) =>
     Effect.gen(function* () {
       const before = {
@@ -10016,9 +10079,9 @@ const makeRegistry: (
         engine: touches?.of(row.execution),
       };
       yield* (yield* Foreground).boundary;
-      const view = yield* viewOf(row, read);
+      const view = yield* viewOf(row, read, load);
       // WARNING: a settled status is final, a suspended one stands until the engine writes, and a running one is polled.
-      if (finished.has(row.execution) || stillAsleep(row.execution)) {
+      if (isLive && (finished.has(row.execution) || stillAsleep(row.execution))) {
         kept.views.set(row.run, { row, ...before, view });
       } else {
         kept.views.delete(row.run);
@@ -10031,18 +10094,21 @@ const makeRegistry: (
     concurrency: number,
     read?: FileSystem.FileSystem,
     kept?: KeptViews,
+    load?: boolean,
   ) =>
     Effect.gen(function* () {
       if (kept === undefined) {
-        return yield* Effect.forEach(rows, (row) => viewOf(row, read), { concurrency });
+        return yield* Effect.forEach(rows, (row) => viewOf(row, read, load), { concurrency });
       }
+      keeping.add(kept);
       const decided = yield* store.decided;
+      const live = new Set(Arr.map(yield* store.runs, (row) => row.run));
       const views: Array<RunView | undefined> = Arr.map(rows, (row) => keptHit(row, decided, kept));
       yield* Effect.forEach(
         rows,
         (row, at) =>
           views[at] === undefined
-            ? Effect.map(keepView(row, decided, kept, read), (view) => {
+            ? Effect.map(keepView(row, decided, kept, live.has(row.run), read, load), (view) => {
                 views[at] = view;
               })
             : Effect.void,
@@ -10077,14 +10143,38 @@ const makeRegistry: (
   const view = (runId: string) =>
     store
       .run(runId)
-      .pipe(Effect.flatMap((row) => (row === null ? Effect.succeed(null) : viewOf(row))));
+      .pipe(
+        Effect.flatMap((row) =>
+          row === null ? Effect.succeed(null) : viewOf(row, undefined, true),
+        ),
+      );
 
   // WARNING: writes to upstream's tables invalidate nothing of Collie's, so one shared fiber polls on a schedule.
   const watched = new Map<string, { readonly row: RunRow; said: string; at?: number }>();
-  const remember = (row: RunRow) => watched.set(row.run, { row, said: "" });
+  const remember = (row: RunRow) => {
+    liveExecutions.add(row.execution);
+    watched.set(row.run, { row, said: "" });
+  };
   for (const row of yield* store.runs) {
     remember(row);
   }
+  yield* store.moved(({ left, joined }) => {
+    for (const row of left) {
+      liveExecutions.delete(row.execution);
+      watched.delete(row.run);
+      asleep.delete(row.execution);
+      finished.delete(row.execution);
+      for (const kept of keeping) {
+        kept.views.delete(row.run);
+      }
+    }
+    for (const row of joined) {
+      liveExecutions.add(row.execution);
+      if (!watched.has(row.run)) {
+        remember(row);
+      }
+    }
+  });
   let watchers = 0;
 
   let sweeps = 0;
@@ -10107,7 +10197,7 @@ const makeRegistry: (
       }
       yield* boundary;
       entry.at = touches?.of(entry.row.execution);
-      const view = yield* viewOf(entry.row);
+      const view = yield* viewOf(entry.row, undefined, true);
       const said = encodeView(view);
       if (said === entry.said) {
         continue;
@@ -10129,7 +10219,36 @@ const makeRegistry: (
     unavailable: Arr.map([...unavailable.entries()], ([name, why]) => `${name}: ${why}`).sort(),
   }));
 
+  const registerOne = (route: (typeof known)[number]) =>
+    register(route).pipe(
+      Effect.catchTag("EntryError", (failure) =>
+        Effect.sync(() => void unavailable.set(route.name, `${failure.file}: ${failure.message}`)),
+      ),
+    );
+
+  // WARNING: a generation is registered when a Run needs it, never all of them at start.
+  const onDemand: (name: string) => Effect.Effect<Generation | undefined> = Effect.fn(
+    "Engine.onDemand",
+  )(function* (name: string) {
+    const route = Arr.findFirst(known, (one) => one.name === name);
+    if (live.has(name) || Option.isNone(route) || unavailable.has(name)) {
+      return live.get(name);
+    }
+    yield* registering
+      .withPermits(1)(
+        Effect.suspend(() =>
+          live.has(name) ? Effect.void : Effect.asVoid(registerOne(route.value)),
+        ),
+      )
+      .pipe(Effect.provideContext(bun), lending);
+    return live.get(name);
+  });
+
   const newest = Effect.fn("Engine.newest")(function* (id: string) {
+    const route = Arr.findLast(known, (one) => one.workflow === id);
+    if (Option.isSome(route) && newestOf.get(id) !== route.value.name) {
+      yield* onDemand(route.value.name);
+    }
     const generation = live.get(newestOf.get(id) ?? "");
     if (!generation) {
       return yield* new HostRefused({ reason: `no workflow "${id}" is loaded here` });
@@ -10143,7 +10262,7 @@ const makeRegistry: (
     if (row === null) {
       return yield* new HostRefused({ reason: `no run "${runId}" was started here` });
     }
-    const generation = live.get(row.generation);
+    const generation = yield* onDemand(row.generation);
     if (!generation) {
       return yield* new HostRefused({
         reason:
@@ -10514,8 +10633,7 @@ const makeRegistry: (
       entry: file,
     };
     const generation = yield* register(route, undefined, described);
-    known = [...known, route];
-    yield* store.remember(route);
+    known = [...known, { ...route, hints: generation.hints }];
     return generation;
   });
 
@@ -10523,9 +10641,21 @@ const makeRegistry: (
     registering.withPermits(1)(
       Effect.gen(function* () {
         const source = `${options.entry}@${options.revision}`;
-        for (const generation of live.values()) {
-          if (generation.source === source) {
-            return generation;
+        const same = () =>
+          Arr.findFirst([...live.values()], (generation) => generation.source === source);
+        const found = same();
+        if (Option.isSome(found)) {
+          return found.value;
+        }
+        const route = Arr.findLast(
+          known,
+          (one) => one.entry === options.entry && !live.has(one.name) && !unavailable.has(one.name),
+        );
+        if (Option.isSome(route)) {
+          yield* registerOne(route.value);
+          const registered = same();
+          if (Option.isSome(registered)) {
+            return registered.value;
           }
         }
         return yield* mint(options.entry);
@@ -11089,20 +11219,22 @@ const makeRegistry: (
       const recovered = new Set<string>();
       const released: Array<string> = [];
       const reached = (run: string) => reach === undefined || reach.has(run);
-      const rows = yield* store.runs;
-      const used =
-        reach === undefined
-          ? undefined
-          : new Set(
-              Arr.map(
-                Arr.filter(rows, (row) => reach.has(row.run)),
-                (row) => row.generation,
-              ),
-            );
+      const liveRows = yield* store.runs;
+      const liveIds = new Set(Arr.map(liveRows, (row) => row.run));
+      const rows = [
+        ...liveRows,
+        ...(yield* store.ofRuns(Arr.filter([...(reach ?? [])], (run) => !liveIds.has(run)))),
+      ];
+      const used = new Set(
+        Arr.map(
+          Arr.filter(rows, (row) => reached(row.run)),
+          (row) => row.generation,
+        ),
+      );
       yield* registering.withPermits(1)(
         Effect.gen(function* () {
           yield* Effect.forEach(known, (route) =>
-            live.has(route.name) || used?.has(route.name) === false
+            live.has(route.name) || !used.has(route.name)
               ? Effect.void
               : register(route, recovered, undefined, reached).pipe(
                   Effect.catchTag("EntryError", (failure) =>
@@ -11137,38 +11269,58 @@ const makeRegistry: (
     });
 
   // WARNING: a gone file leaves only its own generation unavailable; one broken module must not stop the rest.
+  const usedLive = new Set(
+    Arr.map([...(yield* store.runs), ...(yield* store.pending)], (row) => row.generation),
+  );
   for (const route of known) {
-    yield* register(route).pipe(
-      Effect.catchTag("EntryError", (failure) =>
-        Effect.sync(() => unavailable.set(route.name, `${failure.file}: ${failure.message}`)),
-      ),
-    );
+    if (usedLive.has(route.name)) {
+      yield* registerOne(route);
+    }
   }
 
-  for (;;) {
-    const unread = yield* store.mrsUnread(MRS_READ_BATCH);
-    if (unread.length === 0) {
-      break;
+  const learnedHints = (name: string) =>
+    Effect.gen(function* () {
+      const route = Option.getOrUndefined(Arr.findFirst(known, (one) => one.name === name));
+      if (route === undefined || route.hints !== null) {
+        return route?.hints ?? undefined;
+      }
+      const entry = yield* readStagedEntry(route.entry, {
+        file: route.entry,
+        root: directoryOf(route.entry),
+      });
+      const hints = entry.metadata?.hints ?? {};
+      yield* store.remember({ ...route, hints });
+      known = Arr.map(known, (one) => (one.name === name ? { ...one, hints } : one));
+      return hints;
+    }).pipe(Effect.orElseSucceed(() => undefined));
+
+  // WARNING: a generation registered before its hints were kept learns them once, after start-up, from its module's file.
+  const backfillMrs = Effect.gen(function* () {
+    for (;;) {
+      const unread = yield* store.mrsUnread(MRS_READ_BATCH);
+      if (unread.length === 0) {
+        break;
+      }
+      for (const row of unread) {
+        const given = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
+        const recorded = live.get(row.generation) ?? {
+          hints: (yield* learnedHints(row.generation)) ?? targetIn(given),
+        };
+        const cwd = placedOf(row, {}).cwd;
+        const mrs = yield* Effect.forEach(
+          [yield* mergeRequestOf(row.run), pointedAt(recorded, given)],
+          (said) => mrIdOf(said, cwd),
+        );
+        yield* store.mrsRead(
+          row.run,
+          Arr.filter(mrs, (mr) => mr !== null),
+        );
+      }
     }
-    for (const row of unread) {
-      const recorded = live.get(row.generation);
-      const given = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
-      const cwd = placedOf(row, {}).cwd;
-      const mrs = yield* Effect.forEach(
-        [
-          yield* mergeRequestOf(row.run),
-          recorded === undefined ? null : pointedAt(recorded, given),
-        ],
-        (said) => mrIdOf(said, cwd),
-      );
-      yield* store.mrsRead(
-        row.run,
-        Arr.filter(mrs, (mr) => mr !== null),
-      );
-    }
-  }
+  });
 
   yield* Deferred.succeed(generationsRegistered, undefined);
+  yield* Effect.forkScoped(backfillMrs);
 
   yield* Effect.forkScoped(
     Effect.gen(function* () {
@@ -11244,7 +11396,7 @@ const makeRegistry: (
     ) =>
       store
         .related(runId, also)
-        .pipe(Effect.flatMap((rows) => keptViews(rows, VIEW_CONCURRENCY, read, kept))),
+        .pipe(Effect.flatMap((rows) => keptViews(rows, VIEW_CONCURRENCY, read, kept, true))),
     scoped: (asked: RunsAsked, read?: FileSystem.FileSystem, kept?: KeptViews) => {
       const keeping = kept ?? shared;
       return rowsAsked(asked).pipe(
@@ -11293,6 +11445,7 @@ const makeRegistry: (
       recoveryPark?: string,
       healing?: string,
     ) {
+      yield* store.revive([runId]);
       const recovered = yield* recover(
         new Set(
           recoveryPark === undefined
@@ -11808,6 +11961,9 @@ const makeRegistry: (
         workflowNotice = `${options.runId} has finished (${status}). No Step reads this turn's Output. ${route}`;
       }
       const sent = yield* (yield* Agents).steer({ ...options, workflowNotice });
+      if (sent.delivered) {
+        yield* store.revive([options.runId]);
+      }
       yield* superseding(options.runId, options.actor, sent);
       const result: Types.Mutable<typeof Steered.Type> = { ...sent };
       if (workflowNotice !== undefined) {

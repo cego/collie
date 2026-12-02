@@ -1,9 +1,10 @@
 import * as Arr from "effect/Array";
 import { Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TaskView } from "./board-model";
 import type { KeptCard, KeptCards } from "./board";
-import { reviveCards } from "./archive";
+import { archiveFlipped, reviveCards } from "./archive";
 
 export interface CardRow {
   readonly task: string;
@@ -59,6 +60,11 @@ export class CardRows extends Context.Service<CardRows, CardRowsApi>()("collie/C
 export const cardRowsLayer = Layer.effect(CardRows)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const reactivity = Option.getOrUndefined(yield* Effect.serviceOption(Reactivity.Reactivity));
+    const withReactivity = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      reactivity === undefined
+        ? effect
+        : Effect.provideService(effect, Reactivity.Reactivity, reactivity);
     return {
       all: sql<Stored>`SELECT task, view, digest, due, at FROM collie_cards`.pipe(
         Effect.map(
@@ -119,7 +125,10 @@ export const cardRowsLayer = Layer.effect(CardRows)(
                   }
                 }),
               )
-              .pipe(Effect.orDie),
+              .pipe(
+                Effect.andThen(archive.length === 0 ? Effect.void : withReactivity(archiveFlipped)),
+                Effect.orDie,
+              ),
       archive: sql<{
         readonly task: string;
         readonly archived_at: number | null;
@@ -143,7 +152,11 @@ export const cardRowsLayer = Layer.effect(CardRows)(
         Effect.orDie,
       ),
       revive: (cards) =>
-        reviveCards(cards).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie),
+        reviveCards(cards).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          withReactivity,
+          Effect.orDie,
+        ),
       forget: (cards) =>
         cards.length === 0
           ? Effect.void

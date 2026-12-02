@@ -7,7 +7,7 @@ import { Context, Data, Effect, FileSystem, Layer, Path, Schema, flow, Result } 
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { markWorked } from "./run-records";
-import { reviveCardsOf, touchCardsOf } from "./archive";
+import { ARCHIVE, reviveCardsOf, touchCardsOf } from "./archive";
 import { readJournal } from "./journal";
 import type { Journal } from "./journal";
 import { ensureLockDir, withLock } from "./lock";
@@ -193,7 +193,11 @@ export const deliveriesLayer = Layer.effect(Deliveries)(
                 (row) => row.run,
               );
           told?.(runs);
-          yield* reactivity.invalidate([DELIVERIES]);
+          yield* reactivity.invalidate(
+            isDelivery(line) && SENT_STATES.has(line.state)
+              ? [DELIVERIES, ...ARCHIVE]
+              : [DELIVERIES],
+          );
         }).pipe(Effect.orDie),
       ledger: (incarnation) =>
         sql<{ readonly line: string }>`

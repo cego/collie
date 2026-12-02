@@ -203,8 +203,24 @@ Other processes list Tasks through the host's
 `tasks` request. Each write tells the Run model which Task moved and invalidates the Tasks'
 Reactivity key, which the board follows. The first host on a state directory imports every
 `tasks/<id>.json` once and leaves the files in place.
-A starting host registers every saved generation before a Run it recovers looks one up, so a
-parent resumed in the swap reads a child of any generation.
+A starting host holds only Live Runs, the Runs of Tasks that are not archived: its Store, the
+engine's watch, its kept views and its start-up passes (recovery, answers, lost agents) read
+no History. It registers the generations its Live Runs and unaccepted admissions use before
+any of them is recovered; any other generation is registered when a Run is first routed to it,
+or read by itself (its view, or its record and the Runs the record draws), so a parent resumed
+in the swap still reads a child of any generation. A listing or scan of History (`run list`, the
+board's sweeps, the merge watch) loads no module: a Run whose generation is not registered shows
+its recorded status, and its strategies are the hints `collie_generations` kept when the
+generation was last registered. The upgrade that indexes every Run's merge requests runs after
+start-up; it reads an unregistered generation's Runs the same way, except that a generation
+registered before hints were kept learns them once from its module's file, without registering
+it. Only when that file no longer loads does it fall back to the one Input whose whole value
+names a merge request, and to none when several do. A History Run is read by id when something touches it,
+with its own generation, and stays History; neither the Run model nor the door's copy of it
+keeps its reads, facts, indexes, record or Step stamps, or rendered plan, including a plan whose
+render began while the Run was Live. A resume, a delivered steer, a Follow-up or a new Run on its Task makes the Task Live,
+and its Runs join the Live set; archiving a Task drops them again, and the Run model forgets
+what it read for them and the Task's card.
 
 A Run's own records are rows of the same file, kept by `src/run-records.ts`
 ([ADR-draft-a-runs-own-records-are-rows-in-the-hosts-database](adr/draft-a-runs-own-records-are-rows-in-the-hosts-database.md)).

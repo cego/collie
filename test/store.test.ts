@@ -485,14 +485,24 @@ test("what a host admitted is there when the database is opened again", () =>
 
       yield* Effect.gen(function* () {
         const store = yield* Store;
-        yield* store.remember({ name: "proof@1", workflow: "proof", entry: "/saved/proof.ts" });
+        yield* store.remember({
+          name: "proof@1",
+          workflow: "proof",
+          entry: "/saved/proof.ts",
+          hints: { target: "diff-target" },
+        });
         yield* store.admit(admission("req-1", "run-a", { note: "durable" }));
       }).pipe(Effect.provide(opens(file)), Effect.scoped);
 
       yield* Effect.gen(function* () {
         const store = yield* Store;
         expect(yield* store.generations).toEqual([
-          { name: "proof@1", workflow: "proof", entry: "/saved/proof.ts" },
+          {
+            name: "proof@1",
+            workflow: "proof",
+            entry: "/saved/proof.ts",
+            hints: { target: "diff-target" },
+          },
         ]);
         const found = yield* store.run("run-a");
         expect(found?.request).toBe("req-1");
