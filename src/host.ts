@@ -112,7 +112,7 @@ import {
 } from "./engine";
 import type { HostServices, KeptViews, Locate } from "./engine";
 import { RequestedBy, sortBoard } from "./board-model";
-import { CardRows, cardWrites } from "./card-rows";
+import { CardRows, writeCards } from "./card-rows";
 import type { Written } from "./card-rows";
 import { MERGE_REQUESTS } from "./merge-requests";
 import { MODULE_REVISIONS, ModuleRevisions, onSyncedRevisions } from "./module-revisions";
@@ -1592,6 +1592,8 @@ interface BoardSource<E, F> {
   ) => Effect.Effect<ReadonlyArray<TaskView>, F>;
 }
 
+const ROSTER_AGAIN_MS = 5000;
+
 const hostBoard = (dir: string) =>
   Effect.gen(function* () {
     const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
@@ -1607,14 +1609,24 @@ const hostBoard = (dir: string) =>
     const herdsNow = yield* Effect.cachedWithTTL(liveHerds(herdr, env), SESSIONS_EVERY);
     // WARNING: A write moves no agent: herdr is read again only after herdrMoved.
     const [agentsCached, herdrMoved] = yield* Effect.cachedInvalidateWithTTL(
-      Effect.flatMap(herdsNow, agentsIn),
+      Effect.option(Effect.flatMap(herdsNow, agentsIn)),
       Duration.infinity,
     );
-    let agentsRead: Effect.Success<typeof agentsCached> | undefined;
+    let agentsRead: { readonly alive: ReadonlyArray<AgentInfo> } | undefined;
     let agentsSaid = "";
+    let rosterAgain = Infinity;
     // WARNING: Told synchronously, so a record opened after aliveNow draws it.
     const agentsSeen = new Set<(alive: ReadonlyArray<AgentInfo>) => void>();
-    const agentsNow = Effect.map(agentsCached, (agents) => {
+    // WARNING: a roster core could not give is no roster: the last one stands, read again on the due timer.
+    const agentsNow = Effect.gen(function* () {
+      const read = yield* agentsCached;
+      if (Option.isNone(read)) {
+        yield* herdrMoved;
+        rosterAgain = (yield* Clock.currentTimeMillis) + ROSTER_AGAIN_MS;
+        return agentsRead ?? { alive: [] };
+      }
+      rosterAgain = Infinity;
+      const agents = read.value;
       if (agents !== agentsRead) {
         for (const told of agentsSeen) {
           told(agents.alive);
@@ -1719,40 +1731,24 @@ const hostBoard = (dir: string) =>
       }),
     );
     const project = (views: ReadonlyArray<TaskView>, moved: number) =>
-      Effect.gen(function* () {
-        if (cards === undefined) {
-          return;
-        }
-        const { put, drop, archive } = cardWrites(
-          cards,
-          written,
-          views,
-          yield* Clock.currentTimeMillis,
-          moved,
-        );
-        yield* CardRows.use((rows) => rows.write(put, drop, archive));
-      }).pipe(
+      (cards === undefined ? Effect.void : writeCards(cards, written)(views, moved)).pipe(
         Effect.provideContext(bun),
         Effect.catchCause((cause) =>
           Effect.logWarning("the board's cards were not written", cause),
         ),
       );
     const offered = new Map<string, ReadonlyArray<OfferView>>();
+    let soonest = Infinity;
+    let graceEnds = Infinity;
     const boardOf = (facts: ReadonlyArray<RunFacts>, alive: ReadonlyArray<AgentInfo>) =>
       Effect.gen(function* () {
         if (cards !== undefined) {
-          cards.modules = Arr.join(
-            Arr.map(
-              [...(yield* ModuleRevisions.use((rows) => rows.all))].sort(([a], [b]) =>
-                a < b ? -1 : a > b ? 1 : 0,
-              ),
-              ([dir, revision]) => `${dir}@${revision}`,
-            ),
-            "\n",
-          );
+          cards.modules = yield* ModuleRevisions.use((rows) => rows.all);
           cards.connections = yield* ConnectionRows.use((rows) => rows.readings);
         }
         const refused = yield* hostRefuses;
+        const moved = model?.takeMoved();
+        soonest = Infinity;
         return yield* buildBoard({
           env,
           runs: facts,
@@ -1766,11 +1762,22 @@ const hostBoard = (dir: string) =>
               Effect.tap((offers) => Effect.sync(() => offered.set(runId, offers))),
             ),
           cards,
+          moved,
+          dueAt: (due) => {
+            soonest = Math.min(soonest, due);
+          },
           watching: Effect.map(
             store.outstanding,
             (rows) => new Set(Arr.map(rows, (row) => row.run)),
           ),
-        }).pipe((built) => (refused ? refusingOutside(built) : built));
+        }).pipe(
+          (built) => (refused ? refusingOutside(built) : built),
+          Effect.onExit((exit) =>
+            exit._tag === "Success" || moved === undefined
+              ? Effect.void
+              : Effect.sync(() => model?.putBack(moved)),
+          ),
+        );
       }).pipe(
         (built) =>
           model === undefined
@@ -1814,10 +1821,12 @@ const hostBoard = (dir: string) =>
           }
         }
         for (const name of moved) {
-          yield* model.invalidate(`${env.stateDir}/compaction/${name}`);
+          yield* model.invalidate(`${env.stateDir}/compaction/${name}`, [...runs]);
         }
       });
-    const listingOf = (agents: typeof agentsNow) =>
+    const listingOf = <E>(
+      agents: Effect.Effect<{ readonly alive: ReadonlyArray<AgentInfo> }, E, PlatformServices>,
+    ) =>
       Effect.gen(function* () {
         const { alive } = yield* agents.pipe(Effect.provideContext(bun));
         yield* turned(alive);
@@ -1988,11 +1997,17 @@ const hostBoard = (dir: string) =>
         agentsSaid = said;
         return moved;
       }).pipe(Effect.orElseSucceed(() => true)),
-      // WARNING: with no cards kept, nothing knows when a card turns, so the board is built every 5 s.
-      due:
-        cards === undefined
-          ? Effect.map(Clock.currentTimeMillis, (now) => now + 5000)
-          : Effect.sync(() => earliestDue(cards)),
+      due: Effect.map(Clock.currentTimeMillis, (now) =>
+        Math.min(
+          cards === undefined ? soonest : earliestDue(cards),
+          graceEnds > now ? graceEnds : Infinity,
+          rosterAgain,
+        ),
+      ),
+      graceEndsAt: (at: number) =>
+        Effect.sync(() => {
+          graceEnds = at;
+        }),
       agentsSeen,
       alive: aliveOf(agentsLast),
       aliveNow: aliveOf(Effect.andThen(herdrMoved, agentsNow)),
@@ -2104,11 +2119,12 @@ export const sharedBoardLayer = (dir: string) =>
       });
       const { boards, latest, built, noted } = shared;
       const changed = Stream.merge(writes, shared.due);
+      const graceEndsAt = (at: number) => Effect.andThen(board.graceEndsAt(at), shared.rearm);
       const listed = board.sweepersOver({
         runs: board.runs,
         views: () => Effect.map(latest, (built) => built.views),
       });
-      return { ...board, changed, writes, boards, built, noted, listed };
+      return { ...board, graceEndsAt, changed, writes, boards, built, noted, listed };
     }),
   );
 
@@ -2370,30 +2386,13 @@ const sideJobsLayer = (
 
 const questionsLayer = Layer.effectDiscard(
   Effect.gen(function* () {
-    const { changed } = yield* SharedBoard;
+    const { changed, graceEndsAt } = yield* SharedBoard;
     const registry = yield* Registry;
     const hosted = yield* Effect.context<HostServices>();
-    const graceEnded = yield* PubSub.sliding<void>(1);
-    let timer: Fiber.Fiber<void> | undefined;
     yield* Effect.forkScoped(
-      Stream.merge(changed, Stream.fromPubSub(graceEnded)).pipe(
+      changed.pipe(
         Stream.runForEach(() =>
-          Effect.gen(function* () {
-            const ends = yield* registry.tendQuestions.pipe(Effect.provideContext(hosted));
-            if (timer !== undefined) {
-              yield* Fiber.interrupt(timer);
-              timer = undefined;
-            }
-            if (Number.isFinite(ends)) {
-              const now = yield* Clock.currentTimeMillis;
-              timer = yield* Effect.forkScoped(
-                Effect.sleep(Math.max(0, ends - now)).pipe(
-                  Effect.andThen(PubSub.publish(graceEnded, undefined)),
-                  Effect.asVoid,
-                ),
-              );
-            }
-          }),
+          registry.tendQuestions.pipe(Effect.provideContext(hosted), Effect.flatMap(graceEndsAt)),
         ),
       ),
     );

@@ -41,10 +41,13 @@ export const shareBoard = <A, E, R, R2>(options: {
     });
     const changes = options.changed.pipe(Stream.map(() => ++seen));
     const due = yield* PubSub.sliding<void>(1);
+    const rearmed = yield* PubSub.sliding<void>(1);
     if (options.due !== undefined) {
       const earliest = options.due;
-      yield* SubscriptionRef.changes(latest).pipe(
-        Stream.filter(Option.isSome),
+      yield* Stream.merge(
+        SubscriptionRef.changes(latest).pipe(Stream.filter(Option.isSome)),
+        Stream.fromPubSub(rearmed),
+      ).pipe(
         Stream.switchMap(() =>
           Stream.fromEffect(
             Effect.gen(function* () {
@@ -117,7 +120,14 @@ export const shareBoard = <A, E, R, R2>(options: {
       Stream.filter(Option.isSome),
       Stream.map((one) => one.value),
     );
-    return { boards, latest: latestBoard, built, noted, due: Stream.fromPubSub(due) };
+    return {
+      boards,
+      latest: latestBoard,
+      built,
+      noted,
+      due: Stream.fromPubSub(due),
+      rearm: PubSub.publish(rearmed, undefined).pipe(Effect.asVoid),
+    };
   });
 
 export interface Board {

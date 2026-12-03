@@ -4,6 +4,7 @@ import { Context, Effect, FileSystem, Layer, Option, Path, Result, Schema, flow 
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ForgeChecks, Mergeability } from "./board-model";
+import { FactWrites, named } from "./store-writes";
 import { epochMs } from "./time";
 
 // WARNING: an older host's file, read once and left in place for a downgrade.
@@ -68,6 +69,7 @@ export const mergeRequestsLayer = Layer.effect(MergeRequests)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
+    const toldFacts = Option.getOrUndefined(yield* Effect.serviceOption(FactWrites));
     const rows = sql<{ readonly id: string; readonly entry: string }>`
       SELECT id, entry FROM collie_merge_requests
     `;
@@ -118,7 +120,13 @@ export const mergeRequestsLayer = Layer.effect(MergeRequests)(
                   }
                 }),
               )
-              .pipe(Effect.andThen(reactivity.invalidate([MERGE_REQUESTS])), Effect.orDie),
+              .pipe(
+                Effect.andThen(reactivity.invalidate([MERGE_REQUESTS])),
+                Effect.tap(() =>
+                  Effect.sync(() => toldFacts?.(Arr.map([...entries.keys()], named.mr))),
+                ),
+                Effect.orDie,
+              ),
       login: (host) =>
         sql<{ readonly login: string | null; readonly read: number }>`
           SELECT login, read FROM collie_forge_logins WHERE host = ${host}

@@ -3,6 +3,7 @@ import { Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ConnectionId, ConnectionReading } from "./connection-model";
+import { FactWrites, named } from "./store-writes";
 
 const ReadingJson = Schema.fromJsonString(ConnectionReading);
 const encodeReading = flow(Schema.encodeResult(ReadingJson), Result.getOrThrow);
@@ -33,6 +34,7 @@ export const connectionRowsLayer = Layer.effect(ConnectionRows)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
+    const toldFacts = Option.getOrUndefined(yield* Effect.serviceOption(FactWrites));
     return {
       of: ({ id, cwd }) =>
         Effect.gen(function* () {
@@ -73,6 +75,7 @@ export const connectionRowsLayer = Layer.effect(ConnectionRows)(
           `;
           if (was[0]?.reading !== text) {
             yield* reactivity.invalidate([CONNECTIONS]);
+            toldFacts?.([named.cwd(cwd)]);
           }
         }).pipe(Effect.orDie),
       readings: sql<{ readonly id: string; readonly cwd: string; readonly reading: string | null }>`

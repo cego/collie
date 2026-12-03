@@ -51,7 +51,8 @@ import type { CheckCommand, Verification } from "./verify";
 import { approvedFor, approvedIn } from "./verify-spec";
 import { readIntent } from "./intent";
 import { findingsIn, isBlocking, openFindingsIn } from "./output";
-import { marksCheck, markersOf, runningCheck } from "./checks";
+import { checkSentence, marksCheck, markersOf, runningCheck } from "./checks";
+import { turnsLong } from "./flow-timing";
 import { runningChecks } from "./check-processes";
 import { waitLine } from "./memory-wait";
 import { runWaits } from "./run-waits";
@@ -62,6 +63,8 @@ import type { Recorded } from "./standing";
 import { offersOf } from "./lifecycle";
 import { mrIdWith, needsProject } from "./mr";
 import { Branches, branchKey } from "./branches";
+import { named } from "./store-writes";
+import type { Moved } from "./store-writes";
 import type { Branch, BranchesApi } from "./branches";
 import type {
   Disposition,
@@ -1189,22 +1192,24 @@ const READS_AT_ONCE = 8;
 
 const DEFAULT_QUIET_MS = 5 * 60_000;
 
-const CHECK_SAID_EVERY_MS = 5000;
-
 export interface KeptCard {
   readonly key: string;
   readonly digest: string;
   readonly due: number;
   readonly view: TaskView | null;
   readonly unconfirmed?: true;
+  readonly reads?: ReadonlyArray<string>;
+  readonly revived?: number;
 }
 
 export interface KeptCards {
   readonly revision: (runs: ReadonlyArray<string>) => number;
   // WARNING: must give the same answer across a host restart.
   readonly content?: (runs: ReadonlyArray<string>) => string;
-  modules?: string;
+  modules?: ReadonlyMap<string, string>;
   connections?: ReadonlyMap<string, string>;
+  steady?: string;
+  flagged?: ReadonlyMap<string, string>;
   readonly kept: Map<string, KeptCard>;
   offers?: Map<string, { readonly key: string; readonly offers: ReadonlyArray<OfferView> }>;
 }
@@ -1217,6 +1222,79 @@ export const earliestDue = (cards: KeptCards) => {
   return earliest;
 };
 
+const PROJECT_MODULES = "/.collie/workflows";
+
+const within = (cwd: string, root: string) => cwd === root || Str.startsWith(`${root}/`)(cwd);
+
+const modulesFor = (modules: ReadonlyMap<string, string>, runs: ReadonlyArray<RunFacts>) =>
+  Arr.join(
+    Arr.flatMap(
+      [...modules].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+      ([dir, revision]) =>
+        !Str.endsWith(PROJECT_MODULES)(dir) ||
+        Arr.some(runs, (run) => within(run.cwd, Str.slice(0, -PROJECT_MODULES.length)(dir)))
+          ? [`${dir}@${revision}`]
+          : [],
+    ),
+    "\n",
+  );
+
+const unmovedBy = (
+  opts: BoardOptions,
+  now: {
+    readonly markers: ReadonlyMap<string, unknown>;
+    readonly checked: ReadonlySet<string>;
+    readonly watching: ReadonlySet<string>;
+    readonly steady: string;
+  },
+) => {
+  const cards = opts.cards;
+  const moved = opts.only === undefined ? opts.moved : undefined;
+  if (cards === undefined || moved === undefined) {
+    return (_card: KeptCard, _runs: ReadonlyArray<RunFacts>) => false;
+  }
+  const names = new Set(moved.names);
+  const flagged = new Map<string, string>();
+  for (const run of new Set([...now.markers.keys(), ...now.checked, ...now.watching])) {
+    flagged.set(
+      run,
+      cardKey([now.markers.get(run) ?? null, now.checked.has(run), now.watching.has(run)]),
+    );
+  }
+  for (const run of new Set([...flagged.keys(), ...(cards.flagged?.keys() ?? [])])) {
+    if (flagged.get(run) !== cards.flagged?.get(run)) {
+      names.add(named.run(run));
+    }
+  }
+  const roots: Array<string> = [];
+  let everything = moved.all || cards.steady !== now.steady;
+  for (const name of names) {
+    if (Str.startsWith("module:")(name)) {
+      const dir = Str.slice("module:".length)(name);
+      if (Str.endsWith(PROJECT_MODULES)(dir)) {
+        roots.push(Str.slice(0, -PROJECT_MODULES.length)(dir));
+      } else {
+        everything = true;
+      }
+    }
+  }
+  cards.flagged = flagged;
+  cards.steady = now.steady;
+  return (card: KeptCard, runs: ReadonlyArray<RunFacts>) =>
+    !everything &&
+    card.unconfirmed !== true &&
+    card.reads !== undefined &&
+    !Arr.some(card.reads, (name) => names.has(name)) &&
+    !Arr.some(
+      runs,
+      (run) =>
+        names.has(named.run(run.id)) ||
+        names.has(named.cwd(run.cwd)) ||
+        names.has(named.branch(branchKey(run.cwd, run.branch))) ||
+        Arr.some(roots, (root) => within(run.cwd, root)),
+    );
+};
+
 const cardKey = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
 const digestOf = flow(cardKey, (key) => Bun.hash(key).toString(36));
 
@@ -1225,16 +1303,7 @@ export const buildBoard = Effect.fn("Board.build")(
   function* (opts: BoardOptions) {
     const runs = newestFirst(opts.runs ?? (yield* listRuns(opts.env, { _tag: "live" })));
     const records = yield* RunRecords;
-    return yield* drawBoard({ ...opts, runs }, records).pipe(
-      withSyncedBranches,
-      Effect.provideService(
-        RunRecords,
-        readAhead(
-          records,
-          Arr.map(runs, (run) => run.id),
-        ),
-      ),
-    );
+    return yield* drawBoard({ ...opts, runs }, records).pipe(withSyncedBranches);
   },
   (build, opts) => (opts.only === undefined ? timedBuild(build) : build),
 );
@@ -1257,6 +1326,9 @@ interface BoardOptions {
   head?: (run: RunFacts) => Effect.Effect<string | null>;
   watching?: Effect.Effect<ReadonlySet<string>>;
   cards?: KeptCards;
+  // WARNING: absent, every card's sources are read; given, a card none of whose names moved stands until due.
+  moved?: Moved;
+  dueAt?: (due: number) => void;
   // WARNING: absent where nothing can prove a check live; an empty set is a host collecting none.
   collecting?: ReadonlySet<string>;
 }
@@ -1304,6 +1376,12 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
       Arr.some(records, (record) => record.run === run && marksCheck(marker, record)),
   );
   const checked = new Set(Arr.map(records, (record) => record.run));
+  const unmoved = unmovedBy(opts, {
+    markers,
+    checked,
+    watching,
+    steady: cardKey([since, [...paired], quietMs]),
+  });
   const offersOfRun =
     opts.offers ??
     ((runId: string) =>
@@ -1342,13 +1420,26 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     return { id, runs, children, everyRun, leader: leaderOf(everyRun) };
   });
   const unarchived = Arr.filter(grouped, ({ id }) => !archived(id));
+  const stands = new Set(
+    Arr.flatMap(unarchived, ({ id, everyRun }) => {
+      const card = opts.only === undefined ? opts.cards?.kept.get(id) : undefined;
+      return card !== undefined &&
+        now < card.due &&
+        (archive.get(id)?.revived ?? 0) === card.revived &&
+        unmoved(card, everyRun)
+        ? [id]
+        : [];
+    }),
+  );
+  const deriving = Arr.filter(unarchived, ({ id }) => !stands.has(id));
+  const derivingRuns = Arr.flatMap(deriving, ({ everyRun }) => Arr.map(everyRun, (run) => run.id));
 
   const flowInputs = yield* flowInputsFor(opts.env, all);
   const synced = yield* SyncedBranches;
-  const leaders = Arr.map(unarchived, ({ leader }) => leader);
+  const leaders = Arr.map(deriving, ({ leader }) => leader);
   const launches = yield* launchesAhead(
     yield* Launches,
-    Arr.map(all, (run) => run.id),
+    derivingRuns,
     Arr.map(leaders, (run) => run.id),
   );
   const deliveries = yield* deliveriesAhead(
@@ -1361,6 +1452,10 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
       Effect.gen(function* () {
         if (opts.only !== undefined && !Arr.some(everyRun, (run) => run.id === opts.only)) {
           return null;
+        }
+        const cards = opts.only === undefined ? opts.cards : undefined;
+        if (stands.has(id)) {
+          return opts.cards!.kept.get(id)!.view;
         }
         const missingCheckouts = new Map<string, boolean>();
         for (const run of everyRun) {
@@ -1375,7 +1470,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           Arr.flatten([...(yield* launchesOf(Arr.map(everyRun, (run) => run.id))).values()]),
           new Set(live.keys()),
         );
-        const cards = opts.only === undefined ? opts.cards : undefined;
+        const modules = cards?.modules === undefined ? "" : modulesFor(cards.modules, everyRun);
         const carried: Array<{ run: RunFacts; id: string | null; mr: string | null }> = [];
         for (const run of everyRun) {
           const mr = mrOf(run);
@@ -1388,6 +1483,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           ...Arr.map(flowInputs.children.get(run.id) ?? [], (child) => child.id),
         ]);
         // WARNING: a card reads the merge request of the Run its superseded line names, which is no Run of its own.
+        let handedTo: ReadonlyArray<readonly [string, string | null]> = [];
         const handoffs = Effect.fnUntraced(function* () {
           const refs = yield* Effect.forEach(everyRun, (run) =>
             Effect.map(readDispositions(run.dir).pipe(Effect.orElseSucceed(() => [])), (lines) =>
@@ -1398,9 +1494,10 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             const target = runsById.get(word);
             return target === undefined ? [] : [target];
           });
-          return yield* Effect.forEach(targets, (target) =>
+          handedTo = yield* Effect.forEach(targets, (target) =>
             Effect.map(mrIdOf(target), (id) => [target.id, id] as const),
           );
+          return handedTo;
         });
         const inputs =
           cards === undefined
@@ -1423,7 +1520,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                 [...paired],
                 quietMs,
                 [...missingCheckouts],
-                cards.modules ?? "",
+                modules,
                 Arr.map(everyRun, (run) => cards.connections?.get(run.cwd) ?? ""),
                 yield* Effect.forEach(everyRun, (run) => syncedBranch(run)),
               ];
@@ -1439,13 +1536,31 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             Arr.map(everyRun, (run) => touched.get(run.id) ?? 0),
             inputs,
           ]));
+        const mrsRead: ReadonlyArray<string | null> = [
+          ...Arr.map(carried, ({ id }) => id),
+          ...Arr.map(handedTo, ([, mr]) => mr),
+        ];
+        const reads = [
+          ...Arr.map([...read, ...Arr.map(handedTo, ([target]) => target)], named.run),
+          named.task(runs[0]!.task ?? ""),
+          ...Arr.flatMap(mrsRead, (mr) => (mr === null ? [] : [named.mr(mr)])),
+        ];
+        const revivedAt = archive.get(id)?.revived ?? 0;
         const kept = cards?.kept.get(id);
         if (kept?.unconfirmed === true && now < kept.due && kept.digest === digest()) {
-          const confirmed: KeptCard = { key, digest: kept.digest, due: kept.due, view: kept.view };
+          const confirmed: KeptCard = {
+            key,
+            digest: kept.digest,
+            due: kept.due,
+            view: kept.view,
+            reads,
+            revived: revivedAt,
+          };
           cards!.kept.set(id, confirmed);
           return confirmed.view;
         }
         if (kept !== undefined && kept.key === key && now < kept.due) {
+          cards!.kept.set(id, { ...kept, reads, revived: revivedAt });
           return kept.view;
         }
         derived();
@@ -1466,7 +1581,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             yield* planIssuesIn(run.dir),
             yield* openFindingsIn(run.dir),
             latest(yield* readDispositions(run.dir).pipe(Effect.orElseSucceed(() => []))),
-            cards.modules ?? "",
+            modulesFor(cards.modules ?? new Map(), [run]),
             id === null ? null : (mrStates.get(id) ?? null),
             forged === undefined ? null : [said, read !== undefined],
             cards.connections?.get(run.cwd) ?? "",
@@ -1481,8 +1596,9 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           return offers;
         });
         const keep = (view: TaskView | null, due: number) => {
+          opts.dueAt?.(due);
           if (cards !== undefined) {
-            cards.kept.set(id, { key, digest: digest(), due, view });
+            cards.kept.set(id, { key, digest: digest(), due, view, reads, revived: revivedAt });
           }
           return view;
         };
@@ -1687,6 +1803,10 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const timed: Array<{ readonly ago: number } | { readonly since: number }> = [];
         const timeOf = (time: { readonly ago: number } | { readonly since: number }) =>
           `\u{E000}${timed.push(time) - 1}\u{E000}`;
+        const checkSaid = (running: NonNullable<typeof check>) =>
+          running.elapsedMs === null
+            ? running.sentence
+            : checkSentence(running, timeOf({ since: now - running.elapsedMs }));
         const silent =
           silentFor > quietMs && spanned(silentFor) !== "" ? timeOf({ since: at }) : null;
         const operation = (yield* lastOrdered(leader.id))?.stem ?? null;
@@ -2110,8 +2230,8 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                   check === null
                     ? null
                     : heldMessages === 0
-                      ? check.sentence
-                      : `${check.sentence} ${heldMessages === 1 ? "A message is" : `${heldMessages} messages are`} held behind it.`,
+                      ? checkSaid(check)
+                      : `${checkSaid(check)} ${heldMessages === 1 ? "A message is" : `${heldMessages} messages are`} held behind it.`,
                 memory: memory === null ? null : waitLine(memory),
                 awaiting: awaiting === null ? null : awaitingLine(awaiting),
                 reopened: state === "active" ? toldNow : null,
@@ -2228,13 +2348,20 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           ),
           going && !busy && at > 0 && silent === null ? at + quietMs + 1 : 0,
           ...Arr.map(pending, (one) => epochMs(one.expires_at) + 1),
-          check === null ? 0 : now + CHECK_SAID_EVERY_MS,
+          check === null || check.elapsedMs === null || check.usualMs === null
+            ? 0
+            : now - check.elapsedMs + check.usualMs + 1,
           quiet ? last + FINISHED_FOR_MS + 1 : 0,
+          ...turnsLong(flow),
         ];
         return keep(shown, Math.min(...Arr.filter(changes, (change) => change > now)));
       }),
     { concurrency: opts.cards === undefined ? READS_AT_ONCE : 1 },
-  ).pipe(Effect.provideService(Launches, launches), Effect.provideService(Deliveries, deliveries));
+  ).pipe(
+    Effect.provideService(Launches, launches),
+    Effect.provideService(Deliveries, deliveries),
+    Effect.provideService(RunRecords, readAhead(whole, derivingRuns)),
+  );
   if (opts.only === undefined && opts.cards !== undefined) {
     for (const id of opts.cards.kept.keys()) {
       if (!groups.has(id) || archived(id)) {

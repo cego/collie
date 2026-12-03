@@ -60,8 +60,10 @@ derivations, the Cleanup sweep and Measurements. Background work yields in bound
 
 - The board is derived incrementally. A Task's card is kept with the key it was derived from: its
   Runs' revisions, their markers, its agents, its pending work and its merge requests' states. It is
-  derived again only when that key moves, or when the time it shows is due to change. A tick that
-  moves nothing derives nothing.
+  derived again only when that key moves, or when the time it shows is due to change. A build is
+  told which Runs, Tasks, merge requests, branches, checkouts and module directories moved, and a
+  card that reads none of them is not read at all. There is no tick: one timer fires at the
+  earliest time a card, a grace or a retry is due.
 - A pass over many Runs (the model's fill, a re-derive, Cleanup) takes a slice
   boundary before each Run. While any front-door answer is being served, a boundary
   holds its pass, for at most 250 ms, so a busy front door cannot starve the board.

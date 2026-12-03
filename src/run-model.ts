@@ -17,7 +17,8 @@ import * as PlatformError from "effect/PlatformError";
 import type { TaskView } from "./board-model";
 import type { PlanCache } from "./views";
 import type { RunFacts } from "./runs";
-import { StoreWrites, TaskWrites } from "./store-writes";
+import { FactWrites, StoreWrites, TaskWrites, named } from "./store-writes";
+import type { Moved } from "./store-writes";
 import { workSourceOf } from "./strategies";
 
 const OWN_DIR = /^(?:runs|agents|evidence)\/([^/]*)/;
@@ -126,7 +127,9 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   };
   const keys = new Map<string, ReturnType<typeof keysOf>>();
   const factual = new Map<string, number>();
+  let moved = { all: true, names: new Set<string>() };
   const touch = (run: string, facts = false) => {
+    moved.names.add(named.run(run));
     const at = next();
     revisions.set(run, at);
     if (facts) {
@@ -146,13 +149,32 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   // WARNING: a Task's records are its Runs' as much as its own rows, so both are invalidated.
   const wroteTasks = (tasks: ReadonlyArray<string>) => {
     for (const task of tasks) {
+      moved.names.add(named.task(task));
       for (const run of indexes.byTask.get(task) ?? []) {
         touchFacts(run);
       }
     }
     PubSub.publishUnsafe(changes, undefined);
   };
+  const wroteFacts = (names: ReadonlyArray<string>) => {
+    for (const name of names) {
+      moved.names.add(name);
+    }
+    PubSub.publishUnsafe(changes, undefined);
+  };
+  const takeMoved = () => {
+    const taken: Moved = moved;
+    moved = { all: false, names: new Set<string>() };
+    return taken;
+  };
+  const putBack = (taken: Moved) => {
+    moved.all ||= taken.all;
+    for (const name of taken.names) {
+      moved.names.add(name);
+    }
+  };
   const heard = (run: string, at: number, facts: boolean) => {
+    moved.names.add(named.run(run));
     if (at > (revisions.get(run) ?? 0)) {
       revisions.set(run, at);
     }
@@ -199,7 +221,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     groups.set(group, made);
     return made;
   };
-  const drop = (path: string, moving: (run: string) => void) => {
+  const drop = (path: string, moving: (run: string) => void, shared: () => void) => {
     const group = path === dir ? "shared" : groupOf(path);
     if (group === null) {
       return;
@@ -211,10 +233,12 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       for (const run of revisions.keys()) {
         moving(run);
       }
+      shared();
       return;
     }
     groups.delete(group);
     if (group === "shared") {
+      shared();
       return;
     }
     moving(Str.slice(4)(group));
@@ -223,13 +247,28 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       groups.delete("shared");
     }
   };
-  const invalidate = (path: string) =>
+  const invalidate = (path: string, owners?: ReadonlyArray<string>) =>
     Effect.sync(() => {
       link?.invalidated(path);
-      drop(path, touchFacts);
+      drop(path, touchFacts, () => {
+        if (owners === undefined) {
+          moved.all = true;
+        } else {
+          Arr.forEach(owners, touchFacts);
+        }
+      });
       PubSub.publishUnsafe(changes, undefined);
     });
-  const forget = (path: string) => Effect.sync(() => drop(path, () => {}));
+  const forget = (path: string) =>
+    Effect.sync(() =>
+      drop(
+        path,
+        () => {},
+        () => {
+          moved.all = true;
+        },
+      ),
+    );
   const disable = Effect.sync(() => {
     link?.disabled();
     enabled = false;
@@ -254,7 +293,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     return Effect.suspend(attempt);
   };
   const changed = <A, E, R>(effect: Effect.Effect<A, E, R>, ...paths: ReadonlyArray<string>) => {
-    const forget = Effect.forEach(paths, invalidate, { discard: true });
+    const forget = Effect.forEach(paths, (path) => invalidate(path), { discard: true });
     return forget.pipe(Effect.andThen(effect), Effect.ensuring(forget));
   };
   const writing: FileSystem.FileSystem = {
@@ -541,6 +580,9 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     heard,
     wrote,
     wroteTasks,
+    wroteFacts,
+    takeMoved,
+    putBack,
     disable,
     observe,
     note,
@@ -578,6 +620,7 @@ export const runModelLayer = (dir: string, installation: string, link?: ModelLin
           Layer.succeed(FileSystem.FileSystem, model.writing),
           Layer.succeed(StoreWrites, model.wrote),
           Layer.succeed(TaskWrites, model.wroteTasks),
+          Layer.succeed(FactWrites, model.wroteFacts),
         ),
       ),
     ),

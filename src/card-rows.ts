@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
+import { Clock, Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TaskView } from "./board-model";
@@ -167,6 +167,19 @@ export const cardRowsLayer = Layer.effect(CardRows)(
 
 // WARNING: kept so a pass writes only the cards that moved.
 export type Written = Map<string, { readonly view: TaskView; readonly kept: KeptCard }>;
+
+export const writeCards =
+  (cards: KeptCards, written: Written) => (views: ReadonlyArray<TaskView>, moved: number) =>
+    Effect.gen(function* () {
+      const { put, drop, archive } = cardWrites(
+        cards,
+        written,
+        views,
+        yield* Clock.currentTimeMillis,
+        moved,
+      );
+      yield* CardRows.use((rows) => rows.write(put, drop, archive));
+    });
 
 export const cardWrites = (
   cards: KeptCards,

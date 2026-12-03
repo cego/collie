@@ -5,11 +5,13 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
 import type { Path } from "effect";
-import { Clock, DateTime, Effect, Fiber, FileSystem, Schema, Stream } from "effect";
+import { Clock, DateTime, Effect, Fiber, FileSystem, Queue, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { buildBoard, checksAt, earliestDue, withForge, heldLine, sentenceFor } from "../src/board";
 import { shareBoard } from "../src/board-stream";
-import type { Sentence } from "../src/board";
+import type { KeptCards, Sentence } from "../src/board";
+import { CardRows, writeCards } from "../src/card-rows";
+import type { Written } from "../src/card-rows";
 import { ageAt, mrLabel, sentenceAt } from "../src/board-model";
 import type { Flow, ForgeChecks, Mergeability, MrState, OfferView } from "../src/board-model";
 import { Branches, branchKey } from "../src/branches";
@@ -413,7 +415,7 @@ const FORMS: Array<[string, Sentence, string]> = [
     "a Run waiting for memory, which outranks a running check",
     facts({
       memory: "Waiting for memory on vm-mk: 2.1 of 62.0 GB available.",
-      checking: "Running unit on the branch, 2 min.",
+      checking: "Running unit on the branch, 2 minutes.",
     }),
     "Waiting for memory on vm-mk: 2.1 of 62.0 GB available.",
   ],
@@ -1221,7 +1223,7 @@ test("a stopped Run whose check still runs is working, and stopped once the chec
       const [checking] = yield* board(env, [run]);
       expect(checking!.state).toBe("active");
       expect(sectionOf(checking!)).toBe("working");
-      expect(checking!.sentence).toBe("Running unit on the branch, 2 min.");
+      expect(checking!.sentence).toBe("Running unit on the branch, 2 minutes.");
 
       yield* records.setControl(RUNNING_CHECK, "", null, "r-stopped@1-a");
       const [stopped] = yield* board(env, [run]);
@@ -1249,7 +1251,7 @@ test("a card says how many messages are held behind the Check it is running", ()
         }),
       );
       const [quiet] = yield* board(env, [run]);
-      expect(quiet!.sentence).toBe("Running unit on the branch, 2 min.");
+      expect(quiet!.sentence).toBe("Running unit on the branch, 2 minutes.");
       for (const request of ["steer-1", "steer-2"]) {
         yield* keepQueued(launchDir(dir, run.id), {
           runId: run.id,
@@ -1260,7 +1262,7 @@ test("a card says how many messages are held behind the Check it is running", ()
       }
       const [held] = yield* board(env, [run]);
       expect(held!.sentence).toBe(
-        "Running unit on the branch, 2 min. 2 messages are held behind it.",
+        "Running unit on the branch, 2 minutes. 2 messages are held behind it.",
       );
     }),
   ));
@@ -3160,7 +3162,7 @@ test("Finished is today's work, and older finished Runs are History's", () =>
     }),
   ));
 
-test("a Finished Task's card goes at Finished + 24 h, with nothing else waking the board", () =>
+test("a Finished Task's card goes at Finished + 24 h and is recorded archived, with nothing else waking the board", () =>
   runEffect(
     Effect.gen(function* () {
       const { dir, env } = yield* scratch();
@@ -3171,35 +3173,32 @@ test("a Finished Task's card goes at Finished + 24 h, with nothing else waking t
         created: "2026-09-14T09:00:00Z",
         finished: "2026-09-14T09:30:00Z",
       });
-      const wall = yield* Clock.Clock;
       const clock = yield* TestClock.make();
       yield* clock.setTime(epochMs("2026-09-14T10:00:00Z"));
-      const cards = { revision: () => 1, kept: new Map() };
-      const shown: Array<ReadonlyArray<string>> = [];
+      const cards: KeptCards = { revision: () => 1, kept: new Map() };
+      const written: Written = new Map();
+      const shown = yield* Queue.unbounded<ReadonlyArray<string>>();
       const build = board(env, [ended], { now: undefined, cards }).pipe(
-        Effect.tap((views) => Effect.sync(() => shown.push(Arr.map(views, (view) => view.id)))),
+        Effect.tap((views) => writeCards(cards, written)(views, 0)),
+        Effect.tap((views) =>
+          Queue.offer(
+            shown,
+            Arr.map(views, (view) => view.id),
+          ),
+        ),
       );
-      // WARNING: the test clock moves only when told, so this waits on the wall clock.
-      const builtTimes = (times: number) =>
-        Effect.gen(function* () {
-          for (let i = 0; i < 200 && shown.length < times; i++) {
-            yield* Effect.sleep("10 millis").pipe(Effect.provideService(Clock.Clock, wall));
-          }
-        });
       yield* Effect.gen(function* () {
         yield* shareBoard({
           build,
           changed: Stream.never,
           due: Effect.sync(() => earliestDue(cards)),
         });
-        yield* builtTimes(1);
-        expect(shown).toEqual([["task-1"]]);
-        yield* clock.setTime(epochMs("2026-09-15T09:29:59Z"));
-        yield* builtTimes(2);
-        expect(shown).toEqual([["task-1"]]);
+        expect(yield* Queue.take(shown)).toEqual(["task-1"]);
+        expect(earliestDue(cards)).toBe(epochMs("2026-09-15T09:30:00Z") + 1);
         yield* clock.setTime(epochMs("2026-09-15T09:30:01Z"));
-        yield* builtTimes(2);
-        expect(shown).toEqual([["task-1"], []]);
+        expect(yield* Queue.take(shown)).toEqual([]);
+        const archive = yield* CardRows.use((rows) => rows.archive);
+        expect(archive.get("task-1")?.archived).toBe(epochMs("2026-09-15T09:30:01Z"));
       }).pipe(Effect.scoped, Effect.provideService(Clock.Clock, clock));
     }),
   ));
@@ -4336,7 +4335,7 @@ const PASS_SENTENCES: Array<[string, Parameters<typeof checkSentence>[0], string
       usualMs: 20 * 60_000,
       others: 0,
     },
-    "Running test on the branch, 4 min of a usual 20.",
+    "Running test on the branch, 4 minutes of a usual 20 min.",
   ],
   [
     "the baseline, with contention",
@@ -4349,7 +4348,7 @@ const PASS_SENTENCES: Array<[string, Parameters<typeof checkSentence>[0], string
       usualMs: 20 * 60_000,
       others: 3,
     },
-    "Running test where the branch left master, to see whether it failed before this Run, 12 min of a usual 20. 3 other checks are running.",
+    "Running test where the branch left master, to see whether it failed before this Run, 12 minutes of a usual 20 min. 3 other checks are running.",
   ],
   [
     "a recheck over its usual time",
@@ -4362,7 +4361,7 @@ const PASS_SENTENCES: Array<[string, Parameters<typeof checkSentence>[0], string
       usualMs: 20 * 60_000,
       others: 1,
     },
-    "Running test again on the same tree to rule out a flake, 25 min, longer than the usual 20. 1 other check is running.",
+    "Running test again on the same tree to rule out a flake, 25 minutes, longer than the usual 20 min. 1 other check is running.",
   ],
   [
     "a fix, with nothing to compare against",
@@ -4388,7 +4387,7 @@ const PASS_SENTENCES: Array<[string, Parameters<typeof checkSentence>[0], string
       usualMs: 40_000,
       others: 0,
     },
-    "Running test as the Run finishes, 2 min, longer than the usual 40 s.",
+    "Running test as the Run finishes, 1 minute, longer than the usual 40 s.",
   ],
   [
     "a plain check",
@@ -4416,7 +4415,7 @@ const PASS_SENTENCES: Array<[string, Parameters<typeof checkSentence>[0], string
       usualMs: null,
       others: 0,
     },
-    "Waiting on nuxi's CI job nuxi-typecheck at 0123456789ab, 3 min.",
+    "Waiting on nuxi's CI job nuxi-typecheck at 0123456789ab, 3 minutes.",
   ],
 ];
 
@@ -4468,7 +4467,7 @@ test("a running check never borrows the round of the agent operation before it",
 
       const [view] = yield* board(env, [run]);
       expect(view!.sentence).toBe(
-        "Running test again on the same tree to rule out a flake, 4 min.",
+        "Running test again on the same tree to rule out a flake, 4 minutes.",
       );
       expect(view!.sentence).not.toContain("round");
       expect(view!.check?.pass).toBe("recheck");
@@ -4525,7 +4524,32 @@ test("usually is the median of the last five runs of that check in the same repo
       const view = Option.getOrUndefined(
         Arr.findFirst(yield* board(env, [run, before, elsewhere]), (one) => one.run === run.id),
       );
-      expect(view!.sentence).toBe("Running test on the branch, 4 min, longer than the usual 3.");
+      expect(view!.sentence).toBe(
+        "Running test on the branch, 4 minutes, longer than the usual 3 min.",
+      );
+    }),
+  ));
+
+test("a running check under its usual time is due again as it passes it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const run = yield* madeRun(dir, { task: "task-1" });
+      const before = yield* madeRun(dir, {
+        id: "r-before",
+        state: "succeeded",
+        created: "2026-09-13T10:00:00Z",
+      });
+      yield* marking(run);
+      yield* took(before, 20, "2026-09-13T11:00:00Z");
+      let due = Infinity;
+      const [view] = yield* board(env, [run, before], {
+        dueAt: (at) => {
+          due = Math.min(due, at);
+        },
+      });
+      expect(view!.sentence).toBe("Running test on the branch, 4 minutes of a usual 20 min.");
+      expect(due).toBe(epochMs("2026-09-14T10:21:00Z") + 1);
     }),
   ));
 
@@ -4536,7 +4560,7 @@ test("with nothing to compare against, a running check says only how long it has
       const run = yield* madeRun(dir, { task: "task-1" });
       yield* marking(run);
       const [view] = yield* board(env, [run]);
-      expect(view!.sentence).toBe("Running test on the branch, 4 min.");
+      expect(view!.sentence).toBe("Running test on the branch, 4 minutes.");
     }),
   ));
 
@@ -4553,7 +4577,9 @@ test("a running check counts the other checks this host is running", () =>
       const view = Option.getOrUndefined(
         Arr.findFirst(yield* board(env, [run, a, b]), (one) => one.run === run.id),
       );
-      expect(view!.sentence).toBe("Running test on the branch, 4 min. 2 other checks are running.");
+      expect(view!.sentence).toBe(
+        "Running test on the branch, 4 minutes. 2 other checks are running.",
+      );
     }),
   ));
 

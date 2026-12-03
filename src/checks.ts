@@ -9,7 +9,7 @@ import type { RunningCheck } from "./board-model";
 import { decodeVerifying, readProofsOf, readVerifications, VERIFYING, verifyingOf } from "./verify";
 import type { Pass, Verification, Verifying } from "./verify";
 import { RunRecords } from "./run-records";
-import { epochMs } from "./time";
+import { epochMs, spanned } from "./time";
 import type { CheckRecord } from "./check-processes";
 import { PASSES } from "./verify-model";
 
@@ -260,12 +260,12 @@ const amount = (ms: number) =>
   inMinutes(ms) ? `${Math.round(ms / 60_000)}` : `${Math.round(ms / 1000)}`;
 const unit = (ms: number) => (inMinutes(ms) ? "min" : "s");
 
-function timing(elapsed: number, usual: number | null) {
-  const ran = `${amount(elapsed)} ${unit(elapsed)}`;
+function timing(elapsed: number, usual: number | null, said?: string) {
+  const ran = said ?? (spanned(elapsed) || `${amount(elapsed)} ${unit(elapsed)}`);
   if (usual === null) {
     return ran;
   }
-  const usually = unit(usual) === unit(elapsed) ? amount(usual) : `${amount(usual)} ${unit(usual)}`;
+  const usually = `${amount(usual)} ${unit(usual)}`;
   return elapsed > usual
     ? `${ran}, longer than the usual ${usually}`
     : `${ran} of a usual ${usually}`;
@@ -277,8 +277,9 @@ export function checkSentence(
     "name" | "pass" | "round" | "base" | "elapsedMs" | "usualMs" | "others"
   > &
     Partial<Pick<RunningCheck, "revision" | "job">>,
+  ran?: string,
 ) {
-  const when = check.elapsedMs === null ? "" : `, ${timing(check.elapsedMs, check.usualMs)}`;
+  const when = check.elapsedMs === null ? "" : `, ${timing(check.elapsedMs, check.usualMs, ran)}`;
   const others =
     check.others === 0
       ? ""

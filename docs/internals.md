@@ -2062,7 +2062,11 @@ its time.
   listing, which also becomes the board's. Historical measurements below predate the
   core-only migration.
   The board's one timer fires at the earliest `due` among its kept cards, the next time
-  one shows is due to change; it requests a board refresh without advancing its write coverage. Readers
+  one shows is due to change: a Finished card's archiving, a running check passing its usual
+  time, a Flow Step passing twice its usual, a quiet line, a proposal expiring. A superseding
+  steer's grace and a core roster that could not be read are deadlines on the same timer, not
+  timers of their own. With the Run model off, the timer fires at the earliest such time the
+  last build found. It requests a board refresh without advancing its write coverage. Readers
   wait for writes the host has seen, while an idle timer refresh can finish in the
   background. A write during that refresh still requires a subsequent covering build.
   The board is read from the host's Run model (`src/run-model.ts`,
@@ -2155,9 +2159,16 @@ its time.
     logs how long that took ("the door has read 10 records to warm it").
 - **Interactive reads come first** (D6 of that ADR). The board keeps each Task's card with the
   key it was derived from (`KeptCards` in `src/board.ts`): its Runs' revisions, markers,
-  agents, pending work and merge request states. A build derives a card again only when its
-  key moves or the time it shows is due to change, so a write derives one card and a quiet
-  host none. Cards carry absolute times (`said`, `started`) and each client renders ages from
+  agents, pending work and merge request states. A build is told what moved since the last
+  one: the Runs and Tasks the model's writers name, a merge request the forge syncer wrote, a
+  branch the git syncer read, a checkout's Connection reading and a module directory's
+  revision (`FactWrites` in `src/store-writes.ts`), and the check markers and watches it
+  reads itself. A card none of whose names moved stands as kept, without its inputs being
+  read; a module revision moves only the cards whose Runs work under that project, and a
+  user or shipped one moves every card. Clearing one engine address moves only that Run. A
+  build derives a card again only when its key moves or the time it shows is due to change,
+  so a write derives one card and a quiet host none. A running check's elapsed time is a
+  time the client renders, like an age. Cards carry absolute times (`said`, `started`) and each client renders ages from
   them. The engine has no sweep: each write it makes is counted by `EngineTouches`, which tells
   the Run model and re-views that Run for whoever watches it. The Run views are kept the same way once their execution has finished (`KeptViews`
   in `src/engine.ts`). A pass over many Runs (the model's fill, a board re-derive, the

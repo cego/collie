@@ -3403,7 +3403,9 @@ file anywhere else under its state directory is written that a build or a Run's 
 or that is in a directory one listed, when core pushes a terminal or agent status event
 that changes an agent's status, when the engine writes a Run, and when the earliest time a
 kept card shows is due to change, such as a Finished Task's archiving: one build at a time, with what changes meanwhile folded into the
-next. Only the cards of the Runs and Tasks a write names are derived again. The host's own
+next. Only the cards of the Runs, Tasks, merge requests, branches, checkouts and module
+directories a write names are derived again. A core that cannot list its agents leaves the
+last roster standing, read again five seconds on. The host's own
 bookkeeping builds nothing: lock and temporary files, `host.log`, `host.out` and their
 rotations, the database's WAL and journal, `ssh/`, `compaction/` except each agent's
 `questions.jsonl`, and the trails no build reads, such as `usage/`'s. Nor does a file growing in a Run's `handoffs/` or in

@@ -87,6 +87,8 @@ export const touching: (
     clearReplies: (requestId, options) =>
       Effect.tap(inner.clearReplies(requestId, options), () => touchOwner(requestId, false)),
     clearAddress: (address) =>
-      Effect.tap(inner.clearAddress(address), () => Effect.sync(touches.forget)),
+      Effect.tap(inner.clearAddress(address), () =>
+        Effect.sync(() => touches.touch(address.entityId)),
+      ),
   };
 };

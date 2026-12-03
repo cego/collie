@@ -113,9 +113,13 @@ test("the host learns B from three completed Runs and keeps its usual time after
           const board = () =>
             Effect.gen(function* () {
               const flows = new Map<string, Flow>();
+              let due = Infinity;
               const cards = yield* buildBoard({
                 env,
                 flows,
+                dueAt: (at) => {
+                  due = Math.min(due, at);
+                },
                 runs: [
                   runFacts({
                     id: "four",
@@ -131,12 +135,13 @@ test("the host learns B from three completed Runs and keeps its usual time after
                 mrStates: new Map(),
                 offers: () => Effect.succeed([]),
               });
-              return { card: cards[0]!, flow: [...flows.values()][0]! };
+              return { card: cards[0]!, flow: [...flows.values()][0]!, due };
             }).pipe(Effect.provideService(Clock.Clock, clock));
           yield* clock.adjust(23 * 60_000);
           const before = yield* board();
           expect(before.flow.lanes[0]!.nodes[0]!.long).toBe(false);
           expect(before.flow.notice).toBeNull();
+          expect(before.due).toBe((yield* clock.currentTimeMillis) + 60_000 + 1);
           yield* clock.adjust(2 * 60_000);
           const after = yield* board();
           expect(after.flow.lanes[0]!.nodes[0]).toMatchObject({
