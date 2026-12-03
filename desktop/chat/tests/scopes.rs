@@ -3,7 +3,7 @@
 use collie_desktop_chat::chat::{self, scope_to};
 use collie_desktop_chat::host::Done;
 use collie_desktop_chat::window::Alone;
-use collie_desktop_protocol::generated::{AguiEvent, ProjectId};
+use collie_desktop_protocol::generated::{AguiEvent, Scope};
 use rune::edit::TextEdit;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -24,10 +24,11 @@ fn events(name: &str) -> Vec<AguiEvent> {
         .collect()
 }
 
-fn payments() -> ProjectId {
-    ProjectId {
+fn payments() -> Scope {
+    Scope {
         installation: "inst-a".into(),
         id: "payments".into(),
+        kind: None,
     }
 }
 

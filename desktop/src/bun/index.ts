@@ -66,6 +66,7 @@ import { setUp, setupInventory, setupOffer, thisComputer } from "./standing-setu
 import { openFlockChat, refusal, untilStarted } from "./chat";
 import type { FlockConversation } from "./chat";
 import { openDrafts } from "./drafts";
+import { taskFocus } from "./task-chat";
 import { scopeKey } from "../shared/chat-view";
 import type { ChatScope } from "../shared/chat-view";
 import { claudeCode, claudeModels } from "./claude";
@@ -960,7 +961,7 @@ const main = Effect.gen(function* () {
   const projectChats = new Map<string, typeof chat>();
   const projectChanged = yield* PubSub.unbounded<string>();
   const chatsOpening = yield* Semaphore.make(1);
-  // WARNING: a Project's chat opens on its first use and lives as long as Desktop, like the Flock's.
+  // WARNING: a Project's or Task's chat opens on its first use and lives as long as Desktop, like the Flock's.
   const chatIn = (asked: ChatScope | undefined) =>
     asked === undefined
       ? Effect.succeed(chat)
@@ -974,6 +975,13 @@ const main = Effect.gen(function* () {
             return openFlockChat({
               ...chatOptions,
               scope: asked,
+              ...(asked.kind === "task" && {
+                focus: taskFocus((task) =>
+                  doorTo(doors, asked.installation).pipe(
+                    Effect.flatMap((door) => taskContextOn(door, task)),
+                  ),
+                ),
+              }),
               projectName: () =>
                 Option.getOrUndefined(
                   Arr.findFirst(

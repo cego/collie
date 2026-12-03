@@ -550,6 +550,10 @@ impl App {
         if let Some(page) = self.nav.returns_to.take() {
             self.nav.page = page;
         }
+        // A Task's chat belongs to its record; the board's own comes back with the board.
+        if self.chat.scope.as_ref().is_some_and(|s| s.kind.is_some()) {
+            self.chat_to_board();
+        }
     }
 
     /// A record the host sent for the `serial`th open Run, or why it stopped.

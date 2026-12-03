@@ -952,3 +952,71 @@ fn the_composer_posts_to_the_task_on_ctrl_enter_and_keeps_the_words_until_its_ho
         ""
     );
 }
+
+#[test]
+fn a_tasks_overview_opens_its_own_chat_beside_it_and_the_board_brings_its_own_back() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    runtime.state.open_chat();
+    press(&mut runtime, "card-t1-name");
+    let before = harness.fake.asked_of("transcript").len();
+    press(&mut runtime, "overview-chat");
+    let refunds = json!({"installation": "inst-pc", "id": "t1", "kind": "task"});
+    assert_eq!(
+        runtime.state.chat.scope.as_ref().map(|s| json!(s)),
+        Some(refunds.clone())
+    );
+    assert!(
+        runtime.state.nav.chat.is_open(),
+        "the chat is shown beside the Task"
+    );
+    assert_eq!(
+        collie_desktop_chat::pane::title(&runtime.state.chat),
+        "Handle duplicate refunds chat"
+    );
+    let read = harness.fake.asked_of("transcript");
+    assert_eq!(read[before..], [json!({ "scope": refunds })], "{read:?}");
+    press(&mut runtime, "overview-chat");
+    let fresh = json!({ "scope": refunds, "conversation": null });
+    assert_eq!(
+        harness.fake.asked_of("reopen"),
+        [fresh.clone(), fresh],
+        "each open is a fresh agent"
+    );
+    runtime.update(|board, _| board.back());
+    assert_eq!(
+        runtime.state.chat.scope, None,
+        "the Flock's chat is the board's again"
+    );
+}
+
+#[test]
+fn a_task_whose_card_left_the_board_still_opens_its_chat_under_the_name_its_host_keeps() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![traced()])]);
+    runtime.state.open_chat();
+    press(&mut runtime, "card-t2-name");
+    let mut read = context(json!([]));
+    read["task"] = json!("t2");
+    read["label"] = json!("Payment timeouts, traced");
+    harness.fake.answer("taskContext", Ok(read));
+    harness.fake.answer("taskRuns", Ok(traced_runs()));
+    settle(&harness, &mut runtime);
+    runtime.state.apply(
+        serde_json::from_value(json!({"machine": pc(), "message": {
+            "_tag": "Remove", "seq": 2, "id": "t2"}}))
+        .unwrap(),
+    );
+    runtime.invalidate();
+    runtime.frame(1.0);
+    press(&mut runtime, "overview-chat");
+    assert_eq!(
+        runtime.state.chat.scope.as_ref().map(|s| json!(s)),
+        Some(json!({"installation": "inst-pc", "id": "t2", "kind": "task"}))
+    );
+    assert_eq!(
+        collie_desktop_chat::pane::title(&runtime.state.chat),
+        "Payment timeouts, traced chat"
+    );
+}

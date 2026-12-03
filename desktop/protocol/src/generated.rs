@@ -1337,7 +1337,7 @@ pub struct SayPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ProjectId>,
+    pub scope: Option<Scope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1346,6 +1346,20 @@ pub struct About {
     pub task: String,
     pub run: String,
     pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Scope {
+    pub installation: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ScopeKind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ScopeKind {
+    #[serde(rename = "task")]
+    Task,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4043,13 +4057,13 @@ pub struct AnswerPayload {
     pub tool_call_id: String,
     pub answers: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ProjectId>,
+    pub scope: Option<Scope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ProjectId>,
+    pub scope: Option<Scope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4172,7 +4186,7 @@ pub struct EarlierItem {
 pub struct ReopenPayload {
     pub conversation: Option<Conversation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ProjectId>,
+    pub scope: Option<Scope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4185,7 +4199,7 @@ pub struct Conversation {
 pub struct SaveDraftPayload {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ProjectId>,
+    pub scope: Option<Scope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

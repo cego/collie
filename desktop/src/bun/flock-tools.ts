@@ -608,7 +608,8 @@ const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
   const prefixed = herdOf(known);
   const lost = Arr.flatMap(known, ({ unread }) => (unread === null ? [] : [`- (${unread})`]));
   const scope = flock.scope;
-  if (scope === undefined) {
+  // WARNING: a Task's chat lists the Flock as it is; its Task is in its turn's context.
+  if (scope === undefined || scope.kind === "task") {
     return Arr.join([herdLines(prefixed, now), ...lost], "\n");
   }
   const here = Arr.filter(prefixed, (task) => inProject(scope, task));
@@ -626,7 +627,8 @@ const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
 // WARNING: a Project's handover is on the Machine that keeps the Project; a bare id is the chat's own Project, or the only Machine's.
 const projectOwner = (flock: FlockChat, named: string | undefined) => {
   const machines = flock.machines();
-  const scope = flock.scope;
+  // WARNING: a Task chat's scope id is a Task's, never a Project's.
+  const scope = flock.scope?.kind === "task" ? undefined : flock.scope;
   const colon =
     named === undefined ? -1 : Option.getOrElse(pipe(named, Str.indexOf(":")), () => -1);
   if (named !== undefined && colon > 0) {
