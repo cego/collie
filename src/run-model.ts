@@ -654,6 +654,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
 
   return {
     epoch,
+    untracked: fs,
     reading,
     writing,
     invalidate,

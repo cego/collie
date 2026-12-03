@@ -1,5 +1,6 @@
-import { Effect, Schema } from "effect";
+import { Effect, FileSystem, Option, Schema } from "effect";
 import { appendJournal, readJournal } from "./journal";
+import { RunModel } from "./run-model";
 
 export const WatchSource = Schema.Literals(["watch", "task"]);
 export type WatchSource = typeof WatchSource.Type;
@@ -77,8 +78,22 @@ export const WATCH_JOURNAL = "board/watch.jsonl";
 
 export const watchJournalPath = (stateDir: string) => `${stateDir}/${WATCH_JOURNAL}`;
 
+// WARNING: polling writes diagnostics even when no forge fact changed.
+const journalFileSystem = Effect.flatMap(Effect.serviceOption(RunModel), (model) =>
+  Option.isSome(model) ? Effect.succeed(model.value.untracked) : FileSystem.FileSystem,
+);
+
 export const recordWatchEvent = (stateDir: string) => (event: WatchEvent) =>
-  appendJournal(watchJournalPath(stateDir), WatchEventJson, event).pipe(Effect.orDie);
+  Effect.flatMap(journalFileSystem, (fs) =>
+    appendJournal(watchJournalPath(stateDir), WatchEventJson, event).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+      Effect.orDie,
+    ),
+  );
 
 export const readWatchJournal = (stateDir: string) =>
-  readJournal(watchJournalPath(stateDir), WatchEventJson);
+  Effect.flatMap(journalFileSystem, (fs) =>
+    readJournal(watchJournalPath(stateDir), WatchEventJson).pipe(
+      Effect.provideService(FileSystem.FileSystem, fs),
+    ),
+  );
