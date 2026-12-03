@@ -10,13 +10,10 @@ import {
   contentOf,
   defineWorkflow,
   forecast,
-  mrId,
   mrUrlOf,
-  readMrRef,
   step,
 } from "collie";
-import { Effect, Schema, pipe } from "effect";
-import * as Str from "effect/String";
+import { Effect, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
 import * as Workflow from "effect/workflow/Workflow";
 import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
@@ -488,21 +485,8 @@ export const renovation = (landing: Landing = shippedLanding) =>
               output: Batched,
             }),
           );
-          const typed = Str.trim(batched.mr_url ?? "");
-          const said = URL.canParse(typed)
-            ? pipe(typed, Str.replace(/^https:\/\/[^/?#]*/i, `https://${new URL(typed).host}`))
-            : typed;
-          const named = readMrRef(said);
-          const url = named === null ? null : mrUrlOf(named);
-          const opened = url !== null && URL.canParse(url) ? new URL(url).href : null;
-          const batch =
-            opened !== null &&
-            readMrRef(opened) !== null &&
-            mrId(said) !== null &&
-            mrId(opened) === mrId(said)
-              ? opened
-              : undefined;
-          if (batch !== undefined) {
+          const batch = mrUrlOf(batched.mr_url ?? "");
+          if (batch !== null) {
             yield* host.mergeRequest(runId, batch);
           }
           const staging = (round: number) =>
@@ -521,7 +505,7 @@ export const renovation = (landing: Landing = shippedLanding) =>
           let staged = yield* staging(1);
           for (
             let round = 1;
-            !staged.verified && staged.blocked !== undefined && batch !== undefined;
+            !staged.verified && staged.blocked !== undefined && batch !== null;
             round++
           ) {
             const answer = yield* stageStep(

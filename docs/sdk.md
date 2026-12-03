@@ -1139,6 +1139,10 @@ Activity. `readMrRef`, `mrUrlOf` and `forgeOfRef` turn a merge request input int
 reference, its URL and its forge; `mrId` gives the id the host records it by, or null where
 the input names no forge host and project.
 
+Pass the input text directly to `mrUrlOf` to normalize the forge host and port for the
+browser. It returns null if the URL would open a different project or request, or if
+the input leaves the forge host or project unspecified.
+
 `mrSet(text)` reads an input naming several merge requests, separated by spaces or commas:
 each once by its MR `id`, with its `mr:` `target` and `url`, or `unresolved`, the first
 reference that names none; null where the text names one or none.

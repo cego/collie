@@ -14994,6 +14994,12 @@ for (const [given, url] of [
     "https://gitlab.example.com:8443/x/app/-/merge_requests/99",
   ],
   ["https://github.com:443/owner/repo/pull/99", "https://github.com/owner/repo/pull/99"],
+  ["mr:gitlab.example.com:443/x/app!99", "https://gitlab.example.com/x/app/-/merge_requests/99"],
+  [
+    "gitlab.example.com:443/x/app/-/merge_requests/99",
+    "https://gitlab.example.com/x/app/-/merge_requests/99",
+  ],
+  ["mr:github.com:443/owner/repo#99", "https://github.com/owner/repo/pull/99"],
 ] as const) {
   scenario(`a blocked stage names a batch given as ${given} by its forge URL`, () =>
     runEffect(
@@ -15069,6 +15075,7 @@ for (const named of [
   "github.com/owner/repo#99",
   "mr:github.com/owner#99",
   "mr:github.com/owner/..#99",
+  String.raw`https://gitlab.example.com\group/subgroup/app/-/merge_requests/99`,
 ]) {
   scenario(
     `a blocked stage of a batch that named "${named}" as its merge request fails naming the blocker, asking nothing`,
