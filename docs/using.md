@@ -2126,7 +2126,9 @@ request once by its repository and number, with every Run that opened or targete
 opening on that Run's **MR**, and a bare number whose repository is not recorded left on its
 own Run; its **Reviews**, every reviewer's report and the synthesis apart, each with its
 verdict, findings, the revision it recorded (never the merge request's current head) and its
-merge request, opening that Run's **Review**; and its Activity, each entry linking the Run it
+merge request, opening that Run's **Review**. Under a report, each finding its reviewer placed
+on a file and line of a merge request at a recorded head opens straight in that Run's Diff
+there, as its **Review** tab does, and **Back** returns to it on the Overview; and its Activity, each entry linking the Run it
 came from. When a Run's evidence, the Task's Runs or its changes cannot be read, its
 **Retry** reads that source again and nothing else. **Back** returns to the record before,
 with the tab, the artefact and the control you left it from. An answer goes to the Run and
@@ -2160,7 +2162,12 @@ that file at the top of the tab and scrolls it into view. **Review** renders the
 `file:line` in a finding or anywhere in rendered markdown opens
 **Diff** at that line, or a read-only view of the file from the Run's checkout where no
 hunk shows it, scrolled into view; a finding with a file and no line scrolls that file's diff
-to the top and holds it highlighted in the tree, as a click on its row does. **Diff** is the Run's branch against its merge base — live while the Run
+to the top and holds it highlighted in the tree, as a click on its row does. A finding its
+reviewer placed on a merge request's revision instead opens that merge request's diff at the
+head the reviewer read, with its lines selected on the side they were recorded on (old for
+a deleted line), even after later pushes; Back returns to the finding. When that revision's
+patch is refused, or the file is not in it, the tab says where the finding was recorded
+(revision, file, side and lines) and shows its quote, and never shows the line as it is now. **Diff** is the Run's branch against its merge base — live while the Run
 works, final after — as a file tree beside each file's diff, unified or side by side. **Wrap long lines** wraps
 each open diff's long lines instead of scrolling them sideways, and **Expand all** and
 **Collapse all** open or close every file in the diff, big and binary ones included; a file

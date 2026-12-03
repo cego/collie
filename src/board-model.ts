@@ -24,12 +24,14 @@ import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
 import {
   FinishedTasksRead,
+  ReviewFinding,
   TaskChangesRead,
   TaskContextRead,
   TaskRunsRead,
 } from "./task-context-model";
 
 export { PASSES, Pass } from "./verify-model";
+export { ReviewFinding } from "./task-context-model";
 import { IntentChangeSchema, ChangedIntent } from "./intent-model";
 import { UsageReading } from "./usage-model";
 import { HarnessCatalogue } from "./catalogue-model";
@@ -686,15 +688,6 @@ export const VerificationView = Schema.Struct({
 
 export type VerificationView = typeof VerificationView.Type;
 
-export const ReviewFinding = Schema.Struct({
-  severity: Schema.String,
-  title: Schema.String,
-  file: Schema.NullOr(Schema.String),
-  line: Schema.NullOr(Schema.Finite),
-  detail: Schema.NullOr(Schema.String),
-});
-export type ReviewFinding = typeof ReviewFinding.Type;
-
 export const SteeringCard = Schema.Struct({
   id: Schema.String,
   kind: Schema.String,
@@ -994,6 +987,7 @@ export const RunDetail = Schema.Struct({
     ),
   ),
   findings: Schema.Array(ReviewFinding),
+  reviewed: Schema.optionalKey(Schema.String),
   verifications: Schema.Array(VerificationView),
   steering: Schema.Array(SteeringCard),
   evidence: Schema.Array(EvidenceFile),

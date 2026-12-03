@@ -650,6 +650,49 @@ test("a pipeline: reference says how a GitLab pipeline or a GitHub Actions run w
     ),
   ));
 
+test("a finding reaches the record where its reviewer recorded it, with the change it reviewed", () =>
+  runEffect(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const state = yield* fs.makeTempDirectoryScoped({ prefix: "collie-finding-" });
+        const ledger = "mr:gitlab.example.com/payments/ledger!42";
+        const run = yield* madeRun(state, {
+          state: "succeeded",
+          mr: "https://gitlab.example.com/payments/api/-/merge_requests/42",
+          settled: {
+            inputs: { target: ledger },
+            strategies: { target: "diff-target" },
+            sources: {},
+          },
+        });
+        const env = { ...(yield* currentEnv.pipe(Effect.orDie)), stateDir: state };
+        const recorded = {
+          severity: "major",
+          title: "Drops the refund",
+          file: "src/ledger.ts",
+          line: 12,
+          end: 13,
+          side: "old" as const,
+          quote: "refund(id)\nlog(id)",
+          head: "a1a1a1a",
+        };
+        yield* fs.writeFileString(`${run.dir}/review.md`, "# Review\n");
+        const findings = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
+          recorded,
+          { severity: "minor", title: "Older", file: "x.ts", head: "" },
+        ]);
+        yield* fs.writeFileString(`${run.dir}/findings.json`, findings);
+        const detail = yield* buildRunDetail({ env, runId: run.id, runs: [run], mr: null });
+        expect(detail?.reviewed).toBe(ledger);
+        expect(detail?.findings).toEqual([
+          { ...recorded, detail: null },
+          { severity: "minor", title: "Older", file: "x.ts", line: null, detail: null },
+        ]);
+      }),
+    ),
+  ));
+
 test("a rewritten ticket, and a finished Run's rewritten plan, reach the record's details", () =>
   runEffect(
     Effect.scoped(

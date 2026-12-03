@@ -2,7 +2,7 @@
 //! from `runFile`, viewed ticks, big files closed, and selected lines made review comments. Its
 //! logic is a copy of `diff-view.ts`, which stays its owner.
 
-use super::review::{Anchor, Change, Draft, add_draft, diff_anchor, lines_at};
+use super::review::{Anchor, Change, Draft, Recorded, add_draft, diff_anchor, lines_at};
 use crate::App;
 use collie_desktop_protocol::generated::{
     ChangeDiffFile, ChangeDiffFileStatus, ChangeDiffPayload, ChangeDiffSuccess, File, FileStatus,
@@ -311,6 +311,10 @@ pub struct DiffTab {
     pub omitted: HashMap<String, String>,
     /// What is said of the whole diff: it is being read, could not be, or is cut short.
     pub said: Option<String>,
+    /// The finding this change was opened at, where its reviewer recorded it.
+    pub recorded: Option<Recorded>,
+    /// The finding's lines are chosen and wait to be scrolled to once laid out.
+    pub land: bool,
 }
 
 /// A press held on a line of the diff's code, and the lines it has been dragged over.
@@ -349,6 +353,8 @@ impl DiffTab {
             patches: HashMap::new(),
             omitted: HashMap::new(),
             said: None,
+            recorded: None,
+            land: false,
         }
     }
 
@@ -1010,7 +1016,9 @@ impl App {
             tab.state.set_selection(None);
         }
         self.kept_diff = branch;
-        if let Some(tab) = same {
+        if let Some(mut tab) = same {
+            tab.recorded = None;
+            tab.land = false;
             self.diff = Some(tab);
             self.diff_drafts_changed();
             return;
@@ -1088,7 +1096,57 @@ impl App {
             .collect();
         if shown {
             self.redraw_diff();
+            self.mark_finding();
         }
+    }
+
+    /// Opens a finding where its reviewer recorded it: its change at the head reviewed, with
+    /// its lines chosen on their side; Back returns to it.
+    pub fn open_finding(&mut self, at: usize, change: Change, recorded: Recorded) {
+        self.show_finding(change, recorded);
+        if let Some(record) = &mut self.record.open {
+            record.from_finding = Some(at);
+        }
+    }
+
+    /// The finding's change at its head, its lines chosen once drawn.
+    pub(super) fn show_finding(&mut self, change: Change, recorded: Recorded) {
+        self.open_change_diff(change);
+        if let Some(tab) = &mut self.diff {
+            tab.recorded = Some(recorded);
+        }
+        self.mark_finding();
+    }
+
+    /// Chooses the finding's lines on the change shown, once its diff is drawn.
+    fn mark_finding(&mut self) {
+        let Some(tab) = self.diff.as_mut().filter(|tab| tab.built) else {
+            return;
+        };
+        let Some(spot) = &tab.recorded else { return };
+        let Some(file) = tab.state.file_index(&spot.path) else {
+            return;
+        };
+        let (start, end) = (
+            LineRef::new(spot.side, spot.first),
+            LineRef::new(spot.side, spot.last),
+        );
+        tab.state.set_collapsed(file, false);
+        tab.state
+            .set_selection(Some(LineRange { file, start, end }));
+        tab.land = true;
+    }
+
+    /// Scrolls to the finding's first line, the once, after the diff is laid out.
+    pub fn land_finding(&mut self, tx: &mut Tx) {
+        let Some(tab) = &mut self.diff else { return };
+        if !std::mem::take(&mut tab.land) {
+            return;
+        }
+        let Some(range) = tab.state.selection() else {
+            return;
+        };
+        tab.state.scroll_to_line(range.file, range.start, tx);
     }
 
     /// Shows the Run's own patch, or the change kept beside it, each as it was left.
@@ -1378,6 +1436,43 @@ pub fn view(app: &App, k: &Kit) -> El {
             .font(k.ty.text_xsmall)
             .color(k.c.text_muted)
     });
+    let recorded = tab
+        .recorded
+        .as_ref()
+        .filter(|spot| tab.built && tab.state.file_index(&spot.path).is_none())
+        .map(|spot| {
+            let place = spot.said(tab.source.as_ref().map_or("", |c| c.head.as_str()));
+            col()
+                .key("finding-recorded")
+                .role("note")
+                .label(place.clone())
+                .gap(6.0)
+                .padding(12.0)
+                .w_full()
+                .radius(k.radius.md)
+                .fill(k.c.layer_02)
+                .border(1.0, k.c.border_base)
+                .child(
+                    text(place)
+                        .font(k.ty.ui_medium)
+                        .color(k.c.text_strong)
+                        .wrap(),
+                )
+                .child(
+                    text("The patch of that revision is not shown here, so the finding is not placed on the file as it is now.")
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_muted)
+                        .wrap(),
+                )
+                .children(spot.quote.clone().map(|quote| {
+                    text(quote)
+                        .key("finding-quote")
+                        .font(k.ty.mono)
+                        .color(k.c.text_strong)
+                        .selectable(true)
+                        .wrap()
+                }))
+        });
     let toolbar = row()
         .key("diff-toolbar")
         .gap(12.0)
@@ -1556,7 +1651,9 @@ pub fn view(app: &App, k: &Kit) -> El {
                 .min_w(0.0)
                 .min_h(0.0)
                 .child(toolbar)
-                .child(
+                .children(recorded)
+                .child(landed(
+                    tab.land,
                     col()
                         .key("diff-body")
                         .grow(1.0)
@@ -1565,8 +1662,16 @@ pub fn view(app: &App, k: &Kit) -> El {
                         .on_pointer_move_local(App::diff_pointer)
                         .on_drag(App::drag_diff_lines)
                         .child(diff),
-                ),
+                )),
         )
+}
+
+/// The diff's body, scrolled to a finding's lines once laid out where one waits.
+fn landed(land: bool, body: El) -> El {
+    match land {
+        true => body.on_layout_tx(|app: &mut App, _, tx| app.land_finding(tx)),
+        false => body,
+    }
 }
 
 /// The comment box under the lines chosen: where it is, the words, Comment and Cancel. Enter
