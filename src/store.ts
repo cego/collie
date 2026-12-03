@@ -726,6 +726,7 @@ const migrations = (imports: {
       ) WITHOUT ROWID
     `;
   }),
+  // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "37_commitments": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
