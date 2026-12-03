@@ -493,6 +493,8 @@ export const TaskView = Schema.Struct({
   ),
   membershipSeq: Schema.optionalKey(Schema.Finite),
   following: Schema.optionalKey(Schema.Boolean),
+  // WARNING: absent where the Task has no spec or Activity yet, or its host is older.
+  contextSeq: Schema.optionalKey(Schema.Finite),
 });
 export type TaskView = typeof TaskView.Type;
 

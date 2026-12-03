@@ -1415,8 +1415,8 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => cardDetailOn(door, task))),
     definitions: ({ installation }) => definitionsIn(doors, installation),
     workflows: ({ installation, project }) => workflowsIn(doors, installation, project),
-    taskContext: ({ installation, task }) =>
-      doorTo(doors, installation).pipe(Effect.flatMap((door) => taskContextOn(door, task))),
+    taskContext: ({ installation, task, before }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => taskContextOn(door, task, before))),
     taskRuns: ({ installation, task, before }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskRunsOn(door, task, before))),
     updates: () => Stream.map(updates.news, (news) => ({ version: manifest.version, news })),

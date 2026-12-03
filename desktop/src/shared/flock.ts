@@ -317,6 +317,7 @@ export const DesktopAction = Schema.Union([
   }),
   Schema.TaggedStruct("TaskFollow", { task: Schema.String }),
   Schema.TaggedStruct("TaskUnfollow", { task: Schema.String }),
+  Schema.TaggedStruct("TaskPost", { task: Schema.String, text: Schema.String }),
 ]);
 export type DesktopAction = typeof DesktopAction.Type;
 
@@ -762,7 +763,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("takeSetup", { success: Schema.NullOr(SetupChoice) }),
   Rpc.make("setUp", { payload: { choice: SetupChoice }, success: AguiEvent, stream: true }),
   Rpc.make("taskContext", {
-    payload: { installation: Schema.String, task: Schema.String },
+    payload: {
+      installation: Schema.String,
+      task: Schema.String,
+      before: Schema.optional(Schema.Int),
+    },
     success: Schema.NullOr(TaskContextRead),
     error: ActionFailed,
   }),

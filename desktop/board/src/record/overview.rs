@@ -2,6 +2,7 @@
 //! decisions answered in place, the agents it can reach, its Runs and its Activity.
 
 use super::Record;
+use super::act::After;
 use super::agents::agent_tabs;
 use super::view::{quiet, section, segment, segments};
 use super::when::{now, when_of};
@@ -11,12 +12,26 @@ use crate::board::cards::card_state_label;
 use crate::board::model::Scope;
 use crate::calls::CallError;
 use collie_desktop_protocol::generated::{
-    Artefact, ArtefactCollection, ArtefactsPayload, Task, TaskContextSuccess, TaskRun,
-    TaskRunsSuccess,
+    ActPayloadAction, Activity, Artefact, ArtefactCollection, ArtefactsPayload, Post, Task,
+    TaskContextSuccess, TaskPost, TaskPostTag, TaskRun, TaskRunsSuccess,
 };
-use rune::{El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
+use rune::edit::TextEdit;
+use rune::{El, Key, KeyEvent, Tx, col, row, text};
+use rune_kit::{Button, ButtonVariant, ControlSize, Kit, TextArea};
 use serde_json::json;
+
+/// What the Overview keeps of its Task's context between reads.
+#[derive(Default)]
+pub struct Live {
+    /// The Task's context mark the latest read was asked at.
+    pub(super) asked: Option<f64>,
+    reading: bool,
+    /// Activity before the latest read's, oldest first, with how many remain before it.
+    pub(super) earlier: Option<Activity>,
+    paging: bool,
+    /// The Task post being written.
+    pub post: TextEdit,
+}
 
 impl App {
     /// The open record's Task as the Overview starts on it: its open decisions.
@@ -42,8 +57,12 @@ impl App {
         }
     }
 
-    /// The Overview's decisions see the board and the answers as they now stand.
+    /// The Overview's decisions see the board and the answers as they now stand, and its
+    /// context is read again where the board says it moved.
     pub(crate) fn overview_sees(&mut self) {
+        if self.record_tab() == "overview" {
+            self.read_task_context();
+        }
         let Some(installation) = self.overview_of().map(|r| r.installation.clone()) else {
             return;
         };
@@ -67,21 +86,106 @@ impl App {
         self.record.open.as_ref().filter(|r| r.task.is_some())
     }
 
-    /// Reads the Task's spec and Activity from its host, once per opening.
+    /// Reads the Task's spec and Activity from its host, once per opening and again each time
+    /// the board's mark of them moves; one read at a time, so replies cannot cross.
     pub(super) fn read_task_context(&mut self) {
-        let Some(record) = self.overview_of().filter(|r| r.context.is_none()) else {
+        let mark = self
+            .task_of_record()
+            .and_then(|task| task.context_seq)
+            .unwrap_or(0.0);
+        let Some(record) = self.overview_of() else {
+            return;
+        };
+        if record.live.reading || (record.context.is_some() && record.live.asked == Some(mark)) {
+            return;
+        }
+        let (Some(core), Some(task)) = (self.core.clone(), record.task.clone()) else {
+            return;
+        };
+        let serial = record.serial;
+        let installation = record.installation.clone();
+        if let Some(record) = &mut self.record.open {
+            record.live.asked = Some(mark);
+            record.live.reading = true;
+        }
+        core.request(
+            "taskContext",
+            json!({"installation": installation, "task": task}),
+            move |app: &mut App, read: Result<Option<TaskContextSuccess>, CallError>| {
+                let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) else {
+                    return;
+                };
+                record.live.reading = false;
+                // A failed read again leaves what was read shown.
+                let shown = matches!(record.context, Some(Ok(_)));
+                match read {
+                    Ok(read) => {
+                        let was = read_of(record).map(|c| c.activity.posts.clone());
+                        let kept = record.live.earlier.take().map(|mut earlier| {
+                            earlier.posts.extend(was.unwrap_or_default());
+                            earlier
+                        });
+                        record.live.earlier = joined(kept, read.as_ref());
+                        record.context = Some(Ok(read));
+                    }
+                    Err(failed) if !shown => record.context = Some(Err(failed.0)),
+                    Err(_) => {}
+                }
+                if app.record_tab() == "overview" {
+                    app.read_task_context();
+                }
+            },
+        );
+    }
+
+    /// Reads the page of Activity before the first entry shown.
+    pub fn read_earlier(&mut self) {
+        let Some(record) = self.overview_of().filter(|r| !r.live.paging) else {
             return;
         };
         let (Some(core), Some(task)) = (self.core.clone(), record.task.clone()) else {
             return;
         };
+        let Some(first) = posts_of(record).first().map(|post| post.seq as i64) else {
+            return;
+        };
         let serial = record.serial;
+        let installation = record.installation.clone();
+        if let Some(record) = &mut self.record.open {
+            record.live.paging = true;
+        }
         core.request(
             "taskContext",
-            json!({"installation": record.installation, "task": task}),
+            json!({"installation": installation, "task": task, "before": first}),
             move |app: &mut App, read: Result<Option<TaskContextSuccess>, CallError>| {
-                if let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) {
-                    record.context = Some(read.map_err(|failed| failed.0));
+                let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) else {
+                    return;
+                };
+                record.live.paging = false;
+                match read {
+                    Ok(Some(read)) => {
+                        let mut posts = read.activity.posts;
+                        posts.extend(
+                            record
+                                .live
+                                .earlier
+                                .take()
+                                .map(|e| e.posts)
+                                .unwrap_or_default(),
+                        );
+                        record.live.earlier = Some(Activity {
+                            posts,
+                            older: read.activity.older,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(failed) => {
+                        app.record.notice = Some(super::act::Notice {
+                            said: format!("Earlier Activity could not be read: {}", failed.0),
+                            failed: true,
+                            again: None,
+                        })
+                    }
                 }
             },
         );
@@ -216,6 +320,24 @@ impl App {
             Some("artefacts"),
             kept,
         );
+    }
+
+    /// Posts the composer's words to the Task; they stay until its host has taken them.
+    pub fn post_to_task(&mut self) {
+        let Some(record) = self.overview_of().filter(|_| !self.record.sending) else {
+            return;
+        };
+        let text = record.live.post.text.trim().to_string();
+        let Some(task) = record.task.clone().filter(|_| !text.is_empty()) else {
+            return;
+        };
+        let installation = record.installation.clone();
+        let action = ActPayloadAction::TaskPost(TaskPost {
+            tag: TaskPostTag::TaskPost,
+            task,
+            text: text.clone(),
+        });
+        self.act_in_record(installation, action, After::Posted(text));
     }
 
     /// Shows `run` of the Task: its record on the tab shown, or on Summary from the Overview.
@@ -450,7 +572,7 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
     sections.extend(task.and_then(|task| agents(task, k)));
     sections.extend(runs(app, record, task, k));
     sections.extend(evidence(app, record, k));
-    sections.extend(activity(context, k));
+    sections.extend(activity(record, task, k));
     super::view::ruled(
         col().key("overview").w_full().max_w(super::view::READING_W),
         sections,
@@ -720,13 +842,49 @@ fn evidence_row(app: &App, one: &TaskRun, item: &Artefact, k: &Kit) -> El {
         .key(key)
 }
 
-/// The Task's Activity in order, each entry opening the Run it came from.
-fn activity(context: Option<&TaskContextSuccess>, k: &Kit) -> Option<El> {
-    let posts = &context?.activity.posts;
-    if posts.is_empty() {
-        return None;
-    }
-    let rows = posts.iter().map(|post| {
+/// The earlier pages kept in front of a newest read, unless entries between them are missing.
+fn joined(earlier: Option<Activity>, read: Option<&TaskContextSuccess>) -> Option<Activity> {
+    let mut earlier = earlier?;
+    let first = read?
+        .activity
+        .posts
+        .first()
+        .map_or(f64::INFINITY, |p| p.seq);
+    let last = earlier.posts.last().map_or(0.0, |p| p.seq);
+    earlier.posts.retain(|p| p.seq < first);
+    (first <= last + 1.0).then_some(earlier)
+}
+
+fn read_of(record: &Record) -> Option<&TaskContextSuccess> {
+    record.context.as_ref()?.as_ref().ok()?.as_ref()
+}
+
+/// The Activity shown: the earlier pages read, then the newest.
+fn posts_of(record: &Record) -> Vec<&Post> {
+    let newest = read_of(record).map_or(&[][..], |c| c.activity.posts.as_slice());
+    let first = newest.first().map_or(f64::INFINITY, |p| p.seq);
+    let earlier = record.live.earlier.iter().flat_map(|e| &e.posts);
+    earlier.filter(|p| p.seq < first).chain(newest).collect()
+}
+
+/// The Task's Activity in order, each entry opening the Run it came from, then the composer.
+fn activity(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
+    record.task.as_ref()?;
+    let posts = posts_of(record);
+    let older = match &record.live.earlier {
+        Some(earlier) => earlier.older,
+        None => read_of(record).map_or(0.0, |c| c.activity.older),
+    };
+    let earlier = (older > 0.0).then(|| {
+        Button::new(format!("Show {older} earlier"))
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .disabled(record.live.paging)
+            .on_press(App::read_earlier)
+            .build(k)
+            .key("activity-earlier")
+    });
+    let rows = posts.into_iter().map(|post| {
         let said = format!(
             "{} · {} · {}",
             post.actor.by,
@@ -762,6 +920,74 @@ fn activity(context: Option<&TaskContextSuccess>, k: &Kit) -> Option<El> {
         "overview-activity",
         "Activity",
         k,
-        [col().gap(6.0).w_full().children(rows)],
+        [
+            col().gap(6.0).w_full().children(earlier).children(rows),
+            composer(record, task, k),
+        ],
     ))
+}
+
+/// Where a Task post goes, and its words; Cmd/Ctrl+Enter posts them.
+fn composer(record: &Record, task: Option<&Task>, k: &Kit) -> El {
+    let to = format!(
+        "Posts to {}",
+        task.map_or_else(|| "this Task".to_string(), |t| t.name.clone())
+    );
+    let ready = !record.live.post.text.trim().is_empty();
+    col()
+        .key("overview-post-composer")
+        .role("group")
+        .label(to.clone())
+        .gap(6.0)
+        .w_full()
+        .child(
+            TextArea::new(&record.live.post)
+                .width(None)
+                .auto_grow(2, 8)
+                .label("Comment on this Task")
+                .placeholder("Comment on this Task; Cmd/Ctrl+Enter posts it")
+                .on_edit(|app: &mut App| {
+                    &mut app.record.open.as_mut().expect("an open record").live.post
+                })
+                // Return starts a new line; Cmd/Ctrl+Return posts.
+                .on_submit(|app: &mut App, _: &mut Tx| {
+                    if let Some(record) = &mut app.record.open {
+                        record.live.post.insert("\n");
+                    }
+                })
+                .on_key(|app: &mut App, ev: &KeyEvent, _: &mut Tx| {
+                    let post = ev.key == Key::Enter && ev.mods.cmd;
+                    if post {
+                        app.post_to_task();
+                    }
+                    post
+                })
+                .build(k)
+                .key("overview-post")
+                .w_full(),
+        )
+        .child(
+            row()
+                .gap(8.0)
+                .center_y()
+                .w_full()
+                .child(
+                    text(to.clone())
+                        .key("overview-post-to")
+                        .label(to)
+                        .font(k.ty.text_xsmall)
+                        .color(k.c.text_muted)
+                        .wrap()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(
+                    Button::new("Post")
+                        .variant(ButtonVariant::Submit)
+                        .disabled(!ready)
+                        .on_press(App::post_to_task)
+                        .build(k)
+                        .key("overview-post-send"),
+                ),
+        )
 }

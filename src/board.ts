@@ -37,6 +37,7 @@ import { listRuns, newestFirst, settled as ended } from "./runs";
 import type { RunFacts, RunState } from "./runs";
 import type { PluginEnv } from "./env";
 import { isFollowing, isQueued, listTasks, membershipOf } from "./task";
+import { contextMark } from "./task-context";
 import type { TaskRecord } from "./task";
 import { agoShort, spanned, epochMs } from "./time";
 import {
@@ -736,7 +737,7 @@ const queuedNames = (task: TaskRecord) => {
 };
 
 // WARNING: a queued Task has no Run, so nothing of a live card is invented for it.
-const queuedView = (task: TaskRecord, now: number) => {
+const queuedView = (task: TaskRecord, now: number, context: number) => {
   const created = epochMs(task.created_at);
   const { project, name } = queuedNames(task);
   const view: TaskView = {
@@ -770,7 +771,8 @@ const queuedView = (task: TaskRecord, now: number) => {
   };
   const dated: TaskView = Number.isNaN(created) ? view : { ...view, started: created };
   const followed: TaskView = isFollowing(task) ? { ...dated, following: true } : dated;
-  return task.herd ? { ...followed, herd: task.herd } : followed;
+  const marked: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
+  return task.herd ? { ...marked, herd: task.herd } : marked;
 };
 
 const BUILDER_ROLE = "implementer";
@@ -2081,6 +2083,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const open = openReports(yield* readDrift(leader.dir).pipe(Effect.orElseSucceed(() => [])));
         const task = leader.task === null ? null : (tasks.get(leader.task) ?? null);
         const membership = task === null ? null : membershipOf(task);
+        const context = task === null ? 0 : yield* contextMark(task.id);
         const { name, project } = namesOf(task?.label ?? "", leader);
         const started = Arr.filter(
           Arr.map(runs, (run) => epochMs(run.created)),
@@ -2555,7 +2558,8 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const withStart: TaskView = first > 0 ? { ...withSaid, started: first } : withSaid;
         const followed: TaskView =
           task !== null && isFollowing(task) ? { ...withStart, following: true } : withStart;
-        const view: TaskView = mrs.length === 0 ? followed : { ...followed, mrs, offers };
+        const withContext: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
+        const view: TaskView = mrs.length === 0 ? withContext : { ...withContext, mrs, offers };
         opts.flows?.set(
           id,
           flowActions(
@@ -2671,12 +2675,12 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         );
   return sortBoard([
     ...(opts.only === undefined
-      ? Arr.map(
+      ? yield* Effect.forEach(
           Arr.filter(
             [...tasks.values()],
             (task) => isQueued(task) && !groups.has(task.id) && !standing(task.id),
           ),
-          (task) => queuedView(task, now),
+          (task) => Effect.map(contextMark(task.id), (context) => queuedView(task, now, context)),
         )
       : []),
     ...Arr.filter([...views, ...standingViews], (view) => view !== null),
