@@ -1281,9 +1281,6 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const machine = opts.env.machine ?? machineName();
   const all = newestFirst(opts.runs ?? (yield* listRuns(opts.env, { _tag: "live" })));
   const tasks = new Map(Arr.map(opts.tasks ?? (yield* listTasks), (task) => [task.id, task]));
-  const archive = yield* CardRows.use((rows) => rows.archive);
-  const archived = (id: string) =>
-    opts.only === undefined && opts.includeHistory !== true && archive.get(id)?.archived != null;
   const registered = opts.registered ?? (yield* everyRegistered);
   const proposals = opts.proposals ?? (yield* everyProposal);
   const mrStates = opts.mrStates ?? (yield* readMrStates(stateDir));
@@ -1338,6 +1335,10 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     const key = run.task ?? run.id;
     groups.set(key, [...(groups.get(key) ?? []), run]);
   }
+
+  const archive = yield* CardRows.use((rows) => rows.archiveOf([...groups.keys()]));
+  const archived = (id: string) =>
+    opts.only === undefined && opts.includeHistory !== true && archive.get(id)?.archived != null;
 
   const cardOf = new Map<string, string>();
   const grouped = Arr.map([...groups], ([id, runs]) => {
