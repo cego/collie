@@ -221,7 +221,9 @@ what it is waiting for and where to follow up. It survives changes of chat sessi
 harness and model. It is the Project's commitments, kept by the host that keeps the Project:
 each with its Task, its source, the response still outstanding and when it was last checked.
 A stale one is rechecked at its source, never closed for its age; a closed one is recorded
-on its Task. Each Project chat turn carries the most relevant open ones.
+on its Task, through the Machine that keeps that Task. What reaches a commitment's Task after
+its last check shows as a follow-up until it is recorded on the commitment, once.
+Each Project chat turn carries the most relevant open ones.
 
 **Chat harness** — Which native chat Collie opens with, `claude` (the default, on an
 existing installation as much as a new one) or `pi`, from `chat_harness` in `config.json`.
