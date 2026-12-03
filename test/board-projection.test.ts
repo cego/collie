@@ -38,7 +38,7 @@ test("a host started where another left its board tells that board first, unconf
     "collie-projection-",
     (world, core) =>
       Effect.gen(function* () {
-        const extra = { COLLIE_BOARD_TICK: "1 hour" };
+        const extra = {};
         yield* writeTask({
           id: "task-1",
           workspace: null,

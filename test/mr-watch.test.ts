@@ -1543,3 +1543,38 @@ test("the !604 replay reads detection, eligibility, each start and a failed read
     // WARNING: it bounds no latency, so its forty-odd minutes need not wait a real millisecond a step.
     false,
   ));
+
+test("a publish's nudge has the merge watch read its merge request at once, whatever its forge clock", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const forge = yield* gitlab;
+      yield* session(
+        forge,
+        Effect.gen(function* () {
+          const runId = yield* started("watches-mr", "w1", {
+            target: WATCHED,
+            head: H1,
+            cwd: rig.projectDir,
+          });
+          yield* until(
+            () => watchOf(runId),
+            (row) => row !== null,
+          );
+          const { nudge } = yield* host.mergeWatchedWith({ every: "100 hours" });
+          yield* until(
+            () => watchOf(runId),
+            (row) => row?.observed?.head === H1,
+            600,
+          );
+          yield* forge.set(PUSHED);
+          yield* nudge(WATCHED);
+          const seen = yield* until(
+            () => watchOf(runId),
+            (row) => row?.observed?.head === H2,
+            600,
+          );
+          expect(seen?.observed?.head).toBe(H2);
+        }),
+      );
+    }),
+  ));

@@ -229,7 +229,7 @@ export default defineWorkflow({
 ```
 
 The shipped workflows put every choice they make for a role there — review's and
-implement's reviewer, implement's implementer, plan's second opinion — rather than on the
+implement's reviewer, implement's implementer — rather than on the
 work itself, so a fork like this reaches all of it and an upgrade still reaches the fork.
 
 A fork that changes part of what a workflow does imports the rest. Where a shipped module
@@ -400,8 +400,9 @@ const verdict =
   collecting. Only a stop logged once core was handed the carry-on attempt it took, even before core answers, parks the Run as `output-absent`, quoting the
   harness; a carry-on that cannot be delivered parks it at once. A turn that ended on such a
   stop gets no Output reminder once the stop is logged, including while its carry-on waits to
-  be sent; a stop the harness logs more than three polls after core shows the turn idle can
-  come after one reminder, and still gets its carry-on. The park clears
+  be sent. Collie waits for the harness to log the turn's end before it reminds; a stop
+  logged after that, or more than three polls after core shows the turn idle when the harness
+  logs no end, can come after one reminder, and still gets its carry-on. The park clears
   by itself when the agent starts a new turn, which core shows as `working` on a turn past
   the one that stopped, and a further stop parks it again. A restart sends no second carry-on for the
   same collection, however the harness's log has changed since.
@@ -428,11 +429,10 @@ const verdict =
   line is the agent's user turn, where Claude Code's auto mode reads it as the user asking
   for exactly that action; an instruction in the prompt file is tool output to it. It is
   typed to every harness, and a resend types it again.
-  - An entry is one line, and the entries joined are at most 400 characters. The whole
-    step message — token, pointer with its real path, command line where `skill` starts
-    one, and the Clearance — must fit 700 characters, the budget Claude Code still shows as
-    typed. Past either, `agentWork` fails naming the operation (and, for the message, its
-    length and prompt path) before anything starts. Work without `clears` is never
+  - The whole step message — token, pointer with its real path, command line where
+    `skill` starts one, and the Clearance — must fit 700 characters, the budget Claude Code
+    still shows as typed. Past it, `agentWork` fails naming the operation, the message's
+    length and its prompt path before anything starts. Work without `clears` is never
     refused for length.
   - Compose it from facts Collie holds — the checkout's branch, `host.mr`'s `url`, a merge
     request the forge adapter found — never from an Output, which an agent wrote.
@@ -447,9 +447,10 @@ const verdict =
 Skipped work is work you do not ask for: return without calling `agentWork` and no tab
 opens, no agent starts and no Output is fabricated. Say why in what you return.
 
-A workflow that declares `slices: true` takes the Slice path while the `slice_path`
-setting is on: its Runs record the feature `slices` when they start, and the host never
-Heals them. The shipped `implement` and `plan` declare it.
+A workflow that declares `slices: true` is built in Slices: its Runs record the feature
+`slices` when they start, and the host never Heals them. The shipped `plan` and
+`implement` declare it; `implement` reads a Run without the feature as one started before
+the Slice path was its only one.
 
 On a Run with the feature `slices`, work that core or the forge cannot answer
 (`herdr-unavailable`, `forge-unavailable`) is retried under `TRANSIENT` rather than
@@ -466,9 +467,9 @@ otherwise to decide and record it under `assumptions` in its Output. Another Run
 the same role is never the answer, however recently it was started from the same place. You
 name the role — who may be asked is your workflow's declaration, not an assumption Collie
 makes about it. Give that work's Output an `assumptions` field and carry what it says to the
-human, as implement's `Built` does into the merge request: a field the schema lacks is
-decoded away. Ask it again for each piece of work rather than once per Run: a planner that
-has gone since is otherwise still described as live. Shipped `implement` asks per ticket.
+human, as implement's Slices do into their merge request's **Open questions**: a field the
+schema lacks is decoded away. Ask it again for each piece of work rather than once per Run: a
+planner that has gone since is otherwise still described as live.
 
 The work itself is written to `<state>/agents/<run>/<operation>.prompt.md` and the message
 names that file. One send is one message and not a transcript: a step's prompt carries a
@@ -738,10 +739,9 @@ const place = yield * host.place((yield * Run).id);
 // place.authority — the branch this Run created, whether it roams, and the human door and
 //                   words that started it: what a Claude agent's auto mode is told
 // place.features  — what its workflow does, fixed when it started: `review_delta` where its
-//                   follow-up review rounds are given a delta, `findings_ledger` where
-//                   implement's give findings ledger ids, `inline_plan` where implement
-//                   plans a source that is not a plan, `slices` where implement takes
-//                   the Slice path; absent on a Run started earlier
+//                   follow-up review rounds are given a delta, `before_review` where its
+//                   marked checks run before review, `slices` where it is built in
+//                   Slices; absent on a Run started earlier
 ```
 
 `place.cwd` is decided before your body runs. A workflow that
@@ -773,9 +773,7 @@ a plan's tickets under `plan/issues/`, a review's prose in `review.md` and its f
 `findings.json` — `leaveReview` writes both. A card counts those; nothing counts a Run's
 prose. `findingsIn(dir)` reads the findings back. After a last fix `settleFinalFix`
 accepted, `leaveOutstanding(dir, outstanding)` leaves the findings it says still stand, and
-the review's prose as it was. Shipped `implement` also leaves every blocking dispute still
-the human's among them at its own severity, whichever review wrote last, so the card counts
-it.
+the review's prose as it was.
 
 `place.options` is the other half of the launch. The names in `RESERVED_INPUTS` are the
 host's, so they are never in your payload — a caller asking for extra review axes or naming
@@ -893,8 +891,8 @@ It answers with an `Integration` (`IntegrationSchema` journals it):
 `ref` and `sha` are what the branch is measured against from then on, so a reviewer's diff
 is `<sha>...HEAD`. Each merge is recorded in the Run log as `integrated <branch>@<sha>`.
 Take it inside an `Activity`, so a replay does not merge again. Shipped `implement` calls it
-before every ticket after the first, before every review round and before the gate's fresh
-review, and goes on only from `unchanged` or `merged`.
+before every Slice: it parks on `unavailable`, and hands `conflicted` to that Slice's builder
+to finish the merge first.
 The shipped `renovate` workflow still requires GitLab for its merge and release commands.
 
 `host.report(since)` reads this Machine's Runs admitted at or after an ISO moment. It
@@ -1558,8 +1556,7 @@ a list of _work_ needs.
   own Output. Give an item a new `agent` with `takesOver: { agent, why }` and the agent
   before it is ended and found Quiet first, and the new one's first delivery is the
   host's **Hand-over** ([`CONTEXT.md`](../CONTEXT.md)). The shipped `implement` does that
-  per ticket under the shared setting `agent_sessions: ticket`, recorded on the Run as
-  `place.features.agent_sessions`.
+  for each Slice after the first.
 
 ```ts
 const tickets = yield * orderedTicketsOf(asked.plan);
@@ -1593,10 +1590,9 @@ for (const [at, ticket] of tickets.entries()) {
 }
 ```
 
-The shipped `implement` reads its tickets this way from a plan directory. Under the shared
-setting `inline_plan: on`, recorded on the Run as `place.features.inline_plan`, it first plans
+The shipped `implement` reads its tickets this way from a plan directory. It first plans
 any other source into the Run's own `plan/` with one `agentWork` and checks it before reading
-it back. Where the setting is off, a source that is not a plan is one item.
+it back.
 
 `orderedTickets` (and `orderedTicketsOf`) reads a plan directory as tickets in an order they
 can be built in — `Blocked by` before blocked, plan order among the rest — narrowed to one
@@ -1649,8 +1645,8 @@ rally converges, stands on a dispute and runs out of rounds where these decide.
   `attestation` a fix that stands carries, since the human reads both.
 
 The shipped workflows' rally is one such loop, `rally` in
-[`workflows/reviewing.ts`](../workflows/reviewing.ts): `implement` and `tune-up` both call
-it, each with its own fix. A module of your own can import it the same way.
+[`workflows/reviewing.ts`](../workflows/reviewing.ts): `tune-up` calls it with its own fix.
+A module of your own can import it the same way.
 
 From round 2 on, `rally` tells each round's reviewers what the round before it reviewed,
 through `followUp`: that round's head, the commits and files changed since it as
@@ -1659,25 +1655,14 @@ in between rounds brought, with the git command that shows them rather than the 
 (or that the head has not moved), and the findings still open after the
 fix beside those disputed. The reviewer checks each of those findings against the change and
 reads the changed files in full, going further only where the change reaches into code it did
-not touch or the round's criteria require it. Round 1, and the review of the integrated tree
-that `implement` makes after its rallies, still read the whole change against its base. The
+not touch or the round's criteria require it. Round 1 still reads the whole change against
+its base. The
 review workflow's "Fix findings" on a local target is told the same; on a merge request its
 rounds are given the forge's interdiff, as before.
 
-Given a `ledger`, `rally` keeps the findings ledger the review workflow keeps: `reviewPass`
-gives each new finding an id, `<run>-F<n>`, skipping the `taken` ids the Run gave outside the
-ledger. It records an earlier finding the review confirms fixed as `fixed` at the reviewed
-head. An earlier finding the review leaves out fails the round with `review omitted earlier
-finding <id>; return its status`. The next round is given the ledger as that round recorded it. `implement` passes
-an empty ledger to each ticket's rally, and to its final rally every finding still open or
-disputed from the tickets. It names every id it gave, at its latest status, in its merge
-request's prompt. The ids are worked out again from the recorded reviews on replay, so a
-host restart does not change them.
-
-Whether a Run's rounds are told this, and whether `implement`'s carry a ledger
-(`findings_ledger`), is fixed when the Run starts, as `Place.features`. A Run with no record
-started on an earlier release and keeps that release's rounds, so its replay meets no
-Activity it did not record.
+Whether a Run's rounds are told this (`review_delta`) is fixed when the Run starts, as
+`Place.features`. A Run with no record started on an earlier release and keeps that release's
+rounds, so its replay meets no Activity it did not record.
 
 Before each round's review opens, `rally` runs the Run's checks marked `before_review` on the
 builder's tree, through `checkedBeforeReview`: each through `host.verify`, inside one Activity
@@ -1694,7 +1679,9 @@ for a Run whose `Place.features` say `before_review`.
 write. Hand one to `agentWork` and what comes back is its own type — the same contract the
 shipped steps are held to, not a copy of it.
 
-`SynthesisSchema` accepts an optional `public_summary` for the MR's audience. A finding's
+`PublicSynthesisSchema` is `SynthesisSchema` that refuses, at submit, public text a merge
+request note would refuse, so the reviewer rewords it while it can; the shipped review uses
+it for a merge request outside `COLLIE_REPOSITORY`. `SynthesisSchema` accepts an optional `public_summary` for the MR's audience. A finding's
 optional `internal: true` marks a concern about Collie's own process. `renderReview`
 retains the complete review and fixed history for `review.md`; `renderPublicReview` uses
 the public summary and non-internal live findings, in severity order. With no public findings, it says there is
@@ -2180,25 +2167,15 @@ dispute awaits a decision or a new head. Merged and closed still end the wait.
 `CriterionSchema` is how a builder answers one of its ticket's acceptance criteria:
 `criterion`, copied from the ticket, and `met`, the test or file that shows it, or
 `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show
-it. Implement's `Built` carries them as an optional `criteria` list.
+it, for a workflow that has its builder answer them as an optional `criteria` list.
 `unmetCriteria(ticket, criteria, answers)` turns each criterion left unanswered or not met
 into a blocking finding against the ticket; an `after merge` answer is neither.
-`afterMergeAnswers(criteria, answers)` is each criterion answered `after merge`, which
-shipped `implement` names in its merge request under **Open questions**, without ticket filenames.
+`afterMergeAnswers(criteria, answers)` is each criterion answered `after merge`.
 `answerFor(criterion, answers)` is the
 answer a criterion has: one to its whole wording, where a copy that dropped the criterion's
-formatting still counts, so an answer to earlier wording does not answer an amended criterion. Shipped
-`implement` hands what is unmet back to the builder before any reviewer is launched, and
-asks about any still unmet after two hand-backs (`<ticket>.criteria-unmet-<n>`), so no
-reviewer starts on it. A hand-back that leaves the tree's content unchanged and
-reports a blocking finding is handed back once without asking, which the Run's log records
-as Collie's, and asked about sooner the next time (`<ticket>.criteria-stalled-<n>`). To
-either, `Hand back` reads the ticket again and, if any criterion is still unmet, hands it
-back with two tries fresh; `Stop` stops the work. A text work
-source's criteria are its own checkboxes; a Linear issue's are read from `plan/SPEC.md`, the
-copy of its description the builder makes, and a copy that cannot be read stops the work. The reviewer's prompt
-shows every criterion, its answer and the builder's assumptions. A workflow that never reads
-the field is unaffected.
+formatting still counts, so an answer to earlier wording does not answer an amended criterion.
+Shipped `implement` reads none of them: its Slice reviewer is shown the ticket's criteria and
+judges them. A workflow that never reads the field is unaffected.
 
 They are deliberately loose where judgement lives. `severity` is free text: `blocker`,
 `major` and `minor` are what the shipped prompts ask for, but a fork's own word is a

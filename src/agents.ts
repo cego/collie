@@ -98,6 +98,7 @@ import {
   takeHarnessQuestions,
   ranOutSince,
   stoppedSince,
+  turnSettled,
   submittedDelivery,
   piQuestionTool,
   lastTyped,
@@ -428,7 +429,8 @@ export interface AgentsApi {
     since?: number,
     skip?: number,
   ) => Effect.Effect<{ readonly why: string; readonly at: number } | null>;
-  readonly logsStops: (launched: Launched) => Effect.Effect<boolean>;
+  // WARNING: true also for an agent whose harness logs no stop at all.
+  readonly turnSettled: (launched: Launched) => Effect.Effect<boolean>;
   readonly carryOn: (
     launched: Launched,
     why: string,
@@ -684,10 +686,6 @@ export const agentWork: <
         reason: `operation "${work.operation}" ${unsafe}`,
       });
     }
-    const unclear = clearanceProblem(given.clears ?? []);
-    if (unclear !== null) {
-      return yield* new WorkflowError({ reason: `${work.operation}: ${unclear}` });
-    }
     const output = agents.outputFor(work.runId, work.operation);
     const role = work.role ?? work.operation;
     const skills = yield* agents.skills(skillsIn(work.instructions));
@@ -872,12 +870,14 @@ export const agentWork: <
         if (yield* held) {
           return true;
         }
-        // WARNING: only Collie's controls log a stop, so without them none is coming.
-        if (!(yield* agents.logsStops(on))) {
-          return false;
-        }
-        // WARNING: a harness can log its stop after core already shows the turn idle.
-        yield* Effect.sleep(Duration.millis(agents.pollMs * 3));
+        // WARNING: a harness can log its stop after core already shows the turn idle; the bound is for one that never logs the turn's end.
+        yield* agents.turnSettled(on).pipe(
+          Effect.repeat({
+            until: (settled) => settled,
+            schedule: Schedule.spaced(Duration.millis(agents.pollMs / 20)),
+          }),
+          Effect.timeoutOption(Duration.millis(agents.pollMs * 3)),
+        );
         return yield* held;
       });
     const turnOf = (on: Launched, stop: { readonly at: number }) =>
@@ -1919,6 +1919,7 @@ export interface AgentHost {
   readonly collectMs?: number;
   readonly version?: typeof installedVersion;
   readonly readyMs?: number;
+  readonly quickExitMs?: number;
   readonly compactionWaitMs?: number;
   readonly confirmGraceMs?: number;
   readonly observeMs?: number;
@@ -1933,6 +1934,8 @@ export interface AgentHost {
 type AgentServices = FileSystem.FileSystem | Path.Path | PlatformServices | ForgeHttp | Records;
 
 const DEFAULT_POLL_MS = 2000;
+const QUICK_EXIT_MS = 10_000;
+const QUICK_EXITS = 3;
 const READING_EVERY_MS = 60_000;
 
 const choiceOfLaunch: (launched: Launched) => AgentChoice = (launched) => {
@@ -2950,6 +2953,9 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           `${agent}: ${adapter.id} in core terminal ${terminal}, ${started}${conversationNote(conversation, session?.id)}`,
         );
         yield* setStarted(ask.runId, agent, encodeStarted(ask));
+        if (refusedStarts.get(agent)?.cause === "relaunch-refused") {
+          refusedStarts.delete(agent);
+        }
         const found = yield* entryFor(ask, agent, { paneId: terminal, workspaceId: null });
         if (found.entry === null) {
           return undefined;
@@ -3990,7 +3996,11 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     under(RunRecords.use((records) => records.setControl(RELAUNCH, runId, text, agent)));
 
   const comingBack = new Map<string, Deferred.Deferred<void>>();
-  const refusedStarts = new Map<string, string>();
+  const refusedStarts = new Map<string, AgentParked>();
+  const quickStarts = new Map<
+    string,
+    { readonly terminal: string | undefined; readonly at: number; readonly quick: number }
+  >();
   const turnBegun = new Set<string>();
   const resuming = Semaphore.makeUnsafe(1);
 
@@ -4076,6 +4086,24 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         { ...ask, operation: latest.operation, sequence: latest.sequence },
         agent,
       );
+      // WARNING: only consecutive quick exits count; a start recorded by anything else breaks the streak.
+      const startedAt = yield* Clock.currentTimeMillis;
+      const last = quickStarts.get(agent);
+      quickStarts.delete(agent);
+      const quick =
+        last !== undefined &&
+        last.terminal === latest.terminalId &&
+        startedAt - last.at <= (host.quickExitMs ?? QUICK_EXIT_MS)
+          ? last.quick + 1
+          : 0;
+      if (quick >= QUICK_EXITS) {
+        yield* setStarted(runId, agent, null);
+        return yield* new AgentParked({
+          operation: latest.operation,
+          cause: "relaunch-refused",
+          reason: `${agent}: exited within ${Math.round((host.quickExitMs ?? QUICK_EXIT_MS) / 1000)}s of each of its last ${QUICK_EXITS} starts after core lost it, so it is not started again. \`collie run resume ${runId}\` starts it once more.`,
+        });
+      }
       const session: StartSession | null =
         had !== null
           ? { id: had, resumed: true }
@@ -4086,6 +4114,12 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         start(ask, agent, listed, atLaunch ? step : null, session),
       );
       const incarnation = opened?.incarnation;
+      // WARNING: an agent can exit before its start is registered, and that start counts too.
+      quickStarts.set(agent, {
+        terminal: incarnation?.terminalId ?? latest.terminalId,
+        at: startedAt,
+        quick,
+      });
       if (incarnation === undefined) {
         return [];
       }
@@ -4226,7 +4260,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
                     Effect.catch((cause) =>
                       Effect.sync(() => {
                         if (isParked(cause)) {
-                          refusedStarts.set(agent, cause.reason);
+                          refusedStarts.set(agent, cause);
                         }
                       }).pipe(
                         Effect.andThen(
@@ -4327,7 +4361,11 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         if (refused !== undefined) {
           refusedStarts.delete(agent);
           yield* setStarted(ask.runId, agent, null);
-          return yield* new AgentParked({ operation: ask.operation, reason: refused });
+          return yield* new AgentParked({
+            operation: ask.operation,
+            reason: refused.reason,
+            ...(refused.cause !== undefined && { cause: refused.cause }),
+          });
         }
         const lost = yield* lostServer(compactionDeps(host, ask.runId), agent);
         if (onlyDeadServer && lost === null) {
@@ -5121,12 +5159,14 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           return stop === null ? null : { why: stop.why, at: stop.at };
         }).pipe(Effect.orDie),
       ),
-    logsStops: (launched) =>
+    turnSettled: (launched) =>
       under(
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
-          return yield* fs.exists(yield* controlDir(host.env.stateDir, launched.agent));
-        }).pipe(Effect.orElseSucceed(() => false)),
+          const dir = yield* controlDir(host.env.stateDir, launched.agent);
+          // WARNING: only Collie's controls log a stop, so without them none is coming.
+          return !(yield* fs.exists(dir)) || (yield* turnSettled(dir, launched.harness));
+        }).pipe(Effect.orElseSucceed(() => true)),
       ),
     carryOn,
     turn: (launched) =>
@@ -5282,18 +5322,6 @@ const SHELL_HABITS =
 
 const stepPointer = (file: string) =>
   `Your task for this step is in ${file} — read it and follow it.`;
-
-const CLEARANCE_CHARS = 400;
-
-const clearanceProblem: (clears: ReadonlyArray<string>) => string | null = (clears) => {
-  if (Arr.some(clears, (one) => /[\r\n]/.test(one))) {
-    return "a Clearance is one line, and this one has a line break";
-  }
-  const joined = Array.from(Arr.join(clears, "; ")).length;
-  return joined > CLEARANCE_CHARS
-    ? `its Clearance is ${joined} characters, over the ${CLEARANCE_CHARS} a Clearance may be`
-    : null;
-};
 
 const stepText = (
   adapter: { readonly skillCommand: (name: string) => string },

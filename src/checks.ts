@@ -9,7 +9,7 @@ import type { RunningCheck } from "./board-model";
 import { decodeVerifying, readProofsOf, readVerifications, VERIFYING, verifyingOf } from "./verify";
 import type { Pass, Verification, Verifying } from "./verify";
 import { RunRecords } from "./run-records";
-import { epochMs } from "./time";
+import { epochMs, spanned } from "./time";
 import type { CheckRecord } from "./check-processes";
 import { PASSES } from "./verify-model";
 
@@ -140,7 +140,7 @@ const usualRemembered = Effect.fn("Checks.usualRemembered")(function* (
 const USUALS_KEPT = 256;
 const usuals = new Map<string, number | null>();
 
-export const runningCheck = Effect.fn("Checks.running")(function* (
+export const checkFace = Effect.fn("Checks.face")(function* (
   run: RunFacts,
   runs: ReadonlyArray<RunFacts>,
   markers: ReadonlyMap<string, Verifying>,
@@ -162,13 +162,21 @@ export const runningCheck = Effect.fn("Checks.running")(function* (
     others: Arr.filter([...markers.keys()], (id) => id !== run.id).length,
   };
   const facts = marker.job === undefined ? read : { ...read, job: marker.job };
-  const log = marker.log ?? null;
   return {
     ...facts,
     sentence: checkSentence(facts),
-    log,
-    lastLines: yield* lastLinesOf(log),
+    log: marker.log ?? null,
   } satisfies RunningCheck;
+});
+
+export const runningCheck = Effect.fn("Checks.running")(function* (
+  run: RunFacts,
+  runs: ReadonlyArray<RunFacts>,
+  markers: ReadonlyMap<string, Verifying>,
+  now: number,
+) {
+  const face = yield* checkFace(run, runs, markers, now);
+  return face === null ? null : { ...face, lastLines: yield* lastLinesOf(face.log) };
 });
 
 const FOLLOW_EVERY = "250 millis";
@@ -260,12 +268,12 @@ const amount = (ms: number) =>
   inMinutes(ms) ? `${Math.round(ms / 60_000)}` : `${Math.round(ms / 1000)}`;
 const unit = (ms: number) => (inMinutes(ms) ? "min" : "s");
 
-function timing(elapsed: number, usual: number | null) {
-  const ran = `${amount(elapsed)} ${unit(elapsed)}`;
+function timing(elapsed: number, usual: number | null, said?: string) {
+  const ran = said ?? (spanned(elapsed) || `${amount(elapsed)} ${unit(elapsed)}`);
   if (usual === null) {
     return ran;
   }
-  const usually = unit(usual) === unit(elapsed) ? amount(usual) : `${amount(usual)} ${unit(usual)}`;
+  const usually = `${amount(usual)} ${unit(usual)}`;
   return elapsed > usual
     ? `${ran}, longer than the usual ${usually}`
     : `${ran} of a usual ${usually}`;
@@ -277,8 +285,9 @@ export function checkSentence(
     "name" | "pass" | "round" | "base" | "elapsedMs" | "usualMs" | "others"
   > &
     Partial<Pick<RunningCheck, "revision" | "job">>,
+  ran?: string,
 ) {
-  const when = check.elapsedMs === null ? "" : `, ${timing(check.elapsedMs, check.usualMs)}`;
+  const when = check.elapsedMs === null ? "" : `, ${timing(check.elapsedMs, check.usualMs, ran)}`;
   const others =
     check.others === 0
       ? ""

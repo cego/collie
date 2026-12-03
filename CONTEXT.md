@@ -523,7 +523,9 @@ integrating: it rechecks that origin lists that branch again, since the forge's 
 while git over SSH is refused. `no-progress` is a **Slice** stopped by **No progress**: it needs you and never
 starts a Heal. `agent-not-ready` is a step or repair delivery core kept refusing as still
 starting past its patience window: it rechecks that core lists its agents, the resume sends the
-same delivery again, and it never starts a Heal. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
+same delivery again, and it never starts a Heal. `relaunch-refused` is an agent that core lost and
+that exited within seconds of each of its last three consecutive starts again: it is not started
+again, it needs you and never starts a Heal, and a resume starts it once more with a fresh count. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
 
 **Recovery** — What the host does about a park, without being asked: an **Output reminder**
 to an agent whose turn ended without writing its Output, and a resume once a recheck shows the
@@ -536,8 +538,8 @@ needs you: its agent may only message the parked Run's own agents and resume it.
 the parked Run's facts, never its Output, and it always records a finding for everyone who
 runs Collie. One per park's identity, and another only when the last said its diagnosis is
 incomplete; three per Run, one at a time per Machine; never for a Run with a
-**Decision**, **Hold** or **Stop**, for a Heal, or for an implement Run on the **Slice** path
-(ADR-draft-a-run-recovers-where-it-parks).
+**Decision**, **Hold** or **Stop**, for a Heal, or for a Run built in **Slices**, as every
+implement Run is (ADR-draft-a-run-recovers-where-it-parks).
 
 **Wait** — What holds a Run up at a moment: a **Decision** on it, **Stalled**, a **Hold**,
 **Short of memory**, **Short of disk**, or something it awaits that ends by itself. A Check Collie runs for it
@@ -631,7 +633,7 @@ one that still owes a merge request stays on the board however old it is.
 
 **Live Task** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): a Task that is not archived: every Task on the board, in any section. The host holds its Runs and keeps its card current. Not a section: Needs you, Waiting on you, Working and Finished are all Live.
 
-**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, a new Run on its branch or merge request, or its merge request reopening makes it Live again. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
+**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, or a new Run on its branch or merge request makes it Live again, and so does its merge request seen reopened by a read someone asked for, such as opening its detail; the forge is never polled about it while it is archived. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
 
 **History** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): the Runs of archived Tasks. Kept a year, read on request, and never held, swept or derived by the host.
 
@@ -640,7 +642,7 @@ became of it, every minute for one on a card and every 5 minutes for the rest, a
 after a Run publishes it, and records `merged` as that forge's word when it merged. What it
 reads is the only forge answer a card or a listing's offers see; taking an offer asks again
 (ADR-draft-the-board-is-a-projection-of-facts-the-host-syncs). It asks about every merge
-request a Task owes, whatever its section, age or the Dispositions of its Runs, follows a
+request a Live Task owes, whatever its section, age or the Dispositions of its Runs, follows a
 merged one to production, and keeps asking about a closed one in case it is reopened. Only a
 merge request settled by `abandoned` is not asked about, unless a Run's own Watch is still
 watching it. A round reads the merge requests a Watch is watching first, and judges each

@@ -266,7 +266,6 @@ Run ended, `bodil remote down <name>` takes the instance down once you are done 
 | `COLLIE_HOST`             | Host executable for development and tests: one executable path, or a JSON array containing the executable and arguments.                     |
 | `COLLIE_PROC`             | Where the host reads `meminfo` and `pressure/memory` instead of `/proc`, for tests.                                                          |
 | `COLLIE_MEMORY_EVERY`     | How often a start held for memory reads the Machine again, for tests; 15 seconds unset.                                                      |
-| `COLLIE_BOARD_TICK`       | How often the host builds the board again with nothing written, for tests; 5 seconds unset.                                                  |
 | `COLLIE_CONFIRM_GRACE`    | How long an idle agent may leave a sent prompt untaken before its Run parks, for tests; 15 seconds unset.                                    |
 | `COLLIE_PEER_TICKET_LIFE` | How long a dial-back ticket a host mints stays good, for tests; 10 seconds unset.                                                            |
 | `GITLAB_USER_LOGIN`       | Who a generated branch is namespaced under on GitLab. Unset, Collie asks `glab` who you are for this checkout's host.                        |
@@ -723,7 +722,9 @@ once its three tries are spent it needs you without a Heal too, since a Heal lau
 agent through core. A step prompt core kept refusing because its agent's terminal was still
 starting, past ten minutes of retries, reads `Parked: agent-not-ready · Collie rechecks`: it
 resumes once core lists its agents, sends the same prompt once more, and needs you without a
-Heal after three tries. Recheck parks stay quiet while Collie checks their facts and resumes
+Heal after three tries. An agent core lost that exits within seconds each time Collie starts it
+again is started at most three times; then its Run reads `Parked: relaunch-refused · needs you`,
+naming the agent, and `collie run resume` starts it once more. Recheck parks stay quiet while Collie checks their facts and resumes
 those whose cause clears. After three automatic tries for the same cause, another park
 needs you and lists the tries. Before a park tells you it needs you, the host first starts
 one **Heal**, a Run of the [`heal`](workflows.md#heal) workflow whose agent may only message
@@ -807,8 +808,10 @@ became of the work, is not work, so a month-old Task marked abandoned today goes
 behind `older…`.
 Only landed work goes behind `older…`: a Task that still owes a merge request stays on the
 board however old it is. Going behind it archives the Task, once: the host does not work its
-card out again until a steer to one of its agents, a resume, a Follow-up, a new Run on its
-branch or merge request, or its merge request reopening puts it back on the board.
+card out again until a steer to one of its agents, a resume, a Follow-up, or a new Run on its
+branch or merge request puts it back on the board. The forge is not polled about an archived
+Task's merge request; when you open its detail and the read finds it reopened, the Task is
+back on the board.
 An **Unseen** card — a Run that ended by itself with a report and nothing to land, which
 nobody has opened since — is drawn above that line, marked `● unseen`, and still counted in
 it, however old: it does not go behind `older…` until it is seen. Its sentence states how the Run ended and then quotes the report as the Run's own:
@@ -3410,24 +3413,9 @@ See [Claude subagents](#claude-subagents).
 `role_tools` says which of Collie's tools each agent is offered: `all`, the default, or
 `role`. See [Collie's tools per role](#collies-tools-per-role).
 
-`inline_plan` says whether an implement Run given anything but a plan writes one into its
-own directory before building: `off`, the default, or `on`. A Run keeps the value it started
-with. See [`implement`](workflows.md#implement).
-
-`agent_sessions` says which agents an implement Run's work runs on: `run`, the default,
-builds everything on one agent; `ticket` gives each ticket after the first an agent of its
-own and delivery another; `round` also gives each review-fix round a fresh fixer. A Run
-keeps the value it started with. See
-[Which agent does a Run's work](#which-agent-does-a-runs-work).
-
-`slice_path` says whether an implement Run takes the Slice path, where each Slice is built
-by an agent of its own and handed back until it passes: `off`, the default, or `on`. Under
-`on`, a `plan` Run skips its Grill and Second opinion
-([`plan`](workflows.md#plan)). An implement Run under `on` builds a plan
-directory a Slice at a time ([`implement`](workflows.md#implement)). A Run keeps the value it started
-with, recorded as the feature `slices`; `collie run metrics` prints it as
-`path: slices` or `path: classic`. See
-[ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md).
+The `inline_plan`, `agent_sessions` and `slice_path` settings are gone: every implement Run
+plans a source that is not a plan and builds each Slice on an agent of its own. A value one
+of them still holds is read past.
 
 `output_submit` says how an agent hands in its Output: `file`, the default, or `tool`, which
 also offers it the `collie_submit` tool. See
@@ -3550,18 +3538,15 @@ every agent is told; [authoring](authoring.md#every-agent) says how.
 
 ### Which agent does a Run's work
 
-An implement Run starts one builder, `build`, and under `agent_sessions: run` it plans,
-builds every ticket, fixes and opens the merge request on it. Under `ticket`, each later
-ticket is built by `build-<ticket>` (the ticket's file name without `.md`), and the final
-review's fixes, the merge request and the CI fix by `deliver`. Under `round`, each
-review-fix round also gets its own fixer, `fix-<ticket>-<n>` or `fix-final-<n>`. Work that
-stays on `build`, such as a single ticket, never moves.
+An implement Run starts one builder, `build`, which plans where the source is not a plan
+and builds Slice 1. Each later Slice is built by `build-<ticket>` (the ticket's file name
+without `.md`), each Slice's review by a fresh reviewer, and the merge request by `deliver`.
 
 At each move the outgoing agent is ended and must be Quiet before the next one starts; one
 that will not stop parks the Run on `predecessor-not-quiet` until it has. The new agent's
-first message is the host's Hand-over: the head and plan it starts from, the criteria met
-and their proof, the open findings, the pending questions and what the outgoing agent said
-it decided. A wait, a repair, an answer or a restart stays with the agent doing the work.
+first message is the host's trimmed Hand-over: the ticket, one line per accepted Slice, the
+Checks, the branch and head, and the Task notes. A wait, a repair, an answer or a restart
+stays with the agent doing the work.
 On the board each builder is a tab, the live one marked, and Go to pane opens it.
 
 ### Collie's tools per role

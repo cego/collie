@@ -20,6 +20,7 @@ import {
   SECTIONS,
   shippingLabel,
   mrNounOf,
+  sentenceAt,
 } from "./board-model";
 import type { TaskView } from "./board-model";
 import { isString } from "./schema";
@@ -555,7 +556,7 @@ export const TAKES: Record<ToolName, string> = {
 
 const HERD_CARDS = 40;
 
-function cardLine(view: TaskView) {
+function cardLine(view: TaskView, now: number) {
   if (view.queued === true) {
     return `- task ${view.id}: ${view.name}${view.project === "" ? "" : ` (${view.project})`}, queued, no Run. ${view.sentence}`;
   }
@@ -585,7 +586,7 @@ function cardLine(view: TaskView) {
     (offer) =>
       `${offer.title} (${offer.id} on run ${offer.run ?? view.run})${offer.unavailable === undefined ? "" : `: ${offer.unavailable}`}`,
   );
-  return `- run ${view.run}: ${view.name}${project}, ${view.state}${where}${agents}. ${shippingLabel(view)}${view.sentence}${view.drift === null ? "" : ` ${view.drift}`}${offers.length === 0 ? "" : ` Offers: ${Arr.join(offers, "; ")}.`}`;
+  return `- run ${view.run}: ${view.name}${project}, ${view.state}${where}${agents}. ${shippingLabel(view)}${sentenceAt(view, now)}${view.drift === null ? "" : ` ${view.drift}`}${offers.length === 0 ? "" : ` Offers: ${Arr.join(offers, "; ")}.`}`;
 }
 
 export function herdLines(views: ReadonlyArray<TaskView>, now: number, after = 0) {
@@ -601,7 +602,11 @@ export function herdLines(views: ReadonlyArray<TaskView>, now: number, after = 0
     skip = Math.max(0, skip - cards.length);
     room -= shown.length;
     if (shown.length > 0) {
-      lines.push("", `## ${title} · ${cards.length}`, ...Arr.map(shown, cardLine));
+      lines.push(
+        "",
+        `## ${title} · ${cards.length}`,
+        ...Arr.map(shown, (view) => cardLine(view, now)),
+      );
     }
   }
   const left = views.length - after - (HERD_CARDS - room);

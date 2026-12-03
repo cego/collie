@@ -772,27 +772,24 @@ export const register = (share: number) => {
       ));
   }
 
-  test("a refused follow post asks what next with the reason, and never waits on the author", () =>
+  test("a follow review worded as its post would be refused rewords before it posts", () =>
     host.runEffect(
       Effect.gen(function* () {
         const { forge, entry } = yield* begun("review", [
           review([{ ...F1, title: "the guard test is tautological" }]),
+          review([{ ...F1, title: "the guard test restates the code" }]),
         ]);
         yield* host.session(
           forge,
           Effect.gen(function* () {
-            const { runId } = yield* host.started(entry, "cli-refused", { target: TARGET });
-            const rows = yield* until(
-              () => asked(runId),
-              (got) => Arr.some(got, (row) => Str.startsWith("post-")(row.decision)),
+            yield* host.started(entry, "cli-reworded", { target: TARGET });
+            const notes = yield* until(
+              () => notesOf(forge),
+              (got) => got.length > 0,
             );
-            const menu = Option.getOrThrow(
-              Arr.findFirst(rows, (row) => Str.startsWith("post-")(row.decision)),
-            );
-            expect(menu.prompt).toContain("Review 1 was not posted");
-            expect(menu.prompt).toContain('"tautological"');
-            expect(yield* notesOf(forge)).toHaveLength(0);
-            expect(yield* host.watchOf(runId, TARGET)).toBeNull();
+            expect(notes).toHaveLength(1);
+            expect(notes[0]).toContain("the guard test restates the code");
+            expect(notes[0]).not.toContain("tautolog");
           }),
         );
       }),

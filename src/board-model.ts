@@ -32,6 +32,7 @@ import { HostDefinitions, SharedDefinition } from "./definitions-model";
 import { VerifySpecSchema } from "./verify-spec";
 import { OwnInventory, OwnWords } from "./own-words-model";
 import { MERGE_POLL_MS, ShippingAction, ShippingGo } from "./shipping";
+import { agoMs, agoShort, spanned } from "./time";
 
 const STATE_ORDER = [
   "blocked",
@@ -364,8 +365,9 @@ export const RunningCheck = Schema.Struct({
   usualMs: Schema.NullOr(Schema.Finite),
   others: Schema.Finite,
   sentence: Schema.String,
-  log: Schema.NullOr(Schema.String),
-  lastLines: Schema.Array(Schema.String),
+  // WARNING: a card's face leaves its Check tail out; `cardDetail` reads it.
+  log: Schema.optionalKey(Schema.NullOr(Schema.String)),
+  lastLines: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export type RunningCheck = typeof RunningCheck.Type;
 
@@ -413,6 +415,25 @@ export const mrReadiness = (one: TaskMr, mrs: ReadonlyArray<TaskMr>) => {
   );
 };
 
+// WARNING: a part with ago or since is rendered at its reader's now; its text is how it read when derived.
+export const SaidPart = Schema.Struct({
+  text: Schema.String,
+  ago: Schema.optionalKey(Schema.Finite),
+  since: Schema.optionalKey(Schema.Finite),
+});
+export type SaidPart = typeof SaidPart.Type;
+
+export const ReportFace = Schema.Struct({
+  summary: Schema.String,
+  blocker: Schema.NullOr(Schema.String),
+  nextAction: Schema.NullOr(Schema.String),
+  state: NarrativeReport.fields.state,
+  reason: Schema.NullOr(Schema.String),
+  title: Schema.optionalKey(Schema.String),
+  retries: Schema.optionalKey(Schema.Struct({ installation: Schema.String, run: Schema.String })),
+});
+export type ReportFace = typeof ReportFace.Type;
+
 export const TaskView = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
@@ -420,9 +441,13 @@ export const TaskView = Schema.Struct({
   herd: Schema.optionalKey(Schema.String),
   state: TaskState,
   narratives: Schema.optionalKey(Schema.Array(NarrativeReport)),
+  // WARNING: a card's face carries its latest report here, and no `narratives`.
+  latestReport: Schema.optionalKey(ReportFace),
   steps: Schema.Array(BoardStep),
   sentence: Schema.String,
+  said: Schema.optionalKey(Schema.Array(SaidPart)),
   age: Schema.String,
+  started: Schema.optionalKey(Schema.Finite),
   drift: Schema.NullOr(Schema.String),
   held: Schema.NullOr(Schema.String),
   park: Schema.optionalKey(Schema.NullOr(Park)),
@@ -468,6 +493,24 @@ export const TaskView = Schema.Struct({
   following: Schema.optionalKey(Schema.Boolean),
 });
 export type TaskView = typeof TaskView.Type;
+
+export const saidAt = (parts: ReadonlyArray<SaidPart>, now: number) =>
+  Arr.join(
+    Arr.map(parts, (part) =>
+      part.ago !== undefined
+        ? agoMs(part.ago, now)
+        : part.since !== undefined
+          ? spanned(now - part.since)
+          : part.text,
+    ),
+    "",
+  );
+
+export const sentenceAt = (view: TaskView, now: number) =>
+  view.said === undefined ? view.sentence : saidAt(view.said, now);
+
+export const ageAt = (view: TaskView, now: number) =>
+  view.started === undefined ? view.age : agoShort(view.started, now);
 export const ProjectView = Schema.Struct({
   installation: Schema.String,
   id: Schema.String,
@@ -1364,8 +1407,41 @@ export const IdentityRpc = Rpc.make("identity", {
     development: Schema.optionalKey(Schema.String),
     protocol: Schema.optionalKey(Schema.Int),
     installation: Schema.optionalKey(Schema.String),
+    faces: Schema.optionalKey(Schema.Boolean),
   }),
 });
+
+export const CheckTail = Schema.Struct({
+  name: Schema.String,
+  pass: Pass,
+  round: Schema.NullOr(Schema.Finite),
+  revision: Schema.String,
+  base: Schema.NullOr(Schema.String),
+  job: Schema.optionalKey(Schema.String),
+  log: Schema.NullOr(Schema.String),
+  lastLines: Schema.Array(Schema.String),
+});
+export type CheckTail = typeof CheckTail.Type;
+
+export const CardDetail = Schema.Struct({
+  task: Schema.String,
+  revision: Schema.String,
+  narratives: Schema.Array(NarrativeReport),
+  check: Schema.NullOr(CheckTail),
+});
+export type CardDetail = typeof CardDetail.Type;
+
+export const CardUnchanged = Schema.TaggedStruct("Unchanged", { revision: Schema.String });
+export type CardUnchanged = typeof CardUnchanged.Type;
+
+export const Capabilities = Schema.Struct({
+  files: Schema.Boolean,
+  artefacts: Schema.Boolean,
+  faces: Schema.Boolean,
+});
+export type Capabilities = typeof Capabilities.Type;
+export const OFFERED: Capabilities = { files: true, artefacts: true, faces: true };
+export const CapabilitiesRpc = Rpc.make("capabilities", { success: Capabilities });
 
 export const RunDetailRpc = Rpc.make("runDetail", {
   payload: {
@@ -1395,6 +1471,12 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
   Rpc.make("board", { success: BoardMessage, stream: true }),
+  Rpc.make("faces", { success: BoardMessage, stream: true }),
+  Rpc.make("cardDetail", {
+    payload: { task: Schema.String, held: Schema.optionalKey(Schema.String) },
+    success: Schema.Union([CardDetail, CardUnchanged, Schema.Null]),
+  }),
+  CapabilitiesRpc,
   // WARNING: nothing watches these paths; a helper or CLI that wrote them must send this.
   Rpc.make("wrote", { payload: { paths: Schema.Array(Schema.String) } }),
   // WARNING: a toast raised with nobody subscribed is dropped.

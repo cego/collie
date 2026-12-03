@@ -94,6 +94,7 @@ const served = (main: Channel<ToView, ToMain>) =>
         flock: () => Stream.fromIterable(told),
         act: () => Effect.die("not asked"),
         offers: () => Effect.die("not asked"),
+        cardDetail: () => Effect.die("not asked"),
         definitions: () => Effect.die("not asked"),
         workflows: () => Effect.die("not asked"),
         say: () => Stream.die("not asked"),

@@ -127,6 +127,8 @@ export const keepCosts = (path: string) => {
   adoptCosts(path);
 };
 
+export const rowsReadSoFar = () => Number(counts?.[ROWS] ?? 0n);
+
 export const countsIn = (path: string) => {
   const read = mapped(path);
   return () => ({

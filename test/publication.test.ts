@@ -138,6 +138,48 @@ test("a subscriber resynced mid-build is not sent that build's updates again", (
     }),
   ));
 
+test("a publication no reader follows prepares only the board a reader then subscribes to", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const boards = yield* Queue.unbounded<ReadonlyArray<TaskView>>();
+      const prepared: Array<string> = [];
+      const { subscribe } = yield* publishBoard({
+        head: Effect.succeed(HEAD),
+        boards: Stream.fromQueue(boards).pipe(
+          Stream.map((tasks) => ({ covers: 0, board: { tasks, projects: [] } })),
+        ),
+        noted: () => 0,
+        bound: 1 << 20,
+        prepare: (board) =>
+          Effect.sync(() => {
+            prepared.push(...Arr.map(board.tasks, (one) => one.name));
+            return {
+              ...board,
+              tasks: Arr.map(board.tasks, (one) => ({ ...one, sentence: `Prepared ${one.name}.` })),
+            };
+          }),
+      });
+      for (const name of ["One", "Two", "Three"]) {
+        yield* Queue.offer(boards, [task({ id: "a", name })]);
+      }
+      while ((yield* Queue.size(boards)) > 0) {
+        yield* Effect.yieldNow;
+      }
+      yield* Effect.forEach(Array.from({ length: 100 }), () => Effect.yieldNow, { discard: true });
+      expect(prepared).toEqual([]);
+
+      const pull = yield* Stream.toPull(subscribe);
+      const snapshot = decoded((yield* pull)[0].wire);
+      expect(snapshot._tag === "Snapshot" ? snapshot.tasks[0]?.sentence : null).toBe(
+        "Prepared Three.",
+      );
+      yield* Queue.offer(boards, [task({ id: "a", name: "Four" })]);
+      const upsert = decoded((yield* pull)[0].wire);
+      expect(upsert._tag === "Upsert" ? upsert.task.sentence : null).toBe("Prepared Four.");
+      expect(prepared).toEqual(["Three", "Four"]);
+    }),
+  ));
+
 test("a reader waiting for its first board does not hold back the build it waits for", () =>
   runEffect(
     Effect.gen(function* () {

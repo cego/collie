@@ -6,6 +6,7 @@ import {
   FixOutputSchema,
   MrOutputSchema,
   PlanOutputSchema,
+  PublicSynthesisSchema,
   ReviewOutputSchema,
   ReassessmentSchema,
   SynthesisSchema,
@@ -151,6 +152,30 @@ test("a synthesis keeps its public summary and the internal finding classificati
     ok: true,
     value: output,
   });
+});
+
+test("a merge request's synthesis is refused for wording its note would be refused for", () => {
+  const output = {
+    verdict: "findings",
+    summary: "This Run has no failing-first evidence.",
+    public_summary: "Adds per-attempt tracking.",
+    findings: [
+      { severity: "minor", title: "Trim comments", detail: "A tautology: they restate the code." },
+      { severity: "major", title: "Record failing-first evidence", internal: true },
+    ],
+  };
+  const refused = Schema.decodeUnknownResult(PublicSynthesisSchema)(output);
+  if (refused._tag === "Success") {
+    throw new Error("a tautology in a public finding was accepted");
+  }
+  expect(refused.failure.message).toContain('"tautology" is Collie\'s review vocabulary');
+  expect(refused.failure.message).not.toContain("failing-first");
+  const reworded = {
+    ...output,
+    findings: [{ ...output.findings[0]!, detail: "They restate the code." }, output.findings[1]!],
+  };
+  expect(Schema.decodeUnknownResult(PublicSynthesisSchema)(reworded)._tag).toBe("Success");
+  expect(Schema.decodeUnknownResult(SynthesisSchema)(output)._tag).toBe("Success");
 });
 
 test("public summary and internal classification reject malformed values", () => {

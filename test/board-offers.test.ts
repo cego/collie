@@ -10,6 +10,8 @@ import type { AgentInfo } from "../src/herdr";
 import type { AgentEntry } from "../src/registry";
 import { makeRunModel } from "../src/run-model";
 import type { RunFacts } from "../src/runs";
+import { named } from "../src/store-writes";
+import type { Moved } from "../src/store-writes";
 import { epochMs } from "../src/time";
 import { runEffect } from "./support/effect";
 import { madeRun } from "./support/records";
@@ -100,10 +102,14 @@ const rig = Effect.gen(function* () {
     ),
     offers: offersOfEach,
   };
+  let moved: Moved | undefined;
+  const route = (next: Moved) => {
+    moved = next;
+  };
   const cards: KeptCards = {
     revision: model.inputsAt,
     content: model.content,
-    modules: "/layer@1",
+    modules: new Map([["/layer", "1"]]),
     connections: new Map([
       ["/a", "github=ok"],
       ["/b", "github=ok"],
@@ -121,12 +127,13 @@ const rig = Effect.gen(function* () {
       forge: state.forge,
       offers: (run) => Effect.sync(() => (asked.push(run), state.offers(run))),
       cards,
+      moved,
     }).pipe(Effect.provideService(FileSystem.FileSystem, model.reading));
   });
   yield* build;
   expect(asked.length).toBeGreaterThan(0);
   asked.length = 0;
-  return { runs, state, cards, asked, build };
+  return { runs, state, cards, asked, build, route };
 });
 
 const viewOf = (views: ReadonlyArray<TaskView>, run: string) =>
@@ -207,7 +214,7 @@ test("a moved module revision asks every Run's Offers again", () =>
   runEffect(
     Effect.gen(function* () {
       const { runs, cards, asked, build } = yield* rig;
-      cards.modules = "/layer@2";
+      cards.modules = new Map([["/layer", "2"]]);
       yield* build;
       expect([...new Set(asked)].sort()).toEqual(Arr.map(runs, (run) => run.id).sort());
     }).pipe(Effect.provide(TestClock.layer())),
@@ -245,6 +252,44 @@ test("a Run that leaves the board and returns is asked for its Offers again", ()
       yield* build;
       expect(asked).toEqual([]);
       state.runs = runs;
+      yield* build;
+      expect([...new Set(asked)]).toEqual([runs[0]!.id]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  ));
+
+const told = (...names: ReadonlyArray<string>) => ({ all: false, names: new Set(names) });
+
+test("a build told what moved derives the cards it names, and every other card stands as it was", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { runs, state, build, route } = yield* rig;
+      route({ all: true, names: new Set() });
+      yield* build;
+      state.mrStates = new Map([
+        [mrIdOf(1), "merged"],
+        [mrIdOf(2), "merged"],
+      ]);
+      route(told(named.mr(mrIdOf(1))));
+      const views = yield* build;
+      const stateOf = (run: string) => viewOf(views, run)?.mrs?.[0]?.state;
+      expect([stateOf(runs[0]!.id), stateOf(runs[1]!.id)]).toEqual(["merged", "open"]);
+    }).pipe(Effect.provide(TestClock.layer())),
+  ));
+
+test("a project's module revision moving asks only the Offers of Runs in that project", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { runs, cards, asked, build } = yield* rig;
+      cards.modules = new Map([
+        ["/layer", "1"],
+        ["/a/.collie/workflows", "1"],
+      ]);
+      yield* build;
+      asked.length = 0;
+      cards.modules = new Map([
+        ["/layer", "1"],
+        ["/a/.collie/workflows", "2"],
+      ]);
       yield* build;
       expect([...new Set(asked)]).toEqual([runs[0]!.id]);
     }).pipe(Effect.provide(TestClock.layer())),

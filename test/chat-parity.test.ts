@@ -659,7 +659,7 @@ test("collie_run and collie_herd say what a running check's card says", () =>
         now,
       });
       expect(card!.sentence).toBe(
-        "Running test again on the same tree to rule out a flake, 12 min.",
+        "Running test again on the same tree to rule out a flake, 12 minutes.",
       );
       expect((yield* checkLines(run, [run], now))[0]).toBe(`Check running: ${card!.sentence}`);
       expect(herdLines([card!], now)).toContain(card!.sentence);
@@ -730,7 +730,7 @@ test("collie_run gives a running check's last forty lines under the card's sente
       );
       const lines = yield* checkLines(run, [run], epochMs("2026-09-14T10:04:00Z"));
       expect(lines.slice(0, 2)).toEqual([
-        "Check running: Running test on the branch, 4 min.",
+        "Check running: Running test on the branch, 4 minutes.",
         "Its last lines:",
       ]);
       expect(lines.slice(2)).toEqual(Array.from({ length: 40 }, (_, at) => `  line ${at + 6}`));

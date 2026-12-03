@@ -1,7 +1,7 @@
 import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
-import { Clock, Config, Duration, Effect, FileSystem, Schedule, Stream } from "effect";
+import { Clock, Config, Duration, Effect, FileSystem, Schedule, Semaphore, Stream } from "effect";
 import type { Path } from "effect";
 import type { TaskView, MrState, Reopened } from "./board-model";
 import { readyRuns } from "./board";
@@ -178,25 +178,21 @@ export const connectionSync = (env: PluginEnv) =>
 const GIT_SYNC_EVERY = "2 seconds";
 const GIT_SLOW_MS = 5000;
 
+interface SyncedBoard {
+  readonly runs: ReadonlyArray<RunFacts>;
+  readonly views: ReadonlyArray<TaskView>;
+}
+
 export const gitSync = <E, R>(
-  board: Effect.Effect<
-    { readonly runs: ReadonlyArray<RunFacts>; readonly views: ReadonlyArray<TaskView> },
-    E,
-    R
-  >,
+  boards: Stream.Stream<SyncedBoard, E, R>,
   recover: (runId: string) => Effect.Effect<void> = () => Effect.void,
 ) => {
   const seen = new Map<string, string>();
-  let backstopAt = Number.NEGATIVE_INFINITY;
-  return every(
-    GIT_SYNC_EVERY,
+  let board: SyncedBoard = { runs: [], views: [] };
+  const round = (backstop: boolean) =>
     Effect.gen(function* () {
-      const { runs, views } = yield* board;
+      const { runs, views } = board;
       const start = yield* Clock.currentTimeMillis;
-      const backstop = start - backstopAt >= BACKSTOP_MS;
-      if (backstop) {
-        backstopAt = start;
-      }
       const byId = new Map(Arr.map(runs, (run) => [run.id, run] as const));
       const branches = yield* Branches;
       const due = new Map<string, BranchRun>(
@@ -204,11 +200,14 @@ export const gitSync = <E, R>(
       );
       const moved = new Set<string>();
       for (const view of views) {
-        const at = `${view.revision?.epoch ?? ""}:${view.revision?.seq ?? ""}`;
-        if (!backstop && seen.get(view.id) === at) {
+        const at =
+          view.revision === undefined ? null : `${view.revision.epoch}:${view.revision.seq}`;
+        if (!backstop && at !== null && seen.get(view.id) === at) {
           continue;
         }
-        seen.set(view.id, at);
+        if (at !== null) {
+          seen.set(view.id, at);
+        }
         for (const id of view.runs) {
           const run = byId.get(id);
           if (run === undefined) {
@@ -233,7 +232,19 @@ export const gitSync = <E, R>(
       if (took >= GIT_SLOW_MS) {
         yield* Effect.logWarning(`git sync read ${due.size} branches in ${took} ms`);
       }
-    }),
+    }).pipe(Effect.catchCause((cause) => Effect.logWarning("a Git sync round failed", cause)));
+  return Effect.flatMap(Branches, (branches) =>
+    Stream.mergeAll(
+      [
+        Stream.map(boards, (next) => {
+          board = next;
+          return false;
+        }),
+        Stream.map(branches.wants, () => false),
+        Stream.map(Stream.drop(Stream.tick(BACKSTOP_EVERY), 1), () => true),
+      ],
+      { concurrency: "unbounded" },
+    ).pipe(Stream.runForEach(round)),
   );
 };
 
@@ -326,94 +337,100 @@ export const mergeWatch = <E, R>(opts: {
   readonly requested: Requested;
   readonly intake: Intake;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
-  readonly nudged?: Set<string>;
-  readonly revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly nudged?: Map<string, number>;
+  readonly nudges?: Stream.Stream<void>;
+  readonly moved?: Stream.Stream<unknown, E, R>;
 }) => {
   const checked = new Map<string, number>();
   const states = new Map<string, MrState>();
   const logins = new Map<string, string>();
   const event = recordWatchEvent(opts.env.stateDir);
-  return Effect.flatMap(mergesEvery, (spaced) =>
-    every(
-      spaced,
+  const round = Effect.gen(function* () {
+    const { runs, views } = yield* opts.board;
+    const gitlabHost = yield* gitlabHostOf(opts.env);
+    // WARNING: a held or stopped Run keeps its row, and asks for nothing, until it is resumed.
+    const asking = yield* opts.asking;
+    const rows = Arr.filter(yield* opts.watches.outstanding, (row) => asking.has(row.run));
+    const judged = new Set<WatchRow>();
+    const byMr = Arr.groupBy(rows, (row) => row.mr);
+    const settle = (only: ReadonlyArray<WatchRow>, panels: MrPanels) =>
       Effect.gen(function* () {
-        const { runs, views } = yield* opts.board;
-        const gitlabHost = yield* gitlabHostOf(opts.env);
-        // WARNING: a held or stopped Run keeps its row, and asks for nothing, until it is resumed.
-        const asking = yield* opts.asking;
-        const rows = Arr.filter(yield* opts.watches.outstanding, (row) => asking.has(row.run));
-        const judged = new Set<WatchRow>();
-        const byMr = Arr.groupBy(rows, (row) => row.mr);
-        const settle = (only: ReadonlyArray<WatchRow>, panels: MrPanels) =>
-          Effect.gen(function* () {
-            yield* settleWatches({
-              panels,
-              now: yield* Clock.currentTimeMillis,
-              rows: only,
-              watches: opts.watches,
-              event,
-            });
-          });
-        const context = yield* Effect.context<R | FileSystem.FileSystem | Path.Path>();
-        yield* settleMerges({
-          stateDir: opts.env.stateDir,
-          cwd: opts.env.cwd,
-          run: shell,
-          views,
-          runs,
-          record: opts.record,
-          stop: opts.stop,
-          gitlabHost,
+        yield* settleWatches({
+          panels,
           now: yield* Clock.currentTimeMillis,
-          checked,
-          states,
-          panels: opts.panels,
-          making: landingNow,
-          demand: demanding(rows),
+          rows: only,
+          watches: opts.watches,
           event,
-          nudged: opts.nudged,
-          revive: opts.revive,
-          judged: (id, answer) => {
-            const read = byMr[id] ?? [];
-            for (const row of read) {
-              judged.add(row);
-            }
-            // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
-            const still = Effect.filter(read, (row) => opts.watches.still(row.run, row.name));
-            return Effect.flatMap(still, (rows) => settle(rows, new Map([[id, answer]]))).pipe(
-              Effect.catchCause((cause) => Effect.logWarning("could not judge a Watch", cause)),
-              Effect.provideContext(context),
-            );
-          },
         });
-        const still = yield* opts.asking;
-        // WARNING: a Watch wakes only on a read of its merge request; the round's end only redelivers.
-        yield* settle(
-          Arr.filter(rows, (row) => !judged.has(row) && row.woke !== null && still.has(row.run)),
-          opts.panels,
+      });
+    const context = yield* Effect.context<R | FileSystem.FileSystem | Path.Path>();
+    yield* settleMerges({
+      stateDir: opts.env.stateDir,
+      cwd: opts.env.cwd,
+      run: shell,
+      views,
+      runs,
+      record: opts.record,
+      stop: opts.stop,
+      gitlabHost,
+      now: yield* Clock.currentTimeMillis,
+      checked,
+      states,
+      panels: opts.panels,
+      making: landingNow,
+      demand: demanding(rows),
+      event,
+      nudged: opts.nudged,
+      judged: (id, answer) => {
+        const read = byMr[id] ?? [];
+        for (const row of read) {
+          judged.add(row);
+        }
+        // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
+        const still = Effect.filter(read, (row) => opts.watches.still(row.run, row.name));
+        return Effect.flatMap(still, (rows) => settle(rows, new Map([[id, answer]]))).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("could not judge a Watch", cause)),
+          Effect.provideContext(context),
         );
-        yield* startRequested({
-          env: opts.env,
-          gitlabHost,
-          logins,
-          requested: opts.requested,
-          intake: opts.intake,
-        }).pipe(
-          Effect.catchCause((cause) => Effect.logWarning("could not list review requests", cause)),
-        );
-      }),
-    ),
+      },
+    });
+    const still = yield* opts.asking;
+    // WARNING: a Watch wakes only on a read of its merge request; the round's end only redelivers.
+    yield* settle(
+      Arr.filter(rows, (row) => !judged.has(row) && row.woke !== null && still.has(row.run)),
+      opts.panels,
+    );
+    yield* startRequested({
+      env: opts.env,
+      gitlabHost,
+      logins,
+      requested: opts.requested,
+      intake: opts.intake,
+    }).pipe(
+      Effect.catchCause((cause) => Effect.logWarning("could not list review requests", cause)),
+    );
+  }).pipe(Effect.catchCause((cause) => Effect.logWarning("a side job's round failed", cause)));
+  const woken = Stream.merge(
+    opts.nudges ?? Stream.never,
+    Stream.filter(opts.moved ?? Stream.never, () => (opts.nudged?.size ?? 0) > 0),
   );
+  return Effect.gen(function* () {
+    const spaced = yield* mergesEvery;
+    const alone = (yield* Semaphore.make(1)).withPermits(1)(round);
+    yield* Effect.all([every(spaced, alone), Stream.runForEach(woken, () => alone)], {
+      concurrency: "unbounded",
+      discard: true,
+    });
+  });
 };
 
 export const sideJobs = <E, R>(opts: {
   readonly env: PluginEnv;
   readonly herdr: Herdr;
-  readonly board: Effect.Effect<
-    { readonly runs: ReadonlyArray<RunFacts>; readonly views: ReadonlyArray<TaskView> },
-    E,
-    R
-  >;
+  readonly board: Effect.Effect<SyncedBoard, E, R>;
+  readonly boards: Stream.Stream<SyncedBoard, E, R>;
+  readonly rows: Effect.Effect<SyncedBoard, E, R>;
+  readonly nudges?: Stream.Stream<void>;
   readonly panels: MrPanels;
   readonly record: (runId: string, url: string) => Effect.Effect<void>;
   readonly stop: (runId: string, reason: string) => Effect.Effect<void>;
@@ -422,26 +439,13 @@ export const sideJobs = <E, R>(opts: {
   readonly intake: Intake;
   readonly asking: Effect.Effect<ReadonlySet<string>, E, R>;
   readonly sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>;
-  // WARNING: History's Runs with a merge request too, so a History Task's reopened merge request still revives it.
-  readonly merging?: Effect.Effect<ReadonlyArray<RunFacts>, E, R>;
-  readonly nudged?: Set<string>;
+  readonly nudged?: Map<string, number>;
   readonly recover?: (runId: string) => Effect.Effect<void>;
-  readonly revive?: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
 }) => {
   const { env, herdr } = opts;
   const kept = new Set<string>();
   const workedOn = new Set<string>();
   const finishedTold = new Map<string, Reopened>();
-  const withMerging =
-    opts.merging === undefined
-      ? opts.board
-      : Effect.zipWith(opts.board, opts.merging, (board, merging) => {
-          const live = new Set(Arr.map(board.runs, (run) => run.id));
-          return {
-            ...board,
-            runs: [...board.runs, ...Arr.filter(merging, (run) => !live.has(run.id))],
-          };
-        });
   return Effect.flatMap(Effect.cachedWithTTL(liveHerds(herdr, env), SESSIONS_EVERY), (herds) =>
     Effect.all(
       [
@@ -453,7 +457,7 @@ export const sideJobs = <E, R>(opts: {
             yield* catalogue.pass(runs);
           }),
         ),
-        syncer(mergeWatch({ ...opts, board: withMerging })),
+        syncer(mergeWatch({ ...opts, board: opts.rows, moved: opts.boards })),
         Effect.flatMap(lookEvery, (spaced) =>
           every(
             spaced,
@@ -468,7 +472,7 @@ export const sideJobs = <E, R>(opts: {
           ),
         ),
         sweepEvery(env.stateDir, opts.sweepers),
-        syncer(gitSync(opts.board, opts.recover)),
+        syncer(gitSync(opts.boards, opts.recover)),
         syncer(connectionSync(env)),
         syncer(
           every(

@@ -2272,10 +2272,8 @@ export default defineWorkflow({
         outcome: Effect.succeed("performance"),
         outcomeJournaled: Effect.succeed("performance"),
         outputs: () => ({}),
-        tickets: [],
         roots: [place.dir, cwd],
         rallied: { ...rallied, on: latest.on },
-        unsettled: [],
         integrate: integrated,
         review: Effect.succeed((answered: string) =>
           Effect.gen(function* () {

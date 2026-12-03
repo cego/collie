@@ -18,6 +18,7 @@ import { runEffect } from "./support/effect";
 import { stopHost } from "./support/host";
 import { recordsAt } from "./support/records";
 import { proves } from "./support/world";
+import { keepCosts, rowsReadSoFar } from "../src/costs";
 
 let stateDir: string;
 
@@ -194,4 +195,32 @@ test("another process reads the register through the host", () =>
         expect(answered).toEqual([entry()]);
       }),
     [],
+  ));
+
+test("every registered agent is read again only once one is registered", () =>
+  runEffect(
+    Effect.gen(function* () {
+      keepCosts(`${stateDir}/costs.counts`);
+      for (const n of Arr.range(1, 50)) {
+        yield* registerAgent(here, entry({ agent: `impl-${n}`, paneId: `1-${n}` }));
+      }
+      expect((yield* everyRegistered).length).toBe(50);
+      const before = rowsReadSoFar();
+      expect((yield* everyRegistered).length).toBe(50);
+      expect(rowsReadSoFar() - before).toBeLessThanOrEqual(1);
+      yield* registerAgent(here, entry({ agent: "impl-new", paneId: "1-99" }));
+      expect(agents(yield* everyRegistered)).toContain("impl-new");
+    }).pipe(Effect.provide(recordsAt(stateDir))),
+  ));
+
+test("an agent another connection registers is in the next read of every registered agent", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* registerAgent(here, entry());
+      expect(agents(yield* everyRegistered)).toEqual(["impl-1"]);
+      yield* registerAgent(here, entry({ agent: "impl-2", paneId: "1-2" })).pipe(
+        Effect.provide(recordsAt(stateDir)),
+      );
+      expect(agents(yield* everyRegistered)).toEqual(["impl-1", "impl-2"]);
+    }).pipe(Effect.provide(recordsAt(stateDir))),
   ));

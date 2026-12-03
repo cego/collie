@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Cause, Clock, Effect, Option, Stream, SubscriptionRef } from "effect";
+import { Cause, Clock, Effect, Option, PubSub, Stream, SubscriptionRef } from "effect";
 import type { BoardMessage, BoardSnapshot, ProjectView, TaskView } from "./board-model";
 import { recordMarks } from "./record-marks";
 import { Foreground } from "./foreground";
@@ -16,6 +16,7 @@ export const shareBoard = <A, E, R, R2>(options: {
   readonly refresh?: Stream.Stream<unknown, never, R2>;
   // WARNING: counted as a write lands; `changed` counts it only once its stream is scheduled, maybe after the writer was answered.
   readonly written?: () => number;
+  readonly due?: Effect.Effect<number>;
 }) =>
   Effect.gen(function* () {
     const mark = yield* recordMarks;
@@ -39,9 +40,34 @@ export const shareBoard = <A, E, R, R2>(options: {
       return built;
     });
     const changes = options.changed.pipe(Stream.map(() => ++seen));
+    const due = yield* PubSub.sliding<void>(1);
+    const rearmed = yield* PubSub.sliding<void>(1);
+    if (options.due !== undefined) {
+      const earliest = options.due;
+      yield* Stream.merge(
+        SubscriptionRef.changes(latest).pipe(Stream.filter(Option.isSome)),
+        Stream.fromPubSub(rearmed),
+      ).pipe(
+        Stream.switchMap(() =>
+          Stream.fromEffect(
+            Effect.gen(function* () {
+              const at = yield* earliest;
+              if (!Number.isFinite(at)) {
+                return yield* Effect.never;
+              }
+              yield* Effect.sleep(Math.max(0, at - (yield* Clock.currentTimeMillis)));
+            }),
+          ),
+        ),
+        Stream.runForEach(() => PubSub.publish(due, undefined)),
+        Effect.forkScoped,
+      );
+    }
     yield* Stream.concat(
       Stream.make(0),
-      Stream.merge(changes, options.refresh ?? Stream.never),
+      Stream.mergeAll([changes, options.refresh ?? Stream.never, Stream.fromPubSub(due)], {
+        concurrency: "unbounded",
+      }),
     ).pipe(
       Stream.buffer({ capacity: 1, strategy: "sliding" }),
       // WARNING: a failed build is skipped: the last board stands until a change builds again.
@@ -94,7 +120,14 @@ export const shareBoard = <A, E, R, R2>(options: {
       Stream.filter(Option.isSome),
       Stream.map((one) => one.value),
     );
-    return { boards, latest: latestBoard, built, noted };
+    return {
+      boards,
+      latest: latestBoard,
+      built,
+      noted,
+      due: Stream.fromPubSub(due),
+      rearm: PubSub.publish(rearmed, undefined).pipe(Effect.asVoid),
+    };
   });
 
 export interface Board {

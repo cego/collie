@@ -1,7 +1,8 @@
 import * as Arr from "effect/Array";
-import { Context, Effect, Layer } from "effect";
+import { Context, Effect, Layer, Option } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
+import { FactWrites, named } from "./store-writes";
 
 export interface ModuleRevisionsApi {
   readonly all: Effect.Effect<ReadonlyMap<string, string>>;
@@ -30,6 +31,7 @@ export const moduleRevisionsLayer = Layer.effect(ModuleRevisions)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
+    const toldFacts = Option.getOrUndefined(yield* Effect.serviceOption(FactWrites));
     return {
       all: sql<{ readonly dir: string; readonly revision: string }>`
         SELECT dir, revision FROM collie_module_revisions
@@ -54,7 +56,10 @@ export const moduleRevisionsLayer = Layer.effect(ModuleRevisions)(
               : sql`
                   INSERT INTO collie_module_revisions (dir, revision) VALUES (${dir}, ${revision})
                   ON CONFLICT (dir) DO UPDATE SET revision = excluded.revision
-                `.pipe(Effect.andThen(reactivity.invalidate([MODULE_REVISIONS]))),
+                `.pipe(
+                  Effect.andThen(reactivity.invalidate([MODULE_REVISIONS])),
+                  Effect.tap(() => Effect.sync(() => toldFacts?.([named.module(dir)]))),
+                ),
           ),
           Effect.orDie,
         ),
