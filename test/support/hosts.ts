@@ -26,6 +26,8 @@ import { stopLeftover, testStarted } from "./running";
 // WARNING: Bun reads no default timeout from bunfig, and this overrides --timeout.
 setDefaultTimeout(30_000);
 
+// WARNING: cargo's toolchain (rustup, mise, mbx) lives under the operator's HOME, which makeRoot replaces.
+process.env.COLLIE_TEST_OPERATOR_HOME ??= process.env.HOME;
 const base = rootBase();
 let root = "";
 const makeRoot = () => {
