@@ -1428,6 +1428,22 @@ test("a bare id only one Machine has is read there", () =>
     }),
   ));
 
+test("a change's diff is read by the host of the Machine whose Run names it, under the Run's own id", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const input = { mr: "mr:gitlab.example.com/a/b!7", file: "src/a.ts", start: 201 };
+      const said = yield* call(asked, "collie_change_diff", { run: "vm-mk:r-2", ...input });
+      expect(reads(asked)).toEqual([
+        {
+          machine: "vm-mk",
+          payload: { tool: "collie_change_diff", input: { ...input, run: "r-2" } },
+        },
+      ]);
+      expect(said).toBe("## vm-mk\n\ncollie_change_diff answered by vm-mk");
+    }),
+  ));
+
 test("where work can start is every Machine's own answer, a section each, and a naming rule with no example path", () =>
   Effect.runPromise(
     Effect.gen(function* () {

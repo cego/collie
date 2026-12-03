@@ -262,6 +262,7 @@ export const FlockTools = Toolkit.make(
   CollieTools.tools.collie_receipts,
   CollieTools.tools.collie_handover,
   CollieTools.tools.collie_task_changes,
+  CollieTools.tools.collie_change_diff,
   CollieTools.tools.collie_news,
   CollieTools.tools.collie_models,
   CollieTools.tools.collie_connections,
@@ -782,6 +783,14 @@ const run = (flock: FlockChat, input: typeof RunInput.Type) =>
 const receipts = (flock: FlockChat, input: typeof RunInput.Type) =>
   onRun(flock, input, "collie_receipts", ({ machine, id }) =>
     readOn(machine, "collie_receipts", { run: id }),
+  );
+
+const changeDiff = (
+  flock: FlockChat,
+  input: typeof CollieTools.tools.collie_change_diff.parametersSchema.Type,
+) =>
+  onRun(flock, input, "collie_change_diff", ({ machine, id }) =>
+    readOn(machine, "collie_change_diff", { ...input, run: id }),
   );
 
 const taskChanges = Effect.fn("FlockTools.taskChanges")(function* (
@@ -1810,6 +1819,7 @@ const handlersFor = (flock: FlockChat, sent: JsonObject) =>
       collie_receipts: (input) => answer(receipts(flock, input)),
       collie_handover: (input) => answer(handover(flock, input)),
       collie_task_changes: (input) => answer(taskChanges(flock, input)),
+      collie_change_diff: (input) => answer(changeDiff(flock, input)),
       collie_news: () => answer(news(flock)),
       collie_models: (asked) => answer(models(flock, asked)),
       collie_connections: (asked) => answer(connections(flock, asked)),

@@ -424,6 +424,9 @@ export const hostTasks: (
 export const hostTaskChanges = (env: PluginEnv, task: string) =>
   hostRead(env, (client) => client.taskChanges({ task }));
 
+export const hostChangeDiff = (env: PluginEnv, runId: string, mr: string, head: string | null) =>
+  hostRead(env, (client) => client.changeDiff({ runId, mr, head }));
+
 export const hostProjects: (
   env: PluginEnv,
 ) => Effect.Effect<ReadonlyArray<ProjectRecord>, HostUnread, Client> = (env) =>

@@ -310,6 +310,10 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["settings set", { route: "shell" }],
   ["run output", { route: "read", tool: "collie_run", input: { run: RUN } }],
   ["run read", { route: "read", tool: "collie_run", input: { run: RUN, ref: "log" } }],
+  [
+    "run change-diff",
+    { route: "read", tool: "collie_change_diff", input: { run: RUN, mr: "mr:gitlab.com/a/b!7" } },
+  ],
   ["steer", { route: "write", tool: "collie_do" }],
   ["confirm", { route: "write", tool: "collie_do" }],
   ["decline", { route: "write", tool: "collie_do" }],

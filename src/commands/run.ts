@@ -113,6 +113,7 @@ import type { Call, CollieError, Result } from "../envelope";
 import {
   PrettyUnknownJson,
   UnknownJson,
+  answering,
   cliDoor,
   context,
   mutating,
@@ -130,6 +131,7 @@ import {
 import type { Global } from "./shared";
 import { outOfReach, readRunLines } from "../run-read";
 import { DEFAULT_LINES } from "../text-lines";
+import { callTool } from "../tools";
 
 const inputPairs = (pairs: ReadonlyArray<string>) =>
   Rec.fromEntries(
@@ -996,6 +998,50 @@ const runOutput = Command.make(
 ).pipe(
   Command.withDescription(
     "Summarise each Output this Run has written, with where to read it; --full prints them whole",
+  ),
+);
+
+const runChangeDiff = Command.make(
+  "change-diff",
+  {
+    runId: runIdArg,
+    mr: Flag.String("mr").pipe(
+      Flag.withDescription("A merge request the Run opened or targeted: its URL or its id"),
+    ),
+    head: Flag.String("head").pipe(
+      Flag.withDescription("The revision to read at; the newest by default"),
+      Flag.optional,
+    ),
+    file: Flag.String("file").pipe(
+      Flag.withDescription("One file's path, for its patch by line"),
+      Flag.optional,
+    ),
+    start: Flag.Int("start").pipe(
+      Flag.withDescription("The first file, or with --file the first line, counted from 1"),
+      Flag.withDefault(1),
+    ),
+    count: Flag.Int("count").pipe(
+      Flag.withDescription(`How many files or lines (default ${DEFAULT_LINES})`),
+      Flag.withDefault(DEFAULT_LINES),
+    ),
+  },
+  ({ runId, mr, head, file, start, count }) =>
+    answering((env) =>
+      Effect.map(
+        callTool(env, "collie_change_diff", {
+          run: runId,
+          mr,
+          start,
+          count,
+          ...Option.match(head, { onNone: () => ({}), onSome: (one) => ({ head: one }) }),
+          ...Option.match(file, { onNone: () => ({}), onSome: (one) => ({ file: one }) }),
+        }),
+        (text) => ({ ok: true as const, data: { diff: text }, human: text }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    "Read a merge request's exact diff as its forge has it, a page of files or one file's lines",
   ),
 );
 
@@ -3004,6 +3050,7 @@ export const run = Command.make("run").pipe(
     runIntent,
     runOutput,
     runRead,
+    runChangeDiff,
     runArtefacts,
     runArtefact,
   ]),
