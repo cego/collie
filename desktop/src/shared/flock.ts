@@ -51,7 +51,7 @@ import {
 } from "../../../src/board-model";
 import type { ProjectView } from "../../../src/board-model";
 import { HostDefinitions } from "../../../src/definitions-model";
-import { TaskContextRead } from "../../../src/task-context-model";
+import { TaskContextRead, TaskRunsRead } from "../../../src/task-context-model";
 import { PeerView } from "../../../src/peers-model";
 import { ComputerStores, SetupChoice } from "./standing-setup";
 
@@ -764,6 +764,15 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("taskContext", {
     payload: { installation: Schema.String, task: Schema.String },
     success: Schema.NullOr(TaskContextRead),
+    error: ActionFailed,
+  }),
+  Rpc.make("taskRuns", {
+    payload: {
+      installation: Schema.String,
+      task: Schema.String,
+      before: Schema.optional(Schema.String),
+    },
+    success: Schema.NullOr(TaskRunsRead),
     error: ActionFailed,
   }),
 );

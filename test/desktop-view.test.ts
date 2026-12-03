@@ -98,6 +98,7 @@ const served = (main: Channel<ToView, ToMain>) =>
         definitions: () => Effect.die("not asked"),
         workflows: () => Effect.die("not asked"),
         taskContext: () => Effect.die("not asked"),
+        taskRuns: () => Effect.die("not asked"),
         say: () => Stream.die("not asked"),
         goToPane: () => Effect.die("not asked"),
         openLink: () => Effect.die("not asked"),

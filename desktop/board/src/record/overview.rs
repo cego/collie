@@ -10,7 +10,10 @@ use crate::board::answers::{Now, Sitting, open_questions, source_of};
 use crate::board::cards::card_state_label;
 use crate::board::model::Scope;
 use crate::calls::CallError;
-use collie_desktop_protocol::generated::{Task, TaskContextSuccess};
+use collie_desktop_protocol::generated::{
+    Artefact, ArtefactCollection, ArtefactsPayload, Task, TaskContextSuccess, TaskRun,
+    TaskRunsSuccess,
+};
 use rune::{El, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Kit};
 use serde_json::json;
@@ -84,6 +87,137 @@ impl App {
         );
     }
 
+    /// Reads the Task's Runs and the evidence each holds from its host, once per opening.
+    pub(super) fn read_task_runs(&mut self) {
+        let Some(record) = self.overview_of().filter(|r| r.runs.is_none()) else {
+            return;
+        };
+        let (Some(core), Some(task)) = (self.core.clone(), record.task.clone()) else {
+            return;
+        };
+        let serial = record.serial;
+        core.request(
+            "taskRuns",
+            json!({"installation": record.installation, "task": task}),
+            move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| {
+                if let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) {
+                    record.runs = Some(read.map_err(|failed| failed.0));
+                }
+            },
+        );
+    }
+
+    /// Reads the Task's Runs again, and nothing else the Overview shows.
+    pub fn retry_task_runs(&mut self) {
+        if let Some(record) = &mut self.record.open {
+            record.runs = None;
+        }
+        self.read_task_runs();
+    }
+
+    /// The Task's next page of Runs, older than those shown.
+    pub fn older_task_runs(&mut self) {
+        let Some(record) = self.overview_of() else {
+            return;
+        };
+        let Some(Ok(Some(shown))) = &record.runs else {
+            return;
+        };
+        let (Some(core), Some(task), Some(last)) =
+            (self.core.clone(), record.task.clone(), shown.runs.last())
+        else {
+            return;
+        };
+        let serial = record.serial;
+        core.request(
+            "taskRuns",
+            json!({"installation": record.installation, "task": task, "before": last.run}),
+            move |app: &mut App, read: Result<Option<TaskRunsSuccess>, CallError>| {
+                let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) else {
+                    return;
+                };
+                match (read, &mut record.runs) {
+                    (Ok(Some(more)), Some(Ok(Some(shown)))) => {
+                        shown.runs.extend(more.runs);
+                        shown.older = more.older;
+                    }
+                    (Ok(_), _) => {}
+                    (Err(failed), _) => app.warn(failed.0),
+                }
+            },
+        );
+    }
+
+    /// Reads one Run's evidence again from its own host, leaving the other Runs as read.
+    pub fn retry_run_evidence(&mut self, installation: String, run: String) {
+        let (Some(core), Some(record)) = (self.core.clone(), self.overview_of()) else {
+            return;
+        };
+        let serial = record.serial;
+        let asked = run.clone();
+        core.request(
+            "artefacts",
+            ArtefactsPayload {
+                installation,
+                run_id: run,
+                refresh: Some(Some(true)),
+            },
+            move |app: &mut App, read: Result<ArtefactCollection, CallError>| {
+                let Some(Some(Ok(Some(shown)))) = app
+                    .record
+                    .open
+                    .as_mut()
+                    .filter(|r| r.serial == serial)
+                    .map(|r| &mut r.runs)
+                else {
+                    return;
+                };
+                let Some(one) = shown.runs.iter_mut().find(|one| one.run == asked) else {
+                    return;
+                };
+                match read {
+                    Ok(read) => {
+                        one.evidence = read
+                            .items
+                            .into_iter()
+                            .filter(|item| !NOT_EVIDENCE.contains(&item.role.as_str()))
+                            .collect();
+                        one.unavailable = None;
+                    }
+                    Err(failed) => one.unavailable = Some(failed.0),
+                }
+            },
+        );
+    }
+
+    /// Opens an evidence item in its own Run's record, on Artefacts with it chosen at
+    /// `revision`; Back returns here and focuses `from`.
+    pub fn open_evidence(
+        &mut self,
+        installation: String,
+        run: String,
+        id: String,
+        revision: i64,
+        from: String,
+    ) {
+        let machine = machine_of(self, &installation);
+        let Some((_, _, task, kept)) = self.leave(Some(from)) else {
+            return;
+        };
+        let kept = super::Kept {
+            selected: Some((id, revision)),
+            ..kept
+        };
+        self.open_record_in(
+            installation,
+            run,
+            machine,
+            Some(task),
+            Some("artefacts"),
+            kept,
+        );
+    }
+
     /// Shows `run` of the Task: its record on the tab shown, or on Summary from the Overview.
     pub fn choose_run(&mut self, run: String) {
         let tab = match self.record_tab() {
@@ -127,6 +261,17 @@ impl App {
             None => self.back(),
         }
     }
+}
+
+/// Roles a Run was given rather than produced, as the host leaves them out of its evidence.
+const NOT_EVIDENCE: [&str; 2] = ["input", "handoff"];
+
+/// The Machine that holds `installation`, as the board names it.
+fn machine_of(app: &App, installation: &str) -> String {
+    crate::board::model::shown_names(&app.machines)
+        .remove(installation)
+        .or_else(|| app.record.open.as_ref().map(|r| r.machine.clone()))
+        .unwrap_or_else(|| installation.to_string())
 }
 
 /// The Task's Project as the breadcrumb names it, and the scope that opens its board.
@@ -280,8 +425,9 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
     }
     if let Some(task) = task {
         sections.extend(agents(task, k));
-        sections.extend(runs(record, task, k));
+        sections.extend(runs(app, record, task, k));
     }
+    sections.extend(evidence(app, record, k));
     sections.extend(activity(context, k));
     super::view::ruled(
         col().key("overview").w_full().max_w(super::view::READING_W),
@@ -355,22 +501,57 @@ fn agents(task: &Task, k: &Kit) -> Option<El> {
     ))
 }
 
-/// The Task's Runs, the one shown first, each opening its own record.
-fn runs(record: &Record, task: &Task, k: &Kit) -> Option<El> {
-    if task.runs.is_empty() {
+/// A source that could not be read, why, and a retry that reads it alone.
+fn unread(said: String, key: &str, retry: fn(&mut App), k: &Kit) -> El {
+    row()
+        .gap(8.0)
+        .center_y()
+        .w_full()
+        .child(quiet(said, k).role("alert").grow(1.0).min_w(0.0))
+        .child(
+            Button::new("Retry")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .on_press(retry)
+                .build(k)
+                .key(key.to_string()),
+        )
+}
+
+/// The Task's Runs, each with its Workflow, state and Machine once its host has said them,
+/// each opening its own record.
+fn runs(app: &App, record: &Record, task: &Task, k: &Kit) -> Option<El> {
+    let index = match &record.runs {
+        Some(Ok(Some(read))) => Some(read),
+        _ => None,
+    };
+    let listed: Vec<String> = match index {
+        Some(read) if !read.runs.is_empty() => {
+            read.runs.iter().map(|one| one.run.clone()).collect()
+        }
+        _ => task.runs.clone(),
+    };
+    if listed.is_empty() && !matches!(record.runs, Some(Err(_))) {
         return None;
     }
     let detail = record.detail();
-    let rows = task.runs.iter().map(|run| {
+    let rows = listed.iter().map(|run| {
         let shown = *run == record.run;
         let asks = open_questions(task)
             .iter()
             .filter(|q| q.run == *run)
             .count();
-        let mut said = run.clone();
-        if let Some(detail) = detail.filter(|_| shown) {
-            said = format!("{said} · {} · {}", detail.title, detail.status);
-        }
+        let qualified = index.and_then(|read| read.runs.iter().find(|one| one.run == *run));
+        let mut said = match (qualified, detail.filter(|_| shown)) {
+            (Some(one), _) => format!(
+                "{run} · {} · {} · on {}",
+                one.workflow,
+                one.state,
+                machine_of(app, &one.installation)
+            ),
+            (None, Some(detail)) => format!("{run} · {} · {}", detail.title, detail.status),
+            (None, None) => run.clone(),
+        };
         if asks > 0 {
             said = format!("{said} · asks you");
         }
@@ -386,12 +567,131 @@ fn runs(record: &Record, task: &Task, k: &Kit) -> Option<El> {
             .build(k)
             .key(format!("overview-run-{run}"))
     });
+    let mut body = vec![col().gap(4.0).w_full().children(rows)];
+    let why = match &record.runs {
+        Some(Err(why)) => Some(why.clone()),
+        Some(Ok(Some(read))) => read.unreadable.clone(),
+        _ => None,
+    };
+    if let Some(why) = why {
+        body.push(unread(
+            format!("The Task's Runs could not be read: {why}"),
+            "overview-runs-retry",
+            App::retry_task_runs,
+            k,
+        ));
+    }
+    if index.is_some_and(|read| read.older > 0.0) {
+        body.push(
+            Button::new("Older Runs")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(App::older_task_runs)
+                .build(k)
+                .key("overview-runs-older"),
+        );
+    }
+    Some(section("overview-runs", "Runs", k, body))
+}
+
+/// What the Task's Runs hold as evidence, each item opening in its own Run's record; a Run
+/// whose evidence could not be read says so and is read again alone.
+fn evidence(app: &App, record: &Record, k: &Kit) -> Option<El> {
+    let read = match &record.runs {
+        None if record.task.is_some() && !record.run.is_empty() => {
+            return Some(section(
+                "overview-evidence",
+                "Evidence",
+                k,
+                [quiet("Reading the Task's evidence…", k).key("overview-evidence-reading")],
+            ));
+        }
+        Some(Ok(Some(read))) => read,
+        _ => return None,
+    };
+    let mut rows = Vec::new();
+    for one in &read.runs {
+        if let Some(why) = &one.unavailable {
+            let (installation, run) = (one.installation.clone(), one.run.clone());
+            rows.push(
+                row()
+                    .key(format!("evidence-unread-{}", one.run))
+                    .gap(8.0)
+                    .center_y()
+                    .w_full()
+                    .child(
+                        quiet(
+                            format!("Run {}'s evidence could not be read: {why}", one.run),
+                            k,
+                        )
+                        .role("alert")
+                        .grow(1.0)
+                        .min_w(0.0),
+                    )
+                    .child(
+                        Button::new("Retry")
+                            .variant(ButtonVariant::Outline)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |app: &mut App| {
+                                app.retry_run_evidence(installation.clone(), run.clone())
+                            })
+                            .build(k)
+                            .key(format!("evidence-retry-{}", one.run)),
+                    ),
+            );
+            continue;
+        }
+        rows.extend(
+            one.evidence
+                .iter()
+                .map(|item| evidence_row(app, one, item, k)),
+        );
+    }
+    if rows.is_empty() {
+        return None;
+    }
     Some(section(
-        "overview-runs",
-        "Runs",
+        "overview-evidence",
+        "Evidence",
         k,
         [col().gap(4.0).w_full().children(rows)],
     ))
+}
+
+/// One evidence item, named with its kind, revision, Run and Machine, as two Runs' items of one
+/// name stay apart.
+fn evidence_row(app: &App, one: &TaskRun, item: &Artefact, k: &Kit) -> El {
+    let key = format!("evidence-{}-{}", one.run, item.id);
+    let said = format!(
+        "{} · {} revision {} · {} {} on {}",
+        item.title,
+        item.role,
+        item.revision,
+        one.workflow,
+        one.run,
+        machine_of(app, &one.installation)
+    );
+    let (installation, run, id, revision, from) = (
+        one.installation.clone(),
+        one.run.clone(),
+        item.id.clone(),
+        item.revision,
+        key.clone(),
+    );
+    Button::new(said)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(move |app: &mut App| {
+            app.open_evidence(
+                installation.clone(),
+                run.clone(),
+                id.clone(),
+                revision,
+                from.clone(),
+            )
+        })
+        .build(k)
+        .key(key)
 }
 
 /// The Task's Activity in order, each entry opening the Run it came from.

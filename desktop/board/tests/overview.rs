@@ -363,3 +363,258 @@ fn a_queued_task_opens_the_same_overview_with_its_goal_and_starts_its_first_run_
     assert_eq!(started.len(), 1);
     assert_eq!(started[0]["action"]["task"], "t-queued");
 }
+
+fn artefact(run: &str, id: &str, title: &str, role: &str, revision: i64) -> Value {
+    json!({"id": id, "run": run, "kind": "file", "role": role, "title": title,
+        "ref": format!("{role}:{title}"), "source": format!("{role}/{title}"),
+        "mediaType": "text/markdown", "size": 12, "revision": revision,
+        "digest": format!("digest-{run}-{id}"), "registeredAt": "2026-11-11T11:00:00Z",
+        "observedAt": "2026-11-11T11:00:00Z", "detectedAt": "2026-11-11T11:00:00Z",
+        "seen": null, "sourceAvailability": "available", "retainedAvailability": "available",
+        "reason": null})
+}
+
+fn detail(run: &str) -> Value {
+    json!({"detail": {
+        "id": run, "dir": format!("/runs/{run}"), "title": "Review it", "status": "running",
+        "revision": {"epoch": "e1", "seq": 7.0},
+        "inputs": [], "steps": [], "handoffs": [], "outputs": [],
+        "review": {"_tag": "None", "reason": "no review"},
+        "attention": {"category": "none", "reason": "", "explanation": "", "actions": []},
+        "outcome": {"gaps": [], "metrics": {"verifications": {"pass": 0, "fail": 0,
+            "unstable": 0, "byCollie": 0}, "slices": {"done": 0, "total": 0}, "rework": 0,
+            "halts": [], "obstacles": []}},
+        "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": []
+    }, "asOf": null, "bytes": 100})
+}
+
+fn task_run(run: &str, workflow: &str, state: &str, evidence: Value) -> Value {
+    json!({"installation": "inst-pc", "run": run, "workflow": workflow, "state": state,
+        "created": "2026-11-11T10:00:00Z", "finished": null, "evidence": evidence,
+        "unavailable": null})
+}
+
+/// The refunds Task's Runs as its host reads them: each holds an `audit.md`, and the
+/// implement Run holds the replay plan.
+fn refunds_runs() -> Value {
+    json!({"task": "t1", "older": 0.0, "unreadable": null, "runs": [
+        task_run("r-review", "review", "waiting",
+            json!([artefact("r-review", "a-review", "audit.md", "evidence", 2)])),
+        task_run("r-implement", "implement", "running", json!([
+            artefact("r-implement", "a-implement", "audit.md", "evidence", 1),
+            artefact("r-implement", "p-implement", "SPEC.md", "plan", 1),
+        ])),
+    ]})
+}
+
+/// The key of the element that has focus, if any.
+fn focused(runtime: &Runtime<App>) -> Option<String> {
+    within(&runtime.accessibility_json())
+        .into_iter()
+        .find(|n| {
+            n["states"]
+                .as_array()
+                .is_some_and(|states| states.iter().any(|s| s == "focused"))
+        })
+        .and_then(|n| n["key"].as_str().map(String::from))
+}
+
+fn overview_read(harness: &Harness<App>, runtime: &mut Runtime<App>, runs: Value) {
+    press(runtime, "card-t1-name");
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(runs));
+    settle(harness, runtime);
+}
+
+#[test]
+fn evidence_of_one_name_from_two_runs_opens_each_in_its_own_run_and_back_returns_to_it() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    overview_read(&harness, &mut runtime, refunds_runs());
+    assert_eq!(
+        harness.fake.asked_of("taskRuns"),
+        vec![json!({"installation": "inst-pc", "task": "t1"})]
+    );
+    assert_eq!(
+        name(&runtime, "overview-run-r-review"),
+        "r-review · review · waiting · on mk-pc · asks you",
+        "each Run says its Workflow, state and Machine"
+    );
+    assert_eq!(
+        name(&runtime, "evidence-r-review-a-review"),
+        "audit.md · evidence revision 2 · review r-review on mk-pc"
+    );
+    assert_eq!(
+        name(&runtime, "evidence-r-implement-a-implement"),
+        "audit.md · evidence revision 1 · implement r-implement on mk-pc"
+    );
+
+    press(&mut runtime, "evidence-r-review-a-review");
+    harness.fake.push("runDetail", Ok(detail("r-review")));
+    settle(&harness, &mut runtime);
+    let shown = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(
+        (
+            shown.installation.as_str(),
+            shown.run.as_str(),
+            shown.machine.as_str()
+        ),
+        ("inst-pc", "r-review", "mk-pc")
+    );
+    assert_eq!(runtime.state.record_tab(), "artefacts");
+    assert_eq!(
+        name(&runtime, "record-breadcrumb"),
+        "Payments › Handle duplicate refunds"
+    );
+    harness.fake.answer(
+        "artefacts",
+        Ok(json!({"items": [artefact("r-review", "a-review", "audit.md", "evidence", 2)]})),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("artefactRead"),
+        vec![
+            json!({"installation": "inst-pc", "runId": "r-review", "id": "a-review",
+            "revision": 2, "offset": 0})
+        ],
+        "the review Run's own audit, at the revision the Task listed"
+    );
+
+    press(&mut runtime, "run-selector/run-r-implement");
+    harness.fake.push("runDetail", Ok(detail("r-implement")));
+    settle(&harness, &mut runtime);
+    harness.fake.answer("artefacts", Ok(json!({"items": []})));
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "back");
+    harness.fake.push("runDetail", Ok(detail("r-review")));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.record_tab(), "artefacts");
+    assert_eq!(
+        runtime
+            .state
+            .record
+            .open
+            .as_ref()
+            .unwrap()
+            .artefacts
+            .selected,
+        Some(("a-review".to_string(), 2)),
+        "Back returns to the audit that was chosen"
+    );
+    harness.fake.answer(
+        "artefacts",
+        Ok(json!({"items": [artefact("r-review", "a-review", "audit.md", "evidence", 2)]})),
+    );
+    settle(&harness, &mut runtime);
+
+    press(&mut runtime, "back");
+    for _ in 0..4 {
+        runtime.frame(0.1);
+    }
+    assert_eq!(runtime.state.record_tab(), "overview");
+    assert_eq!(
+        focused(&runtime).as_deref(),
+        Some("evidence-r-review-a-review"),
+        "focus returns to the item that was opened"
+    );
+    assert_eq!(
+        harness.fake.asked_of("taskRuns").len(),
+        1,
+        "kept, not read again"
+    );
+    assert_eq!(
+        harness.fake.asked_of("taskContext").len(),
+        1,
+        "kept, not read again"
+    );
+
+    press(&mut runtime, "evidence-r-implement-p-implement");
+    assert_eq!(
+        runtime.state.record.open.as_ref().unwrap().run,
+        "r-implement"
+    );
+    harness.fake.push("runDetail", Ok(detail("r-implement")));
+    settle(&harness, &mut runtime);
+    harness.fake.answer(
+        "artefacts",
+        Ok(json!({"items": [
+            artefact("r-implement", "a-implement", "audit.md", "evidence", 1),
+            artefact("r-implement", "p-implement", "SPEC.md", "plan", 1),
+        ]})),
+    );
+    settle(&harness, &mut runtime);
+    let read = harness.fake.asked_of("artefactRead");
+    assert_eq!(
+        read.last().unwrap(),
+        &json!({"installation": "inst-pc", "runId": "r-implement", "id": "p-implement",
+            "revision": 1, "offset": 0}),
+        "the plan opens in the Run that wrote it, at its revision"
+    );
+}
+
+#[test]
+fn a_run_whose_evidence_could_not_be_read_is_retried_alone() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    let mut runs = refunds_runs();
+    runs["runs"][1]["evidence"] = json!([]);
+    runs["runs"][1]["unavailable"] = json!("its evidence could not be read");
+    overview_read(&harness, &mut runtime, runs);
+    assert!(node(&runtime, "evidence-r-review-a-review").is_some());
+    press(&mut runtime, "evidence-retry-r-implement");
+    assert_eq!(
+        harness.fake.asked_of("artefacts"),
+        vec![json!({"installation": "inst-pc", "runId": "r-implement", "refresh": true})]
+    );
+    assert_eq!(harness.fake.asked_of("taskRuns").len(), 1);
+    assert_eq!(harness.fake.asked_of("taskContext").len(), 1);
+    harness.fake.answer(
+        "artefacts",
+        Ok(json!({"items": [artefact("r-implement", "a-implement", "audit.md", "evidence", 1)]})),
+    );
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "evidence-r-implement-a-implement").is_some());
+    assert!(node(&runtime, "evidence-r-review-a-review").is_some());
+}
+
+#[test]
+fn runs_that_could_not_be_read_are_retried_without_reading_the_goal_again() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.refuse("taskRuns", "mk-pc did not answer");
+    settle(&harness, &mut runtime);
+    assert!(said_in(&runtime, "overview-objective").contains("A refund is paid once"));
+    press(&mut runtime, "overview-runs-retry");
+    assert_eq!(harness.fake.asked_of("taskRuns").len(), 2);
+    assert_eq!(harness.fake.asked_of("taskContext").len(), 1);
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "evidence-r-review-a-review").is_some());
+}
+
+#[test]
+fn older_runs_page_in_after_those_shown() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    let mut first = refunds_runs();
+    first["runs"] = json!([first["runs"][0].clone()]);
+    first["older"] = json!(1.0);
+    overview_read(&harness, &mut runtime, first);
+    press(&mut runtime, "overview-runs-older");
+    assert_eq!(
+        harness.fake.asked_of("taskRuns").last().unwrap(),
+        &json!({"installation": "inst-pc", "task": "t1", "before": "r-review"})
+    );
+    let mut rest = refunds_runs();
+    rest["runs"] = json!([rest["runs"][1].clone()]);
+    harness.fake.answer("taskRuns", Ok(rest));
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "evidence-r-implement-p-implement").is_some());
+    assert!(node(&runtime, "overview-runs-older").is_none());
+}

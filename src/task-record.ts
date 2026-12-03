@@ -1,13 +1,20 @@
 // WARNING: a Task's record is read from its own revisions and posts, never from a Run's files.
 import * as Arr from "effect/Array";
-import { Effect } from "effect";
+import * as Option from "effect/Option";
+import * as Str from "effect/String";
+import { Cause, Effect, Exit } from "effect";
 import type { Schema } from "effect";
+import type { Artefact } from "./artefact-model";
+import type { PluginEnv } from "./env";
+import { runViews } from "./lifecycle";
+import { factsOfView, newestFirst } from "./runs";
+import type { RunFacts } from "./runs";
 import { compareSpecs, doneIn, objectiveIn } from "./task-spec";
 import type { SpecTicket } from "./task-spec";
 import { activityOf, contextOf } from "./task-context";
 import type { TaskPost, TaskSpec } from "./task-context";
 import { readTask } from "./task";
-import type { PostView, SpecView, TaskContextRead } from "./task-context-model";
+import type { PostView, SpecView, TaskContextRead, TaskRunsRead } from "./task-context-model";
 
 const view = (spec: TaskSpec) => {
   const returned: Schema.Schema.Type<typeof SpecView> = {
@@ -117,4 +124,57 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
     decisions: activity.decisions,
     unresolved: activity.unresolved,
   } satisfies TaskContextRead;
+});
+
+const NOT_EVIDENCE = new Set(["input", "handoff"]);
+
+export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
+  readonly env: PluginEnv;
+  readonly installation: string;
+  readonly evidence: (run: RunFacts) => Effect.Effect<ReadonlyArray<Artefact>, E, R>;
+  readonly task: string;
+  readonly before?: string | undefined;
+  readonly limit?: number | undefined;
+}) {
+  const task = yield* readTask(input.task).pipe(Effect.orElseSucceed(() => null));
+  if (task === null) {
+    return null;
+  }
+  const listing = yield* runViews(input.env, { _tag: "task", task: input.task });
+  const runs = newestFirst(Arr.map(listing.runs, (view) => factsOfView(input.env.stateDir, view)));
+  const from =
+    input.before === undefined
+      ? 0
+      : Option.getOrElse(
+          Arr.findFirstIndex(runs, (run) => run.id === input.before),
+          () => runs.length - 1,
+        ) + 1;
+  const page = Arr.take(Arr.drop(runs, from), Math.min(Math.max(input.limit ?? 20, 1), 100));
+  const read = yield* Effect.forEach(
+    page,
+    (run) =>
+      Effect.exit(input.evidence(run)).pipe(
+        Effect.map((evidence) => ({
+          installation: input.installation,
+          run: run.id,
+          workflow: run.workflow,
+          state: run.state,
+          created: run.created,
+          finished: run.finished,
+          evidence: Exit.isSuccess(evidence)
+            ? Arr.filter(evidence.value, (item) => !NOT_EVIDENCE.has(item.role))
+            : [],
+          unavailable: Exit.isSuccess(evidence)
+            ? null
+            : Str.split(Str.trim(Cause.pretty(evidence.cause)), "\n")[0],
+        })),
+      ),
+    { concurrency: 4 },
+  );
+  return {
+    task: task.id,
+    runs: read,
+    older: runs.length - from - page.length,
+    unreadable: listing.unreadable,
+  } satisfies TaskRunsRead;
 });

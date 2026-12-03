@@ -4508,3 +4508,31 @@ pub struct PostSource {
     pub agent: Option<String>,
     pub revision: Option<f64>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRunsPayload {
+    pub installation: String,
+    pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub before: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRunsSuccess {
+    pub task: String,
+    pub runs: Vec<TaskRun>,
+    pub older: f64,
+    pub unreadable: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRun {
+    pub installation: String,
+    pub run: String,
+    pub workflow: String,
+    pub state: String,
+    pub created: String,
+    pub finished: Option<String>,
+    pub evidence: Vec<Artefact>,
+    pub unavailable: Option<String>,
+}
