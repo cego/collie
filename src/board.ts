@@ -1210,8 +1210,11 @@ export interface KeptCards {
   connections?: ReadonlyMap<string, string>;
   steady?: string;
   flagged?: ReadonlyMap<string, string>;
+  checking?: string;
   readonly kept: Map<string, KeptCard>;
   offers?: Map<string, { readonly key: string; readonly offers: ReadonlyArray<OfferView> }>;
+  members?: ReadonlyMap<string, ReadonlyArray<string>>;
+  cardOfRun?: ReadonlyMap<string, string>;
 }
 
 export const earliestDue = (cards: KeptCards) => {
@@ -1266,6 +1269,13 @@ const unmovedBy = (
       names.add(named.run(run));
     }
   }
+  const checking = cardKey([...now.markers.keys()].sort());
+  if (checking !== cards.checking) {
+    for (const run of now.markers.keys()) {
+      names.add(named.run(run));
+    }
+  }
+  cards.checking = checking;
   const roots: Array<string> = [];
   let everything = moved.all || cards.steady !== now.steady;
   for (const name of names) {
@@ -1293,6 +1303,50 @@ const unmovedBy = (
         names.has(named.branch(branchKey(run.cwd, run.branch))) ||
         Arr.some(roots, (root) => within(run.cwd, root)),
     );
+};
+
+const standingCards = (
+  opts: BoardOptions,
+  all: ReadonlyArray<RunFacts>,
+  runsById: ReadonlyMap<string, RunFacts>,
+  stands: (id: string, everyRun: ReadonlyArray<RunFacts>) => boolean,
+) => {
+  const standing = new Set<string>();
+  const cards = opts.only === undefined ? opts.cards : undefined;
+  if (cards?.members === undefined || cards.cardOfRun === undefined || opts.moved === undefined) {
+    return standing;
+  }
+  const cardOfRun = cards.cardOfRun;
+  const touched = new Set<string>();
+  const regrouped = (run: RunFacts) => {
+    touched.add(run.task ?? run.id);
+    touched.add(cardOfRun.get(run.parent ?? "") ?? "");
+  };
+  for (const name of opts.moved.names) {
+    if (Str.startsWith("run:")(name)) {
+      const id = Str.slice("run:".length)(name);
+      touched.add(cardOfRun.get(id) ?? "");
+      const run = runsById.get(id);
+      if (run !== undefined) {
+        regrouped(run);
+      }
+    }
+  }
+  for (const run of all) {
+    if (!cardOfRun.has(run.id)) {
+      regrouped(run);
+    }
+  }
+  for (const [id, members] of cards.members) {
+    const everyRun = Arr.flatMap(members, (run) => {
+      const found = runsById.get(run);
+      return found === undefined ? [] : [found];
+    });
+    if (!touched.has(id) && everyRun.length === members.length && stands(id, everyRun)) {
+      standing.add(id);
+    }
+  }
+  return standing;
 };
 
 const cardKey = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
@@ -1390,16 +1444,30 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         Effect.orElseSucceed(() => []),
       ));
 
-  const present = new Map(Arr.map(all, (run) => [run.id, run.task]));
   const runsById = new Map(Arr.map(all, (run) => [run.id, run]));
+  const standing = standingCards(opts, all, runsById, (id, everyRun) => {
+    const card = opts.cards!.kept.get(id);
+    return (
+      card !== undefined &&
+      !archived(id) &&
+      now < card.due &&
+      (archive.get(id)?.revived ?? 0) === card.revived &&
+      unmoved(card, everyRun)
+    );
+  });
+  const rest =
+    standing.size === 0
+      ? all
+      : Arr.filter(all, (run) => !standing.has(opts.cards!.cardOfRun?.get(run.id) ?? ""));
+  const present = new Map(Arr.map(rest, (run) => [run.id, run.task]));
   const repoRunsOf = new Map<string, Array<RunFacts>>();
-  for (const run of all) {
+  for (const run of rest) {
     if (run.repo !== null && run.parent !== null && present.get(run.parent) === run.task) {
       repoRunsOf.set(run.parent, [...(repoRunsOf.get(run.parent) ?? []), run]);
     }
   }
   const groups = new Map<string, Array<RunFacts>>();
-  for (const run of all) {
+  for (const run of rest) {
     if (run.parent !== null && repoRunsOf.get(run.parent)?.includes(run)) {
       continue;
     }
@@ -1407,7 +1475,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     groups.set(key, [...(groups.get(key) ?? []), run]);
   }
 
-  const cardOf = new Map<string, string>();
+  const cardOf = new Map(opts.cards?.cardOfRun ?? []);
   const grouped = Arr.map([...groups], ([id, runs]) => {
     const children = Arr.flatMap(runs, (run) => repoRunsOf.get(run.id) ?? []);
     for (let index = 0; index < children.length; index += 1) {
@@ -1423,7 +1491,11 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const stands = new Set(
     Arr.flatMap(unarchived, ({ id, everyRun }) => {
       const card = opts.only === undefined ? opts.cards?.kept.get(id) : undefined;
+      const members = opts.cards?.members?.get(id);
       return card !== undefined &&
+        members !== undefined &&
+        members.length === everyRun.length &&
+        Arr.every(everyRun, (run, at) => members[at] === run.id) &&
         now < card.due &&
         (archive.get(id)?.revived ?? 0) === card.revived &&
         unmoved(card, everyRun)
@@ -1457,6 +1529,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         if (stands.has(id)) {
           return opts.cards!.kept.get(id)!.view;
         }
+        derived();
         const missingCheckouts = new Map<string, boolean>();
         for (const run of everyRun) {
           missingCheckouts.set(
@@ -1508,6 +1581,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                   markers.get(run.id) ?? null,
                   checked.has(run.id),
                 ]),
+                Arr.some(everyRun, (run) => markers.has(run.id)) ? markers.size : 0,
                 revived,
                 tasks.get(runs[0]!.task ?? "") ?? null,
                 agentsOf(everyRun, registered, live, fallbacks),
@@ -1563,7 +1637,6 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           cards!.kept.set(id, { ...kept, reads, revived: revivedAt });
           return kept.view;
         }
-        derived();
         const offersFor = Effect.fnUntraced(function* (runId: string) {
           const run = runsById.get(runId);
           if (cards === undefined || run === undefined) {
@@ -2364,10 +2437,23 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   );
   if (opts.only === undefined && opts.cards !== undefined) {
     for (const id of opts.cards.kept.keys()) {
-      if (!groups.has(id) || archived(id)) {
+      if ((!groups.has(id) && !standing.has(id)) || archived(id)) {
         opts.cards.kept.delete(id);
       }
     }
+    const members = new Map(
+      Arr.flatMap([...standing], (id) => [[id, opts.cards!.members!.get(id)!] as const]),
+    );
+    for (const { id, everyRun } of unarchived) {
+      members.set(
+        id,
+        Arr.map(everyRun, (run) => run.id),
+      );
+    }
+    opts.cards.members = members;
+    opts.cards.cardOfRun = new Map(
+      Arr.flatMap([...members], ([id, runs]) => Arr.map(runs, (run) => [run, id] as const)),
+    );
     for (const id of opts.cards.offers?.keys() ?? []) {
       if (!runsById.has(id)) {
         opts.cards.offers!.delete(id);
@@ -2377,11 +2463,17 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   return sortBoard([
     ...(opts.only === undefined
       ? Arr.map(
-          Arr.filter([...tasks.values()], (task) => isQueued(task) && !groups.has(task.id)),
+          Arr.filter(
+            [...tasks.values()],
+            (task) => isQueued(task) && !groups.has(task.id) && !standing.has(task.id),
+          ),
           (task) => queuedView(task, now),
         )
       : []),
-    ...Arr.filter(views, (view) => view !== null),
+    ...Arr.filter(
+      [...views, ...Arr.map([...standing], (id) => opts.cards!.kept.get(id)?.view ?? null)],
+      (view) => view !== null,
+    ),
   ]);
 });
 

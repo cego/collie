@@ -22,6 +22,7 @@ import type { Moved } from "./store-writes";
 import { workSourceOf } from "./strategies";
 
 const OWN_DIR = /^(?:runs|agents|evidence)\/([^/]*)/;
+const UNREAD = /^(generations|compaction-locks)(?:\/|$)/;
 // WARNING: NUL cannot appear in a path, so this key never collides with one.
 const RECURSIVE = "\0recursive";
 
@@ -191,7 +192,11 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     }
     const rest = below(path);
     const own = OWN_DIR.exec(rest);
-    return own !== null ? `run/${own[1]}` : "shared";
+    if (own !== null) {
+      return `run/${own[1]}`;
+    }
+    const unread = UNREAD.exec(rest);
+    return unread !== null ? unread[1]! : "shared";
   };
   const groups = new Map<string, ReturnType<typeof readsOf>>();
   let live: ReadonlySet<string> | null = null;
@@ -237,6 +242,10 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       return;
     }
     groups.delete(group);
+    // WARNING: no card reads these: a generation is read only by the Runs that load it, which name themselves.
+    if (UNREAD.test(Str.slice(dir.length + 1)(path))) {
+      return;
+    }
     if (group === "shared") {
       shared();
       return;

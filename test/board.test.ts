@@ -4583,6 +4583,27 @@ test("a running check counts the other checks this host is running", () =>
     }),
   ));
 
+test("a running check's card counts again when another Run starts a check, though no fact names it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const run = yield* madeRun(dir, { task: "task-1" });
+      const other = yield* madeRun(dir, { id: "r-other", task: "t-other" });
+      const cards: KeptCards = { revision: () => 1, kept: new Map() };
+      yield* marking(run);
+      yield* board(env, [run, other], { cards, moved: { all: true, names: new Set() } });
+      yield* marking(other);
+      const views = yield* board(env, [run, other], {
+        cards,
+        moved: { all: false, names: new Set() },
+      });
+      const view = Option.getOrUndefined(Arr.findFirst(views, (one) => one.run === run.id));
+      expect(view!.sentence).toBe(
+        "Running test on the branch, 4 minutes. 1 other check is running.",
+      );
+    }),
+  ));
+
 test("a Verification recorded before passes were still reads, as a plain check", () =>
   runEffect(
     Effect.gen(function* () {

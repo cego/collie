@@ -70,6 +70,7 @@ import {
 } from "./run-list";
 import { hostDatabase } from "./records";
 import { StoreWrites } from "./store-writes";
+import type { Moved } from "./store-writes";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
 import { RUN_RECORDS, RunRecords, runRecordsLayer } from "./run-records";
@@ -1615,6 +1616,7 @@ const hostBoard = (dir: string) =>
     let agentsRead: { readonly alive: ReadonlyArray<AgentInfo> } | undefined;
     let agentsSaid = "";
     let rosterAgain = Infinity;
+    let rearm: Effect.Effect<void> = Effect.void;
     // WARNING: Told synchronously, so a record opened after aliveNow draws it.
     const agentsSeen = new Set<(alive: ReadonlyArray<AgentInfo>) => void>();
     // WARNING: a roster core could not give is no roster: the last one stands, read again on the due timer.
@@ -1623,6 +1625,7 @@ const hostBoard = (dir: string) =>
       if (Option.isNone(read)) {
         yield* herdrMoved;
         rosterAgain = (yield* Clock.currentTimeMillis) + ROSTER_AGAIN_MS;
+        yield* rearm;
         return agentsRead ?? { alive: [] };
       }
       rosterAgain = Infinity;
@@ -1740,14 +1743,17 @@ const hostBoard = (dir: string) =>
     const offered = new Map<string, ReadonlyArray<OfferView>>();
     let soonest = Infinity;
     let graceEnds = Infinity;
-    const boardOf = (facts: ReadonlyArray<RunFacts>, alive: ReadonlyArray<AgentInfo>) =>
+    const boardOf = (
+      facts: ReadonlyArray<RunFacts>,
+      alive: ReadonlyArray<AgentInfo>,
+      moved: Moved | undefined,
+    ) =>
       Effect.gen(function* () {
         if (cards !== undefined) {
           cards.modules = yield* ModuleRevisions.use((rows) => rows.all);
           cards.connections = yield* ConnectionRows.use((rows) => rows.readings);
         }
         const refused = yield* hostRefuses;
-        const moved = model?.takeMoved();
         soonest = Infinity;
         return yield* buildBoard({
           env,
@@ -1770,14 +1776,7 @@ const hostBoard = (dir: string) =>
             store.outstanding,
             (rows) => new Set(Arr.map(rows, (row) => row.run)),
           ),
-        }).pipe(
-          (built) => (refused ? refusingOutside(built) : built),
-          Effect.onExit((exit) =>
-            exit._tag === "Success" || moved === undefined
-              ? Effect.void
-              : Effect.sync(() => model?.putBack(moved)),
-          ),
-        );
+        }).pipe((built) => (refused ? refusingOutside(built) : built));
       }).pipe(
         (built) =>
           model === undefined
@@ -1831,14 +1830,24 @@ const hostBoard = (dir: string) =>
         const { alive } = yield* agents.pipe(Effect.provideContext(bun));
         yield* turned(alive);
         noteIdle(idle, alive, yield* Clock.currentTimeMillis);
-        const facts = yield* live;
-        // WARNING: Observed before the build, so each card's key holds the revisions as read.
-        if (model !== undefined) {
-          yield* model.observe(facts);
-        }
-        const views = yield* boardOf(facts, alive);
-        const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
-        return { runs: facts, views, alive, projects };
+        // WARNING: taken before any fact it covers is read, so a write landing during the read moves the next build too.
+        const moved = model?.takeMoved();
+        return yield* Effect.gen(function* () {
+          const facts = yield* live;
+          // WARNING: Observed before the build, so each card's key holds the revisions as read.
+          if (model !== undefined) {
+            yield* model.observe(facts);
+          }
+          const views = yield* boardOf(facts, alive, moved);
+          const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
+          return { runs: facts, views, alive, projects };
+        }).pipe(
+          Effect.onExit((exit) =>
+            exit._tag === "Success" || moved === undefined
+              ? Effect.void
+              : Effect.sync(() => model?.putBack(moved)),
+          ),
+        );
       });
     let filled = false;
     const listing = Effect.gen(function* () {
@@ -2008,6 +2017,10 @@ const hostBoard = (dir: string) =>
         Effect.sync(() => {
           graceEnds = at;
         }),
+      rearmWith: (again: Effect.Effect<void>) =>
+        Effect.sync(() => {
+          rearm = again;
+        }),
       agentsSeen,
       alive: aliveOf(agentsLast),
       aliveNow: aliveOf(Effect.andThen(herdrMoved, agentsNow)),
@@ -2039,7 +2052,7 @@ class SharedBoard extends Context.Service<
   SharedBoard,
   Omit<
     Effect.Success<ReturnType<typeof hostBoard>>,
-    "listing" | "herdrMoved" | "agentsMoved" | "due"
+    "listing" | "herdrMoved" | "agentsMoved" | "due" | "rearmWith"
   > & {
     readonly changed: Stream.Stream<void>;
     readonly writes: Stream.Stream<void>;
@@ -2086,7 +2099,7 @@ export const sharedBoardLayer = (dir: string) =>
       const store = yield* Store;
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
-      const { listing, agentsMoved, due, ...board } = yield* hostBoard(dir);
+      const { listing, agentsMoved, due, rearmWith, ...board } = yield* hostBoard(dir);
       // WARNING: nothing is watched; debounced apart from the due timer so a burst of writes cannot hold the board back.
       const writes = yield* Stream.mergeAll(
         [
@@ -2118,6 +2131,7 @@ export const sharedBoardLayer = (dir: string) =>
         due,
       });
       const { boards, latest, built, noted } = shared;
+      yield* rearmWith(shared.rearm);
       const changed = Stream.merge(writes, shared.due);
       const graceEndsAt = (at: number) => Effect.andThen(board.graceEndsAt(at), shared.rearm);
       const listed = board.sweepersOver({

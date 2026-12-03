@@ -54,6 +54,7 @@ import { catalogueLayer } from "../../src/catalogue";
 import { artefactsLayer } from "../../src/artefacts";
 import { collectingLayer } from "../../src/collecting";
 import { foregroundLayer } from "../../src/foreground";
+import { runModelLayer } from "../../src/run-model";
 type DoorRpcs = RpcGroup.Rpcs<typeof FrontDoorRpcs>;
 
 const asJson = flow(
@@ -67,6 +68,7 @@ export const watching = (
   rig: Rig,
   slack?: typeof slackApi,
   agentsOver: Partial<AgentHost> = {},
+  modelled = false,
 ) => {
   const env = () => rig.pluginEnv({ COLLIE_ROOT: ROOT });
   const dir = () => env().stateDir;
@@ -136,6 +138,8 @@ export const watching = (
           }),
         ),
       ),
+      (layer) =>
+        modelled ? layer.pipe(Layer.provideMerge(runModelLayer(dir(), "test-install"))) : layer,
     );
 
   const session = <A, E>(
@@ -317,7 +321,11 @@ export const watching = (
             ),
             Layer.provideMerge(runRecordsLayer),
             Layer.provideMerge(sharedBoardLayer(dir())),
-            Layer.provideMerge(ConfigProvider.layerAdd(ConfigProvider.fromUnknown(env().raw))),
+            Layer.provideMerge(
+              ConfigProvider.layerAdd(ConfigProvider.fromUnknown(env().raw), {
+                asPrimary: modelled,
+              }),
+            ),
           ),
         ),
       ),

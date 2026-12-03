@@ -2065,7 +2065,7 @@ its time.
   one shows is due to change: a Finished card's archiving, a running check passing its usual
   time, a Flow Step passing twice its usual, a quiet line, a proposal expiring. A superseding
   steer's grace and a core roster that could not be read are deadlines on the same timer, not
-  timers of their own. With the Run model off, the timer fires at the earliest such time the
+  timers of their own; a roster a core event failed to read rearms it, since that event builds nothing. With the Run model off, the timer fires at the earliest such time the
   last build found. It requests a board refresh without advancing its write coverage. Readers
   wait for writes the host has seen, while an idle timer refresh can finish in the
   background. A write during that refresh still requires a subsequent covering build.
@@ -2163,11 +2163,13 @@ its time.
   one: the Runs and Tasks the model's writers name, a merge request the forge syncer wrote, a
   branch the git syncer read, a checkout's Connection reading and a module directory's
   revision (`FactWrites` in `src/store-writes.ts`), and the check markers and watches it
-  reads itself. A card none of whose names moved stands as kept, without its inputs being
-  read; a module revision moves only the cards whose Runs work under that project, and a
+  reads itself. The moved names are routed to the cards that hold them before any Runs are
+  grouped, so a card none of whose names moved stands as kept, neither regrouped nor its inputs
+  read. Its Runs starting or ending a check names every Run with a running check, whose cards
+  count the others; a module revision moves only the cards whose Runs work under that project, and a
   user or shipped one moves every card. Clearing one engine address moves only that Run. A
-  build derives a card again only when its key moves or the time it shows is due to change,
-  so a write derives one card and a quiet host none. A running check's elapsed time is a
+  build derives a card that does not stand, counted as a derivation whether or not its key
+  moved, so a write derives one card and a quiet host none. A running check's elapsed time is a
   time the client renders, like an age. Cards carry absolute times (`said`, `started`) and each client renders ages from
   them. The engine has no sweep: each write it makes is counted by `EngineTouches`, which tells
   the Run model and re-views that Run for whoever watches it. The Run views are kept the same way once their execution has finished (`KeptViews`
