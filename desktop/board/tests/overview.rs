@@ -753,7 +753,7 @@ fn a_task_whose_agents_ended_and_whose_card_left_the_board_still_opens_each_runs
     assert_eq!(runtime.state.record_tab(), "review");
     press(&mut runtime, "back");
     assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r-trace");
-}}
+}
 
 fn post(seq: f64, kind: &str, text: &str) -> Value {
     json!({"seq": seq, "id": format!("p{seq}"), "kind": kind, "at": "2026-11-11T11:30:00Z",
