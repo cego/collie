@@ -6,6 +6,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   FileSystem,
   Option,
   Path,
@@ -125,6 +126,8 @@ interface Voice {
 const SETTLE = "3 seconds";
 
 const LOOK_AGAIN = "2 minutes";
+
+export const MANAGER_DEADLINE = Duration.minutes(10);
 
 const HISTORY = 10;
 
@@ -657,6 +660,38 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     Effect.forkScoped,
   );
 
+  const consulting = (question: string) =>
+    Effect.gen(function* () {
+      yield* Effect.acquireRelease(turns.take(1), () => turns.release(1));
+      const running = yield* warm;
+      if (isString(running)) {
+        return { refused: running };
+      }
+      const ended = running.ended();
+      if (ended !== null) {
+        return { refused: ended };
+      }
+      const heard = yield* turnOn(running, `${FLOCK_ASKS}\n${question}`, {});
+      const last = yield* Stream.runFold(
+        heard,
+        () => UNHEARD,
+        (sofar, event) =>
+          event.type === "TEXT_MESSAGE_CONTENT"
+            ? { ...sofar, reply: sofar.reply + event.delta }
+            : event.type === "TOOL_CALL_START" || event.type === "TOOL_CALL_RESULT"
+              ? { ...sofar, reply: "" }
+              : event.type === "RUN_ERROR"
+                ? { ...sofar, failed: event.message }
+                : sofar,
+      );
+      const reply = Str.trim(last.reply);
+      return last.failed !== null
+        ? { refused: last.failed }
+        : reply === ""
+          ? { refused: "it gave no answer" }
+          : { session: id, answer: reply };
+    }).pipe(Effect.scoped);
+
   const conversation: FlockConversation = {
     send: (text, about, now, attachments = []) =>
       Stream.unwrap(
@@ -707,35 +742,13 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
       }),
     asked: (question) =>
       Effect.gen(function* () {
-        yield* Effect.acquireRelease(turns.take(1), () => turns.release(1));
-        const running = yield* warm;
-        if (isString(running)) {
-          return { refused: running };
-        }
-        const ended = running.ended();
-        if (ended !== null) {
-          return { refused: ended };
-        }
-        const heard = yield* turnOn(running, `${FLOCK_ASKS}\n${question}`, {});
-        const last = yield* Stream.runFold(
-          heard,
-          () => UNHEARD,
-          (sofar, event) =>
-            event.type === "TEXT_MESSAGE_CONTENT"
-              ? { ...sofar, reply: sofar.reply + event.delta }
-              : event.type === "TOOL_CALL_START" || event.type === "TOOL_CALL_RESULT"
-                ? { ...sofar, reply: "" }
-                : event.type === "RUN_ERROR"
-                  ? { ...sofar, failed: event.message }
-                  : sofar,
+        // WARNING: forked into the chat's own scope, so a Manager past the deadline keeps its turn and its reply lands in its conversation.
+        const answering = yield* consulting(question).pipe(Effect.forkIn(scope));
+        return yield* Fiber.join(answering).pipe(
+          Effect.timeoutOption(MANAGER_DEADLINE),
+          Effect.map(Option.getOrElse(() => ({ session: id, unanswered: true as const }))),
         );
-        const reply = Str.trim(last.reply);
-        return last.failed !== null
-          ? { refused: last.failed }
-          : reply === ""
-            ? { refused: "it gave no answer" }
-            : { session: id, answer: reply };
-      }).pipe(Effect.scoped),
+      }),
     transcript: Effect.suspend(() => drivers[heldOn]?.transcript(id) ?? Effect.succeed([])),
     conversations: Effect.suspend(() =>
       Effect.forEach(

@@ -159,7 +159,7 @@ const scripted: (
             yield* Deferred.await(interrupted);
             interrupted = Deferred.makeUnsafe<void>();
           }
-          if (text === "slow" && gate !== undefined) {
+          if (pipe_(text, Str.endsWith("slow")) && gate !== undefined) {
             yield* Deferred.await(gate);
           }
           return reply(text);
@@ -1724,23 +1724,16 @@ const managerTurn = (answer: string) => {
 const PAYMENTS_SAYS = "Refunds are paid once since vm-mk:t-1 (Run r-1).";
 const LEDGER_SAYS = "The books close on Fridays, decided on vm-mk:t-3.";
 
-test("the Flock asks two Managers in their own chats and hears only each one's answer, under its Manager", () => {
-  const seen: Seen = {
-    prompts: [],
-    contents: [],
-    context: [],
-    refusals: [],
-    interrupts: [],
-    sessions: [],
-    servers: [],
-    efforts: [],
-    transcripts: new Map(),
-  };
-  const asks = (text: string) => pipe_(text, Str.startsWith(FLOCK_ASKS));
+const asks = (text: string) => pipe_(text, Str.startsWith(FLOCK_ASKS));
+
+const twoManagers = (seen: Seen, paymentsGate?: Deferred.Deferred<void>) => {
   const sides = {
     flock: scripted(seen, answered),
-    "project-1": scripted(seen, (text) =>
-      asks(text) ? managerTurn(PAYMENTS_SAYS) : answered(text),
+    "project-1": scripted(
+      seen,
+      (text) => (asks(text) ? managerTurn(PAYMENTS_SAYS) : answered(text)),
+      undefined,
+      paymentsGate,
     ),
     "project-2": scripted(seen, (text) => (asks(text) ? managerTurn(LEDGER_SAYS) : answered(text))),
   };
@@ -1759,6 +1752,22 @@ test("the Flock asks two Managers in their own chats and hears only each one's a
       return "collie";
     },
   };
+  return { claude, chats };
+};
+
+test("the Flock asks two Managers in their own chats and hears only each one's answer, under its Manager", () => {
+  const seen: Seen = {
+    prompts: [],
+    contents: [],
+    context: [],
+    refusals: [],
+    interrupts: [],
+    sessions: [],
+    servers: [],
+    efforts: [],
+    transcripts: new Map(),
+  };
+  const { claude, chats } = twoManagers(seen);
   const words = (messages: ReadonlyArray<ChatMessage>) =>
     Arr.flatMap(messages, ({ parts }) =>
       Arr.flatMap(parts, (part) => (part.type === "text" ? [part.content] : [])),
@@ -1801,6 +1810,61 @@ test("the Flock asks two Managers in their own chats and hears only each one's a
         }),
       ).toContain('No Machine "nowhere"');
     }),
+  );
+});
+
+test("a Manager past its deadline is named with its conversation and keeps its turn, while the others, asked at once, answer", () => {
+  const seen: Seen = {
+    prompts: [],
+    contents: [],
+    context: [],
+    refusals: [],
+    interrupts: [],
+    sessions: [],
+    servers: [],
+    efforts: [],
+    transcripts: new Map(),
+  };
+  const gate = Deferred.makeUnsafe<void>();
+  const { claude, chats } = twoManagers(seen, gate);
+  return scopedPair(claude, ({ flock, payments, ledger }) =>
+    Effect.gen(function* () {
+      yield* Stream.runDrain(flock.send("How are Payments and Ledger?", null, false));
+      let back = false;
+      const asking = yield* callFlockTool(
+        Option.getOrThrow(Arr.findFirst(chats, (chat) => chat.scope === undefined)),
+        "collie_ask_managers",
+        {
+          projects: ["vm-mk:project-1", "vm-mk:project-2"],
+          question: "Which of your Tasks is slow",
+        },
+      ).pipe(
+        Effect.tap(() => Effect.sync(() => (back = true))),
+        Effect.forkChild,
+      );
+      yield* eventually(() => Arr.filter(seen.prompts, asks).length === 2);
+      yield* TestClock.adjust("9 minutes");
+      yield* TestClock.withLive(Effect.sleep("50 millis"));
+      expect(back).toBe(false);
+      yield* TestClock.adjust("1 minute");
+      const said = yield* Fiber.join(asking);
+      const late = (yield* payments.conversations).current;
+      expect(said).toContain(LEDGER_SAYS);
+      expect(said).not.toContain(PAYMENTS_SAYS);
+      expect(Str.split(said, "vm-mk:project-2")[0]).toContain(
+        `## vm-mk:project-1, its Manager has not answered yet (conversation ${late})`,
+      );
+      expect(seen.interrupts).toEqual([]);
+
+      yield* Deferred.succeed(gate, undefined);
+      yield* Stream.runDrain(payments.send("And now?", null, false));
+      const words = Arr.flatMap(yield* payments.transcript, ({ parts }) =>
+        Arr.flatMap(parts, (part) => (part.type === "text" ? [part.content] : [])),
+      );
+      expect(words).toHaveLength(2);
+      expect(words[1]).toBe("And now?");
+      expect(yield* ledger.transcript).toHaveLength(1);
+    }).pipe(Effect.ensuring(Deferred.succeed(gate, undefined)), Effect.provide(TestClock.layer())),
   );
 });
 

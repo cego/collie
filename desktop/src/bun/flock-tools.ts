@@ -708,7 +708,9 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
             Effect.map((said) =>
               "refused" in said
                 ? `## ${link}\nIts Manager did not answer: ${said.refused}`
-                : `## ${link}, its Manager's answer (conversation ${said.session})\n${said.answer}`,
+                : "unanswered" in said
+                  ? `## ${link}, its Manager has not answered yet (conversation ${said.session})\nIt is still working on the question; its reply will appear in that conversation, in its Project chat.`
+                  : `## ${link}, its Manager's answer (conversation ${said.session})\n${said.answer}`,
             ),
           );
     },

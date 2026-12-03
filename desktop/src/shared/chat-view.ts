@@ -37,6 +37,7 @@ export const FLOCK_ASKS = "The Flock chat asks you, this Project's Manager:";
 
 export type Consulted =
   | { readonly session: string; readonly answer: string }
+  | { readonly session: string; readonly unanswered: true }
   | { readonly refused: string };
 
 export const DesktopTurn = Schema.Literals(["started", "ended"]);
