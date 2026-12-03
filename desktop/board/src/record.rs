@@ -20,8 +20,8 @@ use act::Notice;
 use base64::Engine;
 use collie_desktop_protocol::client::Client;
 use collie_desktop_protocol::generated::{
-    CardDetailSuccess, Detail, DetailFlow, Encoding, KeptRecord, Lane, Node, NodeRun, Review,
-    RunDetailPayload, RunFile, RunFilePayload, Task, TaskContextSuccess, TaskRunsSuccess,
+    Activity, CardDetailSuccess, Detail, DetailFlow, Encoding, KeptRecord, Lane, Node, NodeRun,
+    Review, RunDetailPayload, RunFile, RunFilePayload, Task, TaskContextSuccess, TaskRunsSuccess,
     TerminalPayload, Verification,
 };
 use collie_desktop_terminal::view::Tab;
@@ -164,6 +164,7 @@ pub struct Record {
     pub sitting: Option<crate::board::answers::Sitting>,
     /// The Task's Runs and their evidence as its host read them, once read.
     pub runs: Option<Result<Option<TaskRunsSuccess>, String>>,
+    pub live: overview::Live,
 }
 
 impl Record {
@@ -199,6 +200,7 @@ impl Record {
             context: None,
             sitting: None,
             runs: None,
+            live: overview::Live::default(),
         }
     }
 
@@ -260,6 +262,9 @@ pub struct Trail {
 pub struct Kept {
     pub context: Option<Result<Option<TaskContextSuccess>, String>>,
     pub runs: Option<Result<Option<TaskRunsSuccess>, String>>,
+    /// The context mark `context` was read at, and the earlier Activity paged in before it.
+    pub asked: Option<f64>,
+    pub earlier: Option<Activity>,
     /// The artefact chosen, by id and revision.
     pub selected: Option<(String, i64)>,
 }
@@ -353,6 +358,8 @@ impl App {
             kept: Kept {
                 context: record.context.clone(),
                 runs: record.runs.clone(),
+                asked: record.live.asked,
+                earlier: record.live.earlier.clone(),
                 selected: record.artefacts.selected.clone(),
             },
         };
@@ -472,6 +479,8 @@ impl App {
         record.task = task;
         record.context = kept.context;
         record.runs = kept.runs;
+        record.live.asked = kept.asked;
+        record.live.earlier = kept.earlier;
         record.artefacts.selected = kept.selected;
         self.record.open = Some(record);
         self.record.notice = None;
