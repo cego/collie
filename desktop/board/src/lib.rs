@@ -177,6 +177,20 @@ impl Host for App {
         self.nav.chat.set_open(!out);
     }
 
+    fn open_project_guidance(
+        &mut self,
+        project: &collie_desktop_protocol::generated::Scope,
+        tx: &mut rune::Tx,
+    ) {
+        self.open_guidance(
+            board::model::Scope {
+                installation: project.installation.clone(),
+                id: project.id.clone(),
+            },
+            tx,
+        );
+    }
+
     fn open_about(&mut self, about: &About) -> Option<String> {
         let Some(card) = self.placed_at(&about.machine, &about.task) else {
             return Some("That Task is no longer on the board".into());

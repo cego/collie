@@ -1236,6 +1236,10 @@ answer. The same records are `collie project guidance` on a terminal and `collie
 chat; `collie confirm <id> --hash <hash> --text "<your wording>"` accepts one in your words,
 and `collie decline` rejects it.
 
+A Task's **Overview** has **Project guidance**, which opens the Guidance of the Project the Task
+is in when you press it, so a Task you moved to another Project opens its new Project's. A
+Project chat's header has the same shortcut for its own Project.
+
 **Following** narrows the board in the scope you are in — the whole Flock or one Project —
 to the Tasks you follow. Following is your interest, not a decision: a followed Task stays
 in whichever section its state puts it in, so it moves from Working to Needs you when it

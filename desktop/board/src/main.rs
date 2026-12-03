@@ -155,6 +155,14 @@ fn chat_window(app: &mut rune::App<App>, handle: &AppHandle<App>, client: &Clien
             });
         }));
     });
+    let opens = handle.clone();
+    alone.update(move |a, _| {
+        a.guidance = Some(Box::new(move |project| {
+            opens.update(move |board, tx| {
+                collie_desktop_chat::host::Host::open_project_guidance(board, &project, tx)
+            });
+        }));
+    });
     let shows = alone.clone();
     let front = alone.clone();
     let follows = alone.clone();

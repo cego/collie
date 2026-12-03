@@ -244,6 +244,11 @@ impl App {
             (page, _) => page.title().to_string(),
         }
     }
+    /// Opens `project`'s Guidance, the board and its chat scoped to it.
+    pub fn open_guidance(&mut self, project: Scope, tx: &mut Tx) {
+        self.open_scope(Some(project), tx);
+        self.open_page(Page::Guidance);
+    }
     /// Shows `page`; the Board shows the board itself, leaving any open Run.
     pub fn open_page(&mut self, page: Page) {
         if page == Page::Board {

@@ -175,6 +175,19 @@ fn header<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
             .build(k)
             .key("chat-pop")
     });
+    let guidance = chat
+        .scope
+        .clone()
+        .filter(|scope| scope.kind.is_none())
+        .map(|project| {
+            IconButton::new(&icons::GUIDANCE)
+                .variant(IconButtonVariant::GhostMuted)
+                .label("Project guidance")
+                .help("Project guidance")
+                .on_press_tx(move |s: &mut S, tx| s.open_project_guidance(&project, tx))
+                .build(k)
+                .key("chat-guidance")
+        });
     let head = row()
         .key("chat-header")
         .gap(2.0)
@@ -196,7 +209,12 @@ fn header<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
     let here = (!elsewhere(chat)).then(|| {
         // Desktop speaks first only in the Flock's own chat.
         let bell = chat.scope.is_none().then_some(bell);
-        [Some(fresh), bell, Some(earlier_menu::<S>(chat, k, layer))]
+        [
+            guidance,
+            Some(fresh),
+            bell,
+            Some(earlier_menu::<S>(chat, k, layer)),
+        ]
     });
     head.children(here.into_iter().flatten().flatten())
         .children(pops)

@@ -1,8 +1,9 @@
 //! What the chat needs of the app it sits in: its own state, and the Desktop core to call.
 
 use crate::chat::Chat;
-use collie_desktop_protocol::generated::About;
+use collie_desktop_protocol::generated::{About, Scope};
 pub use collie_desktop_protocol::log;
+use rune::Tx;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -36,6 +37,8 @@ pub trait Host: Sized + 'static {
     fn open_about(&mut self, _about: &About) -> Option<String> {
         None
     }
+    /// The human asked for the guidance of the Project this chat is the Manager of.
+    fn open_project_guidance(&mut self, _project: &Scope, _tx: &mut Tx) {}
     /// The chat went to its own window (`out`) or came back beside the board.
     fn popped(&mut self, _out: bool) {}
 }
