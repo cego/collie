@@ -78,7 +78,11 @@ in that finding, or say there is no other.
 Every `blocker` and `major` says **where** and **why**: a `file` it is at, and a `detail`
 of one or two sentences saying what goes wrong and what it costs. A blocking finding
 without both is not actionable, and Collie will send it back rather than put it in front
-of the implementer. The file need not be one the change touched — an unchanged caller this
+of the implementer. Say where in the diff as you read it: `line` is the first line cited and
+`end` the last of a range, `side` is `old` for a line the change deletes and `new` for one it
+adds or keeps, and `quote` is the cited lines copied exactly. Collie records the head you
+reviewed, so the finding opens at those lines on that revision even after another push. The
+file need not be one the change touched — an unchanged caller this
 change breaks, or a file that should exist and does not, is exactly the kind of blocker
 worth raising; name the file it is about and say why the change puts it wrong.
 
@@ -223,6 +227,8 @@ The human is watching a rally, not a new list every time.
   them in `findings`. Public findings use ordinary words and cite the repository's own
   convention for concerns about test strength or comments. Classifying a finding as
   internal never withdraws it or clears it for approval.
+- A finding keeps its `file`, `line`, `end`, `side` and `quote` as its reviewer wrote
+  them: they are where it opens on the revision that reviewer read.
 - A finding that arrives with a `"rebuttal"` keeps it word for word. It answers a
   dispute the implementer has already made, and dropping it would end that argument
   without anyone deciding it.
@@ -234,7 +240,7 @@ The human is watching a rally, not a new list every time.
   it from the diff yourself. Otherwise `false`, with the finding that says why.
 
 Then write the Output JSON: `{"verdict": "clean" | "findings", "summary": "two
-sentences", "public_summary": "for the MR's audience", "findings": [{"file": "path", "line": 12, "severity": "blocker|major|minor",
+sentences", "public_summary": "for the MR's audience", "findings": [{"file": "path", "line": 12, "end": 14, "side": "new", "quote": "the lines cited", "severity": "blocker|major|minor",
 "title": "one line", "detail": "what goes wrong and what it costs", "rebuttal": "kept
 from the reviewer that wrote it", "internal": false}], "dropped": [{"file": "path", "severity": "minor",
 "title": "what one reviewer raised", "reason": "why it did not survive"}],

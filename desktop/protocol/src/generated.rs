@@ -1670,6 +1670,8 @@ pub struct Detail {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mrs: Option<Vec<DetailMr2>>,
     pub findings: Vec<Finding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed: Option<String>,
     pub verifications: Vec<Verification>,
     pub steering: Vec<SteeringItem>,
     pub evidence: Vec<EvidenceItem>,
@@ -2038,6 +2040,22 @@ pub struct Finding {
     pub file: Option<String>,
     pub line: Option<f64>,
     pub detail: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side: Option<Side>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Side {
+    #[serde(rename = "old")]
+    Old,
+    #[serde(rename = "new")]
+    New,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

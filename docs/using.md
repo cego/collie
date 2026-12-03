@@ -2156,7 +2156,12 @@ that file at the top of the tab and scrolls it into view. **Review** renders the
 `file:line` in a finding or anywhere in rendered markdown opens
 **Diff** at that line, or a read-only view of the file from the Run's checkout where no
 hunk shows it, scrolled into view; a finding with a file and no line scrolls that file's diff
-to the top and holds it highlighted in the tree, as a click on its row does. **Diff** is the Run's branch against its merge base — live while the Run
+to the top and holds it highlighted in the tree, as a click on its row does. A finding its
+reviewer placed on a merge request's revision instead opens that merge request's diff at the
+head the reviewer read, with its lines selected on the side they were recorded on (old for
+a deleted line), even after later pushes; Back returns to the finding. When that revision's
+patch is refused, or the file is not in it, the tab says where the finding was recorded
+(revision, file, side and lines) and shows its quote, and never shows the line as it is now. **Diff** is the Run's branch against its merge base — live while the Run
 works, final after — as a file tree beside each file's diff, unified or side by side. **Wrap long lines** wraps
 each open diff's long lines instead of scrolling them sideways, and **Expand all** and
 **Collapse all** open or close every file in the diff, big and binary ones included; a file

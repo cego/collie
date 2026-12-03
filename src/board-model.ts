@@ -692,6 +692,11 @@ export const ReviewFinding = Schema.Struct({
   file: Schema.NullOr(Schema.String),
   line: Schema.NullOr(Schema.Finite),
   detail: Schema.NullOr(Schema.String),
+  end: Schema.optionalKey(Schema.Finite),
+  side: Schema.optionalKey(Schema.Literals(["old", "new"])),
+  quote: Schema.optionalKey(Schema.String),
+  // WARNING: the head the review was recorded at; absent for a finding from before Collie stamped it.
+  head: Schema.optionalKey(Schema.String),
 });
 export type ReviewFinding = typeof ReviewFinding.Type;
 
@@ -994,6 +999,7 @@ export const RunDetail = Schema.Struct({
     ),
   ),
   findings: Schema.Array(ReviewFinding),
+  reviewed: Schema.optionalKey(Schema.String),
   verifications: Schema.Array(VerificationView),
   steering: Schema.Array(SteeringCard),
   evidence: Schema.Array(EvidenceFile),
