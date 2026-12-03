@@ -73,6 +73,17 @@ impl Answering {
     }
 }
 
+/// Where a question comes from: its Workflow and Run, the Machine it runs on, and the agent that
+/// asked when one did.
+pub fn source_of(question: &Question, machine: &str) -> String {
+    let asked = question
+        .agent
+        .as_ref()
+        .map(|agent| format!(" · asked by {agent}"))
+        .unwrap_or_default();
+    format!("{} · {} on {machine}{asked}", question.step, question.run)
+}
+
 /// A card's open questions; an older host lists none, so its question decision stands alone.
 pub fn open_questions(task: &Task) -> Vec<&Question> {
     match (&task.questions, &task.decision) {

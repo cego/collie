@@ -53,6 +53,9 @@ export const runWaits = Effect.fn("RunWaits.of")(function* (
       if (asked.shipping !== undefined) {
         question.shipping = asked.shipping;
       }
+      if (asked.agent !== undefined) {
+        question.agent = asked.agent;
+      }
       question.steer = Arr.some(agents, (agent) => agent.name === asked.steer)
         ? { agent: asked.steer ?? null, why: null }
         : { agent: null, why: NO_AGENT_TO_STEER };

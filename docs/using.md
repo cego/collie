@@ -1452,7 +1452,9 @@ Every Decision and action a card has is on Desktop's cards, and goes to the Mach
 the card is on. A question card shows the first two lines of the question and one button,
 **Answer…**, or **Answer 3 questions…** where the Task's Runs have three open. It opens a
 dialog that takes you through them one at a time: "Question 1 of 3" with the Workflow and
-Run that asks, the whole question in a body that scrolls, then its solutions in the order
+Run that asks, the Machine it runs on and the agent that asked, where an agent did. Two Runs
+asking a question of the same name are two entries, and each answer goes to its own Run.
+It shows the whole question in a body that scrolls, then its solutions in the order
 the host gives them, the recommended one marked **Recommended** and each with what it leads
 to, and **Hold the Run** where the host offers it. Nothing is picked for you: the arrow
 keys, Home and End move the choice, Space or a click picks, and **Submit answer** or
