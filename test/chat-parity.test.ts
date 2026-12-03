@@ -843,6 +843,7 @@ test("a Machine's Native chat and Desktop's Flock chat are given the same Standi
         userServers: {},
         ask: () => Promise.resolve({}),
         noticed: () => undefined,
+        focus: () => undefined,
         placement: () => undefined,
         standing: () => standingDirectionOf(flock),
       });

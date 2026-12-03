@@ -51,6 +51,7 @@ test("the loopback tools require their token, list the chat's tools and match a 
             { signal },
           ),
         noticed: () => undefined,
+        focus: () => undefined,
         placement: () => undefined,
       });
       const { url, token } = yield* endpoint.start;

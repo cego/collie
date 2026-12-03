@@ -13,9 +13,12 @@ board and resumes its Project chat. Desktop already groups the Runs for a piece 
 on one Task card. Selecting a Project narrows the set of Tasks on the board.
 [Board decision](0013-the-board-is-cards-of-tasks.md)
 
-The selected Project bounds what its chat can read and act on. This
-includes tools that reach files or a shell. Every request carries the scope in which
-it was sent, including when the operator switches Projects before a reply arrives.
+The selected Project focuses its chat; it does not bound it. A Project chat has the
+Flock chat's tools, files, shell and servers. Each turn starts with the Project's Tasks,
+and a request that names no scope is about them. Asked, it reads and acts anywhere in
+the Flock. A Project is its Tasks, across repositories and Machines, with no folder of
+its own. Every message keeps the scope it was sent in, so a reply that arrives after the
+operator switches Projects returns to its own conversation.
 The global Board remains one click away and reopens its own Flock chat.
 
 Operators can star a Project to move it to the top of the Projects section and archive

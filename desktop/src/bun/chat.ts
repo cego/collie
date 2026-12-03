@@ -36,10 +36,12 @@ import type { Staged } from "../shared/attachments";
 import { isString } from "../../../src/schema";
 import { describeAttachment, scaledCopy } from "./attachments";
 import { aboutNote, DESKTOP_SAID, harnessName } from "../shared/chat-view";
+import { scopeKey } from "../shared/chat-view";
 import type {
   About,
   Answers,
   ChatMessage,
+  ChatScope,
   Conversations,
   DesktopTurn,
   HeldConversation,
@@ -55,6 +57,7 @@ import {
   flockNewsText,
   heardNews,
   newsKey,
+  projectFocus,
   worthSpeaking,
 } from "./flock-tools";
 import type { FlockBatch, FlockChat } from "./flock-tools";
@@ -243,18 +246,27 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   readonly modelsChanged?: Stream.Stream<unknown>;
   readonly chatHarness: () => ChatHarnessSet;
   readonly setChatHarness: FlockChat["setChatHarness"];
+  // WARNING: absent is the Flock's own chat, kept where it always was.
+  readonly scope?: ChatScope;
+  readonly projectName?: () => string | undefined;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const scope = yield* Effect.scope;
   const random = yield* SecureRandom.SecureRandom;
-  yield* fs.makeDirectory(opts.dir, { recursive: true });
-  const file = (yield* Path.Path).join(opts.dir, "flock-chat.json");
+  const paths = yield* Path.Path;
+  const home =
+    opts.scope === undefined
+      ? opts.dir
+      : paths.join(opts.dir, "project-chats", opts.scope.installation, opts.scope.id);
+  yield* fs.makeDirectory(home, { recursive: true });
+  const file = paths.join(home, opts.scope === undefined ? "flock-chat.json" : "chat.json");
   const saved = yield* fs
     .readFileString(file)
     .pipe(Effect.flatMap(Schema.decodeUnknownEffect(SessionFile)), Effect.option);
   let said: string | undefined;
   let carried: ReadonlyArray<Staged> | undefined;
   let noticed: FlockBatch | undefined;
+  let focus: string | undefined;
   const asking = new Map<string, Deferred.Deferred<Answers>>();
   const questions = new Set<string>();
   const clicked = new Map<string, Answers>();
@@ -268,7 +280,9 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   let turning: Live | undefined;
   const flock: FlockChat = {
     machines: opts.machines,
-    conversation: opts.conversation,
+    conversation:
+      opts.scope === undefined ? opts.conversation : `${opts.conversation}/${scopeKey(opts.scope)}`,
+    ...(opts.scope !== undefined && { scope: opts.scope, projectName: opts.projectName }),
     actionsLog: yield* actionsLog(opts.dir),
     said: () => said,
     attachments: () => carried,
@@ -313,11 +327,12 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     );
   };
   const provided = opts.drivers({
-    dir: opts.dir,
+    dir: home,
     flock,
     run,
     ask,
     noticed: () => (noticed === undefined ? undefined : flockNewsText(noticed)),
+    focus: () => focus,
     placement: () => {
       const rule =
         Option.getOrUndefined(
@@ -464,6 +479,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
         said = undefined;
         carried = undefined;
         noticed = undefined;
+        focus = undefined;
         turning = undefined;
         questions.clear();
         clicked.clear();
@@ -486,6 +502,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     said = voice.said;
     carried = voice.files;
     noticed = voice.said === undefined ? undefined : voice.news;
+    focus = yield* projectFocus(flock);
     turning = running;
     yield* tell;
     yield* running.session.offer(content);
@@ -519,14 +536,18 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     );
   });
 
-  const waiting = heardNews(flock).pipe(
-    Effect.map(({ batch }) => batch),
-    Effect.provideContext(services),
-    Effect.orElseSucceed(() => flockBatch([])),
-  );
+  // WARNING: News is the whole Flock's, so a Project's chat neither hears it nor speaks first.
+  const waiting =
+    opts.scope === undefined
+      ? heardNews(flock).pipe(
+          Effect.map(({ batch }) => batch),
+          Effect.provideContext(services),
+          Effect.orElseSucceed(() => flockBatch([])),
+        )
+      : Effect.succeed(flockBatch([]));
 
   const speakFirst: Effect.Effect<void> = Effect.gen(function* () {
-    if (!opts.proactive() || resting) {
+    if (opts.scope !== undefined || !opts.proactive() || resting) {
       return;
     }
     const fresh = worthSpeaking(yield* waiting, spoken);

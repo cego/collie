@@ -20,6 +20,7 @@ import {
   About,
   Answers,
   ChatMessage,
+  ChatScope,
   Conversations,
   DesktopTurn,
   HeldConversation,
@@ -671,6 +672,8 @@ export const DesktopRpcs = RpcGroup.make(
       about: Schema.NullOr(About),
       now: Schema.optionalKey(Schema.Boolean),
       attachments: Schema.optionalKey(Schema.Array(Schema.String)),
+      // WARNING: captured as the message is sent; absent is the Flock's chat.
+      scope: Schema.optionalKey(ChatScope),
     },
     success: AguiEvent,
     stream: true,
@@ -705,20 +708,42 @@ export const DesktopRpcs = RpcGroup.make(
     error: ActionFailed,
   }),
   Rpc.make("answer", {
-    payload: { toolCallId: Schema.String, answers: Answers },
+    payload: { toolCallId: Schema.String, answers: Answers, scope: Schema.optionalKey(ChatScope) },
   }),
-  Rpc.make("transcript", { success: Schema.Array(ChatMessage) }),
-  Rpc.make("conversations", { success: Conversations }),
+  Rpc.make("transcript", {
+    payload: { scope: Schema.optionalKey(ChatScope) },
+    success: Schema.Array(ChatMessage),
+  }),
+  Rpc.make("conversations", {
+    payload: { scope: Schema.optionalKey(ChatScope) },
+    success: Conversations,
+  }),
   Rpc.make("reopen", {
-    payload: { conversation: Schema.NullOr(HeldConversation) },
+    payload: {
+      conversation: Schema.NullOr(HeldConversation),
+      scope: Schema.optionalKey(ChatScope),
+    },
+    error: ActionFailed,
+  }),
+  Rpc.make("draft", {
+    payload: { scope: Schema.optionalKey(ChatScope) },
+    success: Schema.String,
+  }),
+  Rpc.make("saveDraft", {
+    payload: { text: Schema.String, scope: Schema.optionalKey(ChatScope) },
     error: ActionFailed,
   }),
   Rpc.make("popOut"),
   Rpc.make("popIn"),
+  // WARNING: tells the scope whose conversation changed, "" for the Flock's.
   Rpc.make("conversationChanges", { success: Schema.String, stream: true }),
   Rpc.make("desktopTurns", { success: DesktopTurn, stream: true }),
   Rpc.make("settings", { success: DesktopSettings, stream: true }),
-  Rpc.make("chatChoices", { success: ChatChoices, stream: true }),
+  Rpc.make("chatChoices", {
+    payload: { scope: Schema.optionalKey(ChatScope) },
+    success: ChatChoices,
+    stream: true,
+  }),
   Rpc.make("drawn", { success: Drawn, stream: true }),
   Rpc.make("setSettings", {
     payload: DesktopSettingsChange,

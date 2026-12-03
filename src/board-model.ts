@@ -12,7 +12,8 @@ import * as Str from "effect/String";
 import { flow, pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
-import { Effect, Option, Schema, SchemaGetter } from "effect";
+import { Effect, Option, Result, Schema, SchemaGetter } from "effect";
+import * as Base64Url from "effect/encoding/Base64Url";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import { IntentSeedSchema } from "./intent-model";
@@ -1325,6 +1326,15 @@ export const Declaration = Schema.Struct({
   stamp: Schema.optionalKey(Schema.String),
 });
 export type Declaration = typeof Declaration.Type;
+
+// WARNING: a chat channel's conversations share it, so each request names its conversation; header values must be short ASCII, so it goes base64url and the words stay in `declare`.
+export const VOICE_HEADER = "collie-voice";
+const VOICE_HEADER_BOUND = 1024;
+export const voiceHeader = (conversation: string) => Base64Url.encode(conversation);
+export const conversationIn = (header: string) =>
+  header.length > VOICE_HEADER_BOUND
+    ? Option.none<string>()
+    : Result.getSuccess(Base64Url.decodeString(header));
 
 export const Significance = Schema.Literals(["routine", "try-it", "decision", "consequential"]);
 export type Significance = typeof Significance.Type;

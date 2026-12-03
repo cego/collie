@@ -255,6 +255,7 @@ export const sessionOptions = <Server>(opts: {
   readonly userServers: UserMcpServers;
   readonly ask: (toolUseID: string, signal: AbortSignal) => Promise<Answers | null>;
   readonly noticed: () => string | undefined;
+  readonly focus: () => string | undefined;
   readonly placement: () => Placement | undefined;
   readonly standing: () => StandingDirection | undefined;
 }) => {
@@ -328,6 +329,7 @@ export const sessionOptions = <Server>(opts: {
               const placement = opts.placement();
               const context = Arr.filter(
                 [
+                  opts.focus(),
                   placement === undefined ? undefined : placementContext(placement),
                   standingDirectionContext(opts.standing()),
                   noticed === undefined ? undefined : noticedContext(noticed),

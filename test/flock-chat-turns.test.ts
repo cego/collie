@@ -25,6 +25,7 @@ import { PROTOCOL } from "../src/board-model";
 import type { Declaration, Significance } from "../src/board-model";
 import { stageAttachment } from "../desktop/src/bun/attachments";
 import { openFlockChat } from "../desktop/src/bun/chat";
+import { openDrafts } from "../desktop/src/bun/drafts";
 import { claudeDriver } from "../desktop/src/bun/claude-driver";
 import type { ClaudeCode } from "../desktop/src/bun/claude-driver";
 import type { AguiEvent } from "../desktop/src/shared/agui";
@@ -44,6 +45,7 @@ import { listing } from "../desktop/src/shared/attachments";
 import { aboutNote, DESKTOP_SAID } from "../desktop/src/shared/chat-view";
 import type { ChatMessage } from "../desktop/src/shared/chat-view";
 import { isString } from "../src/schema";
+import { task } from "./support/task";
 
 type Item = (typeof NewsBatch.Type)["items"][number];
 
@@ -1494,3 +1496,191 @@ test("a harness changed while the first message waits for its list applies to th
       }),
   );
 });
+
+const PAYMENTS = { installation: "inst-a", id: "project-1" };
+
+const scopedPair = <A, E>(
+  claude: ClaudeCode<string>,
+  body: (chats: {
+    readonly flock: Effect.Success<ReturnType<typeof openFlockChat>>;
+    readonly payments: Effect.Success<ReturnType<typeof openFlockChat>>;
+    readonly dir: string;
+  }) => Effect.Effect<
+    A,
+    E,
+    SecureRandom.SecureRandom | FileSystem.FileSystem | Path.Path | Scope.Scope
+  >,
+  saved?: string,
+) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "flock-chat-scopes-" });
+      if (saved !== undefined) {
+        yield* fs.writeFileString(`${dir}/flock-chat.json`, saved);
+      }
+      const settings: DesktopSettings = { proactive: false };
+      const board = machine([], []);
+      const options = {
+        drivers: (context: DriverContext) => ({ claude: claudeDriver(claude, context) }),
+        dir,
+        conversation: "flock@mk-pc",
+        machines: () => [
+          {
+            ...board,
+            installation: "inst-a",
+            board: {
+              _tag: "Live" as const,
+              herds: [{ id: "h1" }],
+              tasks: [
+                task({
+                  id: "t-1",
+                  run: "r-1",
+                  runs: ["r-1"],
+                  name: "Fix refunds",
+                  projectId: PAYMENTS,
+                }),
+                task({ id: "t-2", run: "r-2", runs: ["r-2"], name: "Tune CI" }),
+              ],
+              protocol: PROTOCOL,
+              files: false,
+            },
+          },
+        ],
+        proactive: () => false,
+        machineRule: () => undefined,
+        setMachineRule: () => Effect.void,
+        standingDirection: () => undefined,
+        setStandingDirection: () => Effect.succeed(null),
+        inSync: () => Effect.succeed(""),
+        choice: () => opensOn(settings, NO_FLOCK_SETTINGS, Effect.succeed({})),
+        offered: (harness: string) =>
+          offerOf(harness, settings, NO_FLOCK_SETTINGS, Effect.succeed({})),
+        retold: Stream.empty,
+        chatHarness: () => ({
+          harness: settings.chatHarness ?? "claude",
+          model: undefined,
+          effort: undefined,
+        }),
+        setChatHarness: () => Effect.succeed(null),
+      };
+      const flock = yield* openFlockChat(options);
+      const payments = yield* openFlockChat({
+        ...options,
+        scope: PAYMENTS,
+        projectName: () => "Payments",
+      });
+      return yield* body({ flock, payments, dir });
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  );
+
+test("a Project's conversation is its own file, session and question, with the Flock's reach and its Project in focus", () => {
+  const seen: Seen = {
+    prompts: [],
+    contents: [],
+    context: [],
+    refusals: [],
+    interrupts: [],
+    sessions: [],
+    servers: [],
+    efforts: [],
+    transcripts: new Map([["flock-old", []]]),
+  };
+  const asking = Deferred.makeUnsafe<void>();
+  const base = scripted(seen, answered);
+  const opened: Array<{ readonly cwd: string; readonly tools: ReadonlyArray<string> }> = [];
+  const claude: ClaudeCode<string> = {
+    ...base,
+    query: (params) => {
+      const project = pipe_(params.options.cwd, Str.includes("project-chats"));
+      opened.push({ cwd: params.options.cwd, tools: params.options.tools });
+      const session = base.query(params);
+      if (!project) {
+        return session;
+      }
+      // WARNING: the Payments turn asks, and waits for its click, while the Flock's goes on.
+      const answers = params.options.canUseTool(
+        "AskUserQuestion",
+        { questions: [] },
+        { signal: new AbortController().signal, toolUseID: "toolu_payments" },
+      );
+      return Object.assign(
+        Stream.toAsyncIterable(
+          Stream.fromEffect(
+            Effect.promise(() => answers).pipe(
+              Effect.tap(() => Deferred.succeed(asking, undefined)),
+            ),
+          ).pipe(Stream.flatMap(() => Stream.fromAsyncIterable(session, String))),
+        ),
+        { interrupt: session.interrupt, close: session.close },
+      );
+    },
+  };
+  return scopedPair(
+    claude,
+    ({ flock, payments, dir }) =>
+      Effect.gen(function* () {
+        const waiting = yield* Stream.runCollect(payments.send("refunds?", null, false)).pipe(
+          Effect.forkScoped,
+        );
+        yield* Stream.runDrain(flock.send("anything new?", null, false));
+        // WARNING: a click in the Flock's chat is not an answer to the Project's question.
+        yield* flock.answer("toolu_payments", { "Which one?": "the Flock's" });
+        expect(Deferred.isDoneUnsafe(asking)).toBe(false);
+        yield* payments.answer("toolu_payments", { "Which one?": "Payments" });
+        yield* Fiber.join(waiting);
+        expect(opened).toHaveLength(2);
+        expect(opened[0]!.tools).toEqual(opened[1]!.tools);
+        expect(opened[0]!.tools).toContain("Bash");
+        expect(seen.servers[0]).toEqual(seen.servers[1]);
+        expect(opened).toContainEqual(
+          expect.objectContaining({ cwd: `${dir}/project-chats/inst-a/project-1` }),
+        );
+        const focused = Arr.filter(seen.context, (context) =>
+          pipe_(context, Str.includes('Project "Payments"')),
+        );
+        expect(focused).toHaveLength(1);
+        expect(focused[0]).toContain("vm-mk:r-1");
+        expect(focused[0]).not.toContain("vm-mk:r-2");
+        const words = (messages: ReadonlyArray<ChatMessage>) =>
+          Arr.flatMap(messages, ({ parts }) =>
+            Arr.flatMap(parts, (part) => (part.type === "text" ? [part.content] : [])),
+          );
+        expect(words(yield* flock.transcript)).toEqual(["anything new?"]);
+        expect(seen.sessions).toContainEqual({ model: "opus", resume: "flock-old" });
+        expect(words(yield* payments.transcript)).toEqual(["refunds?"]);
+        const fs = yield* FileSystem.FileSystem;
+        const flockFile = yield* Schema.decodeEffect(SESSION_FILE)(
+          yield* fs.readFileString(`${dir}/flock-chat.json`),
+        );
+        expect(flockFile.session).toBe("flock-old");
+        const projectFile = yield* Schema.decodeEffect(SESSION_FILE)(
+          yield* fs.readFileString(`${dir}/project-chats/inst-a/project-1/chat.json`),
+        );
+        expect(projectFile.session).not.toBe("flock-old");
+      }),
+    '{"session":"flock-old","harness":"claude"}',
+  );
+});
+
+test("each scope's draft, the Flock's included, is kept by Desktop's core through a restart", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "flock-chat-drafts-" });
+      const payments = { installation: "inst-a", id: "payments" };
+      const before = yield* openDrafts(dir);
+      yield* before.save(undefined, "what needs me?");
+      yield* before.save(payments, "refunds");
+      yield* before.save(payments, "refunds and chargebacks");
+      yield* before.save({ installation: "inst-a", id: "ci" }, "gone");
+      yield* before.save({ installation: "inst-a", id: "ci" }, "");
+
+      const after = yield* openDrafts(dir);
+      expect([
+        yield* after.draft(undefined),
+        yield* after.draft(payments),
+        yield* after.draft({ installation: "inst-a", id: "ci" }),
+      ]).toEqual(["what needs me?", "refunds and chargebacks", ""]);
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));
