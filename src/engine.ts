@@ -4941,20 +4941,18 @@ export const hostLayer: (options: {
           }
           const ownRemote = Arr.join(Str.split(here.project, "/").slice(1), "/");
           for (const { checkout, canonical, repository, names } of inventory.checkouts) {
-            if (
-              !(
-                pipe(text, Str.includes(checkout)) ||
-                pipe(expanded, Str.includes(canonical)) ||
-                Arr.some(
-                  names,
-                  (name) =>
-                    (name.project !== here.project &&
-                      (pipe(text, Str.includes(name.project)) ||
-                        pipe(text, Str.includes(pipe(name.project, Str.replace("/", ":")))))) ||
-                    (name.path !== ownRemote && pipe(text, Str.includes(name.path))),
-                )
+            if (!(
+              pipe(text, Str.includes(checkout)) ||
+              pipe(expanded, Str.includes(canonical)) ||
+              Arr.some(
+                names,
+                (name) =>
+                  (name.project !== here.project &&
+                    (pipe(text, Str.includes(name.project)) ||
+                      pipe(text, Str.includes(pipe(name.project, Str.replace("/", ":")))))) ||
+                  (name.path !== ownRemote && pipe(text, Str.includes(name.path))),
               )
-            ) {
+            )) {
               continue;
             }
             if (!repository) {

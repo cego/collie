@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import * as Option from "effect/Option";
-import { Data, Schema } from "effect";
+import { Data, Result, Schema } from "effect";
 import * as Yaml from "effect/encoding/Yaml";
 import { stringifyJson } from "./json";
 
@@ -33,18 +33,18 @@ export function isYamlMap(value: YamlValue | undefined): value is YamlMap {
   return value !== undefined && value !== null && !Arr.isArray(value) && isStringMap(value);
 }
 
-const KEY = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_][A-Za-z0-9_./-]*)\s*:(?:[ \t]+(.*))?$/;
+const KEY = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_][A-Za-z0-9_./-]*)[ \t]*:([ \t].*)?\r?$/;
+const PROPERTIES = /^(?:[ \t]+[!&][^ \t]+)+/;
+const INLINE_COMMENT =
+  /^(?:[ \t]*(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?![ \t"'#]).*?))?([ \t]+#.*)$/;
 
-// WARNING: .inf and .nan read as null and 1_000 as 1000: not YAML 1.2 conformant.
 export function parseYaml(src: string) {
-  let parsed: YamlValue;
-  try {
-    // WARNING: the parser yields nulls, booleans, numbers and strings in maps and sequences, which is exactly YamlValue.
-    parsed = Yaml.parse(src) as YamlValue;
-  } catch (cause) {
-    throw new YamlError({ message: cause instanceof Error ? cause.message : String(cause) });
-  }
-  return parsed;
+  const parsed = Result.getOrThrowWith(
+    Yaml.parse(src),
+    (error) => new YamlError({ message: error.message }),
+  );
+  // WARNING: The parser produces only these scalars, arrays and string-keyed maps.
+  return parsed as YamlValue;
 }
 
 const BARE = /^[A-Za-z0-9_](?:[A-Za-z0-9_./ -]*[A-Za-z0-9_./-])?$/;
@@ -64,12 +64,16 @@ function unquote(raw: string) {
   return raw;
 }
 
+const carriageReturn = (line: string) => (pipe(line, Str.endsWith("\r")) ? "\r" : "");
+
 // WARNING: FENCE must end the block where parseDocument does, or a --- in a block scalar hides a key.
 export function setFrontmatterKey(text: string, key: string, value: string) {
   const lines = Str.split(text, "\n");
+  const first = lines[0] ?? "";
+  const cr = carriageReturn(first);
   const written = `${key}: ${yamlScalar(value)}`;
-  if (!FENCE.test(withoutBom(lines[0] ?? ""))) {
-    return `---\n${written}\n---\n\n${text}`;
+  if (!FENCE.test(withoutBom(first))) {
+    return Arr.join(["---", written, "---", "", text], cr + "\n");
   }
   const close = Option.getOrElse(
     Arr.findFirstIndex(lines, (line, i) => i > 0 && FENCE.test(line)),
@@ -81,9 +85,12 @@ export function setFrontmatterKey(text: string, key: string, value: string) {
     () => -1,
   );
   if (at < 0) {
-    lines.splice(1, 0, written);
+    lines.splice(1, 0, written + cr);
   } else {
-    lines[at] = written;
+    const current = lines[at]!;
+    const scalar = pipe(KEY.exec(current)?.[2] ?? "", Str.replace(PROPERTIES, ""));
+    const comment = INLINE_COMMENT.exec(scalar)?.[1] ?? "";
+    lines[at] = written + comment + carriageReturn(current);
   }
   return Arr.join(lines, "\n");
 }
