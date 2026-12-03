@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3]
+        n: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -68,30 +68,12 @@ jobs:
           COLLIE_TEAMID: ${{ secrets.ELECTROBUN_TEAMID }}
           COLLIE_APPLEAPIKEY: ${{ secrets.ELECTROBUN_APPLEAPIKEY }}
           COLLIE_APPLEAPIISSUER: ${{ secrets.ELECTROBUN_APPLEAPIISSUER }}
-      - name: diag after-bundle
-        if: always()
-        run: |
-          df -h /System/Volumes/Data; du -sh desktop/target desktop/target/* ~/.cargo/registry .zig-cache "$RUNNER_TEMP"/* ~/Library/Caches/* "$HOME/Library/Application Support/mbx" ~/.rustup desktop/dist "$TMPDIR" 2>/dev/null | sort -h | tail -25
-      - name: hdiutil probe
+      - name: forensics
         if: always()
         run: |
           set +e
-          hdiutil info
-          app=desktop/dist/build/macos-arm64/collie-desktop.app
-          du -sh "$app"
-          for i in 1 2 3 4 5 6; do
-            hdiutil create -verbose -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/t.dmg" > "$RUNNER_TEMP/h.log" 2>&1; echo "plain $i exit $?"; grep -i "busy\|fail\|error\|space" "$RUNNER_TEMP/h.log" | head -5
-          done
-          rm -f "$RUNNER_TEMP/t.dmg"
-          for left in 600 300 150 60; do
-            rm -f "$RUNNER_TEMP/fill"
-            free=$(df -m /System/Volumes/Data | awk 'NR==2{print $4}')
-            dd if=/dev/zero of="$RUNNER_TEMP/fill" bs=1m count=$((free-left)) 2>/dev/null
-            df -h /System/Volumes/Data | tail -1
-            hdiutil create -verbose -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/t.dmg" > "$RUNNER_TEMP/h.log" 2>&1; echo "left ${left}MB exit $?"
-            grep -v "^\s*$" "$RUNNER_TEMP/h.log" | tail -40
-            rm -f "$RUNNER_TEMP/t.dmg"
-          done
-          rm -f "$RUNNER_TEMP/fill"
-          hdiutil info
-
+          df -h /System/Volumes/Data
+          ls -la desktop/dist/artifacts
+          log show --last 15m --style compact --predicate 'process == "diskarbitrationd" OR process == "diskimages-helper" OR process == "hdiutil" OR eventMessage CONTAINS[c] "dissent"' > "$RUNNER_TEMP/da.log" 2>&1
+          wc -l "$RUNNER_TEMP/da.log"
+          grep -i -E 'dissent|busy|unmount|eject|space|error|fail' "$RUNNER_TEMP/da.log" | tail -150
