@@ -151,6 +151,7 @@ test("an act shown on a Step already finished is not stale, though the record mo
         const handoffs = `${runDir(world.state, finished.runId)}/handoffs`;
         yield* fs.makeDirectory(handoffs, { recursive: true }).pipe(Effect.orDie);
         yield* fs.writeFileString(`${handoffs}/note.md`, "a note\n").pipe(Effect.orDie);
+        yield* tellHost(world.state, [`${handoffs}/note.md`]);
         yield* until(
           () => recordOf(world, finished.runId),
           (record) => record!.revision!.seq > shown.seq,
