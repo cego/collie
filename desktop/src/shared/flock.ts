@@ -36,6 +36,7 @@ import { ProjectRef } from "../../../src/project";
 import { keepOwn, OwnReading } from "./machine-own";
 import {
   BoardMessage,
+  CardDetail,
   CleanupReport,
   Herd,
   OfferView,
@@ -429,6 +430,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("offers", {
     payload: { installation: Schema.String, runId: Schema.String },
     success: Schema.Array(OfferView),
+    error: ActionFailed,
+  }),
+  Rpc.make("cardDetail", {
+    payload: { installation: Schema.String, task: Schema.String },
+    success: Schema.NullOr(CardDetail),
     error: ActionFailed,
   }),
   Rpc.make("goToPane", {

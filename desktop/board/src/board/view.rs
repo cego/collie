@@ -960,9 +960,11 @@ fn card(
     } else {
         (c.surface_raised, c.border_weak)
     };
-    let latest_report = task.narratives.as_ref().and_then(|reports| reports.last());
+    let latest_report = crate::record::reports::CardReport::of(task);
     let narrative = crate::record::reports::concise(
-        latest_report.map_or(task.sentence.as_str(), |report| report.summary.as_str()),
+        latest_report
+            .as_ref()
+            .map_or(task.sentence.as_str(), |report| report.summary.as_str()),
     );
     let watched = id.to_string();
     let mut card = col()
@@ -1148,8 +1150,13 @@ fn card(
                 .w_full(),
         );
     }
-    if let Some(report) = latest_report {
-        card = card.child(crate::record::reports::report(report, k));
+    if let Some(report) = &latest_report {
+        card = card.child(crate::record::reports::report(
+            report,
+            p.installation,
+            &task.id,
+            k,
+        ));
     }
     if !recovery.history.is_empty() {
         let count = task.recovery.as_ref().map_or(0, Vec::len);
@@ -1164,19 +1171,18 @@ fn card(
         );
     }
     if (latest_report.is_some() || !recovery.history.is_empty())
-        && latest_report.is_none_or(|report| {
+        && latest_report.as_ref().is_none_or(|report| {
             report.state != collie_desktop_protocol::generated::NarrativeState::Ready
         })
     {
-        let retry_installation = latest_report
-            .and_then(|report| report.origin.as_ref())
-            .map_or_else(
-                || p.installation.to_string(),
-                |origin| origin.installation.clone(),
-            );
-        let retry_run = latest_report
-            .and_then(|report| report.origin.as_ref())
-            .map_or_else(|| task.run.clone(), |origin| origin.run.clone());
+        let retries = latest_report
+            .as_ref()
+            .and_then(|report| report.retries.clone());
+        let retry_installation = retries.as_ref().map_or_else(
+            || p.installation.to_string(),
+            |(installation, _)| installation.clone(),
+        );
+        let retry_run = retries.map_or_else(|| task.run.clone(), |(_, run)| run);
         let installation = retry_installation.clone();
         let run = retry_run.clone();
         card = card.child(

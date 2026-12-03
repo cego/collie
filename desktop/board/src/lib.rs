@@ -37,6 +37,8 @@ pub struct App {
     pub terminal: Option<Tab>,
     /// Counts the terminals opened, so a closed one's late frames are dropped.
     pub opened: u64,
+    /// Counts Open report presses, so only the latest one's read opens its report.
+    pub report_presses: u64,
     pub go_to: Option<GoTo>,
     pub chat: Chat,
     pub nav: shell::Nav,

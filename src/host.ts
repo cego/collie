@@ -151,7 +151,8 @@ import {
   propagate as propagateIntent,
 } from "./intent";
 import { ChangedIntent } from "./intent-model";
-import { donePasses, markersOf, runningCheck, followLog } from "./checks";
+import { donePasses, lastLinesOf, markersOf, runningCheck, followLog } from "./checks";
+import { detailOf, faceOf, fullOf } from "./card-face";
 import { startCheckout } from "./agent-start";
 import { configuredAgents } from "./agents";
 import { Collecting } from "./collecting";
@@ -233,6 +234,7 @@ import {
   Seen,
   FrontDoorRpcs,
   IdentityRpc,
+  OFFERED,
   HostRefused,
   StaleAct,
   NewsBatch,
@@ -676,8 +678,9 @@ export const HostRpcs = RpcGroup.make(
 
 // WARNING: A client of another build uses FrontDoorRpcs alone.
 const BOARD_OUTBOX_BYTES = 4 * 1024 * 1024;
-const ServedFrontDoorRpcs = FrontDoorRpcs.omit("board").add(
+const ServedFrontDoorRpcs = FrontDoorRpcs.omit("board", "faces").add(
   Rpc.make("board", { success: Wired, stream: true }),
+  Rpc.make("faces", { success: Wired, stream: true }),
 );
 const ServedHostRpcs = HostRpcs.omit("runPage", "shown").add(
   Rpc.make("runPage", { payload: RunPageAsked, success: Wired }),
@@ -1066,6 +1069,7 @@ const handlers = (
             ...development,
             protocol: PROTOCOL,
             installation,
+            faces: true,
           }),
         load: ({ entry }) =>
           registry.load(entry).pipe(
@@ -2033,6 +2037,7 @@ class SharedBoard extends Context.Service<
       };
     }>;
     readonly noted: () => number;
+    readonly latest: Effect.Effect<{ readonly views: ReadonlyArray<TaskView> }>;
     readonly listed: Effect.Success<ReturnType<typeof hostBoard>>["sweepers"];
     readonly projectsOf: Effect.Success<ReturnType<typeof hostBoard>>["projectsOf"];
   }
@@ -2100,7 +2105,7 @@ export const sharedBoardLayer = (dir: string) =>
         runs: board.runs,
         views: () => Effect.map(latest, (built) => built.views),
       });
-      return { ...board, changed, writes, boards, built, noted, listed };
+      return { ...board, changed, writes, boards, built, noted, listed, latest };
     }),
   );
 
@@ -2458,43 +2463,57 @@ export const frontDoorHandlers = (
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
       const first = projected();
-      const published = yield* publishBoard({
-        head: liveHerds(herdr, env).pipe(
-          Effect.map((sessions) => ({
-            installation,
-            build: BUILD,
-            ...development,
-            protocol: PROTOCOL,
-            files: true,
-            artefacts: true,
-            herds: Arr.flatMap(sessions, ({ herd }) => (herd === null ? [] : [{ id: herd }])),
-          })),
-          Effect.provideContext(bun),
-          Effect.orDie,
-        ),
-        boards: Stream.concat(
-          first === null
-            ? Stream.empty
-            : Stream.fromEffect(
-                projectsOf(first).pipe(
-                  Effect.provideContext(bun),
-                  Effect.orDie,
-                  // WARNING: the projection is served to every reader until the first build, as covering what it has seen.
-                  Effect.map((projects) => ({
-                    covers: Number.POSITIVE_INFINITY,
-                    board: { tasks: first, projects },
-                  })),
-                ),
+      const head = liveHerds(herdr, env).pipe(
+        Effect.map((sessions) => ({
+          installation,
+          build: BUILD,
+          ...development,
+          protocol: PROTOCOL,
+          files: true,
+          artefacts: true,
+          herds: Arr.flatMap(sessions, ({ herd }) => (herd === null ? [] : [{ id: herd }])),
+        })),
+        Effect.provideContext(bun),
+        Effect.orDie,
+      );
+      const boards = Stream.concat(
+        first === null
+          ? Stream.empty
+          : Stream.fromEffect(
+              projectsOf(first).pipe(
+                Effect.provideContext(bun),
+                Effect.orDie,
+                // WARNING: the projection is served to every reader until the first build, as covering what it has seen.
+                Effect.map((projects) => ({
+                  covers: Number.POSITIVE_INFINITY,
+                  board: { tasks: first, projects },
+                })),
               ),
-          shared.built.pipe(
-            Stream.map(({ covers, board }) => ({
-              covers,
-              board: { tasks: board.views, projects: board.projects },
-            })),
-          ),
+            ),
+        shared.built.pipe(
+          Stream.map(({ covers, board }) => ({
+            covers,
+            board: { tasks: board.views, projects: board.projects },
+          })),
         ),
+      );
+      const published = yield* publishBoard({
+        head,
+        boards,
         noted: shared.noted,
         bound: BOARD_OUTBOX_BYTES,
+        prepare: (board) =>
+          Effect.map(
+            Effect.forEach(board.tasks, (view) => fullOf(view, lastLinesOf)),
+            (tasks) => ({ ...board, tasks }),
+          ),
+      });
+      const faces = yield* publishBoard({
+        head,
+        boards,
+        noted: shared.noted,
+        bound: BOARD_OUTBOX_BYTES,
+        prepare: (board) => Effect.succeed({ ...board, tasks: Arr.map(board.tasks, faceOf) }),
       });
       const usage = yield* Usage;
       const harnesses = yield* HarnessCatalogues;
@@ -4970,6 +4989,21 @@ export const frontDoorHandlers = (
         toasts: () => Stream.fromPubSub(toasted),
         wrote: ({ paths }) => told(paths).pipe(Effect.provideContext(bun)),
         board: () => published.subscribe,
+        faces: () => faces.subscribe,
+        capabilities: () => Effect.succeed(OFFERED),
+        cardDetail: ({ task, held }) =>
+          Effect.gen(function* () {
+            const view = Option.getOrUndefined(
+              Arr.findFirst((yield* shared.latest).views, (one) => one.id === task),
+            );
+            if (view === undefined) {
+              return null;
+            }
+            const detail = yield* detailOf(view, lastLinesOf);
+            return detail.revision === held
+              ? { _tag: "Unchanged" as const, revision: detail.revision }
+              : detail;
+          }),
       });
     }).pipe(Effect.map(timingFirstValues), Effect.flatMap(healerBound(declared, dir))),
   );
@@ -5404,6 +5438,7 @@ const own = (
         ...development,
         protocol: PROTOCOL,
         installation,
+        faces: true,
       },
       model,
       costs: costsPath(),

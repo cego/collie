@@ -51,7 +51,7 @@ import type { CheckCommand, Verification } from "./verify";
 import { approvedFor, approvedIn } from "./verify-spec";
 import { readIntent } from "./intent";
 import { findingsIn, isBlocking, openFindingsIn } from "./output";
-import { marksCheck, markersOf, runningCheck } from "./checks";
+import { checkFace, marksCheck, markersOf } from "./checks";
 import { runningChecks } from "./check-processes";
 import { waitLine } from "./memory-wait";
 import { runWaits } from "./run-waits";
@@ -1281,9 +1281,6 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const machine = opts.env.machine ?? machineName();
   const all = newestFirst(opts.runs ?? (yield* listRuns(opts.env, { _tag: "live" })));
   const tasks = new Map(Arr.map(opts.tasks ?? (yield* listTasks), (task) => [task.id, task]));
-  const archive = yield* CardRows.use((rows) => rows.archive);
-  const archived = (id: string) =>
-    opts.only === undefined && opts.includeHistory !== true && archive.get(id)?.archived != null;
   const registered = opts.registered ?? (yield* everyRegistered);
   const proposals = opts.proposals ?? (yield* everyProposal);
   const mrStates = opts.mrStates ?? (yield* readMrStates(stateDir));
@@ -1338,6 +1335,10 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     const key = run.task ?? run.id;
     groups.set(key, [...(groups.get(key) ?? []), run]);
   }
+
+  const archive = yield* CardRows.use((rows) => rows.archiveOf([...groups.keys()]));
+  const archived = (id: string) =>
+    opts.only === undefined && opts.includeHistory !== true && archive.get(id)?.archived != null;
 
   const cardOf = new Map<string, string>();
   const grouped = Arr.map([...groups], ([id, runs]) => {
@@ -1672,7 +1673,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           Arr.some(working, (run) => run.id === agent.run);
         const at = Math.max(...Arr.map(working, (run) => touched.get(run.id) ?? 0));
         const checkOf = markers.has(leader.id) ? leader : (checking[0] ?? leader);
-        const check = yield* runningCheck(checkOf, all, markers, now);
+        const check = yield* checkFace(checkOf, all, markers, now);
         const heldMessages =
           check === null
             ? 0
@@ -1856,7 +1857,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                     one.id,
                     one.mr,
                     one.owner,
-                    yield* runningCheck(one.owner, all, markers, now),
+                    yield* checkFace(one.owner, all, markers, now),
                     one.settlement.by === null && (one.state === null || one.state === "open"),
                   )),
                 };
@@ -1981,10 +1982,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         }
         const checksOf = new Map<string, RunningCheck | null>();
         for (const run of runs) {
-          checksOf.set(
-            run.id,
-            run === checkOf ? check : yield* runningCheck(run, all, markers, now),
-          );
+          checksOf.set(run.id, run === checkOf ? check : yield* checkFace(run, all, markers, now));
         }
         const flow = yield* taskFlowFor(
           opts.env,

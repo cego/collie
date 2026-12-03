@@ -2620,6 +2620,7 @@ const artefactResult = (read: {
                 runId,
                 (client, runId) =>
                   withArtefacts(
+                    client.capabilities(),
                     client.board(),
                     Effect.gen(function* () {
                       const sent =
@@ -2672,6 +2673,7 @@ const artefactResult = (read: {
                 runId,
                 (client, runId) =>
                   withArtefacts(
+                    client.capabilities(),
                     client.board(),
                     client.artefactSeen({
                       runId,
@@ -2703,6 +2705,7 @@ const artefactResult = (read: {
             runId,
             (client, runId) =>
               withArtefacts(
+                client.capabilities(),
                 client.board(),
                 client.artefactRead({
                   runId,
@@ -2729,6 +2732,7 @@ const artefactResult = (read: {
           runId,
           (client, runId) =>
             withArtefacts(
+              client.capabilities(),
               client.board(),
               client.artefacts({ runId, refresh: read.op === "refresh" }),
             ),
