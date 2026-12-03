@@ -492,6 +492,8 @@ export const renovation = (landing: Landing = shippedLanding) =>
           const url = named === null ? null : mrUrlOf(named);
           const batch =
             url !== null &&
+            URL.canParse(url) &&
+            new URL(url).href === url &&
             readMrRef(url) !== null &&
             mrId(said) !== null &&
             mrId(url) === mrId(said)

@@ -15049,6 +15049,7 @@ for (const named of [
   "gitlab.example.com/group/app!99",
   "github.com/owner/repo#99",
   "mr:github.com/owner#99",
+  "mr:github.com/owner/..#99",
 ]) {
   scenario(
     `a blocked stage of a batch that named "${named}" as its merge request fails naming the blocker, asking nothing`,
