@@ -377,7 +377,14 @@ export const packageInstaller = (out: string, os: Os, arch: string) =>
         "-format",
         "UDZO",
         `${out}/artifacts/${os}-${arch}-collie-desktop.dmg`,
-      ]);
+      ]).pipe(
+        // WARNING: hdiutil(1) EBUSY: ejecting its temporary image fails while another process holds the device open.
+        Effect.retry({
+          times: 4,
+          schedule: Schedule.exponential("1 second"),
+          while: (error) => Str.includes("Resource busy")(error.message),
+        }),
+      );
     } else {
       yield* fs.copyFile(`${ROOT}desktop/scripts/install-linux.sh`, `${build}/installer`);
       yield* fs.chmod(`${build}/installer`, 0o755);
