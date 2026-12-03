@@ -25,10 +25,17 @@ import type { WatchEvent, WatchSource } from "./watch-journal";
 const isMrTarget = (target: string | null): target is string =>
   target !== null && parseMrTarget(target) !== null;
 
-export function mrOf(run: RunFacts) {
+// WARNING: what a Run opened comes first, so its own merge request leads wherever one is picked.
+export function mrsOfRun(run: RunFacts) {
   const target = diffTargetOf(run.settled)?.value ?? null;
-  const returned: string | null = run.mr ?? (isMrTarget(target) ? target : null);
-  return returned;
+  return Arr.dedupe([
+    ...(run.mr === null ? [] : [run.mr]),
+    ...(isMrTarget(target) ? [target] : []),
+  ]);
+}
+
+export function mrOf(run: RunFacts) {
+  return mrsOfRun(run)[0] ?? null;
 }
 
 export { MERGE_POLL_MS } from "./shipping";

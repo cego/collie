@@ -6,7 +6,6 @@ import { taskMrs } from "./board";
 import type { PluginEnv } from "./env";
 import { launchesOf } from "./launches";
 import type { Launched } from "./launches";
-import { mrOf } from "./merges";
 import { runViews } from "./lifecycle";
 import { FINDINGS_FILE, REVIEW_FILE } from "./output";
 import { factsOfView, newestFirst } from "./runs";
@@ -133,12 +132,18 @@ export const taskChangesOf = Effect.fn("TaskChanges.of")(function* (
     installation,
     run: run.id,
     workflow: run.workflow,
-    relation: run.mr === null ? ("targeted" as const) : ("opened" as const),
+    relation: said === run.mr ? ("opened" as const) : ("targeted" as const),
     said,
   });
-  const changeOf = new Map(
-    Arr.flatMap(entries, (one) => Arr.map(one.runs, (run) => [run.id, one.id] as const)),
-  );
+  // WARNING: a reviewer reads the diff its Run targets, so a report belongs to the targeted change first.
+  const changeOf = new Map<string, string>();
+  for (const one of entries) {
+    for (const [at, run] of one.runs.entries()) {
+      if (one.said[at] !== run.mr || !changeOf.has(run.id)) {
+        changeOf.set(run.id, one.id);
+      }
+    }
+  }
   const launches = yield* launchesOf(Arr.map(runs, (run) => run.id));
   const reviews = yield* Effect.forEach(newestFirst(runs), (run) =>
     reportsOf(installation, run, launches.get(run.id) ?? [], changeOf.get(run.id) ?? null),
@@ -148,12 +153,49 @@ export const taskChangesOf = Effect.fn("TaskChanges.of")(function* (
       id: one.id,
       label: one.label,
       url: one.url,
-      runs: Arr.map(one.runs, (run) => qualified(run, mrOf(run) ?? one.target)),
+      runs: Arr.map(one.runs, (run, at) => qualified(run, one.said[at]!)),
     })),
     unresolved: Arr.map(unresolved, ({ run, mr }) => qualified(run, mr)),
     reviews: Arr.flatten(reviews),
   };
 });
+
+const reportLine = (one: TaskChangesRead["reviews"][number]) =>
+  `- ${one.workflow} ${one.run} ${one.source}${one.synthesis ? " (synthesis)" : ""}: ${
+    one.unavailable === null
+      ? `${one.verdict ?? "no verdict"}, ${one.findings} finding(s), ${one.open} open`
+      : `unreadable (${one.unavailable})`
+  }; ${one.revision === null ? "revision not recorded" : `at ${one.revision}`}; ${one.change ?? "no merge request"}`;
+
+export const taskChangesText = (task: string, read: TaskChangesRead | null) =>
+  read === null
+    ? `No Task "${task}" here.`
+    : Arr.join(
+        [
+          "Merge requests:",
+          ...(read.changes.length === 0 ? ["- (none recorded)"] : []),
+          ...Arr.flatMap(read.changes, (change) => [
+            `- ${change.id}${change.url === null ? "" : ` ${change.url}`}`,
+            ...Arr.map(
+              change.runs,
+              (one) => `  - ${one.workflow} ${one.run} ${one.relation} it (${one.said})`,
+            ),
+          ]),
+          ...Arr.map(
+            read.unresolved,
+            (one) => `- ${one.said} on ${one.workflow} ${one.run}: its repository is not recorded`,
+          ),
+          "",
+          "Reviews:",
+          ...(read.reviews.length === 0
+            ? ["- (none recorded)"]
+            : Arr.map(read.reviews, reportLine)),
+          ...(read.unreadable === null
+            ? []
+            : ["", `Some Runs could not be read: ${read.unreadable}`]),
+        ],
+        "\n",
+      );
 
 export const readTaskChanges = Effect.fn("TaskChanges.read")(function* (input: {
   readonly env: PluginEnv;

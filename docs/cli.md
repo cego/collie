@@ -669,6 +669,10 @@ that entry again and leaves the ones that landed where they are.
 `task follow --task <id>` keeps a Task in the Following filter of both the global board and
 its Project's board; `task unfollow` drops it. Following is the operator's interest, not a
 decision: a followed Task stays in whichever section its state puts it in.
+`task changes --task <id>` lists a Task's merge requests, each once with every Run that opened
+or targeted it (a Run that did both is listed under both), the Runs whose bare number names no
+repository, and each review report with the revision it recorded. It reads the Machine that
+owns the Task; agents and chat read the same through `collie_task_changes`.
 An agent reaches all of this through `collie_do`'s `project_create`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow` and
 `task_unfollow`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
@@ -1368,6 +1372,7 @@ through a generated extension; this is the third way in.
 | `collie_herd`         | Every run in the Herd, bounded, saying how many it left out, and each merge request of a card with several, with its state, readiness and wait                                                                                                                                                        |
 | `collie_run`          | One run: its goal, constraints, the Choice it waits on and how to answer it, its answers with who and when, its result, the Runs it started, its merge request and branch, plan, findings, disposition, last log lines, cards and open drift, and Ready to release for each merge request of its Task |
 | `collie_workspaces`   | The workspaces this session has (the Home marked as no checkout), the Tasks whose workspace is open, the Projects root, and each workflow with its Inputs                                                                                                                                             |
+| `collie_task_changes` | One Task's merge requests with the Runs that opened or targeted each, and every review report with its verdict, findings and the revision it recorded                                                                                                                                                 |
 | `collie_receipts`     | What one run waits on the human for — its Choice and proposals — and what state each message to its agents actually reached                                                                                                                                                                           |
 | `collie_definitions`  | The Workflows and Personas there are; one resolved and checked, or one Persona's body                                                                                                                                                                                                                 |
 | `collie_installation` | What Collie needs, the defaults                                                                                                                                                                                                                                                                       |
@@ -3517,7 +3522,8 @@ JSON and the host decodes them. `collie confirm`, `decline`, `steer`, `run dispo
 chat's tools all go through these, so the host is the only writer of what they record
 ([ADR-0040](adr/0040-the-host-is-the-only-writer.md)).
 
-`read` answers `collie_run`, `collie_receipts` or `collie_workspaces` — and no other tool —
+`read` answers `collie_run`, `collie_receipts`, `collie_workspaces`, `collie_handover` or
+`collie_task_changes` — and no other tool —
 for the asking channel exactly as the Machine's Native chat would, with no board selection
 standing in for a Run nobody named. It records nothing. Desktop's Flock chat reads through
 it.

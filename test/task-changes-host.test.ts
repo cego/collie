@@ -68,6 +68,18 @@ test("a Task's changes and reviews are read from its host, each change with the 
           Arr.map(read?.reviews ?? [], (one) => [one.run, one.change, one.revision, one.open]),
         ).toEqual([[targeted.runId, "gitlab.example.com/payments/api!42", "a1a1a1a", 1]]);
         expect(yield* door.taskChanges({ task: "no-such-task" })).toBeNull();
+
+        const told = yield* door.read({ tool: "collie_task_changes", input: { task } });
+        expect(told).toContain("gitlab.example.com/payments/api!42");
+        expect(told).toContain(`owns-mr ${opened.runId} opened it`);
+        expect(told).toContain(`targeted ${targeted.runId} targeted it`);
+        expect(told).toContain("at a1a1a1a");
+        const asked = yield* collie(world, ["task", "changes", "--task", task]);
+        expect(asked.exit).toBe(0);
+        expect(asJson(asked.envelope.data)).toContain(`${targeted.runId} targeted it`);
+        expect(
+          yield* door.read({ tool: "collie_task_changes", input: { task: "no-such-task" } }),
+        ).toBe('No Task "no-such-task" here.');
       }),
     ["owns-mr.workflow.ts", "targeted.workflow.ts", "echo.workflow.ts"],
   ));

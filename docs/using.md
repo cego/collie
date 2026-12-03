@@ -2259,7 +2259,8 @@ do. Every action is recorded on its Machine as `chat`, under the conversation
 tools except `collie_definitions` and `collie_installation`, and holds one Run at a time,
 because those read a Machine's own files, which no host operation hands over. What a Run
 is waiting on, who answered what, its merge request, plan and the messages sent to its
-agents (`collie_run`, `collie_receipts`), and where work can start (`collie_workspaces`),
+agents (`collie_run`, `collie_receipts`), a Task's merge requests and reviews
+(`collie_task_changes`), and where work can start (`collie_workspaces`),
 are answered by the Machine's own host exactly as its Home's chat would answer them, headed
 with the Machine's name. A Machine whose Collie is too old to answer is named with "upgrade
 Collie on <machine>", and the others still answer.

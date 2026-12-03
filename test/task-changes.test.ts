@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, flow, Result, Schema } from "effect";
 import { ChildProcessSpawner } from "effect/process";
-import { buildBoard } from "../src/board";
+import { buildBoard, taskMrs } from "../src/board";
 import { Branches, branchKey } from "../src/branches";
 import { readEnv } from "../src/env";
 import { orderLaunch, recordLaunch } from "../src/launches";
@@ -208,6 +208,88 @@ test("a legacy bare number resolves only once its checkout's project is known, a
         "r-legacy",
         "mr:42",
       ]);
+    }),
+  ));
+
+test("a Run that targets one merge request and opens another relates to both, on the index and on the card", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, runs } = yield* payments;
+      const facts = {
+        task: TASK,
+        cwd: "/payments",
+        workflow: "implement",
+        mr: API,
+      };
+      const both = yield* madeRun(dir, {
+        ...facts,
+        id: "r-both",
+        branch: "b-r-both",
+        created: "2026-11-30T10:03:45Z",
+        settled: targeting(LEDGER),
+      });
+      const same = yield* madeRun(dir, {
+        ...facts,
+        id: "r-same",
+        branch: "b-r-same",
+        created: "2026-11-30T10:08:00Z",
+        settled: targeting("mr:gitlab.example.com/payments/api!42"),
+      });
+      const other = yield* madeRun(dir, {
+        ...facts,
+        id: "r-other",
+        branch: "b-r-other",
+        created: "2026-11-30T10:09:00Z",
+        settled: targeting("mr:gitlab.example.com/payments/ledger!43"),
+      });
+      yield* reviewed(dir, both, "review-claude", asJson({ verdict: "clean", findings: [] }));
+      const all = [...runs, both, same, other];
+      const read = yield* taskChangesOf("inst-pc", all);
+      const related = (run: string) =>
+        Arr.flatMap(read.changes, (change) =>
+          Arr.flatMap(change.runs, (one) =>
+            one.run === run ? [[change.id, one.relation, one.said]] : [],
+          ),
+        );
+      expect(related("r-both")).toEqual([
+        ["gitlab.example.com/payments/api!42", "opened", API],
+        ["gitlab.example.com/payments/ledger!42", "targeted", LEDGER],
+      ]);
+      expect(related("r-other")).toEqual([
+        ["gitlab.example.com/payments/api!42", "opened", API],
+        [
+          "gitlab.example.com/payments/ledger!43",
+          "targeted",
+          "mr:gitlab.example.com/payments/ledger!43",
+        ],
+      ]);
+      expect(related("r-same")).toEqual([["gitlab.example.com/payments/api!42", "opened", API]]);
+      expect(
+        Arr.map(
+          Arr.filter(read.reviews, (one) => one.run === "r-both"),
+          (one) => one.change,
+        ),
+      ).toEqual(["gitlab.example.com/payments/ledger!42"]);
+      const ledger = Arr.findFirst(
+        (yield* taskMrs(all)).entries,
+        (one) => one.id === "gitlab.example.com/payments/ledger!42",
+      );
+      expect(ledger._tag === "Some" ? ledger.value.owner : null).toBe("r-retention");
+
+      const spawner = ChildProcessSpawner.make(() =>
+        Effect.die(new Error("drawing a card must not start a command")),
+      );
+      const views = yield* buildBoard({
+        env: readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: "/payments" }),
+        runs: all,
+        registered: [],
+        now: epochMs("2026-11-30T11:00:00Z"),
+        offers: () => Effect.succeed([]),
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+      const card = Arr.findFirst(views, (view) => view.id === TASK);
+      expect(
+        Arr.map(card._tag === "Some" ? (card.value.mrs ?? []) : [], (one) => one.id).sort(),
+      ).toEqual(Arr.map(read.changes, (one) => one.id).sort());
     }),
   ));
 

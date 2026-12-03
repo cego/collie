@@ -58,7 +58,7 @@ import { runningChecks } from "./check-processes";
 import { waitLine } from "./memory-wait";
 import { runWaits } from "./run-waits";
 import { awaitingLine } from "./awaiting";
-import { MERGE_POLL_MS, mrOf, readForge, readMrStates } from "./merges";
+import { MERGE_POLL_MS, mrOf, mrsOfRun, readForge, readMrStates } from "./merges";
 import { filed, NOTHING_TO_LAND, settlementOf, standingOf } from "./standing";
 import type { Recorded } from "./standing";
 import { offersOf } from "./lifecycle";
@@ -998,6 +998,16 @@ const syncedBranch = (run: RunFacts, wanted = false) =>
 const mrIdAt = (mr: string, run: RunFacts) =>
   Effect.map(syncedBranch(run, needsProject(mr)), (row) => mrIdWith(mr, row?.project ?? null));
 
+type CarriedMr = { run: RunFacts; id: string | null; mr: string | null };
+
+// WARNING: one entry per merge request a Run opened or targeted, so none it recorded is dropped.
+const carriedOf = (run: RunFacts) => {
+  const mrs = mrsOfRun(run);
+  return mrs.length === 0
+    ? Effect.succeed<ReadonlyArray<CarriedMr>>([{ run, id: null, mr: null }])
+    : Effect.forEach(mrs, (mr) => Effect.map(mrIdAt(mr, run), (id) => ({ run, id, mr })));
+};
+
 interface Carried {
   readonly id: string | null;
   readonly mr: string;
@@ -1009,13 +1019,17 @@ function mrsOf(
   waves: ReadonlyArray<{ readonly run: string | null; readonly wave: number }>,
 ) {
   const waveOf = new Map(Arr.map(waves, (one) => [one.run, one.wave]));
-  const byId = new Map<string, { id: string; mr: string; runs: Array<RunFacts> }>();
+  const byId = new Map<
+    string,
+    { id: string; mr: string; runs: Array<RunFacts>; said: Array<string> }
+  >();
   for (const { run, mr, id } of carried) {
     const known = byId.get(id);
     if (known === undefined) {
-      byId.set(id, { id, mr, runs: [run] });
-    } else {
+      byId.set(id, { id, mr, runs: [run], said: [mr] });
+    } else if (!known.runs.includes(run)) {
       known.runs.push(run);
+      known.said.push(mr);
     }
   }
   const least = (entry: { runs: Array<RunFacts> }, of: (run: RunFacts) => number) =>
@@ -1028,7 +1042,7 @@ function mrsOf(
     (entry) => ({
       ...entry,
       owner: Option.getOrElse(
-        Arr.findFirst(entry.runs, (run) => run.mr !== null),
+        Arr.findFirst(entry.runs, (run, at) => run.mr !== null && entry.said[at] === run.mr),
         () => entry.runs[0]!,
       ),
     }),
@@ -1065,9 +1079,9 @@ const revivedOf = Effect.fn("Board.revivedOf")(function* (
 
 // WARNING: the board's cards resolve with these same reads, so a Task's index and its card agree.
 export const taskMrs = Effect.fn("Board.taskMrs")(function* (runs: ReadonlyArray<RunFacts>) {
-  const carried = yield* Effect.forEach(newestFirst(runs), (run) =>
-    Effect.map(mrIdOf(run), (id) => ({ run, id, mr: mrOf(run) })),
-  ).pipe(withSyncedBranches);
+  const carried = Arr.flatten(
+    yield* Effect.forEach(newestFirst(runs), carriedOf).pipe(withSyncedBranches),
+  );
   const entries = mrsOf(
     Arr.flatMap(carried, ({ run, id, mr }) =>
       id === null || mr === null ? [] : [{ run, id, mr }],
@@ -1080,6 +1094,7 @@ export const taskMrs = Effect.fn("Board.taskMrs")(function* (runs: ReadonlyArray
       id: one.id,
       owner: one.owner.id,
       runs: one.runs,
+      said: one.said,
     })),
     unresolved: Arr.flatMap(carried, ({ run, id, mr }) =>
       id === null && mr !== null ? [{ run, mr }] : [],
@@ -1729,10 +1744,9 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           new Set(live.keys()),
         );
         const modules = cards?.modules === undefined ? "" : modulesFor(cards.modules, everyRun);
-        const carried: Array<{ run: RunFacts; id: string | null; mr: string | null }> = [];
+        const carried: Array<CarriedMr> = [];
         for (const run of everyRun) {
-          const mr = mrOf(run);
-          carried.push({ run, id: mr === null ? null : yield* mrIdOf(run), mr });
+          carried.push(...(yield* carriedOf(run)));
         }
         const revived = yield* revivedOf(everyRun, watching);
         const read = Arr.flatMap(everyRun, (run) => [
