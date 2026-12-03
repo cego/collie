@@ -816,8 +816,8 @@ export default defineWorkflow({
       if (tagOnly && start._tag !== "Merged") {
         return yield* fail(`${mr} is not merged, so nothing was tagged`);
       }
-      if (asked.head !== undefined && (start._tag !== "Moved" || start.head !== asked.head)) {
-        const now = start._tag === "Moved" ? `at ${short(start.head)}` : "merged";
+      if (asked.head !== undefined && !("head" in start && start.head === asked.head)) {
+        const now = "head" in start ? `at ${short(start.head)}` : Str.toLowerCase(start._tag);
         return yield* fail(
           `${mr} is ${now} now, not at ${short(asked.head)} as reviewed, so nothing was released`,
         );
