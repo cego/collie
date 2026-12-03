@@ -2201,7 +2201,17 @@ side, or press the gutter's button beside a line, and the comment opens under th
 once added it stays drawn there, where you can edit or remove it too. Each
 comment is a draft that Desktop keeps for that Run while it runs, through tab switches and
 closing the record, and sends to no host until you send it. The Diff tab's viewed ticks are
-kept the same way, until Desktop quits, and no host is told of them. While a Run has drafts, the
+kept the same way, until Desktop quits, and no host is told of them.
+
+The merge request tab's **Diff** shows that merge request's own diff at the head its panel
+shows, read from GitLab or GitHub when you press it and never by the board. GitLab's is the
+merge request's version at that head, with its base; GitHub's compares the pull request's
+pinned commits, and is refused when it is not the pull request's own diff. A rename, a new
+file or a binary is drawn as git writes it, and a file or a version the forge leaves out (too
+large, collapsed, or past its file limit) says so. The Diff tab then switches between
+**Branch patch**, the Run's own diff, and the merge request at its head. Each keeps its own
+viewed ticks and drafts, and a draft on a merge request is drawn only on the head it was
+written on. While a Run has drafts, the
 Plan and Diff tabs show them in one list, where you can edit or remove each, choose who
 gets them — **The planner** for plan comments, otherwise **The agent at work** (the agent whose step is active, else the
 builder), a role the Run has a live agent in, or one of its live agents, labelled as the
@@ -2214,7 +2224,7 @@ seen to take it, or whether the message is queued durably until the agent is idl
 Queued acceptance clears the sent drafts: the host keeps their exact words and submits
 them when supported, including while a planner waits at its menu. Every draft goes as one message, word
 for word, each item naming the plan file, or `path:line` with `(as it was)` for removed
-lines, quoting what you selected and giving your words;
+lines and, on a merge request's diff, that merge request and head, quoting what you selected and giving your words;
 one the agent would see as more than 3 lines or 700 characters arrives as a file in the Run,
 under a line saying it is from the human in Desktop. Only the drafts that were sent are
 cleared; if the host refuses, its words are shown and every draft is kept, as is one you

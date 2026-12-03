@@ -38,6 +38,7 @@ import { keepOwn, OwnReading } from "./machine-own";
 import {
   BoardMessage,
   CardDetail,
+  ChangeDiffRead,
   CleanupReport,
   Herd,
   OfferView,
@@ -614,6 +615,16 @@ export const DesktopRpcs = RpcGroup.make(
       offset: Schema.optional(Schema.Int),
     },
     success: RunFile,
+    error: ActionFailed,
+  }),
+  Rpc.make("changeDiff", {
+    payload: {
+      installation: Schema.String,
+      runId: Schema.String,
+      mr: Schema.String,
+      head: Schema.NullOr(Schema.String),
+    },
+    success: ChangeDiffRead,
     error: ActionFailed,
   }),
   Rpc.make("artefacts", {

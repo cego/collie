@@ -1989,6 +1989,9 @@ export const recordEvents = (
 export const runFileOn = (door: Reached, runId: string, ref: string, offset?: number) =>
   over(door, door.desktop.runFile({ runId, ref, offset }));
 
+export const changeDiffOn = (door: Reached, runId: string, mr: string, head: string | null) =>
+  over(door, door.desktop.changeDiff({ runId, mr, head }));
+
 export const artefactsOn = (door: Reached, supported: boolean, runId: string, refresh?: boolean) =>
   supported
     ? over(door, door.desktop.artefacts({ runId, refresh }))

@@ -1,0 +1,368 @@
+//! A change's diff on a Run's Diff tab, read from its forge on demand: opened from its merge
+//! request, drawn with git's own renames and binaries, each file the forge leaves out said, and
+//! the Run's own branch patch kept beside it with its own viewed files and drafts.
+
+mod support;
+use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::record::review::{Anchor, compose};
+use collie_desktop_board::{App, view};
+use collie_desktop_terminal::view::Tab;
+use rune::{Env, Runtime};
+use rune_kit::diff::{FileStatus, LineRange, LineRef, Side};
+use serde_json::{Value, json};
+use support::clock::FrameAt;
+
+const FLOCK: &str = include_str!("../../fixtures/flock.ndjson");
+const URL: &str = "https://gitlab.example.com/mk/project/-/merge_requests/7";
+const HEAD: &str = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+const NEXT: &str = "2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c";
+
+fn opened(harness: &Harness<App>) -> Runtime<App> {
+    let mut app = App::default();
+    for line in FLOCK.lines() {
+        app.apply(serde_json::from_str(line).unwrap());
+    }
+    app.core = Some(harness.core.clone());
+    app.go_to = Some(Box::new(|_, machine, _| Tab::new(None, machine, 100, 30)));
+    let mut runtime = Runtime::new(
+        app,
+        view,
+        (1400.0, 900.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    runtime.frame(0.0);
+    runtime
+}
+
+fn settle(runtime: &mut Runtime<App>, harness: &Harness<App>, at: f64) {
+    harness.settle(&mut runtime.state);
+    runtime.update(|_, _| {});
+    runtime.frame_at(at);
+}
+
+fn press(runtime: &mut Runtime<App>, key: &str, at: f64) {
+    runtime.settle_all();
+    runtime.frame(0.0);
+    let (x, y) = runtime.find(key).unwrap_or_else(|| panic!("no {key}"));
+    runtime.pointer_move(x, y);
+    runtime.frame_at(at);
+    runtime.pointer_down(x, y);
+    runtime.frame_at(at + 30.0);
+    runtime.pointer_up(x, y);
+    runtime.frame_at(at + 60.0);
+}
+
+fn merge_request(head: &str) -> Value {
+    json!({
+        "_tag": "Details", "iid": "7", "project": "gitlab.example.com/mk/project",
+        "title": "Cards", "state": "opened", "author": "mk", "assignees": [],
+        "sourceBranch": "cards", "targetBranch": "main", "pipeline": "passed",
+        "approvals": "0 of 1", "unresolved": false, "notes": 0.0, "headSha": head,
+        "mergedSha": "", "updatedAt": 0.0, "url": URL
+    })
+}
+
+fn detail(head: &str, branch: &[&str]) -> Value {
+    let files: Vec<Value> = branch
+        .iter()
+        .map(|path| json!({"path": path, "status": "modified", "added": 1, "removed": 1}))
+        .collect();
+    json!({"detail": {
+        "id": "r1", "dir": "/runs/r1", "title": "Build it", "status": "running",
+        "revision": {"epoch": "e1", "seq": 7.0},
+        "inputs": [], "steps": [], "handoffs": [], "outputs": [],
+        "review": {"_tag": "None", "reason": "no review"},
+        "attention": {"category": "none", "reason": "", "explanation": "", "actions": []},
+        "outcome": {"gaps": [], "metrics": {"verifications": {"pass": 0, "fail": 0, "unstable": 0, "byCollie": 0},
+            "slices": {"done": 0, "total": 0}, "rework": 0, "halts": [], "obstacles": []}},
+        "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": [],
+        "diff": {"base": "abc", "live": true, "files": files},
+        "mr": merge_request(head)
+    }, "asOf": null, "bytes": 100})
+}
+
+fn branch_patch() -> String {
+    "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,3 @@\n fn a() {}\n-old\n+branch\n fn b() {}\n".into()
+}
+
+fn changed(path: &str, said: &str) -> Value {
+    let patch = format!(
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1,3 +1,3 @@\n fn a() {{}}\n-old\n+{said}\n fn b() {{}}\n"
+    );
+    json!({"path": path, "oldPath": path, "status": "modified", "added": 1, "removed": 1,
+        "patch": patch, "omitted": null})
+}
+
+fn change(head: &str, files: Vec<Value>, omitted: Value) -> Value {
+    json!({"_tag": "ChangeDiff", "base": "b0", "start": "s0", "head": head, "files": files,
+        "omitted": omitted})
+}
+
+/// The record open on `tab`, its merge request at `head`.
+fn on(harness: &Harness<App>, tab: &'static str, head: &str) -> Runtime<App> {
+    let mut runtime = opened(harness);
+    runtime.update(|app, _| {
+        app.open_record(
+            "inst-build".into(),
+            "r1".into(),
+            "Build box".into(),
+            Some(tab),
+        )
+    });
+    harness
+        .fake
+        .push("runDetail", Ok(detail(head, &["src/a.rs"])));
+    settle(&mut runtime, harness, 100.0);
+    runtime
+}
+
+fn label_of(runtime: &Runtime<App>, key: &str) -> String {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(key))
+        .and_then(|e| e.label)
+        .unwrap_or_else(|| panic!("no {key}"))
+}
+
+fn said(runtime: &Runtime<App>, text: &str) -> bool {
+    runtime.elements().iter().any(|e| {
+        !e.exiting
+            && (e.text.as_deref().is_some_and(|t| t.contains(text))
+                || e.label.as_deref().is_some_and(|l| l.contains(text)))
+    })
+}
+
+/// A comment on the shown diff's second new line of its first file.
+fn comment(runtime: &mut Runtime<App>, words: &str) {
+    runtime.update(|app, _| {
+        let line = LineRef::new(Side::New, 2);
+        app.choose_diff_lines(Some(LineRange {
+            file: 0,
+            start: line,
+            end: line,
+        }));
+        app.diff.as_mut().unwrap().comment.text = words.into();
+        app.add_diff_comment();
+    });
+}
+
+fn drawn_notes(runtime: &Runtime<App>) -> Vec<String> {
+    let tab = runtime.state.diff.as_ref().unwrap();
+    tab.state
+        .annotations()
+        .iter()
+        .map(|a| a.id.clone())
+        .collect()
+}
+
+fn drafts(runtime: &Runtime<App>) -> Vec<collie_desktop_board::record::review::Draft> {
+    runtime
+        .state
+        .record
+        .drafts
+        .get(&("inst-build".to_string(), "r1".to_string()))
+        .cloned()
+        .unwrap_or_default()
+}
+
+#[test]
+fn a_merge_requests_diff_opens_from_its_tab_with_renames_binaries_and_what_the_forge_left_out() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on(&harness, "mr", HEAD);
+    press(&mut runtime, "mr-diff", 200.0);
+    assert_eq!(
+        harness.fake.asked_of("changeDiff"),
+        vec![json!({"installation": "inst-build", "runId": "r1", "mr": URL, "head": HEAD})]
+    );
+    assert_eq!(runtime.state.record_tab(), "diff");
+    assert!(said(&runtime, "Reading !7 at 1a2b3c4…"));
+
+    let files = vec![
+        changed("src/a.rs", "new"),
+        json!({"path": "src/moved.rs", "oldPath": "src/old.rs", "status": "renamed", "added": 0,
+            "removed": 0, "omitted": null,
+            "patch": "diff --git a/src/old.rs b/src/moved.rs\nrename from src/old.rs\nrename to src/moved.rs\n"}),
+        json!({"path": "logo.png", "oldPath": "logo.png", "status": "modified", "added": null,
+            "removed": null, "omitted": null,
+            "patch": "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n"}),
+        json!({"path": "big.json", "oldPath": "big.json", "status": "modified", "added": null,
+            "removed": null, "patch": "diff --git a/big.json b/big.json\n",
+            "omitted": "GitLab does not show this file's diff: it is too large"}),
+    ];
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(
+            HEAD,
+            files,
+            json!("GitLab stopped collecting this version's files at its limit, of 1000+ changes"),
+        )),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    assert!(said(
+        &runtime,
+        "GitLab stopped collecting this version's files"
+    ));
+    assert!(!said(&runtime, "Reading !7"));
+    let big = label_of(&runtime, "tree-file-big.json");
+    assert!(
+        big.contains("GitLab does not show this file's diff: it is too large")
+            && big.contains("not shown"),
+        "{big}"
+    );
+    assert!(label_of(&runtime, "tree-file-logo.png").contains("binary"));
+    let tab = runtime.state.diff.as_ref().unwrap();
+    let drawn = |path: &str| &tab.state.files()[tab.state.file_index(path).unwrap()];
+    let moved = drawn("src/moved.rs");
+    assert_eq!(moved.status, FileStatus::Renamed);
+    assert_eq!(moved.old_path.as_deref(), Some("src/old.rs"));
+    assert!(drawn("logo.png").binary);
+    assert_eq!(drawn("src/a.rs").hunks.len(), 1);
+    assert!(
+        harness.fake.asked_of("runFile").is_empty(),
+        "a change's patches come whole with it"
+    );
+}
+
+#[test]
+fn a_change_the_forge_cannot_show_says_why() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on(&harness, "mr", HEAD);
+    press(&mut runtime, "mr-diff", 200.0);
+    harness.fake.answer(
+        "changeDiff",
+        Ok(json!({"_tag": "Unavailable",
+            "reason": "GitLab keeps no version of gitlab.example.com/mk/project!7 at 1a2b3c4"})),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    assert!(said(
+        &runtime,
+        "GitLab keeps no version of gitlab.example.com/mk/project!7"
+    ));
+}
+
+#[test]
+fn the_branch_patch_and_each_head_of_the_change_keep_their_own_viewed_files_and_drafts() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on(&harness, "diff", HEAD);
+    let content = branch_patch();
+    harness.fake.answer(
+        "runFile",
+        Ok(json!({"ref": "diff:src/a.rs", "encoding": "utf8", "content": content, "size": content.len()})),
+    );
+    settle(&mut runtime, &harness, 200.0);
+    comment(&mut runtime, "on the branch");
+    runtime.update(|app, _| app.toggle_viewed("src/a.rs"));
+    runtime.frame_at(250.0);
+    let branch_row = label_of(&runtime, "tree-file-src/a.rs");
+    assert!(
+        branch_row.contains("viewed") && branch_row.contains("1 drafts"),
+        "{branch_row}"
+    );
+
+    runtime.update(|app, _| app.show_tab("mr"));
+    runtime.frame_at(300.0);
+    press(&mut runtime, "mr-diff", 400.0);
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(
+            HEAD,
+            vec![changed("src/a.rs", "change")],
+            Value::Null,
+        )),
+    );
+    settle(&mut runtime, &harness, 500.0);
+    let change_row = label_of(&runtime, "tree-file-src/a.rs");
+    assert!(
+        !change_row.contains("viewed") && !change_row.contains("drafts"),
+        "the branch's ticks and drafts are not the change's: {change_row}"
+    );
+    comment(&mut runtime, "on the change");
+    runtime.update(|app, _| app.toggle_viewed("src/a.rs"));
+    runtime.frame_at(550.0);
+    let on_change = drafts(&runtime);
+    assert_eq!(drawn_notes(&runtime), vec![on_change[1].id.clone()]);
+    assert!(
+        matches!(&on_change[1].anchor, Anchor::Diff { of: Some(c), .. } if c.head == HEAD && c.mr == URL)
+    );
+    assert!(compose(&on_change).contains(&format!("`src/a.rs:2` in {URL} at {HEAD}")));
+
+    runtime.update(|app, _| app.show_diff_source(false));
+    runtime.frame_at(600.0);
+    let back = label_of(&runtime, "tree-file-src/a.rs");
+    assert!(
+        back.contains("viewed") && back.contains("1 drafts"),
+        "{back}"
+    );
+    assert_eq!(
+        harness.fake.asked_of("runFile").len(),
+        1,
+        "the branch patch is kept, not read again"
+    );
+    assert_eq!(drawn_notes(&runtime), vec![on_change[0].id.clone()]);
+    let tab = runtime.state.diff.as_ref().unwrap();
+    assert!(tab.source.is_none());
+    assert!(
+        tab.state.files()[0].hunks[0]
+            .lines
+            .iter()
+            .any(|l| l.text == "branch")
+    );
+
+    runtime.update(|app, _| app.show_diff_source(true));
+    runtime.frame_at(650.0);
+    assert_eq!(
+        harness.fake.asked_of("changeDiff").len(),
+        1,
+        "the change is kept, not read again"
+    );
+    let again = label_of(&runtime, "tree-file-src/a.rs");
+    assert!(
+        again.contains("viewed") && again.contains("1 drafts"),
+        "{again}"
+    );
+
+    harness
+        .fake
+        .push("runDetail", Ok(detail(NEXT, &["src/a.rs", "src/c.rs"])));
+    settle(&mut runtime, &harness, 700.0);
+    let shown = runtime.state.diff.as_ref().unwrap();
+    assert_eq!(
+        shown.source.as_ref().map(|c| c.head.as_str()),
+        Some(HEAD),
+        "the Run's patch changing leaves the change shown"
+    );
+    runtime.update(|app, _| app.show_tab("mr"));
+    runtime.frame_at(750.0);
+    press(&mut runtime, "mr-diff", 800.0);
+    assert_eq!(harness.fake.asked_of("changeDiff")[1]["head"], json!(NEXT));
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(
+            NEXT,
+            vec![changed("src/a.rs", "next"), changed("src/b.rs", "more")],
+            Value::Null,
+        )),
+    );
+    settle(&mut runtime, &harness, 900.0);
+    let next = label_of(&runtime, "tree-file-src/a.rs");
+    assert!(
+        !next.contains("drafts"),
+        "a draft stays on the head it was made on: {next}"
+    );
+    assert_eq!(drafts(&runtime).len(), 2, "and is kept to send");
+    assert!(drawn_notes(&runtime).is_empty());
+
+    runtime.update(|app, _| app.show_diff_source(false));
+    runtime.frame_at(1000.0);
+    let branch = label_of(&runtime, "tree-file-src/a.rs");
+    assert!(
+        branch.contains("viewed") && branch.contains("1 drafts"),
+        "{branch}"
+    );
+    label_of(&runtime, "tree-file-src/c.rs");
+    assert!(runtime.state.diff.as_ref().unwrap().source.is_none());
+}

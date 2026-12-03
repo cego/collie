@@ -546,6 +546,7 @@ impl App {
         self.record.open = None;
         self.open_run = None;
         self.diff = None;
+        self.kept_diff = None;
         self.flow = None;
     }
 

@@ -7,14 +7,36 @@ use rune_kit::diff::{DiffState, FileDiff, Line, LineKind, Side};
 pub enum Anchor {
     /// A span of a plan file, by its path in the plan directory, quoted as selected.
     Plan { file: String, quote: String },
-    /// Lines of a changed file on one side: as it is now (`New`) or as it was (`Old`).
+    /// Lines of a changed file on one side: as it is now (`New`) or as it was (`Old`), in the
+    /// Run's own patch or, with `of`, in a change at one head.
     Diff {
         path: String,
         side: Side,
         first: u32,
         last: u32,
         lines: Vec<String>,
+        of: Option<Change>,
     },
+}
+
+/// A merge request at one head, whose diff the Diff tab reads from its forge.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Change {
+    pub mr: String,
+    /// How the record names it, as `!7` or `#7`.
+    pub label: String,
+    /// The head it is read at; empty while asked for the newest.
+    pub head: String,
+}
+
+impl Change {
+    /// Its label and short head, as the tab and the drafts say it.
+    pub fn said(&self) -> String {
+        match self.head.get(..7) {
+            Some(short) => format!("{} at {short}", self.label),
+            None => self.label.clone(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -94,6 +116,7 @@ pub fn diff_anchor(diff: &DiffState) -> Option<Anchor> {
         first,
         last,
         lines,
+        of: None,
     })
 }
 
@@ -236,6 +259,7 @@ fn location_of(anchor: &Anchor) -> String {
             side,
             first,
             last,
+            of,
             ..
         } => {
             let lines = match first == last {
@@ -247,7 +271,11 @@ fn location_of(anchor: &Anchor) -> String {
             } else {
                 ""
             };
-            format!("`{path}:{lines}`{was}")
+            let change = of
+                .as_ref()
+                .map(|c| format!(" in {} at {}", c.mr, c.head))
+                .unwrap_or_default();
+            format!("`{path}:{lines}`{was}{change}")
         }
     }
 }
