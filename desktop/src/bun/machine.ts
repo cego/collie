@@ -1827,6 +1827,9 @@ export const cardDetailOn = (door: Reached, task: string) =>
 export const taskContextOn = (door: Reached, task: string) =>
   over(door, door.desktop.taskContext({ task }));
 
+export const taskRunsOn = (door: Reached, task: string, before: string | undefined) =>
+  over(door, door.desktop.taskRuns({ task, before }));
+
 export const definitionsIn = (doors: ReadonlyMap<string, Reached>, installation: string) =>
   doorTo(doors, installation).pipe(
     Effect.flatMap((door) =>
