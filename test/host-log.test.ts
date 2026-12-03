@@ -1,7 +1,7 @@
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Logger } from "effect";
+import { Clock, Duration, Effect, FileSystem, Logger } from "effect";
 import { hostLogger, rotateInPlace } from "../src/host-log";
 import { runEffect } from "./support/effect";
 
@@ -48,6 +48,34 @@ test("kept output past its bound moves to the one before it, and its writer carr
         expect(yield* fs.readFileString(`${file}.1`)).toContain("small");
         yield* write("after\n");
         expect(yield* fs.readFileString(file)).toBe("after\n");
+      }),
+    ),
+  ));
+
+test("the host log writes a logged line without sleeping, idle or not", () =>
+  runEffect(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-host-log-idle-" });
+        const file = `${dir}/host.log`;
+        const slept: Array<number> = [];
+        const live = yield* Clock.Clock;
+        const counting: Clock.Clock = Object.assign(Object.create(live), {
+          sleep: (duration: Duration.Duration) =>
+            Effect.andThen(
+              Effect.sync(() => void slept.push(Duration.toMillis(duration))),
+              live.sleep(duration),
+            ),
+        });
+        const logger = yield* hostLogger(file).pipe(Effect.provideService(Clock.Clock, counting));
+        yield* Effect.sleep("300 millis");
+        expect(slept).toEqual([]);
+
+        yield* Effect.log("one line").pipe(Effect.provide(Logger.layer([logger])));
+        yield* Effect.sleep("300 millis");
+        expect(yield* fs.readFileString(file)).toContain("one line");
+        expect(slept).toEqual([]);
       }),
     ),
   ));
