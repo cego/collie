@@ -828,33 +828,23 @@ const factsOf: (entry: Entry | undefined) => ForgeFacts | null = (entry) => {
   return { ...Struct.omit(entry, ["state"]), checks: entry.checks, head: entry.head ?? null };
 };
 
-const answers = Effect.fn("Merges.answers")(function* (
-  stateDir: string,
-  ids?: ReadonlyArray<string>,
-) {
-  return Arr.filter(
-    [...(yield* readEntries(stateDir, ids))],
-    ([, entry]) => entry.read !== undefined,
+const mrStatesOf = (entries: ReadonlyMap<string, Entry>) =>
+  new Map(
+    Arr.flatMap([...entries], ([label, entry]) =>
+      entry.read === undefined || entry.state === undefined ? [] : [[label, entry.state] as const],
+    ),
   );
-});
 
 export const readMrStates = Effect.fn("Merges.read")(function* (
   stateDir: string,
   ids?: ReadonlyArray<string>,
 ) {
-  return new Map(
-    Arr.flatMap(yield* answers(stateDir, ids), ([label, entry]) =>
-      entry.state === undefined ? [] : [[label, entry.state] as const],
-    ),
-  );
+  return mrStatesOf(yield* readEntries(stateDir, ids));
 });
 
-export const readForge = Effect.fn("Merges.readForge")(function* (
-  stateDir: string,
-  ids?: ReadonlyArray<string>,
-) {
+const forgeFactsOf = (entries: ReadonlyMap<string, Entry>) => {
   const found = new Map<string, ForgeFacts>();
-  for (const [label, entry] of yield* readEntries(stateDir, ids)) {
+  for (const [label, entry] of entries) {
     if (entry.read === undefined && entry.asked === undefined) {
       continue;
     }
@@ -864,4 +854,16 @@ export const readForge = Effect.fn("Merges.readForge")(function* (
     }
   }
   return found;
+};
+
+export const readForge = Effect.fn("Merges.readForge")(function* (
+  stateDir: string,
+  ids?: ReadonlyArray<string>,
+) {
+  return forgeFactsOf(yield* readEntries(stateDir, ids));
+});
+
+export const readBoardMergeFacts = Effect.fn("Merges.readBoardFacts")(function* (stateDir: string) {
+  const entries = yield* readEntries(stateDir);
+  return { states: mrStatesOf(entries), forge: forgeFactsOf(entries) };
 });

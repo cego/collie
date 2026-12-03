@@ -5568,8 +5568,6 @@ export const hostLayer: (options: {
                     return;
                   }
                   if (Option.getOrNull(before) === why && causeBefore === cause) {
-                    yield* put(PARK_CAUSE, cause);
-                    yield* put(PARKED, why);
                     return;
                   }
                   // WARNING: decided before the park shows; a resume arriving mid-call would be lost.
@@ -5633,7 +5631,7 @@ export const hostLayer: (options: {
                     { key: `parked:${cause}` },
                   );
                 })
-          ).pipe(Effect.andThen(store.announce));
+          ).pipe(Effect.withSpan("Engine.parked"));
         },
         asking: (runId, question, asker) =>
           store

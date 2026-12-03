@@ -160,6 +160,11 @@ control, is one read per build. Stamping a changed age or
 record still advances the public revision, but does not invalidate the card that produced it.
 File, row and observed Run-fact changes still invalidate the affected cards.
 
+An unchanged Run control leaves the board revision alone. The forge keeps the latest
+successful read time for freshness and settlement. A repeat read moves affected cards when
+it changes freshness or can supersede a recorded merge. A card's due time reads the latest
+evidence before marking it stale.
+
 `bench/front-door-wait.ts` measures `verify` first values and `read` answers
 against the record-open fixture's host while its live Runs keep the board building.
 The harness disables OTLP and records every board-build duration through `COLLIE_RECORD_MARKS`,
