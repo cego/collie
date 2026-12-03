@@ -394,11 +394,23 @@ impl App {
         self.board.told = notices;
         self.settle_dialog();
         self.settle_check();
-        // A record closes when its card leaves the Flock.
+        // A record closes when its card leaves the Flock, except a Task's whose Machine is still
+        // listed: an archived Task's host still holds its records.
         if let (Some(_), Some(key)) = (&self.open_run, self.board.opened.clone())
             && self.placed_by(&key).is_none()
         {
-            self.gesture(Gesture::Close);
+            let kept = self.record.open.as_ref().is_some_and(|record| {
+                record.task.is_some()
+                    && self
+                        .machines
+                        .iter()
+                        .any(|m| m.machine.installation == record.installation)
+            });
+            if kept {
+                self.board.opened = None;
+            } else {
+                self.gesture(Gesture::Close);
+            }
         }
     }
 

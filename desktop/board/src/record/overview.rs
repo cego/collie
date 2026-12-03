@@ -294,11 +294,32 @@ fn project_of(app: &App, task: &Task) -> Option<(String, Scope)> {
     ))
 }
 
-/// Project, then Task: the Task's own Project, or the Board where it has none.
+/// The Task's label from what its host said of it, for a Task the board no longer lists.
+fn label_read(record: &Record) -> Option<String> {
+    record.task.as_ref()?;
+    match &record.context {
+        Some(Ok(Some(read))) => Some(read.label.clone()),
+        _ => None,
+    }
+}
+
+/// The Task's Runs from its own index, for a Task the board no longer lists.
+fn runs_read(record: &Record) -> Vec<String> {
+    match &record.runs {
+        Some(Ok(Some(read))) => read.runs.iter().map(|one| one.run.clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Project, then Task: the Task's own Project, or the Board where it has none or the board
+/// no longer lists the Task.
 pub(super) fn breadcrumb(app: &App, k: &Kit) -> Option<El> {
-    let task = app.task_of_record()?;
-    let project = project_of(app, task);
-    let (said, scope) = match project {
+    let task = app.task_of_record();
+    let name = match task {
+        Some(task) => task.name.clone(),
+        None => label_read(app.record.open.as_ref()?)?,
+    };
+    let (said, scope) = match task.and_then(|task| project_of(app, task)) {
         Some((name, scope)) => (name, Some(scope)),
         None => ("Board".to_string(), None),
     };
@@ -313,7 +334,7 @@ pub(super) fn breadcrumb(app: &App, k: &Kit) -> Option<El> {
         row()
             .key("record-breadcrumb")
             .role("navigation")
-            .label(format!("{said} › {}", task.name))
+            .label(format!("{said} › {name}"))
             .gap(2.0)
             .center_y()
             .min_w(0.0)
@@ -327,18 +348,21 @@ pub(super) fn breadcrumb(app: &App, k: &Kit) -> Option<El> {
                     .color(k.c.text_faint)
                     .a11y_hidden(),
             )
-            .child(crumb(task.name.clone(), "crumb-task").on_press(App::show_overview)),
+            .child(crumb(name, "crumb-task").on_press(App::show_overview)),
     )
 }
 
 /// The Task's Runs as a compact selector, where it has more than one.
 pub(super) fn run_selector(app: &App, record: &Record, k: &Kit) -> Option<El> {
     record.task.as_ref()?;
-    let task = app.task_of_record()?;
-    if task.runs.len() < 2 {
+    let listed = match app.task_of_record() {
+        Some(task) => task.runs.clone(),
+        None => runs_read(record),
+    };
+    if listed.len() < 2 {
         return None;
     }
-    let runs = task.runs.iter().map(|run| {
+    let runs = listed.iter().map(|run| {
         let pick = run.clone();
         segment(run.clone(), *run == record.run, k)
             .on_press(move |app: &mut App| app.choose_run(pick.clone()))
@@ -423,10 +447,8 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
             ],
         ));
     }
-    if let Some(task) = task {
-        sections.extend(agents(task, k));
-        sections.extend(runs(app, record, task, k));
-    }
+    sections.extend(task.and_then(|task| agents(task, k)));
+    sections.extend(runs(app, record, task, k));
     sections.extend(evidence(app, record, k));
     sections.extend(activity(context, k));
     super::view::ruled(
@@ -519,8 +541,8 @@ fn unread(said: String, key: &str, retry: fn(&mut App), k: &Kit) -> El {
 }
 
 /// The Task's Runs, each with its Workflow, state and Machine once its host has said them,
-/// each opening its own record.
-fn runs(app: &App, record: &Record, task: &Task, k: &Kit) -> Option<El> {
+/// each opening its own record; read from the Task's own index once the board drops its card.
+fn runs(app: &App, record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
     let index = match &record.runs {
         Some(Ok(Some(read))) => Some(read),
         _ => None,
@@ -529,7 +551,7 @@ fn runs(app: &App, record: &Record, task: &Task, k: &Kit) -> Option<El> {
         Some(read) if !read.runs.is_empty() => {
             read.runs.iter().map(|one| one.run.clone()).collect()
         }
-        _ => task.runs.clone(),
+        _ => task.map(|task| task.runs.clone()).unwrap_or_default(),
     };
     if listed.is_empty() && !matches!(record.runs, Some(Err(_))) {
         return None;
@@ -537,10 +559,14 @@ fn runs(app: &App, record: &Record, task: &Task, k: &Kit) -> Option<El> {
     let detail = record.detail();
     let rows = listed.iter().map(|run| {
         let shown = *run == record.run;
-        let asks = open_questions(task)
-            .iter()
-            .filter(|q| q.run == *run)
-            .count();
+        let asks = task
+            .map(|task| {
+                open_questions(task)
+                    .iter()
+                    .filter(|q| q.run == *run)
+                    .count()
+            })
+            .unwrap_or(0);
         let qualified = index.and_then(|read| read.runs.iter().find(|one| one.run == *run));
         let mut said = match (qualified, detail.filter(|_| shown)) {
             (Some(one), _) => format!(

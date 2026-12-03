@@ -618,3 +618,139 @@ fn older_runs_page_in_after_those_shown() {
     assert!(node(&runtime, "evidence-r-implement-p-implement").is_some());
     assert!(node(&runtime, "overview-runs-older").is_none());
 }
+
+/// Trace payment timeouts: a custom Workflow's Run on a branch, and a review of its plan, with
+/// no merge request; its one agent has ended.
+fn traced() -> Value {
+    task(
+        "t2",
+        "Trace payment timeouts",
+        "done",
+        json!({"run": "r-trace", "runs": ["r-plan-review", "r-trace"],
+        "projectId": {"installation": "inst-pc", "id": "project-payments"},
+        "agents": [{"name": "r-trace-tracer-r1", "role": "tracer", "status": "ended",
+            "now": null, "run": "r-trace"}]}),
+    )
+}
+
+fn traced_runs() -> Value {
+    json!({"task": "t2", "older": 0.0, "unreadable": null, "runs": [
+        task_run("r-plan-review", "review", "succeeded", json!([])),
+        task_run("r-trace", "drafts", "succeeded",
+            json!([artefact("r-trace", "e-trace", "trace.md", "evidence", 1)])),
+    ]})
+}
+
+/// A settled Run's record as its host keeps it once its checkout is gone: `more` on a bare one.
+fn settled(run: &str, more: Value) -> Value {
+    let mut read = detail(run);
+    read["detail"]["status"] = json!("succeeded");
+    read["detail"]["evidence"] = json!([{"name": "trace.md", "bytes": 16}]);
+    read["detail"]["tail"] = json!({"_tag": "Text", "text": "traced the gateway\n",
+        "truncated": false});
+    for (key, value) in more.as_object().into_iter().flatten() {
+        read["detail"][key] = value.clone();
+    }
+    read
+}
+
+fn tab_keys(runtime: &Runtime<App>) -> Vec<String> {
+    let mut keys = Vec::new();
+    for node in within(&runtime.accessibility_json()) {
+        if let Some(key) = node["key"].as_str().filter(|k| k.starts_with("tab-")) {
+            keys.push(key.to_string());
+        }
+    }
+    keys
+}
+
+#[test]
+fn a_task_whose_agents_ended_and_whose_card_left_the_board_still_opens_each_runs_records() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![traced()])]);
+    press(&mut runtime, "card-t2-name");
+    let mut read = context(json!([]));
+    read["task"] = json!("t2");
+    read["label"] = json!("Trace payment timeouts");
+    harness.fake.answer("taskContext", Ok(read));
+    harness.fake.answer("taskRuns", Ok(traced_runs()));
+    let flows: Value = serde_json::from_str(include_str!("../../fixtures/flows.json")).unwrap();
+    harness.fake.push(
+        "runDetail",
+        Ok(settled(
+            "r-trace",
+            json!({"flow": flows["before"],
+            "diff": {"base": "abc", "live": false, "files": [
+                {"path": "timeouts.md", "status": "added", "added": 1, "removed": 0}]},
+            "plan": {"spec": {"_tag": "Text", "text": "# Trace payment timeouts\n",
+                "truncated": false}, "tickets": []}}),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "overview-agents").is_none(),
+        "no agent is left to reach"
+    );
+
+    // Its work landed and its checkout was cleaned up, so the board archives the Task.
+    runtime.state.apply(
+        serde_json::from_value(json!({"machine": pc(), "message": {
+            "_tag": "Remove", "seq": 2, "id": "t2"}}))
+        .unwrap(),
+    );
+    runtime.invalidate();
+    runtime.frame(1.0);
+    assert_eq!(
+        name(&runtime, "overview-run-r-trace"),
+        "r-trace · drafts · succeeded · on mk-pc",
+        "the Task's own Runs index still lists its Runs"
+    );
+    assert_eq!(
+        name(&runtime, "record-breadcrumb"),
+        "Board › Trace payment timeouts"
+    );
+
+    press(&mut runtime, "overview-run-r-trace");
+    assert_eq!(runtime.state.record_tab(), "summary");
+    let tabs = tab_keys(&runtime);
+    for tab in [
+        "tab-flow",
+        "tab-plan",
+        "tab-diff",
+        "tab-evidence",
+        "tab-log",
+    ] {
+        assert!(tabs.iter().any(|t| t == tab), "no {tab} in {tabs:?}");
+    }
+    assert!(
+        !tabs.iter().any(|t| t == "tab-mr"),
+        "no merge request is made up: {tabs:?}"
+    );
+    press(&mut runtime, "tab-diff");
+    assert_eq!(
+        harness.fake.asked_of("runFile").last().unwrap(),
+        &json!({"installation": "inst-pc", "runId": "r-trace", "ref": "diff:timeouts.md",
+            "offset": 0}),
+        "the branch patch is read from its own Run"
+    );
+
+    press(&mut runtime, "run-selector/run-r-plan-review");
+    harness.fake.push(
+        "runDetail",
+        Ok(settled(
+            "r-plan-review",
+            json!({"review": {"_tag": "Text", "text": "The plan names every timeout.",
+                "truncated": false}}),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    let shown = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(
+        (shown.run.as_str(), shown.task.as_deref()),
+        ("r-plan-review", Some("t2"))
+    );
+    press(&mut runtime, "tab-review");
+    assert_eq!(runtime.state.record_tab(), "review");
+    press(&mut runtime, "back");
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r-trace");
+}
