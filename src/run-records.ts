@@ -166,14 +166,14 @@ export const BOOKKEEPING: ReadonlySet<string> = new Set([
 
 const STEP_SAMPLES = 10;
 
-const stepSamplesOf = `WITH leaves AS (
+export const stepSamplesOf = (run: string | null) => `WITH leaves AS (
     SELECT l.run, l.key, json_extract(l.line, '$.at') AS at, r.workflow,
       row_number() OVER (PARTITION BY l.run, l.key ORDER BY json_extract(l.line, '$.at') DESC) AS nth
     FROM collie_run_lines l JOIN collie_runs r ON r.run = l.run
-    WHERE l.journal = '${STEPS}' AND l.kind = 'leave' AND (?1 IS NULL OR l.run = ?1)
+    WHERE l.journal = '${STEPS}' AND l.kind = 'leave' ${run === null ? "" : "AND l.run = ?1"}
   ), entered AS (
     SELECT run, key, min(seq) AS seq FROM collie_run_lines
-    WHERE journal = '${STEPS}' AND kind = 'enter' AND (?1 IS NULL OR run = ?1) GROUP BY run, key
+    WHERE journal = '${STEPS}' AND kind = 'enter' ${run === null ? "" : "AND run = ?1"} GROUP BY run, key
   ), timed AS (
     SELECT leaves.run, leaves.key, leaves.workflow, json_extract(e.line, '$.step.id') AS step, leaves.at,
       CAST(round((julianday(leaves.at) - julianday(json_extract(e.line, '$.at'))) * 86400000) AS INTEGER) AS ms
@@ -249,9 +249,9 @@ export const keepStepTimes = (run: string | null) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql.unsafe(
-      `${stepSamplesOf} INSERT OR REPLACE INTO collie_step_times (run, key, workflow, step, at, ms)
+      `${stepSamplesOf(run)} INSERT OR REPLACE INTO collie_step_times (run, key, workflow, step, at, ms)
         SELECT run, key, workflow, step, at, ms FROM samples`,
-      [run],
+      run === null ? [] : [run],
     );
     yield* trimStepTimes;
   });
