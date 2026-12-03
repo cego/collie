@@ -182,6 +182,7 @@ export const Question = Schema.Struct({
     Schema.Struct({ agent: Schema.NullOr(Schema.String), why: Schema.NullOr(Schema.String) }),
   ),
   shortfall: Schema.optionalKey(Schema.String),
+  agent: Schema.optionalKey(Schema.String),
 });
 export type Question = typeof Question.Type;
 

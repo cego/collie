@@ -1,7 +1,7 @@
 //! The open record as Rune draws it: its header, how current it is, what the last gesture came
 //! to, its tabs, and the tab shown.
 
-use super::agents::{agent_tabs, mr_words, ran_on, read_mr_ref};
+use super::agents::{agent_tabs, capital, mr_words, ran_on, read_mr_ref};
 use super::evidence::{plan_progress, sort_evidence};
 use super::review::{Anchor, Draft, add_draft, edit_draft, plan_anchor, remove_draft};
 use super::tabs::{self, KeyAction, KeyFacts, Landing, SummarySection, Tab, Target};
@@ -12,7 +12,8 @@ use crate::flow::actions::{ActionView, Tone, lane_actions, next_move, step_actio
 use crate::flow::inspector::{self, Part};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
-    Category, DetailMr, EvidenceItem, GlyphState, Lane, Node, NodeRun, Review, VerificationResult,
+    Agent, Category, DetailMr, EvidenceItem, GlyphState, Lane, Node, NodeRun, Review,
+    VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
@@ -3170,12 +3171,17 @@ fn pane_facts(app: &App, link: &Link, k: &Kit) -> Vec<El> {
         .collect()
 }
 
-/// Why the pane is not live, with Reconnect; none while it connects or is live.
-fn pane_ended(link: &Link, record: &Record, k: &Kit) -> Option<El> {
+/// Why the pane is not live, naming whose it is, with Reconnect; none while it connects or is
+/// live.
+fn pane_ended(link: &Link, record: &Record, agent: Option<&str>, k: &Kit) -> Option<El> {
     let plain = |why: &str| crate::shell::panes::plainly(why, &record.machine);
+    let pane = agent.map_or_else(
+        || "the pane".to_string(),
+        |agent| format!("the pane of {agent}"),
+    );
     let why = match link {
-        Link::Failed(why) => format!("Couldn't connect to the pane: {}", plain(why)),
-        Link::Ended(why) => format!("The pane disconnected: {}", plain(why)),
+        Link::Failed(why) => format!("Couldn't connect to {pane}: {}", plain(why)),
+        Link::Ended(why) => format!("{} disconnected: {}", capital(&pane), plain(why)),
         Link::NoPane => "This Run has no live agent's pane to show here.".to_string(),
         Link::Connecting | Link::Live => return None,
     };
@@ -3251,7 +3257,22 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
         .map(|t| t.agents.clone())
         .unwrap_or_default();
     let shown = app.record.terminal_agent.clone();
-    let shown_agent = agents.iter().find(|a| Some(&a.name) == shown.as_ref());
+    // An agent the board no longer lists stays a tab, ended, beside the ones still there.
+    let gone = shown
+        .as_ref()
+        .filter(|name| !agents.iter().any(|a| &a.name == *name))
+        .map(|name| Agent {
+            name: name.clone(),
+            role: None,
+            status: super::agents::ENDED.into(),
+            now: None,
+            run: record.run.clone(),
+            fallback: None,
+        });
+    let shown_agent = agents
+        .iter()
+        .find(|a| Some(&a.name) == shown.as_ref())
+        .or(gone.as_ref());
     let tabs = agent_tabs(&agents, shown_agent);
     let switcher = (tabs.len() > 1).then(|| {
         segments(k)
@@ -3294,7 +3315,12 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
         .instant_changes()
         .transition(Transition::none())
         .child(bar)
-        .children(pane_ended(&link, record, k))
+        .children(pane_ended(
+            &link,
+            record,
+            app.record.terminal_agent.as_deref(),
+            k,
+        ))
         .child(
             col()
                 .key("terminal-body")
@@ -3340,7 +3366,12 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .instant_changes()
         .transition(Transition::none())
         .child(bar)
-        .children(pane_ended(&link, record, k))
+        .children(pane_ended(
+            &link,
+            record,
+            app.record.terminal_agent.as_deref(),
+            k,
+        ))
         .child(
             col()
                 .key("terminal-body")

@@ -155,6 +155,26 @@ test("a Run waiting with no question open is parked, and one with a question is 
     }),
   ));
 
+test("a question names the agent that asked it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const waits = yield* runWaits(
+        runFacts({
+          dir: "/nowhere/r1",
+          state: "waiting",
+          asking: [
+            { name: "ask-review-1", prompt: "Ship it?", options: [], agent: "r1-review-r2" },
+          ],
+        }),
+        [],
+        [],
+        now,
+      );
+
+      expect(Arr.map(waits.questions, (one) => one.agent)).toEqual(["r1-review-r2"]);
+    }),
+  ));
+
 test("a Run waiting with no question and no reason recorded is still parked", () =>
   runEffect(
     Effect.gen(function* () {

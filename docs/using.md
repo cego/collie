@@ -1185,7 +1185,8 @@ The sidebar lists the **Projects** one Machine made, below the pages and above S
 which stays at the foot however long the list runs. Choose one and the board shows only its
 Tasks, and the sidebar keeps that Project's place, its Following and its chat as you left
 them; **Board** is one press away and comes back to the whole Flock, and choosing the
-Project again returns to what you had there.
+Project again returns to what you had there. Choosing a Project or **Board** closes the record
+that was open and gives its terminal back; its Run carries on.
 A Project's toolbar carries the controls for that Project, beside the Following switch:
 **New Project** names one on this computer, **Star** moves it to the top of the list without
 changing what is filed into it, and **Archive** puts it away. An archived Project is listed
@@ -1452,7 +1453,9 @@ Every Decision and action a card has is on Desktop's cards, and goes to the Mach
 the card is on. A question card shows the first two lines of the question and one button,
 **Answer…**, or **Answer 3 questions…** where the Task's Runs have three open. It opens a
 dialog that takes you through them one at a time: "Question 1 of 3" with the Workflow and
-Run that asks, the whole question in a body that scrolls, then its solutions in the order
+Run that asks, the Machine it runs on and the agent that asked, where an agent did. Two Runs
+asking a question of the same name are two entries, and each answer goes to its own Run.
+It shows the whole question in a body that scrolls, then its solutions in the order
 the host gives them, the recommended one marked **Recommended** and each with what it leads
 to, and **Hold the Run** where the host offers it. Nothing is picked for you: the arrow
 keys, Home and End move the choice, Space or a click picks, and **Submit answer** or
@@ -1500,7 +1503,9 @@ ends says why, including its program's exit code where core supplied one.
 Where a Task has several live agents, the switcher lists them by role and status.
 Picking another releases the shown terminal and attaches to the chosen agent. The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
-chosen agent again, so a recovered agent's new terminal is found. Until it connects,
+agent the tab showed again, so a recovered agent's new terminal is found, and never moves
+to another agent at work: only picking one does. An agent whose pane ended stays in the
+switcher, marked ended, and the tab names it: "The pane of <agent> disconnected". Until it connects,
 input waits and resizes do not reach the previous terminal.
 
 **No pane** means the host found no live core terminal for that agent. Pick another

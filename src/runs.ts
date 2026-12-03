@@ -35,6 +35,7 @@ export interface Asked {
   readonly hold?: { readonly offered: boolean; readonly why: string | null };
   readonly shortfall?: string;
   readonly steer?: string;
+  readonly agent?: string;
 }
 
 export interface RunFacts {
@@ -157,6 +158,9 @@ export const factsOfView: (stateDir: string, view: RunView) => RunFacts = (state
       }
       if (one.steer != null) {
         asked.steer = one.steer;
+        if (one.asker != null) {
+          asked.agent = one.steer;
+        }
       }
       return asked;
     },

@@ -428,13 +428,16 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                                 .color(k.c.text_base),
                         )
                         .child(el().grow(1.0))
-                        .child(
-                            text(format!("{} · {}", question.step, question.run))
+                        .child({
+                            let source = super::answers::source_of(question, machine);
+                            text(source.clone())
+                                .key("question-source")
+                                .label(source)
                                 .font(k.ty.small)
                                 .color(k.c.text_faint)
                                 .truncate()
-                                .shrink(),
-                        ),
+                                .shrink()
+                        }),
                 );
                 body = body.child(form(app, k, installation, machine, question));
                 if view.n > 1 {

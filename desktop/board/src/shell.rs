@@ -170,6 +170,8 @@ impl App {
     /// Scopes the board and its chat to `scope`, keeping what the one left had and restoring
     /// what the one entered had: its Following, its chat, and where its board was scrolled.
     pub fn open_scope(&mut self, scope: Option<Scope>, tx: &mut Tx) {
+        // WARNING: an open record and its pane belong to the scope left; its Run carries on.
+        self.back();
         let leaving = self.view_key();
         let mut left = self.view_of();
         left.chat = self.nav.chat;

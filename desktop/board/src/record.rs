@@ -679,8 +679,15 @@ impl App {
         }
     }
 
-    /// Opens the shown record's terminal again, on the agent picked or the one at work.
+    /// Opens the shown record's terminal again, on the agent picked, else the one it showed.
     pub fn reconnect(&mut self) {
+        // WARNING: never the agent at work now, which would take input meant for the one that ended.
+        let shown = self.record.terminal_agent.clone();
+        if let Some(record) = &mut self.record.open
+            && record.picked.is_none()
+        {
+            record.picked = shown;
+        }
         self.attach_terminal();
     }
 
