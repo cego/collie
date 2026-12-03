@@ -367,7 +367,7 @@ import type { RunFacts } from "./runs";
 import { migrate, RUNS, Store } from "./store";
 import type { HistoryScope } from "./store";
 import type { Woke } from "./mr-watch-model";
-import { SESSIONS_EVERY, agentsIn, focusPane, herdChanges, liveHerds } from "./herds";
+import { agentsIn, focusPane, liveHerds } from "./herds";
 import {
   currentPid,
   ensureLockDir,
@@ -1598,8 +1598,6 @@ interface BoardSource<E, F> {
   ) => Effect.Effect<ReadonlyArray<TaskView>, F>;
 }
 
-const ROSTER_AGAIN_MS = 5000;
-
 const hostBoard = (dir: string) =>
   Effect.gen(function* () {
     const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
@@ -1611,39 +1609,25 @@ const hostBoard = (dir: string) =>
     const hosted = yield* Effect.context<HostServices>();
     const env = yield* servingEnv(dir);
     const herdr = new Herdr(env);
-    // WARNING: Read no more often than herdChanges: each read is a herdr process.
-    const herdsNow = yield* Effect.cachedWithTTL(liveHerds(herdr, env), SESSIONS_EVERY);
-    // WARNING: A write moves no agent: herdr is read again only after herdrMoved.
-    const [agentsCached, herdrMoved] = yield* Effect.cachedInvalidateWithTTL(
-      Effect.option(Effect.flatMap(herdsNow, agentsIn)),
-      Duration.infinity,
-    );
     let agentsRead: { readonly alive: ReadonlyArray<AgentInfo> } | undefined;
-    let agentsSaid = "";
-    let rosterAgain = Infinity;
     let rearm: Effect.Effect<void> = Effect.void;
     // WARNING: Told synchronously, so a record opened after aliveNow draws it.
     const agentsSeen = new Set<(alive: ReadonlyArray<AgentInfo>) => void>();
-    // WARNING: a roster core could not give is no roster: the last one stands, read again on the due timer.
-    const agentsNow = Effect.gen(function* () {
-      const read = yield* agentsCached;
-      if (Option.isNone(read)) {
-        yield* herdrMoved;
-        rosterAgain = (yield* Clock.currentTimeMillis) + ROSTER_AGAIN_MS;
-        yield* rearm;
-        return agentsRead ?? { alive: [] };
-      }
-      rosterAgain = Infinity;
-      const agents = read.value;
-      if (agents !== agentsRead) {
+    const rosterTold = (alive: ReadonlyArray<AgentInfo>) =>
+      Effect.sync(() => {
+        agentsRead = { alive };
         for (const told of agentsSeen) {
-          told(agents.alive);
+          told(alive);
         }
-      }
-      return (agentsRead = agents);
-    });
-    const agentsLast = Effect.suspend(() =>
-      agentsRead === undefined ? agentsNow : Effect.succeed(agentsRead),
+      });
+    // WARNING: core's event stream keeps the roster; it is listed only once, for a board built before the stream's first snapshot.
+    const agentsNow = Effect.suspend(() =>
+      agentsRead === undefined
+        ? Effect.map(
+            Effect.option(agentsIn([{ herd: null, herdr }])),
+            (read) => agentsRead ?? Option.getOrElse(read, () => ({ alive: [] })),
+          )
+        : Effect.succeed(agentsRead),
     );
     const kept: KeptViews | undefined =
       model === undefined ? undefined : { revision: model.factsAt, views: new Map() };
@@ -2050,19 +2034,11 @@ const hostBoard = (dir: string) =>
       factsOf,
       offered,
       unlisted,
-      herdrMoved,
-      agentsMoved: Effect.gen(function* () {
-        yield* herdrMoved;
-        const said = stringifyJson((yield* agentsNow.pipe(Effect.provideContext(bun))).alive);
-        const moved = said !== agentsSaid;
-        agentsSaid = said;
-        return moved;
-      }).pipe(Effect.orElseSucceed(() => true)),
+      rosterTold,
       due: Effect.map(Clock.currentTimeMillis, (now) =>
         Math.min(
           cards === undefined ? soonest : earliestDue(cards),
           graceEnds > now ? graceEnds : Infinity,
-          rosterAgain,
         ),
       ),
       graceEndsAt: (at: number) =>
@@ -2074,8 +2050,8 @@ const hostBoard = (dir: string) =>
           rearm = again;
         }),
       agentsSeen,
-      alive: aliveOf(agentsLast),
-      aliveNow: aliveOf(Effect.andThen(herdrMoved, agentsNow)),
+      alive: aliveOf(agentsNow),
+      aliveNow: aliveOf(agentsNow),
       sweepers,
       sweepersOver,
       record: registry.mergeRequest,
@@ -2104,7 +2080,7 @@ class SharedBoard extends Context.Service<
   SharedBoard,
   Omit<
     Effect.Success<ReturnType<typeof hostBoard>>,
-    "listing" | "herdrMoved" | "agentsMoved" | "due" | "rearmWith"
+    "listing" | "rosterTold" | "due" | "rearmWith"
   > & {
     readonly changed: Stream.Stream<void>;
     readonly writes: Stream.Stream<void>;
@@ -2152,7 +2128,7 @@ export const sharedBoardLayer = (dir: string) =>
       const store = yield* Store;
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
-      const { listing, agentsMoved, due, rearmWith, ...board } = yield* hostBoard(dir);
+      const { listing, rosterTold, due, rearmWith, ...board } = yield* hostBoard(dir);
       // WARNING: nothing is watched; debounced apart from the due timer so a burst of writes cannot hold the board back.
       const writes = yield* Stream.mergeAll(
         [
@@ -2160,13 +2136,9 @@ export const sharedBoardLayer = (dir: string) =>
             Stream.debounce("200 millis"),
             Stream.map(() => undefined),
           ),
-          herdChanges(board.herdr).pipe(
-            Stream.provideContext(board.bun),
-            Stream.catch(() => Stream.empty),
-            Stream.mapEffect(() => agentsMoved),
-            Stream.filter(Boolean),
-            Stream.map(() => undefined),
-          ),
+          board.herdr
+            .agentRoster()
+            .pipe(Stream.provideContext(board.bun), Stream.mapEffect(rosterTold)),
           store.watching(Effect.void),
           boardTableWrites.pipe(Stream.provideService(Reactivity.Reactivity, reactivity)),
         ],

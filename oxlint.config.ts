@@ -2,6 +2,7 @@ import cloudflare from "@cloudflare/oxlint-config";
 import { correctness, effectNative, strict } from "@effect/tsgo/oxlint-presets";
 import landmines from "@interfere/landmines/configs/recommended.json" with { type: "json" };
 import { defineConfig } from "oxlint";
+import { hostClockOverrides } from "./tools/oxlint/collie/host-clocks.ts";
 
 const correctnessDefaults = {
   "no-caller": "warn",
@@ -85,11 +86,13 @@ export default defineConfig({
     // WARNING: workflow modules an author would write are checked by the provisioned toolchain.
     "test/fixtures/workflows/**",
     "tools/oxlint/anti-slop/**",
+    "tools/oxlint/collie/rules/**",
   ],
   jsPlugins: [
     ...cloudflare.jsPlugins,
     { name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" },
     { name: "anti-slop-effect", specifier: "./tools/oxlint/anti-slop/effect/index.ts" },
+    { name: "collie", specifier: "./tools/oxlint/collie/index.ts" },
   ],
   rules: {
     ...cloudflare.rules,
@@ -173,6 +176,7 @@ export default defineConfig({
   },
   overrides: [
     ...cloudflare.overrides,
+    ...hostClockOverrides,
     {
       // WARNING: these drivers and core ports speak to processes and sockets on their own terms.
       files: [
