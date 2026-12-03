@@ -1,6 +1,7 @@
 import { Effect, Schedule, Stream } from "effect";
 import type { Duration } from "effect";
 import { syncer } from "../costs";
+import { lookAgainAfter } from "./rounds";
 
 export const everyOnGit = <E, R>(
   spaced: Duration.Input,
@@ -20,4 +21,4 @@ export const everyOnGit = <E, R>(
 // WARNING: the backstop is the only way the host hears of a change made outside Collie.
 export const BACKSTOP_EVERY = "5 minutes";
 
-export const gitBackstop = Stream.drop(Stream.tick(BACKSTOP_EVERY), 1);
+export const gitBackstop = Stream.fromEffectRepeat(lookAgainAfter(BACKSTOP_EVERY));

@@ -1,8 +1,8 @@
-import { Effect, Schedule } from "effect";
+import { Effect } from "effect";
 import type { Duration } from "effect";
+import { rereadUntil } from "./rounds";
 
 export const untilUsageRoom = <E, R>(
   hasRoom: Effect.Effect<boolean, E, R>,
   every: Duration.Input,
-) =>
-  hasRoom.pipe(Effect.repeat({ until: Boolean, schedule: Schedule.spaced(every) }), Effect.asVoid);
+) => rereadUntil(hasRoom, Boolean, every).pipe(Effect.asVoid);
