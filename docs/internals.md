@@ -85,8 +85,8 @@ replaces it. A client starts the host in its state directory, and the host `chdi
 itself as it starts, so a host started from any directory outlives that directory: one
 left in a deleted directory could not start `claude`, `git` or Bun's shell. Neither can begin
 in a directory already deleted — a compiled Bun program refuses to start there — which is
-why each is started somewhere that lasts. Electrobun's
-launcher variables (`ELECTROBUN_*` and CEF's `LD_PRELOAD`) are stripped from what Desktop
+why each is started somewhere that lasts. The old
+launcher's variables (`ELECTROBUN_*` and CEF's `LD_PRELOAD`) are stripped from what Desktop
 gives a child, again from what a client gives a host, and from the host's own environment
 as it starts (`withoutLauncher` and `leaveLauncher` in `src/env.ts`), so neither the host
 nor anything it starts preloads CEF. Without Desktop's `bin` to match, a host keeps
@@ -203,8 +203,24 @@ Other processes list Tasks through the host's
 `tasks` request. Each write tells the Run model which Task moved and invalidates the Tasks'
 Reactivity key, which the board follows. The first host on a state directory imports every
 `tasks/<id>.json` once and leaves the files in place.
-A starting host registers every saved generation before a Run it recovers looks one up, so a
-parent resumed in the swap reads a child of any generation.
+A starting host holds only Live Runs, the Runs of Tasks that are not archived: its Store, the
+engine's watch, its kept views and its start-up passes (recovery, answers, lost agents) read
+no History. It registers the generations its Live Runs and unaccepted admissions use before
+any of them is recovered; any other generation is registered when a Run is first routed to it,
+or read by itself (its view, or its record and the Runs the record draws), so a parent resumed
+in the swap still reads a child of any generation. A listing or scan of History (`run list`, the
+board's sweeps, the merge watch) loads no module: a Run whose generation is not registered shows
+its recorded status, and its strategies are the hints `collie_generations` kept when the
+generation was last registered. The upgrade that indexes every Run's merge requests runs after
+start-up; it reads an unregistered generation's Runs the same way, except that a generation
+registered before hints were kept learns them once from its module's file, without registering
+it. Only when that file no longer loads does it fall back to the one Input whose whole value
+names a merge request, and to none when several do. A History Run is read by id when something touches it,
+with its own generation, and stays History; neither the Run model nor the door's copy of it
+keeps its reads, facts, indexes, record or Step stamps, or rendered plan, including a plan whose
+render began while the Run was Live. A resume, a delivered steer, a Follow-up or a new Run on its Task makes the Task Live,
+and its Runs join the Live set; archiving a Task drops them again, and the Run model forgets
+what it read for them and the Task's card.
 
 A Run's own records are rows of the same file, kept by `src/run-records.ts`
 ([ADR-draft-a-runs-own-records-are-rows-in-the-hosts-database](adr/draft-a-runs-own-records-are-rows-in-the-hosts-database.md)).
@@ -1210,7 +1226,8 @@ the forge is asked; it becomes landed with the merged commit when the forge answ
 this call merged it, and withdrawn on a refusal, a moved head, or a merge someone else made
 first.
 
-**The merge watch** (`settleMerges` in `src/merges.ts`) stops every running or waiting Run
+**The merge watch** (`settleMerges` in `src/merges.ts`) reads the merge requests of Live
+Tasks' cards and of Runs still watching one, and never an archived Task's. It stops every running or waiting Run
 whose work is a merge request, and that began before it merged: the work landed, so what is
 still building it is done. A Run's work is that merge request, by MR id and whatever Task it
 is in, when it opened it, was given it as its target, or is on its source branch in the
@@ -1225,6 +1242,17 @@ landing and the parent chain, never from a workflow's id
 landed record for that merge request spares, and so does an attempt this host process is
 making now, since the watch can read the merge before the call records landed. A withdrawn
 record, or one for another merge request, spares nothing.
+
+A round reads every merge request a Watch is watching before any other forge lookup (the
+History board, a branch's merge request, where a merged one was deployed), and judges those
+Watches (`settleWatches` in `src/mr-watch.ts`) as each answer comes in, so a slow lookup
+elsewhere delays no wake. It is read at a shown card's pace when a card names it, bare
+`mr:` included, or shows a Run watching it, and only there: one a card first finds from its
+branch waits for that pace, not the card's. A row judged then is checked for a Stop or Hold on its own, not
+against the whole live roster. A Watch wakes only when its merge request is read; the
+round's end only redelivers a wake already recorded. A new head's 5
+minutes count from the time the forge answered with it: every kept answer, from a round or
+a card's refresh, carries that time as `read`, and the time it was asked as `asked`.
 
 An attempt with no outcome, left by an earlier host process, is settled on the forge's word
 before it spares anything, by one rule (`settleAttempt`) that a replayed `host.merge` uses
@@ -1692,11 +1720,11 @@ and metadata the old app's updater accepts, so its next update replaces the webv
 place. Credentials, saved Machines, conversations and settings keep their existing paths.
 See [the cutover decision](adr/0067-collie-replaces-the-webview-desktop-in-place.md).
 
-On macOS the bundle is signed with `ELECTROBUN_DEVELOPER_ID` (ad hoc without one) and
+On macOS the bundle is signed with `COLLIE_DEVELOPER_ID` (ad hoc without one) and
 notarised when the Apple credentials are complete. `desktop/scripts/mac-signing.ts` owns
 that policy. `tools/verify-mac-app.sh` checks both the built app and the update archive's
-app with `codesign --verify --deep --strict`. The legacy environment variable names are
-retained for the release's existing secrets.
+app with `codesign --verify --deep --strict`. The release's existing secrets keep their `ELECTROBUN_`
+names; the workflow maps them to these variables.
 
 `tools/sign.ts` signs the installers, update manifests, compressed archives and the
 decompressed update tar. The one-line installer verifies its signed download; both the
@@ -2040,11 +2068,16 @@ its time.
   reaches those entry points: `collie` running as bun under `BUN_BE_BUN`,
   real `git`, `ps` and `sleep`, the `sh` shims and stubs, and the fake `ssh` and the
   master it keeps. Core uses a persistent socket rather than an executable per request.
-  A board build reuses the agent listing until a core event or its five-second tick
-  invalidates it. A Run's record uses the board's listing; `run show` requests a fresh
+  A board build reuses the agent listing until a core event invalidates it, and a core
+  event that leaves every agent's status as it was builds nothing. A Run's record uses the board's listing; `run show` requests a fresh
   listing, which also becomes the board's. Historical measurements below predate the
   core-only migration.
-  A timer tick requests a board refresh without advancing its write coverage. Readers
+  The board's one timer fires at the earliest `due` among its kept cards, the next time
+  one shows is due to change: a Finished card's archiving, a running check passing its usual
+  time, a Flow Step passing twice its usual, a quiet line, a proposal expiring. A superseding
+  steer's grace and a core roster that could not be read are deadlines on the same timer, not
+  timers of their own; a roster a core event failed to read rearms it, since that event builds nothing. With the Run model off, the timer fires at the earliest such time the
+  last build found. It requests a board refresh without advancing its write coverage. Readers
   wait for writes the host has seen, while an idle timer refresh can finish in the
   background. A write during that refresh still requires a subsequent covering build.
   The board is read from the host's Run model (`src/run-model.ts`,
@@ -2065,8 +2098,13 @@ its time.
   Run views `run show` and the `runs` RPC answer still read from disk. The `runs` RPC
   answers one scope (Live, a Task, a Run's children, descendants or relations, or named
   Runs), each read through an index on `collie_runs`; none answers every Run. The board is
-  built from the Runs of Live Tasks, while the sweepers and the merge watch still read every
-  Run inside the host. `collie run list`
+  built from the Runs of Live Tasks. The merge watch reads Live Tasks' rows: their cards in
+  `collie_cards` (the latest board's when `run_model` is off) and the Live Runs; it runs on
+  the forge's clock and at once on a publish; a publish's nudge waits, up to a minute, for the
+  card that shows its merge request, and the card's write wakes the watch. A round reads and
+  writes only its Live merge requests' rows in `collie_merge_requests`. Cleanup's worktree settling judges only Live
+  Runs against the latest board's cards. Neither builds a board; the other sweepers still read
+  every Run inside the host. `collie run list`
   asks the `runPage` RPC, which pages the Runs of the latest board built, or with `--all`
   or a finished state pages `collie_runs` by its `(admitted, run)` index; its `cursor` is
   the model's epoch and highest revision, and `--since` returns each Run whose facts or
@@ -2083,6 +2121,22 @@ its time.
   (`src/branches.ts`), `collie_module_revisions` and `collie_connections`. Each syncer is a
   side job (`src/side-jobs.ts`), with a 5-minute backstop for what changed outside Collie.
   `bench/board-reads/first.ts` times host start to first Snapshot on a snapshot copy.
+- **A card is its face** (`src/card-face.ts`). The `faces` stream sends each card as
+  its face shows it: `latestReport` holds only what the card draws of its latest report
+  (summary, blocker, next action, readiness, a title where it opens, where a retry reads),
+  in place of `narratives`, and a running Check comes without its log path or last lines.
+  The rest is read when a client opens it: `cardDetail` answers a Task's reports and its
+  Check's log and tail with a revision of them, and `Unchanged` when asked with the
+  revision it holds. `capabilities` says what the host serves, so a client asks it
+  instead of subscribing to the board for the `artefacts` flag; the door thread answers
+  it, so asking first does not hold a client's first board until the engine serves. All three are additive
+  under ADR-0038 D5 and leave `PROTOCOL` as it is: `identity` says `faces: true`, and
+  Desktop then follows `faces` and reads `cardDetail` as it opens a card's record (its
+  Facts list the reports and Check tail), as Open report resolves the report its face
+  showed to an address, and each time an open Check dialog's check moves.
+  `board` still sends a previous-version client every card whole; a publication
+  prepares its cards (the whole form reads each Check's tail) only while a reader
+  follows it, so a host with no such client reads no tail.
 - **A Run's record is read from the model** (`src/record.ts`, D3 to D5 of that ADR). It
   reads only the Runs its Task's rows name (`related` in `src/engine.ts`): the Task's, their
   parents and children, Runs they asked for, and the Runs sharing its plan. A `runDetail`
@@ -2091,7 +2145,7 @@ its time.
   a frame of its own, and the frame with `pending` empty is stamped with the record's
   revision. A record that moved while none of its Runs did, as a merge request or an agent
   moves it, moves its own Run. After that a frame is sent only when a write the host saw
-  changes what the record carries; the 5 s tick is not one of them. A minute count is sent
+  changes what the record carries. A minute count is sent
   as a `clock` beside a `said` left empty, and the front door says it (`timedFlow` in
   `src/flow-timing.ts`). A going Run's diff is taken again for every frame, so an edit not yet committed shows; a
   settled Run's is kept until its checkout's git directories move. A request with `held` at the current epoch and revision is answered
@@ -2100,7 +2154,7 @@ its time.
   shows going again finishes anew; one already finished when shown is not stale), which the CLI
   says as `invalid_state`; each act's result carries the Run's revision after it, which the
   caller's next frame is at least. A request without `parts` is sent whole records, their
-  minutes said, on every change and tick, as an older Desktop expects.
+  minutes said, on every change, as an older Desktop expects.
   The native view keeps records subscribed after they close (`desktop/board/src/record.rs`
   owns their lifetime): the open one, the last 8 opened and a
   card pointed at for 150 ms, at most 16 MB of frames as Desktop weighs them, the least
@@ -2132,11 +2186,30 @@ its time.
     logs how long that took ("the door has read 10 records to warm it").
 - **Interactive reads come first** (D6 of that ADR). The board keeps each Task's card with the
   key it was derived from (`KeptCards` in `src/board.ts`): its Runs' revisions, markers,
-  agents, pending work and merge request states. A build derives a card again only when its
-  key moves or the time it shows is due to change, so a write derives one card and a tick
-  none. The Run views are kept the same way once their execution has finished (`KeptViews`
+  agents, pending work and merge request states. A build is told what moved since the last
+  one: the Runs and Tasks the model's writers name, a merge request the forge syncer wrote, a
+  branch the git syncer read, a checkout's Connection reading and a module directory's
+  revision (`FactWrites` in `src/store-writes.ts`), and the check markers and watches it
+  reads itself. The moved names are routed through an index of the names each card reads to
+  the cards that hold them, and only those cards' Runs are looked up by id in the Run model and
+  grouped: the listing is not read, and a card none of whose names moved, or whose time to change
+  has not come, stands as kept, neither regrouped nor its inputs read. Cards come due from a
+  queue ordered by time, not a pass over every card, and a card taken from it stays due until
+  a build redraws it, so a build that fails leaves it for the next. A name no kept card reads
+  any more leaves the index. The host reads only the named Runs, from the store's Live rows,
+  which the store keeps by Run and by card and updates by the cards a write touched, and what it
+  finds moved belongs to that build rather than the next. A Run that joins or leaves the Live
+  Runs, as an archive or a revive makes it, names itself. The door is told what every build
+  since its last listing moved, with the order the newest of them committed, not that of the board it got nor of a build still running, since the board stream may skip one. Its Runs starting or ending a check names every Run with a running check, whose cards
+  count the others; a module revision moves only the cards whose Runs work under that project, and a
+  user or shipped one moves every card. Clearing one engine address moves only that Run. A
+  build derives a card that does not stand, counted as a derivation whether or not its key
+  moved, so a write derives one card and a quiet host none. A running check's elapsed time is a
+  time the client renders, like an age. Cards carry absolute times (`said`, `started`) and each client renders ages from
+  them. The engine has no sweep: each write it makes is counted by `EngineTouches`, which tells
+  the Run model and re-views that Run for whoever watches it. The Run views are kept the same way once their execution has finished (`KeptViews`
   in `src/engine.ts`). A pass over many Runs (the model's fill, a board re-derive, the
-  engine's sweep, `tendQuestions`, Cleanup) takes `Foreground`'s `boundary` before each Run
+  `tendQuestions`, Cleanup) takes `Foreground`'s `boundary` before each Run
   (`src/foreground.ts`). Every front-door answer runs under `serve`, a stream until its
   first value, termination or 250 ms. Every boundary holds its pass for at most 250 ms while a
   request holds its lease. Physical file I/O temporarily releases that request's hold while
@@ -2940,12 +3013,28 @@ None ships, so production registrations stay `untracked`.
 See [the material guide](artefacts.md#evidence-by-layer) for the checks at each layer and
 the native operator observations that remain pending.
 
-`artefactSearch` reads cached catalogue metadata with keyset pagination, ordered by
-detection date descending, then Run and id. Coverage counts every retained Run in the
-host's registry, independently of current Task cards. Historical indexing runs outside
-board builds, in side jobs and coalesced search-triggered rounds. A round visits at most
-four unindexed Runs, rotating past unfinished ones, with a five-second attempt per Run.
-Discovery processes at most eight source entries per Run per attempt. Its SQLite cursor
+`artefactSearch` reads cached catalogue metadata newest detected first, a page at a time.
+Triggers on `collie_artefacts` keep `collie_artefact_words`, an SQLite FTS5 table, in step
+with every write. Each artefact's row there holds its words and facet tokens for its Run, kind,
+role and whether it is unseen, and its rowid is a slot in `collie_artefact_slots`: the
+detection time in milliseconds times 2^20, plus a counter for artefacts detected in the same
+millisecond, which come newest written first. Every search that asks for that order with
+`written`, as `searchFlock` does, is one FTS5 match walked down that rowid and stopped at the
+page's end, so it visits only the catalogue
+rows it answers with and never the board or the Run list. A History Run's material is found
+like a Live one's. A query is one phrase whose last word may be a prefix. The cursor's
+artefact is found by its slot; if it was detected again or removed since, the next page
+starts again at the top of its old millisecond, so it may repeat that millisecond's matches
+but skips none. A caller from before the index sends no `written`, and gets its old order and
+cursor: ties in a millisecond by Run and id. Its walk stops at the page's last millisecond,
+and only that millisecond's ties are sorted before any catalogue row is read. A host's coverage is zero unless the search names a Run, when it is one if the
+host holds that Run, found by its key in `collie_runs` without reading its record; clients from
+before this index route reads and changes by that coverage. Each Machine searches its own index,
+and a bare id held on two Machines is refused as ambiguous, whether or not both match. A read or a change finds the Run's owner apart from search, with `runOwner`,
+which asks each Machine whether it holds that Run: the CLI asks its host for the Run's view,
+and Desktop for the Run's progress.
+Discovery fills the catalogue in the side jobs' pass over Live Runs and on a catalogue read
+or refresh. Discovery processes at most eight source entries per Run per attempt. Its SQLite cursor
 advances after processing a source, so interruption retries that source after restart.
 Receipts, ids, and provenance remain in the existing catalogue.
 Cold catalogue reads return cached metadata immediately and schedule discovery through the existing bounded refresh jobs.

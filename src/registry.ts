@@ -100,11 +100,31 @@ export const registeredLayer = Layer.effect(Registered)(
       sql<{ readonly record: string }>`
         SELECT record FROM collie_agents WHERE register = ${register} ORDER BY rowid
       `.pipe(Effect.map(decoded));
+    // WARNING: data_version moves only on another connection's commit; this one's writes count themselves.
+    let writes = 0;
+    let kept:
+      | {
+          readonly version: number;
+          readonly writes: number;
+          readonly entries: ReadonlyArray<AgentEntry>;
+        }
+      | undefined;
     const returned: RegisteredApi = {
-      all: sql<{ readonly record: string }>`SELECT record FROM collie_agents ORDER BY rowid`.pipe(
-        Effect.map(decoded),
-        Effect.orDie,
-      ),
+      all: Effect.gen(function* () {
+        const [read] = yield* sql<{ readonly data_version: number }>`PRAGMA data_version`;
+        const version = read?.data_version ?? Number.NaN;
+        if (kept !== undefined && kept.version === version && kept.writes === writes) {
+          return kept.entries;
+        }
+        const at = writes;
+        const entries = decoded(
+          yield* sql<{ readonly record: string }>`SELECT record FROM collie_agents ORDER BY rowid`,
+        );
+        if (at === writes) {
+          kept = { version, writes: at, entries };
+        }
+        return entries;
+      }).pipe(Effect.orDie),
       register: (scope, entry, alive) => {
         const register = registerOf(scope);
         return Effect.gen(function* () {
@@ -128,6 +148,7 @@ export const registeredLayer = Layer.effect(Registered)(
           return yield* inRegister(register);
         }).pipe(
           sql.withTransaction,
+          Effect.ensuring(Effect.sync(() => void writes++)),
           Effect.tap(() => reactivity.invalidate([REGISTERED])),
           Effect.orDie,
         );

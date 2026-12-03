@@ -1,6 +1,5 @@
 import cloudflare from "@cloudflare/oxlint-config";
 import { correctness, effectNative, strict } from "@effect/tsgo/oxlint-presets";
-import landmines from "@interfere/landmines/configs/recommended.json" with { type: "json" };
 import { defineConfig } from "oxlint";
 
 const correctnessDefaults = {
@@ -64,7 +63,7 @@ const migrating = {
 
 export default defineConfig({
   ...cloudflare,
-  extends: [correctness, effectNative, strict, landmines],
+  extends: [correctness, effectNative, strict],
   ignorePatterns: [
     ...cloudflare.ignorePatterns,
     "desktop/vendor/**",
@@ -90,6 +89,7 @@ export default defineConfig({
     ...cloudflare.jsPlugins,
     { name: "anti-slop", specifier: "./tools/oxlint/anti-slop/index.ts" },
     { name: "anti-slop-effect", specifier: "./tools/oxlint/anti-slop/effect/index.ts" },
+    { name: "landmines", specifier: "@interfere/landmines" },
   ],
   rules: {
     ...cloudflare.rules,
@@ -100,10 +100,16 @@ export default defineConfig({
     "anti-slop/no-unknown-parameters": "error",
     "anti-slop/require-safety-comment-for-type-assertion": ["error", { markers: ["WARNING"] }],
     "anti-slop-effect/no-service-constructor-imports": "error",
-    "landmines-style/no-comments": [
-      "error",
-      { publicApi: [String.raw`/src/(sdk|collie-module)\.ts$`] },
-    ],
+    "landmines/no-fixed-sleep": "error",
+    "landmines/no-flake-masking": "error",
+    "landmines/no-test-doubles": "error",
+    "landmines/no-unsignaled-poll": "error",
+    "landmines/strict-msw": "error",
+    "landmines/colocated-tests": "error",
+    "landmines/package-exports": "error",
+    "landmines/test-file-names": "error",
+    "landmines/no-explicit-return-types": "error",
+    "landmines/no-comments": ["error", { publicApi: [String.raw`/src/(sdk|collie-module)\.ts$`] }],
     "effecttsgo/any-unknown-in-error-context": "error",
     "effecttsgo/prefer-effect-array": "error",
     "effecttsgo/prefer-effect-string": "error",

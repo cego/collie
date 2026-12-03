@@ -5,6 +5,7 @@ import { NarrativeReport } from "./narrative-model";
 import * as Struct from "effect/Struct";
 import * as Rec from "effect/Record";
 import * as Arr from "effect/Array";
+import * as Order from "effect/Order";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { speaksForHuman } from "./proposals";
@@ -32,7 +33,9 @@ import {
   Option,
   Path,
   Predicate,
+  PubSub,
   Random,
+  RcMap,
   Schedule,
   Schema,
   Semaphore,
@@ -216,6 +219,7 @@ import {
   mrWords,
   parseMrTarget,
   readMrRef,
+  readMrUrl,
   RecordedSolution,
   recommendedFirst,
 } from "./board-model";
@@ -280,6 +284,7 @@ import { SELF, argumentsWithout, inputsFor, offersFrom } from "./offers";
 import type { Declared, Offer } from "./offers";
 import { isOutcome, REQUESTABLE } from "./outcome";
 import { Foreground } from "./foreground";
+import { StoreWrites } from "./store-writes";
 import {
   Store,
   isSetAside,
@@ -446,9 +451,8 @@ export const sdkModules: () => ReadonlyArray<readonly [string, object]> = () => 
   return served;
 };
 
-// WARNING: must match package.json; engine.test.ts checks it, or author types are about another Effect.
 export const TOOLCHAIN = {
-  effect: "4.1.5",
+  effect: manifest.dependencies.effect,
   typescript: "^7.0.2",
 } as const;
 
@@ -566,9 +570,6 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     /** What its workflow does, fixed when it started; absent from an older host. */
     readonly features?: {
       readonly review_delta?: boolean;
-      readonly findings_ledger?: boolean;
-      readonly inline_plan?: boolean;
-      readonly agent_sessions?: "run" | "ticket" | "round";
       readonly before_review?: boolean;
       readonly slices?: boolean;
     };
@@ -1229,6 +1230,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly release: (runId: string) => Effect.Effect<ReadonlyArray<string>>;
     /** Records the merge request this Run opened, as a fact its card reads. */
     readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
+    /** The merge request this Run recorded, or null where it recorded none. */
+    readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
+    /** The child Run this Run started as \`invocation\`, or null where it started none. */
+    readonly startedChild: (runId: string, invocation: string) => Effect.Effect<string | null>;
     /**
      * Fetches the default branch and, where it has moved, merges it into the checkout at cwd:
      * a merge commit, never a rebase or a push. Uncommitted changes are left alone (\`waiting\`);
@@ -1659,7 +1664,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly closes?: "reported";
     /** The healer: what the host starts for a park its own recovery could not clear. */
     readonly heals?: true;
-    /** Takes the Slice path when the slice_path setting is on. */
+    /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage. */
     readonly slices?: true;
     readonly followUps?: ReadonlyArray<FollowUp>;
     readonly actions?: ReadonlyArray<ActionProvider>;
@@ -2477,6 +2482,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
    * An \`mr:\` target's forge as a prompt says it — its name and noun, and the commands that
    * read the change and its description and check it out — or null for any other target.
    */
+  /** The repository whose merge requests may name Collie. */
+  export const COLLIE_REPOSITORY: string;
   export function mrForgeFacts(target: string): {
     readonly forge: string;
     readonly noun: string;
@@ -2498,8 +2505,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly changedSinceLast: ReadonlyArray<string>;
   }
 
-  /** How many unaccepted rounds a Slice gets before it stops on No progress. */
+  /** How many rounds that bring back a failure from the round before a Slice gets before it stops on No progress. */
   export const ROUNDS: number;
+
+  /** How many unaccepted rounds a Slice gets before it stops on No progress. */
+  export const MAX_ROUNDS: number;
 
   /** Why a Slice's rounds, oldest first, stop on No progress, or null to hand the failures back again. */
   export function noProgress(rounds: ReadonlyArray<Round>): string | null;
@@ -2538,6 +2548,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     }>;
   }, unknown, never, never>;
   export const SynthesisSchema: Schema.Codec<SynthesisReport, unknown, never, never>;
+  /** SynthesisSchema that refuses public text a merge request note would refuse, so the reviewer rewords it. */
+  export const PublicSynthesisSchema: Schema.Codec<SynthesisReport, unknown, never, never>;
   export const FixOutputSchema: Schema.Codec<FixReport & Outgoing, unknown, never, never>;
   export const MrOutputSchema: Schema.Codec<
     { readonly pushed: boolean; readonly mr_url?: string | null; readonly note?: string },
@@ -3586,6 +3598,7 @@ export function engineLayer(options: {
 const ONE_SHARD = "default:1";
 
 // WARNING: a message on any other shard is never read again, so move them here before the cluster reads storage.
+// WARNING: `<>` scans the whole table on every start; two ranges search the shard index.
 const oneShard = Layer.effectDiscard(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -3594,8 +3607,8 @@ const oneShard = Layer.effectDiscard(
     }>`SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('cluster_messages', 'cluster_locks')`;
     for (const { name } of tables) {
       yield* name === "cluster_messages"
-        ? sql`UPDATE cluster_messages SET shard_id = ${ONE_SHARD} WHERE shard_id <> ${ONE_SHARD}`
-        : sql`DELETE FROM cluster_locks WHERE shard_id <> ${ONE_SHARD}`;
+        ? sql`UPDATE cluster_messages SET shard_id = ${ONE_SHARD} WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`
+        : sql`DELETE FROM cluster_locks WHERE shard_id < ${ONE_SHARD} OR shard_id > ${ONE_SHARD}`;
     }
   }).pipe(Effect.orDie),
 );
@@ -4928,20 +4941,18 @@ export const hostLayer: (options: {
           }
           const ownRemote = Arr.join(Str.split(here.project, "/").slice(1), "/");
           for (const { checkout, canonical, repository, names } of inventory.checkouts) {
-            if (
-              !(
-                pipe(text, Str.includes(checkout)) ||
-                pipe(expanded, Str.includes(canonical)) ||
-                Arr.some(
-                  names,
-                  (name) =>
-                    (name.project !== here.project &&
-                      (pipe(text, Str.includes(name.project)) ||
-                        pipe(text, Str.includes(pipe(name.project, Str.replace("/", ":")))))) ||
-                    (name.path !== ownRemote && pipe(text, Str.includes(name.path))),
-                )
+            if (!(
+              pipe(text, Str.includes(checkout)) ||
+              pipe(expanded, Str.includes(canonical)) ||
+              Arr.some(
+                names,
+                (name) =>
+                  (name.project !== here.project &&
+                    (pipe(text, Str.includes(name.project)) ||
+                      pipe(text, Str.includes(pipe(name.project, Str.replace("/", ":")))))) ||
+                  (name.path !== ownRemote && pipe(text, Str.includes(name.path))),
               )
-            ) {
+            )) {
               continue;
             }
             if (!repository) {
@@ -5124,7 +5135,19 @@ export const hostLayer: (options: {
           if (prerequisites.length === 0) {
             return { _tag: "Landed" } satisfies PrerequisiteStanding;
           }
-          const rows = yield* store.runs;
+          const live = yield* store.runs;
+          const named = Arr.map(prerequisites, (one) => one.run);
+          const others: ReadonlyArray<RunRow> = [
+            ...(yield* store.ofRuns(named)),
+            ...Arr.flatten(yield* Effect.forEach(named, store.descendants)),
+          ];
+          const rows: ReadonlyArray<RunRow> = Arr.dedupeWith(
+            Arr.sort(
+              [...live, ...others],
+              Order.mapInput(Order.String, (row: RunRow) => `${row.admitted}\0${row.run}`),
+            ),
+            (a, b) => a.run === b.run,
+          );
           const optionsOf = (run: string) =>
             decodeStrings(
               Option.getOrUndefined(Arr.findFirst(rows, (row) => row.run === run))?.options ?? "{}",
@@ -6824,6 +6847,11 @@ export const hostLayer: (options: {
             yield* waitOn(asked.runId, null);
             return carries;
           }).pipe(Effect.provideContext(services)),
+        recordedMergeRequest: (runId) => mergeRequestOf(runId).pipe(Effect.orDie),
+        startedChild: (runId, invocation) =>
+          store
+            .run(`${runId}.${invocation}`)
+            .pipe(Effect.map((row) => (row?.parent === runId ? row.run : null))),
         mergeRequest: (runId, url) =>
           runRecords.put(runId, MERGE_REQUEST, `${url}\n`).pipe(
             Effect.andThen(noteOpened(store, runId, url)),
@@ -7343,16 +7371,25 @@ const wokeText = flow(Schema.encodeResult(Schema.fromJsonString(Woke)), Result.g
 // WARNING: a Run may wake before reading its answer; the wake resumes whatever park it reaches next.
 export const answerDecision: (
   registration: Registration,
-  options: { readonly name: string; readonly executionId: string; readonly value: string },
-) => Effect.Effect<void, never, WorkflowEngine.WorkflowEngine> = (registration, options) => {
+  options: DecisionAnswer,
+) => Effect.Effect<void, never, WorkflowEngine.WorkflowEngine> = (registration, options) =>
+  untilStopped(registration, options.executionId).pipe(
+    Effect.andThen(completeDecision(registration, options)),
+  );
+
+interface DecisionAnswer {
+  readonly name: string;
+  readonly executionId: string;
+  readonly value: string;
+}
+
+const completeDecision = (registration: Registration, options: DecisionAnswer) => {
   const decision = DurableDeferred.make(options.name, { success: Schema.String });
   const token = DurableDeferred.tokenFromExecutionId(decision, {
     workflow: registration.workflow,
     executionId: options.executionId,
   });
-  return untilStopped(registration, options.executionId).pipe(
-    Effect.andThen(DurableDeferred.done(decision, { token, exit: Exit.succeed(options.value) })),
-  );
+  return DurableDeferred.done(decision, { token, exit: Exit.succeed(options.value) });
 };
 
 // WARNING: a failure carries its module file, since a missing service shows only when the body asks for it.
@@ -7431,7 +7468,7 @@ const reasonOf: (cause: Cause.Cause<unknown>) => string = (cause) => {
 
 // WARNING: the field's name is the author's; read it by strategy, never by name.
 const pointedAt: (
-  generation: Generation,
+  generation: Pick<Generation, "hints">,
   input: Readonly<Record<string, Schema.Json>>,
 ) => string | null = (generation, input) => {
   const field = Option.getOrUndefined(
@@ -7442,6 +7479,16 @@ const pointedAt: (
 };
 
 const isText = Schema.is(Schema.String);
+
+// WARNING: for a generation registered before its hints were kept, the diff target is the only Input whose whole value names a merge request.
+const targetIn = (input: Readonly<Record<string, Schema.Json>>) => {
+  const named = Arr.filter(
+    Rec.toEntries(input),
+    ([, value]) => isText(value) && (parseMrTarget(value) !== null || readMrUrl(value) !== null),
+  );
+  const [only, ...others] = named;
+  return only !== undefined && others.length === 0 ? { [only[0]]: "diff-target" } : {};
+};
 
 const noteOpened = (store: StoreApi, runId: string, url: string) => {
   const mr = mrId(url);
@@ -8087,8 +8134,7 @@ export type RunView = typeof RunView.Type;
 
 const encodeView = flow(Schema.encodeResult(Schema.fromJsonString(RunView)), Result.getOrThrow);
 
-const SWEEP_INTERVAL = "500 millis";
-const WHOLE_SWEEP_EVERY = 60;
+const REPORT_PAGE = 500;
 
 const WAKE_INTERVAL = "250 millis";
 const WAKE_TRIES = 8;
@@ -8209,7 +8255,7 @@ export interface RegistryApi {
     readonly mode?: AgentsSdk.DeliveryMode;
     readonly actor?: Asker;
   }) => Effect.Effect<typeof Steered.Type, HostRefused, HostServices>;
-  readonly tendQuestions: Effect.Effect<void, never, HostServices>;
+  readonly tendQuestions: Effect.Effect<number, never, HostServices>;
   readonly waiting: (runId: string) => Effect.Effect<ReadonlyArray<OpenDecision>>;
   readonly view: (runId: string) => Effect.Effect<RunView | null>;
   readonly forgetClaim: (slug: string) => Effect.Effect<ReadonlyArray<string>>;
@@ -8223,6 +8269,11 @@ export interface RegistryApi {
     asked: RunsAsked,
     read?: FileSystem.FileSystem,
     kept?: KeptViews,
+  ) => Effect.Effect<ReadonlyArray<RunView>>;
+  readonly liveOf: (
+    runs: ReadonlyArray<string>,
+    read: FileSystem.FileSystem,
+    kept: KeptViews,
   ) => Effect.Effect<ReadonlyArray<RunView>>;
   readonly history: (
     after: { readonly admitted: string; readonly run: string } | null,
@@ -8486,7 +8537,35 @@ const makeRegistry: (
   let known = yield* store.generations;
   // WARNING: staged copies are cleared on start, never restored.
   yield* clearGenerations(dir);
-  const waking = yield* Semaphore.make(1);
+  const wakings = yield* RcMap.make({ lookup: (_run: string) => Semaphore.make(1) });
+  // WARNING: a wake holds only its own Run's permit, so no other Run's answer or wake waits behind it.
+  const wakingOf = <A, E, R>(effect: Effect.Effect<A, E, R>, run: string) =>
+    Effect.scoped(Effect.flatMap(RcMap.get(wakings, run), (one) => one.withPermits(1)(effect)));
+  const handWithin = (run: string, registration: Registration, options: DecisionAnswer) =>
+    completeDecision(registration, options).pipe(
+      Effect.as(true),
+      Effect.timeoutOrElse({
+        duration: HAND_OVER_TIMEOUT,
+        orElse: () =>
+          Effect.logWarning(
+            `${options.name} was not handed to ${run} within ${HAND_OVER_TIMEOUT}; it is recorded, and the next wake or host start hands it`,
+          ).pipe(Effect.as(false)),
+      }),
+    );
+  // WARNING: the wait for a Run to stop holds no permit, since a Run may run for hours before it stops.
+  const handWhenStopped = (run: string, registration: Registration, options: DecisionAnswer) =>
+    untilStopped(registration, options.executionId).pipe(
+      Effect.andThen(
+        wakingOf(
+          Effect.flatMap(engine.poll(registration.workflow, options.executionId), (polled) =>
+            Option.isNone(polled) ? Effect.succeed(null) : handWithin(run, registration, options),
+          ),
+          run,
+        ),
+      ),
+      Effect.repeat({ until: (handed) => handed !== null }),
+      Effect.map((handed) => handed === true),
+    );
   const controlling = yield* Semaphore.make(1);
   const wakingWatches = new Set<string>();
   const forgetWatch = (run: string, name?: string) =>
@@ -8571,9 +8650,20 @@ const makeRegistry: (
             Layer.succeed(Host)(
               Host.of({
                 ...Context.get(hostServices, Host),
-                held: (runId) => boundary(Context.get(hostServices, Host).held(runId), HOLD, runId),
+                held: (runId) =>
+                  boundary(
+                    Context.get(hostServices, Host).held(runId),
+                    HOLD,
+                    runId,
+                    registration.workflow,
+                  ),
                 stopRequested: (runId) =>
-                  boundary(Context.get(hostServices, Host).stopRequested(runId), STOP, runId),
+                  boundary(
+                    Context.get(hostServices, Host).stopRequested(runId),
+                    STOP,
+                    runId,
+                    registration.workflow,
+                  ),
                 report: machineReport,
                 takeOverLanding: landingTakeover,
               }),
@@ -8595,13 +8685,15 @@ const makeRegistry: (
         ),
       ),
     );
+    const hints = entry.metadata?.hints ?? {};
+    yield* store.remember({ ...route, hints });
     const generation: Generation = {
       id: route.workflow,
       name: route.name,
       title: entry.title,
       entry: route.entry,
       fields: entry.input,
-      hints: entry.metadata?.hints ?? {},
+      hints,
       fixedOutcome: entry.metadata?.outcome?.fixed ?? null,
       closes: entry.metadata?.closes,
       follows: entry.metadata?.follows,
@@ -8616,7 +8708,15 @@ const makeRegistry: (
     };
     live.set(route.name, generation);
     unavailable.delete(route.name);
-    newestOf.set(route.workflow, route.name);
+    const indexOf = (name: string | undefined) =>
+      Option.getOrElse(
+        Arr.findFirstIndex(known, (one) => one.name === name),
+        () => -1,
+      );
+    const at = indexOf(route.name);
+    if (at === -1 || at >= indexOf(newestOf.get(route.workflow))) {
+      newestOf.set(route.workflow, route.name);
+    }
     for (const { row, parked } of pending) {
       const accepted = yield* handOver(row, false).pipe(
         Effect.catchTag("HostRefused", () => Effect.succeed(false)),
@@ -8666,7 +8766,18 @@ const makeRegistry: (
     if (!Number.isFinite(from)) {
       return yield* new WorkflowError({ reason: `since is not a date: ${since}` });
     }
-    const rows = Arr.filter(yield* store.runs, (row) => epochMs(row.admitted) >= from);
+    const rows: Array<RunRow> = [];
+    let after: { readonly admitted: string; readonly run: string } | null = null;
+    for (;;) {
+      const page: ReadonlyArray<RunRow> = yield* store.history(after, REPORT_PAGE);
+      const since = Arr.filter(page, (row) => epochMs(row.admitted) >= from);
+      rows.unshift(...Arr.reverse(since));
+      const last: RunRow | undefined = page.at(-1);
+      if (last === undefined || since.length < page.length || page.length < REPORT_PAGE) {
+        break;
+      }
+      after = { admitted: last.admitted, run: last.run };
+    }
     const views = yield* Effect.forEach(rows, (row) => viewOf(row));
     const metrics = new Map<string, Metrics>();
     const recorded = new Map<string, Recorded>();
@@ -8737,7 +8848,7 @@ const makeRegistry: (
     const row = yield* store.run(
       Str.split(pipe(dirOfRun, Str.replace(/\/+$/, "")), "/").at(-1) ?? "",
     );
-    const generation = row === null ? undefined : live.get(row.generation);
+    const generation = row === null ? undefined : yield* onDemand(row.generation);
     if (row === null || generation === undefined) {
       return null;
     }
@@ -9168,7 +9279,9 @@ const makeRegistry: (
       Effect.gen(function* () {
         const claimed = yield* store.admit(admission);
         const row = yield* placeClaimed(claimed.row, claimed.fresh);
-        remember(row);
+        if (claimed.fresh || liveExecutions.has(row.execution)) {
+          remember(row);
+        }
         yield* pinToTask(row);
         return { row, fresh: claimed.fresh };
       }),
@@ -9292,7 +9405,7 @@ const makeRegistry: (
       Effect.ignore({ log: "Unhandled" }),
     );
     if (claimed.fresh) {
-      yield* recordFeatures(claimed.row.run, userDir, generation.slices === true).pipe(
+      yield* recordFeatures(claimed.row.run, generation.slices === true).pipe(
         Effect.provideContext(bun),
       );
     }
@@ -9477,39 +9590,49 @@ const makeRegistry: (
         if (generation === undefined) {
           continue;
         }
-        const rows = yield* store.asked(row.run);
-        const answered = Arr.filter(rows, (one) => one.answer !== null && one.asker === null);
-        if (answered.length === 0) {
-          continue;
-        }
-        const state = pollStatus(
-          yield* engine.poll(generation.registration.workflow, row.execution),
-          generation.entry,
-        );
-        if (state.status !== "suspended") {
-          continue;
-        }
-        const before = entriesOf.get(generation.registration.workflow)?.get(row.run) ?? 0;
-        const old = yield* parkedOf(row.run);
-        yield* clearParked(row.run);
-        for (const one of answered) {
-          yield* answerDecision(generation.registration, {
-            name: rootOf(rows, one.decision),
-            executionId: row.execution,
-            value: one.answer ?? "",
-          });
-        }
-        if (yield* waitForEntry(generation.registration.workflow, row.run, before)) {
+        if (yield* wakingOf(reconcileRun(row, generation), row.run)) {
           woken.push(row.run);
-        } else {
-          yield* restoreParked(row.run, old);
         }
       }
       return woken;
-    }).pipe(waking.withPermits(1));
+    });
+
+  // WARNING: every answer is handed while the Run is seen stopped; waiting for it to stop again after the first wakes it could take hours.
+  const reconcileRun = (row: RunRow, generation: Generation) =>
+    Effect.gen(function* () {
+      const rows = yield* store.asked(row.run);
+      const answered = Arr.filter(rows, (one) => one.answer !== null && one.asker === null);
+      if (answered.length === 0) {
+        return false;
+      }
+      const state = pollStatus(
+        yield* engine.poll(generation.registration.workflow, row.execution),
+        generation.entry,
+      );
+      if (state.status !== "suspended") {
+        return false;
+      }
+      const before = entriesOf.get(generation.registration.workflow)?.get(row.run) ?? 0;
+      const old = yield* parkedOf(row.run);
+      yield* clearParked(row.run);
+      for (const one of answered) {
+        yield* handWithin(row.run, generation.registration, {
+          name: rootOf(rows, one.decision),
+          executionId: row.execution,
+          value: one.answer ?? "",
+        });
+      }
+      if (yield* waitForEntry(generation.registration.workflow, row.run, before)) {
+        return true;
+      }
+      yield* restoreParked(row.run, old);
+      return false;
+    });
 
   const entryOf = (name: string) =>
     Option.getOrUndefined(Arr.findFirst(known, (route) => route.name === name))?.entry ?? "";
+  const keptHints = (name: string) =>
+    Option.getOrUndefined(Arr.findFirst(known, (route) => route.name === name))?.hints ?? undefined;
 
   const claimOf = (runId: string) =>
     recordedClaims(claimPath(dir, runId)).pipe(
@@ -9524,6 +9647,8 @@ const makeRegistry: (
       Effect.provideService(FileSystem.FileSystem, fs),
     );
 
+  // WARNING: only a Live Run's engine status is kept; a History Run's is read and dropped.
+  const liveExecutions = new Set(Arr.map(yield* store.runs, (row) => row.execution));
   const finished = new Map<string, typeof RunStatus.Type>();
   const shared: KeptViews | undefined =
     options?.keep === undefined ? undefined : { revision: options.keep.revision, views: new Map() };
@@ -9535,7 +9660,10 @@ const makeRegistry: (
       workflow.successSchema,
       workflow.errorSchema,
     );
-    if (status.status === "complete" || status.status === "failed") {
+    if (
+      (status.status === "complete" || status.status === "failed") &&
+      liveExecutions.has(execution)
+    ) {
       finished.set(execution, status);
     }
     return status;
@@ -9583,13 +9711,17 @@ const makeRegistry: (
       return { status, wakes: null };
     }
     const read = { status, wakes: yield* wakeOf(execution), at: at ?? Number.NaN };
-    if (at !== undefined) {
+    if (at !== undefined && liveExecutions.has(execution)) {
       asleep.set(execution, read);
     }
     return read;
   });
 
-  const viewOf = Effect.fn("Engine.viewOf")(function* (row: RunRow, read?: FileSystem.FileSystem) {
+  const viewOf = Effect.fn("Engine.viewOf")(function* (
+    row: RunRow,
+    read?: FileSystem.FileSystem,
+    load = false,
+  ) {
     const fs = read ?? hostFs;
     const input = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
     const placing = Option.getOrUndefined(decodePlacing(row.placing ?? ""));
@@ -9633,7 +9765,8 @@ const makeRegistry: (
     };
     const { cwd, branch, workspace, worktree } = placedOf(row, admitted.options);
     const outcome = admitted.options.outcome ?? UNSPECIFIED;
-    const generation = live.get(row.generation);
+    // WARNING: only a Run asked for by itself registers its generation; a scan over History must not.
+    const generation = load ? yield* onDemand(row.generation) : live.get(row.generation);
     const controls = yield* runRecords.controlsIn([row.run]);
     const control = (name: string) =>
       Option.getOrNull(
@@ -9665,7 +9798,7 @@ const makeRegistry: (
     const about = {
       ...reading,
       ...admitted,
-      strategies: generation?.hints ?? {},
+      strategies: generation?.hints ?? keptHints(row.generation) ?? targetIn(input),
       cwd,
       branch,
       workspace,
@@ -9759,6 +9892,7 @@ const makeRegistry: (
       readonly execution: string;
     },
     recoveryPark?: string,
+    since?: number,
   ) {
     const claim =
       recoveryPark === undefined
@@ -9818,6 +9952,10 @@ const makeRegistry: (
     if (status === "suspended") {
       const entries = entriesOf.get(workflow);
       const before = entries?.get(runId) ?? 0;
+      // WARNING: a later attempt already took the run up; waking again re-runs it.
+      if (since !== undefined && before > since) {
+        return false;
+      }
       const old = yield* parkedOf(runId);
       yield* clearParked(runId);
       if (recoveryPark !== undefined) {
@@ -9842,12 +9980,17 @@ const makeRegistry: (
       });
     }
     return recoveryPark !== undefined || status === "suspended";
-  }, waking.withPermits(1));
+  }, wakingOf);
 
   // WARNING: a control read at a boundary is read again after the suspend, or a release landing before it is lost.
-  const armed = new Map<string, object>();
+  const armed = new Map<string, { since: number }>();
   const stopsHeard = new Map<string, number>();
-  const boundary = (read: Effect.Effect<boolean>, control: string, runId: string) =>
+  const boundary = (
+    read: Effect.Effect<boolean>,
+    control: string,
+    runId: string,
+    entered: HostWorkflow,
+  ) =>
     Effect.tap(read, (on) => {
       if (on && control === STOP) {
         stopsHeard.set(runId, (stopsHeard.get(runId) ?? 0) + 1);
@@ -9855,11 +9998,16 @@ const makeRegistry: (
       const key = `${control}\u0000${runId}`;
       if (!on) {
         armed.delete(key);
-      }
-      if (!on || armed.has(key)) {
         return Effect.void;
       }
-      const token = {};
+      // WARNING: the watch wakes only the newest attempt that read the control, not one a later wake already re-entered.
+      const since = entriesOf.get(entered)?.get(runId) ?? 0;
+      const watching = armed.get(key);
+      if (watching !== undefined) {
+        watching.since = since;
+        return Effect.void;
+      }
+      const token = { since };
       armed.set(key, token);
       const current = () => armed.get(key) === token;
       return Effect.gen(function* () {
@@ -9877,7 +10025,7 @@ const makeRegistry: (
         }
         armed.delete(key);
         if (!(yield* controlsOf(runId)).includes(control)) {
-          yield* wake(runId, found);
+          yield* wake(runId, found, undefined, token.since);
         }
       }).pipe(
         Effect.ignore,
@@ -9996,11 +10144,14 @@ const makeRegistry: (
       : undefined;
   };
 
+  const keeping = new Set<KeptViews>();
   const keepView = (
     row: RunRow,
     decided: (run: string) => number,
     kept: KeptViews,
+    isLive: boolean,
     read?: FileSystem.FileSystem,
+    load?: boolean,
   ) =>
     Effect.gen(function* () {
       const before = {
@@ -10009,9 +10160,9 @@ const makeRegistry: (
         engine: touches?.of(row.execution),
       };
       yield* (yield* Foreground).boundary;
-      const view = yield* viewOf(row, read);
+      const view = yield* viewOf(row, read, load);
       // WARNING: a settled status is final, a suspended one stands until the engine writes, and a running one is polled.
-      if (finished.has(row.execution) || stillAsleep(row.execution)) {
+      if (isLive && (finished.has(row.execution) || stillAsleep(row.execution))) {
         kept.views.set(row.run, { row, ...before, view });
       } else {
         kept.views.delete(row.run);
@@ -10024,18 +10175,23 @@ const makeRegistry: (
     concurrency: number,
     read?: FileSystem.FileSystem,
     kept?: KeptViews,
+    load?: boolean,
   ) =>
     Effect.gen(function* () {
       if (kept === undefined) {
-        return yield* Effect.forEach(rows, (row) => viewOf(row, read), { concurrency });
+        return yield* Effect.forEach(rows, (row) => viewOf(row, read, load), { concurrency });
       }
+      keeping.add(kept);
       const decided = yield* store.decided;
+      const live = new Set(
+        Arr.map(yield* store.liveOf(Arr.map(rows, (row) => row.run)), (row) => row.run),
+      );
       const views: Array<RunView | undefined> = Arr.map(rows, (row) => keptHit(row, decided, kept));
       yield* Effect.forEach(
         rows,
         (row, at) =>
           views[at] === undefined
-            ? Effect.map(keepView(row, decided, kept, read), (view) => {
+            ? Effect.map(keepView(row, decided, kept, live.has(row.run), read, load), (view) => {
                 views[at] = view;
               })
             : Effect.void,
@@ -10070,37 +10226,77 @@ const makeRegistry: (
   const view = (runId: string) =>
     store
       .run(runId)
-      .pipe(Effect.flatMap((row) => (row === null ? Effect.succeed(null) : viewOf(row))));
+      .pipe(
+        Effect.flatMap((row) =>
+          row === null ? Effect.succeed(null) : viewOf(row, undefined, true),
+        ),
+      );
 
-  // WARNING: writes to upstream's tables invalidate nothing of Collie's, so one shared fiber polls on a schedule.
-  const watched = new Map<string, { readonly row: RunRow; said: string; at?: number }>();
-  const remember = (row: RunRow) => watched.set(row.run, { row, said: "" });
+  const watched = new Map<string, { readonly row: RunRow; said: string }>();
+  const runOf = new Map<string, string>();
+  let watchers = 0;
+  const unseen = new Set<string>();
+  const seeing = yield* PubSub.sliding<void>(1);
+  const reread = (runs: ReadonlyArray<string>) => {
+    if (watchers > 0 && runs.length > 0) {
+      for (const one of runs) {
+        unseen.add(one);
+      }
+      PubSub.publishUnsafe(seeing, undefined);
+    }
+  };
+  const remember = (row: RunRow) => {
+    liveExecutions.add(row.execution);
+    runOf.set(row.execution, row.run);
+    watched.set(row.run, { row, said: "" });
+  };
   for (const row of yield* store.runs) {
     remember(row);
   }
-  let watchers = 0;
-
-  let sweeps = 0;
-  const sweep = Effect.gen(function* () {
-    if (watchers === 0) {
-      return;
+  yield* store.moved(({ left, joined }) => {
+    for (const row of left) {
+      liveExecutions.delete(row.execution);
+      runOf.delete(row.execution);
+      watched.delete(row.run);
+      asleep.delete(row.execution);
+      finished.delete(row.execution);
+      for (const kept of keeping) {
+        kept.views.delete(row.run);
+      }
     }
+    for (const row of joined) {
+      liveExecutions.add(row.execution);
+      runOf.set(row.execution, row.run);
+      if (!watched.has(row.run)) {
+        remember(row);
+      }
+    }
+    // WARNING: the engine may write for a Run before it joins, so a joining Run is read again.
+    reread(Arr.map(joined, (row) => row.run));
+  });
+
+  const storeWrites = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
+  // WARNING: an engine write is upstream's, so nothing of Collie's hears it unless told here.
+  touches?.heard((execution) => {
+    const run = execution === null ? undefined : runOf.get(execution);
+    const runs = execution === null ? [...runOf.values()] : run === undefined ? [] : [run];
+    if (runs.length > 0) {
+      storeWrites?.(runs);
+      reread(runs);
+    }
+  });
+  const see = Effect.gen(function* () {
     const { boundary } = yield* Foreground;
-    const whole = ++sweeps % WHOLE_SWEEP_EVERY === 0;
+    const runs = [...unseen];
+    unseen.clear();
     let changed = false;
-    for (const [runId, entry] of watched) {
-      // WARNING: another reader may have seen the Run fall asleep since this sweep said it, so skip only what this sweep read.
-      if (
-        !whole &&
-        entry.said !== "" &&
-        stillAsleep(entry.row.execution) &&
-        entry.at === touches?.of(entry.row.execution)
-      ) {
+    for (const runId of runs) {
+      const entry = watched.get(runId);
+      if (entry === undefined) {
         continue;
       }
       yield* boundary;
-      entry.at = touches?.of(entry.row.execution);
-      const view = yield* viewOf(entry.row);
+      const view = yield* viewOf(entry.row, undefined, true);
       const said = encodeView(view);
       if (said === entry.said) {
         continue;
@@ -10115,14 +10311,43 @@ const makeRegistry: (
       yield* store.announce;
     }
   });
-  yield* Effect.forkScoped(sweep.pipe(Effect.repeat(Schedule.spaced(SWEEP_INTERVAL))));
+  yield* Effect.forkScoped(Stream.fromPubSub(seeing).pipe(Stream.runForEach(() => see)));
 
   const held = Effect.sync(() => ({
     live: [...live.keys()].sort(),
     unavailable: Arr.map([...unavailable.entries()], ([name, why]) => `${name}: ${why}`).sort(),
   }));
 
+  const registerOne = (route: (typeof known)[number]) =>
+    register(route).pipe(
+      Effect.catchTag("EntryError", (failure) =>
+        Effect.sync(() => void unavailable.set(route.name, `${failure.file}: ${failure.message}`)),
+      ),
+    );
+
+  // WARNING: a generation is registered when a Run needs it, never all of them at start.
+  const onDemand: (name: string) => Effect.Effect<Generation | undefined> = Effect.fn(
+    "Engine.onDemand",
+  )(function* (name: string) {
+    const route = Arr.findFirst(known, (one) => one.name === name);
+    if (live.has(name) || Option.isNone(route) || unavailable.has(name)) {
+      return live.get(name);
+    }
+    yield* registering
+      .withPermits(1)(
+        Effect.suspend(() =>
+          live.has(name) ? Effect.void : Effect.asVoid(registerOne(route.value)),
+        ),
+      )
+      .pipe(Effect.provideContext(bun), lending);
+    return live.get(name);
+  });
+
   const newest = Effect.fn("Engine.newest")(function* (id: string) {
+    const route = Arr.findLast(known, (one) => one.workflow === id);
+    if (Option.isSome(route) && newestOf.get(id) !== route.value.name) {
+      yield* onDemand(route.value.name);
+    }
     const generation = live.get(newestOf.get(id) ?? "");
     if (!generation) {
       return yield* new HostRefused({ reason: `no workflow "${id}" is loaded here` });
@@ -10136,7 +10361,7 @@ const makeRegistry: (
     if (row === null) {
       return yield* new HostRefused({ reason: `no run "${runId}" was started here` });
     }
-    const generation = live.get(row.generation);
+    const generation = yield* onDemand(row.generation);
     if (!generation) {
       return yield* new HostRefused({
         reason:
@@ -10302,7 +10527,9 @@ const makeRegistry: (
     );
   });
 
+  // WARNING: answers when the earliest grace it waits on ends, since nothing else wakes it then.
   const reviseQuestions = Effect.gen(function* () {
+    let graceEnds = Infinity;
     const agents = yield* Agents;
     const setAside = yield* store.setAside;
     const setAsideRuns = Arr.dedupe(Arr.map(setAside, (row) => row.run));
@@ -10350,10 +10577,12 @@ const makeRegistry: (
         if (asksItself) {
           return false;
         }
-        return (
-          seenWorking.has(keyOf(agent)) ||
-          (yield* Clock.currentTimeMillis) - epochMs(since) >= graceMs
-        );
+        const ends = epochMs(since) + graceMs;
+        if (seenWorking.has(keyOf(agent)) || (yield* Clock.currentTimeMillis) >= ends) {
+          return true;
+        }
+        graceEnds = Math.min(graceEnds, ends);
+        return false;
       });
       const ended = yield* Effect.forEach(messaged, (one) => finished(one.agent, one.at));
       if (!Arr.every(ended, (one) => one)) {
@@ -10374,6 +10603,7 @@ const makeRegistry: (
         });
       }
     }
+    return graceEnds;
   });
 
   const agentIn = Effect.fn("Engine.agentIn")(function* (dir: string) {
@@ -10507,8 +10737,7 @@ const makeRegistry: (
       entry: file,
     };
     const generation = yield* register(route, undefined, described);
-    known = [...known, route];
-    yield* store.remember(route);
+    known = [...known, { ...route, hints: generation.hints }];
     return generation;
   });
 
@@ -10516,9 +10745,21 @@ const makeRegistry: (
     registering.withPermits(1)(
       Effect.gen(function* () {
         const source = `${options.entry}@${options.revision}`;
-        for (const generation of live.values()) {
-          if (generation.source === source) {
-            return generation;
+        const same = () =>
+          Arr.findFirst([...live.values()], (generation) => generation.source === source);
+        const found = same();
+        if (Option.isSome(found)) {
+          return found.value;
+        }
+        const route = Arr.findLast(
+          known,
+          (one) => one.entry === options.entry && !live.has(one.name) && !unavailable.has(one.name),
+        );
+        if (Option.isSome(route)) {
+          yield* registerOne(route.value);
+          const registered = same();
+          if (Option.isSome(registered)) {
+            return registered.value;
           }
         }
         return yield* mint(options.entry);
@@ -11061,7 +11302,7 @@ const makeRegistry: (
       parent: options.parent ? yield* store.run(options.parent) : null,
     }).pipe(Effect.provideContext(bun), Effect.ignore({ log: "Unhandled" }));
     if (claimed.fresh) {
-      yield* recordFeatures(claimed.row.run, userDir, generation.slices === true).pipe(
+      yield* recordFeatures(claimed.row.run, generation.slices === true).pipe(
         Effect.provideContext(bun),
       );
     }
@@ -11082,20 +11323,22 @@ const makeRegistry: (
       const recovered = new Set<string>();
       const released: Array<string> = [];
       const reached = (run: string) => reach === undefined || reach.has(run);
-      const rows = yield* store.runs;
-      const used =
-        reach === undefined
-          ? undefined
-          : new Set(
-              Arr.map(
-                Arr.filter(rows, (row) => reach.has(row.run)),
-                (row) => row.generation,
-              ),
-            );
+      const liveRows = yield* store.runs;
+      const liveIds = new Set(Arr.map(liveRows, (row) => row.run));
+      const rows = [
+        ...liveRows,
+        ...(yield* store.ofRuns(Arr.filter([...(reach ?? [])], (run) => !liveIds.has(run)))),
+      ];
+      const used = new Set(
+        Arr.map(
+          Arr.filter(rows, (row) => reached(row.run)),
+          (row) => row.generation,
+        ),
+      );
       yield* registering.withPermits(1)(
         Effect.gen(function* () {
           yield* Effect.forEach(known, (route) =>
-            live.has(route.name) || used?.has(route.name) === false
+            live.has(route.name) || !used.has(route.name)
               ? Effect.void
               : register(route, recovered, undefined, reached).pipe(
                   Effect.catchTag("EntryError", (failure) =>
@@ -11130,38 +11373,58 @@ const makeRegistry: (
     });
 
   // WARNING: a gone file leaves only its own generation unavailable; one broken module must not stop the rest.
+  const usedLive = new Set(
+    Arr.map([...(yield* store.runs), ...(yield* store.pending)], (row) => row.generation),
+  );
   for (const route of known) {
-    yield* register(route).pipe(
-      Effect.catchTag("EntryError", (failure) =>
-        Effect.sync(() => unavailable.set(route.name, `${failure.file}: ${failure.message}`)),
-      ),
-    );
+    if (usedLive.has(route.name)) {
+      yield* registerOne(route);
+    }
   }
 
-  for (;;) {
-    const unread = yield* store.mrsUnread(MRS_READ_BATCH);
-    if (unread.length === 0) {
-      break;
+  const learnedHints = (name: string) =>
+    Effect.gen(function* () {
+      const route = Option.getOrUndefined(Arr.findFirst(known, (one) => one.name === name));
+      if (route === undefined || route.hints !== null) {
+        return route?.hints ?? undefined;
+      }
+      const entry = yield* readStagedEntry(route.entry, {
+        file: route.entry,
+        root: directoryOf(route.entry),
+      });
+      const hints = entry.metadata?.hints ?? {};
+      yield* store.remember({ ...route, hints });
+      known = Arr.map(known, (one) => (one.name === name ? { ...one, hints } : one));
+      return hints;
+    }).pipe(Effect.orElseSucceed(() => undefined));
+
+  // WARNING: a generation registered before its hints were kept learns them once, after start-up, from its module's file.
+  const backfillMrs = Effect.gen(function* () {
+    for (;;) {
+      const unread = yield* store.mrsUnread(MRS_READ_BATCH);
+      if (unread.length === 0) {
+        break;
+      }
+      for (const row of unread) {
+        const given = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
+        const recorded = live.get(row.generation) ?? {
+          hints: (yield* learnedHints(row.generation)) ?? targetIn(given),
+        };
+        const cwd = placedOf(row, {}).cwd;
+        const mrs = yield* Effect.forEach(
+          [yield* mergeRequestOf(row.run), pointedAt(recorded, given)],
+          (said) => mrIdOf(said, cwd),
+        );
+        yield* store.mrsRead(
+          row.run,
+          Arr.filter(mrs, (mr) => mr !== null),
+        );
+      }
     }
-    for (const row of unread) {
-      const recorded = live.get(row.generation);
-      const given = yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({})));
-      const cwd = placedOf(row, {}).cwd;
-      const mrs = yield* Effect.forEach(
-        [
-          yield* mergeRequestOf(row.run),
-          recorded === undefined ? null : pointedAt(recorded, given),
-        ],
-        (said) => mrIdOf(said, cwd),
-      );
-      yield* store.mrsRead(
-        row.run,
-        Arr.filter(mrs, (mr) => mr !== null),
-      );
-    }
-  }
+  });
 
   yield* Deferred.succeed(generationsRegistered, undefined);
+  yield* Effect.forkScoped(backfillMrs);
 
   yield* Effect.forkScoped(
     Effect.gen(function* () {
@@ -11237,7 +11500,7 @@ const makeRegistry: (
     ) =>
       store
         .related(runId, also)
-        .pipe(Effect.flatMap((rows) => keptViews(rows, VIEW_CONCURRENCY, read, kept))),
+        .pipe(Effect.flatMap((rows) => keptViews(rows, VIEW_CONCURRENCY, read, kept, true))),
     scoped: (asked: RunsAsked, read?: FileSystem.FileSystem, kept?: KeptViews) => {
       const keeping = kept ?? shared;
       return rowsAsked(asked).pipe(
@@ -11251,6 +11514,8 @@ const makeRegistry: (
         ),
       );
     },
+    liveOf: (runs, read, kept) =>
+      store.liveOf(runs).pipe(Effect.flatMap((rows) => keptViews(rows, 1, read, kept))),
     history: (
       after: { readonly admitted: string; readonly run: string } | null,
       limit: number,
@@ -11286,6 +11551,7 @@ const makeRegistry: (
       recoveryPark?: string,
       healing?: string,
     ) {
+      yield* store.revive([runId]);
       const recovered = yield* recover(
         new Set(
           recoveryPark === undefined
@@ -11542,18 +11808,15 @@ const makeRegistry: (
         const { registration } = found.success.generation;
         const executionId = found.success.execution;
         const deferred = rootOf(yield* store.asked(options.runId), name);
-        yield* untilStopped(registration, executionId).pipe(
-          Effect.andThen(
-            answerDecision(registration, { name: deferred, executionId, value }).pipe(
-              waking.withPermits(1),
-            ),
-          ),
-          Effect.forkIn(hostScope),
-        );
+        yield* handWhenStopped(options.runId, registration, {
+          name: deferred,
+          executionId,
+          value,
+        }).pipe(Effect.forkIn(hostScope));
       }
 
       return { runId: options.runId, decision: name, value, fresh: settled._tag === "accepted" };
-    }, waking.withPermits(1)),
+    }),
 
     wake: Effect.fn("Engine.Registry.wake")(function* (run: string, name: string, woke: Woke) {
       // WARNING: a row kept by a Stop, or a round's own watch, is a wake nothing is waiting on.
@@ -11585,13 +11848,12 @@ const makeRegistry: (
       }
       wakingWatches.add(run);
       const { generation, execution } = found.value;
-      yield* answerDecision(generation.registration, {
+      yield* handWhenStopped(run, generation.registration, {
         name,
         executionId: execution,
         value: wokeText(woke),
       }).pipe(
-        Effect.andThen(forgetWatch(run, name)),
-        waking.withPermits(1),
+        Effect.flatMap((handed) => (handed ? forgetWatch(run, name) : Effect.void)),
         Effect.ensuring(Effect.sync(() => wakingWatches.delete(run))),
         Effect.forkIn(hostScope),
       );
@@ -11801,6 +12063,9 @@ const makeRegistry: (
         workflowNotice = `${options.runId} has finished (${status}). No Step reads this turn's Output. ${route}`;
       }
       const sent = yield* (yield* Agents).steer({ ...options, workflowNotice });
+      if (sent.delivered) {
+        yield* store.revive([options.runId]);
+      }
       yield* superseding(options.runId, options.actor, sent);
       const result: Types.Mutable<typeof Steered.Type> = { ...sent };
       if (workflowNotice !== undefined) {
@@ -11840,7 +12105,7 @@ const makeRegistry: (
           superseding(queued.runId, queued.actor, sent).pipe(Effect.provideContext(services)),
       );
       yield* missedMessages;
-      yield* reviseQuestions;
+      return yield* reviseQuestions;
     }),
   };
   return returned;

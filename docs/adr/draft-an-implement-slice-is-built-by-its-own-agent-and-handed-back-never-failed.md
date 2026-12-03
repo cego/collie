@@ -1,6 +1,6 @@
 # An implement Slice is built by an agent of its own and handed back, never failed
 
-**Status: draft.** Decided in a grill with mk on 2026-11-30. The project-boards PR (cego/collie#576) carries Task context and Queued Tasks, which this ADR builds on.
+**Status: draft.** Decided in a grill with mk on 2026-11-30. Switched over (D13) on 2026-12-02 after 10 trial Runs: the Slice path is implement's only path, and supersedes [ADR-draft-a-ticket-is-built-by-an-agent-of-its-own](draft-a-ticket-is-built-by-an-agent-of-its-own.md). The project-boards PR (cego/collie#576) carries Task context and Queued Tasks, which this ADR builds on.
 
 ## What was true before
 

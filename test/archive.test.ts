@@ -23,6 +23,7 @@ import { StoreWrites } from "../src/store-writes";
 import type { Admission } from "../src/store";
 import { epochMs } from "../src/time";
 import { stringifyJson } from "../src/json";
+import { keepCosts, rowsReadSoFar } from "../src/costs";
 import { recordedCheck } from "./board.test-utils";
 import { memoryRecords, runEffect } from "./support/effect";
 import { madeRun } from "./support/records";
@@ -244,6 +245,41 @@ test("a steer delivered to an archived Task's agent makes it Live, and its card 
     ),
   ));
 
+test("a steer delivered to an archived Task's agent puts its Runs back in the Store's Live set", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const { dir } = yield* scratch();
+        const store = yield* Store;
+        yield* store.admit(admission({}));
+        yield* archivedTask(dir);
+        const liveRuns = Effect.map(
+          store.runs,
+          Arr.map((row) => row.run),
+        );
+        expect(yield* liveRuns).toEqual([]);
+
+        yield* appendLine({
+          id: "d-1",
+          at: "2026-09-15T11:00:00.000Z",
+          run: "r1",
+          incarnation: "term-1",
+          agent: "builder",
+          causal_key: "k-r1",
+          request_id: "q",
+          cause: { kind: "steer" as const, ref: "s" },
+          mode: "boundary" as const,
+          text_hash: "h",
+          intent_version: 1,
+          attempt: 1,
+          state: "acknowledged",
+        });
+
+        expect(yield* liveRuns).toEqual(["r1"]);
+      }),
+    ),
+  ));
+
 test("a Run admitted into a Task while a pass reads keeps it Live, though that pass found it folded", () =>
   runEffect(
     inStore(
@@ -417,5 +453,32 @@ test("the first start of this version archives every folded card at its last Run
           expect((yield* store.run(run))?.run).toBe(run);
         }
       }).pipe(Effect.provide(records));
+    }),
+  ));
+
+test("a board pass reads the archive rows of its own Tasks, not every archived Task's", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const run = yield* finishedRun(dir);
+      yield* CardRows.use((rows) =>
+        rows.write(
+          [],
+          [],
+          Arr.map(Arr.range(1, 500), (n) => ({ task: `old-${n}`, at: A_DAY_LATER })),
+        ),
+      );
+      keepCosts(`${dir}/costs.counts`);
+      const before = rowsReadSoFar();
+      const views = yield* buildBoard({
+        env,
+        runs: [run],
+        registered: [],
+        proposals: [],
+        mrStates: new Map(),
+        now: epochMs(FINISHED) + HOUR_MS,
+      });
+      expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
+      expect(rowsReadSoFar() - before).toBeLessThan(500);
     }),
   ));

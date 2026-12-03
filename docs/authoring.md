@@ -314,8 +314,7 @@ review's, so `collie upgrade` keeps reaching it. Give `reviewer` a list instead 
 panel: one reviewer per seat, each on its own harness, model and effort — and persona or
 instructions, where a seat names them — reconciled into one review
 ([the SDK](sdk.md#panels-several-agents-for-one-role) has the shape). The same shape moves plan's planner
-(`harness`, `model` and `effort` beside `...original.agents`) while its second opinion keeps
-the reviewer role's own choice.
+(`harness`, `model` and `effort` beside `...original.agents`).
 
 Check it before you rely on it:
 
@@ -336,6 +335,5 @@ anchors and aliases. Four things to know:
   needs the duplicate removed.
 - Date-like values stay strings, which is what `forked_from_hash` and version-shaped inputs
   need.
-- The parser is close to YAML 1.2's core schema without being conformant to it: `.inf` and
-  `.nan` read as null, and `1_000` as `1000`. No persona key takes any of those, so this
-  matters only if you were relying on one.
+- An unquoted `1_000` stays a string. The parser reads `.inf` and `.nan` as numbers,
+  and converts numeric mapping keys to strings, so `0o17` becomes the key `"15"`.

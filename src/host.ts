@@ -3,7 +3,7 @@ import { Artefacts } from "./artefacts";
 import { submitOutput } from "./output-submit";
 import { Artefact } from "./artefact-model";
 
-import { requestedOver } from "./review-requests";
+import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
 import { branchMovement } from "./recovery";
@@ -69,7 +69,8 @@ import {
   summaryOf,
 } from "./run-list";
 import { hostDatabase } from "./records";
-import { StoreWrites } from "./store-writes";
+import { StoreWrites, named } from "./store-writes";
+import type { Moved } from "./store-writes";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
 import { RUN_RECORDS, RunRecords, runRecordsLayer } from "./run-records";
@@ -77,8 +78,8 @@ import { controlOf, controlSet, HOLD } from "./controls";
 import { FINISHED_STEPS, recordFlow, recordFrames } from "./record";
 import type { RecordSources } from "./record";
 import { markFirst } from "./record-marks";
-import { doorThread, engineEnd } from "./door";
-import type { EngineEnd, Listed, Opened } from "./door";
+import { doorThread, engineEnd, listDoor } from "./door";
+import type { EngineEnd, Listed, Opened, Unlisted } from "./door";
 import { costsPath, countCosts, syncer } from "./costs";
 import { SLOW_RPC_MS, firstValueTimed } from "./first-value";
 import { TurnScheduler } from "./turns";
@@ -112,7 +113,7 @@ import {
 } from "./engine";
 import type { HostServices, KeptViews, Locate } from "./engine";
 import { RequestedBy, sortBoard } from "./board-model";
-import { CardRows, cardWrites } from "./card-rows";
+import { CardRows, writeCards } from "./card-rows";
 import type { Written } from "./card-rows";
 import { MERGE_REQUESTS } from "./merge-requests";
 import { MODULE_REVISIONS, ModuleRevisions, onSyncedRevisions } from "./module-revisions";
@@ -151,7 +152,8 @@ import {
   propagate as propagateIntent,
 } from "./intent";
 import { ChangedIntent } from "./intent-model";
-import { donePasses, markersOf, runningCheck, followLog } from "./checks";
+import { donePasses, lastLinesOf, markersOf, runningCheck, followLog } from "./checks";
+import { detailOf, faceOf, fullOf } from "./card-face";
 import { startCheckout } from "./agent-start";
 import { configuredAgents } from "./agents";
 import { Collecting } from "./collecting";
@@ -204,13 +206,14 @@ import { startedOf } from "./automode";
 import { startedOf as processStarted } from "./processes";
 import { once, readAudit, recordAudit, startedBy, trimAudit, whoActed, actorOf } from "./audit";
 import { usagePhrase } from "./usage-model";
+import { withoutOwnMarks } from "./agent-leftovers";
 import { currentEnv, leaveLauncher, withoutHerdrOne, withoutLauncher } from "./env";
 import { installation as installedRelease, RELEASE_TAG } from "./release";
 import { Herdr, isSettled } from "./herdr";
 import type { AgentInfo } from "./herdr";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
-import { buildBoard, ownedMrs, taskFlowOf } from "./board";
+import { buildBoard, earliestDue, ownedMrs, taskFlowOf } from "./board";
 import type { KeptCards } from "./board";
 import { mrOf, readForge, watchedMr } from "./merges";
 import type { MrPanels } from "./merges";
@@ -219,7 +222,6 @@ import { takeUp } from "./take-up";
 import { ForgeHttp, forgeHttpLayer } from "./forge/http";
 import { fetchRef, followDetail } from "./run-detail";
 import { buildMachineOwn, buildRunDetail } from "./views";
-import type { PlanCache } from "./views";
 import {
   Answered,
   ASKED_KINDS,
@@ -233,6 +235,7 @@ import {
   Seen,
   FrontDoorRpcs,
   IdentityRpc,
+  OFFERED,
   HostRefused,
   StaleAct,
   NewsBatch,
@@ -249,6 +252,8 @@ import {
   SteerOutcome,
   Attachments,
   projectViews,
+  conversationIn,
+  VOICE_HEADER,
 } from "./board-model";
 import type {
   RunRevision,
@@ -268,7 +273,8 @@ import {
   sha256Hex,
 } from "./attachments";
 import type { Attached } from "./attachments";
-import { boardMessages, shareBoard } from "./board-stream";
+import { shareBoard } from "./board-stream";
+import { Wired, keptByRevision, keptWhileSame, publishBoard } from "./publication";
 import { recordDisposition, refRuns, qualifiedRuns } from "./disposition";
 import { markSeenSince, readSeen, recordSeen } from "./seen";
 import { readReplies } from "./replies";
@@ -674,7 +680,18 @@ export const HostRpcs = RpcGroup.make(
 );
 
 // WARNING: A client of another build uses FrontDoorRpcs alone.
+const BOARD_OUTBOX_BYTES = 4 * 1024 * 1024;
+const ServedFrontDoorRpcs = FrontDoorRpcs.omit("board", "faces").add(
+  Rpc.make("board", { success: Wired, stream: true }),
+  Rpc.make("faces", { success: Wired, stream: true }),
+);
+const ServedHostRpcs = HostRpcs.omit("runPage", "shown").add(
+  Rpc.make("runPage", { payload: RunPageAsked, success: Wired }),
+  Rpc.make("shown", { payload: { runId: Schema.String }, success: Wired }),
+);
 const AllRpcs = HostRpcs.merge(FrontDoorRpcs);
+const ServedRpcs = ServedHostRpcs.merge(ServedFrontDoorRpcs);
+const REPLIES_KEPT = 64;
 
 // WARNING: Streams are timed to their first value: they are meant to stay open.
 export class SlowRpcs extends RpcMiddleware.Service<SlowRpcs>()("collie/SlowRpcs") {}
@@ -904,8 +921,49 @@ const serialization = RpcSerialization.layerNdjson;
 // WARNING: One entry per connection, never removed: prune on disconnect if hosts live for months.
 type Declared = Map<
   number,
-  { readonly frontDoor: FrontDoor; readonly from?: Where | undefined; readonly voice?: Voice }
+  {
+    readonly frontDoor: FrontDoor;
+    readonly from?: Where | undefined;
+    readonly voice?: Voice;
+    // WARNING: one per conversation declared on the channel, for as long as it is open.
+    readonly voices?: ReadonlyMap<string, Voice>;
+  }
 >;
+
+class Voiced extends Rpc.ServerClient {
+  constructor(
+    id: number,
+    readonly voice: Voice,
+  ) {
+    super(id);
+  }
+}
+
+const voiceIn = (declared: Declared, client: { readonly id: number }) =>
+  client instanceof Voiced ? client.voice : declared.get(client.id)?.voice;
+
+type Served = Parameters<Rpc.ToHandlerFn<Rpc.Any>>[1];
+
+// WARNING: a chat channel's voice is its last declaration; a request naming its own is credited to that.
+const voicing =
+  (declared: Declared) =>
+  <H extends Record<string, (...args: ReadonlyArray<never>) => object>>(handlers: H) =>
+    Rec.map(handlers, (handler) => (payload: never, given: never) => {
+      const options: Served = given;
+      const named = options.headers[VOICE_HEADER];
+      const channel = declared.get(options.client.id);
+      const voice =
+        named === undefined || channel?.frontDoor !== "chat"
+          ? Option.none()
+          : Option.flatMap(conversationIn(named), (conversation) =>
+              Option.fromNullishOr(channel.voices?.get(conversation)),
+            );
+      const served: Served = Option.isNone(voice)
+        ? options
+        : { ...options, client: new Voiced(options.client.id, voice.value) };
+      // WARNING: Served differs from each handler's options only in `rpc`, which it passes on unchanged.
+      return handler(payload, served as never);
+    }) as H;
 
 const stampIn = (declared: Declared, client: { readonly id: number }) => {
   const channel = declared.get(client.id);
@@ -921,7 +979,7 @@ const handlers = (
   declared: Declared,
   peers: Peers,
 ) =>
-  HostRpcs.toLayer(
+  ServedHostRpcs.toLayer(
     Effect.gen(function* () {
       const registry = yield* Registry;
       const bun = yield* Effect.context<PlatformServices | Records>();
@@ -930,7 +988,7 @@ const handlers = (
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const epoch =
         model?.epoch ?? `${installation}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
-      const sources = yield* recordSources({ panels: null, plans: new Map() });
+      const sources = yield* recordSources({ panels: null });
       const recordingLinks = yield* Semaphore.make(1);
       const env = yield* currentEnv.pipe(Effect.orDie);
       const catalogue = (project: string) =>
@@ -947,7 +1005,19 @@ const handlers = (
           }),
           Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
         );
-      return HostRpcs.of({
+      const pages = keptByRevision(RunPageAnswer, REPLIES_KEPT);
+      const shownKept = keptWhileSame(RunShown, REPLIES_KEPT);
+      const builds = new WeakMap<Stream.Success<SharedBoard["Service"]["boards"]>, number>();
+      const buildOf = (built: Stream.Success<SharedBoard["Service"]["boards"]>) => {
+        const known = builds.get(built);
+        if (known !== undefined) {
+          return known;
+        }
+        builds.set(built, ++buildsSeen);
+        return buildsSeen;
+      };
+      let buildsSeen = 0;
+      return ServedHostRpcs.of({
         linkNotice: ({ notice, request }, { client }) =>
           Effect.gen(function* () {
             const actor = stampIn(declared, client);
@@ -1043,6 +1113,7 @@ const handlers = (
             ...development,
             protocol: PROTOCOL,
             installation,
+            faces: true,
           }),
         load: ({ entry }) =>
           registry.load(entry).pipe(
@@ -1205,54 +1276,71 @@ const handlers = (
         runPage: (asked) =>
           Effect.gen(function* () {
             const built = yield* Stream.runHead(boards);
-            const live = Option.match(built, { onNone: () => [], onSome: (one) => one.runs });
-            const cards = Option.match(built, { onNone: () => [], onSome: (one) => one.views });
-            const marked = (facts: RunFacts) => ({
-              facts,
-              revision: model?.inputsAt([facts.id]) ?? 0,
-            });
-            const inTask = (facts: RunFacts) => asked.task === null || facts.task === asked.task;
-            // WARNING: With no Run model nothing says what moved, so every Run is marked as moved.
-            const filters = {
-              ...asked,
-              since: model === undefined ? null : asked.since,
-              limit: asked.limit ?? MAX_LIMIT,
-            };
-            const { page, omitted } = pagesHistory(asked)
-              ? yield* historyPage(filters, (view) => marked(factsOfView(dir, view)))
-              : pageOf(Arr.map(Arr.filter(live, inTask), marked), filters);
-            const ids = [
-              ...Arr.map(live, (run) => run.id),
-              ...Arr.map(page, ({ facts }) => facts.id),
-            ];
-            const cardOf = (run: string) =>
-              Option.getOrUndefined(Arr.findFirst(cards, (card) => card.runs.includes(run)));
             // WARNING: a listing asks git nothing; it reads the git syncer's rows.
             const branches = yield* Branches.use((rows) => rows.all).pipe(
               Effect.provideContext(bun),
             );
-            const runs = Arr.map(page, ({ facts }) =>
-              summaryOf(
-                facts,
-                cardOf(facts.id),
-                facts.branch === null
-                  ? null
-                  : (branches.get(branchKey(facts.cwd, facts.branch))?.head ?? null),
-              ),
+            const revision =
+              model === undefined
+                ? null
+                : `${model.latest()}:${Option.match(built, { onNone: () => 0, onSome: buildOf })}:${Arr.join(
+                    Arr.map([...branches], ([key, row]) => `${key}=${row.head}`),
+                    "\n",
+                  )}`;
+            return yield* pages(
+              stringifyJson(asked),
+              revision,
+              Effect.gen(function* () {
+                const live = Option.match(built, { onNone: () => [], onSome: (one) => one.runs() });
+                const cards = Option.match(built, { onNone: () => [], onSome: (one) => one.views });
+                const marked = (facts: RunFacts) => ({
+                  facts,
+                  revision: model?.inputsAt([facts.id]) ?? 0,
+                });
+                const inTask = (facts: RunFacts) =>
+                  asked.task === null || facts.task === asked.task;
+                // WARNING: With no Run model nothing says what moved, so every Run is marked as moved.
+                const filters = {
+                  ...asked,
+                  since: model === undefined ? null : asked.since,
+                  limit: asked.limit ?? MAX_LIMIT,
+                };
+                const { page, omitted } = pagesHistory(asked)
+                  ? yield* historyPage(filters, (view) => marked(factsOfView(dir, view)))
+                  : pageOf(Arr.map(Arr.filter(live, inTask), marked), filters);
+                const ids = [
+                  ...Arr.map(live, (run) => run.id),
+                  ...Arr.map(page, ({ facts }) => facts.id),
+                ];
+                const cardOf = (run: string) =>
+                  Option.getOrUndefined(Arr.findFirst(cards, (card) => card.runs.includes(run)));
+                const runs = Arr.map(page, ({ facts }) =>
+                  summaryOf(
+                    facts,
+                    cardOf(facts.id),
+                    facts.branch === null
+                      ? null
+                      : (branches.get(branchKey(facts.cwd, facts.branch))?.head ?? null),
+                  ),
+                );
+                const views = asked.full
+                  ? yield* Effect.map(
+                      registry.scoped({
+                        _tag: "runs",
+                        runs: Arr.map(page, ({ facts }) => facts.id),
+                      }),
+                      (read) => {
+                        const byId = new Map(Arr.map(read, (view) => [view.runId, view]));
+                        return Arr.flatMap(page, ({ facts }) => {
+                          const view = byId.get(facts.id);
+                          return view === undefined ? [] : [view];
+                        });
+                      },
+                    )
+                  : null;
+                return { epoch, cursor: model?.inputsAt(ids) ?? 0, runs, views, omitted };
+              }),
             );
-            const views = asked.full
-              ? yield* Effect.map(
-                  registry.scoped({ _tag: "runs", runs: Arr.map(page, ({ facts }) => facts.id) }),
-                  (read) => {
-                    const byId = new Map(Arr.map(read, (view) => [view.runId, view]));
-                    return Arr.flatMap(page, ({ facts }) => {
-                      const view = byId.get(facts.id);
-                      return view === undefined ? [] : [view];
-                    });
-                  },
-                )
-              : null;
-            return { epoch, cursor: model?.inputsAt(ids) ?? 0, runs, views, omitted };
           }),
         watch: ({ runId }) => registry.watch(runId),
         recover: () => registry.recover,
@@ -1260,12 +1348,14 @@ const handlers = (
           Effect.gen(function* () {
             const view = yield* registry.view(runId);
             if (view === null) {
-              return null;
+              const none: Wired = { wire: "null" };
+              return none;
             }
             const related = yield* registry.scoped({ _tag: "related", run: runId });
             const hosted = yield* Effect.context<HostServices>();
-            return {
+            return shownKept(runId, {
               view,
+              children: Arr.filter(related, (one) => one.parent === runId),
               branchProgress: yield* branchMovement({
                 cwd: view.cwd,
                 dir: runDir(dir, runId),
@@ -1276,7 +1366,6 @@ const handlers = (
               disposition: latest(
                 yield* readDispositions(runDir(dir, runId)).pipe(Effect.orElseSucceed(() => [])),
               ),
-              children: Arr.filter(related, (one) => one.parent === runId),
               startedBy: startedBy(
                 yield* readAudit(runDir(dir, runId)).pipe(Effect.orElseSucceed(() => [])),
                 { id: runId, parent: view.parent },
@@ -1307,7 +1396,7 @@ const handlers = (
                       },
                       runId,
                     ).pipe(Effect.orElseSucceed(() => null)),
-            };
+            });
           }).pipe(Effect.provideContext(bun)),
         invite: (asked) =>
           peers.invite({ installation: asked.for, name: asked.name, address: asked.address }),
@@ -1349,7 +1438,7 @@ const handlers = (
         ) => {
           const { text, removed } = scrub(given);
           const into = attachmentsDir(runDir(dir, runId));
-          const actor = { ...stampIn(declared, client), ...declared.get(client.id)?.voice };
+          const actor = { ...stampIn(declared, client), ...voiceIn(declared, client) };
           const known =
             (attachments ?? []).length === 0
               ? Str.trim(text) === ""
@@ -1427,7 +1516,11 @@ const handlers = (
           );
         },
       });
-    }).pipe(Effect.map(timingFirstValues), Effect.flatMap(healerBound(declared, dir))),
+    }).pipe(
+      Effect.map(voicing(declared)),
+      Effect.map(timingFirstValues),
+      Effect.flatMap(healerBound(declared, dir)),
+    ),
   );
 
 type SteerAsked = {
@@ -1505,12 +1598,6 @@ const fromText = Schemaflow(
   Result.getOrThrow,
 );
 
-// WARNING: Built again with nothing written, so 'silent for' stays true.
-const boardTick = Config.Duration("COLLIE_BOARD_TICK").pipe(
-  Config.withDefault(Duration.seconds(5)),
-  Effect.orDie,
-);
-
 const factsOfRun = (registry: typeof Registry.Service, dir: string, runId: string) =>
   Effect.map(registry.view(runId), (view) => (view === null ? undefined : factsOfView(dir, view)));
 
@@ -1558,6 +1645,8 @@ interface BoardSource<E, F> {
   ) => Effect.Effect<ReadonlyArray<TaskView>, F>;
 }
 
+const ROSTER_AGAIN_MS = 5000;
+
 const hostBoard = (dir: string) =>
   Effect.gen(function* () {
     const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
@@ -1573,13 +1662,26 @@ const hostBoard = (dir: string) =>
     const herdsNow = yield* Effect.cachedWithTTL(liveHerds(herdr, env), SESSIONS_EVERY);
     // WARNING: A write moves no agent: herdr is read again only after herdrMoved.
     const [agentsCached, herdrMoved] = yield* Effect.cachedInvalidateWithTTL(
-      Effect.flatMap(herdsNow, agentsIn),
+      Effect.option(Effect.flatMap(herdsNow, agentsIn)),
       Duration.infinity,
     );
-    let agentsRead: Effect.Success<typeof agentsCached> | undefined;
+    let agentsRead: { readonly alive: ReadonlyArray<AgentInfo> } | undefined;
+    let agentsSaid = "";
+    let rosterAgain = Infinity;
+    let rearm: Effect.Effect<void> = Effect.void;
     // WARNING: Told synchronously, so a record opened after aliveNow draws it.
     const agentsSeen = new Set<(alive: ReadonlyArray<AgentInfo>) => void>();
-    const agentsNow = Effect.map(agentsCached, (agents) => {
+    // WARNING: a roster core could not give is no roster: the last one stands, read again on the due timer.
+    const agentsNow = Effect.gen(function* () {
+      const read = yield* agentsCached;
+      if (Option.isNone(read)) {
+        yield* herdrMoved;
+        rosterAgain = (yield* Clock.currentTimeMillis) + ROSTER_AGAIN_MS;
+        yield* rearm;
+        return agentsRead ?? { alive: [] };
+      }
+      rosterAgain = Infinity;
+      const agents = read.value;
       if (agents !== agentsRead) {
         for (const told of agentsSeen) {
           told(agents.alive);
@@ -1612,8 +1714,6 @@ const hostBoard = (dir: string) =>
             after,
             HISTORY_BATCH,
             scope,
-            model?.reading,
-            kept,
           );
           read.push(...Arr.map(batch, factsOf));
           const last: RunView | undefined = batch.at(-1);
@@ -1633,7 +1733,6 @@ const hostBoard = (dir: string) =>
         }
       }),
     );
-    const merging = historyRuns({ merging: true });
     const live = registry
       .scoped({ _tag: "live" }, model?.reading, kept)
       .pipe(Effect.map(Arr.map(factsOf)));
@@ -1661,7 +1760,18 @@ const hostBoard = (dir: string) =>
     const cards: KeptCards | undefined =
       model === undefined
         ? undefined
-        : { revision: model.inputsAt, content: model.content, kept: new Map() };
+        : {
+            revision: model.inputsAt,
+            content: model.content,
+            kept: new Map(),
+            runs: {
+              run: model.factsOf,
+              children: (id) => model.indexes().byParent.get(id) ?? [],
+              requested: (id) => model.indexes().byRequester.get(id) ?? [],
+              tasked: (task) => model.indexes().byTask.get(task) ?? [],
+              live: model.liveRuns,
+            },
+          };
     // WARNING: the previous host's cards stand until the first pass, unconfirmed until it finds their sources unmoved.
     const rows = cards === undefined ? [] : yield* CardRows.use((rows) => rows.all);
     const seeded = new Map<string, TaskView>();
@@ -1687,40 +1797,38 @@ const hostBoard = (dir: string) =>
       }),
     );
     const project = (views: ReadonlyArray<TaskView>, moved: number) =>
-      Effect.gen(function* () {
-        if (cards === undefined) {
-          return;
-        }
-        const { put, drop, archive } = cardWrites(
-          cards,
-          written,
-          views,
-          yield* Clock.currentTimeMillis,
-          moved,
-        );
-        yield* CardRows.use((rows) => rows.write(put, drop, archive));
-      }).pipe(
+      (cards === undefined ? Effect.void : writeCards(cards, written)(views, moved)).pipe(
         Effect.provideContext(bun),
         Effect.catchCause((cause) =>
           Effect.logWarning("the board's cards were not written", cause),
         ),
       );
+    if (model !== undefined) {
+      yield* store.moved(({ left, joined }) =>
+        model.wroteFacts(Arr.map([...left, ...joined], (row) => named.run(row.run))),
+      );
+    }
     const offered = new Map<string, ReadonlyArray<OfferView>>();
-    const boardOf = (facts: ReadonlyArray<RunFacts>, alive: ReadonlyArray<AgentInfo>) =>
+    const unlisted: Unlisted = {
+      roster: () => model?.liveRuns() ?? [],
+      full: null,
+      order: [],
+      runs: new Map(),
+    };
+    let soonest = Infinity;
+    let graceEnds = Infinity;
+    const boardOf = (
+      facts: ReadonlyArray<RunFacts> | undefined,
+      alive: ReadonlyArray<AgentInfo>,
+      moved: Moved | undefined,
+    ) =>
       Effect.gen(function* () {
         if (cards !== undefined) {
-          cards.modules = Arr.join(
-            Arr.map(
-              [...(yield* ModuleRevisions.use((rows) => rows.all))].sort(([a], [b]) =>
-                a < b ? -1 : a > b ? 1 : 0,
-              ),
-              ([dir, revision]) => `${dir}@${revision}`,
-            ),
-            "\n",
-          );
+          cards.modules = yield* ModuleRevisions.use((rows) => rows.all);
           cards.connections = yield* ConnectionRows.use((rows) => rows.readings);
         }
         const refused = yield* hostRefuses;
+        soonest = Infinity;
         return yield* buildBoard({
           env,
           runs: facts,
@@ -1734,6 +1842,10 @@ const hostBoard = (dir: string) =>
               Effect.tap((offers) => Effect.sync(() => offered.set(runId, offers))),
             ),
           cards,
+          moved,
+          dueAt: (due) => {
+            soonest = Math.min(soonest, due);
+          },
           watching: Effect.map(
             store.outstanding,
             (rows) => new Set(Arr.map(rows, (row) => row.run)),
@@ -1782,22 +1894,58 @@ const hostBoard = (dir: string) =>
           }
         }
         for (const name of moved) {
-          yield* model.invalidate(`${env.stateDir}/compaction/${name}`);
+          yield* model.invalidate(`${env.stateDir}/compaction/${name}`, [...runs]);
         }
       });
-    const listingOf = (agents: typeof agentsNow) =>
+    const listingOf = <E>(
+      agents: Effect.Effect<{ readonly alive: ReadonlyArray<AgentInfo> }, E, PlatformServices>,
+    ) =>
       Effect.gen(function* () {
         const { alive } = yield* agents.pipe(Effect.provideContext(bun));
         yield* turned(alive);
         noteIdle(idle, alive, yield* Clock.currentTimeMillis);
-        const facts = yield* live;
-        // WARNING: Observed before the build, so each card's key holds the revisions as read.
-        if (model !== undefined) {
-          yield* model.observe(facts);
-        }
-        const views = yield* boardOf(facts, alive);
-        const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
-        return { runs: facts, views, alive, projects };
+        // WARNING: the Live rows are refreshed first, so a Run joining or leaving names itself in this build's move.
+        yield* store.liveOf([]);
+        // WARNING: taken before any fact it covers is read, so a write landing during the read moves the next build too.
+        const moved = model?.takeMoved();
+        return yield* Effect.gen(function* () {
+          const facts =
+            model === undefined || moved === undefined || moved.all ? yield* live : undefined;
+          let routed: ReadonlyArray<readonly [string, RunFacts | null]> | null = null;
+          // WARNING: Observed before the build, so each card's key holds the revisions as read; what it finds moved is this build's.
+          if (model !== undefined && moved !== undefined) {
+            if (facts === undefined) {
+              const named = Arr.flatMap([...moved.names], (name) =>
+                Str.startsWith("run:")(name) ? [Str.slice("run:".length)(name)] : [],
+              );
+              const read = Arr.map(yield* registry.liveOf(named, model.reading, kept!), factsOf);
+              yield* model.observeNamed(named, read, moved.names);
+              const found = new Map(Arr.map(read, (run) => [run.id, run] as const));
+              routed = Arr.map(named, (id) => [id, found.get(id) ?? null] as const);
+            } else {
+              yield* model.observe(facts, moved.names);
+            }
+          }
+          const views = yield* boardOf(facts, alive, moved);
+          const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
+          const runs = () => facts ?? model?.liveRuns() ?? [];
+          if (routed === null) {
+            unlisted.full = runs();
+            unlisted.runs.clear();
+          } else {
+            for (const [id, run] of routed) {
+              unlisted.runs.set(id, run);
+            }
+            unlisted.order = model!.liveOrder();
+          }
+          return { runs, views, alive, projects };
+        }).pipe(
+          Effect.onExit((exit) =>
+            exit._tag === "Success" || moved === undefined
+              ? Effect.void
+              : Effect.sync(() => model?.putBack(moved)),
+          ),
+        );
       });
     let filled = false;
     const listing = Effect.gen(function* () {
@@ -1821,7 +1969,7 @@ const hostBoard = (dir: string) =>
         }
         seeded.clear();
         yield* Effect.logInfo(
-          `the Run model holds ${built.runs.length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
+          `the Run model holds ${built.runs().length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
         );
       }
       return { ...built, views };
@@ -1858,7 +2006,7 @@ const hostBoard = (dir: string) =>
             cwd: env.cwd,
             settling: settlingOf({
               stateDir: env.stateDir,
-              runs: all,
+              runs: yield* live,
               views: Option.getOrNull(views),
               tasks,
               protect: [env.pluginRoot],
@@ -1931,6 +2079,7 @@ const hostBoard = (dir: string) =>
         Effect.provideContext(bun),
         Effect.catchCause((cause) => Effect.logWarning(`could not stop ${runId}`, cause)),
       );
+    const nudges = yield* Queue.sliding<void>(1);
     return {
       env,
       herdr,
@@ -1939,15 +2088,38 @@ const hostBoard = (dir: string) =>
       projected: () => projected,
       projectsOf,
       // WARNING: read on the forge syncer's next round, however recently it last read them.
-      nudged: new Set<string>(),
+      nudged: new Map<string, number>(),
+      nudges,
       recover: (runId: string) => registry.syncRecovery(runId).pipe(Effect.provideContext(hosted)),
       runs,
-      merging,
       live,
       kept,
       factsOf,
       offered,
+      unlisted,
       herdrMoved,
+      agentsMoved: Effect.gen(function* () {
+        yield* herdrMoved;
+        const said = stringifyJson((yield* agentsNow.pipe(Effect.provideContext(bun))).alive);
+        const moved = said !== agentsSaid;
+        agentsSaid = said;
+        return moved;
+      }).pipe(Effect.orElseSucceed(() => true)),
+      due: Effect.map(Clock.currentTimeMillis, (now) =>
+        Math.min(
+          cards === undefined ? soonest : earliestDue(cards),
+          graceEnds > now ? graceEnds : Infinity,
+          rosterAgain,
+        ),
+      ),
+      graceEndsAt: (at: number) =>
+        Effect.sync(() => {
+          graceEnds = at;
+        }),
+      rearmWith: (again: Effect.Effect<void>) =>
+        Effect.sync(() => {
+          rearm = again;
+        }),
       agentsSeen,
       alive: aliveOf(agentsLast),
       aliveNow: aliveOf(Effect.andThen(herdrMoved, agentsNow)),
@@ -1977,15 +2149,27 @@ const hostBoard = (dir: string) =>
 
 class SharedBoard extends Context.Service<
   SharedBoard,
-  Omit<Effect.Success<ReturnType<typeof hostBoard>>, "listing" | "herdrMoved"> & {
+  Omit<
+    Effect.Success<ReturnType<typeof hostBoard>>,
+    "listing" | "herdrMoved" | "agentsMoved" | "due" | "rearmWith"
+  > & {
     readonly changed: Stream.Stream<void>;
     readonly writes: Stream.Stream<void>;
     readonly boards: Stream.Stream<{
-      readonly runs: ReadonlyArray<RunFacts>;
+      readonly runs: () => ReadonlyArray<RunFacts>;
       readonly views: ReadonlyArray<TaskView>;
       readonly alive: ReadonlyArray<AgentInfo>;
       readonly projects: ReadonlyArray<ProjectView>;
     }>;
+    readonly built: Stream.Stream<{
+      readonly covers: number;
+      readonly board: {
+        readonly views: ReadonlyArray<TaskView>;
+        readonly projects: ReadonlyArray<ProjectView>;
+      };
+    }>;
+    readonly noted: () => number;
+    readonly latest: Effect.Effect<{ readonly views: ReadonlyArray<TaskView> }>;
     readonly listed: Effect.Success<ReturnType<typeof hostBoard>>["sweepers"];
     readonly projectsOf: Effect.Success<ReturnType<typeof hostBoard>>["projectsOf"];
   }
@@ -2015,8 +2199,8 @@ export const sharedBoardLayer = (dir: string) =>
       const store = yield* Store;
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
-      const { listing, herdrMoved, ...board } = yield* hostBoard(dir);
-      // WARNING: nothing is watched; debounced apart from the tick so a burst of writes cannot hold the board back.
+      const { listing, agentsMoved, due, rearmWith, ...board } = yield* hostBoard(dir);
+      // WARNING: nothing is watched; debounced apart from the due timer so a burst of writes cannot hold the board back.
       const writes = yield* Stream.mergeAll(
         [
           (model?.changed ?? Stream.empty).pipe(
@@ -2026,7 +2210,9 @@ export const sharedBoardLayer = (dir: string) =>
           herdChanges(board.herdr).pipe(
             Stream.provideContext(board.bun),
             Stream.catch(() => Stream.empty),
-            Stream.tap(() => herdrMoved),
+            Stream.mapEffect(() => agentsMoved),
+            Stream.filter(Boolean),
+            Stream.map(() => undefined),
           ),
           store.watching(Effect.void),
           boardTableWrites.pipe(Stream.provideService(Reactivity.Reactivity, reactivity)),
@@ -2038,22 +2224,21 @@ export const sharedBoardLayer = (dir: string) =>
         written++;
       });
       yield* Effect.addFinalizer(() => Effect.sync(unwatch));
-      const refresh = yield* Stream.tick(yield* boardTick).pipe(
-        Stream.tap(() => herdrMoved),
-        Stream.share({ capacity: 1, strategy: "sliding" }),
-      );
-      const changed = Stream.merge(writes, refresh);
-      const { boards, latest } = yield* shareBoard({
+      const shared = yield* shareBoard({
         build: listing,
         changed: writes,
-        refresh,
         written: () => written,
+        due,
       });
+      const { boards, latest, built, noted } = shared;
+      yield* rearmWith(shared.rearm);
+      const changed = Stream.merge(writes, shared.due);
+      const graceEndsAt = (at: number) => Effect.andThen(board.graceEndsAt(at), shared.rearm);
       const listed = board.sweepersOver({
         runs: board.runs,
         views: () => Effect.map(latest, (built) => built.views),
       });
-      return { ...board, changed, writes, boards, listed };
+      return { ...board, graceEndsAt, changed, writes, boards, built, noted, listed, latest };
     }),
   );
 
@@ -2065,7 +2250,7 @@ const targetOf = Schema.decodeUnknownOption(
   }),
 );
 
-const recordSources = (opts: { readonly panels: MrPanels | null; readonly plans: PlanCache }) =>
+const recordSources = (opts: { readonly panels: MrPanels | null }) =>
   Effect.gen(function* () {
     const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
     if (model === undefined) {
@@ -2079,7 +2264,6 @@ const recordSources = (opts: { readonly panels: MrPanels | null; readonly plans:
     return {
       env,
       model,
-      plans: opts.plans,
       alive,
       related: (runId, also) =>
         registry.related(runId, also, model.reading, kept).pipe(Effect.map(Arr.map(factsOf))),
@@ -2103,6 +2287,7 @@ const recordSources = (opts: { readonly panels: MrPanels | null; readonly plans:
               run: shell,
               now,
               fresh,
+              revive: CardRows.use((rows) => rows.revive([run.task ?? run.id])),
             }),
           ),
           Effect.provideContext(bun),
@@ -2116,7 +2301,7 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
-      const record = yield* recordSources({ panels, plans: new Map() });
+      const record = yield* recordSources({ panels });
       if (model === undefined || record === undefined) {
         return;
       }
@@ -2140,7 +2325,8 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
         Effect.forever,
         Effect.forkScoped,
       );
-      const { boards, kept, factsOf, offered, bun, agentsSeen, alive } = yield* SharedBoard;
+      const { boards, kept, factsOf, offered, unlisted, bun, agentsSeen, alive } =
+        yield* SharedBoard;
       const agents = (alive: ReadonlyArray<AgentInfo>) =>
         door.post({ _tag: "Listed", runs: [], gone: [], order: null, alive, offers: [] });
       yield* Effect.acquireRelease(
@@ -2158,38 +2344,9 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
           const returned: Listed = { fact, seq: readAt(fact) };
           return returned;
         });
-      const posted = new Map<string, RunFacts>();
-      let order: ReadonlyArray<string> = [];
-      yield* Effect.forkScoped(
-        Stream.runForEach(boards, ({ runs }) =>
-          Effect.sync(() => {
-            const ids = Arr.map(runs, (run) => run.id);
-            const present = new Set(ids);
-            const gone = Arr.filter([...posted.keys()], (id) => !present.has(id));
-            const moved =
-              ids.length !== order.length || Arr.some(ids, (id, at) => order[at] !== id);
-            const fresh = listed(Arr.filter(runs, (run) => posted.get(run.id) !== run));
-            for (const id of gone) {
-              posted.delete(id);
-            }
-            for (const run of runs) {
-              posted.set(run.id, run);
-            }
-            if (moved) {
-              order = ids;
-            }
-            const offers = [...offered];
-            offered.clear();
-            door.post({
-              _tag: "Listed",
-              runs: fresh,
-              gone,
-              order: moved ? ids : null,
-              offers,
-            });
-          }),
-        ),
-      );
+      const post = listDoor(door.post, listed, unlisted, offered);
+      // WARNING: the stream may skip a board, so each post drains every change since the last one.
+      yield* Effect.forkScoped(Stream.runForEach(boards, () => Effect.sync(post)));
       const answer = (ask: number, value: Effect.Effect<unknown>) =>
         value.pipe(
           Effect.flatMap((found) =>
@@ -2224,7 +2381,13 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
     }),
   );
 
-const sideJobsLayer = (panels: MrPanels) =>
+const sideJobsLayer = (
+  panels: MrPanels,
+  peers: Peers,
+  dir: string,
+  installation: string,
+  stamp: string,
+) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
       const {
@@ -2238,8 +2401,8 @@ const sideJobsLayer = (panels: MrPanels) =>
         watches,
         requested,
         nudged,
+        nudges,
         recover,
-        merging,
         live,
       } = yield* SharedBoard;
       const board = Stream.runHead(boards).pipe(
@@ -2248,23 +2411,52 @@ const sideJobsLayer = (panels: MrPanels) =>
         ),
       );
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
-      const cardRows = yield* CardRows;
+      const rows = Effect.all({
+        runs: live,
+        views:
+          model === undefined
+            ? Effect.map(board, (built) => built.views)
+            : CardRows.use((cards) => cards.all).pipe(
+                Effect.map(Arr.map((row) => row.view)),
+                Effect.provideContext(bun),
+              ),
+      });
       yield* Effect.forkScoped(
         sideJobs({
           env,
           herdr,
-          board,
-          merging,
+          board: Effect.map(board, (built) => ({ views: built.views, runs: built.runs() })),
+          boards: Stream.map(boards, (built) => ({
+            views: built.views,
+            get runs() {
+              return built.runs();
+            },
+          })),
+          rows,
+          nudges: Stream.fromQueue(nudges),
           panels,
           record,
           stop,
           watches,
           requested,
+          intake: {
+            me: { installation, host: machineName() },
+            peers: peers.list,
+            ask: (peer, claim) =>
+              Effect.scoped(
+                connectPeer(dir, peer, { as: "host", client: machineName(), stamp }).pipe(
+                  Effect.flatMap((client) => client.reviewIntake({ claim })),
+                ),
+              ).pipe(
+                Effect.timeout(ASK_TIMEOUT),
+                Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+                Effect.provideContext(bun),
+              ),
+          },
           asking: Effect.map(live, askingOf),
           sweepers,
           nudged,
           recover,
-          revive: cardRows.revive,
         }).pipe(
           (jobs) =>
             model === undefined
@@ -2275,7 +2467,7 @@ const sideJobsLayer = (panels: MrPanels) =>
       );
       yield* Effect.forkScoped(
         board.pipe(
-          Effect.flatMap(({ runs }) => retitleGenericTasks(runs)),
+          Effect.flatMap(({ runs }) => retitleGenericTasks(runs())),
           Effect.provideContext(bun),
           Effect.ignore({ log: "Warn" }),
         ),
@@ -2285,12 +2477,14 @@ const sideJobsLayer = (panels: MrPanels) =>
 
 const questionsLayer = Layer.effectDiscard(
   Effect.gen(function* () {
-    const { changed } = yield* SharedBoard;
+    const { changed, graceEndsAt } = yield* SharedBoard;
     const registry = yield* Registry;
     const hosted = yield* Effect.context<HostServices>();
     yield* Effect.forkScoped(
       changed.pipe(
-        Stream.runForEach(() => registry.tendQuestions.pipe(Effect.provideContext(hosted))),
+        Stream.runForEach(() =>
+          registry.tendQuestions.pipe(Effect.provideContext(hosted), Effect.flatMap(graceEndsAt)),
+        ),
       ),
     );
   }),
@@ -2357,7 +2551,7 @@ export const frontDoorHandlers = (
   reconnects: Effect.Effect<number>,
   userDirMoved: Effect.Effect<void>,
 ) =>
-  FrontDoorRpcs.toLayer(
+  ServedFrontDoorRpcs.toLayer(
     Effect.gen(function* () {
       const registry = yield* Registry;
       const layerScope = yield* Effect.scope;
@@ -2375,13 +2569,64 @@ export const frontDoorHandlers = (
         projected,
         projectsOf,
         nudged,
+        nudges,
         ...shared
       } = yield* SharedBoard;
       const collecting = yield* Collecting;
       const forgeHttp = yield* ForgeHttp;
-      const boards = shared.boards.pipe(
-        Stream.map((built) => ({ tasks: built.views, projects: built.projects })),
+      const first = projected();
+      const head = liveHerds(herdr, env).pipe(
+        Effect.map((sessions) => ({
+          installation,
+          build: BUILD,
+          ...development,
+          protocol: PROTOCOL,
+          files: true,
+          artefacts: true,
+          herds: Arr.flatMap(sessions, ({ herd }) => (herd === null ? [] : [{ id: herd }])),
+        })),
+        Effect.provideContext(bun),
+        Effect.orDie,
       );
+      const boards = Stream.concat(
+        first === null
+          ? Stream.empty
+          : Stream.fromEffect(
+              projectsOf(first).pipe(
+                Effect.provideContext(bun),
+                Effect.orDie,
+                // WARNING: the projection is served to every reader until the first build, as covering what it has seen.
+                Effect.map((projects) => ({
+                  covers: Number.POSITIVE_INFINITY,
+                  board: { tasks: first, projects },
+                })),
+              ),
+            ),
+        shared.built.pipe(
+          Stream.map(({ covers, board }) => ({
+            covers,
+            board: { tasks: board.views, projects: board.projects },
+          })),
+        ),
+      );
+      const published = yield* publishBoard({
+        head,
+        boards,
+        noted: shared.noted,
+        bound: BOARD_OUTBOX_BYTES,
+        prepare: (board) =>
+          Effect.map(
+            Effect.forEach(board.tasks, (view) => fullOf(view, lastLinesOf)),
+            (tasks) => ({ ...board, tasks }),
+          ),
+      });
+      const faces = yield* publishBoard({
+        head,
+        boards,
+        noted: shared.noted,
+        bound: BOARD_OUTBOX_BYTES,
+        prepare: (board) => Effect.succeed({ ...board, tasks: Arr.map(board.tasks, faceOf) }),
+      });
       const usage = yield* Usage;
       const harnesses = yield* HarnessCatalogues;
       const schedules = yield* Schedules;
@@ -2392,8 +2637,7 @@ export const frontDoorHandlers = (
       // WARNING: Two doors acknowledging at once must still leave one seen line.
       const seeing = yield* Semaphore.make(1);
       // WARNING: Kept for the host's life: evict by age if a host lives for months.
-      const plans: PlanCache = new Map();
-      const record = yield* recordSources({ panels, plans });
+      const record = yield* recordSources({ panels });
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const told = (paths: ReadonlyArray<string>) =>
         Effect.forEach(
@@ -2470,7 +2714,7 @@ export const frontDoorHandlers = (
       const doorOf = (client: { readonly id: number }) => stampOf(client).origin;
       const askerOf: (client: { readonly id: number }) => Asker = (client) => ({
         origin: doorOf(client),
-        ...declared.get(client.id)?.voice,
+        ...voiceIn(declared, client),
       });
       const whoOf = (client: { readonly id: number }) => ({
         ...askerOf(client),
@@ -2868,10 +3112,10 @@ export const frontDoorHandlers = (
           if (view === null) {
             return null;
           }
-          const board = Option.getOrElse(yield* Stream.runHead(boards), () => ({
-            tasks: [],
-            projects: [],
-          })).tasks;
+          const board = Option.match(yield* Stream.runHead(shared.boards), {
+            onNone: () => [],
+            onSome: (built) => built.views,
+          });
           const card = Option.getOrUndefined(
             Arr.findFirst(board, (one) => one.runs.includes(runId)),
           );
@@ -2955,7 +3199,7 @@ export const frontDoorHandlers = (
           host: Context.get(hosted, Host),
         }).pipe(Effect.provideContext(hosted)),
       );
-      return FrontDoorRpcs.of({
+      return ServedFrontDoorRpcs.of({
         declare: (
           { frontDoor, session: _herdrSession, from, stamp: stamped, ...voice },
           { client },
@@ -2998,7 +3242,12 @@ export const frontDoorHandlers = (
                 machine: { installation, name: machineName() },
               };
             }
-            const voiced = frontDoor === "chat" ? { voice: voiceOf(voice) } : {};
+            const spoken = voiceOf(voice);
+            const voices = new Map(already?.voices);
+            if (spoken.conversation !== undefined) {
+              voices.set(spoken.conversation, spoken);
+            }
+            const voiced = frontDoor === "chat" ? { voice: spoken, voices } : {};
             if (already !== undefined) {
               declared.set(client.id, { ...already, ...voiced });
               return;
@@ -3196,7 +3445,8 @@ export const frontDoorHandlers = (
                 }
                 // WARNING: a push reaches its card on the forge syncer's next round, not its next minute.
                 if (published.url !== "") {
-                  nudged.add(published.url);
+                  nudged.set(published.url, yield* Clock.currentTimeMillis);
+                  Queue.offerUnsafe(nudges, undefined);
                 }
                 return published;
               }),
@@ -3329,6 +3579,7 @@ export const frontDoorHandlers = (
                 }),
               ),
           ),
+        reviewIntake: ({ claim }) => answerIntake(shared.requested.claimed, claim, machineName()),
         settings: () =>
           sharedSettings(env.userDir).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
@@ -4714,6 +4965,7 @@ export const frontDoorHandlers = (
                     run: shell,
                     now: yield* Clock.currentTimeMillis,
                     fresh,
+                    revive: CardRows.use((rows) => rows.revive([run.task ?? run.id])),
                   });
             fresh = false;
             const runs = Arr.map(yield* registry.scoped({ _tag: "related", run: runId }), (one) =>
@@ -4733,7 +4985,15 @@ export const frontDoorHandlers = (
               },
               runId,
             ).pipe(Effect.orElseSucceed(() => null));
-            return yield* buildRunDetail({ env, runId, runs, mr, tail, pages, plans, flow });
+            return yield* buildRunDetail({
+              env,
+              runId,
+              runs,
+              mr,
+              tail,
+              pages,
+              flow,
+            });
           }).pipe(Effect.provideContext(bun));
           return followDetail(detail, changed).pipe(Stream.orDie);
         },
@@ -4754,19 +5014,7 @@ export const frontDoorHandlers = (
             ),
             Effect.provideContext(bun),
           ),
-        artefactSearch: (asked) =>
-          Effect.gen(function* () {
-            const latest = yield* Stream.runHead(shared.boards);
-            const runs = latest._tag === "Some" ? latest.value.runs : [];
-            const found = yield* artefacts.search(
-              asked,
-              Arr.map(runs, (run) => run.id),
-            );
-            if (found.coverage.indexed < found.coverage.runs) {
-              yield* artefacts.index(runs).pipe(Effect.forkIn(controls));
-            }
-            return found;
-          }).pipe(Effect.provideContext(bun)),
+        artefactSearch: (asked) => artefacts.search(asked),
         artefactRead: ({ runId, id, revision, offset }) =>
           known(runId).pipe(
             Effect.flatMap((view) =>
@@ -4857,39 +5105,28 @@ export const frontDoorHandlers = (
           ),
         toasts: () => Stream.fromPubSub(toasted),
         wrote: ({ paths }) => told(paths).pipe(Effect.provideContext(bun)),
-        board: () =>
-          Stream.unwrap(
-            liveHerds(herdr, env).pipe(
-              Effect.map((sessions) =>
-                boardMessages({
-                  head: {
-                    installation,
-                    build: BUILD,
-                    ...development,
-                    protocol: PROTOCOL,
-                    files: true,
-                    artefacts: true,
-                    herds: Arr.flatMap(sessions, ({ herd }) =>
-                      herd === null ? [] : [{ id: herd }],
-                    ),
-                  },
-                  boards: Stream.unwrap(
-                    Effect.gen(function* () {
-                      const first = projected();
-                      if (first === null) {
-                        return boards;
-                      }
-                      const projects = yield* projectsOf(first).pipe(Effect.provideContext(bun));
-                      return Stream.concat(Stream.make({ tasks: first, projects }), boards);
-                    }),
-                  ),
-                }),
-              ),
-              Effect.provideContext(bun),
-            ),
-          ).pipe(Stream.orDie),
+        board: () => published.subscribe,
+        faces: () => faces.subscribe,
+        capabilities: () => Effect.succeed(OFFERED),
+        cardDetail: ({ task, held }) =>
+          Effect.gen(function* () {
+            const view = Option.getOrUndefined(
+              Arr.findFirst((yield* shared.latest).views, (one) => one.id === task),
+            );
+            if (view === undefined) {
+              return null;
+            }
+            const detail = yield* detailOf(view, lastLinesOf);
+            return detail.revision === held
+              ? { _tag: "Unchanged" as const, revision: detail.revision }
+              : detail;
+          }),
       });
-    }).pipe(Effect.map(timingFirstValues), Effect.flatMap(healerBound(declared, dir))),
+    }).pipe(
+      Effect.map(voicing(declared)),
+      Effect.map(timingFirstValues),
+      Effect.flatMap(healerBound(declared, dir)),
+    ),
   );
 
 const installationOf = Effect.fn("Host.installationOf")(function* (dir: string) {
@@ -5322,6 +5559,7 @@ const own = (
         ...development,
         protocol: PROTOCOL,
         installation,
+        faces: true,
       },
       model,
       costs: costsPath(),
@@ -5384,7 +5622,7 @@ const own = (
     return yield* Effect.scoped(
       Effect.gen(function* () {
         yield* Layer.build(
-          RpcServer.layer(AllRpcs.middleware(SlowRpcs)).pipe(
+          RpcServer.layer(ServedRpcs.middleware(SlowRpcs)).pipe(
             Layer.provide(
               Layer.mergeAll(
                 handlers(dir, installation, development, declared, peers),
@@ -5399,7 +5637,7 @@ const own = (
                   Ref.get(reconnects),
                   peers.userDirMoved,
                 ),
-                sideJobsLayer(panels),
+                sideJobsLayer(panels, peers, dir, installation, stamp),
                 doorFeedLayer(door, panels),
                 questionsLayer,
                 slowRpcsLayer,
@@ -5973,12 +6211,17 @@ const spawnHost = Effect.fn("Host.spawn")(function* (
           cwd: dir,
           // WARNING: A client started by Desktop may carry its launcher's LD_PRELOAD.
           env: withoutLauncher(
-            withoutHerdrOne({
-              ...process.env,
-              ...hostEnv,
-              COLLIE_ROOT: pluginRoot,
-              COLLIE_USER_DIR: userDir,
-            }),
+            withoutHerdrOne(
+              withoutOwnMarks(
+                {
+                  ...process.env,
+                  ...hostEnv,
+                  COLLIE_ROOT: pluginRoot,
+                  COLLIE_USER_DIR: userDir,
+                },
+                [named, dir],
+              ),
+            ),
           ),
           extendEnv: false,
           detached: true,

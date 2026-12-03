@@ -4,6 +4,8 @@ import { expect, test } from "bun:test";
 import type { Cause } from "effect";
 import {
   Config,
+  ConfigProvider,
+  Deferred,
   Effect,
   Fiber,
   FileSystem,
@@ -11,14 +13,16 @@ import {
   Order,
   Queue,
   Schema,
+  Sink,
   Stream,
   flow,
   Result,
 } from "effect";
+import * as Stdio from "effect/Stdio";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import manifest from "../package.json";
 import type { JsonObject } from "../src/schema";
-import { rebuiltAnswer } from "../src/mcp";
+import { rebuiltAnswer, serveMcp } from "../src/mcp";
 import { connect } from "../src/host";
 import { readAudit } from "../src/audit";
 import { recordsReadLayer } from "../src/records";
@@ -49,6 +53,12 @@ const decode = Schema.decodeUnknownEffect(
     }),
   ),
 );
+const protocolVersion = "2025-11-25";
+const initializeParams = {
+  protocolVersion,
+  capabilities: {},
+  clientInfo: { name: "collie-test", version: "1.0.0" },
+};
 
 const openServer = Effect.fn("McpTest.open")(function* (
   launchEnv: Readonly<Record<string, string>> = {},
@@ -102,12 +112,7 @@ const openServer = Effect.fn("McpTest.open")(function* (
     expect(reply.id).toBe(requestId);
     return reply;
   });
-  const protocolVersion = "2025-11-25";
-  const initialized = yield* request("initialize", {
-    protocolVersion,
-    capabilities: {},
-    clientInfo: { name: "collie-test", version: "1.0.0" },
-  });
+  const initialized = yield* request("initialize", initializeParams);
   expect(initialized).toMatchObject({
     result: {
       protocolVersion,
@@ -287,6 +292,55 @@ test("external interruption is not mistaken for clean MCP EOF", () =>
       yield* server.child.kill({ killSignal: "SIGINT" });
       expect(Number(yield* server.child.exitCode.pipe(Effect.timeout("5 seconds")))).toBe(130);
     }).pipe(Effect.scoped),
+  ));
+
+test("closing MCP stdin cancels an active tool and waits for its cleanup", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-mcp-eof-" });
+      const input = yield* Queue.unbounded<string, Cause.Done>();
+      const initialized = yield* Deferred.make<void>();
+      const started = yield* Deferred.make<void>();
+      const canceled = yield* Deferred.make<void>();
+      const server = yield* serveMcp().pipe(
+        Effect.provide(
+          Stdio.layerTest({
+            stdin: Stream.fromQueue(input).pipe(Stream.encodeText),
+            stdout: () => Sink.forEach(() => Deferred.succeed(initialized, undefined)),
+          }),
+        ),
+        Effect.provideService(
+          ConfigProvider.ConfigProvider,
+          ConfigProvider.fromUnknown({ HOME: dir, COLLIE_CWD: dir, COLLIE_ROOT: dir }),
+        ),
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          readDirectory: (path, options) =>
+            path === `${dir}/.collie/workflows`
+              ? Deferred.succeed(started, undefined).pipe(
+                  Effect.andThen(Effect.never),
+                  Effect.onInterrupt(() => Deferred.succeed(canceled, undefined)),
+                )
+              : fs.readDirectory(path, options),
+        }),
+        Effect.forkScoped,
+      );
+      const send = (message: JsonObject) =>
+        Queue.offer(input, `${encode({ jsonrpc: "2.0", ...message })}\n`);
+      yield* send({ id: 1, method: "initialize", params: initializeParams });
+      yield* Deferred.await(initialized).pipe(Effect.timeout("5 seconds"));
+      yield* send({ method: "notifications/initialized" });
+      yield* send({
+        id: 2,
+        method: "tools/call",
+        params: { name: "collie_workspaces", arguments: {} },
+      });
+      yield* Deferred.await(started).pipe(Effect.timeout("5 seconds"));
+      yield* Queue.end(input);
+      yield* Fiber.join(server).pipe(Effect.timeout("5 seconds"));
+      expect(yield* Deferred.isDone(canceled)).toBe(true);
+    }),
   ));
 
 test("a rebuilt binary that warns on stderr still answers", () =>

@@ -197,10 +197,12 @@ fn prompt<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
     });
     let field = text_input(&chat.composer, k.ty.body)
         .key("composer")
-        .label("Message the Flock chat")
+        .label(format!("Message the {}", crate::pane::title(chat)))
         .placeholder(
             if running {
                 "Enter queues it, Ctrl+Enter sends it now"
+            } else if chat.scope.is_some() {
+                "Ask about this Project"
             } else {
                 "Ask about the Flock"
             },

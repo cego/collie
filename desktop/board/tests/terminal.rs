@@ -5,7 +5,9 @@
 
 mod support;
 
+use collie_desktop_board::board::model::Scope;
 use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::shell::panes::Heard;
 use collie_desktop_board::{App, view};
 use collie_desktop_protocol::client::RpcError;
 use collie_desktop_protocol::generated::{
@@ -186,7 +188,7 @@ fn a_pane_that_cannot_connect_says_so_plainly_and_connects_again() {
     runtime.frame(0.2);
     assert!(said(
         &runtime,
-        "Couldn't connect to the pane: that Machine is not connected"
+        "Couldn't connect to the pane of run-1-imp-build-r1: that Machine is not connected"
     ));
     assert!(said(&runtime, "Pane: Not connected"));
     assert!(!keys(&runtime).iter().any(|k| k == "terminal-cursor"));
@@ -213,7 +215,7 @@ fn a_pane_that_ended_says_it_disconnected_dims_what_it_drew_and_connects_again()
     runtime.frame(1.0);
     assert!(said(
         &runtime,
-        "The pane disconnected: the connection to vm-mk dropped"
+        "The pane of run-1-imp-build-r1 disconnected: the connection to vm-mk dropped"
     ));
     assert!(said(&runtime, "Pane: Disconnected"));
     assert!(!keys(&runtime).iter().any(|k| k == "terminal-cursor"));
@@ -221,6 +223,94 @@ fn a_pane_that_ended_says_it_disconnected_dims_what_it_drew_and_connects_again()
     assert!(grid.opacity < 0.6, "{}", grid.opacity);
     let mut at = 2.0;
     tap(&mut runtime, "terminal-reconnect", &mut at);
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_pane_that_ended_names_its_agent_and_reconnects_to_it_never_to_the_one_now_at_work() {
+    let harness = Harness::new();
+    let (app, asked) = app(&harness, "working");
+    let mut runtime = runtime(app, true);
+    go_to_pane(&mut runtime);
+    hear(&mut runtime, opened(), 0.2);
+    // The builder is gone from the board and the planner is at work again.
+    runtime.update(|app, _| {
+        app.apply(
+            serde_json::from_value(snapshot(json!([{"name": "run-1-grill-r1",
+                "role": "planner", "status": "working", "now": null, "run": "run-1"}])))
+            .unwrap(),
+        );
+        app.show_tab("terminal");
+    });
+    hear(
+        &mut runtime,
+        event(json!({"_tag": "Ended", "reason": "the agent exited"})),
+        0.3,
+    );
+    runtime.frame(1.0);
+    assert!(said(
+        &runtime,
+        "The pane of run-1-imp-build-r1 disconnected: the agent exited"
+    ));
+    let shown = keys(&runtime);
+    assert!(
+        shown.iter().any(|k| k == "agent-run-1-imp-build-r1"),
+        "the ended pane lost its tab: {shown:?}"
+    );
+    assert!(shown.iter().any(|k| k == "agent-run-1-grill-r1"));
+    let mut at = 2.0;
+    tap(&mut runtime, "terminal-reconnect", &mut at);
+    let agent = |asked: &Asked| asked.lock().unwrap().last().unwrap().agent.clone();
+    assert_eq!(agent(&asked).as_deref(), Some("run-1-imp-build-r1"));
+    tap(&mut runtime, "agent-run-1-grill-r1", &mut at);
+    assert_eq!(
+        agent(&asked).as_deref(),
+        Some("run-1-grill-r1"),
+        "only an explicit choice moves to another agent"
+    );
+}
+
+#[test]
+fn selecting_another_project_gives_the_pane_back_and_keeps_its_late_frames_out() {
+    let harness = Harness::new();
+    let (app, asked) = app(&harness, "working");
+    let mut runtime = runtime(app, true);
+    go_to_pane(&mut runtime);
+    hear(&mut runtime, opened(), 0.2);
+    let left = runtime.state.opened;
+    runtime.update(|app, tx| {
+        let mut ledger = snapshot(agents("working"));
+        ledger["message"]["projects"] = json!([{"installation": "i-vm", "id": "p-ledger",
+            "name": "Ledger", "starred": false, "archived": false, "tasks": 0, "needs": 0}]);
+        app.apply(serde_json::from_value(ledger).unwrap());
+        app.open_scope(
+            Some(Scope {
+                installation: "i-vm".into(),
+                id: "p-ledger".into(),
+            }),
+            tx,
+        );
+    });
+    runtime.frame(0.3);
+    assert!(runtime.state.terminal.is_none(), "the pane is still held");
+    assert!(
+        runtime.state.record.open.is_none(),
+        "the record of the Project left is still shown"
+    );
+    assert_eq!(runtime.state.title(), "Ledger");
+    go_to_pane(&mut runtime);
+    runtime.update(move |app, _| {
+        let late = event(json!({"_tag": "Opened", "at": {"session": null,
+            "workspace": "Front door", "tab": "plan", "pane": "wTJ:p0",
+            "agent": "run-1-grill-r1"}}));
+        app.pane_heard(left, Heard::Event(late));
+    });
+    runtime.frame(0.4);
+    assert_eq!(
+        runtime.state.record.terminal_agent.as_deref(),
+        Some("run-1-imp-build-r1"),
+        "a frame of the pane left reached the one shown"
+    );
     assert_eq!(asked.lock().unwrap().len(), 2);
 }
 

@@ -13,8 +13,9 @@ use crate::words::questions_of;
 use base64::Engine;
 use collie_desktop_protocol::generated::{
     About, AguiEvent, ChatChoicesSuccess, Choice, Conversation, ConversationsSuccess,
-    DesktopTurnsSuccess, FlockSettingsSuccess, SayPayload, SetSettingsPayload, SettingsSuccess,
-    SetupInventorySuccessItem, StagedOrRefusedItem, StagedOrRefusedItem0, TranscriptSuccessItem,
+    DesktopTurnsSuccess, FlockSettingsSuccess, ProjectId, SayPayload, SetSettingsPayload,
+    SettingsSuccess, SetupInventorySuccessItem, StagedOrRefusedItem, StagedOrRefusedItem0,
+    TranscriptSuccessItem,
 };
 use rune::edit::TextEdit;
 use rune::{Pixels, Tx};
@@ -25,6 +26,8 @@ use std::path::PathBuf;
 
 /// Sends the `n`th turn somewhere other than the core's `say`, and gives back what cancels it.
 pub type Say = Box<dyn Fn(SayPayload, u64) -> Box<dyn FnOnce()>>;
+/// Shows a scope, with its name, in the chat's other window.
+pub type Follow = Box<dyn Fn(Option<ProjectId>, Option<String>)>;
 
 /// The menu of the chat's that is open, one at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,9 +50,49 @@ pub enum Setup {
 /// How many bytes of a pasted image go to the core in one `stage` call.
 const PART: usize = 1024 * 1024;
 
+/// The key a scope's conversation is held by, as the board keys its scope: `""` is the Flock's.
+pub fn scope_key(scope: Option<&ProjectId>) -> String {
+    scope
+        .map(|s| format!("{}:{}", s.installation, s.id))
+        .unwrap_or_default()
+}
+
+/// What one scope's conversation holds while another scope's is shown.
+#[derive(Default)]
+struct Scoped {
+    scope: Option<ProjectId>,
+    name: Option<String>,
+    transcript: Transcript,
+    composer: TextEdit,
+    attached: Vec<Attached>,
+    thumbs: HashMap<String, Pixels>,
+    refused: Option<String>,
+    about: Option<About>,
+    queue: Vec<Queued>,
+    loaded: bool,
+    loading: bool,
+    stale: bool,
+    desktop_speaking: bool,
+    earlier: Option<Result<ConversationsSuccess, String>>,
+    picked: HashMap<String, BTreeMap<String, Vec<String>>>,
+    answered: HashSet<String>,
+    expanded: HashSet<String>,
+    turn: Option<Box<dyn FnOnce()>>,
+    live: Option<u64>,
+    draft_kept: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Chat {
     pub logo: collie_desktop_theme::Logo,
+    /// The Project this conversation is scoped to; none is the Flock's own.
+    pub scope: Option<ProjectId>,
+    /// The scoped Project's name, as the board shows it.
+    pub scope_name: Option<String>,
+    /// Shows the board's scope in the chat's own window while it is popped out.
+    pub follow: Option<Follow>,
+    /// Every other scope's conversation, by `scope_key`, kept as it was left.
+    parked: HashMap<String, Scoped>,
     pub transcript: Transcript,
     pub composer: TextEdit,
     /// Routes turns elsewhere than the core's `say`, as a recorder or a test does.
@@ -119,6 +162,8 @@ pub struct Chat {
     turns: u64,
     /// The turn whose events are still heard; none once it is cancelled.
     live: Option<u64>,
+    /// What the core keeps as the shown scope's draft; none until it is read.
+    draft_kept: Option<String>,
     queued: u64,
     subscriptions: HashMap<&'static str, Subscription>,
     /// Takings of subscriptions so far, so each has its own number.
@@ -126,6 +171,92 @@ pub struct Chat {
 }
 
 impl Chat {
+    /// The key of the scope whose conversation the chat shows.
+    pub fn key(&self) -> String {
+        scope_key(self.scope.as_ref())
+    }
+
+    fn take_scoped(&mut self) -> Scoped {
+        Scoped {
+            scope: self.scope.take(),
+            name: self.scope_name.take(),
+            transcript: std::mem::take(&mut self.transcript),
+            composer: std::mem::take(&mut self.composer),
+            attached: std::mem::take(&mut self.attached),
+            thumbs: std::mem::take(&mut self.thumbs),
+            refused: self.refused.take(),
+            about: self.about.take(),
+            queue: std::mem::take(&mut self.queue),
+            loaded: std::mem::take(&mut self.loaded),
+            loading: std::mem::take(&mut self.loading),
+            stale: std::mem::take(&mut self.stale),
+            desktop_speaking: std::mem::take(&mut self.desktop_speaking),
+            earlier: self.earlier.take(),
+            picked: std::mem::take(&mut self.picked),
+            answered: std::mem::take(&mut self.answered),
+            expanded: std::mem::take(&mut self.expanded),
+            turn: self.turn.take(),
+            live: self.live.take(),
+            draft_kept: self.draft_kept.take(),
+        }
+    }
+
+    fn put_scoped(&mut self, held: Scoped) {
+        self.scope = held.scope;
+        self.scope_name = held.name;
+        self.transcript = held.transcript;
+        self.composer = held.composer;
+        self.attached = held.attached;
+        self.thumbs = held.thumbs;
+        self.refused = held.refused;
+        self.about = held.about;
+        self.queue = held.queue;
+        self.loaded = held.loaded;
+        self.loading = held.loading;
+        self.stale = held.stale;
+        self.desktop_speaking = held.desktop_speaking;
+        self.earlier = held.earlier;
+        self.picked = held.picked;
+        self.answered = held.answered;
+        self.expanded = held.expanded;
+        self.turn = held.turn;
+        self.live = held.live;
+        self.draft_kept = held.draft_kept;
+    }
+
+    /// Shows `key`'s conversation and parks the one shown; false where no such scope is held.
+    fn swap_to(&mut self, key: &str) -> bool {
+        if key == self.key() {
+            return true;
+        }
+        let Some(entering) = self.parked.remove(key) else {
+            return false;
+        };
+        let leaving = self.take_scoped();
+        self.parked
+            .insert(scope_key(leaving.scope.as_ref()), leaving);
+        self.put_scoped(entering);
+        true
+    }
+
+    /// The scope whose conversation still hears turn `turn`.
+    fn turn_scope(&self, turn: u64) -> Option<String> {
+        if self.live == Some(turn) {
+            return Some(self.key());
+        }
+        self.parked
+            .iter()
+            .find(|(_, held)| held.live == Some(turn))
+            .map(|(key, _)| key.clone())
+    }
+
+    /// Whether a scope other than the one shown has a turn under way.
+    pub fn parked_running(&self, key: &str) -> bool {
+        self.parked
+            .get(key)
+            .is_some_and(|held| held.transcript.running)
+    }
+
     /// Makes the chip the board's selection, or clears it.
     pub fn choose(&mut self, about: Option<About>) {
         self.about = about;
@@ -195,6 +326,7 @@ impl Chat {
             now: Some(now),
             attachments: Some(draft.files.iter().map(|f| f.id.clone()).collect())
                 .filter(|a: &Vec<String>| !a.is_empty()),
+            scope: self.scope.clone(),
         };
         match &self.say {
             Some(say) => {
@@ -237,7 +369,15 @@ impl Chat {
     /// says whether it did.
     pub fn heard(&mut self, turn: u64, event: Result<AguiEvent, String>) -> bool {
         if self.live != Some(turn) {
-            return false;
+            // A turn keeps the scope it was sent in, whichever the chat shows now.
+            let Some(key) = self.turn_scope(turn) else {
+                return false;
+            };
+            let shown = self.key();
+            self.swap_to(&key);
+            let heard = self.heard(turn, event);
+            self.swap_to(&shown);
+            return heard;
         }
         let turn = turn.to_string();
         match event {
@@ -399,8 +539,114 @@ fn start<S: Host>(s: &mut S, begun: Option<(SayPayload, u64)>) {
     s.chat_mut().turn = stop.map(|stop| stop as Box<dyn FnOnce()>);
 }
 
+/// Runs `then` on `key`'s conversation, shown or parked, and shows the one shown before again.
+fn within<S: Host>(s: &mut S, key: &str, then: impl FnOnce(&mut S)) {
+    let shown = s.chat().key();
+    if !s.chat_mut().swap_to(key) {
+        return;
+    }
+    then(s);
+    s.chat_mut().swap_to(&shown);
+}
+
+/// The payload of a call about the conversation shown: its scope, where it has one.
+fn scoped(chat: &Chat) -> Value {
+    match &chat.scope {
+        Some(scope) => json!({ "scope": scope }),
+        None => json!({}),
+    }
+}
+
+/// Shows `scope`'s conversation beside its board, keeping the one left as it was: its draft, its
+/// turn under way and its questions. A reply to the one left still lands in it.
+pub fn scope_to<S: Host>(s: &mut S, scope: Option<ProjectId>, name: Option<String>) {
+    keep_draft(s);
+    let chat = s.chat_mut();
+    if let Some(follow) = &chat.follow {
+        follow(scope.clone(), name.clone());
+    }
+    let key = scope_key(scope.as_ref());
+    if key == chat.key() {
+        chat.scope_name = name;
+        return;
+    }
+    chat.menu = None;
+    chat.model_menu.close();
+    chat.parked.entry(key.clone()).or_insert_with(|| Scoped {
+        scope,
+        ..Scoped::default()
+    });
+    chat.swap_to(&key);
+    chat.scope_name = name;
+    if chat.subscriptions.is_empty() {
+        return;
+    }
+    subscribe(s, "chatChoices");
+    if s.chat().draft_kept.is_none() {
+        read_draft(s);
+    }
+    if s.chat().loaded {
+        maybe_reload(s);
+    } else {
+        reload(s);
+    }
+}
+
+/// The draft the core kept for the scope shown; the composer takes it unless typed in since.
+fn read_draft<S: Host>(s: &mut S) {
+    let key = s.chat().key();
+    ask(
+        s,
+        "draft",
+        scoped(s.chat()),
+        move |s: &mut S, read: Result<String, String>| {
+            within(s, &key, move |s| {
+                let chat = s.chat_mut();
+                let Ok(text) = read else {
+                    return;
+                };
+                if chat.composer.text.is_empty() {
+                    let focused = chat.composer.focused;
+                    chat.composer = TextEdit::new(&text);
+                    chat.composer.focused = focused;
+                }
+                chat.draft_kept = Some(text);
+            });
+        },
+    );
+}
+
+/// Hands the core the composer's words where they changed since it last kept them.
+fn keep_draft<S: Host>(s: &mut S) {
+    let chat = s.chat_mut();
+    let text = chat.composer.text.clone();
+    if chat.draft_kept.as_ref().is_none_or(|kept| *kept == text) {
+        return;
+    }
+    chat.draft_kept = Some(text.clone());
+    let mut payload = scoped(chat);
+    payload["text"] = json!(text);
+    ask(
+        s,
+        "saveDraft",
+        payload,
+        |_: &mut S, done: Result<Value, String>| {
+            if let Err(why) = done {
+                log::event("chat", "draft not kept", None, &[("why", &why)]);
+            }
+        },
+    );
+}
+
 /// The `turn`th turn's stream ended with no word of its end: the reply is over all the same.
 fn turn_ended<S: Host>(s: &mut S, turn: u64) {
+    let Some(key) = s.chat().turn_scope(turn) else {
+        return;
+    };
+    within(s, &key, move |s| turn_ended_here(s, turn));
+}
+
+fn turn_ended_here<S: Host>(s: &mut S, turn: u64) {
     let chat = s.chat_mut();
     if chat.live != Some(turn) || !chat.transcript.running {
         return;
@@ -419,8 +665,16 @@ fn turn_ended<S: Host>(s: &mut S, turn: u64) {
     maybe_reload(s);
 }
 
-/// An event of the `turn`th turn; once the turn ends, the next queued message goes.
+/// An event of the `turn`th turn, in the scope it was sent in; once the turn ends, that scope's
+/// next queued message goes.
 pub fn heard<S: Host>(s: &mut S, turn: u64, event: Result<AguiEvent, String>) {
+    let Some(key) = s.chat().turn_scope(turn) else {
+        return;
+    };
+    within(s, &key, move |s| heard_here(s, turn, event));
+}
+
+fn heard_here<S: Host>(s: &mut S, turn: u64, event: Result<AguiEvent, String>) {
     let chunk = matches!(event, Ok(AguiEvent::TextMessageContent(_)));
     let chat = s.chat_mut();
     let was = chat.status.clone();
@@ -551,6 +805,7 @@ pub fn open<S: Host>(s: &mut S) {
     }
     s.chat_mut().refresh_trouble();
     reload(s);
+    read_draft(s);
 }
 
 /// Takes `tag` (again), ending the taking before it.
@@ -586,7 +841,7 @@ fn subscribe<S: Host>(s: &mut S, tag: &'static str) {
         "chatChoices" => listen(
             s,
             tag,
-            (),
+            scoped(s.chat()),
             move |s: &mut S, v| {
                 held(s, tag, taking, v, |chat, choices: ChatChoicesSuccess| {
                     chat.remembered =
@@ -615,8 +870,13 @@ fn subscribe<S: Host>(s: &mut S, tag: &'static str) {
             tag,
             (),
             move |s: &mut S, v| {
-                if held(s, tag, taking, v, |chat, _: String| chat.stale = true) {
-                    maybe_reload(s);
+                let mut changed = None;
+                held(s, tag, taking, v, |_, key: String| changed = Some(key));
+                if let Some(key) = changed {
+                    within(s, &key, |s| {
+                        s.chat_mut().stale = true;
+                        maybe_reload(s);
+                    });
                 }
             },
             ended,
@@ -626,13 +886,20 @@ fn subscribe<S: Host>(s: &mut S, tag: &'static str) {
             tag,
             (),
             move |s: &mut S, v| {
-                if held(s, tag, taking, v, |chat, turn: DesktopTurnsSuccess| {
-                    chat.desktop_speaking = turn == DesktopTurnsSuccess::Started;
-                    if !chat.desktop_speaking {
-                        chat.stale = true;
-                    }
-                }) {
-                    maybe_reload(s);
+                let mut told = None;
+                held(s, tag, taking, v, |_, turn: DesktopTurnsSuccess| {
+                    told = Some(turn)
+                });
+                // Desktop speaks first only in the Flock's own chat.
+                if let Some(turn) = told {
+                    within(s, "", move |s| {
+                        let chat = s.chat_mut();
+                        chat.desktop_speaking = turn == DesktopTurnsSuccess::Started;
+                        if !chat.desktop_speaking {
+                            chat.stale = true;
+                        }
+                        maybe_reload(s);
+                    });
                 }
             },
             ended,
@@ -779,6 +1046,7 @@ fn epoch_ms() -> f64 {
 /// The app's clock at `now` (epoch ms): each subscription whose wait is over is taken again.
 /// Says whether anything the chat shows changed.
 pub fn tick<S: Host>(s: &mut S, now: f64) -> bool {
+    keep_draft(s);
     let due: Vec<&'static str> = SUBSCRIPTIONS
         .into_iter()
         .filter(|tag| {
@@ -808,6 +1076,7 @@ pub fn reconnect<S: Host>(s: &mut S) {
 
 /// Ends the chat's subscriptions and any turn, as its window closes.
 pub fn close<S: Host>(s: &mut S) {
+    keep_draft(s);
     let chat = s.chat_mut();
     for (_, mut sub) in std::mem::take(&mut chat.subscriptions) {
         if let Some(stop) = sub.stop.take() {
@@ -817,6 +1086,13 @@ pub fn close<S: Host>(s: &mut S) {
     chat.trouble = None;
     chat.retry_at = None;
     chat.cancel();
+    for held in chat.parked.values_mut() {
+        if let Some(cancel) = held.turn.take() {
+            cancel();
+        }
+        held.live = None;
+        held.transcript.stop();
+    }
 }
 
 fn maybe_reload<S: Host>(s: &mut S) {
@@ -834,25 +1110,29 @@ pub fn reload<S: Host>(s: &mut S) {
     }
     chat.loading = true;
     chat.stale = false;
+    let key = chat.key();
     ask(
         s,
         "transcript",
-        (),
-        |s: &mut S, read: Result<Vec<TranscriptSuccessItem>, String>| {
-            let chat = s.chat_mut();
-            chat.loading = false;
-            match read {
-                Ok(items) if !chat.transcript.running => {
-                    chat.transcript.replace(items);
-                    chat.loaded = true;
+        scoped(s.chat()),
+        move |s: &mut S, read: Result<Vec<TranscriptSuccessItem>, String>| {
+            // What was read lands in the scope it was read for, never the one shown since.
+            within(s, &key, move |s| {
+                let chat = s.chat_mut();
+                chat.loading = false;
+                match read {
+                    Ok(items) if !chat.transcript.running => {
+                        chat.transcript.replace(items);
+                        chat.loaded = true;
+                    }
+                    Ok(_) => chat.stale = true,
+                    Err(why) => {
+                        chat.loaded = true;
+                        chat.failed = Some(format!("The conversation could not be read: {why}"));
+                    }
                 }
-                Ok(_) => chat.stale = true,
-                Err(why) => {
-                    chat.loaded = true;
-                    chat.failed = Some(format!("The conversation could not be read: {why}"));
-                }
-            }
-            maybe_reload(s);
+                maybe_reload(s);
+            });
         },
     );
 }
@@ -862,12 +1142,13 @@ pub fn list_earlier<S: Host>(s: &mut S) {
     let chat = s.chat_mut();
     chat.menu = Some(Open::Earlier);
     chat.earlier = None;
+    let key = chat.key();
     ask(
         s,
         "conversations",
-        (),
-        |s: &mut S, listed: Result<ConversationsSuccess, String>| {
-            s.chat_mut().earlier = Some(listed);
+        scoped(s.chat()),
+        move |s: &mut S, listed: Result<ConversationsSuccess, String>| {
+            within(s, &key, move |s| s.chat_mut().earlier = Some(listed));
         },
     );
 }
@@ -878,19 +1159,24 @@ pub fn reopen<S: Host>(s: &mut S, conversation: Option<Conversation>) {
     chat.menu = None;
     chat.cancel();
     chat.queue.clear();
+    let key = chat.key();
+    let mut payload = scoped(chat);
+    payload["conversation"] = json!(conversation);
     ask(
         s,
         "reopen",
-        json!({ "conversation": conversation }),
-        |s: &mut S, done: Result<Value, String>| match done {
-            Ok(_) => {
-                let chat = s.chat_mut();
-                chat.transcript = Transcript::default();
-                chat.loaded = false;
-                chat.stale = true;
-                reload(s);
-            }
-            Err(why) => s.chat_mut().failed = Some(why),
+        payload,
+        move |s: &mut S, done: Result<Value, String>| {
+            within(s, &key, move |s| match done {
+                Ok(_) => {
+                    let chat = s.chat_mut();
+                    chat.transcript = Transcript::default();
+                    chat.loaded = false;
+                    chat.stale = true;
+                    reload(s);
+                }
+                Err(why) => s.chat_mut().failed = Some(why),
+            });
         },
     );
 }
@@ -957,15 +1243,21 @@ pub fn answer<S: Host>(s: &mut S, id: &str, args: &str) {
     };
     s.chat_mut().answered.insert(id.into());
     let id = id.to_string();
+    let key = s.chat().key();
+    let mut payload = scoped(s.chat());
+    payload["toolCallId"] = json!(id);
+    payload["answers"] = json!(answers);
     ask(
         s,
         "answer",
-        json!({ "toolCallId": id, "answers": answers }),
+        payload,
         move |s: &mut S, done: Result<Value, String>| {
             if let Err(why) = done {
-                let chat = s.chat_mut();
-                chat.answered.remove(&id);
-                chat.failed = Some(why);
+                within(s, &key, move |s| {
+                    let chat = s.chat_mut();
+                    chat.answered.remove(&id);
+                    chat.failed = Some(why);
+                });
             }
         },
     );
@@ -1174,8 +1466,13 @@ pub fn choose_setup<S: Host>(s: &mut S, choice: Choice) {
     );
 }
 
-/// Takes the waiting setup choice, if this chat is the one to, and starts its conversation.
+/// Takes the waiting setup choice, if this chat is the one to, and starts it in the Flock's own
+/// conversation.
 fn take_setup<S: Host>(s: &mut S) {
+    within(s, "", take_setup_here);
+}
+
+fn take_setup_here<S: Host>(s: &mut S) {
     ask(
         s,
         "takeSetup",
@@ -1214,6 +1511,9 @@ pub fn pop<S: Host>(s: &mut S, out: bool) {
     chat.menu = None;
     chat.model_menu.close();
     chat.popped = out;
+    if let (true, Some(follow)) = (out, &chat.follow) {
+        follow(chat.scope.clone(), chat.scope_name.clone());
+    }
     if let Some(pop) = &chat.pop {
         pop(out);
     }

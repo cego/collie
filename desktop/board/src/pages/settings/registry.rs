@@ -416,34 +416,14 @@ pub fn settings() -> Vec<Setting> {
                 "Whether a review of a merge request posts its findings, waits for the author's changes with no agent, reviews each new head, and asks you only whether to approve. Read at each round: off, a running one asks what to do next as before.",
             ),
         ),
-        choice(
-            "inline_plan",
-            &["off", "on"],
-            "off",
+        of(
+            "review.intake_machine",
+            Text,
+            "",
             words(
                 "Runs",
-                "Plan before building",
-                "Whether an implement Run given anything but a plan first writes one into its own directory and builds its tickets one at a time (on), or builds it in one pass (off). Fixed on a Run when it starts.",
-            ),
-        ),
-        choice(
-            "agent_sessions",
-            &["run", "ticket", "round"],
-            "run",
-            words(
-                "Runs",
-                "Agents per implement Run",
-                "Whether an implement Run builds every ticket on one agent (run), gives each ticket an agent of its own and delivery another (ticket), or also gives each review-fix round a fresh fixer (round). Fixed on a Run when it starts.",
-            ),
-        ),
-        choice(
-            "slice_path",
-            &["off", "on"],
-            "off",
-            words(
-                "Runs",
-                "Build each Slice on its own agent",
-                "Whether an implement Run takes the new Slice path, where each Slice is built by an agent of its own and handed back until it passes (on), or the classic path (off). Still being built: Slices are built, checked and reviewed, then their merge request is opened and handed back until its pipeline is green. Fixed on a Run when it starts.",
+                "Machine that takes review requests",
+                "The one Machine that polls and starts reviews of your GitLab review requests, by its host name or its first label. Empty, or naming no Machine: the first paired Machine by host name. While it is away the others start nothing and name each waiting request in News.",
             ),
         ),
         of(

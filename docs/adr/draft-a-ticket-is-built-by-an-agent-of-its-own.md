@@ -1,7 +1,9 @@
 # A ticket is built by an agent of its own
 
-**Status: proposed.** The default stays `run` until the matched trial of `agent_sessions`
-decides it. Amends [ADR-0024](0024-a-list-of-work-is-known-by-its-names.md) D5,
+**Status: superseded** by
+[ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md):
+every Slice is built by an agent of its own, and the `agent_sessions` setting is gone. Was
+proposed with the default `run` until a matched trial of `agent_sessions` decided it. Amends [ADR-0024](0024-a-list-of-work-is-known-by-its-names.md) D5,
 [ADR-0007](0007-compact-a-reused-agent-at-a-work-boundary.md) and
 [ADR-0049](0049-work-goes-to-an-agent-with-usage-left.md) D8.
 

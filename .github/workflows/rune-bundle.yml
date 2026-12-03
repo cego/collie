@@ -21,9 +21,7 @@ jobs:
           use-tool-cache: true
       - run: rustup toolchain install
         working-directory: desktop
-      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
-        with:
-          workspaces: desktop
+      - uses: ./.github/actions/desktop-rust-cache
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4"
@@ -51,9 +49,7 @@ jobs:
           use-tool-cache: true
       - run: rustup toolchain install
         working-directory: desktop
-      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
-        with:
-          workspaces: desktop
+      - uses: ./.github/actions/desktop-rust-cache
       - run: cargo test -p collie-desktop-board --lib video::tests
         working-directory: desktop
       - run: cargo test --locked -p collie-desktop-terminal --test vt
@@ -73,9 +69,7 @@ jobs:
           use-tool-cache: true
       - run: rustup toolchain install
         working-directory: desktop
-      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
-        with:
-          workspaces: desktop
+      - uses: ./.github/actions/desktop-rust-cache
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4"
@@ -95,7 +89,7 @@ jobs:
       - run: |
           [ -n "$API_KEY" ] || exit 0
           printf '%s\n' "$API_KEY" > "$RUNNER_TEMP/AuthKey.p8"
-          echo "ELECTROBUN_APPLEAPIKEYPATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
+          echo "COLLIE_APPLEAPIKEYPATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
         env:
           API_KEY: ${{ secrets.APPLE_API_KEY_P8 }}
       # A release's version is its tag; master's package.json is never bumped.
@@ -103,12 +97,12 @@ jobs:
         run: npm pkg set version="$GITHUB_REF_NAME"
       - run: bun run desktop/scripts/bundle.ts
         env:
-          ELECTROBUN_DEVELOPER_ID: ${{ secrets.ELECTROBUN_DEVELOPER_ID || '-' }}
-          ELECTROBUN_APPLEID: ${{ secrets.ELECTROBUN_APPLEID }}
-          ELECTROBUN_APPLEIDPASS: ${{ secrets.ELECTROBUN_APPLEIDPASS }}
-          ELECTROBUN_TEAMID: ${{ secrets.ELECTROBUN_TEAMID }}
-          ELECTROBUN_APPLEAPIKEY: ${{ secrets.ELECTROBUN_APPLEAPIKEY }}
-          ELECTROBUN_APPLEAPIISSUER: ${{ secrets.ELECTROBUN_APPLEAPIISSUER }}
+          COLLIE_DEVELOPER_ID: ${{ secrets.ELECTROBUN_DEVELOPER_ID || '-' }}
+          COLLIE_APPLEID: ${{ secrets.ELECTROBUN_APPLEID }}
+          COLLIE_APPLEIDPASS: ${{ secrets.ELECTROBUN_APPLEIDPASS }}
+          COLLIE_TEAMID: ${{ secrets.ELECTROBUN_TEAMID }}
+          COLLIE_APPLEAPIKEY: ${{ secrets.ELECTROBUN_APPLEAPIKEY }}
+          COLLIE_APPLEAPIISSUER: ${{ secrets.ELECTROBUN_APPLEAPIISSUER }}
       - run: sh tools/verify-mac-app.sh desktop/dist
       - run: du -sh desktop/dist/build/*/* desktop/dist/artifacts/* | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7

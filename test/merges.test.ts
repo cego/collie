@@ -4,10 +4,11 @@ import { recordsAt } from "./support/records";
 import { MR_STATES_FILE, MergeRequests } from "../src/merge-requests";
 import * as Option from "effect/Option";
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
 import type { Records } from "../src/records";
-import { Effect, FileSystem, Layer, Schema } from "effect";
+import { Clock, DateTime, Effect, FileSystem, Layer, Schema } from "effect";
 import type { Scope } from "effect";
 import type { FetchLike } from "forges";
 import { forgeHttpTest } from "../src/forge/http";
@@ -25,6 +26,7 @@ import {
   watchedMr,
   writeMrStates,
 } from "../src/merges";
+import type { MrPanels } from "../src/merges";
 import { foundationLayer, runDir } from "../src/engine";
 import { Agents, agentsLayer } from "../src/agents";
 import { recordLaunch } from "../src/launches";
@@ -36,7 +38,6 @@ import { readEnv } from "../src/env";
 import { madeRun } from "./support/records";
 import { task, taskMr } from "./support/task";
 import { memoryRecords, runEffect } from "./support/effect";
-import { CardRows } from "../src/card-rows";
 import { epochMs } from "../src/time";
 import type { WatchEvent } from "../src/watch-journal";
 import { readLanding, writeLanding } from "../src/landing";
@@ -76,7 +77,23 @@ const forgeHttp = forgeHttpTest(
 
 const runWithForge = <A, E>(
   effect: Effect.Effect<A, E, ForgeHttp | Scope.Scope | PlatformServices | Records>,
-) => runEffect(effect.pipe(Effect.provide(Layer.fresh(forgeHttp))));
+) =>
+  runEffect(
+    Clock.clockWith((real) =>
+      effect.pipe(
+        Effect.provide(Layer.fresh(forgeHttp)),
+        Effect.provideService(Clock.Clock, {
+          currentTimeMillisUnsafe: () => 0,
+          currentTimeMillis: Effect.succeed(0),
+          currentTimeNanosUnsafe: () => 0n,
+          currentTimeNanos: Effect.succeed(0n),
+          monotonicTimeNanosUnsafe: () => real.monotonicTimeNanosUnsafe(),
+          monotonicTimeNanos: real.monotonicTimeNanos,
+          sleep: (duration) => real.sleep(duration),
+        }),
+      ),
+    ),
+  );
 
 const mr65: (over: Partial<FakeMr>) => FakeMr = (over) => ({
   project: GITLAB,
@@ -109,41 +126,29 @@ const seeded = Effect.fn("merges.seeded")(function* () {
   };
 });
 
-test("the merge watch settles hidden history without looking for an interactive host", () =>
+test("the merge watch never asks about an archived Task's merge request", () =>
   runWithForge(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
       const { stateDir, run } = yield* seeded();
-      let hostLookups = 0;
+      const asked: Array<string> = [];
       const states = new Map<string, MrState>();
       yield* settleMerges({
         stateDir,
         cwd: stateDir,
         runs: [run],
         views: [],
-        run: gitlab("merged"),
+        run: gitlab("merged", asked),
         record: () => Effect.die("the MR is already recorded"),
-        stop: () => Effect.die("completed work"),
+        stop: () => Effect.die("an archived Task's Runs are not stopped"),
         now: epochMs("2026-09-19T10:00:00Z"),
         checked: new Map(),
         states,
         panels: new Map(),
         making: new Set(),
-      }).pipe(
-        Effect.provideService(FileSystem.FileSystem, {
-          ...fs,
-          exists: (path) =>
-            path === `${stateDir}/host.db`
-              ? Effect.sync(() => {
-                  hostLookups++;
-                  return false;
-                })
-              : fs.exists(path),
-        }),
-      );
-      expect(states.get(`${GITLAB}!65`)).toBe("merged");
-      expect((yield* readDispositions(run.dir)).at(-1)?.kind).toBe("merged");
-      expect(hostLookups).toBe(0);
+      });
+      expect(asked).toEqual([]);
+      expect(states.get(`${GITLAB}!65`)).toBeUndefined();
+      expect(yield* readDispositions(run.dir)).toEqual([]);
     }),
   ));
 
@@ -265,6 +270,249 @@ test("a fresh detail read also reconciles the board and a watch's older in-memor
     }),
   ));
 
+test("a fresh detail read that sees a merge request reopen revives its Task, once", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const { stateDir } = yield* seeded();
+      const id = `${GITLAB}!65`;
+      yield* writeMrStates(
+        stateDir,
+        new Map([[id, "merged"]]),
+        new Map([
+          [
+            id,
+            {
+              checks: { state: "passed" },
+              head: "merged-head",
+              read: "2026-09-16T10:00:00Z",
+              asked: "2026-09-16T10:00:00Z",
+            },
+          ],
+        ]),
+      );
+      const now = epochMs("2026-09-17T10:00:00Z");
+      let revived = 0;
+      const read = (at: number) =>
+        watchedMr({
+          stateDir,
+          panels: new Map(),
+          target: MR,
+          cwd: stateDir,
+          run: gitlab("open"),
+          now: at,
+          fresh: true,
+          revive: Effect.sync(() => {
+            revived += 1;
+          }),
+        });
+      yield* read(now);
+      expect(revived).toBe(1);
+      yield* read(now + 1000);
+      expect(revived).toBe(1);
+    }),
+  ));
+
+test("a publish's nudge waits for the card that shows its merge request, then has it read at once", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const { stateDir, run, board } = yield* seeded();
+      const id = `${GITLAB}!65`;
+      const now = epochMs("2026-09-17T10:00:00Z");
+      const asked = DateTime.formatIso(DateTime.makeUnsafe(now));
+      yield* writeMrStates(
+        stateDir,
+        new Map([[id, "open"]]),
+        new Map([[id, { checks: { state: "passed" }, head: "h", read: asked, asked }]]),
+      );
+      const [card] = yield* board({ now });
+      const round = (views: ReadonlyArray<TaskView>, at: number, nudged: Map<string, number>) =>
+        settleMerges({
+          stateDir,
+          cwd: stateDir,
+          runs: views.length === 0 ? [] : [run],
+          views,
+          run: gitlab("open"),
+          record: () => Effect.void,
+          stop: () => Effect.void,
+          now: at,
+          checked: new Map([[id, now]]),
+          states: new Map(),
+          panels: new Map(),
+          making: new Set(),
+          nudged,
+        });
+      const nudged = new Map([
+        [MR, now],
+        [mrUrl("99"), now - 2 * 60_000],
+      ]);
+      yield* round([{ ...card!, mr: null, mrs: [], runs: [] }], now + 1000, nudged);
+      expect([...nudged.keys()]).toEqual([MR]);
+      yield* round([card!], now + 2000, nudged);
+      expect((yield* readForge(stateDir)).get(id)?.read).toBe(
+        DateTime.formatIso(DateTime.makeUnsafe(now + 2000)),
+      );
+      expect(nudged.size).toBe(0);
+    }),
+  ));
+
+test("a publish that lands while a round reads its merge request keeps its nudge for the next round", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const { stateDir, run, board } = yield* seeded();
+      const now = epochMs("2026-09-17T10:00:00Z");
+      const [card] = yield* board({ now });
+      const nudged = new Map([[MR, now]]);
+      const runner = gitlab("open");
+      const read = latest.get("gitlab")!;
+      latest.set("gitlab", {
+        ...read,
+        fetch: (input, init) =>
+          read.fetch(input, init).then((answered) => {
+            nudged.set(MR, now + 1000);
+            return answered;
+          }),
+      });
+      yield* settleMerges({
+        stateDir,
+        cwd: stateDir,
+        runs: [run],
+        views: [card!],
+        run: runner,
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: now + 1000,
+        checked: new Map(),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        nudged,
+      });
+      expect([...nudged]).toEqual([[MR, now + 1000]]);
+    }),
+  ));
+
+test("a publish that lands while the early pass reads a watched merge request keeps its nudge", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const { stateDir, run, board } = yield* seeded();
+      const now = epochMs("2026-09-17T10:00:00Z");
+      const [card] = yield* board({ now });
+      const nudged = new Map([[MR, now]]);
+      const runner = gitlab("open");
+      const read = latest.get("gitlab")!;
+      let published = false;
+      latest.set("gitlab", {
+        ...read,
+        fetch: (input, init) =>
+          read.fetch(input, init).then((answered) => {
+            if (!published && Str.includes("merge_requests/65")(input)) {
+              published = true;
+              nudged.set(MR, now + 1000);
+            }
+            return answered;
+          }),
+      });
+      yield* settleMerges({
+        stateDir,
+        cwd: stateDir,
+        runs: [run],
+        views: [card!],
+        run: runner,
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: now + 1000,
+        checked: new Map(),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        demand: new Map([[`${GITLAB}!65`, [run.id]]]),
+        nudged,
+      });
+      expect(published).toBe(true);
+      expect([...nudged]).toEqual([[MR, now + 1000]]);
+    }),
+  ));
+
+test("a publish for a merge request the round passes over keeps its nudge until a read covers it", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const { stateDir, run, board } = yield* seeded();
+      const now = epochMs("2026-09-17T10:00:00Z");
+      const [card] = yield* board({ now });
+      const later = `${GITLAB}!66`;
+      const nudged = new Map<string, number>();
+      const log: Array<string> = [];
+      const runner = forge("gitlab", { mrs: [mr65({}), mr65({ iid: "66" })] }, log);
+      const read = latest.get("gitlab")!;
+      let published = false;
+      latest.set("gitlab", {
+        ...read,
+        fetch: (input, init) =>
+          read.fetch(input, init).then((answered) => {
+            if (!published) {
+              published = true;
+              nudged.set(mrUrl("66"), now);
+            }
+            return answered;
+          }),
+      });
+      const checked = new Map([[later, now]]);
+      const round = (at: number) =>
+        settleMerges({
+          stateDir,
+          cwd: stateDir,
+          runs: [run],
+          views: [card!],
+          run: runner,
+          record: () => Effect.void,
+          stop: () => Effect.void,
+          now: at,
+          checked,
+          states: new Map(),
+          panels: new Map(),
+          making: new Set(),
+          demand: new Map([[later, [run.id]]]),
+          nudged,
+        });
+      yield* round(now + 1000);
+      yield* round(now + 2000);
+      expect(Arr.some(log, Str.includes("merge_requests/66"))).toBe(true);
+      expect(nudged.size).toBe(0);
+    }),
+  ));
+
+test("the merge watch's round holds no archived Task's merge request", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const { stateDir, board } = yield* seeded();
+      const archived = `${GITLAB}!9`;
+      const now = epochMs("2026-09-17T10:00:00Z");
+      const read = DateTime.formatIso(DateTime.makeUnsafe(now - 60 * 60_000));
+      yield* writeMrStates(
+        stateDir,
+        new Map([[archived, "merged"]]),
+        new Map([[archived, { checks: { state: "passed" }, head: "old", read, asked: read }]]),
+      );
+      const states = new Map<string, MrState>();
+      yield* settleMerges({
+        stateDir,
+        cwd: stateDir,
+        runs: [],
+        views: yield* board({ now }),
+        run: gitlab("open"),
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now,
+        checked: new Map(),
+        states,
+        panels: new Map(),
+        making: new Set(),
+      });
+      expect(states.has(`${GITLAB}!65`)).toBe(true);
+      expect(states.has(archived)).toBe(false);
+    }),
+  ));
+
 test("a delayed old answer cannot replace a newer forge state or its freshness", () =>
   runEffect(
     Effect.gen(function* () {
@@ -324,76 +572,6 @@ test("a delayed old answer cannot replace a newer forge state or its freshness",
         asked: "2026-09-17T11:00:00Z",
       });
     }),
-  ));
-
-test("History-folded merge requests are reconciled on the first round and followed when reopened", () =>
-  runWithForge(
-    Effect.gen(function* () {
-      const { stateDir, run, board: boardOf } = yield* seeded();
-      yield* recordDisposition(run.dir, {
-        at: "2026-09-17T09:30:00Z",
-        by: "mk",
-        kind: "merged",
-        ref: MR,
-        note: null,
-      });
-      const now = epochMs("2026-09-19T10:00:00Z");
-      const views = yield* boardOf({ now });
-      expect(views).toEqual([]);
-      const states = new Map<string, MrState>();
-      yield* settleMerges({
-        stateDir,
-        cwd: "/project",
-        runs: [run],
-        record: () => Effect.void,
-        stop: () => Effect.die("no running work"),
-        run: gitlab("open"),
-        views,
-        now,
-        checked: new Map(),
-        states,
-        panels: new Map(),
-        making: new Set(),
-      });
-      expect(states.get(`${GITLAB}!65`)).toBe("open");
-      const [returned] = yield* boardOf({ now });
-      expect(returned!.landed).toBe(false);
-      expect(sectionOf(returned!)).toBe("waiting");
-    }),
-  ));
-
-test("a merge request the watch finds reopened makes its archived Task Live again", () =>
-  runWithForge(
-    Effect.gen(function* () {
-      const { stateDir, run } = yield* seeded();
-      const card = run.task ?? run.id;
-      const cardRows = yield* CardRows;
-      yield* cardRows.write([], [], [{ task: card, at: 1 }]);
-      const settled = (state: FakeMr["state"], states: Map<string, MrState>, now: string) =>
-        settleMerges({
-          stateDir,
-          cwd: "/project",
-          runs: [run],
-          record: () => Effect.void,
-          stop: () => Effect.void,
-          run: gitlab(state),
-          views: [],
-          now: epochMs(now),
-          checked: new Map(),
-          states,
-          panels: new Map(),
-          making: new Set(),
-          revive: cardRows.revive,
-        });
-      const archivedAt = cardRows.archive.pipe(
-        Effect.map((archive) => archive.get(card)?.archived ?? null),
-      );
-
-      yield* settled("closed", new Map(), "2026-09-19T10:00:00Z");
-      expect(yield* archivedAt).toBe(1);
-      yield* settled("open", new Map([[`${GITLAB}!65`, "closed"]]), "2026-09-20T10:00:00Z");
-      expect(yield* archivedAt).toBeNull();
-    }).pipe(Effect.provide(memoryRecords)),
   ));
 
 test("a merge GitLab reports lands the work: a disposition by gitlab, and the card moves", () =>
@@ -624,6 +802,87 @@ test("a merged card follows its deploy jobs: on stage, then in production, then 
       const log: Array<string> = [];
       yield* settle(deployed({ stage: "child", prod: "child" }, log), log);
       expect(log).toEqual([]);
+    }),
+  ));
+
+test("a round drops the nudges of merge requests it will not read, and keeps one no card shows yet", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-merges-" });
+      yield* storedAnswers(stateDir, new Map([[`${GITLAB}!65`, "in-prod"]]));
+      const log: Array<string> = [];
+      const nudged = new Map([
+        [MR, 0],
+        [mrUrl("68"), 0],
+        [mrUrl("70"), 0],
+      ]);
+      yield* settleMerges({
+        stateDir,
+        cwd: "/project",
+        run: forge("gitlab", { mrs: [mr65({ state: "merged" }), mr65({ iid: "68" })] }, log),
+        views: [
+          task({ id: "shipped", state: "done", landed: true, mr: MR, run: "r-shipped" }),
+          task({
+            id: "abandoned",
+            state: "done",
+            landed: true,
+            mr: mrUrl("68"),
+            run: "r-abandoned",
+            disposition: "abandoned",
+            mrs: [taskMr("mk/collie", 68, { run: "r-abandoned", settled: "abandoned" })],
+          }),
+        ],
+        runs: [],
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: 1000,
+        checked: new Map(),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        nudged,
+      });
+      expect(Arr.filter(log, Str.includes("merge_requests/"))).toEqual([]);
+      expect([...nudged.keys()]).toEqual([mrUrl("70")]);
+    }),
+  ));
+
+test("an abandoned card does not drop the nudge an active card on the same merge request reads by", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-merges-" });
+      const log: Array<string> = [];
+      const nudged = new Map([[MR, 0]]);
+      yield* settleMerges({
+        stateDir,
+        cwd: "/project",
+        run: forge("gitlab", { mrs: [mr65({})] }, log),
+        views: [
+          task({
+            id: "abandoned",
+            state: "done",
+            landed: true,
+            mr: MR,
+            run: "r-abandoned",
+            disposition: "abandoned",
+            mrs: [taskMr("mk/collie", 65, { run: "r-abandoned", settled: "abandoned" })],
+          }),
+          task({ id: "working", state: "active", mr: MR, run: "r-working" }),
+        ],
+        runs: [],
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: 1000,
+        checked: new Map([[`${GITLAB}!65`, 1000]]),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        nudged,
+      });
+      expect(Arr.some(log, Str.includes("merge_requests/65"))).toBe(true);
+      expect(nudged.size).toBe(0);
     }),
   ));
 
@@ -999,7 +1258,7 @@ const onBranch = Effect.fn("merges.onBranch")(function* (
       making: new Set(),
     });
   });
-  return { run: made, log, recorded, card, round };
+  return { stateDir, run: made, log, recorded, card, round };
 });
 
 const TEN = epochMs("2026-10-15T10:00:00Z");
@@ -2431,6 +2690,206 @@ test("a legacy bare merge request is asked about in its owner's checkout, not th
 
       expect(states.get("gitlab.cego.dk/group/a!42")).toBe("open");
       expect(stops).toEqual([]);
+    }),
+  ));
+
+test("a watched merge request a card names bare is judged before another card's merge request is read", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-bare-watch-" });
+      const of = (id: string, target: string) =>
+        madeRun(stateDir, {
+          id,
+          task: id,
+          cwd: "/checkout-a",
+          project: "/checkout-a",
+          state: "running",
+          created: "2026-10-15T08:00:00Z",
+          settled: { inputs: { target }, strategies: { target: "diff-target" }, sources: {} },
+        });
+      const other = "https://gitlab.cego.dk/group/a/-/merge_requests/43";
+      const runs = [yield* of("r-other", other), yield* of("r-a", "mr:42")];
+      const log: Array<string> = [];
+      const fake = forge(
+        "gitlab",
+        {
+          mrs: [
+            { project: "gitlab.cego.dk/group/a", iid: "42", state: "open", title: "A" },
+            { project: "gitlab.cego.dk/group/a", iid: "43", state: "open", title: "B" },
+          ],
+        },
+        log,
+      );
+      const run: Runner = (cmd, args, cwd) =>
+        cmd === "git" && args[0] === "remote"
+          ? Effect.succeed({ code: 0, stdout: "git@gitlab.cego.dk:group/a.git\n", stderr: "" })
+          : fake(cmd, args, cwd);
+      const watched = "gitlab.cego.dk/group/a!42";
+      yield* settleMerges({
+        stateDir,
+        cwd: "/checkout-a",
+        run,
+        views: [
+          task({ run: "r-other", runs: ["r-other"], mr: other, branch: null }),
+          task({ run: "r-a", runs: ["r-a"], mr: "mr:42", branch: null }),
+        ],
+        runs,
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: TEN,
+        checked: new Map([[watched, TEN - 2 * 60_000]]),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        demand: new Map([[watched, ["r-a"]]]),
+        judged: (id) => Effect.sync(() => void log.push(`judged ${id}`)),
+      });
+      const judged = log.indexOf(`judged ${watched}`);
+      expect(judged).toBeGreaterThanOrEqual(0);
+      expect(judged).toBeLessThan(
+        Option.getOrThrow(Arr.findFirstIndex(log, Str.includes("/merge_requests/43"))),
+      );
+    }),
+  ));
+
+test("a watched merge request's judgement is handed the answer the round read, not one a later refresh stored", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-watch-handoff-" });
+      const runs = [
+        yield* madeRun(stateDir, {
+          id: "r-a",
+          task: "r-a",
+          cwd: "/checkout-a",
+          project: "/checkout-a",
+          state: "running",
+          created: "2026-10-15T08:00:00Z",
+          settled: {
+            inputs: { target: "mr:42" },
+            strategies: { target: "diff-target" },
+            sources: {},
+          },
+        }),
+      ];
+      const read = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+      const fake = forge("gitlab", {
+        mrs: [
+          { project: "gitlab.cego.dk/group/a", iid: "42", state: "open", title: "A", head: read },
+        ],
+      });
+      const run: Runner = (cmd, args, cwd) =>
+        cmd === "git" && args[0] === "remote"
+          ? Effect.succeed({ code: 0, stdout: "git@gitlab.cego.dk:group/a.git\n", stderr: "" })
+          : fake(cmd, args, cwd);
+      const watched = "gitlab.cego.dk/group/a!42";
+      const panels: MrPanels = new Map();
+      const handed: Array<string | null> = [];
+      yield* settleMerges({
+        stateDir,
+        cwd: "/checkout-a",
+        run,
+        views: [task({ run: "r-a", runs: ["r-a"], mr: "mr:42", branch: null })],
+        runs,
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: TEN,
+        checked: new Map([[watched, TEN - 2 * 60_000]]),
+        states: new Map(),
+        panels,
+        making: new Set(),
+        demand: new Map([[watched, ["r-a"]]]),
+        event: (event) =>
+          Effect.sync(() => {
+            const stored = panels.get(watched);
+            if (event._tag === "poll" && stored?.panel._tag === "Details") {
+              panels.set(watched, {
+                ...stored,
+                panel: { ...stored.panel, head: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+              });
+            }
+          }),
+        judged: (_, answer) =>
+          Effect.sync(
+            () =>
+              void handed.push(
+                answer.panel._tag === "Details" ? (answer.panel.head ?? null) : null,
+              ),
+          ),
+      });
+      expect(handed).toEqual([read]);
+    }),
+  ));
+
+test("a watched merge request a card finds from its branch is judged before the branch is looked up", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const { stateDir, run, log, card } = yield* onBranch("gitlab", [fromBranch("gitlab")], {
+        run: { state: "running" },
+      });
+      const watched = ID115.gitlab;
+      yield* settleMerges({
+        stateDir,
+        cwd: "/project",
+        run: latest.get("gitlab")!.run,
+        views: [yield* card(TEN)],
+        runs: [run],
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: TEN,
+        checked: new Map([[watched, TEN - 2 * 60_000]]),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        demand: new Map([[watched, [run.id]]]),
+        judged: (id) => Effect.sync(() => void log.push(`judged ${id}`)),
+      });
+      const judged = log.indexOf(`judged ${watched}`);
+      expect(judged).toBeGreaterThanOrEqual(0);
+      expect(judged).toBeLessThan(
+        Option.getOrThrow(Arr.findFirstIndex(log, Str.includes("source_branch"))),
+      );
+    }),
+  ));
+
+test("a watched merge request whose watcher is off the board is not read after another card's merge request, when a shown card finds it from its branch", () =>
+  runWithForge(
+    Effect.gen(function* () {
+      const url116 = mrUrl("116");
+      const { stateDir, run, log, card } = yield* onBranch(
+        "gitlab",
+        [fromBranch("gitlab"), { project: GITLAB, iid: "116", state: "open", title: "Other" }],
+        { run: { state: "running" } },
+      );
+      const other = yield* madeRun(stateDir, {
+        id: "r-other",
+        task: "task-2",
+        state: "running",
+        mr: url116,
+        created: "2026-10-15T08:00:00Z",
+      });
+      const watched = ID115.gitlab;
+      yield* settleMerges({
+        stateDir,
+        cwd: "/project",
+        run: latest.get("gitlab")!.run,
+        views: [task({ run: "r-other", runs: ["r-other"], mr: url116 }), yield* card(TEN)],
+        runs: [run, other],
+        record: () => Effect.void,
+        stop: () => Effect.void,
+        now: TEN,
+        checked: new Map([[watched, TEN - 2 * 60_000]]),
+        states: new Map(),
+        panels: new Map(),
+        making: new Set(),
+        demand: new Map([[watched, ["r-watcher"]]]),
+        judged: (id) => Effect.sync(() => void log.push(`judged ${id}`)),
+      });
+      const unrelated = Option.getOrThrow(
+        Arr.findFirstIndex(log, Str.includes("/merge_requests/116")),
+      );
+      expect(Arr.filter(log.slice(unrelated), Str.includes("/merge_requests/115"))).toEqual([]);
     }),
   ));
 

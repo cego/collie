@@ -8,7 +8,8 @@ import type {
   ArtefactSearch,
   RegisterArtefact,
 } from "../../../src/artefact-model";
-import { Away, awayFrom, searchFlock } from "../../../src/artefact-search";
+import { Away, awayFrom, runOwner, searchFlock } from "../../../src/artefact-search";
+import type { AmbiguousRun } from "../../../src/artefact-search";
 import type { FlockSearch, SearchDoor } from "../../../src/artefact-search";
 import {
   Cause,
@@ -372,7 +373,7 @@ export const openDoors = (
           record,
           chat,
           closed: Effect.raceAllFirst([desktop.closed, record.closed, chat.closed]),
-          board: desktop.board(),
+          board: identity.faces === true ? desktop.faces() : desktop.board(),
           toasts: desktop.toasts(),
         })),
       ),
@@ -1815,6 +1816,17 @@ export const focusOn = (door: Reached, request: string, runId: string, agent?: s
 export const offersOn = (door: Reached, runId: string) =>
   over(door, door.desktop.offers({ runId }));
 
+export const cardDetailOn = (door: Reached, task: string) =>
+  over(
+    door,
+    door.desktop
+      .cardDetail({ task })
+      .pipe(Effect.map((read) => (read === null || "_tag" in read ? null : read))),
+  );
+
+export const taskContextOn = (door: Reached, task: string) =>
+  over(door, door.desktop.taskContext({ task }));
+
 export const definitionsIn = (doors: ReadonlyMap<string, Reached>, installation: string) =>
   doorTo(doors, installation).pipe(
     Effect.flatMap((door) =>
@@ -1968,6 +1980,9 @@ interface Searched {
       ArtefactMatches,
       HostRefused | RpcClientError.RpcClientError | RpcClientError.RpcClientDefect
     >;
+    readonly progress: (asked: {
+      readonly runId: string;
+    }) => Effect.Effect<unknown, RpcClientError.RpcClientError | RpcClientError.RpcClientDefect>;
   };
 }
 
@@ -1978,41 +1993,47 @@ export const searchDoorOn: (installation: string, door: Searched) => SearchDoor 
   installation,
   search: (asked) => awayFrom(door.desktop.artefactSearch(asked)),
   has: (run) =>
-    awayFrom(door.desktop.artefactSearch({ run, limit: 1 })).pipe(
-      Effect.map(({ coverage }) => coverage.runs > 0),
+    awayFrom(door.desktop.progress({ runId: run })).pipe(
+      Effect.map((progress) => progress !== null),
     ),
 });
+
+const searchSources = (
+  doors: ReadonlyMap<string, Searched>,
+  known: ReadonlyArray<{ readonly profile: string; readonly name: string }>,
+) => {
+  const connected = new Set(Arr.map([...doors.values()], (door) => door.machine.profile));
+  return [
+    ...Arr.map([...doors.entries()], ([installation, door]) => ({
+      machine: door.machine.name,
+      reach: Effect.succeed(searchDoorOn(installation, door)),
+    })),
+    ...Arr.map(
+      Arr.filter(known, (machine) => !connected.has(machine.profile)),
+      (machine) => ({
+        machine: machine.name,
+        reach: Effect.fail(
+          new Away({ state: "unreachable", reason: "Desktop is not connected to it" }),
+        ),
+      }),
+    ),
+  ];
+};
+
+const failedAction = (error: AmbiguousRun | HostRefused) =>
+  new ActionFailed({ reason: error._tag === "AmbiguousRun" ? error.message : error.reason });
 
 export const searchMachines = (
   doors: ReadonlyMap<string, Searched>,
   known: ReadonlyArray<{ readonly profile: string; readonly name: string }>,
   asked: FlockSearch,
-) => {
-  const connected = new Set(Arr.map([...doors.values()], (door) => door.machine.profile));
-  return searchFlock(
-    [
-      ...Arr.map([...doors.entries()], ([installation, door]) => ({
-        machine: door.machine.name,
-        reach: Effect.succeed(searchDoorOn(installation, door)),
-      })),
-      ...Arr.map(
-        Arr.filter(known, (machine) => !connected.has(machine.profile)),
-        (machine) => ({
-          machine: machine.name,
-          reach: Effect.fail(
-            new Away({ state: "unreachable", reason: "Desktop is not connected to it" }),
-          ),
-        }),
-      ),
-    ],
-    asked,
-  ).pipe(
-    Effect.mapError(
-      (error) =>
-        new ActionFailed({ reason: error._tag === "AmbiguousRun" ? error.message : error.reason }),
-    ),
-  );
-};
+) => searchFlock(searchSources(doors, known), asked).pipe(Effect.mapError(failedAction));
+
+export const runOwnerOn = (
+  doors: ReadonlyMap<string, Searched>,
+  known: ReadonlyArray<{ readonly profile: string; readonly name: string }>,
+  named: string,
+) => runOwner(searchSources(doors, known), named).pipe(Effect.mapError(failedAction));
 export const artefactReadOn = (
   door: Reached,
   runId: string,
@@ -2022,7 +2043,11 @@ export const artefactReadOn = (
 ) =>
   over(
     door,
-    withArtefacts(door.desktop.board(), door.desktop.artefactRead({ runId, id, revision, offset })),
+    withArtefacts(
+      door.desktop.capabilities(),
+      door.desktop.board(),
+      door.desktop.artefactRead({ runId, id, revision, offset }),
+    ),
   );
 export const artefactRegisterOn = (
   door: Reached,
@@ -2030,7 +2055,11 @@ export const artefactRegisterOn = (
 ) =>
   over(
     door,
-    withArtefacts(door.desktop.board(), door.desktop.artefactRegister(asked)),
+    withArtefacts(
+      door.desktop.capabilities(),
+      door.desktop.board(),
+      door.desktop.artefactRegister(asked),
+    ),
     asked.request,
   );
 export const artefactImportOn = (door: Reached, runId: string, path: string, request: string) =>
@@ -2039,6 +2068,7 @@ export const artefactImportOn = (door: Reached, runId: string, path: string, req
     : over(
         door,
         withArtefacts(
+          door.desktop.capabilities(),
           door.desktop.board(),
           uploadArtefact(door.desktop, path).pipe(
             Effect.flatMap((uploaded) =>
@@ -2058,6 +2088,7 @@ export const artefactSeenOn = (
   over(
     door,
     withArtefacts(
+      door.desktop.capabilities(),
       door.desktop.board(),
       door.desktop.artefactSeen({ runId, id, revision, request }),
     ),

@@ -35,11 +35,14 @@ const until = <A, E, R>(read: Effect.Effect<A, E, R>, done: (value: A) => boolea
     Effect.timeout("2 minutes"),
   );
 
+export const followed = (door: Effect.Success<ReturnType<typeof frontDoor>>) =>
+  Effect.map(door.capabilities(), (offered) => (offered.faces ? door.faces() : door.board()));
+
 export const boardNow = (state: string) =>
   Effect.scoped(
     Effect.gen(function* () {
       const door = yield* frontDoor(socketOf(state));
-      const first = yield* Stream.runHead(door.board());
+      const first = yield* Stream.runHead(yield* followed(door));
       if (first._tag === "None" || first.value._tag !== "Snapshot") {
         return yield* Effect.die(new Error("the board's first message was no Snapshot"));
       }
@@ -216,7 +219,13 @@ export const cloneHistory = (
       .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
       .all()
       .map((one) => one.name)
-      .filter((name) => !SKIPPED.has(name));
+      // WARNING: the artefact word index and its shadow tables follow collie_artefacts through its triggers.
+      .filter(
+        (name) =>
+          !SKIPPED.has(name) &&
+          !name.startsWith("collie_artefact_words") &&
+          name !== "collie_artefact_slots",
+      );
     db.transaction(() => {
       for (const table of tables) {
         const columns = db

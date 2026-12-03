@@ -1042,24 +1042,36 @@ for (const { following, retry, name } of [
         const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/bin`), (bin) =>
           bin.restore(),
         );
-        const api = yield* serveForges(
-          yield* forgeOnPath(bin, "gitlab", {
-            installed: true,
-            loggedIn: [FORGE_HOST.gitlab],
-            login: LOGIN,
-            mrs: [],
-          }),
-        );
+        const gitlab = yield* forgeOnPath(bin, "gitlab", {
+          installed: true,
+          loggedIn: [FORGE_HOST.gitlab],
+          login: LOGIN,
+          mrs: [],
+        });
+        const api = yield* serveForges(gitlab);
         const mr = "https://gitlab.example.com/group/app/-/merge_requests/7";
+        // WARNING: the Run works in a worktree of its own, which only its prompt names.
+        const inCheckout = `cd "$(sed -n 's/^Project root: //p' "$PROMPT_PATH" | head -n 1)" && git push -q origin HEAD`;
+        const delivered = gitlab.holding({
+          installed: true,
+          loggedIn: [FORGE_HOST.gitlab],
+          login: LOGIN,
+          mrs: [
+            {
+              project: "gitlab.example.com/group/app",
+              iid: "7",
+              state: "open",
+              head: "DELIVERED_AT",
+              checks: [{ name: "test", state: "passed" }],
+              mergeable: "yes",
+            },
+          ],
+        });
         yield* rig.queueOutputs([
           {
-            verdict: "clean",
-            findings: [],
-            branch: "mk/delivery",
-            pushed: true,
-            tickets_done: ["Build it"],
-            commits: ["build"],
-            tests: "unit: pass",
+            writes: [],
+            sh: inCheckout,
+            output: { changed: "built it", fixed_on_the_way: [], assumed: [], head: "" },
           },
           {
             verdict: "clean",
@@ -1070,12 +1082,16 @@ for (const { following, retry, name } of [
             summary: "Built it",
           },
           {
-            verdict: "clean",
-            findings: [],
-            mr_url: mr,
-            linear_issues: [],
-            branch: "mk/delivery",
-            pushed: true,
+            writes: [delivered],
+            sh: `${inCheckout} && sed -i "s/DELIVERED_AT/$(git rev-parse HEAD)/" '${delivered.path}'`,
+            output: {
+              verdict: "clean",
+              findings: [],
+              mr_url: mr,
+              linear_issues: [],
+              branch: "mk/delivery",
+              pushed: true,
+            },
           },
         ]);
         yield* hosted(
@@ -2321,14 +2337,14 @@ const REPORT = {
   slug: "one-registry",
   outcome: "refactor",
 };
-const GRILLED = {
+const SPEC = {
   verdict: "clean",
   findings: [],
+  spec: "plan/SPEC.md",
   slug: "one-registry",
   outcome: "feature",
   decided: [],
 };
-const SPEC = { verdict: "clean", findings: [], spec: "plan/SPEC.md" };
 const TICKETS = { verdict: "clean", findings: [], issues_dir: "plan/issues", tickets: 1 };
 
 const chainedFrom = (options: {
@@ -2388,7 +2404,7 @@ const CHAINS: ReadonlyArray<{
   },
   {
     name: "plan",
-    outputs: [GRILLED, SPEC, TICKETS],
+    outputs: [SPEC, TICKETS],
     text: { goal: "make the registries one" },
     decision: "next-1",
   },
@@ -3106,7 +3122,7 @@ test("after an upgrade a start joins the older Run given its merge request as it
       );
       const sql = yield* SqlClient.SqlClient;
       yield* sql`DELETE FROM collie_run_mrs`;
-      yield* sql`DELETE FROM collie_migrations WHERE migration_id = 34`;
+      yield* sql`DELETE FROM collie_migrations WHERE migration_id >= 34`;
       yield* migrate(undefined);
 
       const fresh = yield* hosted(

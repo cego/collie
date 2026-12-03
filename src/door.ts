@@ -10,7 +10,6 @@ import {
   Layer,
   PubSub,
   Queue,
-  Schema,
   Scope,
   Stream,
 } from "effect";
@@ -20,9 +19,13 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import * as SocketServer from "effect/socket/SocketServer";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
-import { BoardMessage, IdentityRpc, RunDetailRpc, sortBoard } from "./board-model";
+import { CapabilitiesRpc, IdentityRpc, OFFERED, RunDetailRpc, sortBoard } from "./board-model";
+import { encodeBoardMessage, wiredChunk, wiredExit } from "./publication";
+import type { Wired } from "./publication";
 import type { MrPanel, OfferView } from "./board-model";
 import { CardRows, cardRowsLayer } from "./card-rows";
+import { faceOf, fullOf } from "./card-face";
+import { lastLinesOf } from "./checks";
 import { adoptCosts } from "./costs";
 import { mrOf } from "./merges";
 import type { PluginEnv } from "./env";
@@ -92,6 +95,76 @@ export type ToDoor =
   | { readonly _tag: "Serving" }
   | { readonly _tag: "Answer"; readonly ask: number; readonly value: unknown };
 
+export interface Unlisted {
+  readonly roster: () => ReadonlyArray<RunFacts>;
+  full: ReadonlyArray<RunFacts> | null;
+  order: ReadonlyArray<string>;
+  readonly runs: Map<string, RunFacts | null>;
+}
+
+type ListedMessage = Extract<ToDoor, { readonly _tag: "Listed" }>;
+
+export const listDoor = (
+  post: (message: ListedMessage) => void,
+  listed: (runs: ReadonlyArray<RunFacts>) => ReadonlyArray<Listed>,
+  unlisted: Unlisted,
+  offered: Map<string, ReadonlyArray<OfferView>>,
+) => {
+  const posted = new Map<string, RunFacts>();
+  let order: ReadonlyArray<string> = [];
+  let caughtUp = false;
+  const postAll = (runs: ReadonlyArray<RunFacts>, offers: ListedMessage["offers"]) => {
+    const ids = Arr.map(runs, (run) => run.id);
+    const present = new Set(ids);
+    const gone = Arr.filter([...posted.keys()], (id) => !present.has(id));
+    const moved = ids.length !== order.length || Arr.some(ids, (id, at) => order[at] !== id);
+    const fresh = listed(Arr.filter(runs, (run) => posted.get(run.id) !== run));
+    for (const id of gone) {
+      posted.delete(id);
+    }
+    for (const run of runs) {
+      posted.set(run.id, run);
+    }
+    if (moved) {
+      order = ids;
+    }
+    post({ _tag: "Listed", runs: fresh, gone, order: moved ? ids : null, offers });
+  };
+  const postNamed = (
+    named: ReadonlyArray<readonly [string, RunFacts | null]>,
+    offers: ListedMessage["offers"],
+  ) => {
+    const gone = Arr.flatMap(named, ([id, run]) => (run === null && posted.has(id) ? [id] : []));
+    const read = Arr.flatMap(named, ([, run]) => (run === null ? [] : [run]));
+    const joined = Arr.some(read, (run) => !posted.has(run.id));
+    const fresh = listed(Arr.filter(read, (run) => posted.get(run.id) !== run));
+    for (const id of gone) {
+      posted.delete(id);
+    }
+    for (const run of read) {
+      posted.set(run.id, run);
+    }
+    const reordered = gone.length > 0 || joined ? unlisted.order : null;
+    order = reordered ?? order;
+    post({ _tag: "Listed", runs: fresh, gone, order: reordered, offers });
+  };
+  return () => {
+    const full = unlisted.full ?? (caughtUp ? null : unlisted.roster());
+    caughtUp = true;
+    unlisted.full = null;
+    const named = [...unlisted.runs];
+    unlisted.runs.clear();
+    const offers = [...offered];
+    offered.clear();
+    if (full !== null) {
+      postAll(full, named.length === 0 ? offers : []);
+    }
+    if (full === null || named.length > 0) {
+      postNamed(named, offers);
+    }
+  };
+};
+
 export type FromDoor =
   | { readonly _tag: "Listening" }
   | {
@@ -113,12 +186,15 @@ export type FromDoor =
   | { readonly _tag: "Warmed"; readonly runs: number; readonly ms: number }
   | { readonly _tag: "Slow"; readonly rpc: string; readonly ms: number };
 
-const DoorRpcs = RpcGroup.make(IdentityRpc, RunDetailRpc);
-const MODELLED = new Set(["identity", "runDetail"]);
-const UNMODELLED = new Set(["identity"]);
+const DoorRpcs = RpcGroup.make(IdentityRpc, RunDetailRpc, CapabilitiesRpc);
+const MODELLED = new Set(["identity", "runDetail", "capabilities"]);
+const UNMODELLED = new Set(["identity", "capabilities"]);
 // WARNING: a client that stops reading is ended at this limit, or it holds the host's memory for as long as it lives.
 const OUTBOX_LIMIT = 4096;
 const WARMING = 10;
+const WIRED_REPLIES = new Set(["runPage", "shown"]);
+type BoardTag = "board" | "faces";
+const isBoard = (tag: string): tag is BoardTag => tag === "board" || tag === "faces";
 
 export interface Port<Out, In> {
   readonly post: (message: Out) => void;
@@ -351,6 +427,8 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
       {
         readonly write: (frame: RpcMessage.FromServerEncoded) => Effect.Effect<void>;
         readonly local: Set<string | number>;
+        readonly boards: Set<string | number>;
+        readonly replies: Set<string | number>;
       }
     >();
     const local = yield* Queue.unbounded<{
@@ -391,6 +469,10 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
               offers.set(run, offered);
             }
             model?.gone(message.gone);
+            model?.held(
+              Arr.map(message.runs, (one) => one.fact.id),
+              message.gone,
+            );
             if (message.order !== null) {
               order = message.order;
             }
@@ -442,6 +524,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
         ? undefined
         : {
             env,
+            everyFinish: true,
             model: {
               ...model,
               note: () => Effect.void,
@@ -455,7 +538,6 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
                 return model.unfinished(run, step);
               },
             },
-            plans: new Map(),
             alive: Effect.sync(() => alive),
             offers: (runId) => {
               const held = offers.get(runId);
@@ -481,7 +563,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
                   runId,
                   also,
                 })) as ReadonlyArray<Listed>;
-                keep(runs);
+                keep(Arr.filter(runs, (one) => facts.has(one.fact.id)));
                 return Arr.map(runs, (one) => one.fact);
               }),
             mr: (run, fresh) =>
@@ -508,51 +590,64 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
       ),
     );
     // WARNING: the engine answers a board only once started, which can take seconds; null where none can be read.
-    const projection = yield* Effect.cached(
-      Effect.gen(function* () {
-        const context = yield* Layer.buildWithScope(
-          cardRowsLayer.pipe(
-            Layer.provide(Layer.orDie(hostDatabase(env.stateDir, { readonly: true }))),
-          ),
-          scope,
-        );
-        const rows = yield* Context.get(context, CardRows).all;
-        const tasks = sortBoard(
-          Arr.map(rows, (row) => ({ ...row.view, confirmed: false, asOf: row.at })),
-        );
-        if (tasks.length === 0) {
-          return null;
-        }
-        const head = {
-          _tag: "Snapshot" as const,
-          installation: identity.installation ?? "",
-          build: identity.build,
-          protocol: identity.protocol ?? 0,
-          files: true,
-          artefacts: true,
-          herds: [],
-          tasks,
-          seq: 0,
-        };
-        return yield* Schema.encodeEffect(BoardMessage)(
-          identity.development === undefined
-            ? head
-            : { ...head, development: identity.development },
-        );
-      }).pipe(
-        Effect.provideContext(bun),
-        Effect.catchCause(() => Effect.succeed(null)),
-      ),
-    );
+    const projectionOf = (faced: boolean) =>
+      Effect.cached(
+        Effect.gen(function* () {
+          const context = yield* Layer.buildWithScope(
+            cardRowsLayer.pipe(
+              Layer.provide(Layer.orDie(hostDatabase(env.stateDir, { readonly: true }))),
+            ),
+            scope,
+          );
+          const rows = yield* Context.get(context, CardRows).all;
+          const views = yield* Effect.forEach(rows, (row) =>
+            faced ? Effect.succeed(faceOf(row.view)) : fullOf(row.view, lastLinesOf),
+          );
+          const tasks = sortBoard(
+            Arr.map(rows, (row, at) => ({ ...views[at]!, confirmed: false, asOf: row.at })),
+          );
+          if (tasks.length === 0) {
+            return null;
+          }
+          const head = {
+            _tag: "Snapshot" as const,
+            installation: identity.installation ?? "",
+            build: identity.build,
+            protocol: identity.protocol ?? 0,
+            files: true,
+            artefacts: true,
+            herds: [],
+            tasks,
+            seq: 0,
+          };
+          const wired: Wired = {
+            wire: encodeBoardMessage(
+              identity.development === undefined
+                ? head
+                : { ...head, development: identity.development },
+            ),
+          };
+          return wired;
+        }).pipe(
+          Effect.provideContext(bun),
+          Effect.catchCause(() => Effect.succeed(null)),
+        ),
+      );
+    // WARNING: the engine answers a board only once started, which can take seconds; null where none can be read.
+    const projections = {
+      board: yield* projectionOf(false),
+      faces: yield* projectionOf(true),
+    };
     const boardsFirst = new Map<string, { swallow: number; answered: boolean }>();
     const boardKey = (conn: number, id: string | number) => `${conn}:${id}`;
     const boardAsked = yield* Queue.unbounded<{
       readonly conn: number;
       readonly id: string | number;
+      readonly tag: BoardTag;
     }>();
     yield* Queue.take(boardAsked).pipe(
-      Effect.flatMap(({ conn, id }) =>
-        Effect.flatMap(projection, (snapshot) =>
+      Effect.flatMap(({ conn, id, tag }) =>
+        Effect.flatMap(projections[tag], (snapshot) =>
           Effect.suspend(() => {
             const key = boardKey(conn, id);
             const waiting = boardsFirst.get(key);
@@ -576,6 +671,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
     );
     const handlers = DoorRpcs.toLayer({
       identity: () => Effect.succeed(identity),
+      capabilities: () => Effect.succeed(OFFERED),
       runDetail: (key) =>
         sources === undefined
           ? Stream.die("the door reads no record without the Run model")
@@ -663,8 +759,16 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
     const route = (
       conn: number,
       held: Set<string | number>,
+      boards: Set<string | number>,
+      replies: Set<string | number>,
       frame: RpcMessage.FromClientEncoded,
     ) => {
+      if (frame._tag === "Request" && isBoard(frame.tag)) {
+        boards.add(frame.id);
+      }
+      if (frame._tag === "Request" && WIRED_REPLIES.has(frame.tag)) {
+        replies.add(frame.id);
+      }
       const mine =
         frame._tag === "Request"
           ? ours.has(frame.tag)
@@ -677,9 +781,9 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
       if (mine || frame._tag === "Eof") {
         Queue.offerUnsafe(local, { conn, frame });
       }
-      if (frame._tag === "Request" && frame.tag === "board" && !engineServing) {
+      if (frame._tag === "Request" && isBoard(frame.tag) && !engineServing) {
         boardsFirst.set(boardKey(conn, frame.id), { swallow: 0, answered: false });
-        Queue.offerUnsafe(boardAsked, { conn, id: frame.id });
+        Queue.offerUnsafe(boardAsked, { conn, id: frame.id, tag: frame.tag });
       }
       // WARNING: the client's Ack of the door's own chunk is not the engine's to hear.
       if (frame._tag === "Ack") {
@@ -704,26 +808,44 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
           const parser = RpcSerialization.ndjson.makeUnsafe();
           const writer = yield* client.writer;
           const held = new Set<string | number>();
+          const boards = new Set<string | number>();
+          const replies = new Set<string | number>();
           // WARNING: each client's outbox has its own writer fiber, so a stalled or gone client ends only itself.
-          const outbox = yield* Queue.unbounded<RpcMessage.FromServerEncoded>();
+          const outbox = yield* Queue.unbounded<string | Uint8Array>();
           const ended = yield* Deferred.make<void>();
           yield* Queue.take(outbox).pipe(
-            Effect.flatMap((frame) => {
-              const encoded = parser.encode(frame);
-              return encoded === undefined ? Effect.void : writer.write(encoded);
-            }),
+            Effect.flatMap((encoded) => writer.write(encoded)),
             Effect.forever,
             Effect.catchCause(() => Deferred.done(ended, Exit.void)),
             Effect.forkScoped,
           );
           conns.set(conn, {
             local: held,
+            boards,
+            replies,
             write: (frame) =>
               Effect.sync(() => {
                 if (Queue.sizeUnsafe(outbox) >= OUTBOX_LIMIT) {
                   Deferred.doneUnsafe(ended, Exit.void);
-                } else {
-                  Queue.offerUnsafe(outbox, frame);
+                  return;
+                }
+                const wired = frame._tag === "Chunk" && boards.has(frame.requestId);
+                const reply =
+                  frame._tag === "Exit" &&
+                  replies.has(frame.requestId) &&
+                  frame.exit._tag === "Success";
+                if (frame._tag === "Exit") {
+                  boards.delete(frame.requestId);
+                  replies.delete(frame.requestId);
+                }
+                // WARNING: these frames carry JSON the host encoded once, as Wired values.
+                const encoded = wired
+                  ? wiredChunk(frame.requestId, frame.values as ReadonlyArray<Wired>)
+                  : reply
+                    ? wiredExit(frame.requestId, (frame.exit.value as Wired).wire)
+                    : parser.encode(frame);
+                if (encoded !== undefined) {
+                  Queue.offerUnsafe(outbox, encoded);
                 }
               }),
           });
@@ -743,7 +865,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
                 for (const frame of parser.decode(
                   chunk,
                 ) as ReadonlyArray<RpcMessage.FromClientEncoded>) {
-                  route(conn, held, frame);
+                  route(conn, held, boards, replies, frame);
                 }
               }
             }

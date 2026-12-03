@@ -20,6 +20,7 @@ import {
   SECTIONS,
   shippingLabel,
   mrNounOf,
+  sentenceAt,
 } from "./board-model";
 import type { TaskView } from "./board-model";
 import { isString } from "./schema";
@@ -285,7 +286,7 @@ export const CollieTools = Toolkit.make(
     readOnly: true,
     title: "A Run's retained material",
     description:
-      "List a Run's attachments, plan, evidence and handoffs without marking them seen. Without run, or with query, kind, role, unseen, cursor or limit, search retained material across Runs and Machines instead: by words in a title, description, URL or source path (not file contents); run then filters to one Run, as <installation>:<run> or <machine>:<run> where the bare id is on two Machines; a page names each Machine not searched and Runs not yet indexed, and next is the cursor for more. Give id to inspect metadata; give id and revision to read that revision: a text one by line (start, count, or search for matching lines with one line either side), anything else, or with offset, an immutable part as base64. Give run and ref to read one of the Run's references (log, review, diff:<path>, evidence:<name>, plan:<file>, verification:<id>) the same way. A read by line states total, from and to, complete, and next: the start that reads on. refresh reconciles source files. Use collie_do artefact_seen with the inspected revision or artefact_unseen to change the receipt. To hand over a file you made, collie_do artefact_register with run and an absolute path: the host keeps a copy and follows later changes; a retry with the same path returns the same artefact.",
+      "List a Run's attachments, plan, evidence and handoffs without marking them seen. Without run, or with query, kind, role, unseen, cursor or limit, search retained material across Runs and Machines instead: by words in a title, description, URL or source path (not file contents); run then filters to one Run, as <installation>:<run> or <machine>:<run> where the bare id is on two Machines; a page names each Machine not searched, and next is the cursor for more. Give id to inspect metadata; give id and revision to read that revision: a text one by line (start, count, or search for matching lines with one line either side), anything else, or with offset, an immutable part as base64. Give run and ref to read one of the Run's references (log, review, diff:<path>, evidence:<name>, plan:<file>, verification:<id>) the same way. A read by line states total, from and to, complete, and next: the start that reads on. refresh reconciles source files. Use collie_do artefact_seen with the inspected revision or artefact_unseen to change the receipt. To hand over a file you made, collie_do artefact_register with run and an absolute path: the host keeps a copy and follows later changes; a retry with the same path returns the same artefact.",
     parameters: Schema.Struct({
       run: Schema.optionalKey(Schema.String),
       id: Schema.optionalKey(Schema.String),
@@ -555,7 +556,7 @@ export const TAKES: Record<ToolName, string> = {
 
 const HERD_CARDS = 40;
 
-function cardLine(view: TaskView) {
+function cardLine(view: TaskView, now: number) {
   if (view.queued === true) {
     return `- task ${view.id}: ${view.name}${view.project === "" ? "" : ` (${view.project})`}, queued, no Run. ${view.sentence}`;
   }
@@ -585,7 +586,7 @@ function cardLine(view: TaskView) {
     (offer) =>
       `${offer.title} (${offer.id} on run ${offer.run ?? view.run})${offer.unavailable === undefined ? "" : `: ${offer.unavailable}`}`,
   );
-  return `- run ${view.run}: ${view.name}${project}, ${view.state}${where}${agents}. ${shippingLabel(view)}${view.sentence}${view.drift === null ? "" : ` ${view.drift}`}${offers.length === 0 ? "" : ` Offers: ${Arr.join(offers, "; ")}.`}`;
+  return `- run ${view.run}: ${view.name}${project}, ${view.state}${where}${agents}. ${shippingLabel(view)}${sentenceAt(view, now)}${view.drift === null ? "" : ` ${view.drift}`}${offers.length === 0 ? "" : ` Offers: ${Arr.join(offers, "; ")}.`}`;
 }
 
 export function herdLines(views: ReadonlyArray<TaskView>, now: number, after = 0) {
@@ -601,7 +602,11 @@ export function herdLines(views: ReadonlyArray<TaskView>, now: number, after = 0
     skip = Math.max(0, skip - cards.length);
     room -= shown.length;
     if (shown.length > 0) {
-      lines.push("", `## ${title} · ${cards.length}`, ...Arr.map(shown, cardLine));
+      lines.push(
+        "",
+        `## ${title} · ${cards.length}`,
+        ...Arr.map(shown, (view) => cardLine(view, now)),
+      );
     }
   }
   const left = views.length - after - (HERD_CARDS - room);

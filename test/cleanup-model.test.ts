@@ -32,7 +32,7 @@ beforeEach(() =>
 );
 afterEach(() => runEffect(rig.close()));
 
-test("cleanup settles hidden history without looking for an interactive host", () =>
+test("cleanup judges a History Run by its own merge request, owing nothing and building no board", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -75,7 +75,8 @@ test("cleanup settles hidden history without looking for an interactive host", (
         ]),
       );
       const open = yield* settling;
-      expect(open.owedOn.size).toBe(1);
+      expect(open.owedOn.size).toBe(0);
+      expect([...open.openOn.values()]).toEqual(["o/r#5"]);
       expect(open.landedOn.size).toBe(0);
       yield* writeMrStates(
         rig.stateDir,
@@ -215,21 +216,20 @@ test("a Finished Task's checkout is let go an hour after it ended, though nobody
               root_pane_id: null,
             },
           });
-          const settling = yield* settlingOf({
-            stateDir: rig.stateDir,
-            runs: [run],
-            views: [],
-            tasks: [task],
-            protect: [],
-          });
           const [view] = yield* buildBoard({
             env: readEnv({ COLLIE_STATE_DIR: rig.stateDir }),
             runs: [run],
             tasks: [task],
-            includeHistory: true,
             offers: () => Effect.succeed([]),
           });
           expect(view?.unseen).toBe(true);
+          const settling = yield* settlingOf({
+            stateDir: rig.stateDir,
+            runs: [run],
+            views: [view!],
+            tasks: [task],
+            protect: [],
+          });
           return settling.taskHolds.get(path);
         });
 

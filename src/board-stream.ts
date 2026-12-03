@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Cause, Clock, Effect, Option, Stream, SubscriptionRef } from "effect";
+import { Cause, Clock, Effect, Option, PubSub, Stream, SubscriptionRef } from "effect";
 import type { BoardMessage, BoardSnapshot, ProjectView, TaskView } from "./board-model";
 import { recordMarks } from "./record-marks";
 import { Foreground } from "./foreground";
@@ -16,6 +16,7 @@ export const shareBoard = <A, E, R, R2>(options: {
   readonly refresh?: Stream.Stream<unknown, never, R2>;
   // WARNING: counted as a write lands; `changed` counts it only once its stream is scheduled, maybe after the writer was answered.
   readonly written?: () => number;
+  readonly due?: Effect.Effect<number>;
 }) =>
   Effect.gen(function* () {
     const mark = yield* recordMarks;
@@ -39,9 +40,34 @@ export const shareBoard = <A, E, R, R2>(options: {
       return built;
     });
     const changes = options.changed.pipe(Stream.map(() => ++seen));
+    const due = yield* PubSub.sliding<void>(1);
+    const rearmed = yield* PubSub.sliding<void>(1);
+    if (options.due !== undefined) {
+      const earliest = options.due;
+      yield* Stream.merge(
+        SubscriptionRef.changes(latest).pipe(Stream.filter(Option.isSome)),
+        Stream.fromPubSub(rearmed),
+      ).pipe(
+        Stream.switchMap(() =>
+          Stream.fromEffect(
+            Effect.gen(function* () {
+              const at = yield* earliest;
+              if (!Number.isFinite(at)) {
+                return yield* Effect.never;
+              }
+              yield* Effect.sleep(Math.max(0, at - (yield* Clock.currentTimeMillis)));
+            }),
+          ),
+        ),
+        Stream.runForEach(() => PubSub.publish(due, undefined)),
+        Effect.forkScoped,
+      );
+    }
     yield* Stream.concat(
       Stream.make(0),
-      Stream.merge(changes, options.refresh ?? Stream.never),
+      Stream.mergeAll([changes, options.refresh ?? Stream.never, Stream.fromPubSub(due)], {
+        concurrency: "unbounded",
+      }),
     ).pipe(
       Stream.buffer({ capacity: 1, strategy: "sliding" }),
       // WARNING: a failed build is skipped: the last board stands until a change builds again.
@@ -90,69 +116,89 @@ export const shareBoard = <A, E, R, R2>(options: {
       ),
       (effect) => Effect.flatMap(Foreground, ({ wait }) => wait(effect)),
     );
-    return { boards, latest: latestBoard };
+    const built = SubscriptionRef.changes(latest).pipe(
+      Stream.filter(Option.isSome),
+      Stream.map((one) => one.value),
+    );
+    return {
+      boards,
+      latest: latestBoard,
+      built,
+      noted,
+      due: Stream.fromPubSub(due),
+      rearm: PubSub.publish(rearmed, undefined).pipe(Effect.asVoid),
+    };
   });
 
+export interface Board {
+  readonly tasks: ReadonlyArray<TaskView>;
+  readonly projects: ReadonlyArray<ProjectView>;
+}
+
+export type BoardHead = Omit<BoardSnapshot, "_tag" | "tasks" | "seq" | "projects">;
+
+export const boardDiff = () => {
+  let seq = 0;
+  let told: Map<string, { readonly view: TaskView; readonly text: string }> | null = null;
+  let toldProjects: string | null = null;
+  const changesTo = (views: ReadonlyArray<TaskView>) => {
+    const now = new Map(
+      Arr.map(views, (view) => {
+        const was = told?.get(view.id);
+        return [view.id, was?.view === view ? was : { view, text: stringifyJson(view) }] as const;
+      }),
+    );
+    const out: Array<BoardMessage> = [];
+    for (const view of views) {
+      if (told?.get(view.id)?.text !== now.get(view.id)!.text) {
+        out.push({ _tag: "Upsert", seq: ++seq, task: view });
+      }
+    }
+    for (const id of told?.keys() ?? []) {
+      if (!now.has(id)) {
+        out.push({ _tag: "Remove", seq: ++seq, id });
+      }
+    }
+    told = now;
+    return out;
+  };
+  return ({ tasks, projects }: Board) => {
+    const said = stringifyJson(projects);
+    const projectsMoved = said !== toldProjects;
+    toldProjects = said;
+    if (told === null) {
+      changesTo(tasks);
+      return { seq, changes: null };
+    }
+    const changes = changesTo(tasks);
+    if (projectsMoved) {
+      changes.push({ _tag: "Projects", seq: ++seq, projects });
+    }
+    return { seq, changes };
+  };
+};
+
 export const boardMessages = <R>(options: {
-  readonly head: Omit<BoardSnapshot, "_tag" | "tasks" | "seq" | "projects">;
-  readonly boards: Stream.Stream<
-    {
-      readonly tasks: ReadonlyArray<TaskView>;
-      readonly projects: ReadonlyArray<ProjectView>;
-    },
-    never,
-    R
-  >;
+  readonly head: BoardHead;
+  readonly boards: Stream.Stream<Board, never, R>;
 }) =>
   Stream.unwrap(
     Effect.sync(() => {
-      let seq = 0;
-      let told: Map<string, { readonly view: TaskView; readonly text: string }> | null = null;
-      let toldProjects: string | null = null;
-      const changesTo = (views: ReadonlyArray<TaskView>) => {
-        const now = new Map(
-          Arr.map(views, (view) => {
-            const was = told?.get(view.id);
-            return [
-              view.id,
-              was?.view === view ? was : { view, text: stringifyJson(view) },
-            ] as const;
-          }),
-        );
-        const out: Array<BoardMessage> = [];
-        for (const view of views) {
-          if (told?.get(view.id)?.text !== now.get(view.id)!.text) {
-            out.push({ _tag: "Upsert", seq: ++seq, task: view });
-          }
-        }
-        for (const id of told?.keys() ?? []) {
-          if (!now.has(id)) {
-            out.push({ _tag: "Remove", seq: ++seq, id });
-          }
-        }
-        told = now;
-        return out;
-      };
+      const diff = boardDiff();
       return options.boards.pipe(
-        Stream.flatMap(({ tasks: views, projects }) => {
-          const said = stringifyJson(projects);
-          const projectsMoved = said !== toldProjects;
-          toldProjects = said;
-          if (told === null) {
-            changesTo(views);
-            return Stream.make({
-              _tag: "Snapshot",
-              ...options.head,
-              projects,
-              tasks: views,
-              seq,
-            });
+        Stream.flatMap((board) => {
+          const { seq, changes } = diff(board);
+          if (changes !== null) {
+            return Stream.fromIterable(changes);
           }
-          const changed: Array<BoardMessage> = changesTo(views);
-          if (projectsMoved) {
-            changed.push({ _tag: "Projects", seq: ++seq, projects });
-          }
-          return Stream.fromIterable(changed);
+          const snapshot: BoardMessage = {
+            _tag: "Snapshot",
+            ...options.head,
+            projects: board.projects,
+            tasks: board.tasks,
+            seq,
+          };
+          return Stream.make(snapshot);
         }),
       );
     }),

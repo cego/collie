@@ -4,10 +4,11 @@ import { epochMs } from "../src/time";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem, Layer, Schema } from "effect";
 import * as Rec from "effect/Record";
+import * as Str from "effect/String";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
-import { parentOf, RunRecords, runRecordsLayer } from "../src/run-records";
+import { parentOf, RunRecords, runRecordsLayer, stepSamplesOf } from "../src/run-records";
 import { StoreWrites } from "../src/store-writes";
 import { runEffect } from "./support/effect";
 import { recordsAt } from "./support/records";
@@ -531,5 +532,22 @@ test("a rollback keeps every Project's row, and a re-upgrade finds it again", ()
         "{}",
       ]);
       expect(yield* projects).toEqual([{ id: "project-a" }]);
+    }),
+  ));
+
+test("keeping one Run's step times seeks only that Run's step lines", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* records(RunRecords.use((one) => one.append("run-a", STEPS_FILE, ["{}"])));
+      const plan = yield* SqlClient.SqlClient.use((sql) =>
+        sql.unsafe<{ readonly detail: string }>(
+          `EXPLAIN QUERY PLAN ${stepSamplesOf("run-a")} SELECT * FROM samples`,
+          ["run-a"],
+        ),
+      ).pipe(Effect.provide(SqliteClient.layer({ filename: `${stateDir}/host.db` })));
+
+      const seeks = Arr.filter(plan, (row) => Str.includes("collie_run_lines_kind")(row.detail));
+      expect(seeks.length).toBe(2);
+      expect(Arr.filter(seeks, (row) => !Str.includes("run=?")(row.detail))).toEqual([]);
     }),
   ));

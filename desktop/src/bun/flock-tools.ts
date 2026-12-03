@@ -10,7 +10,14 @@ import { Cause, Clock, Effect, Exit, Option, Predicate, Result, Schema, Struct }
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
-import { HostRefused, NEWS_BATCH, PROTOCOL } from "../../../src/board-model";
+import {
+  HostRefused,
+  NEWS_BATCH,
+  PROTOCOL,
+  VOICE_HEADER,
+  voiceHeader,
+} from "../../../src/board-model";
+import * as RpcClient from "effect/rpc/RpcClient";
 import type {
   Declaration,
   FLOCK_READS,
@@ -39,9 +46,10 @@ import {
   searchesArtefacts,
   TAKES,
 } from "../../../src/toolkit";
-import { artefactOwner, FlockArtefacts } from "../../../src/artefact-search";
+import { FlockArtefacts } from "../../../src/artefact-search";
 import type { FlockSearch } from "../../../src/artefact-search";
 import type { Staged } from "../shared/attachments";
+import type { ChatScope } from "../shared/chat-view";
 import { runsAsOffered } from "../shared/chat-choices";
 import type { ChatChoices, Resolved } from "../shared/chat-choices";
 import { QUEUE_KIND, queueRefusal, queueUnsupported, unreadBecause } from "../shared/flock";
@@ -64,9 +72,9 @@ export const chatDoor = (door: Door) => ({
   dispose: (asked: Parameters<Door["dispose"]>[0]) => door.dispose(asked),
   seen: (asked: Parameters<Door["seen"]>[0]) => door.seen(asked),
   artefactSeen: (asked: Parameters<Door["artefactSeen"]>[0]) =>
-    withArtefacts(door.board(), door.artefactSeen(asked)),
+    withArtefacts(door.capabilities(), door.board(), door.artefactSeen(asked)),
   artefactRegister: (asked: Parameters<Door["artefactRegister"]>[0]) =>
-    withArtefacts(door.board(), door.artefactRegister(asked)),
+    withArtefacts(door.capabilities(), door.board(), door.artefactRegister(asked)),
   news: (asked: Parameters<Door["news"]>[0]) => door.news(asked),
   propose: (asked: Parameters<Door["propose"]>[0]) => door.propose(asked),
   readFile: (asked: Parameters<Door["readFile"]>[0]) => door.readFile(asked),
@@ -88,6 +96,7 @@ export type ChatDoor = ReturnType<typeof chatDoor>;
 
 export interface ChatMachine {
   readonly name: string;
+  readonly installation?: string;
   readonly board: ChatBoard;
   readonly door?: ChatDoor;
   readonly local?: boolean;
@@ -104,6 +113,9 @@ export interface Reached {
 export interface FlockChat {
   readonly machines: () => ReadonlyArray<ChatMachine>;
   readonly conversation: string;
+  // WARNING: a Project's chat reaches all a Flock chat does; the Project only focuses it.
+  readonly scope?: ChatScope;
+  readonly projectName?: () => string | undefined;
   readonly said: () => string | undefined;
   readonly attachments: () => ReadonlyArray<Staged> | undefined;
   readonly actionsLog?: ActionsLog;
@@ -114,6 +126,9 @@ export interface FlockChat {
   readonly setStandingDirection: (text: string) => Effect.Effect<string | null>;
   readonly inSync: (sync: string | undefined) => Effect.Effect<string>;
   readonly searchArtefacts?: (asked: FlockSearch) => Effect.Effect<FlockArtefacts, ActionFailed>;
+  readonly artefactRunOwner?: (
+    named: string,
+  ) => Effect.Effect<{ readonly machine: string; readonly run: string }, ActionFailed>;
   readonly helle?: Effect.Effect<HelleCredentials | null, string>;
   readonly chatHarness: () => {
     readonly harness: string;
@@ -456,10 +471,9 @@ const runOwners = (known: Boards, named: string) => {
 };
 
 const placeArtefact = (flock: FlockChat, known: Boards, named: string) =>
-  flock.searchArtefacts === undefined
+  flock.artefactRunOwner === undefined
     ? runOwners(known, named).pipe(Effect.map((owners) => place(named, owners, "Run")))
-    : flock.searchArtefacts({ run: named, limit: 1 }).pipe(
-        Effect.flatMap((page) => artefactOwner(page, named)),
+    : flock.artefactRunOwner(named).pipe(
         Effect.map(({ machine: name, run }) => {
           const machine = Arr.findFirst(flock.machines(), (one) => one.name === name);
           return Option.isSome(machine)
@@ -469,7 +483,7 @@ const placeArtefact = (flock: FlockChat, known: Boards, named: string) =>
         Effect.catch(({ reason }) => Effect.succeed(Result.fail(reason))),
       );
 
-export const declareVoice = (flock: FlockChat, machine: Reached) => {
+const turnVoice = (flock: FlockChat) => {
   const said = flock.said();
   const files =
     Option.getOrUndefined(
@@ -487,8 +501,17 @@ export const declareVoice = (flock: FlockChat, machine: Reached) => {
   if (files.length > 0) {
     voice = { ...voice, attachments: files };
   }
-  return machine.door.declare(voice);
+  return voice;
 };
+
+export const declareVoice = (flock: FlockChat, machine: Reached) =>
+  machine.door.declare(turnVoice(flock));
+
+// WARNING: the Flock's and each Project's chat share a Machine's chat channel, so each request names its conversation.
+export const inVoice =
+  (flock: FlockChat) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    RpcClient.withHeaders(effect, { [VOICE_HEADER]: voiceHeader(flock.conversation) });
 
 export const writable = (machine: ChatMachine) =>
   reach(machine).pipe(
@@ -560,18 +583,68 @@ const endedAs = (error: { readonly _tag: string; readonly message: string }) => 
   note: reasonOf(error),
 });
 
-const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
-  const known = yield* boards(flock);
-  const on = (machine: ChatMachine, run: string) => `${machine.name}:${run}`;
-  const prefixed = Arr.flatMap(known, ({ machine, board }) =>
+const inProject = (scope: ChatScope, task: TaskView) =>
+  task.projectId?.installation === scope.installation && task.projectId.id === scope.id;
+
+const herdOf = (known: Boards) =>
+  Arr.flatMap(known, ({ machine, board }) =>
     Arr.map(board?.tasks ?? [], (task) => ({
       ...task,
-      run: on(machine, task.run),
+      run: `${machine.name}:${task.run}`,
     })),
   );
+
+// WARNING: a Project's chat lists its Project's Tasks first; the rest of the Flock follows.
+const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
+  const known = yield* boards(flock);
+  const now = yield* Clock.currentTimeMillis;
+  const prefixed = herdOf(known);
   const lost = Arr.flatMap(known, ({ unread }) => (unread === null ? [] : [`- (${unread})`]));
-  return Arr.join([herdLines(prefixed, yield* Clock.currentTimeMillis), ...lost], "\n");
+  const scope = flock.scope;
+  if (scope === undefined) {
+    return Arr.join([herdLines(prefixed, now), ...lost], "\n");
+  }
+  const here = Arr.filter(prefixed, (task) => inProject(scope, task));
+  const elsewhere = Arr.filter(prefixed, (task) => !inProject(scope, task));
+  return Arr.join(
+    [
+      `# This Project's Tasks\n\n${herdLines(here, now)}`,
+      `# Elsewhere in the Flock\n\n${herdLines(elsewhere, now)}`,
+      ...lost,
+    ],
+    "\n\n",
+  );
 });
+
+export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (flock: FlockChat) {
+  const scope = flock.scope;
+  if (scope === undefined) {
+    return undefined;
+  }
+  const known = yield* boards(flock);
+  const here = Arr.filter(herdOf(known), (task) => inProject(scope, task));
+  const owner = Arr.findFirst(known, ({ machine }) => machine.installation === scope.installation);
+  return projectContext({
+    name: flock.projectName?.() ?? scope.id,
+    id: scope.id,
+    machine: Option.getOrUndefined(Option.map(owner, ({ machine }) => machine.name)),
+    herd: herdLines(here, yield* Clock.currentTimeMillis),
+  });
+});
+
+export const projectContext = (project: {
+  readonly name: string;
+  readonly id: string;
+  readonly machine: string | undefined;
+  readonly herd: string;
+}) =>
+  `This is the chat of the Project "${project.name}" (id ${project.id}${
+    project.machine === undefined ? "" : `, kept on ${project.machine}`
+  }). A Project is the Tasks filed in it, across repositories and Machines; it has no folder. ` +
+  `Unless the human names something else, they mean this Project's Tasks. Everything else in the Flock is still in reach. ` +
+  `A new Task for this Project is a create_task with project "${project.id}"${
+    project.machine === undefined ? "" : ` on ${project.machine}`
+  }, in any repository.\n\nIts Tasks now:\n${project.herd}`;
 
 const onRun = Effect.fn("FlockTools.onRun")(function* (
   flock: FlockChat,
@@ -1602,7 +1675,7 @@ export const callFlockTool = Effect.fn("FlockTools.call")(
     const toolkit = yield* FlockTools.pipe(
       Effect.provide(FlockTools.toLayer(handlersFor(flock, input))),
     );
-    return yield* answerWith(toolkit, name, input);
+    return yield* answerWith(toolkit, name, input).pipe(inVoice(flock));
   },
   Effect.catch((cause) => Effect.succeed(`Collie could not answer: ${String(cause)}`)),
 );

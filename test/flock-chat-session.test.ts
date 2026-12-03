@@ -19,6 +19,7 @@ import type { DesktopSettings } from "../desktop/src/shared/flock";
 import { NO_FLOCK_SETTINGS } from "../desktop/src/shared/flock-settings";
 import { stringifyJson } from "../src/json";
 let noticed: string | undefined;
+let focus: string | undefined;
 let rule: string | undefined;
 let direction: { readonly text: string; readonly at: string } | undefined;
 const machines = [
@@ -39,6 +40,7 @@ const options = sessionOptions({
     return Promise.resolve({ "Which one?": "vm-mk" });
   },
   noticed: () => noticed,
+  focus: () => focus,
   placement: () => (rule === undefined ? undefined : { rule, machines }),
   standing: () => direction,
 });
@@ -200,6 +202,7 @@ test("the human's own servers are read from Claude Code's config, and Collie's k
     userServers: userMcpServers(config),
     ask: () => Promise.resolve(null),
     noticed: () => undefined,
+    focus: () => undefined,
     placement: () => undefined,
     standing: () => undefined,
   });
@@ -277,6 +280,19 @@ test("anything else that asks permission is refused", () =>
 
 const submitted = () => Effect.promise(() => options.hooks.UserPromptSubmit[0]!.hooks[0]!());
 
+test("a Project's chat starts each turn with its Project, before the rule and News", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      focus = 'This is the chat of the Project "Payments".';
+      rule = "Everything is on the vm";
+      const context = (yield* submitted()).hookSpecificOutput?.additionalContext ?? "";
+      expect(context).toStartWith('This is the chat of the Project "Payments".');
+      expect(context).toContain("Everything is on the vm");
+      focus = undefined;
+      rule = undefined;
+    }),
+  ));
+
 test("the hook carries the Machine rule and News, and never the card a message goes with", () =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -317,6 +333,7 @@ test("a question in a turn nobody is watching is refused, so the turn ends rathe
         userServers: {},
         ask: () => Promise.resolve(null),
         noticed: () => undefined,
+        focus: () => undefined,
         placement: () => undefined,
         standing: () => undefined,
       });

@@ -37,6 +37,8 @@ pub struct App {
     pub terminal: Option<Tab>,
     /// Counts the terminals opened, so a closed one's late frames are dropped.
     pub opened: u64,
+    /// Counts Open report presses, so only the latest one's read opens its report.
+    pub report_presses: u64,
     pub go_to: Option<GoTo>,
     pub chat: Chat,
     pub nav: shell::Nav,
@@ -187,7 +189,14 @@ impl Host for App {
 
 /// The Board page's pane: the open Run, else the board.
 pub fn board_pane(board: &App, k: &Kit, layer: &mut Vec<El>) -> El {
-    record::view(board, k).unwrap_or_else(|| board::view_in(board, k, layer))
+    match record::view(board, k) {
+        Some(record) => {
+            // WARNING: a Task's Overview opens the board's dialogs too, such as a queued Task's start.
+            board::dialog(board, k, layer);
+            record
+        }
+        None => board::view_in(board, k, layer),
+    }
 }
 
 /// The chat as the window's trailing pane, its menus on the window's `layer`.

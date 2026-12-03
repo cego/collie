@@ -75,7 +75,7 @@ const handlers = Rpcs.toLayer({
 process.stdout.write(`${BRIDGE_READY}\n`);
 RpcServer.layer(Rpcs).pipe(
   Layer.provide(handlers),
-  Layer.provide(RpcServer.layerProtocolStdio),
+  Layer.provide(RpcServer.layerProtocolStdio({ onStdinEnd: "interrupt" })),
   Layer.provide([RpcSerialization.layerNdjson, BunStdio.layer]),
   Layer.launch,
   BunRuntime.runMain,

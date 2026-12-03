@@ -130,7 +130,7 @@ ${pipe(
 `;
 
 export const macSignings = (env: Env, entitlements: string, app: string) => {
-  const identity = macSigning(env).codesign ? (env.ELECTROBUN_DEVELOPER_ID ?? "-") : "-";
+  const identity = macSigning(env).codesign ? (env.COLLIE_DEVELOPER_ID ?? "-") : "-";
   // WARNING: Apple's timestamp server serves a real identity only.
   const timestamp = identity === "-" ? [] : ["--timestamp"];
   return Arr.map(
@@ -155,27 +155,27 @@ export const notarizeArgs = (env: Env, zip: string) => {
   }
   const submit = ["notarytool", "submit", zip, "--wait"];
   const appleId = Arr.every(
-    [env.ELECTROBUN_APPLEID, env.ELECTROBUN_APPLEIDPASS, env.ELECTROBUN_TEAMID],
+    [env.COLLIE_APPLEID, env.COLLIE_APPLEIDPASS, env.COLLIE_TEAMID],
     (value) => (value ?? "") !== "",
   );
   return appleId
     ? [
         ...submit,
         "--apple-id",
-        env.ELECTROBUN_APPLEID ?? "",
+        env.COLLIE_APPLEID ?? "",
         "--password",
-        env.ELECTROBUN_APPLEIDPASS ?? "",
+        env.COLLIE_APPLEIDPASS ?? "",
         "--team-id",
-        env.ELECTROBUN_TEAMID ?? "",
+        env.COLLIE_TEAMID ?? "",
       ]
     : [
         ...submit,
         "--key",
-        env.ELECTROBUN_APPLEAPIKEYPATH ?? "",
+        env.COLLIE_APPLEAPIKEYPATH ?? "",
         "--key-id",
-        env.ELECTROBUN_APPLEAPIKEY ?? "",
+        env.COLLIE_APPLEAPIKEY ?? "",
         "--issuer",
-        env.ELECTROBUN_APPLEAPIISSUER ?? "",
+        env.COLLIE_APPLEAPIISSUER ?? "",
       ];
 };
 
@@ -382,7 +382,7 @@ export const packageInstaller = (out: string, os: Os, arch: string) =>
 const macIcon = (work: string) =>
   Effect.gen(function* () {
     yield* run(process.execPath, [`${ROOT}desktop/scripts/bun/mac-icons.ts`], {
-      env: { ELECTROBUN_OS: "macos" },
+      env: { COLLIE_OS: "macos" },
     });
     yield* run("iconutil", [
       "-c",

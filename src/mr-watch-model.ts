@@ -87,16 +87,18 @@ export function judge(options: {
   readonly observed: Observed | null;
   readonly reading: MrReading;
   readonly now: number;
+  readonly read?: number;
   readonly descends?: boolean;
   readonly run?: string;
 }) {
-  const { cursor, reading, now } = options;
+  const { cursor, reading } = options;
+  const read = options.read ?? options.now;
   const before = options.observed?.head === reading.head ? options.observed : null;
   const running = reading.pipeline === "running";
   const observed: Observed = {
     head: reading.head,
-    since: before?.since ?? now,
-    running: running ? (before?.running ?? now) : null,
+    since: before?.since ?? read,
+    running: running ? (before?.running ?? read) : null,
   };
   if (reading.state !== "open") {
     const returned: Judgement = { verdict: { _tag: "Ended", state: reading.state }, observed };
@@ -124,10 +126,10 @@ export function judge(options: {
     return returned;
   }
   const until = Math.max(
-    newHead ? observed.since + QUIET_MS : now,
-    observed.running === null ? now : observed.running + PIPELINE_CAP_MS,
+    newHead ? observed.since + QUIET_MS : read,
+    observed.running === null ? read : observed.running + PIPELINE_CAP_MS,
   );
-  if (until > now) {
+  if (until > read) {
     const returned: Judgement = { verdict: { _tag: "NotYet", until }, observed };
     return returned;
   }

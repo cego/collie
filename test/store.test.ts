@@ -485,14 +485,24 @@ test("what a host admitted is there when the database is opened again", () =>
 
       yield* Effect.gen(function* () {
         const store = yield* Store;
-        yield* store.remember({ name: "proof@1", workflow: "proof", entry: "/saved/proof.ts" });
+        yield* store.remember({
+          name: "proof@1",
+          workflow: "proof",
+          entry: "/saved/proof.ts",
+          hints: { target: "diff-target" },
+        });
         yield* store.admit(admission("req-1", "run-a", { note: "durable" }));
       }).pipe(Effect.provide(opens(file)), Effect.scoped);
 
       yield* Effect.gen(function* () {
         const store = yield* Store;
         expect(yield* store.generations).toEqual([
-          { name: "proof@1", workflow: "proof", entry: "/saved/proof.ts" },
+          {
+            name: "proof@1",
+            workflow: "proof",
+            entry: "/saved/proof.ts",
+            hints: { target: "diff-target" },
+          },
         ]);
         const found = yield* store.run("run-a");
         expect(found?.request).toBe("req-1");
@@ -839,7 +849,6 @@ test("History is read through indexes, never by scanning every Run", () =>
           store.related("lead", ["old-3"]),
           store.history({ admitted: "2026-01-01", run: "x" }, 10),
           store.history(null, 10, { task: "t1" }),
-          store.history(null, 10, { merging: true }),
           store.onBranch(["old-5"]),
           store.onMergeRequest("gitlab.com/g/p!7"),
         ]),
@@ -857,7 +866,7 @@ test("an upgrade leaves each older Run's merge requests for the engine to read o
       const store = yield* Store;
       const sql = yield* SqlClient.SqlClient;
       yield* store.admit(admission("older", "older", {}));
-      yield* sql`DELETE FROM collie_migrations WHERE migration_id = 34`;
+      yield* sql`DELETE FROM collie_migrations WHERE migration_id >= 34`;
       yield* migrate(undefined);
       yield* store.admit(admission("newer", "newer", {}));
 

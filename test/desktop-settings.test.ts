@@ -113,31 +113,31 @@ test("the first sync takes a key set on only one Machine from it", () => {
 });
 
 test("a key set differently on several Machines takes the latest, and says where from", () => {
-  const first = takeFrom(NO_FLOCK_SETTINGS, "vm-a", [set("agent_sessions", "ticket", 9)]).flock;
-  const { flock, give } = takeFrom(first, "vm-b", [set("agent_sessions", "run", 11)]);
+  const first = takeFrom(NO_FLOCK_SETTINGS, "vm-a", [set("output_submit", "tool", 9)]).flock;
+  const { flock, give } = takeFrom(first, "vm-b", [set("output_submit", "file", 11)]);
 
-  expect(flock.settings.agent_sessions).toMatchObject({
-    value: "run",
+  expect(flock.settings.output_submit).toMatchObject({
+    value: "file",
     from: "vm-b",
     differed: true,
   });
   expect(give).toEqual([]);
-  const later = takeFrom(flock, "vm-a", [set("agent_sessions", "ticket", 12)]).flock;
-  expect(later.settings.agent_sessions).toMatchObject({
-    value: "ticket",
+  const later = takeFrom(flock, "vm-a", [set("output_submit", "tool", 12)]).flock;
+  expect(later.settings.output_submit).toMatchObject({
+    value: "tool",
     from: "vm-a",
     differed: false,
   });
-  expect(takeFrom(flock, "vm-a", [set("agent_sessions", "ticket", 9)]).give).toEqual([
-    set("agent_sessions", "run", 11),
+  expect(takeFrom(flock, "vm-a", [set("output_submit", "tool", 9)]).give).toEqual([
+    set("output_submit", "file", 11),
   ]);
-  const older = takeFrom(flock, "vm-c", [set("agent_sessions", "ticket", 8)]);
-  expect(older.flock.settings.agent_sessions).toMatchObject({ value: "run", from: "vm-b" });
-  expect(older.give).toEqual([set("agent_sessions", "run", 11)]);
+  const older = takeFrom(flock, "vm-c", [set("output_submit", "tool", 8)]);
+  expect(older.flock.settings.output_submit).toMatchObject({ value: "file", from: "vm-b" });
+  expect(older.give).toEqual([set("output_submit", "file", 11)]);
 });
 
 test("an edit in Desktop is the latest, is checked as the CLI checks it, and differs from nothing", () => {
-  const first = takeFrom(NO_FLOCK_SETTINGS, "vm-a", [set("agent_sessions", "ticket", 9)]).flock;
+  const first = takeFrom(NO_FLOCK_SETTINGS, "vm-a", [set("output_submit", "tool", 9)]).flock;
   const edited = editSetting(first, "max_iterations", " 8 ", at(12));
   expect(edited).toMatchObject({
     settings: { max_iterations: { value: 8, at: at(12), from: "Desktop", differed: false } },
@@ -146,19 +146,19 @@ test("an edit in Desktop is the latest, is checked as the CLI checks it, and dif
     refused: 'max_iterations has to be a whole number, not "eight"',
   });
   // WARNING: A cleared setting is an edit too: it unsets the key on every Machine.
-  expect(editSetting(first, "agent_sessions", "", at(12))).toMatchObject({
-    settings: { agent_sessions: { value: null, from: "Desktop" } },
+  expect(editSetting(first, "output_submit", "", at(12))).toMatchObject({
+    settings: { output_submit: { value: null, from: "Desktop" } },
   });
 });
 
 test("Settings shows every setting with its control, its value and its default", () => {
   const flock = takeFrom(NO_FLOCK_SETTINGS, "vm-a", [
-    set("agent_sessions", "ticket", 9),
+    set("output_submit", "tool", 9),
     set("models.claude", ["claude-x"], 9),
     set("quiet_ms", 90_000, 9),
   ]).flock;
   const sections = settingSections(
-    takeFrom(flock, "vm-b", [set("agent_sessions", "run", 11)]).flock,
+    takeFrom(flock, "vm-b", [set("output_submit", "file", 11)]).flock,
     {},
     epochMs(at(12)),
     "UTC",
@@ -174,12 +174,12 @@ test("Settings shows every setting with its control, its value and its default",
     "Chat",
     "Notifications",
   ]);
-  expect(row("agent_sessions")).toMatchObject({
-    label: "Agents per implement Run",
+  expect(row("output_submit")).toMatchObject({
+    label: "How agents hand in their Output",
     kind: "choice",
-    choices: ["run", "ticket", "round"],
-    value: "run",
-    fallback: "run",
+    choices: ["file", "tool"],
+    value: "file",
+    fallback: "file",
     set: true,
   });
   expect(row("max_iterations")).toMatchObject({
@@ -275,15 +275,15 @@ test("a row taken over a different value at the first sync says where from, then
     Option.getOrThrow(
       Arr.findFirst(
         Arr.flatMap(settingSections(flock, {}, epochMs(at(13)), "UTC"), (section) => section.rows),
-        (row) => row.key === "agent_sessions",
+        (row) => row.key === "output_submit",
       ),
     ).edit;
-  const first = takeFrom(NO_FLOCK_SETTINGS, "vm-a", [set("agent_sessions", "ticket", 9)]).flock;
-  const differed = takeFrom(first, "vm-b", [set("agent_sessions", "run", 11)]).flock;
+  const first = takeFrom(NO_FLOCK_SETTINGS, "vm-a", [set("output_submit", "tool", 9)]).flock;
+  const differed = takeFrom(first, "vm-b", [set("output_submit", "file", 11)]).flock;
 
   expect(edit(first)).toBe("Last edit: vm-a · 09:00");
   expect(edit(differed)).toBe("Taken from vm-b over a different value at the first sync");
-  expect(edit(takeFrom(differed, "vm-a", [set("agent_sessions", "ticket", 12)]).flock)).toBe(
+  expect(edit(takeFrom(differed, "vm-a", [set("output_submit", "tool", 12)]).flock)).toBe(
     "Last edit: vm-a · 12:00",
   );
   expect(edit(NO_FLOCK_SETTINGS)).toBeNull();
@@ -384,10 +384,12 @@ test("a duration typed in minutes is the Flock's in milliseconds, and Reset unse
   expect(quiet(reset)).toMatchObject({ value: "", fallback: "10", set: false });
 });
 
-test("a Machine's GitLab host and a value its setting refuses are not the Flock's", () => {
+test("a Machine's GitLab host, a value its setting refuses and a setting this release retired are not the Flock's", () => {
   const { flock } = takeFrom(NO_FLOCK_SETTINGS, "vm-a", [
     set("gitlab_host", "gitlab.elsewhere.com", 9),
-    set("agent_sessions", "everywhere", 9),
+    set("output_submit", "everywhere", 9),
+    set("agent_sessions", "ticket", 9),
+    set("slice_path", "on", 9),
     set("model", "sonnet", 9),
     set("claude_auto_compact_window", 50_000, 9),
   ]);
@@ -465,7 +467,7 @@ test("saving one setting or an agent choice waits for a fresh exchange before ac
   Effect.runPromise(
     Effect.gen(function* () {
       for (const changes of [
-        [{ key: "agent_sessions", value: "ticket" }],
+        [{ key: "output_submit", value: "tool" }],
         [
           { key: "harness", value: "pi" },
           { key: "model", value: "default" },
@@ -565,7 +567,7 @@ test("an agent choice is validated and given to a Machine as one save, preservin
 test("a Machine is synced through its host: given what it lacks, and asked even with nothing to give", () =>
   Effect.runPromise(
     Effect.gen(function* () {
-      const edited = editSetting(NO_FLOCK_SETTINGS, "agent_sessions", "ticket", at(12));
+      const edited = editSetting(NO_FLOCK_SETTINGS, "output_submit", "tool", at(12));
       if ("refused" in edited) {
         return yield* Effect.die(edited.refused);
       }
@@ -574,12 +576,12 @@ test("a Machine is synced through its host: given what it lacks, and asked even 
       const { syncOn } = yield* syncer(flock, vmA);
 
       yield* syncOn(vmA);
-      expect(vmA.asked).toEqual([[set("agent_sessions", "ticket", 12)]]);
+      expect(vmA.asked).toEqual([[set("output_submit", "tool", 12)]]);
       expect(
         Arr.sort(Rec.keys((yield* SubscriptionRef.get(flock)).settings), Order.String),
-      ).toEqual(["agent_sessions", "model"]);
+      ).toEqual(["model", "output_submit"]);
       yield* syncOn(vmA);
-      expect(vmA.asked).toEqual([[set("agent_sessions", "ticket", 12)], []]);
+      expect(vmA.asked).toEqual([[set("output_submit", "tool", 12)], []]);
     }),
   ));
 

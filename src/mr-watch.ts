@@ -76,7 +76,8 @@ export const settleWatches = Effect.fn("MrWatch.settle")(function* (opts: {
       }
       continue;
     }
-    const read = opts.panels.get(row.mr)?.panel;
+    const answer = opts.panels.get(row.mr);
+    const read = answer?.panel;
     if (
       read?._tag === "Unavailable" &&
       read.transient &&
@@ -93,6 +94,7 @@ export const settleWatches = Effect.fn("MrWatch.settle")(function* (opts: {
       observed: row.observed,
       reading: readingOf(read),
       now: opts.now,
+      read: answer?.at ?? opts.now,
     });
     const at = yield* nowIso;
     // WARNING: each write asks again: a Stop landing while an earlier row's answer was written beats this one.

@@ -1,9 +1,10 @@
 import * as Arr from "effect/Array";
-import { Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
+import { Clock, Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { TaskView } from "./board-model";
 import type { KeptCard, KeptCards } from "./board";
-import { reviveCards } from "./archive";
+import { archiveFlipped, reviveCards } from "./archive";
 
 export interface CardRow {
   readonly task: string;
@@ -48,6 +49,9 @@ export interface CardRowsApi {
     archive?: ReadonlyArray<Archiving>,
   ) => Effect.Effect<void>;
   readonly archive: Effect.Effect<ReadonlyMap<string, Archived>>;
+  readonly archiveOf: (
+    cards: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, Archived>>;
   // WARNING: read before a pass reads its facts; an archive written with it loses to any revival since.
   readonly moved: Effect.Effect<number>;
   readonly revive: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
@@ -59,6 +63,11 @@ export class CardRows extends Context.Service<CardRows, CardRowsApi>()("collie/C
 export const cardRowsLayer = Layer.effect(CardRows)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
+    const reactivity = Option.getOrUndefined(yield* Effect.serviceOption(Reactivity.Reactivity));
+    const withReactivity = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      reactivity === undefined
+        ? effect
+        : Effect.provideService(effect, Reactivity.Reactivity, reactivity);
     return {
       all: sql<Stored>`SELECT task, view, digest, due, at FROM collie_cards`.pipe(
         Effect.map(
@@ -119,7 +128,10 @@ export const cardRowsLayer = Layer.effect(CardRows)(
                   }
                 }),
               )
-              .pipe(Effect.orDie),
+              .pipe(
+                Effect.andThen(archive.length === 0 ? Effect.void : withReactivity(archiveFlipped)),
+                Effect.orDie,
+              ),
       archive: sql<{
         readonly task: string;
         readonly archived_at: number | null;
@@ -136,6 +148,25 @@ export const cardRowsLayer = Layer.effect(CardRows)(
         ),
         Effect.orDie,
       ),
+      archiveOf: (cards) =>
+        Effect.map(
+          Effect.forEach(
+            Arr.chunksOf(cards, 500),
+            (chunk) =>
+              sql<{
+                readonly task: string;
+                readonly archived_at: number | null;
+                readonly revived_at: number | null;
+              }>`SELECT task, archived_at, revived_at FROM collie_archive WHERE task IN ${sql.in(chunk)}`,
+          ),
+          (chunks) =>
+            new Map(
+              Arr.map(Arr.flatten(chunks), (row) => [
+                row.task,
+                { archived: row.archived_at, revived: row.revived_at },
+              ]),
+            ),
+        ).pipe(Effect.orDie),
       moved: sql<{
         readonly moved: number | null;
       }>`SELECT n AS moved FROM collie_archive_moves`.pipe(
@@ -143,7 +174,11 @@ export const cardRowsLayer = Layer.effect(CardRows)(
         Effect.orDie,
       ),
       revive: (cards) =>
-        reviveCards(cards).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie),
+        reviveCards(cards).pipe(
+          Effect.provideService(SqlClient.SqlClient, sql),
+          withReactivity,
+          Effect.orDie,
+        ),
       forget: (cards) =>
         cards.length === 0
           ? Effect.void
@@ -154,6 +189,19 @@ export const cardRowsLayer = Layer.effect(CardRows)(
 
 // WARNING: kept so a pass writes only the cards that moved.
 export type Written = Map<string, { readonly view: TaskView; readonly kept: KeptCard }>;
+
+export const writeCards =
+  (cards: KeptCards, written: Written) => (views: ReadonlyArray<TaskView>, moved: number) =>
+    Effect.gen(function* () {
+      const { put, drop, archive } = cardWrites(
+        cards,
+        written,
+        views,
+        yield* Clock.currentTimeMillis,
+        moved,
+      );
+      yield* CardRows.use((rows) => rows.write(put, drop, archive));
+    });
 
 export const cardWrites = (
   cards: KeptCards,

@@ -19,6 +19,7 @@ import {
   Schedule,
   Schema,
   Scope,
+  Semaphore,
   Stream,
   SubscriptionRef,
   flow,
@@ -27,7 +28,7 @@ import { CommandLine } from "effect/process";
 import type * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as RpcServer from "effect/rpc/RpcServer";
-import Electrobun, { BrowserView, BrowserWindow, Utils, Updater } from "../../core/platform";
+import NativeShell, { BrowserView, BrowserWindow, Utils, Updater } from "../../core/platform";
 import { heldUntilListened, serverProtocol } from "../shared/channel";
 import type { Channel, ToMain, ToView } from "../shared/channel";
 import type { Skippable } from "../shared/flock";
@@ -64,6 +65,9 @@ import { actionsLog, reasonOf } from "./sent";
 import { setUp, setupInventory, setupOffer, thisComputer } from "./standing-setup";
 import { openFlockChat, refusal, untilStarted } from "./chat";
 import type { FlockConversation } from "./chat";
+import { openDrafts } from "./drafts";
+import { scopeKey } from "../shared/chat-view";
+import type { ChatScope } from "../shared/chat-view";
 import { claudeCode, claudeModels } from "./claude";
 import { claudeDriver } from "./claude-driver";
 import { loopbackTools } from "./chat-endpoint";
@@ -106,6 +110,7 @@ import {
   doorTo,
   focusOn,
   offersOn,
+  cardDetailOn,
   usageOn,
   cataloguesOn,
   machineOwnOn,
@@ -117,12 +122,14 @@ import {
   runFileOn,
   artefactsOn,
   artefactReadOn,
+  runOwnerOn,
   searchMachines,
   artefactSeenOn,
   artefactRegisterOn,
   artefactImportOn,
   definitionsIn,
   workflowsIn,
+  taskContextOn,
   endChildren,
   flockStream,
   forgetMachine,
@@ -170,7 +177,7 @@ import {
 import { isHostName, tokenPage } from "../../../src/gitlab-token";
 import { HELLE_URL } from "../../../src/helle-url";
 import { platformLayer } from "../../../src/platform";
-import { electrobunUpdater } from "./electrobun-updater";
+import { bundleUpdater } from "./bundle-updater";
 import {
   dropBoardsOf,
   dropOnboarding,
@@ -258,7 +265,7 @@ const StateDir = Config.String("COLLIE_DESKTOP_STATE_HOME").pipe(
 const main = Effect.gen(function* () {
   // WARNING: before anything is spawned, so every child starts with the shell's PATH and variables.
   const tookLoginEnv = yield* takeLoginEnv;
-  const updater = yield* electrobunUpdater(Updater);
+  const updater = yield* bundleUpdater(Updater);
   yield* applyAtLaunch(updater).pipe(
     Effect.catch((reason) => Effect.logWarning(`Desktop update not installed: ${reason}`)),
   );
@@ -827,7 +834,7 @@ const main = Effect.gen(function* () {
         },
       );
     });
-  const chat = yield* openFlockChat({
+  const chatOptions: Parameters<typeof openFlockChat>[0] = {
     drivers: (context) =>
       loopbackTools(context).pipe(
         Effect.map((endpoint) => ({
@@ -901,6 +908,12 @@ const main = Effect.gen(function* () {
         Arr.map(everyRoute(), (route) => route.machine),
         asked,
       ),
+    artefactRunOwner: (named) =>
+      runOwnerOn(
+        doors,
+        Arr.map(everyRoute(), (route) => route.machine),
+        named,
+      ),
     inSync: (sync) =>
       Effect.gen(function* () {
         const rows = machineRows(shown);
@@ -927,12 +940,66 @@ const main = Effect.gen(function* () {
         if (held === undefined && board._tag !== "Live") {
           held = readDoors.get(profile);
         }
-        const machine: ChatMachine = { name, board, local: profile === "local" };
+        const machine: ChatMachine = {
+          name,
+          board,
+          local: profile === "local",
+          ...(installation !== null && { installation }),
+        };
         return held === undefined ? machine : { ...machine, door: chatDoor(held.chat) };
       }),
-  }).pipe(Scope.provide(scope), untilStarted, Effect.map(Effect.result));
-  const withChat = <A>(use: (opened: FlockConversation) => Effect.Effect<A>, unstarted: A) =>
-    chat.pipe(
+  };
+  const chat = yield* openFlockChat(chatOptions).pipe(
+    Scope.provide(scope),
+    untilStarted,
+    Effect.map(Effect.result),
+  );
+  const drafts = yield* openDrafts(own);
+  const projectChats = new Map<string, typeof chat>();
+  const projectChanged = yield* PubSub.unbounded<string>();
+  const chatsOpening = yield* Semaphore.make(1);
+  // WARNING: a Project's chat opens on its first use and lives as long as Desktop, like the Flock's.
+  const chatIn = (asked: ChatScope | undefined) =>
+    asked === undefined
+      ? Effect.succeed(chat)
+      : chatsOpening.withPermits(1)(
+          Effect.suspend(() => {
+            const key = scopeKey(asked);
+            const held = projectChats.get(key);
+            if (held !== undefined) {
+              return Effect.succeed(held);
+            }
+            return openFlockChat({
+              ...chatOptions,
+              scope: asked,
+              projectName: () =>
+                Option.getOrUndefined(
+                  Arr.findFirst(
+                    shown.machines.get(asked.installation)?.projects ?? [],
+                    (project) => project.id === asked.id,
+                  ),
+                )?.name,
+            }).pipe(
+              Effect.tap((opened) =>
+                opened.changed.pipe(
+                  Stream.runForEach(() => PubSub.publish(projectChanged, key)),
+                  Effect.forkIn(scope),
+                ),
+              ),
+              Scope.provide(scope),
+              untilStarted,
+              Effect.map(Effect.result),
+              Effect.tap((made) => Effect.sync(() => projectChats.set(key, made))),
+            );
+          }),
+        );
+  const withChat = <A>(
+    use: (opened: FlockConversation) => Effect.Effect<A>,
+    unstarted: A,
+    asked?: ChatScope,
+  ) =>
+    chatIn(asked).pipe(
+      Effect.flatten,
       Effect.flatMap(Result.match({ onSuccess: use, onFailure: () => Effect.succeed(unstarted) })),
     );
   const home = yield* Config.String("HOME");
@@ -1343,8 +1410,12 @@ const main = Effect.gen(function* () {
       ),
     offers: ({ installation, runId }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => offersOn(door, runId))),
+    cardDetail: ({ installation, task }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => cardDetailOn(door, task))),
     definitions: ({ installation }) => definitionsIn(doors, installation),
     workflows: ({ installation, project }) => workflowsIn(doors, installation, project),
+    taskContext: ({ installation, task }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => taskContextOn(door, task))),
     updates: () => Stream.map(updates.news, (news) => ({ version: manifest.version, news })),
     checkForUpdates: () => updates.check,
     restart: () =>
@@ -1587,27 +1658,33 @@ const main = Effect.gen(function* () {
         ),
         Effect.provide(BunServices.layer),
       ),
-    say: ({ text, about, now, attachments }) =>
+    say: ({ text, about, now, attachments, scope: asked }) =>
       Stream.unwrap(
-        Effect.map(chat, (opened) =>
+        Effect.map(Effect.flatten(chatIn(asked)), (opened) =>
           Result.match(opened, {
             onSuccess: (conversation) =>
               conversation.send(text, about, now === true, attachments ?? []),
             onFailure: (cause) =>
-              Stream.make(refusal(`The Flock chat could not start: ${String(cause)}`)),
+              Stream.make(refusal(`The chat could not start: ${String(cause)}`)),
           }),
         ),
       ),
-    answer: ({ toolCallId, answers }) =>
-      withChat((opened) => opened.answer(toolCallId, answers), undefined),
-    transcript: () => withChat((opened) => opened.transcript, []),
-    conversations: () => withChat((opened) => opened.conversations, { current: "", earlier: [] }),
-    reopen: ({ conversation }) =>
-      withChat((opened) => opened.reopen(conversation), null).pipe(
+    answer: ({ toolCallId, answers, scope: asked }) =>
+      withChat((opened) => opened.answer(toolCallId, answers), undefined, asked),
+    transcript: ({ scope: asked }) => withChat((opened) => opened.transcript, [], asked),
+    conversations: ({ scope: asked }) =>
+      withChat((opened) => opened.conversations, { current: "", earlier: [] }, asked),
+    reopen: ({ conversation, scope: asked }) =>
+      withChat((opened) => opened.reopen(conversation), null, asked).pipe(
         Effect.flatMap((refused) =>
           refused === null ? Effect.void : Effect.fail(new ActionFailed({ reason: refused })),
         ),
       ),
+    draft: ({ scope: asked }) => drafts.draft(asked),
+    saveDraft: ({ text, scope: asked }) =>
+      drafts
+        .save(asked, text)
+        .pipe(Effect.mapError((cause) => new ActionFailed({ reason: cause.message }))),
     popOut: () => {
       const returned: Effect.Effect<
         void,
@@ -1639,12 +1716,17 @@ const main = Effect.gen(function* () {
     },
     popIn: () => Effect.sync(() => popped?.window.close()),
     conversationChanges: () =>
-      Stream.unwrap(withChat((opened) => Effect.succeed(opened.changed), Stream.empty)),
+      Stream.merge(
+        Stream.unwrap(withChat((opened) => Effect.succeed(opened.changed), Stream.empty)).pipe(
+          Stream.as(""),
+        ),
+        Stream.fromPubSub(projectChanged),
+      ),
     desktopTurns: () =>
       Stream.unwrap(withChat((opened) => Effect.succeed(opened.desktopTurns), Stream.empty)),
     settings: () => desktop.changes,
-    chatChoices: () =>
-      Stream.unwrap(withChat((opened) => Effect.succeed(opened.choices), Stream.empty)),
+    chatChoices: ({ scope: asked }) =>
+      Stream.unwrap(withChat((opened) => Effect.succeed(opened.choices), Stream.empty, asked)),
     drawn: () => SubscriptionRef.changes(drawn).pipe(Stream.filter((now) => now !== null)),
     setSettings: saveSettings,
     recordMark: timed,
@@ -1675,11 +1757,11 @@ const main = Effect.gen(function* () {
 
 // WARNING: a Mac sends Cmd+C, Cmd+V, Cmd+Q and the rest through its menu bar, which is empty until set.
 if (process.platform === "darwin") {
-  Electrobun.ApplicationMenu.setApplicationMenu(applicationMenu(process.platform));
+  NativeShell.ApplicationMenu.setApplicationMenu(applicationMenu(process.platform));
 }
 
 // WARNING: quitting may end the process before any scope closes, and an SSH master would outlive it.
-Electrobun.events.on("before-quit", endChildren);
+NativeShell.events.on("before-quit", endChildren);
 process.on("exit", endChildren);
 
 BunRuntime.runMain(main);

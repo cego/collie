@@ -58,16 +58,16 @@ and `collie host restart` restarts the host.
 
 ## The workflows
 
-| Workflow       | What it does                                                                                                                                              |
-| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `plan`         | Interviews you about the goal, writes `SPEC.md` and tickets into the run directory, then offers: implement now, second opinion, offload to Linear, refine |
-| `implement`    | Builds from a plan, a Linear issue, or a description on a branch of its own, has the change reviewed, fixes the findings, then opens the merge request    |
-| `review`       | Reviews a merge request, a branch diff, or the working tree, writes one review, and offers to post it                                                     |
-| `architecture` | Runs the architect over the project, reports into the run directory, then offers: implement now or stop                                                   |
-| `investigate`  | Runs one investigator on the Machine that can observe the problem, reports findings to the requesting agent, then closes                                  |
-| `renovate`     | Merges the month's Renovate merge requests on one repository, tags a release, and checks the repository off the team's Renovate issue                     |
-| `general`      | One agent does one ad-hoc task where you started it, with no branch or merge request, and the run ends with its summary                                   |
-| `heal`         | Started by the host, not you, for a park its own recovery could not clear: gets the Run moving through its own agents before it needs you                 |
+| Workflow       | What it does                                                                                                                                           |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `plan`         | Reads the goal and the repository, writes `SPEC.md` and tickets into the run directory, then offers: implement now, offload to Linear, refine          |
+| `implement`    | Builds from a plan, a Linear issue, or a description on a branch of its own, has the change reviewed, fixes the findings, then opens the merge request |
+| `review`       | Reviews a merge request, a branch diff, or the working tree, writes one review, and offers to post it                                                  |
+| `architecture` | Runs the architect over the project, reports into the run directory, then offers: implement now or stop                                                |
+| `investigate`  | Runs one investigator on the Machine that can observe the problem, reports findings to the requesting agent, then closes                               |
+| `renovate`     | Merges the month's Renovate merge requests on one repository, tags a release, and checks the repository off the team's Renovate issue                  |
+| `general`      | One agent does one ad-hoc task where you started it, with no branch or merge request, and the run ends with its summary                                |
+| `heal`         | Started by the host, not you, for a park its own recovery could not clear: gets the Run moving through its own agents before it needs you              |
 
 The bundled workflows are a shared starting point, not a restriction. `collie workflow
 fork <id>` writes a module of your own that imports what it keeps and replaces what it

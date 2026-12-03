@@ -77,6 +77,7 @@ export const ArtefactRegistered = Schema.Struct({
   retained: Schema.Struct({ revision: Schema.Int, digest: Schema.String, size: Schema.Int }),
 });
 
+export const SLOTS_PER_MS = 2 ** 20;
 export const ArtefactKey = Schema.Struct({
   detectedAt: Schema.String,
   run: Schema.String,
@@ -91,6 +92,7 @@ export const ArtefactSearch = Schema.Struct({
   unseen: Schema.optional(Schema.Boolean),
   after: Schema.optional(ArtefactKey),
   limit: Schema.optional(Schema.Int),
+  written: Schema.optional(Schema.Boolean),
 });
 export type ArtefactSearch = typeof ArtefactSearch.Type;
 export const ArtefactMatches = Schema.Struct({

@@ -4,7 +4,7 @@ import { http, HttpResponse } from "msw";
 import { setupServer } from "msw/node";
 import * as Str from "effect/String";
 import { Effect, FileSystem, Schema } from "effect";
-import { electrobunUpdater } from "../desktop/src/bun/electrobun-updater";
+import { bundleUpdater } from "../desktop/src/bun/bundle-updater";
 import { restartToUpdate, updatesOf } from "../desktop/src/bun/updates";
 import { runEffect } from "./support/effect";
 
@@ -113,7 +113,7 @@ const releasedAt = (baseUrl: string) =>
   });
 
 const checked = Effect.gen(function* () {
-  const port = yield* electrobunUpdater(standIn.Updater);
+  const port = yield* bundleUpdater(standIn.Updater);
   const updates = yield* updatesOf(port, "0.130.0", KEY);
   const news = yield* updates.check;
   return { port, news };
