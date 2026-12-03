@@ -374,6 +374,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
             interpretation: input.interpretation,
             actions: input.actions,
             request: requestId,
+            escalate: input.escalate,
           }).pipe(Effect.map((result) => (result.ok ? result.human : result.error.message)));
           return `Request: ${requestId}\n${done}`;
         }),

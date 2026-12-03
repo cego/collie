@@ -29,8 +29,8 @@ import { latest, readDispositions, refRuns } from "./disposition";
 import { readSeen, seenSince } from "./seen";
 import { runTitle } from "./naming";
 import { changeKey, planIssuesIn, planReposOf } from "./plan";
-import { everyProposal, pendingFor } from "./proposals";
-import type { ProposalLine } from "./proposals";
+import { escalationsFor, everyProposal, pendingFor } from "./proposals";
+import type { ProposalLine, ProposalRecord } from "./proposals";
 import { registeredForRuns } from "./registry";
 import type { AgentEntry } from "./registry";
 import { listRuns, newestFirst, settled as ended } from "./runs";
@@ -737,21 +737,27 @@ const queuedNames = (task: TaskRecord) => {
 };
 
 // WARNING: a queued Task has no Run, so nothing of a live card is invented for it.
-const queuedView = (task: TaskRecord, now: number, context: number) => {
+const queuedView = (
+  task: TaskRecord,
+  now: number,
+  context: number,
+  escalated: ProposalRecord | undefined,
+) => {
   const created = epochMs(task.created_at);
   const { project, name } = queuedNames(task);
+  const decision = escalated === undefined ? null : asProposal(escalated);
   const view: TaskView = {
     id: task.id,
     name,
     project,
-    state: "quiet",
+    state: decision === null ? "quiet" : "blocked",
     steps: [],
-    sentence: task.instruction ?? task.label,
+    sentence: decision === null ? (task.instruction ?? task.label) : decisionSentence(decision),
     age: agoShort(Number.isNaN(created) ? 0 : created, now),
     drift: null,
     held: null,
     heldBy: null,
-    decision: null,
+    decision,
     agents: [],
     children: [],
     mr: null,
@@ -2007,7 +2013,9 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           ),
         );
         const waitsOf = (run: RunFacts) => waits.get(run.id)!;
-        const proposed = Arr.flatMap(everyRun, (run) => waitsOf(run).proposals)[0];
+        const proposed =
+          escalationsFor(proposals, id, now)[0] ??
+          Arr.flatMap(everyRun, (run) => waitsOf(run).proposals)[0];
         const questions = Arr.flatMap(everyRun, (run) => waitsOf(run).questions);
         const decision: Decision | null = proposed ? asProposal(proposed) : (questions[0] ?? null);
 
@@ -2684,7 +2692,10 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             [...tasks.values()],
             (task) => isQueued(task) && !groups.has(task.id) && !standing(task.id),
           ),
-          (task) => Effect.map(contextMark(task.id), (context) => queuedView(task, now, context)),
+          (task) =>
+            Effect.map(contextMark(task.id), (context) =>
+              queuedView(task, now, context, escalationsFor(proposals, task.id, now)[0]),
+            ),
         )
       : []),
     ...Arr.filter([...views, ...standingViews], (view) => view !== null),

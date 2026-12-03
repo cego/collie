@@ -304,7 +304,6 @@ import {
 import {
   actorName,
   answeredBy,
-  decline,
   journalOf,
   LineSchema as ProposalLineSchema,
   PROPOSALS,
@@ -316,7 +315,7 @@ import {
   voiceOf,
 } from "./proposals";
 import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
-import { carryOut, carryOutAsked, followUpField, startIn } from "./run-actions";
+import { carryOut, carryOutAsked, declineEscalation, followUpField, startIn } from "./run-actions";
 import { projectsRoot } from "./projects";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
@@ -3922,7 +3921,7 @@ export const frontDoorHandlers = (
         decline: ({ proposal, hash, request }, { client }) =>
           answeredOnce(proposal, hash, request, "declined", (file, lines) =>
             lines === null
-              ? decline(file, proposal, { ...whoOf(client), requestId: request }).pipe(
+              ? declineEscalation(file, proposal, { ...whoOf(client), requestId: request }).pipe(
                   Effect.flatMap((done) =>
                     done.refused === null
                       ? Effect.succeed({ proposal })
@@ -3935,7 +3934,7 @@ export const frontDoorHandlers = (
           ),
         propose: ({ herd, request: requestId, ...given }, { client }) => {
           const scrubbed = scrubJson(given);
-          const { interpretation, actions } = scrubbed.value;
+          const { interpretation, actions, escalate } = scrubbed.value;
           const removed = scrubbed.removed;
           return Effect.gen(function* () {
             const asker = askerEnv(client);
@@ -3957,11 +3956,14 @@ export const frontDoorHandlers = (
                 operation: "propose",
                 request: requestId,
                 ...whoOf(client),
-                asked: { interpretation, actions },
+                asked:
+                  escalate === undefined
+                    ? { interpretation, actions }
+                    : { interpretation, actions, escalate },
                 result: SteerOutcome,
               },
               // WARNING: A refusal is not kept against its request, so it can be asked again corrected.
-              request(asker, key, { interpretation, actions: decoded.value, actor }).pipe(
+              request(asker, key, { interpretation, actions: decoded.value, actor, escalate }).pipe(
                 Effect.flatMap((result) =>
                   !result.ok && REJECTED.includes(result.error.code)
                     ? Effect.fail(new SteerUnanswered({ outcome: outcomeOf(result) }))

@@ -1631,6 +1631,8 @@ export const FrontDoorRpcs = RpcGroup.make(
       interpretation: Schema.String,
       actions: Schema.Array(Schema.Json),
       request: Schema.String,
+      // WARNING: names the Task a destructive choice is about; its actions wait for the operator's confirm.
+      escalate: Schema.optionalKey(Schema.String),
     },
     success: SteerOutcome,
   }),
@@ -2807,7 +2809,7 @@ export function shippingLabel(view: Pick<TaskView, "shipping" | "offer">) {
 
 export function sectionOf(view: Pick<TaskView, "state" | "landed" | "shipping" | "queued">) {
   if (view.queued === true) {
-    return "queued";
+    return view.state === "blocked" ? "needs-you" : "queued";
   }
   if (view.state === "blocked") {
     return view.shipping == null ? "needs-you" : "ready-to-ship";
