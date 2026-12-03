@@ -27,6 +27,8 @@ import { taskContextLayer } from "./task-context";
 import type { TaskContext } from "./task-context";
 import { projectsLayer } from "./project";
 import type { Projects } from "./project";
+import { commitmentsLayer } from "./commitments";
+import type { Commitments } from "./commitments";
 import { artefactsLayer } from "./artefacts";
 import type { Artefacts } from "./artefacts";
 import { runRecordsLayer } from "./run-records";
@@ -40,6 +42,7 @@ export type Records =
   | Tasks
   | TaskContext
   | Projects
+  | Commitments
   | Artefacts
   | RunRecords
   | CardRows
@@ -58,6 +61,7 @@ export const recordsLayer = Layer.fresh(
     tasksLayer,
     taskContextLayer,
     projectsLayer,
+    commitmentsLayer,
     artefactsLayer,
     runRecordsLayer,
     cardRowsLayer,

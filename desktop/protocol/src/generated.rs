@@ -183,6 +183,8 @@ pub struct Task {
     pub membership_seq: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following: Option<bool>,
+    #[serde(rename = "contextSeq", default, skip_serializing_if = "Option::is_none")]
+    pub context_seq: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1335,7 +1337,7 @@ pub struct SayPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attachments: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ProjectId>,
+    pub scope: Option<Scope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1344,6 +1346,20 @@ pub struct About {
     pub task: String,
     pub run: String,
     pub name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Scope {
+    pub installation: String,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ScopeKind>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ScopeKind {
+    #[serde(rename = "task")]
+    Task,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2852,6 +2868,7 @@ pub enum ActPayloadAction {
     Start(Start),
     TaskFollow(TaskFollow),
     TaskUnfollow(TaskUnfollow),
+    TaskPost(TaskPost),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3186,6 +3203,20 @@ pub struct TaskUnfollow {
 pub enum TaskUnfollowTag {
     #[serde(rename = "TaskUnfollow")]
     TaskUnfollow,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskPost {
+    #[serde(rename = "_tag")]
+    pub tag: TaskPostTag,
+    pub task: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TaskPostTag {
+    #[serde(rename = "TaskPost")]
+    TaskPost,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4026,13 +4057,13 @@ pub struct AnswerPayload {
     pub tool_call_id: String,
     pub answers: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ProjectId>,
+    pub scope: Option<Scope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TranscriptPayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ProjectId>,
+    pub scope: Option<Scope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4155,7 +4186,7 @@ pub struct EarlierItem {
 pub struct ReopenPayload {
     pub conversation: Option<Conversation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ProjectId>,
+    pub scope: Option<Scope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4168,7 +4199,7 @@ pub struct Conversation {
 pub struct SaveDraftPayload {
     pub text: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub scope: Option<ProjectId>,
+    pub scope: Option<Scope>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4401,6 +4432,14 @@ pub enum Choice {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskContextPayload {
+    pub installation: String,
+    pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub before: Option<Option<i64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskContextSuccess {
     pub task: String,
     pub label: String,
@@ -4507,4 +4546,61 @@ pub struct PostSource {
     pub run: Option<String>,
     pub agent: Option<String>,
     pub revision: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRunsPayload {
+    pub installation: String,
+    pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub before: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRunsSuccess {
+    pub task: String,
+    pub runs: Vec<TaskRun>,
+    pub older: f64,
+    pub unreadable: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRun {
+    pub installation: String,
+    pub run: String,
+    pub workflow: String,
+    pub state: String,
+    pub created: String,
+    pub finished: Option<String>,
+    pub evidence: Vec<Artefact>,
+    pub unavailable: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinishedTasksPayload {
+    pub installation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub project: Option<Option<ProjectId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub before: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinishedTasksSuccess {
+    pub tasks: Vec<FinishedTask>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinishedTask {
+    pub installation: String,
+    pub task: String,
+    pub label: String,
+    #[serde(rename = "projectId")]
+    pub project_id: Option<ProjectId>,
+    #[serde(rename = "archivedAt")]
+    pub archived_at: f64,
+    pub run: Option<String>,
+    pub runs: f64,
+    pub workflow: Option<String>,
 }

@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Effect } from "effect";
+import { Effect, Option } from "effect";
 import { Command, Flag } from "effect/cli";
 import { hostProjects } from "../lifecycle";
 import { actAsked } from "../lifecycle";
@@ -7,6 +7,7 @@ import { isArchived, isStarred } from "../project";
 import type { ProjectRecord } from "../project";
 import { err } from "../operations";
 import { answering, cliDoor, mutating, requestIdFlag } from "./shared";
+import { callTool } from "../tools";
 const line = (project: ProjectRecord) =>
   `${project.id}\t${project.name}${isStarred(project) ? "\tstarred" : ""}${
     isArchived(project) ? "\tarchived" : ""
@@ -80,6 +81,34 @@ const change = (
         }),
       ),
   ).pipe(Command.withDescription(`${title} a Project`));
+const optional = (name: string, description: string) =>
+  Flag.String(name).pipe(Flag.withDescription(description), Flag.optional);
+const handover = Command.make(
+  "handover",
+  {
+    project: Flag.String("project").pipe(Flag.withDescription("The Project's id")),
+    about: optional("about", "A question: the commitments most relevant to it come first"),
+    task: optional("task", "Only this Task's commitments"),
+    source: optional("source", "Only the commitments from this source"),
+    closed: Flag.Boolean("closed").pipe(
+      Flag.withDescription("Also the fulfilled and cancelled ones, with their outcome"),
+      Flag.withDefault(false),
+    ),
+  },
+  (asked) =>
+    answering((env) =>
+      Effect.map(
+        callTool(env, "collie_handover", {
+          project: asked.project,
+          ...Option.match(asked.about, { onNone: () => ({}), onSome: (about) => ({ about }) }),
+          ...Option.match(asked.task, { onNone: () => ({}), onSome: (task) => ({ task }) }),
+          ...Option.match(asked.source, { onNone: () => ({}), onSome: (source) => ({ source }) }),
+          closed: asked.closed,
+        }),
+        (text) => ({ ok: true as const, data: { handover: text }, human: text }),
+      ),
+    ),
+).pipe(Command.withDescription("A Project's handover: the commitments its Manager keeps open"));
 export const project = Command.make("project").pipe(
   Command.withDescription("The Projects this Machine owns"),
   Command.withSubcommands([
@@ -89,5 +118,6 @@ export const project = Command.make("project").pipe(
     change("unstar", "project_unstar", "unstar", "Unstar"),
     change("archive", "project_archive", "archive", "Archive"),
     change("restore", "project_restore", "restore", "Restore"),
+    handover,
   ]),
 );

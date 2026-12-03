@@ -9,13 +9,15 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Option from "effect/Option";
 import type { PlatformServices } from "./platform";
-import { Clock, Effect, Result, Schema, flow as Schemaflow } from "effect";
+import { Clock, Effect, FileSystem, Result, Schema, flow as Schemaflow } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import type { ChildProcessSpawner } from "effect/process";
 import type * as Tool from "effect/ai/Tool";
 import type { PluginEnv } from "./env";
 import { choiceLines, newRequestId, runFacts } from "./operations";
 import { recordsReadLayer } from "./records";
+import { commitmentsOf, handoverText } from "./commitments";
+import { TaskContext } from "./task-context";
 import { projectsRoot } from "./projects";
 import type { Action } from "./actions";
 import type { Launched } from "./launches";
@@ -312,6 +314,38 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
           said(receiptFacts(env, run.id)),
         ),
       ),
+    collie_handover: ({ project, ...asked }) =>
+      answer(
+        project === undefined
+          ? Effect.succeed(
+              refused("collie_handover", "it needs the Project", TAKES.collie_handover),
+            )
+          : said(
+              Effect.gen(function* () {
+                const now = yield* Clock.currentTimeMillis;
+                // WARNING: no host database yet is no commitment yet; opening one read-only would fail.
+                if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
+                  return handoverText([], { ...asked, now });
+                }
+                const read = Effect.gen(function* () {
+                  const all = yield* commitmentsOf(project);
+                  const tasks = new Set(
+                    Arr.flatMap(all, (one) =>
+                      one.closed === null && one.task !== null ? [one.task] : [],
+                    ),
+                  );
+                  const posts = yield* Effect.forEach([...tasks], (task) =>
+                    TaskContext.use((context) => context.posts(task, 50, null)),
+                  );
+                  return { all, posts: Arr.flatten(posts) };
+                });
+                const { all, posts } = yield* read.pipe(
+                  Effect.provide(recordsReadLayer(env.stateDir)),
+                );
+                return handoverText(all, { ...asked, now, posts });
+              }),
+            ),
+      ),
     collie_report: (input) => answer(reportFacts(env, input.since ?? null)),
     collie_news: () => answer(newsFacts(env)),
     collie_definitions: (input) => answer(definitionFacts(env, input)),
@@ -340,6 +374,7 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
             interpretation: input.interpretation,
             actions: input.actions,
             request: requestId,
+            escalate: input.escalate,
           }).pipe(Effect.map((result) => (result.ok ? result.human : result.error.message)));
           return `Request: ${requestId}\n${done}`;
         }),
@@ -477,6 +512,9 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "task_decision",
     "task_challenge",
     "task_resolve",
+    "commitment_open",
+    "commitment_check",
+    "commitment_close",
   ]);
   const wrong = Arr.filter(actions, (action) => !asked.has(action.kind));
   if (wrong.length > 0) {
