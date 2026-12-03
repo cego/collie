@@ -1,7 +1,8 @@
 import { Herdr } from "../src/herdr";
 import * as Order from "effect/Order";
 import { recordsAt } from "./support/records";
-import { MR_STATES_FILE, MergeRequests } from "../src/merge-requests";
+import { MERGE_REQUESTS, MR_STATES_FILE, MergeRequests } from "../src/merge-requests";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Option from "effect/Option";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
@@ -1117,6 +1118,33 @@ test("a stored answer with no read time settles nothing until the watch has aske
       const [after] = yield* board({ now });
       expect(after!.mrState).toBe("open");
       expect(after!.landed).toBe(false);
+    }),
+  ));
+
+test("repeated forge refusals record the last attempt without moving the board again", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { stateDir } = yield* seeded();
+      yield* Effect.gen(function* () {
+        const requests = yield* MergeRequests;
+        const reactivity = yield* Reactivity.Reactivity;
+        let moves = 0;
+        yield* Effect.acquireRelease(
+          Effect.sync(() => reactivity.registerUnsafe([MERGE_REQUESTS], () => void moves++)),
+          (remove) => Effect.sync(remove),
+        );
+        const id = `${GITLAB}!65`;
+        const at = "2026-09-17T10:00:00.000Z";
+        const first = "2026-09-17T10:01:00.000Z";
+        const second = "2026-09-17T10:02:00.000Z";
+        const read = { state: "open", checks: { state: "unknown" }, read: at } as const;
+        yield* requests.merge(new Map([[id, { ...read, asked: at }]]));
+        yield* requests.merge(new Map([[id, { ...read, asked: first }]]));
+        expect(moves).toBe(2);
+        yield* requests.merge(new Map([[id, { ...read, asked: second }]]));
+        expect((yield* requests.entries).get(id)?.asked).toBe(second);
+        expect(moves).toBe(2);
+      }).pipe(Effect.provide(recordsAt(stateDir)));
     }),
   ));
 

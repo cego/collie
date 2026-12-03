@@ -3,7 +3,8 @@ import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { checkModule, createEntry, describeModule, forkEntry } from "../src/authoring";
 import { discover, searchPath } from "../src/discovery";
 import type { EntryLayer } from "../src/discovery";
@@ -21,6 +22,7 @@ import {
 import { runEffect } from "./support/effect";
 import { exec } from "./support/command";
 import { stopHost } from "./support/host";
+import { offlineToolchain } from "./support/packages";
 import { collie, proves as provesWith } from "./support/world";
 
 const fixtures = new URL("./fixtures/workflows/", import.meta.url).pathname;
@@ -30,7 +32,9 @@ test("provisioning inherits the author's environment and removes the installer's
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-authoring-env-" });
+      yield* offlineToolchain(dir, TOOLCHAIN);
       const pkg = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.JsonObject))({
+        name: "collie-workflows",
         scripts: { postinstall: `${process.execPath} record.ts` },
       }).pipe(Effect.orDie);
       yield* fs.writeFileString(`${dir}/package.json`, pkg);
@@ -59,6 +63,39 @@ await Bun.write(process.env.TMPDIR + "/installer-temporary-file", "temporary");
       expect(recorded.tmp).not.toBeNull();
       expect(yield* fs.exists(`${recorded.tmp}/installer-temporary-file`)).toBe(false);
     }).pipe(Effect.scoped),
+  ));
+
+test("a registry that never answers leaves the toolchain unavailable within one install deadline", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-authoring-stalled-" });
+      const reached = yield* Deferred.make<void>();
+      const registry = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.listen({
+            hostname: "127.0.0.1",
+            port: 0,
+            socket: {
+              open: () => void Deferred.doneUnsafe(reached, Effect.void),
+              data: () => undefined,
+            },
+          }),
+        ),
+        (server) => Effect.sync(() => server.stop(true)),
+      );
+      yield* fs.writeFileString(
+        `${dir}/bunfig.toml`,
+        `[install]\nregistry = "http://127.0.0.1:${registry.port}/"\n`,
+      );
+      const provisioning = yield* Effect.forkChild(provisionToolchain(dir).pipe(Effect.result));
+      yield* Deferred.await(reached);
+      yield* TestClock.adjust("15 seconds");
+      const provisioned = yield* TestClock.withLive(
+        Fiber.join(provisioning).pipe(Effect.timeoutOption("5 seconds")),
+      );
+      expect(provisioned).toMatchObject({ _tag: "Some", value: { _tag: "Failure" } });
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   ));
 
 test("an install that omits the compiler or keeps an older Effect is an unavailable toolchain", () =>

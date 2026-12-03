@@ -146,6 +146,7 @@ export const register = (share: number) => {
       "collie_receipts",
       "collie_report",
       "collie_run",
+      "collie_task_changes",
       "collie_workspaces",
     ]);
     for (const tool of TOOLS) {
@@ -185,6 +186,7 @@ export const register = (share: number) => {
       "collie_receipts",
       "collie_report",
       "collie_run",
+      "collie_task_changes",
       "collie_workspaces",
     ]);
     for (const tool of Rec.values(CollieTools.tools)) {

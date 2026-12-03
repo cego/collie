@@ -3,7 +3,7 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { beforeAll, describe, expect, test } from "bun:test";
 import { Effect, Schema } from "effect";
-import { exec } from "./support/command";
+import { exec, toolchainEnv } from "./support/command";
 import { runEffect } from "./support/effect";
 import { stringifyJson, parseJson } from "../src/json";
 
@@ -25,7 +25,7 @@ describe.skipIf(cargo === null)("the shell's services", () => {
         Effect.gen(function* () {
           const built = yield* exec(
             [cargo!, "build", "--quiet", "-p", "collie-desktop-protocol", "--bin", "notices"],
-            { cwd: WORKSPACE },
+            { cwd: WORKSPACE, env: toolchainEnv() },
           );
           if (built.exitCode !== 0) {
             throw new Error(`cargo could not build the notices binary: ${built.stderr}`);

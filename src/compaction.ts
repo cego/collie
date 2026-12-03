@@ -4,19 +4,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import type { PlatformError } from "effect";
-import {
-  Clock,
-  Cause,
-  Data,
-  Duration,
-  Effect,
-  FileSystem,
-  Path,
-  Result,
-  Schedule,
-  Schema,
-  flow,
-} from "effect";
+import { Clock, Cause, Data, Effect, FileSystem, Path, Result, Schema, flow } from "effect";
 import type { PlatformServices } from "./platform";
 import type { Channel } from "./dispatcher";
 import type { Herdr, HerdrError, Submission } from "./herdr";
@@ -35,6 +23,7 @@ import {
   stillRunning,
   terminate,
 } from "./processes";
+import { untilHarness } from "./syncers/harness";
 
 // WARNING: fixed; a shorter wait sends the next work into a context nobody has established.
 export const COMPACTION_WAIT_MS = 5 * 60 * 1000;
@@ -654,16 +643,17 @@ export const awaitReady = Effect.fn("Compaction.awaitReady")(function* (
   }
   const deadline = (yield* Clock.currentTimeMillis) + budgetMs;
   let why = "";
-  const up = yield* ready(record).pipe(
-    Effect.tap(() => Effect.sync(() => (why = ""))),
-    Effect.catch((cause) => {
-      why = reason(cause);
-      return Effect.succeed(false);
-    }),
-    Effect.repeat({
-      until: (up) => up,
-      schedule: Schedule.spaced(deps.pollMs).pipe(Schedule.while(({ now }) => now < deadline)),
-    }),
+  const up = yield* untilHarness(
+    ready(record).pipe(
+      Effect.tap(() => Effect.sync(() => (why = ""))),
+      Effect.catch((cause) => {
+        why = reason(cause);
+        return Effect.succeed(false);
+      }),
+    ),
+    (up) => up,
+    deps.pollMs,
+    deadline,
   );
   if (up) {
     return null;
@@ -962,16 +952,11 @@ const settle = Effect.fn("Compaction.settle")(function* (
   attempt: Schema.Schema.Type<typeof AttemptSchema>,
   step: string,
 ) {
-  const done = yield* resolved(deps, ctx, record, attempt).pipe(
-    Effect.repeat({
-      until: (done) => done !== null,
-      schedule: Schedule.spaced(deps.pollMs).pipe(
-        Schedule.while(({ now }) => now < attempt.deadline),
-        Schedule.modifyDelay(({ duration, now }) =>
-          Effect.succeed(Duration.min(duration, Duration.millis(attempt.deadline - now))),
-        ),
-      ),
-    }),
+  const done = yield* untilHarness(
+    resolved(deps, ctx, record, attempt),
+    (done) => done !== null,
+    deps.pollMs,
+    attempt.deadline,
   );
   if (done !== null) {
     return done;

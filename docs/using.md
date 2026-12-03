@@ -2099,8 +2099,13 @@ Workflow, Run, Machine and agent it comes from, answered in place as the questio
 answers it; the agents it can reach, each opening its own pane on **Terminal**; its Runs,
 newest first, each with its Workflow, state and Machine, older ones a press away; its
 **Evidence**, every artefact its Runs hold, each named with its kind, revision, Run and
-Machine and opening on that Run's **Artefacts** with it chosen; and its Activity, each entry
-linking the Run it came from. When a Run's evidence or the Task's Runs cannot be read, its
+Machine and opening on that Run's **Artefacts** with it chosen; its **Changes**, each merge
+request once by its repository and number, with every Run that opened or targeted it, each
+opening on that Run's **MR**, and a bare number whose repository is not recorded left on its
+own Run; its **Reviews**, every reviewer's report and the synthesis apart, each with its
+verdict, findings, the revision it recorded (never the merge request's current head) and its
+merge request, opening that Run's **Review**; and its Activity, each entry linking the Run it
+came from. When a Run's evidence, the Task's Runs or its changes cannot be read, its
 **Retry** reads that source again and nothing else. **Back** returns to the record before,
 with the tab, the artefact and the control you left it from. An answer goes to the Run and
 decision it was given on, and one another actor gave first stays on its question saying
@@ -2261,7 +2266,8 @@ do. Every action is recorded on its Machine as `chat`, under the conversation
 tools except `collie_definitions` and `collie_installation`, and holds one Run at a time,
 because those read a Machine's own files, which no host operation hands over. What a Run
 is waiting on, who answered what, its merge request, plan and the messages sent to its
-agents (`collie_run`, `collie_receipts`), and where work can start (`collie_workspaces`),
+agents (`collie_run`, `collie_receipts`), a Task's merge requests and reviews
+(`collie_task_changes`), and where work can start (`collie_workspaces`),
 are answered by the Machine's own host exactly as its Home's chat would answer them, headed
 with the Machine's name. A Machine whose Collie is too old to answer is named with "upgrade
 Collie on <machine>", and the others still answer.

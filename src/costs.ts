@@ -2,7 +2,7 @@
 import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import type { Statement } from "bun:sqlite";
-import { Clock, Config, Duration, Effect, Option } from "effect";
+import { Clock, Config, Duration, Effect, Layer, Option } from "effect";
 import * as Arr from "effect/Array";
 import { stringifyJson } from "./json";
 
@@ -16,6 +16,7 @@ export interface Build {
   readonly ended?: number;
 }
 const builds: Array<Build> = [];
+let planted: Database | undefined;
 const building = new Set<Build>();
 
 const add = (at: number, n: number) => {
@@ -86,24 +87,27 @@ const instrument = () => {
 
 const { setTimeout: uncountedTimeout, clearTimeout: uncountedClear } = globalThis;
 
+const unclockedOf = (clock: Clock.Clock) => {
+  const unclocked: Clock.Clock = Object.assign(Object.create(clock), {
+    sleep: (duration: Duration.Duration) =>
+      Effect.callback<void>((resume) => {
+        const handle = uncountedTimeout(() => resume(Effect.void), Duration.toMillis(duration));
+        return Effect.sync(() => uncountedClear(handle));
+      }),
+  });
+  return unclocked;
+};
+
 export const syncer = <A, E, R>(work: Effect.Effect<A, E, R>) =>
   Effect.suspend(() =>
     counts === undefined
       ? work
-      : Clock.clockWith((clock) => {
-          const unclocked: Clock.Clock = Object.assign(Object.create(clock), {
-            sleep: (duration: Duration.Duration) =>
-              Effect.callback<void>((resume) => {
-                const handle = uncountedTimeout(
-                  () => resume(Effect.void),
-                  Duration.toMillis(duration),
-                );
-                return Effect.sync(() => uncountedClear(handle));
-              }),
-          });
-          return Effect.provideService(work, Clock.Clock, unclocked);
-        }),
+      : Clock.clockWith((clock) => Effect.provideService(work, Clock.Clock, unclockedOf(clock))),
   );
+
+export const syncerClock = Layer.effect(Clock.Clock)(
+  Clock.clockWith((clock) => Effect.succeed(counts === undefined ? clock : unclockedOf(clock))),
+);
 
 const mapped = (path: string) => {
   const bytes = Bun.mmap(path);
@@ -158,6 +162,7 @@ export const timedBuild = <A, E, R>(build: Effect.Effect<A, E, R>) =>
     if (counts === undefined) {
       return build;
     }
+    planted?.query("SELECT * FROM collie_runs").all();
     const started: Build = { began: monotonicMs() };
     building.add(started);
     return build.pipe(
@@ -176,6 +181,12 @@ export const countCosts = Effect.gen(function* () {
     return;
   }
   keepCosts(`${file}.counts`);
+  // WARNING: the History-size gate's own proof: a read of every Run on each board build, which it must fail.
+  if (yield* Config.Boolean("COLLIE_COSTS_PLANT_HISTORY").pipe(Config.withDefault(false))) {
+    planted = new Database(`${yield* Config.String("COLLIE_STATE_DIR")}/host.db`, {
+      readonly: true,
+    });
+  }
   yield* Effect.sync(() =>
     process.on("SIGUSR2", () => {
       writeFileSync(

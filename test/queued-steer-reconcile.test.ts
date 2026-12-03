@@ -100,16 +100,18 @@ const sendsTo = (agent: string, after: number) =>
       ).length,
   );
 
-const tendQueue = Effect.flatMap(Agents, (agents) =>
-  agents.tendQuestions(
-    () => ({
-      ask: () => Effect.void,
-      asked: Effect.succeed([]),
-      close: () => Effect.void,
-    }),
-    () => Effect.succeed(new Map()),
-  ),
-);
+const tendQueue = (live: ReadonlyArray<string>) =>
+  Effect.flatMap(Agents, (agents) =>
+    agents.tendQuestions(
+      live,
+      () => ({
+        ask: () => Effect.void,
+        asked: Effect.succeed([]),
+        close: () => Effect.void,
+      }),
+      () => Effect.succeed(new Map()),
+    ),
+  );
 
 const noCodex = Effect.gen(function* () {
   const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/codex-bin`), (made) =>
@@ -241,7 +243,7 @@ const queuedRace = (as: "sent" | "not-sent", busy = false) => {
           const { before, replacement } = yield* at.replaced;
 
           discovering.arm();
-          const draining = yield* Effect.forkChild(tendQueue);
+          const draining = yield* Effect.forkChild(tendQueue([at.runId]));
           yield* Deferred.await(discovering.reached);
           yield* at.settle(as);
           if (busy) {
@@ -250,7 +252,7 @@ const queuedRace = (as: "sent" | "not-sent", busy = false) => {
           yield* Deferred.succeed(discovering.go, undefined);
           yield* Fiber.join(draining);
           const first = yield* readQueue(launchDir(host.dir(), at.runId)).pipe(Effect.orDie);
-          yield* tendQueue;
+          yield* tendQueue([at.runId]);
 
           const result = (yield* readQueue(launchDir(host.dir(), at.runId)).pipe(Effect.orDie))[0]
             ?.result;
@@ -361,11 +363,11 @@ test("a queued steer whose original delivery is unknown stays pending, and is se
           yield* at.lost;
           const { before } = yield* at.replaced;
           const queue = readQueue(launchDir(host.dir(), at.runId)).pipe(Effect.orDie);
-          yield* tendQueue;
+          yield* tendQueue([at.runId]);
           const waiting = (yield* queue)[0]?.result ?? null;
           yield* at.settle("not-sent");
-          yield* tendQueue;
-          yield* tendQueue;
+          yield* tendQueue([at.runId]);
+          yield* tendQueue([at.runId]);
           return {
             sends: yield* sendsTo(at.original.name, before),
             waiting,
@@ -376,6 +378,40 @@ test("a queued steer whose original delivery is unknown stays pending, and is se
       expect(waiting).toBeNull();
       expect(sends).toBe(1);
       expect(result).toMatchObject({ delivered: true, observed: true });
+    }),
+  );
+});
+
+test("a queued steer is left while its Run is not Live, and sent once it is", () => {
+  const host = codexHost();
+  return host.runEffect(
+    Effect.gen(function* () {
+      const forge = yield* host.gitlab(NO_FORGE);
+      yield* noCodex;
+      yield* rig.queueOutputs([{ verdict: "built" }]);
+      const { whileHistory, once } = yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const request = "live-only";
+          const at = yield* scene(host, request);
+          yield* at.core.report(at.original.name, "working");
+          yield* (yield* Agents).steer({
+            runId: at.runId,
+            request,
+            agent: at.original.name,
+            text: "keep the picker",
+            mode: "now",
+          });
+          const before = (yield* logLines).length;
+          yield* at.core.report(at.original.name, "idle");
+          yield* tendQueue([]);
+          const whileHistory = yield* sendsTo(at.original.name, before);
+          yield* tendQueue([at.runId]);
+          return { whileHistory, once: yield* sendsTo(at.original.name, before) };
+        }),
+      );
+      expect(whileHistory).toBe(0);
+      expect(once).toBe(1);
     }),
   );
 });
@@ -408,7 +444,7 @@ const acknowledgedBesideUnknown = (queued: boolean) => {
           yield* at.seed(queued ? "unknown" : "acknowledged", queued ? replacement : undefined);
           yield* at.seed(queued ? "acknowledged" : "unknown", queued ? undefined : replacement);
           const told = queued
-            ? (yield* tendQueue,
+            ? (yield* tendQueue([at.runId]),
               (yield* readQueue(launchDir(host.dir(), at.runId)).pipe(Effect.orDie))[0]?.result)
             : yield* steer;
           return {
@@ -459,11 +495,11 @@ test("a queued steer whose first send core could not observe stays pending, and 
           yield* at.core.report(at.original.name, "idle");
           herdr.unobserveNext();
           const queue = readQueue(launchDir(host.dir(), at.runId)).pipe(Effect.orDie);
-          yield* tendQueue;
+          yield* tendQueue([at.runId]);
           const waiting = (yield* queue)[0]?.result ?? null;
           yield* at.settle("not-sent");
-          yield* tendQueue;
-          yield* tendQueue;
+          yield* tendQueue([at.runId]);
+          yield* tendQueue([at.runId]);
           return {
             sends: yield* sendsTo(at.original.name, before),
             waiting,

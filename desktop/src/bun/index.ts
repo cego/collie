@@ -66,7 +66,7 @@ import { setUp, setupInventory, setupOffer, thisComputer } from "./standing-setu
 import { openFlockChat, refusal, untilStarted } from "./chat";
 import type { FlockConversation } from "./chat";
 import { openDrafts } from "./drafts";
-import { taskFocus } from "./task-chat";
+import { taskFocus, taskWorkdir } from "./task-chat";
 import { scopeKey } from "../shared/chat-view";
 import type { ChatScope } from "../shared/chat-view";
 import { claudeCode, claudeModels } from "./claude";
@@ -132,6 +132,7 @@ import {
   workflowsIn,
   taskContextOn,
   taskRunsOn,
+  taskChangesOn,
   finishedTasksOn,
   endChildren,
   flockStream,
@@ -981,6 +982,11 @@ const main = Effect.gen(function* () {
                     Effect.flatMap((door) => taskContextOn(door, task)),
                   ),
                 ),
+                workdir: taskWorkdir((task) =>
+                  doorTo(doors, asked.installation).pipe(
+                    Effect.flatMap((door) => taskRunsOn(door, task, undefined)),
+                  ),
+                ),
               }),
               projectName: () =>
                 Option.getOrUndefined(
@@ -1428,6 +1434,8 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskContextOn(door, task, before))),
     taskRuns: ({ installation, task, before }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskRunsOn(door, task, before))),
+    taskChanges: ({ installation, task }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
     finishedTasks: ({ installation, project, before }) =>
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) => finishedTasksOn(door, project, before)),

@@ -1,9 +1,11 @@
 // WARNING: Written out in full rather than cast, so a field a rule reads cannot silently disappear.
 import * as Arr from "effect/Array";
-import { Data, Effect, FileSystem, Layer, Option } from "effect";
+import { Data, Effect, FileSystem, Layer, Option, Stream } from "effect";
 import type { RunFacts } from "../../src/runs";
 import { readLaunches, runAgents } from "../../src/launches";
-import { recordsAt, recordsReadLayer } from "../../src/records";
+import { hostDatabase, recordsAt, recordsLayer, recordsReadLayer } from "../../src/records";
+import { storeLayer } from "../../src/store";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import type { Records } from "../../src/records";
 import { everyRegistered } from "../../src/registry";
 import { deliveriesOf, readLedger } from "../../src/steering";
@@ -109,18 +111,40 @@ export const launchedAt = (stateDir: string, run: string, operation: string) =>
   );
 
 // WARNING: Reads and writes must meet the host's records, not runEffect's empty ones.
+// WARNING: one per state directory, as one host holds one, so a write through any of these wakes a wait on another.
+const moves = new Map<string, Reactivity.Reactivity>();
+const movesIn = (dir: string) => {
+  const known = moves.get(dir);
+  if (known !== undefined) {
+    return known;
+  }
+  const made = Effect.runSync(Reactivity.make);
+  moves.set(dir, made);
+  return made;
+};
+
+export const sharedMoves = (dir: string) => Layer.succeed(Reactivity.Reactivity)(movesIn(dir));
+
 export const hostRunRecords: (stateDir: () => string) => RunRecordsApi = (stateDir) => {
+  const sharingMoves = (dir: string) =>
+    recordsLayer.pipe(
+      Layer.provideMerge(storeLayer(dir)),
+      Layer.provideMerge(Layer.orDie(hostDatabase(dir))),
+      Layer.provideMerge(sharedMoves(dir)),
+    );
   const at = <A, E, R>(use: (records: RunRecordsApi) => Effect.Effect<A, E, R>) =>
     FileSystem.FileSystem.pipe(
       Effect.flatMap((fs) => fs.makeDirectory(stateDir(), { recursive: true })),
       Effect.orDie,
       Effect.andThen(
         Effect.suspend(() =>
-          RunRecords.use(use).pipe(Effect.provide(Layer.orDie(recordsAt(stateDir())))),
+          RunRecords.use(use).pipe(Effect.provide(Layer.orDie(sharingMoves(stateDir())))),
         ),
       ),
       Effect.provide(platformLayer),
     );
+  const moved = (run: string) =>
+    Stream.unwrap(at((records) => Effect.succeed(records.runTold(run))));
   return {
     lines: (run, journal) => at((records) => records.lines(run, journal)),
     linesOf: (runs, journal) => at((records) => records.linesOf(runs, journal)),
@@ -141,6 +165,20 @@ export const hostRunRecords: (stateDir: () => string) => RunRecordsApi = (stateD
     controlsIn: (runs) => at((records) => records.controlsIn(runs)),
     setControl: (control, run, data, key) =>
       at((records) => records.setControl(control, run, data, key)),
+    untilControl: (run, controls) =>
+      moved(run).pipe(
+        Stream.mapEffect(() =>
+          at((records) =>
+            Effect.map(
+              Effect.forEach(controls, (control) => records.control(control, run)),
+              (set) => Arr.some(set, (one) => one !== null),
+            ),
+          ),
+        ),
+        Stream.takeUntil(Boolean),
+        Stream.runDrain,
+      ),
+    runTold: moved,
   };
 };
 

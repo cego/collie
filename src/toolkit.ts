@@ -366,6 +366,19 @@ export const CollieTools = Toolkit.make(
       "to the board.",
     parameters: Tool.EmptyParams,
   }),
+  collieTool("collie_task_changes", {
+    readOnly: true,
+    title: "A Task's merge requests and reviews",
+    description:
+      "One Task's merge requests, each once by its repository and number with every Run that " +
+      "opened or targeted it, the Runs whose bare merge request number names no repository, " +
+      "and every review report its Runs keep: each reviewer's and the synthesis apart, with " +
+      "its verdict, findings, open findings and the revision it recorded. A revision the " +
+      "report did not record is said as not recorded, never taken from the merge request.",
+    parameters: Schema.Struct({
+      task: Schema.String.annotate({ description: "The Task's id, as collie_workspaces lists it" }),
+    }),
+  }),
   collieTool("collie_receipts", {
     readOnly: true,
     title: "What actually happened",
@@ -577,6 +590,7 @@ export const TAKES: Record<ToolName, string> = {
   collie_herd: 'It takes nothing, or {"machine": "<name>"} and {"after": "<next>"}.',
   collie_run: `It takes {"run": "<run id>"}, nothing at all for the board's selection, {"list": true} with "status", "limit", "fields", "since", or "after" alone, {"run": "<run id>", "ref": "log"} with "start", "count" or "search", or {"compare": [...], "against": [...]} with optional "audit" and "plant" to compare two sets of Runs.`,
   collie_workspaces: "It takes nothing.",
+  collie_task_changes: 'It takes {"task": "<task id>"}.',
   collie_receipts: `It takes {"run": "<run id>"}, or nothing at all for the board's selection.`,
   collie_handover:
     'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',

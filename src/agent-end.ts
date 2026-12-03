@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
-import { Clock, Data, Effect, FileSystem, Schedule } from "effect";
+import { Clock, Data, Effect, FileSystem } from "effect";
 import { RELAUNCH, RunRecords } from "./run-records";
 import { STOP_WAIT_MS, notStopped, stopAgent } from "./compaction";
 import type { CompactionDeps, SeenProcess } from "./compaction";
@@ -10,6 +10,7 @@ import { launchDir, readLaunches, stemOf, withRelaunchLock } from "./launches";
 import type { Launched } from "./launches";
 import { reason } from "./naming";
 import { endAgentLeftovers } from "./agent-leftovers";
+import { untilProcesses } from "./syncers/processes";
 
 export interface EndDeps extends Pick<CompactionDeps, "ports" | "stateDir" | "log" | "account"> {
   readonly herdr: Pick<Herdr, "agentList" | "terminalKill" | "terminalRoot">;
@@ -284,13 +285,7 @@ const settled = Effect.fnUntraced(function* (
     );
     return yield* Effect.filter(distinct, stillRunning);
   });
-  const until = (end: number) =>
-    running.pipe(
-      Effect.repeat({
-        until: (left) => left.length === 0,
-        schedule: Schedule.spaced(50).pipe(Schedule.while(({ now }) => now < end)),
-      }),
-    );
+  const until = (end: number) => untilProcesses(running, (left) => left.length === 0, 50, end);
   const hungUp = yield* until(start + Math.min(HANGUP_GRACE_MS, budgetMs));
   if (hungUp.length === 0) {
     return hungUp;

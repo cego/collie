@@ -1,7 +1,17 @@
 import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
-import { Clock, Config, Duration, Effect, FileSystem, Schedule, Semaphore, Stream } from "effect";
+import {
+  Clock,
+  Config,
+  Data,
+  Duration,
+  Effect,
+  FileSystem,
+  Schedule,
+  Semaphore,
+  Stream,
+} from "effect";
 import type { Path } from "effect";
 import type { TaskView, MrState, Reopened } from "./board-model";
 import { readyRuns } from "./board";
@@ -42,6 +52,9 @@ import { ConnectionRows } from "./connection-rows";
 import { connectionOnMachine } from "./connections";
 import { revisionOf } from "./engine";
 import { syncer } from "./costs";
+import { everyOnForge } from "./syncers/forge";
+import { BACKSTOP_EVERY, everyOnGit, gitBackstop } from "./syncers/git";
+import { everyOnModules } from "./syncers/modules";
 
 const escalatedDrift = Effect.fn("SideJobs.escalatedDrift")(function* (
   runs: ReadonlyArray<RunFacts>,
@@ -141,28 +154,15 @@ const news = Effect.fn("SideJobs.news")(function* (
   }
 });
 
-const every = <E, R>(spaced: Duration.Input, round: Effect.Effect<unknown, E, R>) =>
-  round.pipe(
-    Effect.catchCause((cause) => Effect.logWarning("a side job's round failed", cause)),
-    Effect.repeat(Schedule.spaced(spaced)),
-    Effect.asVoid,
-  );
-
-const lookEvery = Config.Duration("COLLIE_HOST_LOOK_EVERY").pipe(
-  Config.withDefault(Duration.seconds(5)),
-  Effect.orDie,
-);
 // WARNING: a forge is asked about a merge request every 5 minutes whatever this is.
 const mergesEvery = Config.Duration("COLLIE_HOST_MERGES_EVERY").pipe(
   Config.withDefault(Duration.seconds(10)),
   Effect.orDie,
 );
 const SWEEP_EVERY = "10 minutes";
-// WARNING: the backstop poll is the only way the host hears of a change made outside Collie.
-export const BACKSTOP_EVERY = "5 minutes";
 const BACKSTOP_MS = 5 * 60_000;
 export const connectionSync = (env: PluginEnv) =>
-  every(
+  everyOnGit(
     GIT_SYNC_EVERY,
     Effect.gen(function* () {
       const rows = yield* ConnectionRows;
@@ -241,7 +241,7 @@ export const gitSync = <E, R>(
           return false;
         }),
         Stream.map(branches.wants, () => false),
-        Stream.map(Stream.drop(Stream.tick(BACKSTOP_EVERY), 1), () => true),
+        Stream.map(gitBackstop, () => true),
       ],
       { concurrency: "unbounded" },
     ).pipe(Stream.runForEach(round)),
@@ -252,41 +252,29 @@ export const sweepEvery = <E, R>(
   stateDir: string,
   sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>,
 ) =>
-  Effect.sleep(SWEEP_EVERY).pipe(
-    Effect.andThen(every(SWEEP_EVERY, sweeping.withPermit(sweep(sweepers, stateDir, "host")))),
-  );
+  everyOnGit(SWEEP_EVERY, sweeping.withPermit(sweep(sweepers, stateDir, "host")), {
+    waitFirst: true,
+  });
 
 export const keepAgainAfter = (failures: number) =>
   Math.min(1000 * 2 ** Math.max(failures - 1, 0), 5 * 60_000);
 
-const KEEP_RETRY_TICK = "1 second";
+class NotKept extends Data.TaggedError("NotKept") {}
 
-// WARNING: a refused start is retried after keepAgainAfter, not on the next tick: core reports it removed, so that loops forever.
+// WARNING: a refused start is retried after keepAgainAfter, not at once: core reports it removed, so that loops forever.
 export const keepTerminals = (env: PluginEnv, herdr: Herdr) =>
-  Effect.gen(function* () {
+  Stream.runForEach(herdr.terminalsEnded(), () => {
     let failures = 0;
-    let notBefore = 0;
-    const ticks = Stream.merge(
-      Stream.map(herdr.terminalsEnded(), () => "ended" as const),
-      Stream.map(Stream.tick(KEEP_RETRY_TICK), () => "waited" as const),
-    );
-    yield* Stream.runForEach(ticks, (tick) =>
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        if (tick === "waited" && failures === 0) {
-          return;
-        }
-        if (now < notBefore) {
-          return;
-        }
-        if (yield* keepRound(env, herdr)) {
-          failures = 0;
-          notBefore = 0;
-          return;
-        }
-        failures += 1;
-        notBefore = now + keepAgainAfter(failures);
-      }),
+    return keepRound(env, herdr).pipe(
+      Effect.flatMap((kept) => (kept ? Effect.void : Effect.fail(new NotKept()))),
+      Effect.retry(
+        Schedule.forever.pipe(
+          Schedule.modifyDelay(() =>
+            Effect.sync(() => Duration.millis(keepAgainAfter(++failures))),
+          ),
+        ),
+      ),
+      Effect.ignore,
     );
   });
 
@@ -417,7 +405,7 @@ export const mergeWatch = <E, R>(opts: {
   return Effect.gen(function* () {
     const spaced = yield* mergesEvery;
     const alone = (yield* Semaphore.make(1)).withPermits(1)(round);
-    yield* Effect.all([every(spaced, alone), Stream.runForEach(woken, () => alone)], {
+    yield* Effect.all([everyOnForge(spaced, alone), Stream.runForEach(woken, () => alone)], {
       concurrency: "unbounded",
       discard: true,
     });
@@ -449,41 +437,30 @@ export const sideJobs = <E, R>(opts: {
   return Effect.flatMap(Effect.cachedWithTTL(liveHerds(herdr, env), SESSIONS_EVERY), (herds) =>
     Effect.all(
       [
-        every(
-          "30 seconds",
-          Effect.gen(function* () {
-            const catalogue = yield* Artefacts;
-            const { runs } = yield* opts.board;
-            yield* catalogue.pass(runs);
-          }),
-        ),
         syncer(mergeWatch({ ...opts, board: opts.rows, moved: opts.boards })),
-        Effect.flatMap(lookEvery, (spaced) =>
-          every(
-            spaced,
-            Effect.gen(function* () {
-              const { runs, views } = yield* opts.board;
-              for (const [run, done] of idleAgain(views, workedOn)) {
-                finishedTold.set(run, done);
-              }
-              yield* news(env, yield* herds, runs, views, finishedTold);
-              yield* keepDiffs(runs, kept);
-            }),
+        Stream.runForEach(opts.boards, ({ runs, views }) =>
+          Effect.gen(function* () {
+            yield* (yield* Artefacts).pass(runs);
+            for (const [run, done] of idleAgain(views, workedOn)) {
+              finishedTold.set(run, done);
+            }
+            yield* news(env, yield* herds, runs, views, finishedTold);
+            yield* keepDiffs(runs, kept);
+          }).pipe(
+            Effect.catchCause((cause) => Effect.logWarning("a side job's round failed", cause)),
           ),
         ),
         sweepEvery(env.stateDir, opts.sweepers),
         syncer(gitSync(opts.boards, opts.recover)),
         syncer(connectionSync(env)),
-        syncer(
-          every(
-            BACKSTOP_EVERY,
-            Effect.gen(function* () {
-              const revisions = yield* ModuleRevisions;
-              for (const dir of (yield* revisions.all).keys()) {
-                yield* revisions.put(dir, yield* revisionOf(dir));
-              }
-            }),
-          ),
+        everyOnModules(
+          BACKSTOP_EVERY,
+          Effect.gen(function* () {
+            const revisions = yield* ModuleRevisions;
+            for (const dir of (yield* revisions.all).keys()) {
+              yield* revisions.put(dir, yield* revisionOf(dir));
+            }
+          }),
         ),
         keepTerminals(env, herdr),
       ],

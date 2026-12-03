@@ -298,6 +298,7 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["task unfollow", { route: "write", tool: "collie_do" }],
   ["task post", { route: "write", tool: "collie_do" }],
   ["task amend", { route: "write", tool: "collie_do" }],
+  ["task changes", { route: "read", tool: "collie_task_changes", input: { task: "task-1" } }],
   ["project list", { route: "shell" }],
   ["project create", { route: "write", tool: "collie_do" }],
   ["project star", { route: "write", tool: "collie_do" }],
@@ -353,6 +354,7 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["chat status-line", { route: "shell" }],
   ["chat context", { route: "shell" }],
   ["chat heard", { route: "shell" }],
+  ["chat task-turn", { route: "shell" }],
   ["tools list", { route: "shell" }],
   ["tools call", { route: "shell" }],
   ["mcp", { route: "shell" }],
@@ -777,7 +779,13 @@ test("the card, collie_run and collie_herd say the same of a Run waiting for mem
         COLLIE_PROC: proc,
       });
       const waiting = yield* Effect.forkChild(
-        waitForMemory({ env, stateDir, runId: run.id, what: "r-memory-build's launch" }),
+        waitForMemory({
+          env,
+          stateDir,
+          runId: run.id,
+          what: "r-memory-build's launch",
+          untilStopped: Effect.never,
+        }),
       );
       while ((yield* memoryWaitOf(run.id)) === null) {
         yield* Effect.sleep("10 millis");

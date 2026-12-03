@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { taskContext } from "../desktop/src/bun/task-chat";
+import { taskContext } from "../src/task-chat";
 import type { TaskContextRead } from "../src/task-context-model";
 import { epochMs } from "../src/time";
 import { task } from "./support/task";

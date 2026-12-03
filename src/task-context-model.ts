@@ -97,6 +97,8 @@ export const TaskRunView = Schema.Struct({
   finished: Schema.NullOr(Schema.String),
   evidence: Schema.Array(Artefact),
   unavailable: Schema.NullOr(Schema.String),
+  // WARNING: a path on the Run's own Machine, absent once its worktree is gone.
+  checkout: Schema.optionalKey(Schema.String),
 }).annotate({ identifier: "TaskRun" });
 
 export const TaskRunsRead = Schema.Struct({
@@ -124,3 +126,43 @@ export const FinishedTasksRead = Schema.Struct({
   next: Schema.NullOr(Schema.String),
 });
 export type FinishedTasksRead = typeof FinishedTasksRead.Type;
+
+// WARNING: what a Run recorded, so a legacy bare number stays on its Run instead of being guessed.
+export const ChangeRunView = Schema.Struct({
+  installation: Schema.String,
+  run: Schema.String,
+  workflow: Schema.String,
+  relation: Schema.Literals(["opened", "targeted"]),
+  said: Schema.String,
+}).annotate({ identifier: "ChangeRun" });
+
+export const TaskChangeView = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  url: Schema.NullOr(Schema.String),
+  runs: Schema.Array(ChangeRunView),
+}).annotate({ identifier: "TaskChange" });
+
+export const TaskReviewView = Schema.Struct({
+  installation: Schema.String,
+  run: Schema.String,
+  workflow: Schema.String,
+  source: Schema.String,
+  agent: Schema.NullOr(Schema.String),
+  synthesis: Schema.Boolean,
+  revision: Schema.NullOr(Schema.String),
+  change: Schema.NullOr(Schema.String),
+  verdict: Schema.NullOr(Schema.String),
+  findings: Schema.Finite,
+  open: Schema.Finite,
+  unavailable: Schema.NullOr(Schema.String),
+}).annotate({ identifier: "TaskReview" });
+
+export const TaskChangesRead = Schema.Struct({
+  task: Schema.String,
+  changes: Schema.Array(TaskChangeView),
+  unresolved: Schema.Array(ChangeRunView),
+  reviews: Schema.Array(TaskReviewView),
+  unreadable: Schema.NullOr(Schema.String),
+});
+export type TaskChangesRead = typeof TaskChangesRead.Type;

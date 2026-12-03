@@ -8,7 +8,7 @@ import { runEffect } from "./support/effect";
 import { AguiEvent } from "../desktop/src/shared/agui";
 import { FLOCK, SAID, REPORTS } from "./support/rune.fixture";
 import { runDetail } from "./support/run-detail";
-import { exec } from "./support/command";
+import { exec, toolchainEnv } from "./support/command";
 import { stringifyJson } from "../src/json";
 
 const WORKSPACE = new URL("../desktop/", import.meta.url).pathname;
@@ -158,9 +158,7 @@ describe.skipIf(cargo === null)("DesktopRpcs between the main process and the Ru
         Effect.gen(function* () {
           const built = yield* exec(
             [cargo!, "build", "--quiet", "-p", "collie-desktop-protocol", "--bin", "roundtrip"],
-            {
-              cwd: WORKSPACE,
-            },
+            { cwd: WORKSPACE, env: toolchainEnv() },
           );
           if (built.exitCode !== 0) {
             throw new Error(`cargo could not build the roundtrip binary: ${built.stderr}`);

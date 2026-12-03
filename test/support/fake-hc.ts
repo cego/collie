@@ -5,7 +5,8 @@ import { pipe } from "effect/Function";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
 import * as Socket from "effect/socket/Socket";
 import type { Path } from "effect";
-import { Clock, Effect, FileSystem, Option, Schema, Scope } from "effect";
+import { NetSocket } from "@effect/platform-node-shared/NodeSocket";
+import { Clock, Deferred, Effect, FileSystem, Option, Schema, Scope } from "effect";
 import { isString } from "../../src/schema";
 import { Kind } from "../../src/hc";
 import { answerPrompt } from "./fake-agent";
@@ -44,6 +45,7 @@ export interface FakeHc {
   readonly print: (name: string, text: string) => Effect.Effect<void>;
   readonly exit: (name: string, code: number) => Effect.Effect<void>;
   readonly lose: Effect.Effect<void>;
+  readonly dropEvents: Effect.Effect<void>;
   // WARNING: Core reports a program missing from its own PATH as spawn_failed, and the terminal it made for it as removed.
   readonly startable: (program: string, can: boolean) => void;
   // WARNING: Core's own PATH is bare, so it finds a program only on the PATH the launch passes in its env.
@@ -171,7 +173,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
   const refusals = new Map<string, { code: number; message: string; kind: string }>();
   const refusedOnce = new Set<string>();
   const holds = new Map<string, Promise<void>>();
-  const subscribers = new Set<(line: string) => Effect.Effect<void>>();
+  const subscribers = new Map<(line: string) => Effect.Effect<void>, Deferred.Deferred<void>>();
   let made = 0;
   let seq = 0;
   let stall = false;
@@ -230,7 +232,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
         method: "event",
         params: { seq, type, terminal: at, data },
       }).pipe(Effect.orDie);
-      for (const write of subscribers) {
+      for (const write of subscribers.keys()) {
         yield* write(`${line}\n`);
       }
     });
@@ -693,6 +695,8 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
         write: (bytes) => writer.write(bytes).pipe(Effect.ignore),
       };
       const write = (line: string) => writer.write(line).pipe(Effect.ignore);
+      const dropped = yield* Deferred.make<void>();
+      const net = yield* Effect.serviceOption(NetSocket);
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           subscribers.delete(write);
@@ -724,48 +728,56 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
             link.framed = true;
           }
           if (method === "events.subscribe") {
-            subscribers.add(write);
+            subscribers.set(write, dropped);
           }
           for (const viewer of link.viewers.values()) {
             yield* pump(viewer);
           }
         });
       let buffered = new Uint8Array(0);
-      for (;;) {
-        for (const chunk of yield* pull) {
-          const joined = new Uint8Array(buffered.length + chunk.length);
-          joined.set(buffered);
-          joined.set(chunk, buffered.length);
-          buffered = joined;
-        }
+      const reading = Effect.gen(function* () {
         for (;;) {
-          if (!link.framed) {
-            const end = buffered.indexOf(10);
-            if (end < 0) {
+          for (const chunk of yield* pull) {
+            const joined = new Uint8Array(buffered.length + chunk.length);
+            joined.set(buffered);
+            joined.set(chunk, buffered.length);
+            buffered = joined;
+          }
+          for (;;) {
+            if (!link.framed) {
+              const end = buffered.indexOf(10);
+              if (end < 0) {
+                break;
+              }
+              const line = new TextDecoder().decode(buffered.subarray(0, end));
+              buffered = buffered.subarray(end + 1);
+              yield* request(line);
+              continue;
+            }
+            if (buffered.length < 9) {
               break;
             }
-            const line = new TextDecoder().decode(buffered.subarray(0, end));
-            buffered = buffered.subarray(end + 1);
-            yield* request(line);
-            continue;
+            const head = new DataView(buffered.buffer, buffered.byteOffset);
+            const length = head.getUint32(5, true);
+            if (buffered.length < 9 + length) {
+              break;
+            }
+            const channel = head.getUint32(0, true);
+            const kind = head.getUint8(4);
+            const payload = buffered.slice(9, 9 + length);
+            buffered = buffered.subarray(9 + length);
+            yield* channel === 0
+              ? request(new TextDecoder().decode(payload))
+              : streamed(link, channel, kind, payload);
           }
-          if (buffered.length < 9) {
-            break;
-          }
-          const head = new DataView(buffered.buffer, buffered.byteOffset);
-          const length = head.getUint32(5, true);
-          if (buffered.length < 9 + length) {
-            break;
-          }
-          const channel = head.getUint32(0, true);
-          const kind = head.getUint8(4);
-          const payload = buffered.slice(9, 9 + length);
-          buffered = buffered.subarray(9 + length);
-          yield* channel === 0
-            ? request(new TextDecoder().decode(payload))
-            : streamed(link, channel, kind, payload);
         }
-      }
+      });
+      yield* Effect.raceFirst(
+        reading,
+        Deferred.await(dropped).pipe(
+          Effect.andThen(Effect.sync(() => Option.map(net, (conn) => conn.destroy()))),
+        ),
+      );
     }).pipe(Effect.scoped, Effect.ignore);
 
   const server = yield* BunSocketServer.make({ path: socketPath }).pipe(Scope.provide(scope));
@@ -886,6 +898,11 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
           }
         });
       }),
+    dropEvents: Effect.suspend(() =>
+      Effect.forEach([...subscribers.values()], (dropped) => Deferred.succeed(dropped, undefined), {
+        discard: true,
+      }),
+    ),
     lose: Effect.suspend(() =>
       Effect.forEach(
         Arr.filter([...terminals.values()], (t) => t.state === "live"),

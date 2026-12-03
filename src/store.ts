@@ -694,6 +694,33 @@ const migrations = (imports: {
       yield* sql`ALTER TABLE collie_generations ADD COLUMN hints TEXT`;
     }
   }),
+  "39_agent_lookup": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_agents_name ON collie_agents (agent)`;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_agents_run ON collie_agents (json_extract(record, '$.runId'))`;
+  }),
+  "40_live_lookup": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT OR IGNORE INTO collie_archive (task)
+      SELECT COALESCE(task, run) FROM collie_runs
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_archive_live ON collie_archive (task) WHERE archived_at IS NULL
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_runs_pending ON collie_runs (admitted, run) WHERE accepted IS NULL
+    `;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_runs_card_moved AFTER UPDATE OF task ON collie_runs
+      WHEN old.task IS NOT new.task
+      BEGIN
+        INSERT OR IGNORE INTO collie_archive (task) VALUES (COALESCE(new.task, new.run));
+        DELETE FROM collie_archive WHERE task = old.run AND old.task IS NULL
+          AND NOT EXISTS (SELECT 1 FROM collie_runs WHERE task = old.run);
+      END
+    `;
+  }),
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
@@ -900,8 +927,15 @@ function makeStore(stateDir: string | undefined) {
     const liveRuns = SqlSchema.findAll({
       Request: Schema.Void,
       Result: Run,
-      execute: () =>
-        sql`SELECT ${columns} FROM collie_runs runs WHERE ${unarchived} ORDER BY admitted, run`,
+      execute: () => sql`
+        SELECT ${columns} FROM collie_runs WHERE run IN (
+          SELECT runs.run FROM collie_archive live CROSS JOIN collie_runs runs
+          WHERE live.archived_at IS NULL AND runs.task = live.task
+          UNION ALL
+          SELECT runs.run FROM collie_archive live CROSS JOIN collie_runs runs
+          WHERE live.archived_at IS NULL AND runs.run = live.task AND runs.task IS NULL
+        ) ORDER BY admitted, run
+      `,
     });
     // WARNING: a written Run is read with its whole card, since an admission can revive the card's other Runs.
     const liveCardsOf = SqlSchema.findAll({
@@ -1520,14 +1554,7 @@ function makeStore(stateDir: string | undefined) {
           : selected(
               sql`SELECT ${columns} FROM collie_runs WHERE run IN ${sql.in(runs)} ORDER BY admitted, run`,
             ),
-      live: selected(sql`
-        SELECT ${columns} FROM collie_runs runs
-        WHERE NOT EXISTS (
-          SELECT 1 FROM collie_archive archive
-          WHERE archive.task = COALESCE(runs.task, runs.run) AND archive.archived_at IS NOT NULL
-        )
-        ORDER BY admitted, run
-      `),
+      live: all,
       history: (after, limit, scope = {}) =>
         selected(sql`
           SELECT ${columns} FROM collie_runs WHERE ${sql.and([

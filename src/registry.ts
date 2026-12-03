@@ -79,6 +79,8 @@ export const REGISTERED = "collie/registered";
 
 export interface RegisteredApi {
   readonly all: Effect.Effect<ReadonlyArray<AgentEntry>>;
+  readonly ofRuns: (runs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<AgentEntry>>;
+  readonly named: (agents: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<AgentEntry>>;
   readonly register: (
     scope: RegistryScope,
     entry: AgentEntry,
@@ -110,6 +112,19 @@ export const registeredLayer = Layer.effect(Registered)(
         }
       | undefined;
     const returned: RegisteredApi = {
+      ofRuns: (runs) =>
+        runs.length === 0
+          ? Effect.succeed([])
+          : sql<{ readonly record: string }>`
+              SELECT record FROM collie_agents WHERE json_extract(record, '$.runId') IN ${sql.in(runs)}
+              ORDER BY rowid
+            `.pipe(Effect.map(decoded), Effect.orDie),
+      named: (agents) =>
+        agents.length === 0
+          ? Effect.succeed([])
+          : sql<{ readonly record: string }>`
+              SELECT record FROM collie_agents WHERE agent IN ${sql.in(agents)} ORDER BY rowid
+            `.pipe(Effect.map(decoded), Effect.orDie),
       all: Effect.gen(function* () {
         const [read] = yield* sql<{ readonly data_version: number }>`PRAGMA data_version`;
         const version = read?.data_version ?? Number.NaN;
@@ -159,6 +174,10 @@ export const registeredLayer = Layer.effect(Registered)(
 );
 
 export const everyRegistered = Registered.use((registered) => registered.all);
+export const registeredForRuns = (runs: ReadonlyArray<string>) =>
+  Registered.use((registered) => registered.ofRuns(runs));
+export const registeredNamed = (agents: ReadonlyArray<string>) =>
+  Registered.use((registered) => registered.named(agents));
 
 // WARNING: an entry registered before core's listing, whose agent core lacks, is dropped.
 export const registerAgent = (
@@ -224,7 +243,7 @@ export const lineageAgent = Effect.fn("lineageAgent")(function* (
   role: string,
   lineage: ReadonlyArray<string>,
 ) {
-  const live = liveEntries(yield* everyRegistered, alive);
+  const live = liveEntries(yield* registeredForRuns(lineage), alive);
   for (const runId of lineage) {
     const found = Option.getOrUndefined(
       Arr.findLast(live, (e) => e.role === role && e.runId === runId),

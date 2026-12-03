@@ -141,6 +141,9 @@ test.each(["working", "blocked"])(
       "collie-flow-live-",
       (world, core) =>
         Effect.gen(function* () {
+          yield* (yield* FileSystem.FileSystem)
+            .writeFileString(outputsOf(world), encode([{ writes: [], output: null, owed: true }]))
+            .pipe(Effect.orDie);
           const started = yield* collie(world, [
             "run",
             "start",

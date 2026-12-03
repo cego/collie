@@ -95,15 +95,32 @@ D5 (current plus previous), with no cutover.
 
 **D13. herdr's agent state events replace the per-agent polls.** Only an agent state change
 (working, idle, blocked, done, closed) moves that agent's Task's card. Other herdr events move
-nothing.
+nothing. The host subscribes again at once when core's stream drops, and backs off only while core
+cannot be reached; a subscription's snapshot, and a `missed` note, resync what moved meanwhile.
+An agent's state wait wakes on core events and changes to its Run. A wait for a Check fence
+wakes on changes to the Run. A wait that reads harness files or server state also wakes on a
+harness syncer because those sources cannot tell the host what changed.
 
-**D14. Every host clock is accounted for.** A landmine rule fails lint on a clock outside a
-syncer module.
+**D14. Every host clock is accounted for.** A landmine rule, `collie/no-host-clock`, fails lint on
+`Schedule.spaced`, `Schedule.fixed`, `Stream.tick`, `setInterval`, `Effect.repeat` with a
+schedule, or a sleep in a loop in host code. A syncer module may keep one: a module under
+`src/syncers/`, named for the outside world it reads, or `peers.ts`, `ci-job.ts`, `helle.ts` or
+`src/forge/`. So may a CLI command, which runs in its caller. A wait on something the host is told
+of, such as a control, a Run's write or an agent's state, waits on that event instead.
+The engine's cluster keeps its storage and assignment loops on a syncer's clock: they read the
+durable messages the engine stored, a durable sleep's due delivery among them, which no event
+announces. The host log flushes when it receives a line. If closing a reported Run's agents
+fails, the host waits for a new core roster before it tries again.
 
 **D15. A History-size gate.** `bench/history-size/` runs a host with 20 Live Tasks and 1,000 or
 10,000 History Runs under a pinned workload, and reports host CPU, idle CPU, build
 p99, first board, rows read, derivations, RSS and wake-ups. No host cost may grow with History,
-and an idle host schedules no wake-up but its syncers'.
+and an idle host schedules no wake-up but its syncers'. `bench/history-size/gate.ts` turns this into
+a gate. It fails when host CPU, rows read, derivations or first board at 10,000 exceed 1,000's by
+more than 10 % plus a small floor, or when either size has a board mismatch or a wake-up in the
+quiet window.
+The required Linux CI check runs the same gate as `bun run bench/history-size/gate.ts`.
+Run it again with `--plant` to confirm that the gate detects a History-sized board read.
 
 ## Consequences
 

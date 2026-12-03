@@ -249,6 +249,14 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   // WARNING: absent is the Flock's own chat, kept where it always was.
   readonly scope?: ChatScope;
   readonly projectName?: () => string | undefined;
+  // WARNING: absent, or no answer, is the chat's own folder.
+  readonly workdir?: (
+    flock: FlockChat,
+  ) => Effect.Effect<
+    string | undefined,
+    never,
+    SecureRandom.SecureRandom | FileSystem.FileSystem | Path.Path
+  >;
   // WARNING: absent is a Project's focus; a Task's chat reads its Task context through Desktop.
   readonly focus?: (
     flock: FlockChat,
@@ -295,6 +303,8 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     | { readonly running: Live; readonly scope: Scope.Closeable; readonly choice: Resolved }
     | undefined;
   let turning: Live | undefined;
+  let here = home;
+  let hereFor: string | undefined;
   const flock: FlockChat = {
     machines: opts.machines,
     conversation:
@@ -345,6 +355,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   };
   const provided = opts.drivers({
     dir: home,
+    cwd: () => here,
     flock,
     run,
     ask,
@@ -439,6 +450,14 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     }
     yield* switchHarness(choice.harness);
     yield* end;
+    // WARNING: once per session, so a resumed one is looked up where it began.
+    if (hereFor !== id) {
+      hereFor = id;
+      here =
+        (opts.workdir === undefined
+          ? undefined
+          : yield* opts.workdir(flock).pipe(Effect.provideContext(services))) ?? home;
+    }
     const scope = yield* Scope.make();
     live = { running: yield* start(driver, id, choice).pipe(Scope.provide(scope)), scope, choice };
     yield* tell;

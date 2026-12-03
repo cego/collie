@@ -1066,6 +1066,11 @@ impl App {
         );
         match action {
             CardAction::OpenTask => self.open_card(key),
+            // The chat sits beside its Task, so going back brings the board's own.
+            CardAction::ChatAboutTask => {
+                self.open_card(key);
+                self.chat_about_task();
+            }
             CardAction::GoToTab => {
                 if as_of.is_none() {
                     self.open_card_at_pane(key);

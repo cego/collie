@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Effect, FileSystem, Layer, Option, Queue, Schedule } from "effect";
+import { Effect, FileSystem, Layer, Option, Queue, Stream } from "effect";
 import type { PluginEnv } from "./env";
 import { Registry, owesReport } from "./engine";
 import type { CrashPoint, RunView } from "./engine";
@@ -26,6 +26,8 @@ export const reportsLayer = (opts: {
   crashAt?: CrashPoint;
   linked: Queue.Dequeue<Peer>;
   live: (installation: string) => Effect.Effect<boolean>;
+  moved: Stream.Stream<void>;
+  coreMoved: Stream.Stream<void>;
 }) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -36,6 +38,7 @@ export const reportsLayer = (opts: {
       const env = { ...opts.env, hostStamp: opts.stamp, pairs: false };
       const ownMachine = { installation: opts.installation, name: machineName() };
       const write = store.reported;
+      const failedClosures = new Set<string>();
 
       const close = (view: RunView) =>
         Effect.gen(function* () {
@@ -139,6 +142,9 @@ export const reportsLayer = (opts: {
           }
           if (view.closes === "reported" && !report.closed) {
             const closed = yield* close(view);
+            if (!closed.done) {
+              failedClosures.add(view.runId);
+            }
             yield* write(view.runId, { ...report, closed: closed.done, closure: closed.note });
           }
         });
@@ -148,7 +154,10 @@ export const reportsLayer = (opts: {
           return;
         }
         const views = yield* Effect.forEach(
-          Arr.filter(yield* store.reportsPending, owesReport),
+          Arr.filter(
+            yield* store.reportsPending,
+            (row) => owesReport(row) && !failedClosures.has(row.run),
+          ),
           (row) => registry.view(row.run),
           { concurrency: 4 },
         );
@@ -164,7 +173,23 @@ export const reportsLayer = (opts: {
           { concurrency: 4, discard: true },
         );
       });
-      yield* Effect.forkScoped(sweep.pipe(Effect.repeat(Schedule.spaced("1 second"))));
+      yield* Effect.forkScoped(
+        Stream.runForEach(
+          Stream.merge(
+            Stream.as(Stream.concat(Stream.succeed(undefined), opts.moved), false),
+            Stream.as(opts.coreMoved, true),
+          ),
+          (coreMoved) =>
+            Effect.suspend(() => {
+              if (coreMoved) {
+                failedClosures.clear();
+              }
+              return sweep;
+            }).pipe(
+              Effect.catchCause((cause) => Effect.logWarning("a reports sweep failed", cause)),
+            ),
+        ),
+      );
 
       const retell = (view: RunView, prior: RunReport) =>
         Effect.gen(function* () {
