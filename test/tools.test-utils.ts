@@ -133,6 +133,7 @@ export const register = (share: number) => {
       ),
     ).toEqual([
       "collie_artefacts",
+      "collie_change_diff",
       "collie_connections",
       "collie_definitions",
       "collie_do",
@@ -174,6 +175,7 @@ export const register = (share: number) => {
       ),
     ).toEqual([
       "collie_artefacts",
+      "collie_change_diff",
       "collie_connections",
       "collie_definitions",
       "collie_do",

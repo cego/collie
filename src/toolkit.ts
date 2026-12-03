@@ -385,6 +385,36 @@ export const CollieTools = Toolkit.make(
       task: Schema.String.annotate({ description: "The Task's id, as collie_workspaces lists it" }),
     }),
   }),
+  collieTool("collie_change_diff", {
+    readOnly: true,
+    title: "A merge request's exact diff",
+    description:
+      "The diff of one merge request a Run opened or targeted, as GitLab or GitHub has it at its " +
+      "newest head or at the head given: its base, start and head, and a page of its files, each " +
+      "with its status, counts and what the forge left out. Give file for that file's patch, a " +
+      "page of lines at a time; a very long line is cut and says how much. Each page says the " +
+      "start that reads on. The Run's own branch patch is collie_artefacts' ref diff:<path>.",
+    parameters: Schema.Struct({
+      run: Schema.String.annotate({ description: "The Run whose merge request it is" }),
+      mr: Schema.String.annotate({
+        description: "The merge request: its URL, or as collie_task_changes names it",
+      }),
+      head: Schema.optionalKey(
+        Schema.String.annotate({ description: "The revision to read at; the newest by default" }),
+      ),
+      file: Schema.optionalKey(
+        Schema.String.annotate({ description: "One file's path, for its patch by line" }),
+      ),
+      start: Schema.optionalKey(
+        Schema.Int.annotate({ description: "The first file, or with file the first line, from 1" }),
+      ),
+      count: Schema.optionalKey(
+        Schema.Int.annotate({
+          description: `How many files or lines; ${DEFAULT_LINES} by default`,
+        }),
+      ),
+    }),
+  }),
   collieTool("collie_receipts", {
     readOnly: true,
     title: "What actually happened",
@@ -614,6 +644,8 @@ export const TAKES: Record<ToolName, string> = {
   collie_run: `It takes {"run": "<run id>"}, nothing at all for the board's selection, {"list": true} with "status", "limit", "fields", "since", or "after" alone, {"run": "<run id>", "ref": "log"} with "start", "count" or "search", or {"compare": [...], "against": [...]} with optional "audit" and "plant" to compare two sets of Runs.`,
   collie_workspaces: "It takes nothing.",
   collie_task_changes: 'It takes {"task": "<task id>"}.',
+  collie_change_diff:
+    'It takes {"run": "<run id>", "mr": "<merge request>"}, with "head", "file", "start" or "count".',
   collie_receipts: `It takes {"run": "<run id>"}, or nothing at all for the board's selection.`,
   collie_handover:
     'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',

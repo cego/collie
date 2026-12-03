@@ -1447,6 +1447,7 @@ export const FLOCK_READS = [
   "collie_handover",
   "collie_task_changes",
   "collie_guidance",
+  "collie_change_diff",
 ] as const;
 
 export const ShellResult = Schema.Struct({

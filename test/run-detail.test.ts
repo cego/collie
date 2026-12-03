@@ -5,7 +5,8 @@ import { expect, test } from "bun:test";
 import { ConfigProvider, Effect, Fiber, FileSystem, Option, Schema, Stream } from "effect";
 import { startedBy } from "../src/audit";
 import type { AuditLine } from "../src/audit";
-import type { RunDetail } from "../src/board-model";
+import type { ChangeDiffRead, RunDetail } from "../src/board-model";
+import { changeDiffText } from "../src/change-diff";
 import { recordIn } from "../src/board-model";
 import { runDir } from "../src/engine";
 import { currentEnv, readEnv } from "../src/env";
@@ -248,7 +249,34 @@ test("a change's diff is read on demand, only for the changes its Run names", ()
         const other = yield* door
           .changeDiff({ runId, mr: "mr:gitlab.example.com/mk/project!8", head: null })
           .pipe(Effect.flip);
+        const listed = yield* door.read({
+          tool: "collie_change_diff",
+          input: { run: runId, mr: "gitlab.example.com/mk/project!7" },
+        });
+        const patch = yield* door.read({
+          tool: "collie_change_diff",
+          input: { run: runId, mr: "gitlab.example.com/mk/project!7", file: "src/a.ts", start: 4 },
+        });
+        const refused = yield* door.read({
+          tool: "collie_change_diff",
+          input: { run: runId, mr: "gitlab.example.com/mk/project!8" },
+        });
+        const asked = yield* collie(world, [
+          "run",
+          "change-diff",
+          runId,
+          "--mr",
+          "gitlab.example.com/mk/project!7",
+          "--file",
+          "src/a.ts",
+        ]);
         yield* stopHost(world.state);
+        expect(listed).toContain(`gitlab.example.com/mk/project!7 at ${head}`);
+        expect(listed).toContain("- modified src/a.ts +1 -1");
+        expect(patch).toContain("src/a.ts: lines 4–6 of 6.\n@@ -1 +1 @@\n-a\n+b");
+        expect(refused).toContain(`gitlab.example.com/mk/project!8 is not a change of ${runId}`);
+        expect(asked.exit).toBe(0);
+        expect(asked.envelope.data).toMatchObject({ diff: expect.stringContaining("\n+b") });
         expect(read).toMatchObject({ _tag: "ChangeDiff", head });
         expect(read._tag === "ChangeDiff" && read.files[0]?.patch).toBe(
           "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
@@ -257,6 +285,78 @@ test("a change's diff is read on demand, only for the changes its Run names", ()
       }).pipe(Effect.orDie),
     ["targeted.workflow.ts"],
   ));
+
+const DIFF: ChangeDiffRead = {
+  _tag: "ChangeDiff",
+  base: Str.repeat(40)("b"),
+  start: Str.repeat(40)("s"),
+  head: Str.repeat(40)("h"),
+  files: [
+    {
+      path: "src/a.ts",
+      oldPath: "src/a.ts",
+      status: "modified",
+      added: 2,
+      removed: 1,
+      patch:
+        "diff --git a/src/a.ts b/src/a.ts\n@@ -1 +1,2 @@\n-a\n+b\n+" + Str.repeat(900)("x") + "\n",
+      omitted: null,
+    },
+    {
+      path: "src/new.ts",
+      oldPath: "src/old.ts",
+      status: "renamed",
+      added: 0,
+      removed: 0,
+      patch: "diff --git a/src/old.ts b/src/new.ts\nrename from src/old.ts\nrename to src/new.ts\n",
+      omitted: null,
+    },
+    {
+      path: "logo.png",
+      oldPath: "logo.png",
+      status: "added",
+      added: null,
+      removed: null,
+      patch: "",
+      omitted: "GitHub gave no patch for this file: it is binary or empty",
+    },
+  ],
+  omitted: "GitHub compares at most 300 files",
+};
+
+test("a change's diff is said a page at a time: its files, then one file's patch by line", () => {
+  const mr = "github.com/o/r#3";
+  const listed = changeDiffText({ mr }, DIFF);
+  expect(listed).toContain(
+    `${mr} at ${Str.repeat(40)("h")}, base ${Str.repeat(40)("b")}, start ${Str.repeat(40)("s")}`,
+  );
+  expect(listed).toContain("Not every file is here: GitHub compares at most 300 files");
+  expect(listed).toContain("- modified src/a.ts +2 -1");
+  expect(listed).toContain("- renamed src/old.ts → src/new.ts +0 -0");
+  expect(listed).toContain(
+    "- added logo.png: not shown, GitHub gave no patch for this file: it is binary or empty",
+  );
+  const paged = changeDiffText({ mr, start: 2, count: 1 }, DIFF);
+  expect(paged).toContain("Files 2–2 of 3; the rest from start 3.");
+  expect(paged).not.toContain("src/a.ts +2");
+  const lines = changeDiffText({ mr, file: "src/a.ts", count: 3 }, DIFF);
+  expect(lines).toContain("src/a.ts: lines 1–3 of 5; the rest from start 4.");
+  expect(lines).not.toContain("+b");
+  const long = changeDiffText({ mr, file: "src/a.ts", start: 5 }, DIFF);
+  expect(long).toContain(`+${Str.repeat(399)("x")}… (501 more characters)`);
+  expect(long).not.toContain(Str.repeat(401)("x"));
+  expect(changeDiffText({ mr, file: "src/old.ts" }, DIFF)).toContain("rename from src/old.ts");
+  expect(changeDiffText({ mr, file: "logo.png" }, DIFF)).toContain(
+    "logo.png is not shown: GitHub gave no patch",
+  );
+  expect(changeDiffText({ mr, file: "nope.ts" }, DIFF)).toBe(
+    `${mr} at ${Str.repeat(40)("h")} has no file nope.ts; without file its files are listed.`,
+  );
+  expect(changeDiffText({ mr, count: 0 }, DIFF)).toBe("count takes 1 or more; not 0.");
+  expect(changeDiffText({ mr }, { _tag: "Unavailable", reason: "down", transient: true })).toBe(
+    `${mr} could not be read: down. Asking again may answer.`,
+  );
+});
 
 const branched = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;

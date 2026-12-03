@@ -5137,7 +5137,7 @@ export const frontDoorHandlers = (
         changeDiff: ({ runId, mr, head }) =>
           Effect.gen(function* () {
             const changes = record === undefined ? null : yield* recordChanges(record, runId);
-            const ref = readMrRef(mr);
+            const ref = readMrRef(mr) ?? readMrRef(`mr:${mr}`);
             const same = (other: string) => {
               const one = readMrRef(other);
               return (

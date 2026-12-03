@@ -785,6 +785,7 @@ collie --json run output <run-id>
 collie --json run output <run-id> --full --path <path>
 collie --json run read <run-id> log --start 100 --count 100
 collie --json run read <run-id> diff:src/app.ts --search 'TODO|FIXME'
+collie --json run change-diff <run-id> --mr <mr> --file src/app.ts --start 201
 ```
 
 `run output` summarises each Output the Run wrote: its `path`, `step`, `verdict`,
@@ -807,6 +808,16 @@ by the same rule as `run show`. In chat and MCP, `collie_run` and `collie_artefa
 Run's Task as the caller's Task; `collie_artefacts` with
 `id` and `revision` reads a text revision by line, and any other one, or one given an
 `offset`, as base64 parts as before.
+
+`run change-diff --mr <mr>` reads the exact diff of a merge request the Run opened or
+targeted, as GitLab or GitHub has it at its newest head, or at `--head`: its base, start and
+head, then `--count` of its files from `--start` (200 by default), each with its status,
+counts and what the forge left out. With `--file` it reads that file's patch by line the same
+way, cutting a line past 400 characters and saying how much it cut. Each page names the start
+that reads on, and the head to pass to keep reading the same revision. `--mr` is the merge
+request's URL or its id as `task changes` prints it; any other merge request is refused. It
+asks the forge each time, from the Machine that owns the Run. Chat and agents read the same
+through `collie_change_diff`. The Run's own branch patch stays `run read <run> diff:<path>`.
 
 Without `--follow`, `run wait` prints one envelope when the run has ended — `complete` or
 `failed`. A stopped or held run is suspended rather than ended, so a plain wait waits
@@ -1381,6 +1392,7 @@ through a generated extension; this is the third way in.
 | `collie_run`          | One run: its goal, constraints, the Choice it waits on and how to answer it, its answers with who and when, its result, the Runs it started, its merge request and branch, plan, findings, disposition, last log lines, cards and open drift, and Ready to release for each merge request of its Task |
 | `collie_workspaces`   | The workspaces this session has (the Home marked as no checkout), the Tasks whose workspace is open, the Projects root, and each workflow with its Inputs                                                                                                                                             |
 | `collie_task_changes` | One Task's merge requests with the Runs that opened or targeted each, and every review report with its verdict, findings and the revision it recorded                                                                                                                                                 |
+| `collie_change_diff`  | One merge request's exact diff as its forge has it: a page of its files, or one file's patch by line                                                                                                                                                                                                  |
 | `collie_receipts`     | What one run waits on the human for — its Choice and proposals — and what state each message to its agents actually reached                                                                                                                                                                           |
 | `collie_definitions`  | The Workflows and Personas there are; one resolved and checked, or one Persona's body                                                                                                                                                                                                                 |
 | `collie_installation` | What Collie needs, the defaults                                                                                                                                                                                                                                                                       |
@@ -3530,8 +3542,8 @@ JSON and the host decodes them. `collie confirm`, `decline`, `steer`, `run dispo
 chat's tools all go through these, so the host is the only writer of what they record
 ([ADR-0040](adr/0040-the-host-is-the-only-writer.md)).
 
-`read` answers `collie_run`, `collie_receipts`, `collie_workspaces`, `collie_handover` or
-`collie_task_changes` — and no other tool —
+`read` answers `collie_run`, `collie_receipts`, `collie_workspaces`, `collie_handover`,
+`collie_task_changes` or `collie_change_diff` — and no other tool —
 for the asking channel exactly as the Machine's Native chat would, with no board selection
 standing in for a Run nobody named. It records nothing. Desktop's Flock chat reads through
 it.
