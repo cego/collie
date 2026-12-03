@@ -1142,6 +1142,78 @@ test("a wake the Run's control refuses is not recorded as a review start", () =>
     }),
   ));
 
+test("a wake waiting on a running Run keeps no answer waiting, and reaches that Run once it stops", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const forge = yield* gitlab;
+      const fs = yield* FileSystem.FileSystem;
+      const gate = `${rig.root}/held-gate`;
+      yield* fs.writeFileString(gate, "shut").pipe(Effect.orDie);
+      yield* session(
+        forge,
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const store = yield* Store;
+          const busy = yield* started("held-wake", "h1", { gate });
+          const asking = yield* started("held-wake", "h2", { gate: `${rig.root}/no-gate` });
+          yield* until(
+            () => readLogLines(busy),
+            (lines) => Arr.some(lines, Str.endsWith("held")),
+          );
+          yield* until(
+            () => status(asking),
+            (view) => Arr.some(view?.waiting ?? [], (one) => one.name === "decision"),
+          );
+          yield* store.watch({
+            run: busy,
+            mr: mrId(WATCHED)!,
+            name: "round-1",
+            cursor: { head: H1, seen: [], pipeline: "passed" },
+          });
+          expect(
+            yield* registry.wake(busy, "round-1", {
+              _tag: "Changed",
+              change: {
+                head: H2,
+                previous: H1,
+                newHead: true,
+                comments: [],
+                pipeline: "passed",
+                forcePush: false,
+              },
+            }),
+          ).toBe(true);
+          const refused = yield* Effect.flip(
+            registry.answer({
+              runId: asking,
+              decision: "no-such-question",
+              value: "x",
+              request: "probe",
+            }),
+          );
+          expect(refused.reason).toContain("no-such-question");
+          yield* registry.answer({
+            runId: asking,
+            decision: "decision",
+            value: "yes",
+            request: "a1",
+          });
+          yield* until(
+            () => status(asking),
+            (view) => view?.status.status === "complete",
+          );
+          expect(yield* fs.exists(gate).pipe(Effect.orDie)).toBe(true);
+          expect((yield* watchOf(busy))?.woke ?? null).not.toBeNull();
+          yield* fs.remove(gate).pipe(Effect.orDie);
+          yield* until(
+            () => watchOf(busy),
+            (row) => row === null,
+          );
+        }),
+      );
+    }),
+  ));
+
 test("a Watch's answer arriving after the Run is stopped wakes nothing", () =>
   runEffect(
     Effect.gen(function* () {
