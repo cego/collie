@@ -3268,6 +3268,7 @@ export const register = (share: number) => {
     Effect.gen(function* () {
       const store = yield* Store;
       yield* (yield* Agents).tendQuestions(
+        ["r1"],
         (run) => ({
           ask: (question, asker) =>
             store.asking({
@@ -8061,6 +8062,7 @@ export const register = (share: number) => {
   const tendIdle = Agents.pipe(
     Effect.flatMap((agents) =>
       agents.tendQuestions(
+        ["r1"],
         () => ({
           ask: () => Effect.void,
           asked: Effect.succeed([]),

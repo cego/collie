@@ -51,6 +51,7 @@ import {
   Launched,
   launchDir,
   orderLaunch,
+  launchesOf as launchesOfRuns,
   launchesOfAgents,
   readLaunches,
   recordLaunch,
@@ -541,6 +542,7 @@ export interface AgentsApi {
     },
   ) => Effect.Effect<boolean>;
   readonly tendQuestions: (
+    live: ReadonlyArray<string>,
     questionsFor: (runId: string) => Questions,
     askedOf: (
       runs: ReadonlyArray<string>,
@@ -3609,6 +3611,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     });
 
   const tendQuestions = (
+    live: ReadonlyArray<string>,
     questionsFor: (runId: string) => Questions,
     askedOf: (
       runs: ReadonlyArray<string>,
@@ -3618,11 +3621,8 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     under(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const pendingRuns = yield* fs
-          .readDirectory(launchDir(host.dir, ""))
-          .pipe(Effect.orElseSucceed(() => []));
         const { boundary } = yield* Foreground;
-        for (const run of pendingRuns) {
+        for (const run of live) {
           yield* boundary;
           for (const queued of yield* readQueue(dirFor(run)).pipe(
             Effect.catch((cause) =>
@@ -3635,9 +3635,17 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             yield* submitted(queued, yield* steer({ ...queued, mode: "now" }));
           }
         }
-        const named = yield* fs
-          .readDirectory(yield* controlDir(host.env.stateDir, ""))
-          .pipe(Effect.orElseSucceed(() => []));
+        const liveAgents = new Set(
+          Arr.flatMap([...(yield* launchesOfRuns(live)).values()], (launches) =>
+            Arr.map(launches, (one) => one.agent),
+          ),
+        );
+        const named = Arr.filter(
+          yield* fs
+            .readDirectory(yield* controlDir(host.env.stateDir, ""))
+            .pipe(Effect.orElseSucceed(() => [])),
+          (agent) => liveAgents.has(agent),
+        );
         yield* Effect.forEach(named, (agent) =>
           takeHarnessQuestions(host.env.stateDir, ports, agent).pipe(
             withQuestionPass(agent),

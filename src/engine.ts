@@ -12027,6 +12027,7 @@ const makeRegistry: (
       const host = yield* Host;
       const services = yield* Effect.context<HostServices>();
       yield* (yield* Agents).tendQuestions(
+        Arr.map(yield* store.runs, (row) => row.run),
         (runId) => ({
           ask: (question, asker) => host.asking(runId, question, asker),
           asked: host.asked(runId),
