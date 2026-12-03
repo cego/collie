@@ -1302,7 +1302,13 @@ fn card(
         }
         footer = footer.child(
             button
-                .on_press(move |app: &mut App| app.do_action(&key, &action))
+                .on_press_tx(move |app: &mut App, tx| {
+                    app.do_action(&key, &action);
+                    // WARNING: this button leaves with the board, and Rune would hand its focus to the chat.
+                    if action == CardAction::GoToTab {
+                        tx.blur();
+                    }
+                })
                 .build(k)
                 .key(format!("{id}-primary")),
         );
