@@ -92,6 +92,7 @@ export const TaskPostSchema = Schema.Struct({
     "answer",
     "adopted",
     "amended",
+    "commitment",
   ]),
   at: Schema.String,
   actor: Actor,
@@ -509,7 +510,7 @@ export const appendEvent = Effect.fn("TaskContext.appendEvent")(function* (input
 export const postTo = Effect.fn("TaskContext.postTo")(function* (input: {
   readonly task: string;
   readonly by: string;
-  readonly kind: "comment" | "decision" | "challenge";
+  readonly kind: "comment" | "decision" | "challenge" | "commitment";
   readonly text: string;
   readonly source?: TaskPost["source"] | undefined;
   readonly about?: ReadonlyArray<string> | undefined;

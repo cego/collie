@@ -52,6 +52,7 @@ import {
 import type { Filing } from "./task";
 import { FilingSchema } from "./task";
 import { adoptPlan, appendEvent, editSpec, postTo, resolvePost } from "./task-context";
+import { commitmentsOf, writeCommitment } from "./commitments";
 import {
   hostInstallation,
   isArchived,
@@ -949,6 +950,185 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         ),
       );
       return { state: "applied" as const, note: made.id, task: action.task };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  const commitmentIn = (project: string, id: string) =>
+    Effect.map(commitmentsOf(project), (all) =>
+      Option.getOrNull(Arr.findFirst(all, (one) => one.id === id)),
+    );
+  registerExecutor("commitment_open", (action, by, env) =>
+    Effect.gen(function* () {
+      const text = Str.trim(action.text);
+      if (text === "") {
+        return failed("commitment_open needs the words of the commitment");
+      }
+      const made = yield* once(
+        env.stateDir,
+        {
+          operation: "commitment_open",
+          request: by.requestId,
+          ...by,
+          asked: {
+            project: action.project,
+            text,
+            task: action.task ?? null,
+            source: action.source ?? null,
+            awaiting: action.awaiting ?? null,
+          },
+          result: Schema.Struct({ id: Schema.String }),
+          settles: (made_) => made_.id !== "",
+        },
+        withProjectLock(
+          action.project,
+          Effect.gen(function* () {
+            if ((yield* readProject(action.project)) === null) {
+              return { id: "" };
+            }
+            const seq =
+              (Option.getOrNull(Arr.last(yield* commitmentsOf(action.project)))?.seq ?? 0) + 1;
+            const at = yield* nowIso;
+            const written = yield* writeCommitment({
+              project: action.project,
+              seq,
+              id: `c-${seq}`,
+              text,
+              task: action.task ?? null,
+              source: action.source ?? null,
+              awaiting:
+                action.awaiting === undefined || action.awaiting === "" ? null : action.awaiting,
+              opened: { at, by: actorName(by) },
+              checked_at: at,
+              replies: [],
+              closed: null,
+            });
+            return { id: written.id };
+          }),
+        ),
+      );
+      return made.id === ""
+        ? failed(`no Project ${action.project} here`)
+        : { state: "applied" as const, note: made.id, project: action.project };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  registerExecutor("commitment_check", (action, by, env) =>
+    Effect.gen(function* () {
+      const made = yield* once(
+        env.stateDir,
+        {
+          operation: "commitment_check",
+          request: by.requestId,
+          ...by,
+          asked: {
+            project: action.project,
+            commitment: action.commitment,
+            reply: action.reply ?? null,
+            awaiting: action.awaiting ?? null,
+          },
+          result: Schema.Struct({ refused: Schema.NullOr(Schema.String) }),
+          settles: (made_) => made_.refused === null,
+        },
+        withProjectLock(
+          action.project,
+          Effect.gen(function* () {
+            const found = yield* commitmentIn(action.project, action.commitment);
+            if (found === null) {
+              return {
+                refused: `no commitment ${action.commitment} in Project ${action.project} here`,
+              };
+            }
+            if (found.closed !== null) {
+              return { refused: `${found.id} is already ${found.closed.outcome}` };
+            }
+            const at = yield* nowIso;
+            const reply = Str.trim(action.reply ?? "");
+            yield* writeCommitment({
+              ...found,
+              checked_at: at,
+              awaiting:
+                action.awaiting === undefined
+                  ? found.awaiting
+                  : action.awaiting === ""
+                    ? null
+                    : action.awaiting,
+              replies:
+                reply === ""
+                  ? found.replies
+                  : [...found.replies, { at, by: actorName(by), text: reply }],
+            });
+            return { refused: null };
+          }),
+        ),
+      );
+      return made.refused === null
+        ? { state: "applied" as const, note: action.commitment, project: action.project }
+        : failed(made.refused);
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  registerExecutor("commitment_close", (action, by, env) =>
+    Effect.gen(function* () {
+      const text = Str.trim(action.text);
+      if (text === "") {
+        return failed("commitment_close needs what became of it");
+      }
+      const made = yield* once(
+        env.stateDir,
+        {
+          operation: "commitment_close",
+          request: by.requestId,
+          ...by,
+          asked: {
+            project: action.project,
+            commitment: action.commitment,
+            outcome: action.outcome,
+            text,
+          },
+          result: Schema.Struct({ refused: Schema.NullOr(Schema.String), note: Schema.String }),
+          settles: (made_) => made_.refused === null,
+        },
+        withProjectLock(
+          action.project,
+          Effect.gen(function* () {
+            const found = yield* commitmentIn(action.project, action.commitment);
+            if (found === null) {
+              return {
+                refused: `no commitment ${action.commitment} in Project ${action.project} here`,
+                note: "",
+              };
+            }
+            if (found.closed !== null) {
+              return { refused: `${found.id} is already ${found.closed.outcome}`, note: "" };
+            }
+            yield* writeCommitment({
+              ...found,
+              closed: { at: yield* nowIso, by: actorName(by), outcome: action.outcome, text },
+            });
+            if (found.task === null) {
+              return { refused: null, note: `${found.id} ${action.outcome}` };
+            }
+            // WARNING: a Task kept on another Machine is told nothing here; its outcome stays on the commitment.
+            if ((yield* readTask(found.task)) === null) {
+              return {
+                refused: null,
+                note: `${found.id} ${action.outcome}; its Task ${found.task} is not on this Machine, so the outcome is kept on the commitment only`,
+              };
+            }
+            yield* postTo({
+              task: found.task,
+              by: actorName(by),
+              kind: "commitment",
+              text: `Commitment ${action.outcome}: ${found.text} — ${text}`,
+              about: [`${found.project}:${found.id}`],
+            });
+            return {
+              refused: null,
+              note: `${found.id} ${action.outcome}, recorded on ${found.task}`,
+            };
+          }),
+        ),
+      );
+      return made.refused === null
+        ? { state: "applied" as const, note: made.note, project: action.project }
+        : failed(made.refused);
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
   registerExecutor("update_defaults", (action, _by, env) =>

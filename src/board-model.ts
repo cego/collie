@@ -1394,6 +1394,7 @@ export const FLOCK_READS = [
   "collie_receipts",
   "collie_workspaces",
   "collie_artefacts",
+  "collie_handover",
 ] as const;
 
 export const ShellResult = Schema.Struct({
