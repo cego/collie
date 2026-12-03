@@ -12478,7 +12478,8 @@ for (const name of ["gitlab", "github"] as const) {
                 yield* run.answer("go-1", "Release");
                 const { cause, parked } = yield* until(
                   () => Effect.all({ cause: parkedCause(runId), parked: run.status }),
-                  ({ cause, parked }) => cause !== "" || parked.status === "failed",
+                  ({ cause, parked }) =>
+                    (cause !== "" && parked.status !== "pending") || parked.status === "failed",
                 );
                 expect(parked.status).toBe("suspended");
                 expect(cause).toBe("forge-unavailable");
