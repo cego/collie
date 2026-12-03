@@ -487,11 +487,16 @@ export const renovation = (landing: Landing = shippedLanding) =>
               output: Batched,
             }),
           );
-          const named =
-            batched.mr_url === undefined || mrId(batched.mr_url) === null
-              ? null
-              : readMrRef(batched.mr_url);
-          const batch = named === null ? undefined : (mrUrlOf(named) ?? undefined);
+          const said = batched.mr_url ?? "";
+          const named = readMrRef(said);
+          const url = named === null ? null : mrUrlOf(named);
+          const batch =
+            url !== null &&
+            readMrRef(url) !== null &&
+            mrId(said) !== null &&
+            mrId(url) === mrId(said)
+              ? url
+              : undefined;
           if (batch !== undefined) {
             yield* host.mergeRequest(runId, batch);
           }
