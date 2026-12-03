@@ -497,7 +497,9 @@ export const CollieTools = Toolkit.make(
       "Carry out, at once, anything the board does: its own actions " +
       `on a named Run (${Arr.join(ASKED_KINDS, ", ")}), \`create_task\` to queue a Task from one ` +
       "instruction before any Run exists, `task_post`, `task_decision`, `task_challenge` " +
-      "and `task_resolve` to write on a Task, `commitment_open`, `commitment_check` and " +
+      "and `task_resolve` to write on a Task (a `task_post` can name the posts it answers in " +
+      "`about` and the Run it rests on as `evidence`), `commitment_open`, `commitment_check` " +
+      "(with `post` to record a follow-up once) and " +
       "`commitment_close` to keep a Project's handover (close one only once fulfilled or " +
       "cancelled, never for its age), `task_edit_spec` to amend its plan against the " +
       "revision you read and `task_adopt_plan` to adopt a Run's plan, and its decisions — " +

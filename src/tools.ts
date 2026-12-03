@@ -17,6 +17,7 @@ import type { PluginEnv } from "./env";
 import { choiceLines, newRequestId, runFacts } from "./operations";
 import { recordsReadLayer } from "./records";
 import { commitmentsOf, handoverText } from "./commitments";
+import { TaskContext } from "./task-context";
 import { projectsRoot } from "./projects";
 import type { Action } from "./actions";
 import type { Launched } from "./launches";
@@ -326,10 +327,22 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
                 if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
                   return handoverText([], { ...asked, now });
                 }
-                const all = yield* commitmentsOf(project).pipe(
+                const read = Effect.gen(function* () {
+                  const all = yield* commitmentsOf(project);
+                  const tasks = new Set(
+                    Arr.flatMap(all, (one) =>
+                      one.closed === null && one.task !== null ? [one.task] : [],
+                    ),
+                  );
+                  const posts = yield* Effect.forEach([...tasks], (task) =>
+                    TaskContext.use((context) => context.posts(task, 50, null)),
+                  );
+                  return { all, posts: Arr.flatten(posts) };
+                });
+                const { all, posts } = yield* read.pipe(
                   Effect.provide(recordsReadLayer(env.stateDir)),
                 );
-                return handoverText(all, { ...asked, now });
+                return handoverText(all, { ...asked, now, posts });
               }),
             ),
       ),

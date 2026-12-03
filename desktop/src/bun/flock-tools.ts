@@ -438,6 +438,8 @@ const proposalsOf = (tasks: ReadonlyArray<TaskView>) =>
     Arr.flatMap(tasks, ({ decision }) => (decision?.kind === "proposal" ? [decision.id] : [])),
   );
 
+const tasksOf = (tasks: ReadonlyArray<TaskView>) => new Set(Arr.map(tasks, ({ id }) => id));
+
 const owning = (known: Boards, ids: (tasks: ReadonlyArray<TaskView>) => ReadonlySet<string>) =>
   Arr.map(known, ({ machine, board, unread }) => ({
     machine,
@@ -697,6 +699,11 @@ export const projectContext = (project: {
   "You are this Project's Manager. Its handover is kept by the Project's host, whatever chat or harness reads it: " +
   "record each commitment you make with commitment_open, a reply or a recheck of its source with commitment_check, " +
   "and commitment_close one only once it is fulfilled or cancelled, never for its age. " +
+  "To delegate an outcome: create_task with this Project (the same words reuse its open Task), start an eligible Workflow with that task, " +
+  "then commitment_open with the task, the Run as its source and what you await. " +
+  "Take in each follow-up its handover shows as new with commitment_check naming its post, once. " +
+  "Answer a Task agent's consult with task_post on its Task, about the consult and the earlier decision it rests on, its Run as evidence, " +
+  "and the trade-off in composability, flexibility, testability, performance and usability. " +
   `Its open commitments, by relevance to this turn:\n${project.handover}`;
 
 const onRun = Effect.fn("FlockTools.onRun")(function* (
@@ -1067,7 +1074,7 @@ const textAt = (action: JsonObject, key: string) => {
 };
 
 const machineRef = (action: JsonObject) => {
-  for (const field of ["run", "workspace"]) {
+  for (const field of ["run", "workspace", "task"]) {
     const value = action[field];
     if (isString(value)) {
       return { field, name: value };
@@ -1178,11 +1185,13 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
   const where =
     about.field === "run"
       ? place(about.name, yield* runOwners(known, about.name), "Run")
-      : place(
-          about.name,
-          owning(known, () => new Set()),
-          "workspace",
-        );
+      : about.field === "task"
+        ? place(about.name, owning(known, tasksOf), "Task")
+        : place(
+            about.name,
+            owning(known, () => new Set()),
+            "workspace",
+          );
   return Result.map(where, ({ machine, id }) => ({
     machine,
     action:
@@ -1259,6 +1268,18 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
       ),
     );
     said.push(`${kind}: ${done.state}${done.note ? ` — ${done.note}` : ""}`);
+    if (kind === "commitment_close" && done.state === "applied") {
+      said.push(
+        ...(yield* outcomeOnTask(
+          flock,
+          known,
+          local,
+          "task" in done && isString(done.task) ? done.task : "",
+          "outcome" in done && isString(done.outcome) ? done.outcome : "",
+          step,
+        )),
+      );
+    }
     if (done.state === "not confirmed") {
       unconfirmed = true;
     }
@@ -1268,6 +1289,43 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
     }
   }
   return `${unconfirmed ? `Request: ${request}\n` : ""}${Arr.join(said, "\n")}`;
+});
+
+// WARNING: the Project's Machine could not post to a Task another Machine keeps, so its outcome goes there as task_post does.
+const outcomeOnTask = Effect.fnUntraced(function* (
+  flock: FlockChat,
+  known: Boards,
+  closed: JsonObject,
+  task: string,
+  outcome: string,
+  step: string,
+) {
+  if (task === "" || outcome === "") {
+    return [];
+  }
+  const post: JsonObject = {
+    kind: "task_post",
+    task,
+    text: outcome,
+    commitment: `${textAt(closed, "project")}:${textAt(closed, "commitment")}`,
+  };
+  const where = yield* placeOne(post, known, flock);
+  if (Result.isFailure(where) || where.success.machine === null) {
+    return [
+      `task_post: failed — no Machine keeps Task ${task}; its outcome stays on the commitment`,
+    ];
+  }
+  const request = `${step}-outcome`;
+  const posted = yield* sentOn(
+    flock,
+    where.success.machine,
+    request,
+    "task_post",
+    task,
+    where.success.action,
+    (reached) => doOne(reached, "task_post", where.success.action, request),
+  ).pipe(Effect.catch((error) => Effect.succeed(endedAs(error))));
+  return [`task_post: ${posted.state}${posted.note ? ` — ${posted.note}` : ""}`];
 });
 
 const CARRIES = new Set(["start", "followup", "take_offer", "deliver"]);
