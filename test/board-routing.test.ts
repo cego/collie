@@ -3,6 +3,7 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem, Result, Schema, Stream, flow } from "effect";
+import { TestClock } from "effect/testing";
 import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
 import { BoardMessage } from "../src/board-model";
@@ -257,7 +258,7 @@ test("an agent going idle in core moves its card from core's event alone, with n
         const before = yield* rosterReads(core);
         yield* core.report(agent, "idle");
         yield* until(statusOf, (status) => status === "idle");
-        yield* Effect.sleep("5 seconds");
+        yield* TestClock.adjust("5 seconds");
         expect((yield* rosterReads(core)) - before).toBe(0);
       }).pipe(Effect.orDie),
     ),

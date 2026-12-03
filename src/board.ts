@@ -31,7 +31,7 @@ import { runTitle } from "./naming";
 import { changeKey, planIssuesIn, planReposOf } from "./plan";
 import { everyProposal, pendingFor } from "./proposals";
 import type { ProposalLine } from "./proposals";
-import { everyRegistered } from "./registry";
+import { registeredForRuns } from "./registry";
 import type { AgentEntry } from "./registry";
 import { listRuns, newestFirst, settled as ended } from "./runs";
 import type { RunFacts, RunState } from "./runs";
@@ -1563,7 +1563,6 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     has: (id) => lookup!.run(id) !== undefined,
   };
   const tasks = new Map(Arr.map(opts.tasks ?? (yield* listTasks), (task) => [task.id, task]));
-  const registered = opts.registered ?? (yield* everyRegistered);
   const proposals = opts.proposals ?? (yield* everyProposal);
   const mrStates = opts.mrStates ?? (yield* readMrStates(stateDir));
   const paired = new Set(
@@ -1651,6 +1650,11 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     return { id, runs, children, everyRun, leader: leaderOf(everyRun) };
   });
   const unarchived = Arr.filter(grouped, ({ id }) => !archived(id));
+  const registered =
+    opts.registered ??
+    (yield* registeredForRuns(
+      Arr.flatMap(unarchived, ({ everyRun }) => Arr.map(everyRun, (run) => run.id)),
+    ));
   const stands = new Set(
     Arr.flatMap(unarchived, ({ id, everyRun }) => {
       const card = opts.only === undefined ? opts.cards?.kept.get(id) : undefined;

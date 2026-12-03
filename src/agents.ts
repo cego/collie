@@ -199,7 +199,7 @@ import {
 import type { UsageReading } from "./usage-model";
 import { ownCodexReading, USAGE_INTERVAL_MS } from "./usage";
 import {
-  everyRegistered,
+  registeredForRuns,
   lineageAgent,
   registerAgent,
   scopeFor,
@@ -2256,11 +2256,10 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
 
   const registeredOnCore = (runId: string, agent: string, terminalId: string | undefined) =>
     Effect.map(
-      everyRegistered,
+      registeredForRuns([runId]),
       Arr.some(
         (one) =>
           one.agent === agent &&
-          one.runId === runId &&
           one.incarnation?.backend === "core" &&
           one.incarnation.terminalId === terminalId,
       ),
@@ -2293,23 +2292,28 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         : { entry: null, reason: `${agent} was never started on core`, gone: true };
     });
 
-  const wakesOf = (about: Pick<Launched, "runId" | "agent">) =>
+  const runMoves = (runId: string) =>
+    Stream.unwrap(under(RunRecords.use((records) => Effect.succeed(records.runTold(runId)))));
+
+  const nextWake = (moved: Stream.Stream<void, never, PlatformServices>) =>
     Effect.gen(function* () {
       const woken = yield* Queue.sliding<void>(1);
-      yield* under(
-        RunRecords.use((records) =>
-          Stream.mergeAll(
-            [
-              host.herdr.agentTold(about.agent),
-              records.runTold(about.runId),
-              harnessReads(Duration.millis(host.pollMs ?? DEFAULT_POLL_MS)),
-            ],
-            { concurrency: "unbounded" },
-          ).pipe(Stream.runForEach(() => Queue.offer(woken, undefined))),
-        ),
-      ).pipe(Effect.forkScoped);
+      yield* under(Stream.runForEach(moved, () => Queue.offer(woken, undefined))).pipe(
+        Effect.forkScoped,
+      );
       return woken;
     }).pipe(Effect.map((woken) => Queue.take(woken)));
+
+  const stateMoves = (about: Pick<Launched, "runId" | "agent">) =>
+    Stream.merge(host.herdr.agentTold(about.agent), runMoves(about.runId));
+
+  const wakesOf = (about: Pick<Launched, "runId" | "agent">) =>
+    nextWake(
+      Stream.merge(
+        stateMoves(about),
+        harnessReads(Duration.millis(host.pollMs ?? DEFAULT_POLL_MS)),
+      ),
+    );
 
   const fenceOf = (about: Pick<Launched, "runId" | "agent">) =>
     Effect.gen(function* () {
@@ -2334,7 +2338,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
   const untilUnfenced = (about: Launched, what: string) =>
     Effect.gen(function* () {
       let said = false;
-      const next = yield* wakesOf(about);
+      const next = yield* nextWake(runMoves(about.runId));
       for (;;) {
         const check = yield* fenceOf(about);
         if (check === null) {
@@ -2516,7 +2520,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     Effect.gen(function* () {
       const stopped = stoppedRun(launched.runId);
       let since: number | null = null;
-      const next = yield* wakesOf(launched);
+      const next = yield* nextWake(stateMoves(launched));
       for (;;) {
         const status = yield* host.herdr
           .agentStatus(launched.agent)
@@ -4187,7 +4191,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             Effect.orElseSucceed(() => false),
           );
           const idle = yield* Effect.gen(function* () {
-            const next = yield* wakesOf({ runId, agent });
+            const next = yield* nextWake(stateMoves({ runId, agent }));
             while (!(yield* settledNow)) {
               yield* next;
             }
@@ -4413,8 +4417,8 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           return false;
         }
         const rows = Arr.filter(
-          yield* everyRegistered,
-          (one) => one.agent === agent && one.runId === ask.runId,
+          yield* registeredForRuns([ask.runId]),
+          (one) => one.agent === agent,
         );
         if (
           Arr.isReadonlyArrayNonEmpty(rows) &&

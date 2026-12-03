@@ -3,7 +3,7 @@ import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
-import { Effect, Fiber, FileSystem, Schema } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { checkModule, createEntry, describeModule, forkEntry } from "../src/authoring";
 import { discover, searchPath } from "../src/discovery";
@@ -22,6 +22,7 @@ import {
 import { runEffect } from "./support/effect";
 import { exec } from "./support/command";
 import { stopHost } from "./support/host";
+import { offlineToolchain } from "./support/packages";
 import { collie, proves as provesWith } from "./support/world";
 
 const fixtures = new URL("./fixtures/workflows/", import.meta.url).pathname;
@@ -31,7 +32,9 @@ test("provisioning inherits the author's environment and removes the installer's
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-authoring-env-" });
+      yield* offlineToolchain(dir, TOOLCHAIN);
       const pkg = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.JsonObject))({
+        name: "collie-workflows",
         scripts: { postinstall: `${process.execPath} record.ts` },
       }).pipe(Effect.orDie);
       yield* fs.writeFileString(`${dir}/package.json`, pkg);
@@ -62,18 +65,21 @@ await Bun.write(process.env.TMPDIR + "/installer-temporary-file", "temporary");
     }).pipe(Effect.scoped),
   ));
 
-test("a registry that never answers leaves the toolchain unavailable, not provisioning forever", () =>
+test("a registry that never answers leaves the toolchain unavailable within one install deadline", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-authoring-stalled-" });
-      let reached = 0;
+      const reached = yield* Deferred.make<void>();
       const registry = yield* Effect.acquireRelease(
         Effect.sync(() =>
           Bun.listen({
             hostname: "127.0.0.1",
             port: 0,
-            socket: { open: () => void (reached += 1), data: () => undefined },
+            socket: {
+              open: () => void Deferred.doneUnsafe(reached, Effect.void),
+              data: () => undefined,
+            },
           }),
         ),
         (server) => Effect.sync(() => server.stop(true)),
@@ -83,14 +89,12 @@ test("a registry that never answers leaves the toolchain unavailable, not provis
         `[install]\nregistry = "http://127.0.0.1:${registry.port}/"\n`,
       );
       const provisioning = yield* Effect.forkChild(provisionToolchain(dir).pipe(Effect.result));
-      for (let attempt = 1; attempt <= 3; attempt += 1) {
-        yield* TestClock.withLive(Effect.sleep("20 millis")).pipe(
-          Effect.repeat({ until: () => reached >= attempt }),
-        );
-        yield* TestClock.adjust("1 minute");
-      }
-      const provisioned = yield* Fiber.join(provisioning);
-      expect(provisioned._tag).toBe("Failure");
+      yield* Deferred.await(reached);
+      yield* TestClock.adjust("15 seconds");
+      const provisioned = yield* TestClock.withLive(
+        Fiber.join(provisioning).pipe(Effect.timeoutOption("5 seconds")),
+      );
+      expect(provisioned).toMatchObject({ _tag: "Some", value: { _tag: "Failure" } });
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   ));
 

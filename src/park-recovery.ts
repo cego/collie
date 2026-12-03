@@ -135,7 +135,6 @@ export const recoverParks = <E, R>(opts: {
             : null,
         );
       });
-    yield* Effect.sleep(every);
     yield* Effect.gen(function* () {
       let failed = false;
       let checked = false;
@@ -300,7 +299,7 @@ export const recoverParks = <E, R>(opts: {
           Effect.ignore,
         ),
       ),
-      outageRounds(every),
+      outageRounds(every, true),
     );
   });
 

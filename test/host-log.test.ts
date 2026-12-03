@@ -1,7 +1,8 @@
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { expect, test } from "bun:test";
-import { Clock, Duration, Effect, FileSystem, Logger } from "effect";
+import { Clock, Deferred, Effect, FileSystem, Logger } from "effect";
+import { TestClock } from "effect/testing";
 import { hostLogger, rotateInPlace } from "../src/host-log";
 import { runEffect } from "./support/effect";
 
@@ -59,23 +60,29 @@ test("the host log writes a logged line without sleeping, idle or not", () =>
         const fs = yield* FileSystem.FileSystem;
         const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-host-log-idle-" });
         const file = `${dir}/host.log`;
-        const slept: Array<number> = [];
-        const live = yield* Clock.Clock;
-        const counting: Clock.Clock = Object.assign(Object.create(live), {
-          sleep: (duration: Duration.Duration) =>
-            Effect.andThen(
-              Effect.sync(() => void slept.push(Duration.toMillis(duration))),
-              live.sleep(duration),
-            ),
+        const written = yield* Deferred.make<"written">();
+        const slept = yield* Deferred.make<"slept">();
+        const clock = yield* TestClock.make();
+        const counting: Clock.Clock = Object.assign(Object.create(clock), {
+          sleep: (duration: Parameters<Clock.Clock["sleep"]>[0]) =>
+            Effect.andThen(Deferred.succeed(slept, "slept"), clock.sleep(duration)),
         });
-        const logger = yield* hostLogger(file).pipe(Effect.provideService(Clock.Clock, counting));
-        yield* Effect.sleep("300 millis");
-        expect(slept).toEqual([]);
+        const watched: FileSystem.FileSystem = {
+          ...fs,
+          writeFile: (path, data, options) =>
+            fs
+              .writeFile(path, data, options)
+              .pipe(Effect.tap(() => Deferred.succeed(written, "written"))),
+        };
+        const logger = yield* hostLogger(file).pipe(
+          Effect.provideService(Clock.Clock, counting),
+          Effect.provideService(FileSystem.FileSystem, watched),
+        );
 
         yield* Effect.log("one line").pipe(Effect.provide(Logger.layer([logger])));
-        yield* Effect.sleep("300 millis");
+        expect(yield* Effect.race(Deferred.await(slept), Deferred.await(written))).toBe("written");
         expect(yield* fs.readFileString(file)).toContain("one line");
-        expect(slept).toEqual([]);
+        expect(yield* Deferred.isDone(slept)).toBe(false);
       }),
     ),
   ));

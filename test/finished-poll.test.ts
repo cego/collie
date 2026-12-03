@@ -21,6 +21,7 @@ import { Store } from "../src/store";
 import { writeTask } from "../src/task";
 import { socketOf } from "../src/host";
 import { RunRecords } from "../src/run-records";
+import { recordLaunch } from "../src/launches";
 import { reportsLayer } from "../src/reports";
 import { DEFAULT_AUTHORITY, writeIntent } from "../src/intent";
 import type { Peer } from "../src/peers-model";
@@ -380,6 +381,7 @@ const sweeping = Effect.gen(function* () {
       linked: yield* Queue.unbounded<Peer>(),
       live: () => Effect.succeed(false),
       moved: Stream.make(undefined),
+      coreMoved: Stream.never,
     }).pipe(
       Layer.provide(
         Layer.succeed(Registry)({
@@ -429,6 +431,66 @@ test("the reports sweep builds a view only for the Run an agent started, and nev
 
         expect(new Set(built)).toEqual(new Set([waiting.runId]));
         expect((yield* (yield* Registry).view(asked.runId))?.report).toEqual(REPORT);
+      }),
+    ),
+  ));
+
+test("a report closure waits for core to move after a failed attempt", () =>
+  runEffect(
+    hosted(
+      Effect.gen(function* () {
+        const core = yield* rig.startCore();
+        const { runId } = yield* started(yield* loaded("reported"), "closing", {});
+        yield* settled(runId, "complete");
+        const agent = "closing-agent";
+        const terminalId = yield* rig.addAgent(agent);
+        yield* recordLaunch({
+          runId,
+          workflow: "reported",
+          operation: "close",
+          role: "implementer",
+          agent,
+          terminalId,
+          output: `${rig.root}/agent-output.json`,
+          reused: false,
+          harness: "claude",
+        });
+        core.refuse("terminal.list", "unavailable", "core cannot list agents yet");
+        const store = yield* Store;
+        const registry = yield* Registry;
+        const moving = yield* Queue.unbounded<void>();
+        const writes = yield* Queue.unbounded<void>();
+        yield* write(socketOf(dir()), "");
+        yield* Layer.build(
+          reportsLayer({
+            env: env(),
+            installation: "this-machine",
+            stamp: "test",
+            linked: yield* Queue.unbounded<Peer>(),
+            live: () => Effect.succeed(false),
+            moved: Stream.merge(store.watching(Effect.void), Stream.fromQueue(writes)),
+            coreMoved: Stream.fromQueue(moving),
+          }),
+        );
+        const failed = yield* until(
+          () => registry.view(runId),
+          (view) => pipe_(view?.report?.closure ?? "", Str.includes("core cannot say")),
+        );
+        expect(failed?.report?.closed).toBe(false);
+        const other = yield* started(yield* loaded("reported"), "another", {});
+        yield* settled(other.runId, "complete");
+        yield* Queue.offer(writes, undefined);
+        yield* until(
+          () => registry.view(other.runId),
+          (view) => view?.report?.closed === true,
+        );
+        expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.list")).toHaveLength(1);
+        core.restore("terminal.list");
+        yield* Queue.offer(moving, undefined);
+        yield* until(
+          () => registry.view(runId),
+          (view) => view?.report?.closed === true,
+        );
       }),
     ),
   ));

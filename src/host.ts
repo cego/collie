@@ -318,7 +318,13 @@ import { carryOut, carryOutAsked, followUpField, startIn } from "./run-actions";
 import { projectsRoot } from "./projects";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
-import { AgentEntrySchema, everyRegistered, REGISTERED } from "./registry";
+import {
+  AgentEntrySchema,
+  everyRegistered,
+  registeredForRuns,
+  registeredNamed,
+  REGISTERED,
+} from "./registry";
 import { listTasks, readTask, TASKS, TaskSchema } from "./task";
 import {
   hostInstallation,
@@ -1370,12 +1376,8 @@ const handlers = (
         wake: ({ machine }) => peers.wake(machine),
         unpair: ({ machine }) => peers.unpair(machine),
         agentRun: ({ agent }) =>
-          everyRegistered.pipe(
-            Effect.map(
-              (entries) =>
-                Option.getOrUndefined(Arr.findLast(entries, (entry) => entry.agent === agent))
-                  ?.runId ?? null,
-            ),
+          registeredNamed([agent]).pipe(
+            Effect.map((entries) => entries.at(-1)?.runId ?? null),
             Effect.orElseSucceed(() => null),
             Effect.provideContext(bun),
           ),
@@ -1821,9 +1823,11 @@ const hostBoard = (dir: string) =>
         if (moved.size === 0) {
           return;
         }
+        const registered = yield* registeredNamed([...moved]).pipe(Effect.provideContext(bun));
         const runs = new Set(
-          Arr.flatMap(yield* everyRegistered.pipe(Effect.provideContext(bun)), (entry) =>
-            moved.has(entry.agent) ? [entry.runId] : [],
+          Arr.map(
+            yield* store.liveOf(Arr.dedupe(Arr.map(registered, (entry) => entry.runId))),
+            (row) => row.run,
           ),
         );
         for (const run of runs) {
@@ -1940,7 +1944,7 @@ const hostBoard = (dir: string) =>
             herdr,
             stateDir: env.stateDir,
             runs: all,
-            registered: yield* everyRegistered,
+            registered: yield* registeredForRuns(Arr.map(all, (run) => run.id)),
             cwd: env.cwd,
             settling: settlingOf({
               stateDir: env.stateDir,
@@ -2078,6 +2082,7 @@ class SharedBoard extends Context.Service<
   Omit<Effect.Success<ReturnType<typeof hostBoard>>, "listing" | "rosterTold" | "due"> & {
     readonly changed: Stream.Stream<void>;
     readonly writes: Stream.Stream<void>;
+    readonly roster: Stream.Stream<void>;
     readonly boards: Stream.Stream<{
       readonly runs: () => ReadonlyArray<RunFacts>;
       readonly views: ReadonlyArray<TaskView>;
@@ -2123,6 +2128,13 @@ export const sharedBoardLayer = (dir: string) =>
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const { listing, rosterTold, due, ...board } = yield* hostBoard(dir);
+      const roster = yield* board.herdr
+        .agentRoster()
+        .pipe(
+          Stream.provideContext(board.bun),
+          Stream.mapEffect(rosterTold),
+          Stream.share({ capacity: 1, strategy: "sliding" }),
+        );
       // WARNING: nothing is watched; debounced apart from the due timer so a burst of writes cannot hold the board back.
       const writes = yield* Stream.mergeAll(
         [
@@ -2130,9 +2142,7 @@ export const sharedBoardLayer = (dir: string) =>
             Stream.debounce("200 millis"),
             Stream.map(() => undefined),
           ),
-          board.herdr
-            .agentRoster()
-            .pipe(Stream.provideContext(board.bun), Stream.mapEffect(rosterTold)),
+          roster,
           store.watching(Effect.void),
           boardTableWrites.pipe(Stream.provideService(Reactivity.Reactivity, reactivity)),
         ],
@@ -2156,7 +2166,18 @@ export const sharedBoardLayer = (dir: string) =>
         runs: board.runs,
         views: () => Effect.map(latest, (built) => built.views),
       });
-      return { ...board, graceEndsAt, changed, writes, boards, built, noted, listed, latest };
+      return {
+        ...board,
+        graceEndsAt,
+        changed,
+        writes,
+        roster,
+        boards,
+        built,
+        noted,
+        listed,
+        latest,
+      };
     }),
   );
 
@@ -3145,9 +3166,10 @@ export const frontDoorHandlers = (
           return Effect.gen(function* () {
             let where = from;
             if (frontDoor === "agent" && from?.machine === undefined) {
-              const entry = Option.getOrUndefined(
-                Arr.findLast(yield* everyRegistered, (one) => one.agent === from?.agent),
-              );
+              const entry =
+                from?.agent === undefined
+                  ? undefined
+                  : (yield* registeredNamed([from.agent])).at(-1);
               if (entry === undefined || (from?.run !== undefined && from.run !== entry.runId)) {
                 return yield* new HostRefused({
                   reason: "this agent's Run could not be named from its registration",
@@ -4638,8 +4660,8 @@ export const frontDoorHandlers = (
             Effect.gen(function* () {
               yield* known(runId);
               const agents = Arr.filter(
-                yield* everyRegistered,
-                (entry) => entry.runId === runId && (agent === undefined || entry.agent === agent),
+                yield* registeredForRuns([runId]),
+                (entry) => agent === undefined || entry.agent === agent,
               ).reverse();
               const sessions = yield* liveHerds(herdr, env);
               return yield* once(
@@ -5554,7 +5576,7 @@ const own = (
                 Layer.effectDiscard(
                   Effect.gen(function* () {
                     const { reportsLayer } = yield* Effect.promise(() => import("./reports"));
-                    const { writes } = yield* SharedBoard;
+                    const { writes, roster } = yield* SharedBoard;
                     yield* Layer.build(
                       reportsLayer({
                         env,
@@ -5564,6 +5586,7 @@ const own = (
                         linked,
                         live: peers.live,
                         moved: writes,
+                        coreMoved: roster,
                       }),
                     );
                   }),

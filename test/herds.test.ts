@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, Exit, Fiber, Option, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, Option, Stream } from "effect";
 import * as Arr from "effect/Array";
 import { Herdr } from "../src/herdr";
 import { agentsIn, focusPane } from "../src/herds";
@@ -37,17 +37,26 @@ test("the agent roster is core's as subscribed, and moves only when an agent com
     Effect.gen(function* () {
       const core = yield* rig.startCore();
       const herdr = new Herdr(rig.pluginEnv());
+      const subscribed = yield* Deferred.make<void>();
+      const idle = yield* Deferred.make<void>();
       const rosters = herdr.agentRoster().pipe(
         Stream.map((alive) => Arr.map(alive, (agent) => `${agent.name}:${agent.status}`)),
+        Stream.tap((names) =>
+          names.length === 0
+            ? Deferred.succeed(subscribed, undefined)
+            : names.includes("impl-1:idle")
+              ? Deferred.succeed(idle, undefined)
+              : Effect.void,
+        ),
         Stream.takeUntil((names) => names.includes("impl-1:working")),
         Stream.runCollect,
         Effect.timeoutOption("10 seconds"),
         Effect.forkChild,
       );
       const seen = yield* rosters;
-      yield* Effect.sleep("300 millis");
+      yield* Deferred.await(subscribed);
       yield* rig.addAgent("impl-1");
-      yield* Effect.sleep("300 millis");
+      yield* Deferred.await(idle);
       core.cd("impl-1", "/elsewhere");
       yield* core.print("impl-1", "output moves no agent\n");
       yield* core.report("impl-1", "working");

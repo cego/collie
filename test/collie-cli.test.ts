@@ -11,12 +11,12 @@ import { stopHost, until } from "./support/host";
 import { collie, proves } from "./support/world";
 import { installFakeSkills } from "./support/defs";
 import { kill, marked } from "./support/sweep";
-import { testBunfig } from "./support/packages";
+import { offlineToolchain, testBunfig } from "./support/packages";
 import { readIntent, seedIntent, writeIntent } from "../src/intent";
 import { appendMetric } from "../src/metrics";
 import { appendUsage, recordFrom } from "../src/usage-ledger";
 import { hosted, settledRun } from "./support/hosted";
-import { evidenceDir } from "../src/engine";
+import { evidenceDir, TOOLCHAIN } from "../src/engine";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { recordsAt } from "./support/records";
 import { readAudit, recordAudit } from "../src/audit";
@@ -635,6 +635,7 @@ test("an agent saves a workflow, checks it and finds it, with nothing to registe
       const cwd = yield* fs.makeTempDirectoryScoped({ prefix: "collie-authoring-" });
       const scratch = { COLLIE_CWD: cwd };
       const saved = join(cwd, ".collie", "workflows");
+      yield* offlineToolchain(saved, TOOLCHAIN);
 
       const made = yield* cli(
         ["--json", "workflow", "create", "tally", "--layer", "project"],

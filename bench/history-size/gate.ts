@@ -66,7 +66,7 @@ if (import.meta.main) {
   if (prepared.exitCode !== 0) {
     process.exit(2);
   }
-  const env: Record<string, string> = values.plant ? { COLLIE_COSTS_PLANT_HISTORY: "true" } : {};
+  const env = { COLLIE_COSTS_PLANT_HISTORY: values.plant ? "true" : "false" };
   const small = sampled(1000, env);
   const large = sampled(10_000, env);
   const failures = judged(small, large);
