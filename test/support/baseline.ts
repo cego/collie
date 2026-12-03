@@ -15004,9 +15004,9 @@ scenario(
     ),
 );
 
-for (const named of [" ", "not opened", "mr:99"]) {
+for (const named of [" ", "not opened", "mr:99", "mr:cego/collie!99"]) {
   scenario(
-    `a blocked stage of a batch that named ${JSON.stringify(named)} as its merge request fails naming the blocker, asking nothing`,
+    `a blocked stage of a batch that named "${named}" as its merge request fails naming the blocker, asking nothing`,
     () =>
       runEffect(
         Effect.gen(function* () {

@@ -10,7 +10,7 @@ import {
   contentOf,
   defineWorkflow,
   forecast,
-  readMrRef,
+  mrId,
   step,
 } from "collie";
 import { Effect, Schema } from "effect";
@@ -486,7 +486,7 @@ export const renovation = (landing: Landing = shippedLanding) =>
             }),
           );
           const batch =
-            batched.mr_url === undefined || (readMrRef(batched.mr_url)?.project ?? null) === null
+            batched.mr_url === undefined || mrId(batched.mr_url) === null
               ? undefined
               : batched.mr_url;
           if (batch !== undefined) {

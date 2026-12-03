@@ -1136,7 +1136,8 @@ without succeeding and the forge's merged commit is the one it recorded. It answ
 `Refused` with `why`: merged outside a Release Run, already released, still being
 released, or merged at another commit. Each of these calls takes its place inside an
 Activity. `readMrRef`, `mrUrlOf` and `forgeOfRef` turn a merge request input into its
-reference, its URL and its forge.
+reference, its URL and its forge; `mrId` gives the id the host records it by, or null where
+the input names no forge host and project.
 
 `mrSet(text)` reads an input naming several merge requests, separated by spaces or commas:
 each once by its MR `id`, with its `mr:` `target` and `url`, or `unresolved`, the first
