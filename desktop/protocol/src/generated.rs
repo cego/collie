@@ -3085,6 +3085,8 @@ pub struct Invoke {
     pub run_id: String,
     pub offer: String,
     pub input: InvokeInput,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

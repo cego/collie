@@ -3848,7 +3848,7 @@ export const frontDoorHandlers = (
               return dropped;
             }),
           ),
-        invoke: ({ runId, offer, input: given, request, attachments }, { client }) => {
+        invoke: ({ runId, offer, input: given, request, attachments, head }, { client }) => {
           const { value: input, removed } = scrubJson(given);
           return attachedFor(attachments, (asked) =>
             fresh(
@@ -3861,6 +3861,7 @@ export const frontDoorHandlers = (
                   input,
                   request,
                   attachments,
+                  head,
                   started: startedOf(whoOf(client).origin, whoOf(client).said, input, undefined),
                 })
                 .pipe(Effect.map(saying(removed))),

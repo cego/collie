@@ -244,6 +244,51 @@ test("a Ship started from one carrier of a merge request refuses it on another t
     MODULES,
   ));
 
+test("an offer given its merge request in other words acts on the Run's own, and refuses another repository's !12", () =>
+  proves(
+    "collie-offer-named-",
+    (world) =>
+      Effect.gen(function* () {
+        const client = yield* connect(world.state);
+        const a = yield* delivered(client, world, "req-a");
+        const b = yield* delivered(client, world, "req-b");
+        yield* settled(client, a, "complete");
+        yield* settled(client, b, "complete");
+        const other = "https://gitlab.cego.dk/cego/other/-/merge_requests/12";
+        const refused = yield* client
+          .invoke({ runId: a, offer: "ship", input: { mr: other }, request: "ship-other" })
+          .pipe(Effect.flip);
+        expect(refused.reason).toBe(
+          `"ship" acts on cego/app!12 alone, so it cannot take "${other}"`,
+        );
+        expect(yield* shipsRuns(client)).toEqual([]);
+        const headless = yield* client
+          .invoke({ runId: a, offer: "stage", input: {}, head: "abc123", request: "stage-a" })
+          .pipe(Effect.flip);
+        expect(headless.reason).toBe(`stages takes no head, so "stage" cannot start at abc123`);
+
+        const first = yield* client.invoke({
+          runId: a,
+          offer: "ship",
+          input: { mr: "!12" },
+          request: "ship-a",
+        });
+        yield* settled(client, first.runId, "suspended");
+        const again = yield* client.invoke({
+          runId: a,
+          offer: "ship",
+          input: { mr: "!12" },
+          request: "ship-a",
+        });
+        expect(again).toMatchObject({ runId: first.runId, fresh: false });
+        expect(yield* refusal(client, b, "ship", "ship-b")).toContain(
+          `a Ship of ${MR} is still going: ${first.runId}`,
+        );
+        expect(Arr.map(yield* shipsRuns(client), (row) => row.runId)).toEqual([first.runId]);
+      }),
+    MODULES,
+  ));
+
 test("a delivery started to ship lists its own Ship unavailable while that child is going, naming it", () =>
   proves(
     "collie-offer-child-",

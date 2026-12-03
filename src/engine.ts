@@ -7501,6 +7501,15 @@ const noteOpened = (store: StoreApi, runId: string, url: string) => {
   return mr === null ? Effect.void : store.noteMergeRequest(runId, mr);
 };
 
+// WARNING: the reviewed head reaches a Release by the invoke's own field, never as a drawn argument.
+const HEAD = "head";
+
+const sameChange = (said: Schema.Json | undefined, mr: string | null) => {
+  const own = mr === null ? null : readMrRef(mr);
+  const ref = own === null || !Predicate.isString(said) ? null : readMrRef(said, own);
+  return ref !== null && ref.project === own?.project && ref.iid === own.iid;
+};
+
 const mrIdOf = (said: string | null, cwd: string) =>
   said === null ? Effect.succeed(null) : mrIdIn(mrRefsIn(said)[0] ?? "", cwd, runShell);
 
@@ -8310,6 +8319,7 @@ export interface RegistryApi {
     readonly request: string;
     readonly attachments?: ReadonlyArray<string> | undefined;
     readonly started?: Started | undefined;
+    readonly head?: string | undefined;
   }) => Effect.Effect<Admitted, HostRefused | RequestConflict, HostServices>;
   readonly routed: (
     runId: string,
@@ -11647,6 +11657,7 @@ const makeRegistry: (
       readonly request: string;
       readonly attachments?: ReadonlyArray<string> | undefined;
       readonly started?: Started | undefined;
+      readonly head?: string | undefined;
     }) {
       const { row, generation, facts, where, refused, input } = yield* offeredBy(
         options.runId,
@@ -11679,11 +11690,34 @@ const makeRegistry: (
           reason: `"${bound.value}" is Collie's to set when "${options.offer}" starts ${offer.workflow}, so it cannot be given`,
         });
       }
-      // WARNING: the caller's own values win over an offer's fill-ins.
-      const filled = {
+      if (options.head !== undefined && !(HEAD in starting.fields)) {
+        return yield* new HostRefused({
+          reason: `${offer.workflow} takes no head, so "${options.offer}" cannot start at ${options.head}`,
+        });
+      }
+      const elsewhere = Arr.findFirst(
+        Rec.keys(options.input),
+        (name) =>
+          offer.inputs[name] === "merge-request" && !sameChange(options.input[name], facts.mrUrl),
+      );
+      if (Option.isSome(elsewhere)) {
+        return yield* new HostRefused({
+          reason: `"${options.offer}" acts on ${facts.mrUrl === null ? "no merge request" : mrLabel(facts.mrUrl)} alone, so it cannot take ${asJsonText(options.input[elsewhere.value] ?? null)}`,
+        });
+      }
+      // WARNING: the caller's own values win over an offer's fill-ins, but a change it names is written as the Run's own.
+      const offered = {
         ...inputsFor(offer, { runId: row.run, runDir: where, facts, input }),
         ...options.input,
+        ...Rec.map(
+          Rec.filter(
+            offer.inputs,
+            (source, name) => source === "merge-request" && name in options.input,
+          ),
+          () => facts.mrUrl,
+        ),
       };
+      const filled = options.head === undefined ? offered : Rec.set(offered, HEAD, options.head);
       const inherited = yield* approvedOf(dir, row.run);
       const launch = Rec.map(
         Rec.filter(filled, (_, name) => name in RESERVED_INPUTS),

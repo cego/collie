@@ -25,6 +25,7 @@ const Calls = RpcGroup.make(
 const sent = (action: DesktopAction, result: ActionResult, request = "send-1") =>
   Effect.gen(function* () {
     const decoded: Array<unknown> = [];
+    const invoked: Array<unknown> = [];
     const said = yield* Effect.gen(function* () {
       const desktop = yield* RpcTest.makeClient(Calls);
       // WARNING: Desktop's `act` and `invoke` are the only calls these actions make.
@@ -41,11 +42,15 @@ const sent = (action: DesktopAction, result: ActionResult, request = "send-1") =
                 return [result];
               }),
             ),
-          invoke: () => Effect.die("not asked"),
+          invoke: (payload) =>
+            Effect.sync(() => {
+              invoked.push(payload);
+              return { runId: "r-2", registration: "g", execution: "e", fresh: true };
+            }),
         }),
       ),
     );
-    return { said, decoded };
+    return { said, decoded, invoked };
   });
 
 const applied = { kind: "deliver", state: "applied", note: "plan-2" };
@@ -141,6 +146,21 @@ test("a request its host's call cannot carry is said with what failed where, und
           reason: `The call to vm-mk did not fit its schema: Expected JSON value at ["input"]["left"]`,
         }),
       );
+    }),
+  ));
+
+test("a Release taken at a reviewed head reaches its host with that head, under its request", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const { said, invoked } = yield* sent(
+        { _tag: "Invoke", runId: "r-1", offer: "release", input: {}, head: "abc123" },
+        applied,
+        "release-abc123",
+      );
+      expect(said).toBe("Started r-2");
+      expect(invoked).toEqual([
+        { runId: "r-1", offer: "release", input: {}, head: "abc123", request: "release-abc123" },
+      ]);
     }),
   ));
 
