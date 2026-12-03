@@ -12,7 +12,7 @@ import * as Str from "effect/String";
 import { flow, pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
-import { Effect, Option, Result, Schema, SchemaGetter } from "effect";
+import { Effect, Option, Predicate, Result, Schema, SchemaGetter } from "effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -1968,6 +1968,7 @@ export function forgeOfRef(ref: MrRef) {
 const MR_TARGET = /^mr:(?:([^\s,]*)([!#]))?(\d+)$/;
 const MR_URL =
   /^(?:https?:\/\/)?(?:(github\.com\/[^/\s]+\/[^/\s]+)\/pull|([^/\s]+\/.+?)\/-\/merge_requests)\/(\d+)(?:[/?#]|$)/i;
+const MR_SHORT = /^([\w.-]+\/[\w.-]+)#(\d+)$/;
 
 export function readMrRef(text: string, typedIn?: { readonly project: string | null }) {
   const said = Str.trim(text);
@@ -1984,7 +1985,7 @@ export function readMrRef(text: string, typedIn?: { readonly project: string | n
   if (url) {
     return url;
   }
-  const short = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(said);
+  const short = MR_SHORT.exec(said);
   if (short) {
     return { project: `github.com/${short[1]}`, iid: short[2]! };
   }
@@ -2600,8 +2601,29 @@ export function mrRefOf(mr: string | null) {
   return mr === null ? null : readMrRef(mr);
 }
 
-export function mrUrlOf(ref: MrRef) {
-  return mrWords(ref).url;
+export function mrUrlOf(ref: MrRef | string) {
+  if (!Predicate.isString(ref)) {
+    return mrWords(ref).url;
+  }
+  let said = Str.trim(ref);
+  const authority = MR_SHORT.test(said) ? null : /^(mr:|https?:\/\/)?([^/]+)(?=\/)/i.exec(said);
+  if (authority !== null) {
+    const [start, prefix = "", host = ""] = authority;
+    if (/[\\@?#\s]/.test(host)) {
+      return null;
+    }
+    const web = URL.parse(`https://${host}`);
+    if (web === null) {
+      return null;
+    }
+    said = `${prefix}${web.host}${pipe(said, Str.slice(start.length))}`;
+  }
+  const named = readMrRef(said);
+  const opened = named === null ? null : URL.parse(mrWords(named).url ?? "");
+  const id = mrId(said);
+  return opened !== null && id !== null && mrId(`${opened.origin}${opened.pathname}`) === id
+    ? opened.href
+    : null;
 }
 
 type DispositionKind = "merged" | "abandoned" | "superseded";

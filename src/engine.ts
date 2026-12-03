@@ -2460,8 +2460,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export function parseMrTarget(target: string): MrRef | null;
   /** Any way a merge request is named: an \`mr:\` target, its URL, or GitHub's \`owner/repo#30\`. */
   export function readMrRef(text: string): MrRef | null;
-  /** Where a merge request is read in a browser, where its reference says which project. */
-  export function mrUrlOf(ref: MrRef): string | null;
+  /** The browser URL for a merge request. Text must identify the hosted project and request the URL opens. */
+  export function mrUrlOf(ref: MrRef | string): string | null;
   /** \`group/app!345\` or \`owner/repo#30\` rather than the whole URL. */
   export function mrLabel(mr: string): string;
   /** The forge a merge request is on. */

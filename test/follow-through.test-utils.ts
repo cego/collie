@@ -997,7 +997,9 @@ export const register = (share: number) => {
               });
               const parked = yield* until(
                 () => host.status(runId),
-                (view) => view?.park != null || view?.status.status === "failed",
+                (view) =>
+                  view?.status.status === "failed" ||
+                  (view?.status.status === "suspended" && view.park != null),
               );
               expect(parked?.status.status).toBe("suspended");
               expect(parked?.park).toMatchObject({ kind: "rechecks", cause: "forge-unavailable" });
@@ -1654,7 +1656,9 @@ export const register = (share: number) => {
                 });
                 const parked = yield* until(
                   () => host.status(runId),
-                  (view) => view?.status.status === "failed" || view?.park != null,
+                  (view) =>
+                    view?.status.status === "failed" ||
+                    (view?.status.status === "suspended" && view.park != null),
                 );
                 expect(parked?.status.status).toBe("suspended");
                 expect(parked?.park).toMatchObject({
