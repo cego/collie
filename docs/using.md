@@ -1180,6 +1180,14 @@ card names its Machine. An Unseen card is drawn above the collapsed Finished lis
 and an **Acknowledge** button; opening its record or pressing Acknowledge tells its Machine it
 was seen, which clears it on every Desktop and board.
 
+**Finished earlier**, at the foot of the board, lists the Tasks archived off it — a day after
+they landed — in the Flock or in the Project shown, newest first, each with its Project, its
+Machine, its workflow, how many Runs it had and when it was archived. Nothing is read until it
+is opened; then each Machine is asked for one page, and **Older** asks only the Machine whose
+next page could hold the next Task. A Machine that cannot answer says so under the list, with
+**Retry** for it alone. Pressing a Task opens its newest Run's record on the Task's Overview,
+with that Run's Flow, plan, diff, review, evidence and log; Back returns to the list as it was.
+
 ### Projects, Following and the archive
 
 The sidebar lists the **Projects** one Machine made, below the pages and above Settings,

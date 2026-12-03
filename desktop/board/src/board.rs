@@ -7,6 +7,7 @@ pub mod answers;
 pub mod cards;
 pub mod clicks;
 mod dialogs;
+pub mod finished;
 pub mod model;
 pub mod offer_form;
 pub mod questionnaire;
@@ -216,6 +217,8 @@ pub struct Board {
     told: usize,
     pub finished_open: bool,
     pub older_open: bool,
+    /// The scope's Tasks archived off the board, once asked for.
+    pub finished: finished::Finished,
     /// The board's width, for its columns.
     pub width: f32,
     /// The columns last drawn, so a change of them lands at once rather than springing.

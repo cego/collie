@@ -738,6 +738,13 @@ const migrations = (imports: {
       ) WITHOUT ROWID
     `;
   }),
+  "38_archived_newest": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_archive_archived ON collie_archive (archived_at)
+      WHERE archived_at IS NOT NULL
+    `;
+  }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "31_projects": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

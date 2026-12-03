@@ -22,7 +22,7 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
-import { TaskContextRead, TaskRunsRead } from "./task-context-model";
+import { FinishedTasksRead, TaskContextRead, TaskRunsRead } from "./task-context-model";
 
 export { PASSES, Pass } from "./verify-model";
 import { IntentChangeSchema, ChangedIntent } from "./intent-model";
@@ -1787,6 +1787,15 @@ export const FrontDoorRpcs = RpcGroup.make(
       limit: Schema.optional(Schema.Int),
     },
     success: Schema.NullOr(TaskRunsRead),
+    error: HostRefused,
+  }),
+  Rpc.make("finishedTasks", {
+    payload: {
+      project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+      before: Schema.optional(Schema.String),
+      limit: Schema.optional(Schema.Int),
+    },
+    success: FinishedTasksRead,
     error: HostRefused,
   }),
   Rpc.make("definitions", { success: HostDefinitions, error: HostRefused }),
