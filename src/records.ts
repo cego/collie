@@ -83,8 +83,8 @@ export const hostDatabase = (stateDir: string, options?: { readonly readonly?: b
       Effect.gen(function* () {
         const sql = Context.get(context, SqlClient.SqlClient);
         if (!options?.readonly && (yield* fastSqlite)) {
+          // WARNING: never a journal_mode change: it needs the file to itself, and a second connection in this process waits out its busy timeout.
           yield* sql.unsafe("PRAGMA synchronous = OFF");
-          yield* sql.unsafe("PRAGMA journal_mode = MEMORY");
           return;
         }
         yield* sql.unsafe(`PRAGMA mmap_size = ${2 ** 30}`);
