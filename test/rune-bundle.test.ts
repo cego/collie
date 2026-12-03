@@ -2,7 +2,8 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { describe, expect, test } from "bun:test";
-import { Effect, FileSystem, Option, Schema, Stream } from "effect";
+import { Effect, FileSystem, Option, Schema, Sink, Stream } from "effect";
+import { ChildProcessSpawner } from "effect/process";
 import {
   assemble,
   compileCore,
@@ -12,7 +13,7 @@ import {
 } from "../desktop/scripts/bundle";
 import type { Os } from "../desktop/scripts/bundle";
 import { exec } from "./support/command";
-import { runEffect } from "./support/effect";
+import { fastForward, runEffect } from "./support/effect";
 
 const VERSION = "0.130.0";
 const BASE_URL = "https://github.com/cego/collie/releases/latest/download";
@@ -366,3 +367,46 @@ test("macOS notarises with the release's Apple ID or API key secrets, and not ad
   expect(notarizeArgs({ COLLIE_DEVELOPER_ID: "-" }, "/dist/Collie.zip")).toBeNull();
   expect(notarizeArgs({ COLLIE_DEVELOPER_ID: id }, "/dist/Collie.zip")).toBeNull();
 });
+
+test("a macOS installer image is created again when hdiutil finds its device busy", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const answers = [
+        { code: 1, stderr: "hdiutil: create failed - Resource busy\n" },
+        { code: 0, stderr: "" },
+      ];
+      const asked: Array<Array<unknown>> = [];
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.sync(() => {
+          if (command._tag === "StandardCommand") {
+            asked.push([command.command, command.args[0]]);
+          }
+          const { code, stderr } = answers.shift() ?? { code: 1, stderr: "asked too often\n" };
+          const exitCode = Effect.succeed(ChildProcessSpawner.ExitCode(code));
+          return ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(1),
+            stdout: Stream.empty,
+            stderr: Stream.make(new TextEncoder().encode(stderr)),
+            all: Stream.empty,
+            exitCode,
+            exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            stdin: Sink.drain,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.never,
+          });
+        }),
+      );
+      yield* fastForward(
+        packageInstaller("/nonexistent/out", "macos", "arm64").pipe(
+          Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+        ),
+      );
+      expect(asked).toEqual([
+        ["hdiutil", "create"],
+        ["hdiutil", "create"],
+      ]);
+    }),
+  ));
