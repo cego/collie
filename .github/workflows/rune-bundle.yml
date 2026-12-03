@@ -75,30 +75,40 @@ jobs:
           app=desktop/dist/build/macos-arm64/collie-desktop.app
           m="$app/Contents/MacOS"
           resign() { for p in "$m/collie-core" "$m/launcher" "$app"; do codesign --force --options runtime --sign - "$p" 2>/dev/null; done; }
-          blocks() { stat -f '%z bytes %b blocks(512)' "$m/launcher"; du -sk "$app" | cut -f1; }
-          echo "== size check"
-          resign; echo "right after signing:"; blocks; sync; echo "after sync:"; blocks
-          for variant in plain sync size hybrid; do
-            ok=0; fail=0
-            for i in $(seq 1 15); do
-              resign
-              rm -rf "$RUNNER_TEMP"/x.dmg "$RUNNER_TEMP"/h.dmg "$RUNNER_TEMP"/stage
-              case $variant in
-                plain) out=$(hdiutil create -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/x.dmg" 2>&1) ;;
-                sync) sync; out=$(hdiutil create -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/x.dmg" 2>&1) ;;
-                size) out=$(hdiutil create -size 400m -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/x.dmg" 2>&1) ;;
-                hybrid) mkdir "$RUNNER_TEMP/stage" && cp -c -R "$app" "$RUNNER_TEMP/stage/" && out=$(hdiutil makehybrid -quiet -hfs -hfs-volume-name Collie -o "$RUNNER_TEMP/h.dmg" "$RUNNER_TEMP/stage" 2>&1 && hdiutil convert -quiet "$RUNNER_TEMP/h.dmg" -format UDZO -o "$RUNNER_TEMP/x.dmg" 2>&1) ;;
-              esac
-              if [ $? -eq 0 ]; then ok=$((ok+1)); else fail=$((fail+1)); echo "$variant $i: $out" | tail -2; fi
-            done
-            echo "== $variant ok=$ok fail=$fail"
+          echo "== env"; mdutil -a -s; hdiutil create -help 2>&1 | grep -i -E 'spotlight|size|nobrowse'
+          man hdiutil 2>/dev/null | col -b | grep -n -i -B3 -A6 'busy'
+          echo "== overhead"; du -sk "$app"; find "$app" -type f -exec stat -f %z {} + | awk '{s+=$1} END {print s " bytes"}'
+          for i in 1 2 3; do
+            resign; rm -f "$RUNNER_TEMP/rw.dmg"
+            hdiutil create -volname Collie -srcfolder "$app" -format UDRW "$RUNNER_TEMP/rw.dmg" >/dev/null 2>&1; echo "rw create $?"
+            hdiutil imageinfo "$RUNNER_TEMP/rw.dmg" | grep -i -E 'Total Bytes|sector-count|Total Non-Empty'
+            mkdir -p "$RUNNER_TEMP/rw"; hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/rw" "$RUNNER_TEMP/rw.dmg" >/dev/null
+            df -k "$RUNNER_TEMP/rw" | tail -1; ls -la "$RUNNER_TEMP/rw"; du -sk "$RUNNER_TEMP/rw"/.[!.]* 2>/dev/null
+            hdiutil detach "$RUNNER_TEMP/rw" >/dev/null
           done
-          echo "== verify hybrid image"
+          echo "== verbose loop"
+          ok=0; fail=0
+          for i in $(seq 1 30); do
+            resign; rm -f "$RUNNER_TEMP/x.dmg"
+            start=$(date '+%Y-%m-%d %H:%M:%S')
+            hdiutil create -verbose -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/x.dmg" > "$RUNNER_TEMP/v.log" 2>&1
+            if [ $? -eq 0 ]; then ok=$((ok+1)); else
+              fail=$((fail+1)); echo "---- fail $i"; grep -v -E 'useEffectiveIDs|useRealIDs|flush received|Probe:' "$RUNNER_TEMP/v.log" | grep -i -E 'copy|eject|unmount|detach|busy|space|returned|error|estimat|size' | tail -40
+              log show --start "$start" --style compact --predicate 'process == "diskarbitrationd" OR eventMessage CONTAINS[c] "dissent" OR process == "mds" OR process == "fseventsd" OR process == "mds_stores"' 2>/dev/null | grep -i -E 'dissent|busy|unmount|eject|Collie|disk[0-9]' | tail -40
+            fi
+          done
+          echo "== verbose loop ok=$ok fail=$fail"
+          echo "== sized"
+          ok=0; fail=0
+          for i in $(seq 1 30); do
+            resign; rm -f "$RUNNER_TEMP/x.dmg"
+            out=$(hdiutil create -size 400m -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/x.dmg" 2>&1) && ok=$((ok+1)) || { fail=$((fail+1)); echo "sized $i: $out"; }
+          done
+          echo "== sized ok=$ok fail=$fail"
           ls -l "$RUNNER_TEMP/x.dmg"
           mnt="$RUNNER_TEMP/mnt"; mkdir -p "$mnt"
-          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$RUNNER_TEMP/x.dmg"
-          ls -la "$mnt" "$mnt"/*.app/Contents/MacOS "$mnt"/*.app/Contents/Resources
-          codesign --verify --deep --strict --verbose=2 "$mnt"/collie-desktop.app
-          diff -r "$app" "$mnt/collie-desktop.app" && echo "identical tree"
-          cp -R "$mnt/collie-desktop.app" "$RUNNER_TEMP/installed.app" && codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/installed.app"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$RUNNER_TEMP/x.dmg" >/dev/null
+          df -k "$mnt" | tail -1; ls -la "$mnt"
+          codesign --verify --deep --strict --verbose=2 "$mnt"/collie-desktop.app && echo "sized image app verifies"
+          cp -R "$mnt/collie-desktop.app" "$RUNNER_TEMP/installed.app" && codesign --verify --deep --strict "$RUNNER_TEMP/installed.app" && echo "installed copy verifies"
           hdiutil detach "$mnt"
