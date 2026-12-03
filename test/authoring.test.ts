@@ -3,7 +3,8 @@ import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema } from "effect";
+import { Effect, Fiber, FileSystem, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import { checkModule, createEntry, describeModule, forkEntry } from "../src/authoring";
 import { discover, searchPath } from "../src/discovery";
 import type { EntryLayer } from "../src/discovery";
@@ -59,6 +60,38 @@ await Bun.write(process.env.TMPDIR + "/installer-temporary-file", "temporary");
       expect(recorded.tmp).not.toBeNull();
       expect(yield* fs.exists(`${recorded.tmp}/installer-temporary-file`)).toBe(false);
     }).pipe(Effect.scoped),
+  ));
+
+test("a registry that never answers leaves the toolchain unavailable, not provisioning forever", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-authoring-stalled-" });
+      let reached = 0;
+      const registry = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.listen({
+            hostname: "127.0.0.1",
+            port: 0,
+            socket: { open: () => void (reached += 1), data: () => undefined },
+          }),
+        ),
+        (server) => Effect.sync(() => server.stop(true)),
+      );
+      yield* fs.writeFileString(
+        `${dir}/bunfig.toml`,
+        `[install]\nregistry = "http://127.0.0.1:${registry.port}/"\n`,
+      );
+      const provisioning = yield* Effect.forkChild(provisionToolchain(dir).pipe(Effect.result));
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        yield* TestClock.withLive(Effect.sleep("20 millis")).pipe(
+          Effect.repeat({ until: () => reached >= attempt }),
+        );
+        yield* TestClock.adjust("1 minute");
+      }
+      const provisioned = yield* Fiber.join(provisioning);
+      expect(provisioned._tag).toBe("Failure");
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   ));
 
 test("an install that omits the compiler or keeps an older Effect is an unavailable toolchain", () =>

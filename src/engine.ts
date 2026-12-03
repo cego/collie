@@ -12212,6 +12212,9 @@ const TOOLCHAIN_FILES = {
 } as const;
 
 const SDK_FILE = "collie.d.ts";
+// WARNING: an install waits on its registry with no end of its own, so a stalled one is killed and tried again.
+const INSTALL_DEADLINE = "15 seconds";
+const INSTALL_TRIES = 3;
 
 export const TOOLCHAIN_NAMES: ReadonlyArray<string> = [
   ...Struct.keys(TOOLCHAIN_FILES),
@@ -12287,7 +12290,13 @@ export const provisionToolchain: (
       yield* fs.writeFileString(path, merged).pipe(Effect.orDie);
     }
   }
-  const installed = yield* runBun(dir, ["install"]).pipe(Effect.mapError(unavailable));
+  const installed = yield* runBun(dir, ["install", "--prefer-offline"]).pipe(
+    Effect.timeout(INSTALL_DEADLINE),
+    Effect.retry({ times: INSTALL_TRIES - 1 }),
+    Effect.mapError((cause) =>
+      unavailable(`cannot install the workflow toolchain in ${dir}: ${String(cause)}`),
+    ),
+  );
   if (installed.code !== 0) {
     return yield* unavailable(
       `cannot install the workflow toolchain in ${dir}: ${installed.output}`,
