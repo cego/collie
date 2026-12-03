@@ -345,6 +345,7 @@ impl App {
                 run_id: offer.run.clone().unwrap_or(run),
                 offer: offer.id.clone(),
                 input: InvokeInput {},
+                head: None,
             }),
             request: new_request(),
             input: Some(input),
