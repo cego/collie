@@ -7,62 +7,22 @@ on:
   workflow_dispatch:
 
 jobs:
-  linux:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: true
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libclang-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
-      # libghostty-vt builds with the Zig desktop/README.md pins.
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.17.1
-          use-tool-cache: true
-      - run: rustup toolchain install
-        working-directory: desktop
-      - uses: ./.github/actions/desktop-rust-cache
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
-        with:
-          bun-version: "1.4"
-      - run: bun install --frozen-lockfile
-      # A release's version is its tag; master's package.json is never bumped.
-      - if: github.ref_type == 'tag'
-        run: npm pkg set version="$GITHUB_REF_NAME"
-      - run: bun run desktop/scripts/bundle.ts
-      - run: du -sh desktop/dist/build/*/* desktop/dist/artifacts/* | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: collie-desktop
-          path: desktop/dist/artifacts/*
-          if-no-files-found: error
-
-  macos-tests:
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: true
-      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
-        with:
-          version: 0.17.1
-          use-tool-cache: true
-      - run: rustup toolchain install
-        working-directory: desktop
-      - uses: ./.github/actions/desktop-rust-cache
-      - run: cargo test -p collie-desktop-board --lib video::tests
-        working-directory: desktop
-      - run: cargo test --locked -p collie-desktop-terminal --test vt
-        working-directory: desktop
-
   # Signed with the Developer ID and notarised only where the Apple secrets are set; ad hoc
   # otherwise, as the release's desktop-macos job.
   macos:
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3]
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: true
+      - name: diag start
+        if: always()
+        run: |
+          df -h /System/Volumes/Data; du -sh desktop/target desktop/target/* ~/.cargo/registry .zig-cache "$RUNNER_TEMP"/* ~/Library/Caches/* "$HOME/Library/Application Support/mbx" ~/.rustup desktop/dist "$TMPDIR" 2>/dev/null | sort -h | tail -25
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
@@ -70,6 +30,10 @@ jobs:
       - run: rustup toolchain install
         working-directory: desktop
       - uses: ./.github/actions/desktop-rust-cache
+      - name: diag after-restore
+        if: always()
+        run: |
+          df -h /System/Volumes/Data; du -sh desktop/target desktop/target/* ~/.cargo/registry .zig-cache "$RUNNER_TEMP"/* ~/Library/Caches/* "$HOME/Library/Application Support/mbx" ~/.rustup desktop/dist "$TMPDIR" 2>/dev/null | sort -h | tail -25
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4"
@@ -96,6 +60,7 @@ jobs:
       - if: github.ref_type == 'tag'
         run: npm pkg set version="$GITHUB_REF_NAME"
       - run: bun run desktop/scripts/bundle.ts
+        continue-on-error: true
         env:
           COLLIE_DEVELOPER_ID: ${{ secrets.ELECTROBUN_DEVELOPER_ID || '-' }}
           COLLIE_APPLEID: ${{ secrets.ELECTROBUN_APPLEID }}
@@ -103,10 +68,30 @@ jobs:
           COLLIE_TEAMID: ${{ secrets.ELECTROBUN_TEAMID }}
           COLLIE_APPLEAPIKEY: ${{ secrets.ELECTROBUN_APPLEAPIKEY }}
           COLLIE_APPLEAPIISSUER: ${{ secrets.ELECTROBUN_APPLEAPIISSUER }}
-      - run: sh tools/verify-mac-app.sh desktop/dist
-      - run: du -sh desktop/dist/build/*/* desktop/dist/artifacts/* | tee -a "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@v7
-        with:
-          name: collie-desktop-macos
-          path: desktop/dist/artifacts/*
-          if-no-files-found: error
+      - name: diag after-bundle
+        if: always()
+        run: |
+          df -h /System/Volumes/Data; du -sh desktop/target desktop/target/* ~/.cargo/registry .zig-cache "$RUNNER_TEMP"/* ~/Library/Caches/* "$HOME/Library/Application Support/mbx" ~/.rustup desktop/dist "$TMPDIR" 2>/dev/null | sort -h | tail -25
+      - name: hdiutil probe
+        if: always()
+        run: |
+          set +e
+          hdiutil info
+          app=desktop/dist/build/macos-arm64/collie-desktop.app
+          du -sh "$app"
+          for i in 1 2 3 4 5 6; do
+            hdiutil create -verbose -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/t.dmg" > "$RUNNER_TEMP/h.log" 2>&1; echo "plain $i exit $?"; grep -i "busy\|fail\|error\|space" "$RUNNER_TEMP/h.log" | head -5
+          done
+          rm -f "$RUNNER_TEMP/t.dmg"
+          for left in 600 300 150 60; do
+            rm -f "$RUNNER_TEMP/fill"
+            free=$(df -m /System/Volumes/Data | awk 'NR==2{print $4}')
+            dd if=/dev/zero of="$RUNNER_TEMP/fill" bs=1m count=$((free-left)) 2>/dev/null
+            df -h /System/Volumes/Data | tail -1
+            hdiutil create -verbose -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/t.dmg" > "$RUNNER_TEMP/h.log" 2>&1; echo "left ${left}MB exit $?"
+            grep -v "^\s*$" "$RUNNER_TEMP/h.log" | tail -40
+            rm -f "$RUNNER_TEMP/t.dmg"
+          done
+          rm -f "$RUNNER_TEMP/fill"
+          hdiutil info
+
