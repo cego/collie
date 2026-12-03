@@ -5,9 +5,11 @@ import { setupServer } from "msw/node";
 import { Effect } from "effect";
 import {
   backlogText,
+  createLinearComment,
   createLinearIssue,
   linearBacklog,
   linearViewer,
+  readBackComment,
   readBackIssue,
   resolveLinearIssue,
   resolveLinearProject,
@@ -204,5 +206,40 @@ test("a publication creates the issue with the id Collie chose and reads it back
       const lost = yield* Effect.flip(createLinearIssue(creds, { ...asked, id: `${id}b` }));
       expect(lost.message).toContain("500");
       expect((yield* readBackIssue(creds, `${id}b`)).issue?.identifier).toBe("PAY-62");
+    }),
+  ));
+
+test("a progress comment is created with the id Collie chose and read back by that id with the key's workspace and user, and Linear refuses it twice", () =>
+  runEffect(
+    Effect.gen(function* () {
+      linear = standIn();
+      const creds = credsOf(linear.key);
+      const id = "5c1d2e3f-0000-4000-8000-0000000000cc";
+      const issue = "issue-3f2a1b9c8d7e-1";
+      expect(yield* readBackComment(creds, id)).toEqual({
+        workspace: "org-cego",
+        workspace_name: "CEGO",
+        viewer: "user-mk",
+        comment: null,
+      });
+      const asked = { id, issue, body: "Refunds keep their receipts for 90 days." };
+      const made = yield* createLinearComment(creds, asked);
+      expect(made).toEqual({ id, url: `https://linear.app/cego/issue/PAY-1#comment-${id}`, issue });
+      expect((yield* readBackComment(creds, id)).comment).toEqual(made);
+      expect(yield* Effect.flip(createLinearComment(creds, asked))).toMatchObject({
+        message: expect.stringContaining("already exists"),
+      });
+      expect(Arr.filter(linear.comments, (one) => one.id === id).length).toBe(1);
+
+      linear.faults.push("lost");
+      const lost = yield* Effect.flip(createLinearComment(creds, { ...asked, id: `${id}b` }));
+      expect(lost.message).toContain("500");
+      expect(lost.refused).toBe(false);
+      expect((yield* readBackComment(creds, `${id}b`)).comment?.issue).toBe(issue);
+
+      linear.faults.push("rate");
+      const limited = yield* Effect.flip(createLinearComment(creds, { ...asked, id: `${id}c` }));
+      expect(limited.refused).toBe(true);
+      expect((yield* readBackComment(creds, `${id}c`)).comment).toBeNull();
     }),
   ));

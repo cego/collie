@@ -243,6 +243,47 @@ const publish = Command.make(
   ),
 );
 
+const progress = Command.make(
+  "progress",
+  {
+    task: Flag.String("task").pipe(Flag.withDescription("The Task's id, as `task list` prints it")),
+    event: Flag.String("event").pipe(
+      Flag.withDescription(
+        "What backs the update: a decision, resolution or challenge post on the Task, or a Run of it whose merge is recorded",
+      ),
+    ),
+    text: Flag.String("text").pipe(
+      Flag.withDescription("The public words the linked Linear issue shows"),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ task, event, text, requestId }) =>
+    mutating(
+      { operation: "linear_progress", run: null, args: { task, event, text } },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [{ kind: "linear_progress", task, event, text }],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return unsettled(done?.note || "The host sent nothing to Linear.");
+          }
+          return {
+            ok: true as const,
+            data: { task, event, state: "linked", note: done.note },
+            human: done.note,
+          };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Put one decision, blocker or verified delivery on a Task's linked Linear issue, once",
+  ),
+);
+
 const file = Command.make(
   "file",
   {
@@ -431,6 +472,7 @@ export const task = Command.make("task").pipe(
     create,
     intake,
     publish,
+    progress,
     file,
     follow("task_follow", "follow"),
     follow("task_unfollow", "unfollow"),

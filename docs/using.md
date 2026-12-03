@@ -1258,6 +1258,21 @@ reads the issue back by that id and links it. While that is unsettled the answer
 and another Machine that selects the new issue opens the original Task. Asking with another
 team, or with a key for another workspace or user, is refused, and nothing is sent.
 
+`collie task progress --task <id> --event <id> --text "…"`, or `linear_progress` in chat, puts
+one update on a linked Task's issue as a comment. Three kinds of event can go out:
+
+- a decision or resolution posted on the Task;
+- a challenge that is still open, which goes out as a blocker;
+- a Run of the Task whose merge is recorded, which goes out as a delivery.
+
+Comments, answers, plan drafts and every other post stay on the Task. `--text` gives the public
+words, and words that name Collie or its process are refused. Each event goes out once. Asking
+again, with any request id, answers with the comment already on the issue. Asking with other
+words is refused. Before Linear is asked, Collie writes down the comment id it chose. A missing
+key, a refusal or a rate limit says what to fix, and the event can be asked for again. When the
+reply to a create is lost, the answer is pending. Asking again reads the comment back by its id,
+so a pending update never becomes two comments.
+
 With a key, **Connections** reads Linear as that key's user and workspace. Without one, it
 reads the Linear MCP server that agents use, as before.
 

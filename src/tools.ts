@@ -557,6 +557,7 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "project_unlink_linear",
     "linear_intake",
     "linear_publish",
+    "linear_progress",
     "task_file",
     "task_follow",
     "task_unfollow",

@@ -756,6 +756,19 @@ const migrations = (imports: {
       ) WITHOUT ROWID
     `;
   }),
+  // WARNING: one comment per issue and event, its id fixed before Linear is asked.
+  "43_linear_progress": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_linear_progress (
+        issue TEXT NOT NULL,
+        event TEXT NOT NULL,
+        comment TEXT NOT NULL UNIQUE,
+        record TEXT NOT NULL,
+        PRIMARY KEY (issue, event)
+      ) WITHOUT ROWID
+    `;
+  }),
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`

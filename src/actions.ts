@@ -122,6 +122,16 @@ export const ActionSchema = Schema.Union([
     description: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
+    kind: Schema.Literal("linear_progress"),
+    task: Schema.String,
+    event: Schema.String.annotate({
+      description:
+        "What backs the update: the id of a decision, resolution or challenge post on the Task, or a Run of the Task whose merge is recorded",
+    }),
+    // WARNING: the caller words it for Linear's readers; the Task's own words may hold private context.
+    text: Schema.String.annotate({ description: "The public words the linked issue shows" }),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("task_file"),
     filings: Schema.Array(
       Schema.Struct({
