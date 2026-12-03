@@ -8615,9 +8615,20 @@ const makeRegistry: (
             Layer.succeed(Host)(
               Host.of({
                 ...Context.get(hostServices, Host),
-                held: (runId) => boundary(Context.get(hostServices, Host).held(runId), HOLD, runId),
+                held: (runId) =>
+                  boundary(
+                    Context.get(hostServices, Host).held(runId),
+                    HOLD,
+                    runId,
+                    registration.workflow,
+                  ),
                 stopRequested: (runId) =>
-                  boundary(Context.get(hostServices, Host).stopRequested(runId), STOP, runId),
+                  boundary(
+                    Context.get(hostServices, Host).stopRequested(runId),
+                    STOP,
+                    runId,
+                    registration.workflow,
+                  ),
                 report: machineReport,
                 takeOverLanding: landingTakeover,
               }),
@@ -9838,6 +9849,7 @@ const makeRegistry: (
       readonly execution: string;
     },
     recoveryPark?: string,
+    since?: number,
   ) {
     const claim =
       recoveryPark === undefined
@@ -9897,6 +9909,10 @@ const makeRegistry: (
     if (status === "suspended") {
       const entries = entriesOf.get(workflow);
       const before = entries?.get(runId) ?? 0;
+      // WARNING: a later attempt already took the run up; waking again re-runs it.
+      if (since !== undefined && before > since) {
+        return false;
+      }
       const old = yield* parkedOf(runId);
       yield* clearParked(runId);
       if (recoveryPark !== undefined) {
@@ -9924,9 +9940,14 @@ const makeRegistry: (
   }, waking.withPermits(1));
 
   // WARNING: a control read at a boundary is read again after the suspend, or a release landing before it is lost.
-  const armed = new Map<string, object>();
+  const armed = new Map<string, { since: number }>();
   const stopsHeard = new Map<string, number>();
-  const boundary = (read: Effect.Effect<boolean>, control: string, runId: string) =>
+  const boundary = (
+    read: Effect.Effect<boolean>,
+    control: string,
+    runId: string,
+    entered: HostWorkflow,
+  ) =>
     Effect.tap(read, (on) => {
       if (on && control === STOP) {
         stopsHeard.set(runId, (stopsHeard.get(runId) ?? 0) + 1);
@@ -9934,11 +9955,16 @@ const makeRegistry: (
       const key = `${control}\u0000${runId}`;
       if (!on) {
         armed.delete(key);
-      }
-      if (!on || armed.has(key)) {
         return Effect.void;
       }
-      const token = {};
+      // WARNING: the watch wakes only the newest attempt that read the control, not one a later wake already re-entered.
+      const since = entriesOf.get(entered)?.get(runId) ?? 0;
+      const watching = armed.get(key);
+      if (watching !== undefined) {
+        watching.since = since;
+        return Effect.void;
+      }
+      const token = { since };
       armed.set(key, token);
       const current = () => armed.get(key) === token;
       return Effect.gen(function* () {
@@ -9956,7 +9982,7 @@ const makeRegistry: (
         }
         armed.delete(key);
         if (!(yield* controlsOf(runId)).includes(control)) {
-          yield* wake(runId, found);
+          yield* wake(runId, found, undefined, token.since);
         }
       }).pipe(
         Effect.ignore,
