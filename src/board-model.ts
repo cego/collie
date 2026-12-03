@@ -1267,6 +1267,8 @@ export const ActionResult = Schema.Struct({
   project: Schema.optionalKey(Schema.String),
   // WARNING: one entry per Task a filing was asked about, so a caller retries exactly the ones that did not land.
   filed: Schema.optionalKey(Schema.Array(FilingSchema)),
+  // WARNING: a closed commitment's words for its Task when another Machine keeps that Task, for the caller to post there.
+  outcome: Schema.optionalKey(Schema.String),
 });
 export type ActionResult = typeof ActionResult.Type;
 
