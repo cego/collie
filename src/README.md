@@ -84,6 +84,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `tools.ts`              | Native chat's answers to that Toolkit, read from this Machine's own files and host                                          |
 | `mcp.ts`                | That Toolkit over MCP on stdio, which is how Claude Code reaches it                                                         |
 | `engine.ts`             | Effect's workflow engine, the SDK the binary serves a module, and where generations live                                    |
+| `toolchain.ts`          | The Effect and TypeScript a workflow author's toolchain is provisioned with                                                 |
 | `host.ts`               | The one host per state directory: who owns it, the board it serves, every operation                                         |
 | `host-files.ts`         | A Machine's files for a front door: read in parts, glob, grep, write and edit, never into its state                         |
 | `uploads.ts`            | Files a front door sends this Machine, kept once by sha256, swept a week after last use                                     |

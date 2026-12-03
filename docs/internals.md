@@ -1954,7 +1954,10 @@ intervals; intervening timers still fire in order and production intervals are u
 Workflow-authoring tests still install real packages and run the real compiler. Their
 isolated homes use [Bun's cache preference](https://bun.com/docs/runtime/bunfig#installprefer)
 against `.scratch/test-packages/`, so each fixture does not refresh registry metadata.
-An uncached package is fetched normally. Bun may hardlink an installed package to the
+`tools/test.ts` fills that cache before any test starts, from `testInstalls` in
+`test/support/packages.ts`, and retries an install a stalled registry holds up; a test's own
+install then never waits on the registry. A package a test installs that is not listed there
+is fetched inside that test's timeout. Bun may hardlink an installed package to the
 cache, so a fixture removes the file's directory entry before writing altered bytes. A
 regression keeps a hardlinked copy and checks that it stays unchanged. `XDG_CONFIG_HOME` is removed before
 tests load so the operator's Bun configuration cannot replace these settings. Neither

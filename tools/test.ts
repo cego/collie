@@ -32,6 +32,7 @@ import {
   turnFor,
 } from "./test-run";
 import { sweepEveryBase } from "../test/support/sweep";
+import { testBunfig, testInstalls, testPackages } from "../test/support/packages";
 import { LIVE_HARNESSES } from "../test/support/live-switch";
 
 const args = Arr.drop(Bun.argv, 2);
@@ -169,6 +170,37 @@ const build = Effect.fn("Test.build")(function* (out: string) {
   );
 });
 
+// WARNING: a cold cache sends a test's install to the registry, and a stalled fetch there outlasts the test's timeout.
+const warmPackages = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-test-packages-" });
+  yield* fs.writeFileString(`${dir}/package.json`, testInstalls);
+  yield* fs.writeFileString(`${dir}/.bunfig.toml`, testBunfig);
+  const install = spawner
+    .spawn(
+      ChildProcess.make(process.execPath, ["install"], {
+        cwd: dir,
+        env: { HOME: dir, XDG_CONFIG_HOME: dir, BUN_INSTALL_CACHE_DIR: testPackages },
+        extendEnv: true,
+        stdout: "ignore",
+        stderr: "ignore",
+      }),
+    )
+    .pipe(
+      Effect.flatMap((child) => child.exitCode),
+      Effect.scoped,
+      Effect.timeout("1 minute"),
+      Effect.filterOrFail((code) => Number(code) === 0),
+    );
+  yield* install.pipe(
+    Effect.retry({ times: 2 }),
+    Effect.catch(() =>
+      say("test: could not fill the package cache; a test that installs will reach the registry"),
+    ),
+  );
+}).pipe(Effect.scoped);
+
 const timings = ".scratch/test-timings.json";
 const TimingsJson = Schema.fromJsonString(
   Schema.Struct({
@@ -197,7 +229,10 @@ const runSuite = (targeted: boolean, kind: Kind, since: bigint, budget: Budget, 
         const starts = `${out}/starts`;
         sweepEveryBase();
         const building = yield* Clock.monotonicTimeNanos;
-        if (Arr.some(yield* build(out), (code) => code !== 0)) {
+        const [built] = yield* Effect.all([build(out), warmPackages], {
+          concurrency: "unbounded",
+        });
+        if (Arr.some(built, (code) => code !== 0)) {
           yield* Console.error("test: could not build the executables the suite runs");
           return 1;
         }

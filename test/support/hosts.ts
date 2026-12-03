@@ -20,7 +20,7 @@ import {
 const { dirname, join, relative } = Effect.runSync(Path.Path.pipe(Effect.provide(Path.layer)));
 import { GIT_QUIET } from "./git-quiet";
 import { alive, kill, MARKER, marked, rootBase } from "./sweep";
-import { testBunfig } from "./packages";
+import { testBunfig, testPackages } from "./packages";
 import { stopLeftover, testStarted } from "./running";
 
 // WARNING: Bun reads no default timeout from bunfig, and this overrides --timeout.
@@ -67,10 +67,7 @@ delete process.env.COLLIE_CWD;
 // WARNING: the operator's projects root: doctor and collie_installation would walk every checkout under it.
 delete process.env.GITTE_CWD;
 delete process.env.XDG_CONFIG_HOME;
-process.env.BUN_INSTALL_CACHE_DIR = new URL(
-  "../../.scratch/test-packages",
-  import.meta.url,
-).pathname;
+process.env.BUN_INSTALL_CACHE_DIR = testPackages;
 const proc = new URL("../../.scratch/test-proc", import.meta.url).pathname;
 mkdirSync(join(proc, "pressure"), { recursive: true });
 writeFileSync(join(proc, "meminfo"), "MemTotal: 104857600 kB\nMemAvailable: 52428800 kB\n");

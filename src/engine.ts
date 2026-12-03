@@ -61,6 +61,7 @@ import * as EffectRoot from "effect";
 import { waitForAgents } from "./agent-wait";
 import * as AgentsSdk from "./agents";
 import { HOLD, STOP, controlOf, controlSet } from "./controls";
+import { TOOLCHAIN } from "./toolchain";
 import manifest from "../package.json";
 import { Agents } from "./agents";
 import * as Sdk from "./sdk";
@@ -451,10 +452,7 @@ export const sdkModules: () => ReadonlyArray<readonly [string, object]> = () => 
   return served;
 };
 
-export const TOOLCHAIN = {
-  effect: manifest.dependencies.effect,
-  typescript: "^7.0.2",
-} as const;
+export { TOOLCHAIN };
 
 // WARNING: kept in step with src/sdk.ts; engine.test.ts typechecks a module against it.
 export const SDK_DECLARATIONS = `declare module "collie" {
