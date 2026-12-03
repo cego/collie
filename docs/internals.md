@@ -2166,7 +2166,10 @@ its time.
   reads itself. The moved names are routed through an index of the names each card reads to
   the cards that hold them, and only those cards' Runs are looked up by id in the Run model and
   grouped: the listing is not read, and a card none of whose names moved, or whose time to change
-  has not come, stands as kept, neither regrouped nor its inputs read. Its Runs starting or ending a check names every Run with a running check, whose cards
+  has not come, stands as kept, neither regrouped nor its inputs read. Cards come due from a
+  queue ordered by time, not a pass over every card. The host reads only the named Runs, from the
+  store's Live rows, and what it finds moved belongs to that build rather than the next. A Run
+  that joins or leaves the Live Runs, as an archive or a revive makes it, names itself. Its Runs starting or ending a check names every Run with a running check, whose cards
   count the others; a module revision moves only the cards whose Runs work under that project, and a
   user or shipped one moves every card. Clearing one engine address moves only that Run. A
   build derives a card that does not stand, counted as a derivation whether or not its key

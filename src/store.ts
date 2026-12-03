@@ -279,6 +279,7 @@ export interface StoreApi {
   readonly descendants: (run: string) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly ofRuns: (runs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
   readonly live: Effect.Effect<ReadonlyArray<RunRow>>;
+  readonly liveOf: (runs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunRow>>;
   // WARNING: newest first, strictly before `after`, so a page's last row is the next page's key.
   readonly history: (
     after: { readonly admitted: string; readonly run: string } | null,
@@ -1060,6 +1061,20 @@ function makeStore(stateDir: string | undefined) {
     const all = Effect.suspend(() =>
       read?.at === written ? Effect.succeed(read.rows) : refreshing.withPermit(refresh),
     );
+    const indexed = new WeakMap<ReadonlyArray<RunRow>, ReadonlyMap<string, RunRow>>();
+    const liveOf = (runs: ReadonlyArray<string>) =>
+      Effect.map(all, (rows) => {
+        let byRun = indexed.get(rows);
+        if (byRun === undefined) {
+          byRun = new Map(Arr.map(rows, (row) => [row.run, row] as const));
+          indexed.set(rows, byRun);
+        }
+        const found = byRun;
+        return Arr.flatMap(runs, (run) => {
+          const row = found.get(run);
+          return row === undefined ? [] : [row];
+        });
+      });
     const moving = new Set<(moved: LiveMoved) => void>();
     const flips = yield* Queue.sliding<void>(1);
     const unregister = reactivity.registerUnsafe(ARCHIVE, () => {
@@ -1405,6 +1420,7 @@ function makeStore(stateDir: string | undefined) {
         ).pipe(Effect.asVoid, Effect.orDie),
       runs: all,
       moved: (told) => Effect.sync(() => void moving.add(told)),
+      liveOf,
       revive: (runs) =>
         reviveCardsOf(runs).pipe(Effect.provideService(SqlClient.SqlClient, sql), Effect.orDie),
       related: (run, also) =>

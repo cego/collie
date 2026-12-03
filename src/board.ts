@@ -1217,6 +1217,7 @@ export interface KeptCards {
   cardOfRun?: Map<string, string>;
   byName?: Map<string, Set<string>>;
   namesOf?: Map<string, ReadonlyArray<string>>;
+  dues?: Array<readonly [number, string]>;
   // WARNING: given, a build routes the names that moved to their cards and reads only those cards' Runs.
   readonly runs?: RunLookup;
 }
@@ -1226,16 +1227,17 @@ export interface RunLookup {
   readonly children: (id: string) => Iterable<string>;
   readonly requested: (id: string) => Iterable<string>;
   readonly tasked: (task: string) => Iterable<string>;
+  readonly live: () => ReadonlyArray<RunFacts>;
 }
 
 type RunsById = Pick<ReadonlyMap<string, RunFacts>, "get" | "has">;
 
 export const earliestDue = (cards: KeptCards) => {
-  let earliest = Infinity;
-  for (const card of cards.kept.values()) {
-    earliest = Math.min(earliest, card.due);
+  const heap = cards.dues ?? [];
+  while (heap.length > 0 && cards.kept.get(heap[0]![1])?.due !== heap[0]![0]) {
+    popDue(heap);
   }
-  return earliest;
+  return heap[0]?.[0] ?? Infinity;
 };
 
 const PROJECT_MODULES = "/.collie/workflows";
@@ -1341,11 +1343,56 @@ const namesOfRun = (run: RunFacts) => [
   named.branch(branchKey(run.cwd, run.branch)),
 ];
 
-const routeCards = (
-  cards: KeptCards | undefined,
-  moved: MovedNow,
-  stands: (id: string, card: KeptCard) => boolean,
-) => {
+const queueDue = (cards: KeptCards, id: string, due: number) => {
+  if (!Number.isFinite(due)) {
+    return;
+  }
+  const heap = (cards.dues ??= []);
+  heap.push([due, id]);
+  for (let at = heap.length - 1; at > 0;) {
+    const up = Math.floor((at - 1) / 2);
+    if (heap[up]![0] <= due) {
+      break;
+    }
+    [heap[up], heap[at]] = [heap[at]!, heap[up]!];
+    at = up;
+  }
+};
+
+const popDue = (heap: Array<readonly [number, string]>) => {
+  const top = heap[0]!;
+  const tail = heap.pop()!;
+  let here = 0;
+  while (here < heap.length) {
+    let least = here;
+    for (const child of [here * 2 + 1, here * 2 + 2]) {
+      if (child < heap.length && heap[child]![0] < (least === here ? tail : heap[least]!)[0]) {
+        least = child;
+      }
+    }
+    if (least === here) {
+      heap[here] = tail;
+      break;
+    }
+    heap[here] = heap[least]!;
+    here = least;
+  }
+  return top;
+};
+
+const takeDue = (cards: KeptCards, now: number) => {
+  const heap = cards.dues ?? [];
+  const due: Array<string> = [];
+  while (heap.length > 0 && heap[0]![0] <= now) {
+    const [at, id] = popDue(heap);
+    if (cards.kept.get(id)?.due === at) {
+      due.push(id);
+    }
+  }
+  return due;
+};
+
+const routeCards = (cards: KeptCards | undefined, moved: MovedNow, now: number) => {
   if (
     cards?.runs === undefined ||
     cards.members === undefined ||
@@ -1355,15 +1402,7 @@ const routeCards = (
   ) {
     return undefined;
   }
-  const touched = new Set<string>();
-  for (const [id, card] of cards.kept) {
-    if (card.unconfirmed === true) {
-      return undefined;
-    }
-    if (!stands(id, card)) {
-      touched.add(id);
-    }
-  }
+  const touched = new Set(takeDue(cards, now));
   for (const name of moved.names) {
     for (const id of cards.byName.get(name) ?? []) {
       touched.add(id);
@@ -1372,7 +1411,9 @@ const routeCards = (
       touched.add(Str.slice("task:".length)(name));
     }
     if (Str.startsWith("run:")(name)) {
-      const run = cards.runs.run(Str.slice("run:".length)(name));
+      const id = Str.slice("run:".length)(name);
+      touched.add(cards.cardOfRun.get(id) ?? "");
+      const run = cards.runs.run(id);
       if (run !== undefined) {
         touched.add(run.task ?? run.id);
         touched.add(cards.cardOfRun.get(run.parent ?? "") ?? "");
@@ -1458,9 +1499,13 @@ const digestOf = flow(cardKey, (key) => Bun.hash(key).toString(36));
 // WARNING: Herd-wide on purpose: one board per Herd, and a workspace is a filter over it.
 export const buildBoard = Effect.fn("Board.build")(
   function* (opts: BoardOptions) {
-    const runs = opts.runs ?? (yield* listRuns(opts.env, { _tag: "live" }));
     const records = yield* RunRecords;
-    return yield* drawBoard({ ...opts, runs }, records).pipe(withSyncedBranches);
+    const listed =
+      opts.runs !== undefined || (opts.only === undefined && opts.cards?.runs !== undefined);
+    return yield* drawBoard(
+      listed ? opts : { ...opts, runs: yield* listRuns(opts.env, { _tag: "live" }) },
+      records,
+    ).pipe(withSyncedBranches);
   },
   (build, opts) => (opts.only === undefined ? timedBuild(build) : build),
 );
@@ -1468,7 +1513,7 @@ export const buildBoard = Effect.fn("Board.build")(
 interface BoardOptions {
   env: PluginEnv;
   alive?: ReadonlyArray<AgentInfo>;
-  runs?: ReadonlyArray<RunFacts>;
+  runs?: ReadonlyArray<RunFacts> | undefined;
   tasks?: ReadonlyArray<TaskRecord>;
   registered?: ReadonlyArray<AgentEntry>;
   proposals?: ReadonlyArray<ProposalLine>;
@@ -1498,10 +1543,10 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const now = opts.now ?? wall;
   const quietMs = opts.quietMs ?? DEFAULT_QUIET_MS;
   const machine = opts.env.machine ?? machineName();
-  const listing = opts.runs ?? (yield* listRuns(opts.env, { _tag: "live" }));
   const lookup = opts.only === undefined ? opts.cards?.runs : undefined;
+  const listing = () => opts.runs ?? lookup?.live() ?? [];
   const listed =
-    lookup === undefined ? new Map(Arr.map(listing, (run) => [run.id, run])) : undefined;
+    lookup === undefined ? new Map(Arr.map(listing(), (run) => [run.id, run])) : undefined;
   const runsById: RunsById = listed ?? {
     get: (id) => lookup!.run(id),
     has: (id) => lookup!.run(id) !== undefined,
@@ -1556,19 +1601,11 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
       ));
 
   const keptCards = opts.only === undefined ? opts.cards : undefined;
-  const touched = routeCards(
-    keptCards,
-    moved,
-    (id, card) =>
-      !archived(id) &&
-      now < card.due &&
-      (archive.get(id)?.revived ?? 0) === card.revived &&
-      card.reads !== undefined,
-  );
+  const touched = routeCards(keptCards, moved, now);
   const standing = (id: string) =>
     touched !== undefined && !touched.has(id) && keptCards!.kept.has(id);
   const all = newestFirst(
-    touched === undefined ? listing : runsOfCards(keptCards!, lookup!, touched, moved.names),
+    touched === undefined ? listing() : runsOfCards(keptCards!, lookup!, touched, moved.names),
   );
   const present = new Map(Arr.map(all, (run) => [run.id, run.task]));
   const repoRunsOf = new Map<string, Array<RunFacts>>();
@@ -1745,6 +1782,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
             revived: revivedAt,
           };
           cards!.kept.set(id, confirmed);
+          queueDue(cards!, id, confirmed.due);
           return confirmed.view;
         }
         if (kept !== undefined && kept.key === key && now < kept.due) {
@@ -1786,6 +1824,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           opts.dueAt?.(due);
           if (cards !== undefined) {
             cards.kept.set(id, { key, digest: digest(), due, view, reads, revived: revivedAt });
+            queueDue(cards, id, due);
           }
           return view;
         };
@@ -1958,7 +1997,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           Arr.some(working, (run) => run.id === agent.run);
         const at = Math.max(...Arr.map(working, (run) => touched.get(run.id) ?? 0));
         const checkOf = markers.has(leader.id) ? leader : (checking[0] ?? leader);
-        const check = yield* runningCheck(checkOf, listing, markers, now);
+        const check = yield* runningCheck(checkOf, listing(), markers, now);
         const heldMessages =
           check === null
             ? 0
@@ -2149,7 +2188,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                     one.id,
                     one.mr,
                     one.owner,
-                    yield* runningCheck(one.owner, listing, markers, now),
+                    yield* runningCheck(one.owner, listing(), markers, now),
                     one.settlement.by === null && (one.state === null || one.state === "open"),
                   )),
                 };
@@ -2276,7 +2315,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         for (const run of runs) {
           checksOf.set(
             run.id,
-            run === checkOf ? check : yield* runningCheck(run, listing, markers, now),
+            run === checkOf ? check : yield* runningCheck(run, listing(), markers, now),
           );
         }
         const flow = yield* taskFlowFor(

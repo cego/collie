@@ -129,8 +129,8 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   const keys = new Map<string, ReturnType<typeof keysOf>>();
   const factual = new Map<string, number>();
   let moved = { all: true, names: new Set<string>() };
-  const touch = (run: string, facts = false) => {
-    moved.names.add(named.run(run));
+  const touch = (run: string, facts = false, into: Set<string> = moved.names) => {
+    into.add(named.run(run));
     const at = next();
     revisions.set(run, at);
     if (facts) {
@@ -199,7 +199,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     return unread !== null ? unread[1]! : "shared";
   };
   const groups = new Map<string, ReturnType<typeof readsOf>>();
-  let live: ReadonlySet<string> | null = null;
+  let live: Set<string> | null = null;
   const holds = (run: string) => live === null || live.has(run);
   const readsOf = (group: string) => {
     // WARNING: the shared group holds a file per Task, so it needs the larger bound.
@@ -397,14 +397,16 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   };
 
   const last = new Map<string, RunFacts>();
-  const seen = (run: RunFacts) => {
+  let listed: ReadonlyArray<RunFacts> | null = null;
+  const seen = (run: RunFacts, into?: Set<string>) => {
     if (last.get(run.id) === run) {
       return;
     }
     last.set(run.id, run);
+    listed = null;
     const text = fingerprint(run);
     if (facts.get(run.id)?.text !== text) {
-      facts.set(run.id, { text, revision: touch(run.id) });
+      facts.set(run.id, { text, revision: touch(run.id, false, into) });
     }
     index(run.id, keysOf(run));
   };
@@ -422,9 +424,18 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   };
   const note = (runs: ReadonlyArray<RunFacts>) =>
     Effect.sync(() => Arr.forEach(runs, (run) => holds(run.id) && seen(run)));
+  const leave = (run: string) => {
+    facts.delete(run);
+    hashes.delete(run);
+    last.delete(run);
+    listed = null;
+    revisions.delete(run);
+    factual.delete(run);
+    index(run, undefined);
+  };
 
   const hold = (present: ReadonlySet<string>) => {
-    live = present;
+    live = new Set(present);
     for (const group of groups.keys()) {
       if (Str.startsWith("run/")(group) && !present.has(Str.slice(4)(group))) {
         groups.delete(group);
@@ -452,20 +463,36 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     }
   };
 
-  const observe = (runs: ReadonlyArray<RunFacts>) =>
+  const observe = (runs: ReadonlyArray<RunFacts>, into?: Set<string>) =>
     Effect.sync(() => {
-      Arr.forEach(runs, seen);
+      Arr.forEach(runs, (run) => seen(run, into));
       const present = new Set(Arr.map(runs, (run) => run.id));
       hold(present);
       for (const run of facts.keys()) {
         if (!present.has(run)) {
-          facts.delete(run);
-          hashes.delete(run);
-          last.delete(run);
-          revisions.delete(run);
-          factual.delete(run);
-          index(run, undefined);
+          leave(run);
         }
+      }
+    });
+
+  const observeNamed = (
+    asked: ReadonlyArray<string>,
+    read: ReadonlyArray<RunFacts>,
+    into: Set<string>,
+  ) =>
+    Effect.sync(() => {
+      const found = new Set(Arr.map(read, (run) => run.id));
+      for (const run of read) {
+        live?.add(run.id);
+        seen(run, into);
+      }
+      const left = Arr.filter(asked, (run) => !found.has(run) && last.has(run));
+      for (const run of left) {
+        live?.delete(run);
+        leave(run);
+      }
+      if (left.length > 0 && live !== null) {
+        hold(live);
       }
     });
 
@@ -594,6 +621,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     putBack,
     disable,
     observe,
+    observeNamed,
     note,
     mirror,
     gone,
@@ -613,6 +641,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     planned,
     indexes: () => indexes,
     factsOf: (run: string) => last.get(run),
+    liveRuns: () => (listed ??= [...last.values()]),
     changed: Stream.fromPubSub(changes),
   };
 });

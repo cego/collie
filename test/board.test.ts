@@ -4626,6 +4626,7 @@ test("one Task's write neither reads the listing nor looks up another Task's Run
           children: () => [],
           requested: () => [],
           tasked: (task) => Arr.flatMap(runs, (run) => (run.task === task ? [run.id] : [])),
+          live: () => runs,
         },
       };
       yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
@@ -4647,6 +4648,104 @@ test("one Task's write neither reads the listing nor looks up another Task's Run
       expect(read).toBe(0);
       expect([...asked].sort()).toEqual(["r-moved"]);
       expect(Arr.map(views, (view) => view.id).sort()).toEqual(["t-also", "t-moved", "t-still"]);
+    }),
+  ));
+
+test("a routed build neither lists the Live Runs nor looks at a card no move names", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const runs = [
+        yield* madeRun(dir, { id: "r-moved", task: "t-moved" }),
+        yield* madeRun(dir, { id: "r-still", task: "t-still" }),
+        yield* madeRun(dir, { id: "r-also", task: "t-also" }),
+      ];
+      const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
+      let listed = 0;
+      const cards: KeptCards = {
+        revision: () => 1,
+        kept: new Map(),
+        runs: {
+          run: (id) => byId.get(id),
+          children: () => [],
+          requested: () => [],
+          tasked: (task) => Arr.flatMap(runs, (run) => (run.task === task ? [run.id] : [])),
+          live: () => {
+            listed++;
+            return runs;
+          },
+        },
+      };
+      yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
+      listed = 0;
+      let looked = 0;
+      for (const [id, card] of cards.kept) {
+        if (id !== "t-moved") {
+          cards.kept.set(
+            id,
+            new Proxy(card, {
+              get: (target, key) => {
+                if (key === "due") {
+                  looked++;
+                }
+                // WARNING: a Proxy is asked for any key, and this one hands each on as the card has it.
+                return target[key as keyof typeof target];
+              },
+            }),
+          );
+        }
+      }
+      const views = yield* buildBoard({
+        env,
+        tasks: [TASK],
+        registered: [],
+        proposals: [],
+        mrStates: new Map(),
+        now: epochMs("2026-09-14T10:05:00Z"),
+        cards,
+        moved: { all: false, names: new Set(["run:r-moved"]) },
+      });
+      expect(listed).toBe(0);
+      expect(looked).toBe(0);
+      expect(Arr.map(views, (view) => view.id).sort()).toEqual(["t-also", "t-moved", "t-still"]);
+    }),
+  ));
+
+test("a routed build redraws a card whose time has come, though no move names it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const runs = [
+        yield* madeRun(dir, {
+          id: "r-due",
+          task: "t-due",
+          state: "succeeded",
+          finished: "2026-09-14T10:04:00Z",
+        }),
+        yield* madeRun(dir, { id: "r-other", task: "t-other" }),
+      ];
+      const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
+      const cards: KeptCards = {
+        revision: () => 1,
+        kept: new Map(),
+        runs: {
+          run: (id) => byId.get(id),
+          children: () => [],
+          requested: () => [],
+          tasked: (task) => Arr.flatMap(runs, (run) => (run.task === task ? [run.id] : [])),
+          live: () => runs,
+        },
+      };
+      yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
+      const due = cards.kept.get("t-due")!.due;
+      expect(Number.isFinite(due)).toBe(true);
+      const before = new Map(cards.kept);
+      yield* board(env, runs, {
+        cards,
+        now: due,
+        moved: { all: false, names: new Set() },
+      });
+      expect(cards.kept.get("t-due")).not.toBe(before.get("t-due"));
     }),
   ));
 

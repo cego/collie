@@ -26,5 +26,5 @@ export const named = {
 
 export interface Moved {
   readonly all: boolean;
-  readonly names: ReadonlySet<string>;
+  readonly names: Set<string>;
 }

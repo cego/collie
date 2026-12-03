@@ -8256,6 +8256,11 @@ export interface RegistryApi {
     read?: FileSystem.FileSystem,
     kept?: KeptViews,
   ) => Effect.Effect<ReadonlyArray<RunView>>;
+  readonly liveOf: (
+    runs: ReadonlyArray<string>,
+    read: FileSystem.FileSystem,
+    kept: KeptViews,
+  ) => Effect.Effect<ReadonlyArray<RunView>>;
   readonly history: (
     after: { readonly admitted: string; readonly run: string } | null,
     limit: number,
@@ -10102,7 +10107,9 @@ const makeRegistry: (
       }
       keeping.add(kept);
       const decided = yield* store.decided;
-      const live = new Set(Arr.map(yield* store.runs, (row) => row.run));
+      const live = new Set(
+        Arr.map(yield* store.liveOf(Arr.map(rows, (row) => row.run)), (row) => row.run),
+      );
       const views: Array<RunView | undefined> = Arr.map(rows, (row) => keptHit(row, decided, kept));
       yield* Effect.forEach(
         rows,
@@ -11431,6 +11438,8 @@ const makeRegistry: (
         ),
       );
     },
+    liveOf: (runs, read, kept) =>
+      store.liveOf(runs).pipe(Effect.flatMap((rows) => keptViews(rows, 1, read, kept))),
     history: (
       after: { readonly admitted: string; readonly run: string } | null,
       limit: number,
