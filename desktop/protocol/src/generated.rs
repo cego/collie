@@ -2937,6 +2937,8 @@ pub struct Confirm {
     pub tag: ConfirmTag,
     pub proposal: String,
     pub hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3952,6 +3954,44 @@ pub struct LastOutcomeRefused {
 pub enum LastOutcomeRefusedKind {
     #[serde(rename = "refused")]
     Refused,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuidanceSuccessItem {
+    pub installation: String,
+    pub profile: String,
+    pub name: String,
+    pub guidance: Vec<GuidanceItem>,
+    pub problem: Option<String>,
+    pub unreachable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GuidanceItem {
+    pub id: String,
+    pub hash: String,
+    pub project: String,
+    pub project_name: String,
+    pub archived: bool,
+    pub task: Option<String>,
+    pub proposed: String,
+    pub rationale: String,
+    pub proposed_by: String,
+    pub proposed_at: String,
+    pub state: GuidanceItemState,
+    pub text: Option<String>,
+    pub approver: Option<String>,
+    pub answered_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum GuidanceItemState {
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "accepted")]
+    Accepted,
+    #[serde(rename = "rejected")]
+    Rejected,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -146,6 +146,7 @@ const served = (main: Channel<ToView, ToMain>) =>
         linearSetup: () => Effect.die("not asked"),
         pasteGitlab: () => Effect.die("not asked"),
         schedules: () => Effect.die("not asked"),
+        guidance: () => Effect.die("not asked"),
         cleanup: () => Effect.die("not asked"),
         sweep: () => Effect.die("not asked"),
         changeSchedule: () => Effect.die("not asked"),

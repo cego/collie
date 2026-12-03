@@ -291,6 +291,14 @@ puts its Task in **Needs you** once, and only a human's yes confirms it: the ope
 chat carrying their words. Its answer is posted on the Task as a decision. A reversible
 choice is never one: it is settled with `task_decision`.
 
+**Guidance** — An instruction the operator approved for a **Project**, in the words they
+approved. It starts as a Proposal with one `guidance` action, made with `collie_propose`:
+its wording, its rationale and the Task it came out of. Only a human answers it, never an
+agent: accept it, accept it in their own words, which replace what was proposed, or reject
+it. It never expires, and its answer is the one recorded, so a competing acceptance cannot
+replace the chosen wording. An archived Project's guidance and pending proposals stay
+listed. A Task comment alone never makes guidance.
+
 **Actor** — Who asked for an operation: the front door its channel declared (`board`,
 `desktop`, `cli-tty`, `cli`, `chat`, `agent`, …) and the request id. The host records it in the Run's audit
 trail with every start, answer, hold, stop, resume, offer invoked, grant, steer,
@@ -313,7 +321,7 @@ terminal or on the board, or chat through `collie_do` — and who did is recorde
 is derived by the front door, never claimed by a caller; native chat's bridge is `chat`,
 stamped by the entrypoint that serves Collie tools, because it runs inside a harness's pane
 and the CLI would otherwise read its terminal as a person. Attribution is audit, never a
-gate, except for an **Escalation**, which no agent can approve for the operator. No action
+gate, except for an **Escalation** or **Guidance**, which no agent can approve for the operator. No action
 kind confirms anything, so a Proposal can never contain its own.
 
 **Delivery** — One message to one live agent incarnation, with states `queued` (a boundary

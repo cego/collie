@@ -262,6 +262,7 @@ export const FlockTools = Toolkit.make(
   CollieTools.tools.collie_receipts,
   CollieTools.tools.collie_handover,
   CollieTools.tools.collie_task_changes,
+  CollieTools.tools.collie_guidance,
   CollieTools.tools.collie_news,
   CollieTools.tools.collie_models,
   CollieTools.tools.collie_connections,
@@ -664,6 +665,31 @@ const handover = (flock: FlockChat, input: typeof HandoverInput.Type) => {
         project: owner.success.project,
       });
 };
+
+// WARNING: with no Project, every Machine's, since an archived Project's pending proposals must still be found.
+const guidance = Effect.fn("FlockTools.guidance")(function* (
+  flock: FlockChat,
+  input: typeof CollieTools.tools.collie_guidance.parametersSchema.Type,
+) {
+  if (input.project === undefined) {
+    const sections = yield* Effect.forEach(
+      flock.machines(),
+      (machine) => readOn(machine, "collie_guidance", {}),
+      { concurrency: "unbounded" },
+    );
+    return Arr.join(
+      [
+        ...sections,
+        "Answer a proposal as <machine>:<proposal id>, on the Machine it is listed under.",
+      ],
+      "\n\n",
+    );
+  }
+  const owner = projectOwner(flock, input.project);
+  return Result.isFailure(owner)
+    ? owner.failure
+    : yield* readOn(owner.success.machine, "collie_guidance", { project: owner.success.project });
+});
 
 export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (flock: FlockChat) {
   const scope = flock.scope;
@@ -1133,7 +1159,7 @@ interface Localized {
 
 const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards, flock: FlockChat) {
   const kind = textAt(action, "kind");
-  if (pipe(kind, Str.startsWith("commitment_"))) {
+  if (pipe(kind, Str.startsWith("commitment_")) || kind === "guidance") {
     return Result.map(projectOwner(flock, textAt(action, "project") || undefined), (owner) => ({
       machine: owner.machine,
       action: { ...action, project: owner.project },
@@ -1391,8 +1417,9 @@ const doOne = (machine: Reached, kind: string, action: JsonObject, request: stri
         Effect.flatMap((asked) => door.artefactRegister({ ...asked, runId: text("run"), request })),
         Effect.map((done) => ({ state: "applied", note: stringifyJson(done) })),
       );
-    case "confirm":
-      return door.confirm({ proposal: text("proposal"), hash: text("hash"), request }).pipe(
+    case "confirm": {
+      const asked = { proposal: text("proposal"), hash: text("hash"), request };
+      return door.confirm(text("text") === "" ? asked : { ...asked, text: text("text") }).pipe(
         Effect.map(({ results }) => ({
           state: Arr.every(results, (one) => one.state !== "failed") ? "applied" : "failed",
           note: Arr.join(
@@ -1408,6 +1435,7 @@ const doOne = (machine: Reached, kind: string, action: JsonObject, request: stri
           ),
         })),
       );
+    }
     case "decline":
       return door
         .decline({ proposal: text("proposal"), hash: text("hash"), request })
@@ -1810,6 +1838,7 @@ const handlersFor = (flock: FlockChat, sent: JsonObject) =>
       collie_receipts: (input) => answer(receipts(flock, input)),
       collie_handover: (input) => answer(handover(flock, input)),
       collie_task_changes: (input) => answer(taskChanges(flock, input)),
+      collie_guidance: (input) => answer(guidance(flock, input)),
       collie_news: () => answer(news(flock)),
       collie_models: (asked) => answer(models(flock, asked)),
       collie_connections: (asked) => answer(connections(flock, asked)),

@@ -62,7 +62,7 @@ import { connectionsLines } from "./connection-model";
 import { peersOf } from "./peers";
 import { cleanupLines } from "./cleanup";
 import { isOpen } from "./task";
-import { pendingFor } from "./proposals";
+import { guidanceListing, guidanceText, pendingFor } from "./proposals";
 import { statusLine } from "./disposition";
 import { ASKED_KINDS, Flow } from "./board-model";
 import type { FLOCK_READS, RunProgress } from "./board-model";
@@ -359,6 +359,21 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
               }),
             ),
       ),
+    collie_guidance: ({ project }) =>
+      answer(
+        said(
+          Effect.gen(function* () {
+            // WARNING: no host database yet is no guidance yet; opening one read-only would fail.
+            if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
+              return guidanceText([], project);
+            }
+            const entries = yield* guidanceListing(project).pipe(
+              Effect.provide(recordsReadLayer(env.stateDir)),
+            );
+            return guidanceText(entries, project);
+          }),
+        ),
+      ),
     collie_report: (input) => answer(reportFacts(env, input.since ?? null)),
     collie_news: () => answer(newsFacts(env)),
     collie_definitions: (input) => answer(definitionFacts(env, input)),
@@ -647,6 +662,7 @@ const settle = Effect.fn("Tools.settle")(function* (
           proposal: action.proposal,
           hash: action.hash,
           request,
+          text: action.text,
         })
       : yield* declineProposed(env, {
           door,

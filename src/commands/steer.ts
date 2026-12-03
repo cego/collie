@@ -82,13 +82,21 @@ const hashOf = Effect.fn("Steer.hashOf")(function* (env: PluginEnv, id: string) 
 // WARNING: each action is admitted again before it runs; the first failure stops the rest.
 export const confirm = Command.make(
   "confirm",
-  { proposalId: proposalIdArg, hash: hashFlag, requestId: requestIdFlag },
-  ({ proposalId, hash, requestId }) =>
+  {
+    proposalId: proposalIdArg,
+    hash: hashFlag,
+    text: Flag.String("text").pipe(
+      Flag.withDescription("Guidance only: accept it in this wording instead of the proposed one"),
+      Flag.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ proposalId, hash, text, requestId }) =>
     mutating(
       {
         operation: "confirm",
         run: null,
-        args: { proposal: proposalId, hash: Option.getOrNull(hash) },
+        args: { proposal: proposalId, hash: Option.getOrNull(hash), text: Option.getOrNull(text) },
       },
       requestId,
       (env, id) =>
@@ -98,6 +106,7 @@ export const confirm = Command.make(
             proposal: proposalId,
             hash: Option.isSome(hash) ? hash.value : yield* hashOf(env, proposalId),
             request: id,
+            text: Option.getOrUndefined(text),
           });
         }),
     ),

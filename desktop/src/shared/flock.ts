@@ -39,6 +39,7 @@ import {
   BoardMessage,
   CardDetail,
   CleanupReport,
+  GuidanceView,
   Herd,
   OfferView,
   PaneAt,
@@ -274,7 +275,12 @@ export const DesktopAction = Schema.Union([
     shown: Schema.optionalKey(RunRevision),
   }),
   Schema.TaggedStruct("Resume", { runId: Schema.String }),
-  Schema.TaggedStruct("Confirm", { proposal: Schema.String, hash: Schema.String }),
+  Schema.TaggedStruct("Confirm", {
+    proposal: Schema.String,
+    hash: Schema.String,
+    // WARNING: guidance only: the operator's own wording, accepted instead of the proposed one.
+    text: Schema.optionalKey(Schema.String),
+  }),
   Schema.TaggedStruct("Decline", { proposal: Schema.String, hash: Schema.String }),
   Schema.TaggedStruct("Dispose", {
     runId: Schema.String,
@@ -325,6 +331,18 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("TaskPost", { task: Schema.String, text: Schema.String }),
 ]);
 export type DesktopAction = typeof DesktopAction.Type;
+
+export const GUIDANCE_UPGRADE_SAID = "Can't list its guidance; upgrade this Machine.";
+
+export const MachineGuidance = Schema.Struct({
+  installation: Schema.String,
+  profile: Schema.String,
+  name: Schema.String,
+  guidance: Schema.Array(GuidanceView),
+  problem: Schema.NullOr(Schema.String),
+  unreachable: Schema.Boolean,
+});
+export type MachineGuidance = typeof MachineGuidance.Type;
 
 export class ActionFailed extends Schema.TaggedError<
   ActionFailed,
@@ -569,6 +587,7 @@ export const DesktopRpcs = RpcGroup.make(
   }),
   Rpc.make("pasteGitlab", { success: Schema.String, error: ActionFailed }),
   Rpc.make("schedules", { success: Schema.Array(MachineSchedules) }),
+  Rpc.make("guidance", { success: Schema.Array(MachineGuidance) }),
   Rpc.make("cleanup", {
     payload: { profile: Schema.String },
     success: CleanupListing,
