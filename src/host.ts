@@ -1757,7 +1757,7 @@ const hostBoard = (dir: string) =>
       );
     }
     const offered = new Map<string, ReadonlyArray<OfferView>>();
-    const unlisted: Unlisted = { full: null, runs: new Map() };
+    const unlisted: Unlisted = { latest: () => [], full: false, runs: new Map() };
     let soonest = Infinity;
     let graceEnds = Infinity;
     const boardOf = (
@@ -1872,8 +1872,9 @@ const hostBoard = (dir: string) =>
           const views = yield* boardOf(facts, alive, moved);
           const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
           const runs = () => facts ?? model?.liveRuns() ?? [];
+          unlisted.latest = runs;
           if (routed === null) {
-            unlisted.full = runs;
+            unlisted.full = true;
             unlisted.runs.clear();
           } else {
             for (const [id, run] of routed) {
@@ -2287,9 +2288,7 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
         });
       const post = listDoor(door.post, listed, unlisted, offered);
       // WARNING: the stream may skip a board, so each post drains every change since the last one.
-      yield* Effect.forkScoped(
-        Stream.runForEach(boards, ({ runs }) => Effect.sync(() => post(runs))),
-      );
+      yield* Effect.forkScoped(Stream.runForEach(boards, () => Effect.sync(post)));
       const answer = (ask: number, value: Effect.Effect<unknown>) =>
         value.pipe(
           Effect.flatMap((found) =>

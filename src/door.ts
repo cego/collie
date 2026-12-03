@@ -94,7 +94,8 @@ export type ToDoor =
   | { readonly _tag: "Answer"; readonly ask: number; readonly value: unknown };
 
 export interface Unlisted {
-  full: (() => ReadonlyArray<RunFacts>) | null;
+  latest: () => ReadonlyArray<RunFacts>;
+  full: boolean;
   readonly runs: Map<string, RunFacts | null>;
 }
 
@@ -145,18 +146,19 @@ export const listDoor = (
     order = reordered ?? order;
     post({ _tag: "Listed", runs: fresh, gone, order: reordered, offers });
   };
-  return (listing: () => ReadonlyArray<RunFacts>) => {
-    const full = caughtUp ? unlisted.full : listing;
+  return () => {
+    const listing = unlisted.latest;
+    const full = unlisted.full || !caughtUp;
     caughtUp = true;
-    unlisted.full = null;
+    unlisted.full = false;
     const named = [...unlisted.runs];
     unlisted.runs.clear();
     const offers = [...offered];
     offered.clear();
-    if (full !== null) {
-      postAll(full(), named.length === 0 ? offers : []);
+    if (full) {
+      postAll(listing(), named.length === 0 ? offers : []);
     }
-    if (full === null || named.length > 0) {
+    if (!full || named.length > 0) {
       postNamed(named, listing, offers);
     }
   };

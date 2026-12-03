@@ -499,7 +499,7 @@ test("a client that stops reading, then goes, leaves every other client answered
 
 test("a listing after skipped boards still carries every Run, leave and offer they moved", () => {
   const posts: Array<Extract<ToDoor, { readonly _tag: "Listed" }>> = [];
-  const unlisted: Unlisted = { full: null, runs: new Map() };
+  const unlisted: Unlisted = { latest: () => [], full: false, runs: new Map() };
   const offered = new Map<string, ReadonlyArray<OfferView>>();
   const post = listDoor(
     (message) => posts.push(message),
@@ -510,14 +510,16 @@ test("a listing after skipped boards still carries every Run, leave and offer th
   const a = runFacts({ id: "a", task: "t1" });
   const b = runFacts({ id: "b", task: "t2" });
   const c = runFacts({ id: "c", task: "t3" });
-  post(() => [a, b]);
+  unlisted.latest = () => [a, b];
+  post();
   posts.length = 0;
   const done = { ...a, state: "succeeded" as const };
   unlisted.runs.set("a", done);
   offered.set("a", []);
   unlisted.runs.set("b", null);
   unlisted.runs.set("c", c);
-  post(() => [done, c]);
+  unlisted.latest = () => [done, c];
+  post();
   expect(Arr.flatMap(posts, (message) => Arr.map(message.runs, (one) => one.fact))).toEqual([
     done,
     c,
@@ -526,6 +528,22 @@ test("a listing after skipped boards still carries every Run, leave and offer th
   expect(posts.at(-1)?.order).toEqual(["a", "c"]);
   expect(Arr.flatMap(posts, (message) => message.offers)).toEqual([["a", []]]);
   posts.length = 0;
-  post(() => [done, c]);
+  post();
   expect(posts).toEqual([{ _tag: "Listed", runs: [], gone: [], order: null, offers: [] }]);
+});
+
+test("a listing posted from an older board orders the Runs the newest build listed", () => {
+  const posts: Array<Extract<ToDoor, { readonly _tag: "Listed" }>> = [];
+  const a = runFacts({ id: "a", task: "t1" });
+  const b = runFacts({ id: "b", task: "t2" });
+  const unlisted: Unlisted = { latest: () => [a, b], full: false, runs: new Map([["b", b]]) };
+  const post = listDoor(
+    (message) => posts.push(message),
+    (runs) => Arr.map(runs, (fact) => ({ fact, seq: null })),
+    unlisted,
+    new Map(),
+  );
+  post();
+  expect(Arr.filter(posts, (message) => message.order !== null).at(-1)?.order).toEqual(["a", "b"]);
+  expect(Arr.flatMap(posts, (message) => Arr.map(message.runs, (one) => one.fact))).toEqual([a, b]);
 });

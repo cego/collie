@@ -2173,7 +2173,7 @@ its time.
   which the store keeps by Run and by card and updates by the cards a write touched, and what it
   finds moved belongs to that build rather than the next. A Run that joins or leaves the Live
   Runs, as an archive or a revive makes it, names itself. The door is told what every build
-  since its last listing moved, not only the board it got, since the board stream may skip one. Its Runs starting or ending a check names every Run with a running check, whose cards
+  since its last listing moved, and the order of the newest build, not of the board it got, since the board stream may skip one. Its Runs starting or ending a check names every Run with a running check, whose cards
   count the others; a module revision moves only the cards whose Runs work under that project, and a
   user or shipped one moves every card. Clearing one engine address moves only that Run. A
   build derives a card that does not stand, counted as a derivation whether or not its key
