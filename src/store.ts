@@ -727,6 +727,18 @@ const migrations = (imports: {
     `;
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
+  "37_commitments": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_commitments (
+        project TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        record TEXT NOT NULL,
+        PRIMARY KEY (project, seq)
+      ) WITHOUT ROWID
+    `;
+  }),
+  // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "31_projects": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`

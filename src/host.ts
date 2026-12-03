@@ -1575,6 +1575,9 @@ const ACTED_KINDS = new Set<string>([
   "task_decision",
   "task_challenge",
   "task_resolve",
+  "commitment_open",
+  "commitment_check",
+  "commitment_close",
 ]);
 const ACT_REVISIONS_KEPT = 1024;
 

@@ -147,6 +147,36 @@ export const ActionSchema = Schema.Union([
     challenge: Schema.String,
     text: Schema.String,
   }),
+  // WARNING: a commitment is kept by the host that keeps its Project, and named by the id it was given there.
+  Schema.Struct({
+    kind: Schema.Literal("commitment_open"),
+    project: Schema.String,
+    text: Schema.String,
+    task: Schema.optionalKey(Schema.String),
+    source: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "Where it came from: <machine>:<run>, an agent, a review or a link",
+      }),
+    ),
+    awaiting: Schema.optionalKey(
+      Schema.String.annotate({ description: "The response still outstanding, and from whom" }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("commitment_check"),
+    project: Schema.String,
+    commitment: Schema.String,
+    reply: Schema.optionalKey(Schema.String),
+    // WARNING: "" says nothing is outstanding any more.
+    awaiting: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("commitment_close"),
+    project: Schema.String,
+    commitment: Schema.String,
+    outcome: Schema.Literals(["fulfilled", "cancelled"]),
+    text: Schema.String,
+  }),
   Schema.Struct({ kind: Schema.Literal("resume"), run: Schema.String }),
   Schema.Struct({
     kind: Schema.Literal("followup"),

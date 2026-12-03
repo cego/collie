@@ -2628,3 +2628,46 @@ test("each request a chat sends a Machine names the conversation it came from, s
       ]);
     }).pipe(Effect.provide(platformLayer), Effect.orDie),
   ));
+
+test("a Project chat's turn carries the handover its own Machine keeps, and the Manager's commitments are kept there", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = { ...projectFlock(asked), said: () => "where are the refunds?" };
+      const focus = (yield* projectFocus(flock)) ?? "";
+      expect(focus).toContain("collie_handover answered by vm-mk");
+      expect(focus).toContain("commitment_close");
+      expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([
+        {
+          machine: "vm-mk",
+          op: "read",
+          payload: {
+            tool: "collie_handover",
+            input: { project: "payments", about: "where are the refunds?", limit: 8 },
+          },
+        },
+      ]);
+
+      asked.length = 0;
+      yield* callFlockTool(flock, "collie_do", {
+        actions: [{ kind: "commitment_open", project: "payments", text: "Report the refund fix" }],
+      });
+      yield* callFlockTool(flock, "collie_handover", {});
+      const done = Arr.filter(asked, (one) => one.op !== "declare");
+      expect(Arr.map(done, (one) => [one.machine, one.op])).toEqual([
+        ["vm-mk", "act"],
+        ["vm-mk", "read"],
+      ]);
+      expect(done[1]?.payload).toEqual({
+        tool: "collie_handover",
+        input: { project: "payments" },
+      });
+
+      asked.length = 0;
+      const other = yield* callFlockTool(flockOf(asked), "collie_do", {
+        actions: [{ kind: "commitment_open", project: "payments", text: "Report the refund fix" }],
+      });
+      expect(other).toContain("<machine>:<project>");
+      expect(asked).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));

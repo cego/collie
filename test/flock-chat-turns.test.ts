@@ -74,8 +74,9 @@ const machine: (
           omitted: 0,
         };
       }),
+    read: () => Effect.succeed("0 open commitments.\n- complete: true"),
   };
-  // WARNING: the chat's turns reach a Machine only through declare and news.
+  // WARNING: the chat's turns reach a Machine only through declare, news and a Project's handover.
   return {
     name: "vm-mk",
     door: door as ChatDoor,
