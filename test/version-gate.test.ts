@@ -20,12 +20,14 @@ function versionsAnswering(
         asked.push([command.command, ...command.args]);
       }
       const { code, stdout } = answers.shift() ?? { code: 1, stdout: "" };
+      const exitCode = settled.pipe(Effect.as(ChildProcessSpawner.ExitCode(code)));
       return ChildProcessSpawner.makeHandle({
         pid: ChildProcessSpawner.ProcessId(1),
         stdout: Stream.make(new TextEncoder().encode(stdout)),
         stderr: Stream.empty,
         all: Stream.empty,
-        exitCode: settled.pipe(Effect.as(ChildProcessSpawner.ExitCode(code))),
+        exitCode,
+        exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
         isRunning: Effect.succeed(false),
         kill: () => Effect.void,
         stdin: Sink.drain,

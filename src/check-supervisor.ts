@@ -89,7 +89,12 @@ export const supervise = Effect.fn("CheckSupervisor.supervise")(function* ([
       yield* Stream.merge(tagged("stdout"), tagged("stderr")).pipe(
         Stream.runForEach(({ name, chunk }) => take(name, chunk)),
       );
-      return Number(yield* handle.exitCode);
+      const status = yield* handle.exitStatus;
+      if (status._tag === "Exited") {
+        return Number(status.code);
+      }
+      yield* take("stderr", Buffer.from(`collie: ${command[0]} terminated by ${status.signal}\n`));
+      return 127;
     }),
   ).pipe(
     Effect.catch((cause) =>

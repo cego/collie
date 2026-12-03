@@ -3183,6 +3183,10 @@ export const inProcessForgeSpawner = Layer.effect(
         return ChildProcessSpawner.makeHandle({
           pid: ChildProcessSpawner.ProcessId(0),
           exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(ran.code)),
+          exitStatus: Effect.succeed({
+            _tag: "Exited",
+            code: ChildProcessSpawner.ExitCode(ran.code),
+          }),
           isRunning: Effect.succeed(false),
           kill: () => Effect.void,
           stdin: Sink.drain,

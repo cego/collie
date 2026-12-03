@@ -27,17 +27,19 @@ test("waiting for a command releases its request's hold and restores it without 
                   Effect.andThen(Deferred.succeed(closed, undefined)),
                 ),
               );
+              const exitCode = Effect.gen(function* () {
+                expect(servedNow()).toBe(true);
+                yield* Deferred.succeed(entered, undefined);
+                yield* Deferred.await(exited);
+                return ChildProcessSpawner.ExitCode(3);
+              });
               return ChildProcessSpawner.makeHandle({
                 pid: ChildProcessSpawner.ProcessId(1),
                 stdout: Stream.make(new TextEncoder().encode("answer\n")),
                 stderr: Stream.make(new TextEncoder().encode("warning\n")),
                 all: Stream.empty,
-                exitCode: Effect.gen(function* () {
-                  expect(servedNow()).toBe(true);
-                  yield* Deferred.succeed(entered, undefined);
-                  yield* Deferred.await(exited);
-                  return ChildProcessSpawner.ExitCode(3);
-                }),
+                exitCode,
+                exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
                 isRunning: Effect.succeed(true),
                 kill: () => Effect.void,
                 stdin: Sink.drain,

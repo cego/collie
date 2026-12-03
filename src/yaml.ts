@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import * as Option from "effect/Option";
-import { Data, Schema } from "effect";
+import { Data, Result, Schema } from "effect";
 import * as Yaml from "effect/encoding/Yaml";
 import { stringifyJson } from "./json";
 
@@ -35,16 +35,13 @@ export function isYamlMap(value: YamlValue | undefined): value is YamlMap {
 
 const KEY = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_][A-Za-z0-9_./-]*)\s*:(?:[ \t]+(.*))?$/;
 
-// WARNING: .inf and .nan read as null and 1_000 as 1000: not YAML 1.2 conformant.
 export function parseYaml(src: string) {
-  let parsed: YamlValue;
-  try {
-    // WARNING: the parser yields nulls, booleans, numbers and strings in maps and sequences, which is exactly YamlValue.
-    parsed = Yaml.parse(src) as YamlValue;
-  } catch (cause) {
-    throw new YamlError({ message: cause instanceof Error ? cause.message : String(cause) });
-  }
-  return parsed;
+  const parsed = Result.getOrThrowWith(
+    Yaml.parse(src),
+    (error) => new YamlError({ message: error.message }),
+  );
+  // WARNING: The parser produces only these scalars, arrays and string-keyed maps.
+  return parsed as YamlValue;
 }
 
 const BARE = /^[A-Za-z0-9_](?:[A-Za-z0-9_./ -]*[A-Za-z0-9_./-])?$/;
