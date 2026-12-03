@@ -1020,3 +1020,177 @@ fn a_task_whose_card_left_the_board_still_opens_its_chat_under_the_name_its_host
         "Payment timeouts, traced chat"
     );
 }
+
+fn change_run(run: &str, workflow: &str, relation: &str, said: &str) -> Value {
+    json!({"installation": "inst-pc", "run": run, "workflow": workflow, "relation": relation,
+        "said": said})
+}
+
+fn report(
+    run: &str,
+    source: &str,
+    revision: Value,
+    change: Value,
+    verdict: Value,
+    counts: (f64, f64),
+) -> Value {
+    json!({"installation": "inst-pc", "run": run, "workflow": "review", "source": source,
+        "agent": null, "synthesis": false, "revision": revision, "change": change,
+        "verdict": verdict, "findings": counts.0, "open": counts.1, "unavailable": null})
+}
+
+/// Payments' two !42s in two repositories, three review reports and a legacy bare number.
+fn refunds_changes() -> Value {
+    let api = "gitlab.example.com/payments/api!42";
+    let ledger = "gitlab.example.com/payments/ledger!42";
+    json!({"task": "t1", "unreadable": null,
+    "changes": [
+        {"id": api, "label": "payments/api!42",
+            "url": "https://gitlab.example.com/payments/api/-/merge_requests/42",
+            "runs": [
+                change_run("r-review", "review", "targeted", &format!("mr:{api}")),
+                change_run("r-implement", "implement", "opened",
+                    "https://gitlab.example.com/payments/api/-/merge_requests/42"),
+            ]},
+        {"id": ledger, "label": "payments/ledger!42",
+            "url": "https://gitlab.example.com/payments/ledger/-/merge_requests/42",
+            "runs": [change_run("r-retention", "review", "targeted", &format!("mr:{ledger}"))]},
+    ],
+    "unresolved": [change_run("r-legacy", "review", "targeted", "mr:42")],
+    "reviews": [
+        report("r-plan-review", "review", json!(null), json!(null), json!(null), (1.0, 0.0)),
+        report("r-retention", "review-claude", json!("b2b2b2b2c3"), json!(ledger),
+            json!("findings"), (2.0, 2.0)),
+        report("r-review", "review-claude", json!("a1a1a1a1d4"), json!(api),
+            json!("findings"), (1.0, 1.0)),
+    ]})
+}
+
+#[test]
+fn payments_shows_two_same_numbered_changes_apart_with_their_runs_and_each_review_opens_its_own_run()
+ {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    assert!(node(&runtime, "overview-changes-reading").is_some());
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    harness.fake.answer("taskChanges", Ok(refunds_changes()));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("taskChanges"),
+        vec![json!({"installation": "inst-pc", "task": "t1"})]
+    );
+    let api = "change-gitlab.example.com~payments~api!42";
+    let ledger = "change-gitlab.example.com~payments~ledger!42";
+    assert_eq!(name(&runtime, api), "payments/api!42");
+    assert_eq!(
+        name(&runtime, &format!("{api}/{api}-run-r-implement")),
+        "implement r-implement · opened · on mk-pc"
+    );
+    assert_eq!(
+        name(&runtime, &format!("{api}/{api}-run-r-review")),
+        "review r-review · targeted · on mk-pc",
+        "Implement and Review both lead to the one MR entry"
+    );
+    let apart = said_in(&runtime, ledger);
+    assert!(apart.contains("payments/ledger!42") && apart.contains("r-retention"));
+    assert!(!apart.contains("r-implement") && !apart.contains("r-review"));
+    assert_eq!(
+        name(&runtime, "change-unresolved-r-legacy"),
+        "mr:42 · review r-legacy · its repository is not recorded",
+        "a bare number nothing resolves stays on its Run"
+    );
+    assert_eq!(
+        name(&runtime, "review-r-retention-review-claude"),
+        "findings · 2 findings, 2 open · review r-retention review-claude on mk-pc · at b2b2b2b2 · payments/ledger!42"
+    );
+    assert_eq!(
+        name(&runtime, "review-r-plan-review-review"),
+        "1 findings, 0 open · review r-plan-review review on mk-pc · revision not recorded · no merge request"
+    );
+
+    press(&mut runtime, "review-r-plan-review-review");
+    let shown = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(
+        (shown.run.as_str(), shown.chosen.as_deref()),
+        ("r-plan-review", Some("review")),
+        "a review without an MR opens its own Run"
+    );
+    harness.fake.push("runDetail", Ok(detail("r-plan-review")));
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "back");
+    for _ in 0..4 {
+        runtime.frame(0.1);
+    }
+    assert_eq!(runtime.state.record_tab(), "overview");
+    assert_eq!(
+        focused(&runtime).as_deref(),
+        Some("review-r-plan-review-review")
+    );
+    assert_eq!(
+        harness.fake.asked_of("taskChanges").len(),
+        1,
+        "kept, not read again"
+    );
+
+    press(&mut runtime, &format!("{api}/{api}-run-r-implement"));
+    let shown = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(
+        (shown.run.as_str(), shown.chosen.as_deref()),
+        ("r-implement", Some("mr"))
+    );
+}
+
+#[test]
+fn changes_that_could_not_be_read_are_retried_alone() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    harness.fake.refuse("taskChanges", "mk-pc did not answer");
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "overview-runs/overview-run-r-review").is_some());
+    press(&mut runtime, "overview-changes-retry");
+    assert_eq!(harness.fake.asked_of("taskChanges").len(), 2);
+    assert_eq!(harness.fake.asked_of("taskRuns").len(), 1);
+    assert_eq!(harness.fake.asked_of("taskContext").len(), 1);
+    harness.fake.answer("taskChanges", Ok(refunds_changes()));
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "change-gitlab.example.com~payments~api!42").is_some());
+}
+
+#[test]
+fn a_cards_menu_opens_its_tasks_own_chat_beside_the_task_as_a_fresh_agent() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-menu");
+    runtime.frame(0.0);
+    let tree = runtime.accessibility_json();
+    let item = within(&tree)
+        .into_iter()
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Chat about this Task")
+        .and_then(|n| n["key"].as_str().map(String::from))
+        .unwrap_or_else(|| panic!("no Chat about this Task in the menu: {tree:#}"));
+    press(&mut runtime, &item);
+    let refunds = json!({"installation": "inst-pc", "id": "t1", "kind": "task"});
+    assert_eq!(
+        runtime.state.chat.scope.as_ref().map(|s| json!(s)),
+        Some(refunds.clone())
+    );
+    assert!(runtime.state.nav.chat.is_open(), "the chat is shown");
+    assert!(runtime.state.record.open.is_some(), "beside its Task");
+    assert_eq!(
+        collie_desktop_chat::pane::title(&runtime.state.chat),
+        "Handle duplicate refunds chat"
+    );
+    assert_eq!(
+        harness.fake.asked_of("reopen"),
+        [json!({ "scope": refunds, "conversation": null })],
+        "a fresh agent"
+    );
+}

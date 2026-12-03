@@ -317,6 +317,96 @@ fn selecting_another_project_gives_the_pane_back_and_keeps_its_late_frames_out()
     assert_eq!(asked.lock().unwrap().len(), 2);
 }
 
+fn lost(at: f64) -> collie_desktop_protocol::generated::FlockItem {
+    serde_json::from_value(
+        json!({"_tag": "Lost", "machine": {"profile": "p-vm", "name": "vm-mk"},
+        "state": "unreachable", "reason": "gone", "at": at}),
+    )
+    .unwrap()
+}
+
+#[test]
+fn losing_the_machine_names_the_pane_and_reattaches_the_same_agent_when_it_returns() {
+    let harness = Harness::new();
+    let (app, asked) = app(&harness, "working");
+    let mut runtime = runtime(app, true);
+    go_to_pane(&mut runtime);
+    hear(&mut runtime, opened(), 0.2);
+    hear(&mut runtime, frame(b"$ "), 0.3);
+    let left = runtime.state.opened;
+    runtime.update(|app, _| app.apply(lost(1_789_560_000_000.0)));
+    hear(
+        &mut runtime,
+        event(json!({"_tag": "Ended", "reason": "the connection to vm-mk dropped"})),
+        0.4,
+    );
+    runtime.frame(1.0);
+    assert!(said(
+        &runtime,
+        "The pane of run-1-imp-build-r1 disconnected: the connection to vm-mk dropped"
+    ));
+    assert!(said(&runtime, "Out of reach · last drawn, as of "));
+    assert!(said(
+        &runtime,
+        "vm-mk is out of reach; this is what the pane of run-1-imp-build-r1 last drew, as of "
+    ));
+    let shown = keys(&runtime);
+    assert!(shown.iter().any(|k| k == "terminal-reconnect"), "{shown:?}");
+    assert!(
+        shown.iter().any(|k| k == "agent-run-1-grill-r1"),
+        "no explicit alternate: {shown:?}"
+    );
+    assert_eq!(asked.lock().unwrap().len(), 1);
+    // It returns with the planner at work: the pane still reattaches the builder.
+    runtime.update(|app, _| {
+        app.apply(
+            serde_json::from_value(snapshot(json!([
+                {"name": "run-1-grill-r1", "role": "planner", "status": "working", "now": null,
+                    "run": "run-1"},
+                {"name": "run-1-imp-build-r1", "role": "implementer", "status": "idle",
+                    "now": null, "run": CHILD}])))
+            .unwrap(),
+        );
+    });
+    runtime.frame(1.5);
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(
+        asked.len(),
+        2,
+        "the returned route did not reattach the pane"
+    );
+    assert_eq!(
+        (asked[1].run_id.as_str(), asked[1].agent.as_deref()),
+        (CHILD, Some("run-1-imp-build-r1"))
+    );
+    assert!(!said(&runtime, "Out of reach"));
+    runtime.update(move |app, _| {
+        let late = event(json!({"_tag": "Opened", "at": {"session": null,
+            "workspace": "Front door", "tab": "plan", "pane": "wTJ:p0",
+            "agent": "run-1-grill-r1"}}));
+        app.pane_heard(left, Heard::Event(late));
+    });
+    assert_eq!(
+        runtime.state.record.terminal_agent.as_deref(),
+        Some("run-1-imp-build-r1"),
+        "a late frame of the lost pane reached the reattached one"
+    );
+}
+
+#[test]
+fn a_pane_still_live_when_its_machine_returns_is_left_attached() {
+    let harness = Harness::new();
+    let (app, asked) = app(&harness, "working");
+    let mut runtime = runtime(app, true);
+    go_to_pane(&mut runtime);
+    hear(&mut runtime, opened(), 0.2);
+    runtime.update(|app, _| app.apply(lost(1_789_560_000_000.0)));
+    runtime
+        .update(|app, _| app.apply(serde_json::from_value(snapshot(agents("working"))).unwrap()));
+    runtime.frame(0.5);
+    assert_eq!(asked.lock().unwrap().len(), 1, "a live pane was reattached");
+}
+
 #[test]
 fn a_run_with_no_pane_says_so_and_offers_no_way_out_to_herdr() {
     let harness = Harness::new();

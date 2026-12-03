@@ -22,7 +22,12 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
-import { FinishedTasksRead, TaskContextRead, TaskRunsRead } from "./task-context-model";
+import {
+  FinishedTasksRead,
+  TaskChangesRead,
+  TaskContextRead,
+  TaskRunsRead,
+} from "./task-context-model";
 
 export { PASSES, Pass } from "./verify-model";
 import { IntentChangeSchema, ChangedIntent } from "./intent-model";
@@ -1399,6 +1404,7 @@ export const FLOCK_READS = [
   "collie_workspaces",
   "collie_artefacts",
   "collie_handover",
+  "collie_task_changes",
 ] as const;
 
 export const ShellResult = Schema.Struct({
@@ -1791,6 +1797,11 @@ export const FrontDoorRpcs = RpcGroup.make(
       limit: Schema.optional(Schema.Int),
     },
     success: Schema.NullOr(TaskRunsRead),
+    error: HostRefused,
+  }),
+  Rpc.make("taskChanges", {
+    payload: { task: Schema.String },
+    success: Schema.NullOr(TaskChangesRead),
     error: HostRefused,
   }),
   Rpc.make("finishedTasks", {

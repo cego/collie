@@ -385,7 +385,11 @@ impl App {
     pub fn apply(&mut self, item: FlockItem) {
         let seen = self.board.focus_seen.borrow().clone();
         self.pages.machines.heard(&item);
+        let was_live = self.record_live();
         model::apply_item(&mut self.machines, &mut self.board.flock, item);
+        if !was_live && self.record_live() {
+            self.route_returned();
+        }
         self.keep_focus(seen);
         self.settle_answers();
         self.read_credentials();
@@ -1062,6 +1066,11 @@ impl App {
         );
         match action {
             CardAction::OpenTask => self.open_card(key),
+            // The chat sits beside its Task, so going back brings the board's own.
+            CardAction::ChatAboutTask => {
+                self.open_card(key);
+                self.chat_about_task();
+            }
             CardAction::GoToTab => {
                 if as_of.is_none() {
                     self.open_card_at_pane(key);

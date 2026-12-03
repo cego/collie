@@ -1,18 +1,31 @@
 import * as Arr from "effect/Array";
-import { Effect, Option, Schema } from "effect";
+import * as Str from "effect/String";
+import { Clock, Effect, Option, Path, Schema } from "effect";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { Argument, Command, Flag } from "effect/cli";
 import {
   CHAT_HARNESSES,
   CHAT_HARNESS_KEY,
+  chatArgs,
   chatHarnessOf,
   chatPath,
   DEFAULT_CHAT_HARNESS,
   hear,
+  HookInput,
   isChatHarness,
+  mcpConfig,
   pushable,
   readChat,
+  taskChatSettings,
   whyUnavailable,
+  writeLaunchFiles,
 } from "../chat";
+import { selfCommand } from "../env";
+import type { PluginEnv } from "../env";
+import { actAsked, asks, boardSnapshot } from "../lifecycle";
+import { listRuns } from "../runs";
+import { ownCheckout, taskContext } from "../task-chat";
 import { writeConfigValue } from "../config";
 import {
   asText as newsText,
@@ -33,7 +46,7 @@ import { settleNewsFor } from "../lifecycle";
 import { machineHerd } from "../steering";
 import { isJsonObject } from "../schema";
 import { TOOLS, toolNamed } from "../tools";
-import { UnknownJson, answering, requestIdFlag, stdinText } from "./shared";
+import { UnknownJson, answering, cliDoor, requestIdFlag, stdinText } from "./shared";
 import { mutation } from "../envelope";
 
 // WARNING: a changed preference is pending, not a fact about the running pane.
@@ -271,9 +284,135 @@ export const tools = Command.make("tools").pipe(
   Command.withSubcommands([list, call]),
 );
 
-export const chat = Command.make("chat").pipe(
+// WARNING: the Task as its chat reads it now: Activity, spec and card, the human's words kept first.
+const taskChatContext = Effect.fn("Chat.taskContext")(function* (
+  env: PluginEnv,
+  task: string,
+  kept: string | undefined,
+) {
+  const read = yield* asks(env, (client) => client.taskContext({ task }));
+  const board = yield* boardSnapshot(env);
+  return {
+    found: read.ok && read.value !== null,
+    text: taskContext({
+      id: task,
+      machine: undefined,
+      task: board.ok
+        ? Option.getOrUndefined(Arr.findFirst(board.value.tasks, (one) => one.id === task))
+        : undefined,
+      read: read.ok ? read.value : null,
+      ...(!read.ok && { unread: read.error.message }),
+      kept,
+      now: yield* Clock.currentTimeMillis,
+    }),
+  };
+});
+
+const taskTurn = Command.make(
+  "task-turn",
+  { task: Flag.String("task").pipe(Flag.withDescription("The Task whose chat this turn is in")) },
+  ({ task }) =>
+    answering((env) =>
+      Effect.gen(function* () {
+        const given = Schema.decodeOption(HookInput)(yield* stdinText);
+        const said = Str.trim(
+          Option.getOrElse(
+            Option.flatMap(given, (hook) => Option.fromUndefinedOr(hook.prompt)),
+            () => "",
+          ),
+        );
+        const [done] =
+          said === ""
+            ? []
+            : yield* actAsked(env, {
+                door: yield* cliDoor(env),
+                actions: [{ kind: "task_post", task, text: said }],
+                request: yield* newRequestId(),
+              });
+        const kept =
+          said === ""
+            ? undefined
+            : done?.state === "applied"
+              ? `posted ${done.note}`
+              : `not kept: ${done?.note || "the host did not post it"}`;
+        const { text } = yield* taskChatContext(env, task, kept);
+        return { ok: true as const, data: { task, context: text }, human: text };
+      }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Keep a Task chat turn's words on the Task and say its context (Claude's hook)",
+  ),
+);
+
+// WARNING: a fresh agent each time, seeded from the Task context, as Desktop's Task chat is.
+const openTaskChat = Effect.fn("Chat.openTask")(function* (env: PluginEnv, task: string) {
+  if (Bun.which("claude", { PATH: Bun.env.PATH ?? "" }) === null) {
+    return err("invalid_state", "claude is not installed or not on PATH on this computer");
+  }
+  const seeded = yield* taskChatContext(env, task, undefined);
+  if (!seeded.found) {
+    return err("invalid_input", `No Task "${task}" here; \`collie task list\` names them.`);
+  }
+  const path = yield* Path.Path;
+  const own = path.join(env.stateDir, "task-chats", task);
+  const runs = yield* listRuns(env, { _tag: "task", task });
+  // WARNING: a Project is never a directory; only the Task's own checkout counts.
+  const cwd = (yield* ownCheckout(Arr.map(runs, (run) => run.worktree?.path))) ?? own;
+  const self = selfCommand();
+  const serverEnv = { COLLIE_STATE_DIR: env.stateDir, COLLIE_USER_DIR: env.userDir };
+  const files = yield* writeLaunchFiles({
+    dir: own,
+    pluginRoot: env.pluginRoot,
+    userDir: env.userDir,
+    home: env.home,
+    self,
+    serverEnv,
+    tools: [],
+    news: path.join(own, "news.jsonl"),
+    mcpConfig: mcpConfig(self, serverEnv),
+    atLaunch: seeded.text,
+    settings: taskChatSettings(self, serverEnv, task),
+  });
+  const session = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+  const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+  const exit = yield* Effect.scoped(
+    Effect.flatMap(
+      spawner.spawn(
+        ChildProcess.make("claude", chatArgs("claude", session, files, null), {
+          cwd,
+          env: serverEnv,
+          extendEnv: true,
+          stdin: "inherit",
+          stdout: "inherit",
+          stderr: "inherit",
+        }),
+      ),
+      (handle) => handle.exitCode,
+    ),
+  );
+  return { ok: true as const, data: { task, cwd, session, exit }, human: "" };
+});
+
+export const chat = Command.make(
+  "chat",
+  {
+    task: Flag.String("task").pipe(
+      Flag.withDescription("Talk to this Task in its own chat, as Desktop's Task chat does"),
+      Flag.optional,
+    ),
+  },
+  ({ task }) =>
+    answering((env) =>
+      Option.isSome(task)
+        ? openTaskChat(env, task.value)
+        : Effect.succeed(
+            err("invalid_input", "Name a Task with --task, or one of chat's subcommands."),
+          ),
+    ),
+).pipe(
   Command.withDescription(`The Home's native conversation (default ${DEFAULT_CHAT_HARNESS})`),
-  Command.withSubcommands([status, harness, news, statusLine, context, heard]),
+  Command.withSubcommands([status, harness, news, statusLine, context, heard, taskTurn]),
 );
 
 // WARNING: loads protocol schemas only here, not for every CLI invocation.

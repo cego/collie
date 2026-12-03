@@ -4574,6 +4574,58 @@ pub struct TaskRun {
     pub finished: Option<String>,
     pub evidence: Vec<Artefact>,
     pub unavailable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskChangesSuccess {
+    pub task: String,
+    pub changes: Vec<TaskChange>,
+    pub unresolved: Vec<ChangeRun>,
+    pub reviews: Vec<TaskReview>,
+    pub unreadable: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskChange {
+    pub id: String,
+    pub label: String,
+    pub url: Option<String>,
+    pub runs: Vec<ChangeRun>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeRun {
+    pub installation: String,
+    pub run: String,
+    pub workflow: String,
+    pub relation: Relation,
+    pub said: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum Relation {
+    #[serde(rename = "opened")]
+    Opened,
+    #[serde(rename = "targeted")]
+    Targeted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskReview {
+    pub installation: String,
+    pub run: String,
+    pub workflow: String,
+    pub source: String,
+    pub agent: Option<String>,
+    pub synthesis: bool,
+    pub revision: Option<String>,
+    pub change: Option<String>,
+    pub verdict: Option<String>,
+    pub findings: f64,
+    pub open: f64,
+    pub unavailable: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

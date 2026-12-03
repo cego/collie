@@ -21,8 +21,8 @@ use base64::Engine;
 use collie_desktop_protocol::client::Client;
 use collie_desktop_protocol::generated::{
     Activity, CardDetailSuccess, Detail, DetailFlow, Encoding, KeptRecord, Lane, Node, NodeRun,
-    Review, RunDetailPayload, RunFile, RunFilePayload, Task, TaskContextSuccess, TaskRunsSuccess,
-    TerminalPayload, Verification,
+    Review, RunDetailPayload, RunFile, RunFilePayload, Task, TaskChangesSuccess,
+    TaskContextSuccess, TaskRunsSuccess, TerminalPayload, Verification,
 };
 use collie_desktop_terminal::view::Tab;
 use review::{Anchor, Draft};
@@ -165,6 +165,8 @@ pub struct Record {
     /// The Task's Runs and their evidence as its host read them, once read.
     pub runs: Option<Result<Option<TaskRunsSuccess>, String>>,
     pub live: overview::Live,
+    /// The Task's merge requests and review reports as its host read them, once read.
+    pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
 }
 
 impl Record {
@@ -201,6 +203,7 @@ impl Record {
             sitting: None,
             runs: None,
             live: overview::Live::default(),
+            changes: None,
         }
     }
 
@@ -265,6 +268,7 @@ pub struct Kept {
     /// The context mark `context` was read at, and the earlier Activity paged in before it.
     pub asked: Option<f64>,
     pub earlier: Option<Activity>,
+    pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
     /// The artefact chosen, by id and revision.
     pub selected: Option<(String, i64)>,
 }
@@ -360,6 +364,7 @@ impl App {
                 runs: record.runs.clone(),
                 asked: record.live.asked,
                 earlier: record.live.earlier.clone(),
+                changes: record.changes.clone(),
                 selected: record.artefacts.selected.clone(),
             },
         };
@@ -481,6 +486,7 @@ impl App {
         record.runs = kept.runs;
         record.live.asked = kept.asked;
         record.live.earlier = kept.earlier;
+        record.changes = kept.changes;
         record.artefacts.selected = kept.selected;
         self.record.open = Some(record);
         self.record.notice = None;
@@ -636,6 +642,29 @@ impl App {
             .is_none_or(|m| self.is_live(m))
     }
 
+    /// When the open record's Machine was last seen, while it is out of reach.
+    pub fn record_seen(&self) -> Option<f64> {
+        let record = self.record.open.as_ref()?;
+        self.machines
+            .iter()
+            .find(|m| m.machine.installation == record.installation)?
+            .as_of
+    }
+
+    /// The open record's Machine is back: a pane its loss ended reattaches the same agent.
+    pub fn route_returned(&mut self) {
+        let lost = self.terminal.as_ref().is_some_and(|tab| {
+            matches!(
+                tab.link(),
+                collie_desktop_terminal::view::Link::Failed(_)
+                    | collie_desktop_terminal::view::Link::Ended(_)
+            )
+        });
+        if lost {
+            self.reconnect();
+        }
+    }
+
     /// Why a gesture could not go now, sent along so the host can say so.
     pub fn unsent(&self) -> Option<String> {
         (!self.record_live()).then(|| "its Machine is out of reach".to_string())
@@ -714,6 +743,7 @@ impl App {
             "overview" => {
                 self.read_task_context();
                 self.read_task_runs();
+                self.read_task_changes();
             }
             "diff" => self.read_diff(),
             "plan" => self.read_plan_file(),

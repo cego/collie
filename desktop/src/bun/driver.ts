@@ -28,7 +28,9 @@ export type ContentBlock =
     };
 
 export interface DriverContext {
+  // WARNING: dir keeps the chat's own files; cwd is where its agent works.
   readonly dir: string;
+  readonly cwd: () => string;
   readonly flock: FlockChat;
   readonly run: <A>(
     effect: Effect.Effect<A, never, SecureRandom.SecureRandom | FileSystem.FileSystem>,

@@ -747,8 +747,8 @@ fn a_queued_task_is_its_own_section_with_nothing_to_open() {
     assert_eq!(card.sentence, said);
     assert_eq!(
         card_actions(&card),
-        vec![CardAction::OpenTask],
-        "a queued Task opens its own view, and offers nothing that needs a Run"
+        vec![CardAction::OpenTask, CardAction::ChatAboutTask],
+        "a queued Task opens its own view or its chat, and offers nothing that needs a Run"
     );
     assert!(primary_action(&card).is_none());
 }
@@ -766,7 +766,10 @@ fn a_queued_task_escalated_to_the_operator_needs_them_once() {
     );
     let card: Task = serde_json::from_value(escalated.clone()).unwrap();
     assert_eq!(section_of(&card), Section::NeedsYou);
-    assert_eq!(card_actions(&card), vec![CardAction::OpenTask]);
+    assert_eq!(
+        card_actions(&card),
+        vec![CardAction::OpenTask, CardAction::ChatAboutTask]
+    );
     let (machines, _) = heard(vec![with_projects(
         vec![escalated],
         vec![project("project-payments", "Payments", false, false)],

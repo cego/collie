@@ -1845,6 +1845,9 @@ export const taskContextOn = (door: Reached, task: string, before?: number) =>
 export const taskRunsOn = (door: Reached, task: string, before: string | undefined) =>
   over(door, door.desktop.taskRuns({ task, before }));
 
+export const taskChangesOn = (door: Reached, task: string) =>
+  over(door, door.desktop.taskChanges({ task }));
+
 export const finishedTasksOn = (
   door: Reached,
   project: { readonly installation: string; readonly id: string } | undefined,
