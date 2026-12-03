@@ -2348,6 +2348,17 @@ are answered by the Machine's own host exactly as its Home's chat would answer t
 with the Machine's name. A Machine whose Collie is too old to answer is named with "upgrade
 Collie on <machine>", and the others still answer.
 
+The Flock chat can ask Project Managers a question with `collie_ask_managers`, naming each
+Project as `<machine>:<project>`. The question is a turn in that Project's own chat, so the
+question and the Manager's work stay in the Manager's conversation. All the Managers are asked
+at once. A Manager that is busy answers when its turn ends. The Flock chat waits up to 10
+minutes for each one. A Manager that has not answered by then is listed as not answered yet,
+with its conversation, and keeps working: its reply appears in its Project chat. The Flock chat
+hears only the Manager's final reply, listed under its Project and conversation. The tools the Manager used,
+what it read and its earlier messages stay in its own chat. A Manager answers and changes
+nothing. The Flock chat acts on the answers with its own tools. Only the Flock chat asks;
+a Project's or a Task's chat is refused.
+
 It reaches files as you could, and asks first for none of it. On this computer it has
 Claude Code's own Read, Glob, Grep, Write, Edit and Bash, naming files by absolute path: its
 working directory is Desktop's state directory, where Claude Code keeps the transcript. On

@@ -50,7 +50,7 @@ import { TURN_COMMITMENTS } from "../../../src/commitments";
 import { FlockArtefacts } from "../../../src/artefact-search";
 import type { FlockSearch } from "../../../src/artefact-search";
 import type { Staged } from "../shared/attachments";
-import type { ChatScope } from "../shared/chat-view";
+import type { ChatScope, Consulted } from "../shared/chat-view";
 import { runsAsOffered } from "../shared/chat-choices";
 import type { ChatChoices, Resolved } from "../shared/chat-choices";
 import { QUEUE_KIND, queueRefusal, queueUnsupported, unreadBecause } from "../shared/flock";
@@ -131,6 +131,8 @@ export interface FlockChat {
     named: string,
   ) => Effect.Effect<{ readonly machine: string; readonly run: string }, ActionFailed>;
   readonly helle?: Effect.Effect<HelleCredentials | null, string>;
+  // WARNING: absent where Desktop keeps no Project chats, as in a test or the CLI.
+  readonly consult?: (scope: ChatScope, question: string) => Effect.Effect<Consulted>;
   readonly chatHarness: () => {
     readonly harness: string;
     readonly model: string | undefined;
@@ -253,6 +255,24 @@ const HelleTool = Tool.make("collie_helle", {
   .annotate(Tool.Title, "Helle")
   .annotate(Tool.Readonly, false);
 
+const AskManagersTool = Tool.make("collie_ask_managers", {
+  description:
+    "Asks each named Project's Manager one question, in that Project's own chat, all at once, " +
+    "and returns each Manager's answer under its Project. Only the answers come back: a " +
+    "Manager's earlier conversation, drafts and tool output stay in its chat. A Manager " +
+    "answers and acts on nothing. Name each Project as <machine>:<project>. Only the Flock " +
+    "chat asks Managers.",
+  parameters: Schema.Struct({
+    projects: Schema.Array(Schema.String),
+    question: Schema.String,
+  }),
+  success: Schema.String,
+  failureMode: "return",
+  needsApproval: false,
+})
+  .annotate(Tool.Title, "Ask Project Managers")
+  .annotate(Tool.Readonly, true);
+
 // WARNING: definitions, installation and holds read a Machine's files, which no host operation hands over.
 export const FlockTools = Toolkit.make(
   CollieTools.tools.collie_herd,
@@ -278,6 +298,7 @@ export const FlockTools = Toolkit.make(
   ChatHarnessTool,
   InSyncTool,
   HelleTool,
+  AskManagersTool,
 );
 
 export const FLOCK_TOOLS = Arr.map(Rec.values(FlockTools.tools), describeTool);
@@ -655,6 +676,55 @@ const projectOwner = (flock: FlockChat, named: string | undefined) => {
       )
     : Result.succeed({ machine: owner.value, project });
 };
+
+// WARNING: a Manager asking Managers could wait on one waiting on it, so only the Flock asks.
+const askManagers = Effect.fn("FlockTools.askManagers")(function* (
+  flock: FlockChat,
+  input: typeof AskManagersTool.parametersSchema.Type,
+) {
+  if (flock.scope !== undefined) {
+    return "Only the Flock chat asks Managers; this chat is a Project's or a Task's. Nothing was asked.";
+  }
+  if (flock.consult === undefined) {
+    return "This chat has no Project chats to ask. Nothing was asked.";
+  }
+  const { consult } = flock;
+  const question = Str.trim(input.question);
+  const named = Arr.dedupe(input.projects);
+  if (question === "" || named.length === 0) {
+    return "Name at least one Project as <machine>:<project>, and the question. Nothing was asked.";
+  }
+  const answers = yield* Effect.forEach(
+    named,
+    (one) => {
+      const owner = projectOwner(flock, one);
+      if (Result.isFailure(owner)) {
+        return Effect.succeed(`## ${one}\n${owner.failure}`);
+      }
+      const { machine, project } = owner.success;
+      const link = `${machine.name}:${project}`;
+      return machine.installation === undefined
+        ? Effect.succeed(`## ${link}\n${machine.name} is not connected; its Manager was not asked.`)
+        : consult({ installation: machine.installation, id: project }, question).pipe(
+            Effect.map((said) =>
+              "refused" in said
+                ? `## ${link}\nIts Manager did not answer: ${said.refused}`
+                : "unanswered" in said
+                  ? `## ${link}, its Manager has not answered yet (conversation ${said.session})\nIt is still working on the question; its reply will appear in that conversation, in its Project chat.`
+                  : `## ${link}, its Manager's answer (conversation ${said.session})\n${said.answer}`,
+            ),
+          );
+    },
+    { concurrency: "unbounded" },
+  );
+  return Arr.join(
+    [
+      `Asked ${named.length} Project Manager${named.length === 1 ? "" : "s"}. Each answer is that Manager's own reply; its conversation stays in its Project chat.`,
+      ...answers,
+    ],
+    "\n\n",
+  );
+});
 
 // WARNING: a Project's records and its Linear key are on the Machine that keeps it, so it is asked there.
 const onProjectOwner = (
@@ -1864,6 +1934,7 @@ const handlersFor = (flock: FlockChat, sent: JsonObject) =>
       collie_chat_harness: (change) => answer(chatHarness(flock, change)),
       collie_in_sync: ({ sync }) => answer(flock.inSync(sync)),
       collie_helle: (asked) => answer(helle(flock, asked)),
+      collie_ask_managers: (input) => answer(askManagers(flock, input)),
     });
   });
 
