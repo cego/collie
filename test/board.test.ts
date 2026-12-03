@@ -4749,6 +4749,125 @@ test("a routed build redraws a card whose time has come, though no move names it
     }),
   ));
 
+test("a routed build copies no Run-to-card index", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const runs = [
+        yield* madeRun(dir, { id: "r-moved", task: "t-moved" }),
+        yield* madeRun(dir, { id: "r-still", task: "t-still" }),
+      ];
+      const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
+      const cards: KeptCards = {
+        revision: () => 1,
+        kept: new Map(),
+        runs: {
+          run: (id) => byId.get(id),
+          children: () => [],
+          requested: () => [],
+          tasked: (task) =>
+            Arr.flatMap([...byId.values()], (run) => (run.task === task ? [run.id] : [])),
+          live: () => [...byId.values()],
+        },
+      };
+      yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
+      let walked = 0;
+      class Counted extends Map<string, string> {
+        override [Symbol.iterator]() {
+          walked++;
+          return super[Symbol.iterator]();
+        }
+        override entries() {
+          walked++;
+          return super.entries();
+        }
+      }
+      cards.cardOfRun = new Counted(cards.cardOfRun);
+      walked = 0;
+      yield* board(env, runs, { cards, moved: { all: false, names: new Set(["run:r-moved"]) } });
+      expect(walked).toBe(0);
+      expect(cards.cardOfRun.get("r-still")).toBe("t-still");
+    }),
+  ));
+
+test("a card whose time came in a build that failed is redrawn by the next one", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const runs = [
+        yield* madeRun(dir, {
+          id: "r-due",
+          task: "t-due",
+          state: "succeeded",
+          finished: "2026-09-14T10:04:00Z",
+        }),
+      ];
+      const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
+      const cards: KeptCards = {
+        revision: () => 1,
+        kept: new Map(),
+        runs: {
+          run: (id) => byId.get(id),
+          children: () => [],
+          requested: () => [],
+          tasked: (task) =>
+            Arr.flatMap([...byId.values()], (run) => (run.task === task ? [run.id] : [])),
+          live: () => [...byId.values()],
+        },
+      };
+      yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
+      const due = cards.kept.get("t-due")!.due;
+      const before = cards.kept.get("t-due");
+      const failed = yield* Effect.exit(
+        board(env, runs, {
+          cards,
+          now: due,
+          moved: { all: false, names: new Set() },
+          dueAt: () => {
+            throw new Error("the build broke");
+          },
+        }),
+      );
+      expect(failed._tag).toBe("Failure");
+      expect(cards.kept.get("t-due")).toBe(before);
+      yield* board(env, runs, { cards, now: due + 1, moved: { all: false, names: new Set() } });
+      expect(cards.kept.get("t-due")).not.toBe(before);
+    }),
+  ));
+
+test("a card that leaves takes its names out of the routing index", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const runs = [
+        yield* madeRun(dir, { id: "r-gone", task: "t-gone" }),
+        yield* madeRun(dir, { id: "r-stays", task: "t-stays" }),
+      ];
+      const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
+      const cards: KeptCards = {
+        revision: () => 1,
+        kept: new Map(),
+        runs: {
+          run: (id) => byId.get(id),
+          children: () => [],
+          requested: () => [],
+          tasked: (task) =>
+            Arr.flatMap([...byId.values()], (run) => (run.task === task ? [run.id] : [])),
+          live: () => [...byId.values()],
+        },
+      };
+      yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
+      byId.delete("r-gone");
+      yield* board(env, [runs[1]!], {
+        cards,
+        moved: { all: false, names: new Set(["run:r-gone"]) },
+      });
+      expect(cards.kept.has("t-gone")).toBe(false);
+      expect(Arr.filter([...cards.byName!], ([, ids]) => ids.size === 0)).toEqual([]);
+      expect(cards.byName!.has("run:r-gone")).toBe(false);
+    }),
+  ));
+
 test("a Verification recorded before passes were still reads, as a plain check", () =>
   runEffect(
     Effect.gen(function* () {

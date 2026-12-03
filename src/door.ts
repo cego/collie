@@ -93,6 +93,75 @@ export type ToDoor =
   | { readonly _tag: "Serving" }
   | { readonly _tag: "Answer"; readonly ask: number; readonly value: unknown };
 
+export interface Unlisted {
+  full: (() => ReadonlyArray<RunFacts>) | null;
+  readonly runs: Map<string, RunFacts | null>;
+}
+
+type ListedMessage = Extract<ToDoor, { readonly _tag: "Listed" }>;
+
+export const listDoor = (
+  post: (message: ListedMessage) => void,
+  listed: (runs: ReadonlyArray<RunFacts>) => ReadonlyArray<Listed>,
+  unlisted: Unlisted,
+  offered: Map<string, ReadonlyArray<OfferView>>,
+) => {
+  const posted = new Map<string, RunFacts>();
+  let order: ReadonlyArray<string> = [];
+  let caughtUp = false;
+  const postAll = (runs: ReadonlyArray<RunFacts>, offers: ListedMessage["offers"]) => {
+    const ids = Arr.map(runs, (run) => run.id);
+    const present = new Set(ids);
+    const gone = Arr.filter([...posted.keys()], (id) => !present.has(id));
+    const moved = ids.length !== order.length || Arr.some(ids, (id, at) => order[at] !== id);
+    const fresh = listed(Arr.filter(runs, (run) => posted.get(run.id) !== run));
+    for (const id of gone) {
+      posted.delete(id);
+    }
+    for (const run of runs) {
+      posted.set(run.id, run);
+    }
+    if (moved) {
+      order = ids;
+    }
+    post({ _tag: "Listed", runs: fresh, gone, order: moved ? ids : null, offers });
+  };
+  const postNamed = (
+    named: ReadonlyArray<readonly [string, RunFacts | null]>,
+    listing: () => ReadonlyArray<RunFacts>,
+    offers: ListedMessage["offers"],
+  ) => {
+    const gone = Arr.flatMap(named, ([id, run]) => (run === null && posted.has(id) ? [id] : []));
+    const read = Arr.flatMap(named, ([, run]) => (run === null ? [] : [run]));
+    const joined = Arr.some(read, (run) => !posted.has(run.id));
+    const fresh = listed(Arr.filter(read, (run) => posted.get(run.id) !== run));
+    for (const id of gone) {
+      posted.delete(id);
+    }
+    for (const run of read) {
+      posted.set(run.id, run);
+    }
+    const reordered = gone.length > 0 || joined ? Arr.map(listing(), (run) => run.id) : null;
+    order = reordered ?? order;
+    post({ _tag: "Listed", runs: fresh, gone, order: reordered, offers });
+  };
+  return (listing: () => ReadonlyArray<RunFacts>) => {
+    const full = caughtUp ? unlisted.full : listing;
+    caughtUp = true;
+    unlisted.full = null;
+    const named = [...unlisted.runs];
+    unlisted.runs.clear();
+    const offers = [...offered];
+    offered.clear();
+    if (full !== null) {
+      postAll(full(), named.length === 0 ? offers : []);
+    }
+    if (full === null || named.length > 0) {
+      postNamed(named, listing, offers);
+    }
+  };
+};
+
 export type FromDoor =
   | { readonly _tag: "Listening" }
   | {
@@ -395,7 +464,10 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
               offers.set(run, offered);
             }
             model?.gone(message.gone);
-            model?.hold(new Set(facts.keys()));
+            model?.held(
+              Arr.map(message.runs, (one) => one.fact.id),
+              message.gone,
+            );
             if (message.order !== null) {
               order = message.order;
             }

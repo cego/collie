@@ -463,6 +463,19 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     }
   };
 
+  const held = (joined: ReadonlyArray<string>, left: ReadonlyArray<string>) => {
+    const present = (live ??= new Set());
+    for (const run of joined) {
+      present.add(run);
+    }
+    for (const run of left) {
+      present.delete(run);
+    }
+    if (left.length > 0) {
+      hold(present);
+    }
+  };
+
   const observe = (runs: ReadonlyArray<RunFacts>, into?: Set<string>) =>
     Effect.sync(() => {
       Arr.forEach(runs, (run) => seen(run, into));
@@ -637,6 +650,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     unfinished,
     holds,
     hold,
+    held,
     plansOf,
     planned,
     indexes: () => indexes,

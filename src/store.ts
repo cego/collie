@@ -993,57 +993,92 @@ function makeStore(stateDir: string | undefined) {
         sql`SELECT name, workflow, entry, hints FROM collie_generations ORDER BY rowid`,
     });
 
-    let read: { readonly at: number; readonly rows: ReadonlyArray<RunRow> } | null = null;
+    let readAt: number | null = null;
+    const liveRow = new Map<string, RunRow>();
+    const ofCard = new Map<string, Set<string>>();
+    let rows: ReadonlyArray<RunRow> | null = null;
+    let reorder = false;
+    const place = (row: RunRow) => {
+      liveRow.set(row.run, row);
+      const card = ofCard.get(cardOf(row));
+      if (card === undefined) {
+        ofCard.set(cardOf(row), new Set([row.run]));
+      } else {
+        card.add(row.run);
+      }
+    };
+    const unplace = (row: RunRow) => {
+      liveRow.delete(row.run);
+      const card = ofCard.get(cardOf(row));
+      card?.delete(row.run);
+      if (card?.size === 0) {
+        ofCard.delete(cardOf(row));
+      }
+    };
     const refreshing = Semaphore.makeUnsafe(1);
     const refresh = Effect.suspend(() => {
-      if (read?.at === written) {
-        return Effect.succeed(read.rows);
+      if (readAt === written) {
+        return Effect.void;
       }
       const at = written;
-      const had = read !== null;
+      const had = readAt !== null;
       const which = dirty;
       dirty = new Set();
-      const kept = read?.rows ?? [];
-      const fresh =
-        which === "all" || read === null
-          ? liveRuns()
-          : Effect.map(
-              Effect.forEach(Arr.chunksOf([...which], 500), (chunk) => liveCardsOf(chunk)),
-              (written) => {
-                const now = new Map(Arr.map(written.flat(), (row) => [row.run, row] as const));
-                const cards = new Set(
-                  Arr.flatMap([...now.values(), ...kept], (row) =>
-                    which.has(row.run) ? [cardOf(row)] : [],
-                  ),
-                );
-                const rows = Arr.filter(
-                  kept,
-                  (row) => !(which.has(row.run) || cards.has(cardOf(row))) || now.has(row.run),
-                );
-                const known = new Set(Arr.map(rows, (row) => row.run));
-                const added = Arr.filter([...now.values()], (row) => !known.has(row.run));
-                const merged = Arr.map(rows, (row) => now.get(row.run) ?? row);
-                return added.length === 0 ? merged : Arr.sort([...merged, ...added], byAdmission);
-              },
-            );
+      const whole = which === "all" || !had;
+      const fresh = whole
+        ? liveRuns()
+        : Effect.map(
+            Effect.forEach(Arr.chunksOf([...which], 500), (chunk) => liveCardsOf(chunk)),
+            (read) => read.flat(),
+          );
       return fresh.pipe(
         Effect.orDie,
         Effect.map((fresh) => {
-          const before = new Map(Arr.map(kept, (row) => [row.run, row] as const));
-          const rows = Arr.map(fresh, (row) => {
-            const was = before.get(row.run);
-            return was !== undefined && sameRow(was, row) ? was : row;
-          });
-          read = { at, rows };
-          const after = new Set(Arr.map(rows, (row) => row.run));
-          const left = Arr.filter(kept, (row) => !after.has(row.run));
-          const joined = Arr.filter(rows, (row) => !before.has(row.run));
-          if (had && (left.length > 0 || joined.length > 0)) {
-            for (const told of moving) {
-              told({ left, joined });
+          const now = new Map(Arr.map(fresh, (row) => [row.run, row] as const));
+          const cards = whole
+            ? new Set(ofCard.keys())
+            : new Set(
+                Arr.flatMap([...which, ...now.keys()], (run) => {
+                  const row = now.get(run);
+                  const was = liveRow.get(run);
+                  return [
+                    ...(row === undefined ? [] : [cardOf(row)]),
+                    ...(was === undefined ? [] : [cardOf(was)]),
+                  ];
+                }),
+              );
+          const previous = new Map<string, RunRow>();
+          for (const card of cards) {
+            for (const run of ofCard.get(card) ?? []) {
+              previous.set(run, liveRow.get(run)!);
             }
           }
-          return rows;
+          for (const row of previous.values()) {
+            unplace(row);
+          }
+          const joined: Array<RunRow> = [];
+          for (const row of fresh) {
+            const was = previous.get(row.run);
+            if (was === undefined) {
+              joined.push(row);
+            }
+            place(was !== undefined && sameRow(was, row) ? was : row);
+          }
+          const gone = Arr.filter([...previous.values()], (row) => !now.has(row.run));
+          readAt = at;
+          if (whole) {
+            rows = Arr.map(fresh, (row) => liveRow.get(row.run)!);
+            reorder = false;
+          } else if (gone.length > 0 || joined.length > 0) {
+            rows = null;
+          } else {
+            reorder = rows !== null;
+          }
+          if (had && (gone.length > 0 || joined.length > 0)) {
+            for (const told of moving) {
+              told({ left: gone, joined });
+            }
+          }
         }),
         Effect.onError(() =>
           Effect.sync(() => {
@@ -1058,23 +1093,26 @@ function makeStore(stateDir: string | undefined) {
         ),
       );
     });
-    const all = Effect.suspend(() =>
-      read?.at === written ? Effect.succeed(read.rows) : refreshing.withPermit(refresh),
+    const refreshed = Effect.suspend(() =>
+      readAt === written ? Effect.void : refreshing.withPermit(refresh),
     );
-    const indexed = new WeakMap<ReadonlyArray<RunRow>, ReadonlyMap<string, RunRow>>();
+    const all = Effect.map(refreshed, () => {
+      if (rows === null) {
+        rows = Arr.sort([...liveRow.values()], byAdmission);
+      } else if (reorder) {
+        const was = rows;
+        rows = Arr.map(was, (row) => liveRow.get(row.run)!);
+      }
+      reorder = false;
+      return rows;
+    });
     const liveOf = (runs: ReadonlyArray<string>) =>
-      Effect.map(all, (rows) => {
-        let byRun = indexed.get(rows);
-        if (byRun === undefined) {
-          byRun = new Map(Arr.map(rows, (row) => [row.run, row] as const));
-          indexed.set(rows, byRun);
-        }
-        const found = byRun;
-        return Arr.flatMap(runs, (run) => {
-          const row = found.get(run);
+      Effect.map(refreshed, () =>
+        Arr.flatMap(runs, (run) => {
+          const row = liveRow.get(run);
           return row === undefined ? [] : [row];
-        });
-      });
+        }),
+      );
     const moving = new Set<(moved: LiveMoved) => void>();
     const flips = yield* Queue.sliding<void>(1);
     const unregister = reactivity.registerUnsafe(ARCHIVE, () => {

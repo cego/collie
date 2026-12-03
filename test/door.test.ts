@@ -9,8 +9,8 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import { IdentityRpc, recordIn } from "../src/board-model";
 import type { OfferView, RunDetail } from "../src/board-model";
-import { door, relatedOf } from "../src/door";
-import type { FromDoor, ToDoor } from "../src/door";
+import { door, listDoor, relatedOf } from "../src/door";
+import type { FromDoor, ToDoor, Unlisted } from "../src/door";
 import { readEnv } from "../src/env";
 import type { AgentInfo } from "../src/herdr";
 import { frontDoor } from "../src/host";
@@ -20,7 +20,7 @@ import type { RunFacts } from "../src/runs";
 import { appendStepLine } from "../src/steps";
 import type { StepLine } from "../src/steps";
 import { runEffect } from "./support/effect";
-import { madeRun, recordsAt } from "./support/records";
+import { madeRun, recordsAt, runFacts } from "./support/records";
 import { stringifyJson } from "../src/json";
 
 const identity = { build: "test", pid: 1, dir: "/state", protocol: 1, installation: "i" };
@@ -496,3 +496,36 @@ test("a client that stops reading, then goes, leaves every other client answered
       b.socket.end();
     }).pipe(Effect.scoped),
   ));
+
+test("a listing after skipped boards still carries every Run, leave and offer they moved", () => {
+  const posts: Array<Extract<ToDoor, { readonly _tag: "Listed" }>> = [];
+  const unlisted: Unlisted = { full: null, runs: new Map() };
+  const offered = new Map<string, ReadonlyArray<OfferView>>();
+  const post = listDoor(
+    (message) => posts.push(message),
+    (runs) => Arr.map(runs, (fact) => ({ fact, seq: null })),
+    unlisted,
+    offered,
+  );
+  const a = runFacts({ id: "a", task: "t1" });
+  const b = runFacts({ id: "b", task: "t2" });
+  const c = runFacts({ id: "c", task: "t3" });
+  post(() => [a, b]);
+  posts.length = 0;
+  const done = { ...a, state: "succeeded" as const };
+  unlisted.runs.set("a", done);
+  offered.set("a", []);
+  unlisted.runs.set("b", null);
+  unlisted.runs.set("c", c);
+  post(() => [done, c]);
+  expect(Arr.flatMap(posts, (message) => Arr.map(message.runs, (one) => one.fact))).toEqual([
+    done,
+    c,
+  ]);
+  expect(Arr.flatMap(posts, (message) => message.gone)).toEqual(["b"]);
+  expect(posts.at(-1)?.order).toEqual(["a", "c"]);
+  expect(Arr.flatMap(posts, (message) => message.offers)).toEqual([["a", []]]);
+  posts.length = 0;
+  post(() => [done, c]);
+  expect(posts).toEqual([{ _tag: "Listed", runs: [], gone: [], order: null, offers: [] }]);
+});

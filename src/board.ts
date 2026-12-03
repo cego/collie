@@ -1075,7 +1075,7 @@ export const ownedMrs = Effect.fn("Board.ownedMrs")(function* (runs: ReadonlyArr
 const ledgerOf = Effect.fn("Board.ledgerOf")(function* (
   run: RunFacts,
   card: string,
-  cardOf: ReadonlyMap<string, string>,
+  cardOf: Pick<ReadonlyMap<string, string>, "get">,
   machine: string,
   paired: ReadonlySet<string>,
   runs: RunsById,
@@ -1218,6 +1218,7 @@ export interface KeptCards {
   byName?: Map<string, Set<string>>;
   namesOf?: Map<string, ReadonlyArray<string>>;
   dues?: Array<readonly [number, string]>;
+  taking?: Map<string, KeptCard>;
   // WARNING: given, a build routes the names that moved to their cards and reads only those cards' Runs.
   readonly runs?: RunLookup;
 }
@@ -1382,14 +1383,20 @@ const popDue = (heap: Array<readonly [number, string]>) => {
 
 const takeDue = (cards: KeptCards, now: number) => {
   const heap = cards.dues ?? [];
-  const due: Array<string> = [];
-  while (heap.length > 0 && heap[0]![0] <= now) {
-    const [at, id] = popDue(heap);
-    if (cards.kept.get(id)?.due === at) {
-      due.push(id);
+  const taking = (cards.taking ??= new Map());
+  for (const [id, card] of taking) {
+    if (cards.kept.get(id) !== card) {
+      taking.delete(id);
     }
   }
-  return due;
+  while (heap.length > 0 && heap[0]![0] <= now) {
+    const [at, id] = popDue(heap);
+    const card = cards.kept.get(id);
+    if (card?.due === at) {
+      taking.set(id, card);
+    }
+  }
+  return taking.keys();
 };
 
 const routeCards = (cards: KeptCards | undefined, moved: MovedNow, now: number) => {
@@ -1476,7 +1483,11 @@ const indexCard = (cards: KeptCards, id: string, names: ReadonlyArray<string>) =
   const byName = (cards.byName ??= new Map());
   const namesOf = (cards.namesOf ??= new Map());
   for (const name of namesOf.get(id) ?? []) {
-    byName.get(name)?.delete(id);
+    const ids = byName.get(name);
+    ids?.delete(id);
+    if (ids?.size === 0) {
+      byName.delete(name);
+    }
   }
   if (names.length === 0) {
     namesOf.delete(id);
@@ -1623,7 +1634,10 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     groups.set(key, [...(groups.get(key) ?? []), run]);
   }
 
-  const cardOf = new Map(opts.cards?.cardOfRun ?? []);
+  const grouping = new Map<string, string>();
+  const cardOf = {
+    get: (run: string) => grouping.get(run) ?? opts.cards?.cardOfRun?.get(run),
+  };
   const grouped = Arr.map([...groups], ([id, runs]) => {
     const children = Arr.flatMap(runs, (run) => repoRunsOf.get(run.id) ?? []);
     for (let index = 0; index < children.length; index += 1) {
@@ -1631,7 +1645,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     }
     const everyRun = [...runs, ...children];
     for (const run of everyRun) {
-      cardOf.set(run.id, id);
+      grouping.set(run.id, id);
     }
     return { id, runs, children, everyRun, leader: leaderOf(everyRun) };
   });

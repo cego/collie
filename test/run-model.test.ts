@@ -347,6 +347,19 @@ test("observing the named Runs alone keeps the others and forgets one no longer 
     }),
   ));
 
+test("a door holds the Runs a listing adds and lets go of the ones it says are gone", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.held(["a", "b"], []);
+      expect([model.holds("a"), model.holds("b"), model.holds("c")]).toEqual([true, true, false]);
+      model.held(["c"], ["a"]);
+      expect([model.holds("a"), model.holds("b"), model.holds("c")]).toEqual([false, true, true]);
+    }),
+  ));
+
 test("revisions grow within an epoch, per Run, and a Task's is the highest of its Runs'", () =>
   runEffect(
     Effect.gen(function* () {
