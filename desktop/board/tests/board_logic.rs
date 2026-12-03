@@ -766,7 +766,10 @@ fn a_queued_task_escalated_to_the_operator_needs_them_once() {
     );
     let card: Task = serde_json::from_value(escalated.clone()).unwrap();
     assert_eq!(section_of(&card), Section::NeedsYou);
-    assert_eq!(card_actions(&card), vec![CardAction::OpenTask]);
+    assert_eq!(
+        card_actions(&card),
+        vec![CardAction::OpenTask, CardAction::ChatAboutTask]
+    );
     let (machines, _) = heard(vec![with_projects(
         vec![escalated],
         vec![project("project-payments", "Payments", false, false)],
