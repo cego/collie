@@ -7,7 +7,7 @@ import { Deferred, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
 import { TaskView } from "../src/board-model";
 import { buildBoard } from "../src/board";
 import { readEnv } from "../src/env";
-import { makeRunModel, RunModel, runModelLayer } from "../src/run-model";
+import { makeRunModel, RunModel, runModelLayer, STRAYS_KEPT } from "../src/run-model";
 import { writeTask } from "../src/task";
 import { epochMs } from "../src/time";
 import { runEffect } from "./support/effect";
@@ -194,7 +194,7 @@ test("a record of a Run the model does not hold moves no revision when it change
     }),
   ));
 
-test("a Step finish of a Run outside the Live set is stamped anew once the Run is back", () =>
+test("a Step finish of a Run that left the Live set is stamped anew once it is back; one never held is kept", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -208,7 +208,41 @@ test("a Step finish of a Run outside the Live set is stamped anew once the Run i
       model.hold(new Set(["r1", "r2"]));
 
       expect(model.finishedAt("r1", "build", 20)).toBe(20);
-      expect(model.finishedAt("r2", "build", 21)).toBe(21);
+      expect(model.finishedAt("r2", "build", 21)).toBe(6);
+    }),
+  ));
+
+test("a Step finish of a Run the model does not hold is kept", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["other"]));
+
+      const first = model.finishedAt("r", "s");
+
+      expect(model.finishedAt("r", "s", 99)).toBe(first);
+    }),
+  ));
+
+test("a model keeps the finishes and revisions of only so many Runs it does not hold", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["live"]));
+      model.finishedAt("live", "s", 1);
+
+      for (const n of Arr.range(0, STRAYS_KEPT)) {
+        model.finishedAt(`r${n}`, "s");
+      }
+
+      expect(model.revision("r0").seq).toBe(0);
+      expect(model.finishedAt("r0", "s", 7)).toBe(7);
+      expect(model.revision(`r${STRAYS_KEPT}`).seq).toBeGreaterThan(0);
+      expect(model.finishedAt("live", "s", 9)).toBe(1);
     }),
   ));
 
@@ -513,6 +547,51 @@ test("two models of one state directory number their Runs as one, each told what
       expect(writer.revision("r1")).toEqual(moved);
       expect(moved.epoch).toBe("shared");
     }).pipe(Effect.scoped),
+  ));
+
+test("a History Run's finish a client was shown is not stale once a Live Run left", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const counter = new Int32Array(new SharedArrayBuffer(4));
+      const told: Array<Effect.Effect<void>> = [];
+      let engine: Effect.Success<ReturnType<typeof makeRunModel>> | undefined;
+      const door = yield* makeRunModel(dir, "installation", {
+        counter,
+        epoch: "shared",
+        touched: (id, seq, facts) =>
+          void told.push(Effect.sync(() => engine!.heard(id, seq, facts))),
+        invalidated: () => {},
+        disabled: () => {},
+      });
+      engine = yield* makeRunModel(dir, "installation", {
+        counter,
+        epoch: "shared",
+        touched: (id, seq, facts) => void told.push(Effect.sync(() => door.heard(id, seq, facts))),
+        invalidated: () => {},
+        disabled: () => {},
+      });
+      const deliver = Effect.suspend(() => Effect.all(told.splice(0), { discard: true }));
+      const rendered = () => {
+        engine.finishedAt("history", "wrap", door.finishedAt("history", "wrap"));
+        return door.stampRecord("history-record", "history", ["history"], "wrap done");
+      };
+      yield* engine.observe([runFacts({ id: "live", task: "t1", dir: `${dir}/runs/live` })]);
+      door.held(["live"], []);
+      const shown = rendered();
+      yield* deliver;
+
+      yield* engine.observeNamed(["live"], [], new Set());
+      door.gone(["live"]);
+      door.held([], ["live"]);
+      rendered();
+      yield* deliver;
+
+      expect(
+        engine.finishedAt("history", "wrap", engine.revision("history").seq),
+      ).toBeLessThanOrEqual(shown.seq);
+    }),
   ));
 
 test("only a Run's files or its row move what its facts were read at; a card or a record moving it does not", () =>
