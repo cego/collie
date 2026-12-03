@@ -4135,6 +4135,198 @@ pub enum ChangeDiffFileStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeThreadsPayload {
+    pub installation: String,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub mr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ChangeThreadsSuccess {
+    ChangeThreads(ChangeThreads),
+    Unavailable(Unavailable),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeThreads {
+    #[serde(rename = "_tag")]
+    pub tag: ChangeThreadsTag,
+    #[serde(rename = "canStart")]
+    pub can_start: bool,
+    pub threads: Vec<Thread>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ChangeThreadsTag {
+    #[serde(rename = "ChangeThreads")]
+    ChangeThreads,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Thread {
+    pub id: String,
+    pub revision: Option<String>,
+    pub path: Option<String>,
+    #[serde(rename = "oldPath")]
+    pub old_path: Option<String>,
+    pub side: Option<Side>,
+    pub line: Option<i64>,
+    pub end: Option<i64>,
+    pub resolvable: bool,
+    pub resolved: bool,
+    #[serde(rename = "canReply")]
+    pub can_reply: bool,
+    #[serde(rename = "canResolve")]
+    pub can_resolve: bool,
+    pub notes: Vec<ThreadNote>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThreadNote {
+    pub id: String,
+    pub author: String,
+    pub at: String,
+    pub body: String,
+    pub key: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeThreadWritePayload {
+    pub installation: String,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub mr: String,
+    pub write: Write,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Write {
+    StartThread(StartThread),
+    ReplyThread(ReplyThread),
+    ResolveThread(ResolveThread),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StartThread {
+    #[serde(rename = "_tag")]
+    pub tag: StartThreadTag,
+    pub key: String,
+    pub base: String,
+    pub start: String,
+    pub head: String,
+    pub path: String,
+    #[serde(rename = "oldPath")]
+    pub old_path: String,
+    pub from: StartThreadFrom,
+    pub to: StartThreadFrom,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum StartThreadTag {
+    #[serde(rename = "StartThread")]
+    StartThread,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StartThreadFrom {
+    pub old: i64,
+    pub new: i64,
+    pub side: StartThreadFromSide,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum StartThreadFromSide {
+    #[serde(rename = "old")]
+    Old,
+    #[serde(rename = "new")]
+    New,
+    #[serde(rename = "both")]
+    Both,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ReplyThread {
+    #[serde(rename = "_tag")]
+    pub tag: ReplyThreadTag,
+    pub key: String,
+    pub thread: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ReplyThreadTag {
+    #[serde(rename = "ReplyThread")]
+    ReplyThread,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolveThread {
+    #[serde(rename = "_tag")]
+    pub tag: ResolveThreadTag,
+    pub thread: String,
+    pub resolved: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ResolveThreadTag {
+    #[serde(rename = "ResolveThread")]
+    ResolveThread,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ChangeThreadWriteSuccess {
+    Written(Written),
+    WriteRefused(WriteRefused),
+    WriteUnknown(WriteUnknown),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Written {
+    #[serde(rename = "_tag")]
+    pub tag: WrittenTag,
+    pub thread: Option<String>,
+    pub reconciled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum WrittenTag {
+    #[serde(rename = "Written")]
+    Written,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WriteRefused {
+    #[serde(rename = "_tag")]
+    pub tag: WriteRefusedTag,
+    pub reason: String,
+    pub transient: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum WriteRefusedTag {
+    #[serde(rename = "WriteRefused")]
+    WriteRefused,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WriteUnknown {
+    #[serde(rename = "_tag")]
+    pub tag: WriteUnknownTag,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum WriteUnknownTag {
+    #[serde(rename = "WriteUnknown")]
+    WriteUnknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StagePayload {
     pub key: String,
     pub name: String,

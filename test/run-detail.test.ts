@@ -249,6 +249,17 @@ test("a change's diff is read on demand, only for the changes its Run names", ()
         const other = yield* door
           .changeDiff({ runId, mr: "mr:gitlab.example.com/mk/project!8", head: null })
           .pipe(Effect.flip);
+        const threads = yield* door.changeThreads({ runId, mr: "gitlab.example.com/mk/project!7" });
+        const otherThreads = yield* door
+          .changeThreads({ runId, mr: "gitlab.example.com/mk/project!8" })
+          .pipe(Effect.flip);
+        const otherWrite = yield* door
+          .changeThreadWrite({
+            runId,
+            mr: "gitlab.example.com/mk/project!8",
+            write: { _tag: "ResolveThread", thread: "d1", resolved: true },
+          })
+          .pipe(Effect.flip);
         const listed = yield* door.read({
           tool: "collie_change_diff",
           input: { run: runId, mr: "gitlab.example.com/mk/project!7" },
@@ -282,6 +293,12 @@ test("a change's diff is read on demand, only for the changes its Run names", ()
           "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
         );
         expect(other.reason).toBe(`mr:gitlab.example.com/mk/project!8 is not a change of ${runId}`);
+        expect(threads._tag).toBe("ChangeThreads");
+        for (const refused of [otherThreads, otherWrite]) {
+          expect(refused.reason).toBe(
+            `gitlab.example.com/mk/project!8 is not a change of ${runId}`,
+          );
+        }
       }).pipe(Effect.orDie),
     ["targeted.workflow.ts"],
   ));

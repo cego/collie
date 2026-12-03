@@ -8,6 +8,10 @@ import { mrPath, mrWords } from "../board-model";
 import type {
   ChangeDiff,
   ChangeDiffRead,
+  ChangeThread,
+  ChangeThreadsRead,
+  DiffLine,
+  ThreadWrite,
   ForgeChecks,
   Mergeability,
   MrDetails,
@@ -69,6 +73,7 @@ import {
   unavailable,
 } from "./review";
 import type { CommentKind, ForgeComment, MergeAnswer, ReviewRead } from "./review";
+import { markedBody, threadNote, writeThread } from "./discussion";
 
 import type { PluginEnv } from "../env";
 import type { ConnectionReading as Probe } from "../connection-model";
@@ -1838,6 +1843,156 @@ const statusOf = (status: string) =>
         ? "renamed"
         : "modified";
 
+const ChangeThreadsData = Schema.Struct({
+  repository: Schema.NullOr(
+    Schema.Struct({
+      viewerPermission: optionalText,
+      pullRequest: Schema.NullOr(
+        Schema.Struct({
+          locked: Schema.Boolean,
+          reviewThreads: Schema.Struct({
+            pageInfo: Schema.Struct({ hasNextPage: Schema.Boolean, endCursor: optionalText }),
+            nodes: Schema.Array(
+              Schema.Struct({
+                id: Schema.String,
+                isResolved: Schema.Boolean,
+                viewerCanReply: Schema.Boolean,
+                viewerCanResolve: Schema.Boolean,
+                viewerCanUnresolve: Schema.Boolean,
+                path: Schema.String,
+                diffSide: Schema.Literals(["LEFT", "RIGHT"]),
+                originalLine: Schema.NullOr(Schema.Finite),
+                originalStartLine: Schema.NullOr(Schema.Finite),
+                comments: Schema.Struct({
+                  nodes: Schema.Array(
+                    Schema.Struct({
+                      databaseId: Schema.NullOr(Schema.Finite),
+                      body: Schema.String,
+                      createdAt: Schema.String,
+                      author: Schema.NullOr(Login),
+                      originalCommit: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
+                    }),
+                  ),
+                }),
+              }),
+            ),
+          }),
+        }),
+      ),
+    }),
+  ),
+});
+const CHANGE_THREADS = `query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { viewerPermission pullRequest(number: $number) { locked reviewThreads(first: ${PAGE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved viewerCanReply viewerCanResolve viewerCanUnresolve path diffSide originalLine originalStartLine comments(first: ${PAGE}) { nodes { databaseId body createdAt author { login } originalCommit { oid } } } } } } } }`;
+const REPLY_THREAD = `mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } } }`;
+const RESOLVE_THREAD = `mutation($thread: ID!) { thread: resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }`;
+const REOPEN_THREAD = `mutation($thread: ID!) { thread: unresolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }`;
+const WRITERS = new Set(["WRITE", "MAINTAIN", "ADMIN"]);
+
+function changeThreads(ref: MrRef, cwd: string) {
+  const returned: Effect.Effect<ChangeThreadsRead, never, ForgeHttp> = Effect.gen(function* () {
+    const where = mrWords(ref).label;
+    if (ref.project === null) {
+      return unavailable(`${where} names no GitHub project`);
+    }
+    const [owner, name = ""] = Str.split(mrPath(ref), "/");
+    const threads: Array<ChangeThread> = [];
+    let after: string | null = null;
+    for (;;) {
+      const page: Answered<typeof ChangeThreadsData.Type> = yield* graphqlAs(
+        ChangeThreadsData,
+        LOGIN,
+        cwd,
+        CHANGE_THREADS,
+        { owner, name, number: Number(ref.iid), after },
+      );
+      if (!page.ok) {
+        return unavailable(`could not read ${where}'s threads: ${page.reason}`, page.transient);
+      }
+      const permission = page.value.repository?.viewerPermission ?? null;
+      const pull = page.value.repository?.pullRequest ?? null;
+      if (pull === null) {
+        return unavailable(`GitHub has no ${where}`);
+      }
+      for (const one of pull.reviewThreads.nodes) {
+        const first = one.comments.nodes[0];
+        threads.push({
+          id: one.id,
+          revision: first?.originalCommit?.oid ?? null,
+          path: one.path,
+          oldPath: null,
+          side: one.diffSide === "LEFT" ? "old" : "new",
+          line: one.originalStartLine ?? one.originalLine,
+          end: one.originalLine,
+          resolvable: true,
+          resolved: one.isResolved,
+          canReply: one.viewerCanReply,
+          canResolve: one.isResolved ? one.viewerCanUnresolve : one.viewerCanResolve,
+          notes: Arr.map(one.comments.nodes, (comment) =>
+            threadNote(
+              String(comment.databaseId ?? ""),
+              comment.author?.login ?? "ghost",
+              comment.createdAt,
+              comment.body,
+            ),
+          ),
+        });
+      }
+      const next: { readonly hasNextPage: boolean; readonly endCursor?: string | null } =
+        pull.reviewThreads.pageInfo;
+      if (!next.hasNextPage || !next.endCursor) {
+        // WARNING: GitHub names the viewer's role, not the token's scopes; a narrower token is refused by the write itself.
+        const canStart = permission !== null && (!pull.locked || WRITERS.has(permission));
+        return { _tag: "ChangeThreads", canStart, threads } as const;
+      }
+      after = next.endCursor;
+    }
+  });
+  return returned;
+}
+
+const sideOf = (line: DiffLine) =>
+  line.side === "old" ? { side: "LEFT", line: line.old } : { side: "RIGHT", line: line.new };
+
+const sendThread = (ref: MrRef, write: ThreadWrite, cwd: string) =>
+  Effect.gen(function* () {
+    if (write._tag === "StartThread") {
+      const to = sideOf(write.to);
+      const from = sideOf(write.from);
+      const comment = {
+        body: markedBody(write.body, write.key),
+        commit_id: write.head,
+        path: write.path,
+        side: to.side,
+        line: to.line,
+      };
+      const ranged = from.side !== to.side || from.line !== to.line;
+      const posted = yield* request(
+        LOGIN,
+        cwd,
+        "POST",
+        `repos/${mrPath(ref)}/pulls/${ref.iid}/comments`,
+        ranged ? { ...comment, start_side: from.side, start_line: from.line } : comment,
+      );
+      return posted.ok ? ({ ok: true, value: null } as const) : posted;
+    }
+    const sent =
+      write._tag === "ReplyThread"
+        ? yield* graphqlAs(Schema.Unknown, LOGIN, cwd, REPLY_THREAD, {
+            thread: write.thread,
+            body: markedBody(write.body, write.key),
+          })
+        : yield* graphqlAs(
+            Schema.Unknown,
+            LOGIN,
+            cwd,
+            write.resolved ? RESOLVE_THREAD : REOPEN_THREAD,
+            {
+              thread: write.thread,
+            },
+          );
+    return sent.ok ? ({ ok: true, value: write.thread } as const) : sent;
+  });
+
 function changeDiff(ref: MrRef, head: string | null, cwd: string) {
   const returned: Effect.Effect<ChangeDiffRead, never, ForgeHttp> = Effect.gen(function* () {
     const where = mrWords(ref).label;
@@ -1982,6 +2137,17 @@ export const github: Forge = {
   login,
   details,
   changeDiff,
+  changeThreads,
+  writeThread: (ref, write, cwd) =>
+    writeThread(
+      {
+        where: mrWords(ref).label,
+        display: "GitHub",
+        read: changeThreads(ref, cwd),
+        send: (one) => sendThread(ref, one, cwd),
+      },
+      write,
+    ),
   liveTier,
   productionWait,
   deployed,

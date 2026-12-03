@@ -133,6 +133,8 @@ const served = (main: Channel<ToView, ToMain>) =>
         runDetail: () => Stream.die("not asked"),
         runFile: () => Effect.die("not asked"),
         changeDiff: () => Effect.die("not asked"),
+        changeThreads: () => Effect.die("not asked"),
+        changeThreadWrite: () => Effect.die("not asked"),
         artefacts: () => Effect.die("not asked"),
         artefactSearch: () => Effect.die("not asked"),
         artefactRead: () => Effect.die("not asked"),

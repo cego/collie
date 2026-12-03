@@ -123,6 +123,8 @@ import {
   moveScheduleOn,
   runFileOn,
   changeDiffOn,
+  changeThreadsOn,
+  changeThreadWriteOn,
   artefactsOn,
   artefactReadOn,
   runOwnerOn,
@@ -1618,6 +1620,12 @@ const main = Effect.gen(function* () {
     changeDiff: ({ installation, runId, mr, head }) =>
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) => changeDiffOn(door, runId, mr, head)),
+      ),
+    changeThreads: ({ installation, runId, mr }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => changeThreadsOn(door, runId, mr))),
+    changeThreadWrite: ({ installation, runId, mr, write }) =>
+      doorTo(doors, installation).pipe(
+        Effect.flatMap((door) => changeThreadWriteOn(door, runId, mr, write)),
       ),
     artefacts: ({ installation, runId, refresh }) =>
       doorTo(doors, installation).pipe(

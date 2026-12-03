@@ -666,6 +666,81 @@ export type ChangeDiff = typeof ChangeDiff.Type;
 export const ChangeDiffRead = Schema.Union([ChangeDiff, MrUnavailable]);
 export type ChangeDiffRead = typeof ChangeDiffRead.Type;
 
+export const ThreadNote = Schema.Struct({
+  id: Schema.String,
+  author: Schema.String,
+  at: Schema.String,
+  body: Schema.String,
+  // WARNING: the operation key Collie wrote this note with; null for a note written elsewhere.
+  key: Schema.NullOr(Schema.String),
+});
+export type ThreadNote = typeof ThreadNote.Type;
+
+export const ChangeThread = Schema.Struct({
+  id: Schema.String,
+  revision: Schema.NullOr(Schema.String),
+  path: Schema.NullOr(Schema.String),
+  oldPath: Schema.NullOr(Schema.String),
+  side: Schema.NullOr(Schema.Literals(["old", "new"])),
+  line: Schema.NullOr(Schema.Int),
+  end: Schema.NullOr(Schema.Int),
+  resolvable: Schema.Boolean,
+  resolved: Schema.Boolean,
+  canReply: Schema.Boolean,
+  canResolve: Schema.Boolean,
+  notes: Schema.Array(ThreadNote),
+});
+export type ChangeThread = typeof ChangeThread.Type;
+
+export const ChangeThreads = Schema.TaggedStruct("ChangeThreads", {
+  canStart: Schema.Boolean,
+  threads: Schema.Array(ChangeThread),
+});
+export type ChangeThreads = typeof ChangeThreads.Type;
+
+export const ChangeThreadsRead = Schema.Union([ChangeThreads, MrUnavailable]);
+export type ChangeThreadsRead = typeof ChangeThreadsRead.Type;
+
+// WARNING: both numbers count as a unified diff does; side says which file holds the line, "both" for context.
+export const DiffLine = Schema.Struct({
+  old: Schema.Int,
+  new: Schema.Int,
+  side: Schema.Literals(["old", "new", "both"]),
+});
+export type DiffLine = typeof DiffLine.Type;
+
+// WARNING: the client keeps a write's key with its draft and sends it again on every retry.
+export const ThreadWrite = Schema.Union([
+  Schema.TaggedStruct("StartThread", {
+    key: Schema.String,
+    base: Schema.String,
+    start: Schema.String,
+    head: Schema.String,
+    path: Schema.String,
+    oldPath: Schema.String,
+    from: DiffLine,
+    to: DiffLine,
+    body: Schema.String,
+  }),
+  Schema.TaggedStruct("ReplyThread", {
+    key: Schema.String,
+    thread: Schema.String,
+    body: Schema.String,
+  }),
+  Schema.TaggedStruct("ResolveThread", { thread: Schema.String, resolved: Schema.Boolean }),
+]);
+export type ThreadWrite = typeof ThreadWrite.Type;
+
+export const ThreadWritten = Schema.Union([
+  Schema.TaggedStruct("Written", {
+    thread: Schema.NullOr(Schema.String),
+    reconciled: Schema.Boolean,
+  }),
+  Schema.TaggedStruct("WriteRefused", { reason: Schema.String, transient: Schema.Boolean }),
+  Schema.TaggedStruct("WriteUnknown", { reason: Schema.String }),
+]);
+export type ThreadWritten = typeof ThreadWritten.Type;
+
 export const RunDiff = Schema.Struct({
   base: Schema.String,
   live: Schema.Boolean,
@@ -1666,6 +1741,16 @@ export const FrontDoorRpcs = RpcGroup.make(
   Rpc.make("changeDiff", {
     payload: { runId: Schema.String, mr: Schema.String, head: Schema.NullOr(Schema.String) },
     success: ChangeDiffRead,
+    error: HostRefused,
+  }),
+  Rpc.make("changeThreads", {
+    payload: { runId: Schema.String, mr: Schema.String },
+    success: ChangeThreadsRead,
+    error: HostRefused,
+  }),
+  Rpc.make("changeThreadWrite", {
+    payload: { runId: Schema.String, mr: Schema.String, write: ThreadWrite },
+    success: ThreadWritten,
     error: HostRefused,
   }),
   Rpc.make("confirm", {

@@ -39,6 +39,9 @@ import {
   BoardMessage,
   CardDetail,
   ChangeDiffRead,
+  ChangeThreadsRead,
+  ThreadWrite,
+  ThreadWritten,
   CleanupReport,
   GuidanceView,
   Herd,
@@ -644,6 +647,21 @@ export const DesktopRpcs = RpcGroup.make(
       head: Schema.NullOr(Schema.String),
     },
     success: ChangeDiffRead,
+    error: ActionFailed,
+  }),
+  Rpc.make("changeThreads", {
+    payload: { installation: Schema.String, runId: Schema.String, mr: Schema.String },
+    success: ChangeThreadsRead,
+    error: ActionFailed,
+  }),
+  Rpc.make("changeThreadWrite", {
+    payload: {
+      installation: Schema.String,
+      runId: Schema.String,
+      mr: Schema.String,
+      write: ThreadWrite,
+    },
+    success: ThreadWritten,
     error: ActionFailed,
   }),
   Rpc.make("artefacts", {

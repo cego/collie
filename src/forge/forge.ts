@@ -5,7 +5,15 @@ import { pipe } from "effect/Function";
 import type { Effect, FileSystem, Path } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { forgeOfRef, parseMrTarget } from "../board-model";
-import type { ChangeDiffRead, MrForge, MrPanel, MrRef } from "../board-model";
+import type {
+  ChangeDiffRead,
+  ChangeThreadsRead,
+  MrForge,
+  MrPanel,
+  MrRef,
+  ThreadWrite,
+  ThreadWritten,
+} from "../board-model";
 import type { Ran, Runner } from "../mr";
 import type { Posted } from "../sdk";
 import { github } from "./github";
@@ -407,6 +415,16 @@ export interface Forge {
     head: string | null,
     cwd: string,
   ) => Effect.Effect<ChangeDiffRead, never, ForgeHttp>;
+  // WARNING: read as the Machine's login, on demand for one change shown.
+  readonly changeThreads: (
+    ref: MrRef,
+    cwd: string,
+  ) => Effect.Effect<ChangeThreadsRead, never, ForgeHttp>;
+  readonly writeThread: (
+    ref: MrRef,
+    write: ThreadWrite,
+    cwd: string,
+  ) => Effect.Effect<ThreadWritten, never, ForgeHttp>;
 }
 
 export const COLLIE_REPOSITORY = "github.com/cego/collie";
