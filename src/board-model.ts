@@ -24,12 +24,14 @@ import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
 import {
   FinishedTasksRead,
+  ReviewFinding,
   TaskChangesRead,
   TaskContextRead,
   TaskRunsRead,
 } from "./task-context-model";
 
 export { PASSES, Pass } from "./verify-model";
+export { ReviewFinding } from "./task-context-model";
 import { IntentChangeSchema, ChangedIntent } from "./intent-model";
 import { UsageReading } from "./usage-model";
 import { HarnessCatalogue } from "./catalogue-model";
@@ -685,20 +687,6 @@ export const VerificationView = Schema.Struct({
 });
 
 export type VerificationView = typeof VerificationView.Type;
-
-export const ReviewFinding = Schema.Struct({
-  severity: Schema.String,
-  title: Schema.String,
-  file: Schema.NullOr(Schema.String),
-  line: Schema.NullOr(Schema.Finite),
-  detail: Schema.NullOr(Schema.String),
-  end: Schema.optionalKey(Schema.Finite),
-  side: Schema.optionalKey(Schema.Literals(["old", "new"])),
-  quote: Schema.optionalKey(Schema.String),
-  // WARNING: the head the review was recorded at; absent for a finding from before Collie stamped it.
-  head: Schema.optionalKey(Schema.String),
-});
-export type ReviewFinding = typeof ReviewFinding.Type;
 
 export const SteeringCard = Schema.Struct({
   id: Schema.String,

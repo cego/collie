@@ -1,20 +1,32 @@
 // WARNING: report contents and forge reads stay off the board; this is read when a Task is opened.
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Effect, FileSystem, Option, Schema } from "effect";
+import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import { taskMrs } from "./board";
 import type { PluginEnv } from "./env";
 import { launchesOf } from "./launches";
+import { reviewedMr } from "./merges";
+import type { Mutable } from "effect/Types";
 import type { Launched } from "./launches";
 import { runViews } from "./lifecycle";
 import { FINDINGS_FILE, REVIEW_FILE } from "./output";
 import { factsOfView, newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { readTask } from "./task";
-import type { TaskChangesRead } from "./task-context-model";
+import type { ReviewFinding, TaskChangesRead } from "./task-context-model";
 
 const Stamped = Schema.Array(
-  Schema.Struct({ status: Schema.optional(Schema.String), head: Schema.optional(Schema.String) }),
+  Schema.Struct({
+    status: Schema.optional(Schema.String),
+    head: Schema.optional(Schema.String),
+    severity: Schema.optional(Schema.String),
+    title: Schema.optional(Schema.String),
+    file: Schema.optional(Schema.String),
+    line: Schema.optional(Schema.Finite),
+    end: Schema.optional(Schema.Finite),
+    side: Schema.optional(Schema.Literals(["old", "new"])),
+    quote: Schema.optional(Schema.String),
+  }),
 );
 const decodeReport = Schema.decodeUnknownEffect(
   Schema.fromJsonString(
@@ -38,6 +50,33 @@ const headOf = (findings: typeof Stamped.Type) => {
 
 const openOf = (findings: typeof Stamped.Type) =>
   Arr.filter(findings, (one) => one.status !== "fixed" && one.status !== "obsolete").length;
+
+// WARNING: a finding opens in the reader only where its reviewer placed it on a known revision.
+const locatedOf = (findings: typeof Stamped.Type, revision: string | null) =>
+  Arr.filterMap(findings, (one) => {
+    const head = one.head || revision;
+    if (!one.file || one.line === undefined || !head) {
+      return Result.failVoid;
+    }
+    const shown: Mutable<ReviewFinding> = {
+      severity: one.severity ?? "",
+      title: one.title ?? "",
+      file: one.file,
+      line: one.line,
+      detail: null,
+      head,
+    };
+    if (one.end !== undefined) {
+      shown.end = one.end;
+    }
+    if (one.side !== undefined) {
+      shown.side = one.side;
+    }
+    if (one.quote !== undefined) {
+      shown.quote = one.quote;
+    }
+    return Result.succeed(shown);
+  });
 
 const lastPerOutput = (launches: ReadonlyArray<Launched>) => {
   const byOutput = new Map<string, Launched>();
@@ -67,7 +106,8 @@ const reportsOf = Effect.fn("TaskChanges.reportsOf")(function* (
     recorded === null ? [] : yield* decodeStamped(recorded).pipe(Effect.orElseSucceed(() => []));
   const recordedHead =
     Str.trim(Option.getOrElse(yield* read(`${run.dir}/review-head`), () => "")) || headOf(stamped);
-  const base = { installation, run: run.id, workflow: run.workflow, change };
+  const reviewed = reviewedMr(run) ?? null;
+  const base = { installation, run: run.id, workflow: run.workflow, change, reviewed };
   const written = Arr.filter(
     yield* Effect.forEach(lastPerOutput(launches), (launch) =>
       Effect.map(read(launch.output), (text) => ({ launch, text })),
@@ -89,6 +129,7 @@ const reportsOf = Effect.fn("TaskChanges.reportsOf")(function* (
         findings: stamped.length,
         open: openOf(stamped),
         unavailable: null,
+        located: locatedOf(stamped, recordedHead || null),
       },
     ];
   }
@@ -104,15 +145,18 @@ const reportsOf = Effect.fn("TaskChanges.reportsOf")(function* (
         findings: 0,
         open: 0,
         unavailable: Str.split(String(cause), "\n")[0] ?? "unreadable",
+        located: [],
       }),
       onSuccess: (report) => {
         const findings = report.findings ?? [];
+        const revision = headOf(findings) ?? (at === written.length - 1 ? recordedHead : null);
         return {
           ...base,
           source: launch.operation,
           agent: launch.agent,
           synthesis: SYNTHESIS.test(launch.operation),
-          revision: headOf(findings) ?? (at === written.length - 1 ? recordedHead : null),
+          revision,
+          located: locatedOf(findings, revision || null),
           verdict: report.verdict,
           findings: findings.length,
           open: openOf(findings),

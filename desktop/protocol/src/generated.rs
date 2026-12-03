@@ -4741,6 +4741,8 @@ pub struct TaskReview {
     pub findings: f64,
     pub open: f64,
     pub unavailable: Option<String>,
+    pub reviewed: Option<String>,
+    pub located: Vec<Finding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

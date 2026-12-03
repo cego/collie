@@ -143,6 +143,20 @@ export const TaskChangeView = Schema.Struct({
   runs: Schema.Array(ChangeRunView),
 }).annotate({ identifier: "TaskChange" });
 
+export const ReviewFinding = Schema.Struct({
+  severity: Schema.String,
+  title: Schema.String,
+  file: Schema.NullOr(Schema.String),
+  line: Schema.NullOr(Schema.Finite),
+  detail: Schema.NullOr(Schema.String),
+  end: Schema.optionalKey(Schema.Finite),
+  side: Schema.optionalKey(Schema.Literals(["old", "new"])),
+  quote: Schema.optionalKey(Schema.String),
+  // WARNING: the head the review was recorded at; absent for a finding from before Collie stamped it.
+  head: Schema.optionalKey(Schema.String),
+});
+export type ReviewFinding = typeof ReviewFinding.Type;
+
 export const TaskReviewView = Schema.Struct({
   installation: Schema.String,
   run: Schema.String,
@@ -156,6 +170,10 @@ export const TaskReviewView = Schema.Struct({
   findings: Schema.Finite,
   open: Schema.Finite,
   unavailable: Schema.NullOr(Schema.String),
+  // WARNING: the merge request the reader opens, as the Run's record names it; null opens none.
+  reviewed: Schema.NullOr(Schema.String),
+  // WARNING: only findings with a file, a line and a head, each of which opens in the reader.
+  located: Schema.Array(ReviewFinding),
 }).annotate({ identifier: "TaskReview" });
 
 export const TaskChangesRead = Schema.Struct({

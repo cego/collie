@@ -1103,10 +1103,15 @@ impl App {
     /// Opens a finding where its reviewer recorded it: its change at the head reviewed, with
     /// its lines chosen on their side; Back returns to it.
     pub fn open_finding(&mut self, at: usize, change: Change, recorded: Recorded) {
-        self.open_change_diff(change);
+        self.show_finding(change, recorded);
         if let Some(record) = &mut self.record.open {
             record.from_finding = Some(at);
         }
+    }
+
+    /// The finding's change at its head, its lines chosen once drawn.
+    pub(super) fn show_finding(&mut self, change: Change, recorded: Recorded) {
+        self.open_change_diff(change);
         if let Some(tab) = &mut self.diff {
             tab.recorded = Some(recorded);
         }

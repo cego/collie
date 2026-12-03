@@ -14,8 +14,8 @@ use crate::flow::actions::{ActionView, Tone, lane_actions, next_move, step_actio
 use crate::flow::inspector::{self, Part};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
-    Agent, Category, Detail, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun,
-    Review, Side as FindingSide, VerificationResult,
+    Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Review,
+    Side as FindingSide, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
@@ -2628,9 +2628,12 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
 
 /// Where a finding opens on the revision its reviewer read: the change at its recorded head
 /// and its lines; none without a head, a line or the merge request reviewed.
-fn recorded_at(detail: &Detail, finding: &Finding) -> Option<(Change, Recorded)> {
+pub(super) fn recorded_at(
+    reviewed: Option<&String>,
+    finding: &Finding,
+) -> Option<(Change, Recorded)> {
     let head = finding.head.clone().filter(|head| !head.is_empty())?;
-    let mr = detail.reviewed.clone()?;
+    let mr = reviewed?.clone();
     let reference = read_mr_ref(&mr)?;
     let first = finding.line? as u32;
     let change = Change {
@@ -2672,7 +2675,7 @@ fn review_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .map(|(at, f)| {
                     let place = f.file.clone().map(|file| {
                         let line = f.line.map(|l| l as u32);
-                        let recorded = recorded_at(detail, f);
+                        let recorded = recorded_at(detail.reviewed.as_ref(), f);
                         let said = match (line, &recorded) {
                             (Some(l), Some((change, _))) => {
                                 format!("{file}:{l} at {}", change.head.get(..7).unwrap_or(""))

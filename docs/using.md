@@ -2122,7 +2122,9 @@ request once by its repository and number, with every Run that opened or targete
 opening on that Run's **MR**, and a bare number whose repository is not recorded left on its
 own Run; its **Reviews**, every reviewer's report and the synthesis apart, each with its
 verdict, findings, the revision it recorded (never the merge request's current head) and its
-merge request, opening that Run's **Review**; and its Activity, each entry linking the Run it
+merge request, opening that Run's **Review**. Under a report, each finding its reviewer placed
+on a file and line of a merge request at a recorded head opens straight in that Run's Diff
+there, as its **Review** tab does, and **Back** returns to it on the Overview; and its Activity, each entry linking the Run it
 came from. When a Run's evidence, the Task's Runs or its changes cannot be read, its
 **Retry** reads that source again and nothing else. **Back** returns to the record before,
 with the tab, the artefact and the control you left it from. An answer goes to the Run and
