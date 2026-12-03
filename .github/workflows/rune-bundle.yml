@@ -77,14 +77,21 @@ jobs:
           resign() { for p in "$m/collie-core" "$m/launcher" "$app"; do codesign --force --options runtime --sign - "$p" 2>/dev/null; done; }
           bytes=$(find "$app" -type f -exec stat -f %z {} + | awk '{s+=$1} END {print s}')
           size="$(( (2 * bytes + 1048575) / 1048576 ))m"; echo "size $size"
+          sudo fs_usage -w -f filesys 2>/dev/null | grep --line-buffered -E '/dev/r?disk[0-9]' > "$RUNNER_TEMP/fs.log" &
+          sleep 3
           ok=0; fail=0
-          for i in $(seq 1 100); do
+          for i in $(seq 1 150); do
             resign; rm -f "$RUNNER_TEMP/x.dmg"
             start=$(date '+%Y-%m-%d %H:%M:%S')
             hdiutil create -size "$size" -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/x.dmg" > "$RUNNER_TEMP/v.log" 2>&1
             if [ $? -eq 0 ]; then ok=$((ok+1)); else
               fail=$((fail+1)); echo "---- fail $i"; cat "$RUNNER_TEMP/v.log"
-              log show --start "$start" --style compact --predicate 'process == "diskarbitrationd" OR process == "mds" OR process == "kernel"' 2>/dev/null | grep -i -E 'dissent|busy|unmount|eject|apfs|disk[0-9]' | tail -60
+              log show --start "$start" --style compact --predicate 'process == "diskarbitrationd"' 2>/dev/null | grep -E 'eject|unmount' | tail -12
+              d=$(log show --start "$start" --style compact --predicate 'process == "diskarbitrationd"' 2>/dev/null | grep 'unable to eject' | tail -1 | grep -oE '/dev/disk[0-9]+' | sed 's|/dev/||')
+              echo "-- fs_usage for $d"; grep -E "/dev/r?$d([^0-9]|$)" "$RUNNER_TEMP/fs.log" | tail -40
+              echo "-- procs"; ps -axo pid,ppid,etime,command | grep -E 'diskutil|hdiutil|diskimage|mds|mdworker|lsof|fsck' | grep -v grep | head -20
             fi
           done
           echo "== sized ok=$ok fail=$fail"
+          echo "-- fs_usage openers"; awk '{print $NF}' "$RUNNER_TEMP/fs.log" | sort | uniq -c | sort -rn | head -20
+          sudo pkill fs_usage
