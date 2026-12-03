@@ -94,8 +94,9 @@ export type ToDoor =
   | { readonly _tag: "Answer"; readonly ask: number; readonly value: unknown };
 
 export interface Unlisted {
-  latest: () => ReadonlyArray<RunFacts>;
-  full: boolean;
+  readonly roster: () => ReadonlyArray<RunFacts>;
+  full: ReadonlyArray<RunFacts> | null;
+  order: ReadonlyArray<string>;
   readonly runs: Map<string, RunFacts | null>;
 }
 
@@ -129,7 +130,6 @@ export const listDoor = (
   };
   const postNamed = (
     named: ReadonlyArray<readonly [string, RunFacts | null]>,
-    listing: () => ReadonlyArray<RunFacts>,
     offers: ListedMessage["offers"],
   ) => {
     const gone = Arr.flatMap(named, ([id, run]) => (run === null && posted.has(id) ? [id] : []));
@@ -142,24 +142,23 @@ export const listDoor = (
     for (const run of read) {
       posted.set(run.id, run);
     }
-    const reordered = gone.length > 0 || joined ? Arr.map(listing(), (run) => run.id) : null;
+    const reordered = gone.length > 0 || joined ? unlisted.order : null;
     order = reordered ?? order;
     post({ _tag: "Listed", runs: fresh, gone, order: reordered, offers });
   };
   return () => {
-    const listing = unlisted.latest;
-    const full = unlisted.full || !caughtUp;
+    const full = unlisted.full ?? (caughtUp ? null : unlisted.roster());
     caughtUp = true;
-    unlisted.full = false;
+    unlisted.full = null;
     const named = [...unlisted.runs];
     unlisted.runs.clear();
     const offers = [...offered];
     offered.clear();
-    if (full) {
-      postAll(listing(), named.length === 0 ? offers : []);
+    if (full !== null) {
+      postAll(full, named.length === 0 ? offers : []);
     }
-    if (!full || named.length > 0) {
-      postNamed(named, listing, offers);
+    if (full === null || named.length > 0) {
+      postNamed(named, offers);
     }
   };
 };

@@ -337,13 +337,18 @@ test("observing the named Runs alone keeps the others and forgets one no longer 
       const a = runFacts({ id: "a", task: "t1", dir: `${dir}/runs/a` });
       const b = runFacts({ id: "b", task: "t2", dir: `${dir}/runs/b` });
       const c = runFacts({ id: "c", task: "t3", dir: `${dir}/runs/c` });
+      expect(model.liveOrder()).toEqual([]);
       yield* model.observe([a, b]);
+      expect(model.liveOrder()).toEqual(["a", "b"]);
       const into = new Set<string>();
       yield* model.observeNamed(["b", "c"], [c], into);
+      expect(model.liveOrder()).toEqual(["a", "c"]);
       expect(model.factsOf("b")).toBeUndefined();
       expect(model.indexes().byTask.has("t2")).toBe(false);
       expect(Arr.map(model.liveRuns(), (run) => run.id).sort()).toEqual(["a", "c"]);
       expect([...into].sort()).toEqual(["run:c"]);
+      yield* model.observeNamed(["a"], [], new Set());
+      expect(model.liveOrder()).toEqual(["c"]);
     }),
   ));
 

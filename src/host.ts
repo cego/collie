@@ -1757,7 +1757,12 @@ const hostBoard = (dir: string) =>
       );
     }
     const offered = new Map<string, ReadonlyArray<OfferView>>();
-    const unlisted: Unlisted = { latest: () => [], full: false, runs: new Map() };
+    const unlisted: Unlisted = {
+      roster: () => model?.liveRuns() ?? [],
+      full: null,
+      order: [],
+      runs: new Map(),
+    };
     let soonest = Infinity;
     let graceEnds = Infinity;
     const boardOf = (
@@ -1872,14 +1877,14 @@ const hostBoard = (dir: string) =>
           const views = yield* boardOf(facts, alive, moved);
           const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
           const runs = () => facts ?? model?.liveRuns() ?? [];
-          unlisted.latest = runs;
           if (routed === null) {
-            unlisted.full = true;
+            unlisted.full = runs();
             unlisted.runs.clear();
           } else {
             for (const [id, run] of routed) {
               unlisted.runs.set(id, run);
             }
+            unlisted.order = model!.liveOrder();
           }
           return { runs, views, alive, projects };
         }).pipe(

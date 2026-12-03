@@ -499,7 +499,7 @@ test("a client that stops reading, then goes, leaves every other client answered
 
 test("a listing after skipped boards still carries every Run, leave and offer they moved", () => {
   const posts: Array<Extract<ToDoor, { readonly _tag: "Listed" }>> = [];
-  const unlisted: Unlisted = { latest: () => [], full: false, runs: new Map() };
+  const unlisted: Unlisted = { roster: () => [], full: null, order: [], runs: new Map() };
   const offered = new Map<string, ReadonlyArray<OfferView>>();
   const post = listDoor(
     (message) => posts.push(message),
@@ -510,7 +510,7 @@ test("a listing after skipped boards still carries every Run, leave and offer th
   const a = runFacts({ id: "a", task: "t1" });
   const b = runFacts({ id: "b", task: "t2" });
   const c = runFacts({ id: "c", task: "t3" });
-  unlisted.latest = () => [a, b];
+  unlisted.full = [a, b];
   post();
   posts.length = 0;
   const done = { ...a, state: "succeeded" as const };
@@ -518,7 +518,7 @@ test("a listing after skipped boards still carries every Run, leave and offer th
   offered.set("a", []);
   unlisted.runs.set("b", null);
   unlisted.runs.set("c", c);
-  unlisted.latest = () => [done, c];
+  unlisted.order = ["a", "c"];
   post();
   expect(Arr.flatMap(posts, (message) => Arr.map(message.runs, (one) => one.fact))).toEqual([
     done,
@@ -532,11 +532,12 @@ test("a listing after skipped boards still carries every Run, leave and offer th
   expect(posts).toEqual([{ _tag: "Listed", runs: [], gone: [], order: null, offers: [] }]);
 });
 
-test("a listing posted from an older board orders the Runs the newest build listed", () => {
+test("a listing orders the Runs from the build that moved them, not from the model a later build is changing", () => {
   const posts: Array<Extract<ToDoor, { readonly _tag: "Listed" }>> = [];
   const a = runFacts({ id: "a", task: "t1" });
   const b = runFacts({ id: "b", task: "t2" });
-  const unlisted: Unlisted = { latest: () => [a, b], full: false, runs: new Map([["b", b]]) };
+  let model: ReadonlyArray<RunFacts> = [a];
+  const unlisted: Unlisted = { roster: () => model, full: null, order: [], runs: new Map() };
   const post = listDoor(
     (message) => posts.push(message),
     (runs) => Arr.map(runs, (fact) => ({ fact, seq: null })),
@@ -544,6 +545,12 @@ test("a listing posted from an older board orders the Runs the newest build list
     new Map(),
   );
   post();
-  expect(Arr.filter(posts, (message) => message.order !== null).at(-1)?.order).toEqual(["a", "b"]);
-  expect(Arr.flatMap(posts, (message) => Arr.map(message.runs, (one) => one.fact))).toEqual([a, b]);
+  posts.length = 0;
+  unlisted.runs.set("b", b);
+  unlisted.order = ["a", "b"];
+  model = [b];
+  post();
+  expect(posts).toEqual([
+    { _tag: "Listed", runs: [{ fact: b, seq: null }], gone: [], order: ["a", "b"], offers: [] },
+  ]);
 });

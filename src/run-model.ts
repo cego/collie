@@ -398,9 +398,13 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
 
   const last = new Map<string, RunFacts>();
   let listed: ReadonlyArray<RunFacts> | null = null;
+  let order: ReadonlyArray<string> | null = null;
   const seen = (run: RunFacts, into?: Set<string>) => {
     if (last.get(run.id) === run) {
       return;
+    }
+    if (!last.has(run.id)) {
+      order = null;
     }
     last.set(run.id, run);
     listed = null;
@@ -429,6 +433,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     hashes.delete(run);
     last.delete(run);
     listed = null;
+    order = null;
     revisions.delete(run);
     factual.delete(run);
     index(run, undefined);
@@ -656,6 +661,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     indexes: () => indexes,
     factsOf: (run: string) => last.get(run),
     liveRuns: () => (listed ??= [...last.values()]),
+    liveOrder: () => (order ??= [...last.keys()]),
     changed: Stream.fromPubSub(changes),
   };
 });
