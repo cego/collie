@@ -20,6 +20,7 @@ import type { AgentInfo } from "./herdr";
 import type { Launches } from "./launches";
 import { diffOf } from "./run-detail";
 import { Foreground } from "./foreground";
+import { mrOf } from "./merges";
 import type { RunModelApi } from "./run-model";
 import type { RunFacts } from "./runs";
 import { readTask } from "./task";
@@ -140,6 +141,21 @@ export const recordBase = (sources: RecordSources, runId: string, pages: number)
           : null,
     };
   }).pipe(Effect.provideService(FileSystem.FileSystem, sources.model.reading));
+
+export const recordChanges = (sources: RecordSources, runId: string) =>
+  Effect.map(recordCard(sources, runId), (base) => {
+    if (base === null) {
+      return null;
+    }
+    const own = mrOf(base.run);
+    const card = base.card?.view;
+    const returned: ReadonlyArray<string> = [
+      ...(own === null ? [] : [own]),
+      ...(card?.mr == null ? [] : [card.mr]),
+      ...Arr.map(card?.mrs ?? [], (one) => one.mr),
+    ];
+    return returned;
+  });
 
 export const FINISHED_STEPS = new Set(["done", "failed", "stopped", "not-run"]);
 

@@ -5,7 +5,7 @@ import { pipe } from "effect/Function";
 import type { Effect, FileSystem, Path } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { forgeOfRef, parseMrTarget } from "../board-model";
-import type { MrForge, MrPanel, MrRef } from "../board-model";
+import type { ChangeDiffRead, MrForge, MrPanel, MrRef } from "../board-model";
 import type { Ran, Runner } from "../mr";
 import type { Posted } from "../sdk";
 import { github } from "./github";
@@ -401,6 +401,12 @@ export interface Forge {
   >;
   readonly open: <R>(ref: MrRef, cwd: string, run: Runner<R>) => Effect.Effect<Ran, never, R>;
   readonly review: (ref: MrRef) => ReviewCommands;
+  // WARNING: read on demand for one diff shown, never for a board or a list.
+  readonly changeDiff: (
+    ref: MrRef,
+    head: string | null,
+    cwd: string,
+  ) => Effect.Effect<ChangeDiffRead, never, ForgeHttp>;
 }
 
 export const COLLIE_REPOSITORY = "github.com/cego/collie";

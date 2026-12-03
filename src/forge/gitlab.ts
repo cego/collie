@@ -22,6 +22,8 @@ import type {
   MrPanel,
   MrRef,
   MrUnavailable,
+  ChangeDiff,
+  ChangeDiffRead,
 } from "../board-model";
 import { epochMs } from "../time";
 import { failedTestsIn } from "../own-tests";
@@ -63,7 +65,7 @@ import {
   viewerLogin,
   myMergeRequests,
 } from "./threads";
-import { judgeComments } from "./review";
+import { changeFileOf, judgeComments, REVISION, shortSha, unavailable } from "./review";
 import type { ForgeComment, MergeAnswer, ReviewRead } from "./review";
 
 export const MR_TEMPLATE = ".gitlab/merge_request_templates/default.md";
@@ -1621,6 +1623,110 @@ function clone<R>(project: string, into: string, cwd: string, run: Runner<R>) {
   });
 }
 
+const Version = Schema.Struct({
+  id: Schema.Finite,
+  head_commit_sha: Schema.String,
+  base_commit_sha: Schema.String,
+  start_commit_sha: Schema.String,
+});
+
+const VersionDiffs = Schema.Struct({
+  ...Version.fields,
+  state: optionalText,
+  real_size: Schema.optionalKey(Schema.NullOr(Schema.Union([Schema.String, Schema.Finite]))),
+  diffs: Schema.Array(
+    Schema.Struct({
+      old_path: Schema.String,
+      new_path: Schema.String,
+      a_mode: optionalText,
+      b_mode: optionalText,
+      new_file: optionalFlag,
+      renamed_file: optionalFlag,
+      deleted_file: optionalFlag,
+      diff: optionalText,
+      too_large: optionalFlag,
+      collapsed: optionalFlag,
+    }),
+  ),
+});
+
+function versionOmitted(version: typeof VersionDiffs.Type) {
+  if (version.state === "overflow") {
+    return `GitLab stopped collecting this version's files at its limit, of ${version.real_size ?? "more"} changes`;
+  }
+  return version.state === "without_files" ? "GitLab kept no files for this version" : null;
+}
+
+function changeDiff(ref: MrRef, head: string | null, cwd: string) {
+  const returned: Effect.Effect<ChangeDiffRead, never, ForgeHttp> = Effect.gen(function* () {
+    const where = whereOf(ref);
+    const reached = projectRest(ref, cwd);
+    if (!reached.ok) {
+      return unavailable(reached.reason);
+    }
+    if (head !== null && !REVISION.test(head)) {
+      return unavailable(`${head} is not a commit of ${where}`);
+    }
+    const route = `merge_requests/${ref.iid}/versions`;
+    const versions = yield* pagesAs(Version, reached.login, cwd, `${reached.project}/${route}`);
+    if (!versions.ok) {
+      return unavailable(
+        `could not list ${where}'s versions: ${versions.reason}`,
+        versions.transient,
+      );
+    }
+    const chosen = Arr.findFirst(versions.value, (one) =>
+      head === null ? true : pipe(one.head_commit_sha, Str.startsWith(head)),
+    );
+    if (Option.isNone(chosen)) {
+      return unavailable(`GitLab keeps no version of ${where} at ${head ?? "its head"}`);
+    }
+    const read = yield* reached.rest(VersionDiffs, `${route}/${chosen.value.id}`);
+    if (!read.ok) {
+      return unavailable(
+        `could not read ${where} at ${shortSha(chosen.value.head_commit_sha)}: ${read.reason}`,
+        read.transient,
+      );
+    }
+    const version = read.value;
+    const files = Arr.map(version.diffs, (one) => {
+      const text = one.diff ?? "";
+      const omitted =
+        one.too_large === true
+          ? "GitLab does not show this file's diff: it is too large"
+          : one.collapsed === true
+            ? "GitLab collapsed this file's diff; it shows it on request"
+            : null;
+      return changeFileOf({
+        path: one.new_path,
+        oldPath: one.old_path,
+        status:
+          one.new_file === true
+            ? "added"
+            : one.deleted_file === true
+              ? "deleted"
+              : one.renamed_file === true
+                ? "renamed"
+                : "modified",
+        binary: pipe(text, Str.startsWith("Binary files ")),
+        hunks: text,
+        omitted,
+        modes: { old: one.a_mode ?? null, new: one.b_mode ?? null },
+      });
+    });
+    const diff: ChangeDiff = {
+      _tag: "ChangeDiff",
+      base: version.base_commit_sha,
+      start: version.start_commit_sha,
+      head: version.head_commit_sha,
+      files,
+      omitted: versionOmitted(version),
+    };
+    return diff;
+  });
+  return returned;
+}
+
 export const gitlab: Forge = {
   name: "gitlab",
   reviewChanges: (ref, previous, head, cwd, run) =>
@@ -1707,6 +1813,7 @@ export const gitlab: Forge = {
   ready: gitlabForProject,
   login: glabLogin,
   details: mrDetails,
+  changeDiff,
   liveTier,
   productionWait,
   deployed,

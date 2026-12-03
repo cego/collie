@@ -642,6 +642,28 @@ export const DiffFile = Schema.Struct({
 
 export type DiffFile = typeof DiffFile.Type;
 
+export const ChangeFile = Schema.Struct({
+  ...DiffFile.fields,
+  status: Schema.Literals(["added", "modified", "deleted", "renamed"]),
+  oldPath: Schema.String,
+  // WARNING: git's own text, headers and all, so a rename, a new file or a binary is drawn as git says it.
+  patch: Schema.String,
+  omitted: Schema.NullOr(Schema.String),
+});
+export type ChangeFile = typeof ChangeFile.Type;
+
+export const ChangeDiff = Schema.TaggedStruct("ChangeDiff", {
+  base: Schema.String,
+  start: Schema.String,
+  head: Schema.String,
+  files: Schema.Array(ChangeFile),
+  omitted: Schema.NullOr(Schema.String),
+});
+export type ChangeDiff = typeof ChangeDiff.Type;
+
+export const ChangeDiffRead = Schema.Union([ChangeDiff, MrUnavailable]);
+export type ChangeDiffRead = typeof ChangeDiffRead.Type;
+
 export const RunDiff = Schema.Struct({
   base: Schema.String,
   live: Schema.Boolean,
@@ -1644,6 +1666,11 @@ export const FrontDoorRpcs = RpcGroup.make(
       length: Schema.optional(Schema.Int),
     },
     success: RunFile,
+    error: HostRefused,
+  }),
+  Rpc.make("changeDiff", {
+    payload: { runId: Schema.String, mr: Schema.String, head: Schema.NullOr(Schema.String) },
+    success: ChangeDiffRead,
     error: HostRefused,
   }),
   Rpc.make("confirm", {
