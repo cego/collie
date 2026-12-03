@@ -265,6 +265,7 @@ Run ended, `bodil remote down <name>` takes the instance down once you are done 
 | `COLLIE_CWD`              | Working directory passed to the board, chat and agent processes; also re-roots a CLI run.                                                    |
 | `COLLIE_HOST`             | Host executable for development and tests: one executable path, or a JSON array containing the executable and arguments.                     |
 | `COLLIE_PROC`             | Where the host reads `meminfo` and `pressure/memory` instead of `/proc`, for tests.                                                          |
+| `COLLIE_DF`               | A file the host reads as `df -Pk`'s answer instead of running `df`, for tests.                                                               |
 | `COLLIE_MEMORY_EVERY`     | How often a start held for memory reads the Machine again, for tests; 15 seconds unset.                                                      |
 | `COLLIE_CONFIRM_GRACE`    | How long an idle agent may leave a sent prompt untaken before its Run parks, for tests; 15 seconds unset.                                    |
 | `COLLIE_PEER_TICKET_LIFE` | How long a dial-back ticket a host mints stays good, for tests; 10 seconds unset.                                                            |
