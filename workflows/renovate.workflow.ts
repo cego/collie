@@ -15,7 +15,8 @@ import {
   readMrRef,
   step,
 } from "collie";
-import { Effect, Schema } from "effect";
+import { Effect, Schema, pipe } from "effect";
+import * as Str from "effect/String";
 import * as Activity from "effect/workflow/Activity";
 import * as Workflow from "effect/workflow/Workflow";
 import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
@@ -487,7 +488,10 @@ export const renovation = (landing: Landing = shippedLanding) =>
               output: Batched,
             }),
           );
-          const said = batched.mr_url ?? "";
+          const typed = Str.trim(batched.mr_url ?? "");
+          const said = URL.canParse(typed)
+            ? pipe(typed, Str.replace(/^https:\/\/[^/?#]*/i, `https://${new URL(typed).host}`))
+            : typed;
           const named = readMrRef(said);
           const url = named === null ? null : mrUrlOf(named);
           const opened = url !== null && URL.canParse(url) ? new URL(url).href : null;

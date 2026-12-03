@@ -1932,9 +1932,8 @@ export function mrId(text: string, typedIn?: { readonly project: string | null }
     const returned: string | null = null;
     return returned;
   }
-  const authority = pipe(project, Str.replace(/^([^/]+):443\//, "$1/"));
   const returned: string | null = Str.toLowerCase(
-    `${authority}${mrWords({ project, iid: ref.iid }).sign}${ref.iid}`,
+    `${project}${mrWords({ project, iid: ref.iid }).sign}${ref.iid}`,
   );
   return returned;
 }
