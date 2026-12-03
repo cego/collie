@@ -9896,6 +9896,7 @@ const makeRegistry: (
       found.generation.entry,
     ).status;
     if (status === "suspended") {
+      disarm(runId);
       const entries = entriesOf.get(workflow);
       const before = entries?.get(runId) ?? 0;
       const old = yield* parkedOf(runId);
@@ -9927,6 +9928,14 @@ const makeRegistry: (
   // WARNING: a control read at a boundary is read again after the suspend, or a release landing before it is lost.
   const armed = new Map<string, object>();
   const stopsHeard = new Map<string, number>();
+  // WARNING: a Run woken by anyone has been woken for every boundary it was armed at.
+  const disarm = (runId: string) => {
+    for (const key of armed.keys()) {
+      if (pipe(key, Str.endsWith(`\u0000${runId}`))) {
+        armed.delete(key);
+      }
+    }
+  };
   const boundary = (read: Effect.Effect<boolean>, control: string, runId: string) =>
     Effect.tap(read, (on) => {
       if (on && control === STOP) {
