@@ -977,6 +977,13 @@ fn a_tasks_overview_opens_its_own_chat_beside_it_and_the_board_brings_its_own_ba
     );
     let read = harness.fake.asked_of("transcript");
     assert_eq!(read[before..], [json!({ "scope": refunds })], "{read:?}");
+    press(&mut runtime, "overview-chat");
+    let fresh = json!({ "scope": refunds, "conversation": null });
+    assert_eq!(
+        harness.fake.asked_of("reopen"),
+        [fresh.clone(), fresh],
+        "each open is a fresh agent"
+    );
     runtime.update(|board, _| board.back());
     assert_eq!(
         runtime.state.chat.scope, None,

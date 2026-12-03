@@ -381,6 +381,8 @@ impl App {
             kind: Some(ScopeKind::Task),
         };
         collie_desktop_chat::chat::scope_to(self, Some(scope), name);
+        // D10: each open is a fresh agent; the Task notes carry what was said.
+        collie_desktop_chat::chat::reopen(self, None);
         if self.chat.popped || !self.nav.chat.is_open() {
             self.toggle_chat();
         }

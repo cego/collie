@@ -46,6 +46,7 @@ import { listing } from "../desktop/src/shared/attachments";
 import { aboutNote, DESKTOP_SAID } from "../desktop/src/shared/chat-view";
 import type { ChatMessage } from "../desktop/src/shared/chat-view";
 import { isString } from "../src/schema";
+import type { TaskContextRead } from "../src/task-context-model";
 import { task } from "./support/task";
 
 type Item = (typeof NewsBatch.Type)["items"][number];
@@ -1689,6 +1690,34 @@ test("each scope's draft, the Flock's included, is kept by Desktop's core throug
 
 const REFUNDS = { installation: "inst-a", id: "t-1", kind: "task" as const };
 
+const noted = (text: string) =>
+  ({
+    task: "t-1",
+    label: "Fix refunds",
+    instruction: "",
+    current: null,
+    spec: null,
+    revisions: [],
+    comparison: null,
+    activity: {
+      posts: [
+        {
+          seq: 1,
+          id: "post-7",
+          kind: "comment",
+          at: "2026-12-03T12:00:00Z",
+          actor: { by: "mk", kind: "human" },
+          text,
+          about: [],
+          source: null,
+        },
+      ],
+      older: 0,
+    },
+    decisions: [],
+    unresolved: [],
+  }) satisfies TaskContextRead;
+
 test("a Task's chat is a fresh agent each time it opens, keeps what the human says as a Task note, and starts from its Task context", () => {
   const seen: Seen = {
     prompts: [],
@@ -1773,29 +1802,37 @@ test("a Task's chat is a fresh agent each time it opens, keeps what the human sa
         focus: taskFocus((named) =>
           Effect.sync(() => {
             read.push(named);
-            return null;
+            return acted.length === 0 ? null : noted("keep the ledger row");
           }),
         ),
       });
       yield* Stream.runDrain(flock.send("anything new?", null, false));
       yield* Stream.runDrain(refunds.send("keep the ledger row", null, false));
+      expect(yield* refunds.reopen(null)).toBeNull();
+      yield* Stream.runDrain(refunds.send("and the chargeback", null, false));
 
-      expect(opened).toHaveLength(2);
+      expect(opened).toHaveLength(3);
       expect(opened[1]!.cwd).toBe(`${dir}/task-chats/inst-a/t-1`);
       expect(opened[1]!.tools).toEqual(opened[0]!.tools);
       expect(seen.servers[1]).toEqual(seen.servers[0]);
       expect(seen.sessions[1]).not.toMatchObject({ resume: "task-old" });
       expect(seen.sessions[1]).not.toMatchObject({ sessionId: "task-old" });
+      expect(seen.sessions[2]).not.toHaveProperty("resume");
+      expect(seen.sessions[2]!.sessionId).not.toBe(seen.sessions[1]!.sessionId);
       expect(acted).toEqual([
         expect.objectContaining({
           actions: [{ kind: "task_post", task: "t-1", text: "keep the ledger row" }],
         }),
+        expect.objectContaining({
+          actions: [{ kind: "task_post", task: "t-1", text: "and the chargeback" }],
+        }),
       ]);
-      expect(read).toEqual(["t-1"]);
+      expect(read).toEqual(["t-1", "t-1"]);
       const focused = Arr.filter(seen.context, (context) =>
         pipe_(context, Str.includes('Task "Fix refunds"')),
       );
-      expect(focused).toHaveLength(1);
+      expect(focused).toHaveLength(2);
+      expect(focused[1]).toContain("keep the ledger row");
       expect(focused[0]).toContain("task_post: applied — post-7");
       expect(focused[0]).toContain("A Slice is building on Run vm-mk:r-1");
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
