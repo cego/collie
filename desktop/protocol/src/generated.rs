@@ -4380,3 +4380,112 @@ pub enum Choice {
     #[serde(rename = "ask")]
     Ask,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskContextSuccess {
+    pub task: String,
+    pub label: String,
+    pub instruction: Option<String>,
+    pub current: Option<TaskContextSuccessCurrent>,
+    pub spec: Option<TaskContextSuccessCurrent>,
+    pub revisions: Vec<TaskContextSuccessCurrent>,
+    pub comparison: Option<Comparison>,
+    pub activity: Activity,
+    pub decisions: Vec<String>,
+    pub unresolved: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskContextSuccessCurrent {
+    pub revision: f64,
+    pub at: String,
+    pub actor: String,
+    pub rationale: Option<String>,
+    pub objective: String,
+    pub done: Option<String>,
+    pub text: String,
+    pub tickets: Vec<TaskContextSuccessCurrentTicket>,
+    pub source: Option<TaskContextSuccessCurrentSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskContextSuccessCurrentTicket {
+    pub id: String,
+    pub title: String,
+    #[serde(rename = "blockedBy")]
+    pub blocked_by: Vec<String>,
+    pub criteria: Vec<String>,
+    #[serde(rename = "afterMerge")]
+    pub after_merge: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskContextSuccessCurrentSource {
+    pub kind: String,
+    pub run: Option<String>,
+    pub machine: Option<String>,
+    pub plan: Option<String>,
+    #[serde(rename = "planDigest")]
+    pub plan_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Comparison {
+    pub from: f64,
+    pub to: f64,
+    pub rationale: Option<String>,
+    pub sections: Vec<Section>,
+    #[serde(rename = "addedTickets")]
+    pub added_tickets: Vec<TaskContextSuccessCurrentTicket>,
+    #[serde(rename = "removedTickets")]
+    pub removed_tickets: Vec<TaskContextSuccessCurrentTicket>,
+    #[serde(rename = "changedTickets")]
+    pub changed_tickets: Vec<ChangedTicket>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    pub heading: String,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangedTicket {
+    pub id: String,
+    pub title: String,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Activity {
+    pub posts: Vec<Post>,
+    pub older: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Post {
+    pub seq: f64,
+    pub id: String,
+    pub kind: String,
+    pub at: String,
+    pub actor: Actor,
+    pub text: String,
+    pub about: Vec<String>,
+    pub source: Option<PostSource>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Actor {
+    pub by: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PostSource {
+    pub kind: String,
+    pub run: Option<String>,
+    pub agent: Option<String>,
+    pub revision: Option<f64>,
+}
