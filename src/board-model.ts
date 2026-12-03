@@ -1384,6 +1384,11 @@ export const IdentityRpc = Rpc.make("identity", {
 
 export const CheckTail = Schema.Struct({
   name: Schema.String,
+  pass: Pass,
+  round: Schema.NullOr(Schema.Finite),
+  revision: Schema.String,
+  base: Schema.NullOr(Schema.String),
+  job: Schema.optionalKey(Schema.String),
   log: Schema.NullOr(Schema.String),
   lastLines: Schema.Array(Schema.String),
 });

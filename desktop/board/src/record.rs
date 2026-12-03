@@ -12,16 +12,15 @@ pub mod tabs;
 mod view;
 pub mod when;
 
-use crate::flow::inspector::{self, PartTab, StepLog};
 use crate::calls::CallError;
+use crate::flow::inspector::{self, PartTab, StepLog};
 use crate::{App, flow};
 use act::Notice;
 use base64::Engine;
 use collie_desktop_protocol::client::Client;
 use collie_desktop_protocol::generated::{
     CardDetailSuccess, Detail, DetailFlow, Encoding, KeptRecord, Lane, Node, NodeRun, Review,
-    RunDetailPayload,
-    RunFile, RunFilePayload, Task, TerminalPayload, Verification,
+    RunDetailPayload, RunFile, RunFilePayload, Task, TerminalPayload, Verification,
 };
 use collie_desktop_terminal::view::Tab;
 use review::{Anchor, Draft};

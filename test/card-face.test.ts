@@ -64,7 +64,15 @@ test("the detail holds the Check tail and every report the face leaves out", () 
       const view = checking([report(1, "Seeded the catalogue.")]);
       const detail = yield* detailOf(view, tails);
       expect(detail.task).toBe("t1");
-      expect(detail.check).toEqual({ name: "lint", log: "/runs/r1/lint.log", lastLines: TAIL });
+      expect(detail.check).toEqual({
+        name: "lint",
+        pass: "gate",
+        round: null,
+        revision: "abc",
+        base: null,
+        log: "/runs/r1/lint.log",
+        lastLines: TAIL,
+      });
       expect(Arr.map(detail.narratives, (one) => one.address?.id)).toEqual([
         "report-1",
         "report-1",

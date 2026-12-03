@@ -3223,6 +3223,12 @@ pub struct CardDetailSuccess {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CardDetailSuccessCheck {
     pub name: String,
+    pub pass: Pass,
+    pub round: Option<f64>,
+    pub revision: String,
+    pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
     pub log: Option<String>,
     #[serde(rename = "lastLines")]
     pub last_lines: Vec<String>,

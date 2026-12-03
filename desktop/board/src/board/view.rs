@@ -1153,7 +1153,7 @@ fn card(
     if let Some(report) = &latest_report {
         card = card.child(crate::record::reports::report(
             report,
-            &p.installation.to_string(),
+            p.installation,
             &task.id,
             k,
         ));

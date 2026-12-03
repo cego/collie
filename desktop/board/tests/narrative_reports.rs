@@ -457,7 +457,7 @@ fn opening_a_faced_cards_record_reads_its_detail_and_shows_what_its_face_leaves_
         "cardDetail",
         Ok(card_detail(
             json!([earlier, ready()]),
-            json!({"name":"lint", "log":"/runs/lint.log", "lastLines":["12 pass", "1 fail: seeds"]}),
+            json!({"name":"lint", "pass":"gate", "round":null, "revision":"abc", "base":null, "log":"/runs/lint.log", "lastLines":["12 pass", "1 fail: seeds"]}),
         )),
     );
     shown_facts(&harness, &mut runtime);
@@ -495,10 +495,7 @@ fn a_faces_report_opens_the_revision_its_face_showed_when_a_replacement_followed
     );
     settle(&harness, &mut runtime);
     let record = runtime.state.record.open.as_ref().unwrap();
-    assert_eq!(
-        record.artefacts.selected,
-        Some(("a-report".to_string(), 1))
-    );
+    assert_eq!(record.artefacts.selected, Some(("a-report".to_string(), 1)));
 }
 
 #[test]
@@ -509,10 +506,30 @@ fn a_report_read_that_lands_after_another_record_opened_leaves_that_record() {
     tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
     runtime.update(|app, _| app.open_card("i-pc:t-parent"));
     settle(&harness, &mut runtime);
-    harness.fake.answer(
-        "cardDetail",
-        Ok(card_detail(json!([ready()]), Value::Null)),
-    );
+    harness
+        .fake
+        .answer("cardDetail", Ok(card_detail(json!([ready()]), Value::Null)));
     settle(&harness, &mut runtime);
     assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r-parent");
+}
+
+#[test]
+fn the_latest_open_report_press_opens_its_report_whichever_read_lands_first() {
+    let harness = Harness::<App>::new();
+    let mut runtime = faced(&harness, faced_ready());
+    let mut at = 100.0;
+    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    let mut later = ready();
+    later["address"]["revision"] = json!(2);
+    harness
+        .fake
+        .answer("cardDetail", Ok(card_detail(json!([ready()]), Value::Null)));
+    settle(&harness, &mut runtime);
+    harness
+        .fake
+        .answer("cardDetail", Ok(card_detail(json!([later]), Value::Null)));
+    settle(&harness, &mut runtime);
+    let record = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(record.artefacts.selected, Some(("a-report".to_string(), 2)));
 }

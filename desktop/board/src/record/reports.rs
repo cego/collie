@@ -182,17 +182,18 @@ impl App {
     }
 
     /// Opens the report a card's face showed, at the address its card's detail reads, unless a
-    /// record opened since.
+    /// record opened or Open report was pressed again since.
     pub fn open_latest_report(&mut self, installation: String, task: String, shown: LatestReport) {
         let Some(core) = self.core.clone() else {
             return;
         };
-        let opened = self.opened;
+        self.report_presses += 1;
+        let (opened, pressed) = (self.opened, self.report_presses);
         core.request(
             "cardDetail",
             json!({"installation": installation, "task": task}),
             move |app: &mut App, read: Result<Option<CardDetailSuccess>, CallError>| {
-                if app.opened != opened {
+                if app.opened != opened || app.report_presses != pressed {
                     return;
                 }
                 match read {

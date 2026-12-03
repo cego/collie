@@ -70,7 +70,7 @@ export const detailOf = (view: TaskView, tails: Tails) =>
       view.check === undefined || view.check === null
         ? null
         : {
-            name: view.check.name,
+            ...Struct.pick(view.check, ["name", "pass", "round", "revision", "base", "job"]),
             log: view.check.log ?? null,
             lastLines: yield* tails(view.check.log ?? null),
           };

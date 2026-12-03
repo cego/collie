@@ -880,7 +880,17 @@ fn check_output(
                     .wrap()
                     .w_full(),
             );
-            let detail = detail.filter(|detail| detail.name == check.name);
+            let detail = detail.filter(|detail| {
+                super::invocation(check)
+                    == (
+                        detail.name.as_str(),
+                        &detail.pass,
+                        detail.round,
+                        detail.revision.as_str(),
+                        detail.base.as_deref(),
+                        detail.job.as_deref(),
+                    )
+            });
             let tail = check
                 .last_lines
                 .clone()
