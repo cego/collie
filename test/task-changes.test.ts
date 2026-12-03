@@ -1,0 +1,258 @@
+import * as Arr from "effect/Array";
+import { expect, test } from "bun:test";
+import { Effect, FileSystem, flow, Result, Schema } from "effect";
+import { ChildProcessSpawner } from "effect/process";
+import { buildBoard } from "../src/board";
+import { Branches, branchKey } from "../src/branches";
+import { readEnv } from "../src/env";
+import { orderLaunch, recordLaunch } from "../src/launches";
+import type { RunFacts } from "../src/runs";
+import { taskChangesOf } from "../src/task-changes";
+import { writeTask } from "../src/task";
+import { epochMs } from "../src/time";
+import { runEffect } from "./support/effect";
+import { madeRun } from "./support/records";
+
+const API = "https://gitlab.example.com/payments/api/-/merge_requests/42";
+const LEDGER = "mr:gitlab.example.com/payments/ledger!42";
+const TASK = "task-refunds";
+
+const targeting = (target: string) => ({
+  inputs: { target },
+  strategies: { target: "diff-target" as const },
+  sources: {},
+});
+
+const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
+
+const reviewed = (dir: string, run: RunFacts, operation: string, report: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const output = `${dir}/agents/${run.id}/${operation}.json`;
+    yield* fs.makeDirectory(`${dir}/agents/${run.id}`, { recursive: true });
+    yield* fs.writeFileString(output, report);
+    yield* recordLaunch({
+      agent: `${run.id}-${operation}`,
+      output,
+      reused: false,
+      runId: run.id,
+      operation,
+      role: "reviewer",
+      workflow: run.workflow,
+      harness: "claude",
+    });
+    yield* orderLaunch({ runId: run.id, operation });
+  });
+
+const recorded = (run: RunFacts, head: string, findings: ReadonlyArray<unknown>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.writeFileString(`${run.dir}/review.md`, "# Review\n");
+    yield* fs.writeFileString(`${run.dir}/findings.json`, asJson(findings));
+    yield* fs.writeFileString(`${run.dir}/review-head`, head);
+  });
+
+const payments = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-changes-" });
+  yield* writeTask({
+    id: TASK,
+    workspace: "w1",
+    label: "payments | Handle duplicate refunds",
+    cwd: "/payments",
+    created_at: "2026-11-30T10:00:00Z",
+  });
+  const run = (id: string, minute: number, over: Partial<RunFacts>) =>
+    madeRun(dir, {
+      id,
+      task: TASK,
+      cwd: "/payments",
+      branch: `b-${id}`,
+      state: "succeeded",
+      created: `2026-11-30T10:0${minute}:00Z`,
+      finished: `2026-11-30T10:0${minute}:30Z`,
+      ...over,
+    });
+  const runs = [
+    yield* run("r-plan", 1, { workflow: "plan" }),
+    yield* run("r-implement", 2, { workflow: "implement", mr: API }),
+    yield* run("r-review", 3, {
+      workflow: "review",
+      settled: targeting("mr:gitlab.example.com/payments/api!42"),
+    }),
+    yield* run("r-retention", 4, { workflow: "review", settled: targeting(LEDGER) }),
+    yield* run("r-plan-review", 5, { workflow: "review", settled: targeting("") }),
+    yield* run("r-legacy", 6, { workflow: "review", settled: targeting("mr:42") }),
+  ];
+  const [, , review, retention, planReview] = runs;
+  yield* reviewed(
+    dir,
+    review!,
+    "review-claude",
+    asJson({
+      verdict: "findings",
+      summary: "One refund path is unguarded.",
+      findings: [{ severity: "major", title: "Unguarded replay" }],
+    }),
+  );
+  yield* recorded(review!, "a1a1a1a", [{ id: "F1", status: "open", head: "a1a1a1a" }]);
+  yield* reviewed(
+    dir,
+    retention!,
+    "review-claude",
+    asJson({
+      verdict: "findings",
+      summary: "Retention is cut short.",
+      findings: [
+        { severity: "major", title: "Deleted retention check", file: "ledger.ts", line: 12 },
+        { severity: "minor", title: "Typo" },
+      ],
+    }),
+  );
+  yield* recorded(retention!, "b2b2b2b", []);
+  yield* recorded(planReview!, "", [{ id: "P1", status: "fixed" }]);
+  return { dir, runs };
+});
+
+test("Payments: two MRs of one number stay apart, each with its contributing Runs, and three reports keep their own Runs", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { runs } = yield* payments;
+      const read = yield* taskChangesOf("inst-pc", runs);
+
+      expect(Arr.map(read.changes, (one) => one.id)).toEqual([
+        "gitlab.example.com/payments/api!42",
+        "gitlab.example.com/payments/ledger!42",
+      ]);
+      expect(Arr.map(read.changes, (one) => one.label)).toEqual([
+        "payments/api!42",
+        "payments/ledger!42",
+      ]);
+      expect(read.changes[0]?.url).toBe(API);
+      expect(
+        Arr.map(read.changes[0]?.runs ?? [], (one) => [one.run, one.relation, one.said]),
+      ).toEqual([
+        ["r-review", "targeted", "mr:gitlab.example.com/payments/api!42"],
+        ["r-implement", "opened", API],
+      ]);
+      expect(Arr.map(read.changes[1]?.runs ?? [], (one) => one.run)).toEqual(["r-retention"]);
+      for (const one of Arr.flatMap(read.changes, (change) => change.runs)) {
+        expect(one.installation).toBe("inst-pc");
+      }
+
+      expect(
+        Arr.map(read.reviews, (one) => [one.run, one.source, one.change, one.revision]),
+      ).toEqual([
+        ["r-plan-review", "review", null, null],
+        ["r-retention", "review-claude", "gitlab.example.com/payments/ledger!42", "b2b2b2b"],
+        ["r-review", "review-claude", "gitlab.example.com/payments/api!42", "a1a1a1a"],
+      ]);
+      expect(Arr.map(read.reviews, (one) => [one.findings, one.open, one.synthesis])).toEqual([
+        [1, 0, false],
+        [2, 2, false],
+        [1, 1, false],
+      ]);
+
+      expect(read.unresolved).toEqual([
+        {
+          installation: "inst-pc",
+          run: "r-legacy",
+          workflow: "review",
+          relation: "targeted",
+          said: "mr:42",
+        },
+      ]);
+    }),
+  ));
+
+test("the board's card counts the same merge requests the Task's index lists", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, runs } = yield* payments;
+      const spawner = ChildProcessSpawner.make(() =>
+        Effect.die(new Error("drawing a card must not start a command")),
+      );
+      const views = yield* buildBoard({
+        env: readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: "/payments" }),
+        runs,
+        registered: [],
+        now: epochMs("2026-11-30T11:00:00Z"),
+        offers: () => Effect.succeed([]),
+      }).pipe(Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner));
+      const card = Arr.findFirst(views, (view) => view.id === TASK);
+      const read = yield* taskChangesOf("inst-pc", runs);
+      expect(
+        Arr.map(card._tag === "Some" ? (card.value.mrs ?? []) : [], (one) => one.id).sort(),
+      ).toEqual(Arr.map(read.changes, (one) => one.id).sort());
+    }),
+  ));
+
+test("a legacy bare number resolves only once its checkout's project is known, and then joins that change", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { runs } = yield* payments;
+      const legacy = runs.at(-1)!;
+      yield* Branches.use((branches) =>
+        branches.put(
+          new Map([
+            [
+              branchKey(legacy.cwd, legacy.branch),
+              { head: null, project: "gitlab.example.com/payments/api", movement: null },
+            ],
+          ]),
+        ),
+      );
+      const read = yield* taskChangesOf("inst-pc", runs);
+      expect(read.unresolved).toEqual([]);
+      expect(Arr.map(read.changes[0]?.runs ?? [], (one) => [one.run, one.said])).toContainEqual([
+        "r-legacy",
+        "mr:42",
+      ]);
+    }),
+  ));
+
+test("each reviewer's report is indexed beside the synthesis, and only the latest carries the recorded head", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-reviews-" });
+      const run = yield* madeRun(dir, {
+        id: "r-panel",
+        task: TASK,
+        workflow: "review",
+        settled: targeting(LEDGER),
+      });
+      yield* reviewed(
+        dir,
+        run,
+        "review-claude",
+        asJson({
+          verdict: "findings",
+          findings: [{ severity: "major", title: "A" }],
+        }),
+      );
+      yield* reviewed(dir, run, "review-codex", asJson({ verdict: "clean", findings: [] }));
+      yield* reviewed(dir, run, "review-gemini", "{not a report");
+      yield* reviewed(
+        dir,
+        run,
+        "synthesize",
+        asJson({
+          verdict: "findings",
+          summary: "One finding stands.",
+          findings: [{ severity: "major", title: "A" }],
+        }),
+      );
+      yield* recorded(run, "c3c3c3c", []);
+      const read = yield* taskChangesOf("inst-pc", [run]);
+      expect(
+        Arr.map(read.reviews, (one) => [one.source, one.synthesis, one.verdict, one.revision]),
+      ).toEqual([
+        ["review-claude", false, "findings", null],
+        ["review-codex", false, "clean", null],
+        ["review-gemini", false, null, null],
+        ["synthesize", true, "findings", "c3c3c3c"],
+      ]);
+      expect(read.reviews[2]?.unavailable).not.toBeNull();
+    }),
+  ));

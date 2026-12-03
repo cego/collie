@@ -12,9 +12,9 @@ use crate::board::cards::card_state_label;
 use crate::board::model::Scope;
 use crate::calls::CallError;
 use collie_desktop_protocol::generated::{
-    ActPayloadAction, Activity, Artefact, ArtefactCollection, ArtefactsPayload, Post,
-    Scope as ChatScope, ScopeKind, Task, TaskContextSuccess, TaskPost, TaskPostTag, TaskRun,
-    TaskRunsSuccess,
+    ActPayloadAction, Activity, Artefact, ArtefactCollection, ArtefactsPayload, ChangeRun, Post,
+    Relation, Scope as ChatScope, ScopeKind, Task, TaskChangesSuccess, TaskContextSuccess,
+    TaskPost, TaskPostTag, TaskReview, TaskRun, TaskRunsSuccess,
 };
 use rune::edit::TextEdit;
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
@@ -210,6 +210,53 @@ impl App {
                 }
             },
         );
+    }
+
+    /// Reads the Task's merge requests and review reports from its host, once per opening.
+    pub(super) fn read_task_changes(&mut self) {
+        let Some(record) = self
+            .overview_of()
+            .filter(|r| r.changes.is_none() && !r.run.is_empty())
+        else {
+            return;
+        };
+        let (Some(core), Some(task)) = (self.core.clone(), record.task.clone()) else {
+            return;
+        };
+        let serial = record.serial;
+        core.request(
+            "taskChanges",
+            json!({"installation": record.installation, "task": task}),
+            move |app: &mut App, read: Result<Option<TaskChangesSuccess>, CallError>| {
+                if let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) {
+                    record.changes = Some(read.map_err(|failed| failed.0));
+                }
+            },
+        );
+    }
+
+    /// Reads the Task's changes and reviews again, and nothing else the Overview shows.
+    pub fn retry_task_changes(&mut self) {
+        if let Some(record) = &mut self.record.open {
+            record.changes = None;
+        }
+        self.read_task_changes();
+    }
+
+    /// Opens `run` of the Task on `tab` on its own Machine; Back returns here and focuses
+    /// `from`.
+    pub fn open_from_overview(
+        &mut self,
+        installation: String,
+        run: String,
+        tab: &str,
+        from: String,
+    ) {
+        let machine = machine_of(self, &installation);
+        let Some((_, _, task, kept)) = self.leave(Some(from)) else {
+            return;
+        };
+        self.open_record_in(installation, run, machine, Some(task), Some(tab), kept);
     }
 
     /// Reads the Task's Runs again, and nothing else the Overview shows.
@@ -606,6 +653,8 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
     }
     sections.extend(task.and_then(|task| agents(task, k)));
     sections.extend(runs(app, record, task, k));
+    sections.extend(changes(app, record, k));
+    sections.extend(reviews(app, record, k));
     sections.extend(evidence(app, record, k));
     sections.extend(activity(record, task, k));
     super::view::ruled(
@@ -775,6 +824,200 @@ fn runs(app: &App, record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> 
         );
     }
     Some(section("overview-runs", "Runs", k, body))
+}
+
+/// The Task's changes as its host read them, or why they are not shown yet.
+fn changes_read<'a>(
+    record: &'a Record,
+    k: &Kit,
+    key: &str,
+    said: &str,
+) -> Result<&'a TaskChangesSuccess, Option<Box<El>>> {
+    match &record.changes {
+        None if record.task.is_some() && !record.run.is_empty() => Err(Some(Box::new(section(
+            key,
+            said,
+            k,
+            [
+                quiet(format!("Reading the Task's {}…", said.to_lowercase()), k)
+                    .key(format!("{key}-reading")),
+            ],
+        )))),
+        Some(Err(why)) => Err(Some(Box::new(section(
+            key,
+            said,
+            k,
+            [unread(
+                format!(
+                    "The Task's {} could not be read: {why}",
+                    said.to_lowercase()
+                ),
+                &format!("{key}-retry"),
+                App::retry_task_changes,
+                k,
+            )],
+        )))),
+        Some(Ok(Some(read))) => Ok(read),
+        _ => Err(None),
+    }
+}
+
+/// A key part from a merge request's id, which holds slashes.
+fn keyed(id: &str) -> String {
+    id.replace('/', "~")
+}
+
+/// One Run's part in a change: opened it, or was pointed at it.
+fn relation(one: &ChangeRun) -> &'static str {
+    match one.relation {
+        Relation::Opened => "opened",
+        Relation::Targeted => "targeted",
+    }
+}
+
+/// Each distinct merge request, by its repository and number, with every Run that opened or
+/// targeted it; a bare number no repository resolves stays on its own Run.
+fn changes(app: &App, record: &Record, k: &Kit) -> Option<El> {
+    let read = match changes_read(record, k, "overview-changes", "Changes") {
+        Ok(read) => read,
+        Err(shown) => return shown.map(|el| *el),
+    };
+    let run_button = |one: &ChangeRun, said: String, key: String, tab: &'static str| {
+        let (installation, run, from) = (one.installation.clone(), one.run.clone(), key.clone());
+        Button::new(said)
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press(move |app: &mut App| {
+                app.open_from_overview(installation.clone(), run.clone(), tab, from.clone())
+            })
+            .build(k)
+            .key(key)
+    };
+    let mut rows: Vec<El> = read
+        .changes
+        .iter()
+        .map(|change| {
+            let runs = change.runs.iter().map(|one| {
+                run_button(
+                    one,
+                    format!(
+                        "{} {} · {} · on {}",
+                        one.workflow,
+                        one.run,
+                        relation(one),
+                        machine_of(app, &one.installation)
+                    ),
+                    format!("change-{}-run-{}", keyed(&change.id), one.run),
+                    "mr",
+                )
+            });
+            col()
+                .key(format!("change-{}", keyed(&change.id)))
+                .role("group")
+                .label(change.label.clone())
+                .gap(4.0)
+                .w_full()
+                .child(
+                    text(match &change.url {
+                        Some(url) => format!("{} · {url}", change.label),
+                        None => change.label.clone(),
+                    })
+                    .font(k.ty.text_small)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .w_full()
+                    .selectable(true),
+                )
+                .children(runs)
+        })
+        .collect();
+    rows.extend(read.unresolved.iter().map(|one| {
+        run_button(
+            one,
+            format!(
+                "{} · {} {} · its repository is not recorded",
+                one.said, one.workflow, one.run
+            ),
+            format!("change-unresolved-{}", one.run),
+            "summary",
+        )
+    }));
+    if rows.is_empty() {
+        rows.push(
+            quiet("No merge request is recorded for this Task.", k).key("overview-changes-none"),
+        );
+    }
+    if let Some(why) = &read.unreadable {
+        rows.push(unread(
+            format!("Some of the Task's Runs could not be read: {why}"),
+            "overview-changes-retry",
+            App::retry_task_changes,
+            k,
+        ));
+    }
+    Some(section(
+        "overview-changes",
+        "Changes",
+        k,
+        [col().gap(8.0).w_full().children(rows)],
+    ))
+}
+
+/// Each review report under its own Run, with the revision it recorded and the change it was
+/// about, if any; a synthesis is named as one.
+fn reviews(app: &App, record: &Record, k: &Kit) -> Option<El> {
+    let read = match changes_read(record, k, "overview-reviews", "Reviews") {
+        Ok(read) => read,
+        Err(shown) => return shown.map(|el| *el),
+    };
+    if read.reviews.is_empty() {
+        return None;
+    }
+    let rows = read.reviews.iter().map(|one| review_row(app, read, one, k));
+    Some(section(
+        "overview-reviews",
+        "Reviews",
+        k,
+        [col().gap(4.0).w_full().children(rows)],
+    ))
+}
+
+fn review_row(app: &App, read: &TaskChangesSuccess, one: &TaskReview, k: &Kit) -> El {
+    let key = format!("review-{}-{}", one.run, one.source);
+    let what = match (&one.verdict, &one.unavailable) {
+        (Some(verdict), _) => format!("{verdict} · {} findings, {} open", one.findings, one.open),
+        (None, Some(why)) => format!("unreadable: {why}"),
+        (None, None) => format!("{} findings, {} open", one.findings, one.open),
+    };
+    let at = match &one.revision {
+        Some(head) => format!("at {}", &head[..head.len().min(8)]),
+        None => "revision not recorded".to_string(),
+    };
+    let about = match &one.change {
+        Some(id) => read
+            .changes
+            .iter()
+            .find(|change| change.id == *id)
+            .map_or(id.clone(), |change| change.label.clone()),
+        None => "no merge request".to_string(),
+    };
+    let said = format!(
+        "{}{what} · {} {} {} on {} · {at} · {about}",
+        if one.synthesis { "Synthesis · " } else { "" },
+        one.workflow,
+        one.run,
+        one.source,
+        machine_of(app, &one.installation)
+    );
+    let (installation, run, from) = (one.installation.clone(), one.run.clone(), key.clone());
+    Button::new(said)
+        .variant(ButtonVariant::Ghost)
+        .control_size(ControlSize::Small)
+        .on_press(move |app: &mut App| {
+            app.open_from_overview(installation.clone(), run.clone(), "review", from.clone())
+        })
+        .build(k)
+        .key(key)
 }
 
 /// What the Task's Runs hold as evidence, each item opening in its own Run's record; a Run
