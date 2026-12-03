@@ -315,21 +315,35 @@ export function mcpConfig(command: ReadonlyArray<string>, env: Readonly<Record<s
   return `${stringifyJson({ mcpServers: { collie: { command: bin ?? "collie", args: [...rest, "mcp"], env } } }, 2)}\n`;
 }
 
-export function claudeSettings(
-  command: ReadonlyArray<string>,
-  env: Readonly<Record<string, string>>,
-) {
-  const run = (sub: string) =>
+const chatHook =
+  (command: ReadonlyArray<string>, env: Readonly<Record<string, string>>) =>
+  (...sub: ReadonlyArray<string>) =>
     Arr.join(
       [
         ...Arr.map(
           Rec.toEntries(env),
           ([key, value]) => `${key}=${Result.getOrThrow(CommandLine.quote(value))}`,
         ),
-        Result.getOrThrow(CommandLine.join([...command, "chat", sub])),
+        Result.getOrThrow(CommandLine.join([...command, "chat", ...sub])),
       ],
       " ",
     );
+
+// WARNING: a Task chat's turn posts the human's words to the Task and reads its context, as Desktop's does.
+export function taskChatSettings(
+  command: ReadonlyArray<string>,
+  env: Readonly<Record<string, string>>,
+  task: string,
+) {
+  const turn = { type: "command", command: chatHook(command, env)("task-turn", "--task", task) };
+  return `${stringifyJson({ hooks: { UserPromptSubmit: [{ hooks: [turn] }] } }, 2)}\n`;
+}
+
+export function claudeSettings(
+  command: ReadonlyArray<string>,
+  env: Readonly<Record<string, string>>,
+) {
+  const run = chatHook(command, env);
   const heard = { type: "command", command: run("heard") };
   const hooks = {
     UserPromptSubmit: [{ hooks: [{ type: "command", command: run("context") }, heard] }],
@@ -340,7 +354,7 @@ export function claudeSettings(
 }
 
 // WARNING: only UserPromptSubmit carries a prompt; other hooks' input has none.
-const HookInput = Schema.fromJsonString(
+export const HookInput = Schema.fromJsonString(
   Schema.Struct({ session_id: Schema.String, prompt: Schema.optionalKey(Schema.String) }),
 );
 
@@ -424,6 +438,7 @@ export const writeLaunchFiles = Effect.fn("Chat.writeLaunchFiles")(function* (op
   readonly news: string;
   readonly mcpConfig: string;
   readonly atLaunch?: string;
+  readonly settings?: string;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
@@ -453,7 +468,7 @@ export const writeLaunchFiles = Effect.fn("Chat.writeLaunchFiles")(function* (op
     )}\n`,
   );
   yield* fs.writeFileString(mcpConfig, opts.mcpConfig);
-  yield* fs.writeFileString(settings, claudeSettings(opts.self, opts.serverEnv));
+  yield* fs.writeFileString(settings, opts.settings ?? claudeSettings(opts.self, opts.serverEnv));
   yield* fs.writeFileString(
     extension,
     piExtension(

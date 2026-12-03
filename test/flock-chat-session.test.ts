@@ -83,7 +83,12 @@ const openedOn = (
       userServers: () => Promise.resolve({}),
     };
     // WARNING: opening a session reaches none of the context but its directory.
-    yield* open(claudeDriver(claude, { dir: "/state/collie-desktop" } as DriverContext));
+    yield* open(
+      claudeDriver(claude, {
+        dir: "/state/collie-desktop",
+        cwd: () => "/state/collie-desktop",
+      } as DriverContext),
+    );
     return opened;
   }).pipe(Effect.scoped);
 

@@ -354,6 +354,7 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["chat status-line", { route: "shell" }],
   ["chat context", { route: "shell" }],
   ["chat heard", { route: "shell" }],
+  ["chat task-turn", { route: "shell" }],
   ["tools list", { route: "shell" }],
   ["tools call", { route: "shell" }],
   ["mcp", { route: "shell" }],

@@ -1162,3 +1162,35 @@ fn changes_that_could_not_be_read_are_retried_alone() {
     settle(&harness, &mut runtime);
     assert!(node(&runtime, "change-gitlab.example.com~payments~api!42").is_some());
 }
+
+#[test]
+fn a_cards_menu_opens_its_tasks_own_chat_beside_the_task_as_a_fresh_agent() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-menu");
+    runtime.frame(0.0);
+    let tree = runtime.accessibility_json();
+    let item = within(&tree)
+        .into_iter()
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Chat about this Task")
+        .and_then(|n| n["key"].as_str().map(String::from))
+        .unwrap_or_else(|| panic!("no Chat about this Task in the menu: {tree:#}"));
+    press(&mut runtime, &item);
+    let refunds = json!({"installation": "inst-pc", "id": "t1", "kind": "task"});
+    assert_eq!(
+        runtime.state.chat.scope.as_ref().map(|s| json!(s)),
+        Some(refunds.clone())
+    );
+    assert!(runtime.state.nav.chat.is_open(), "the chat is shown");
+    assert!(runtime.state.record.open.is_some(), "beside its Task");
+    assert_eq!(
+        collie_desktop_chat::pane::title(&runtime.state.chat),
+        "Handle duplicate refunds chat"
+    );
+    assert_eq!(
+        harness.fake.asked_of("reopen"),
+        [json!({ "scope": refunds, "conversation": null })],
+        "a fresh agent"
+    );
+}

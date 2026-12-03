@@ -130,7 +130,7 @@ export default function(pi) {
         args.push("--thinking", effort);
       }
       const child = Bun.spawn(args, {
-        cwd: context.dir,
+        cwd: context.cwd(),
         env: {
           ...childEnv(),
           [TOKEN_ENV]: token,

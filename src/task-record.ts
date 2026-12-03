@@ -173,6 +173,7 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
           unavailable: Exit.isSuccess(evidence)
             ? null
             : Str.split(Str.trim(Cause.pretty(evidence.cause)), "\n")[0],
+          ...(run.worktree !== null && { checkout: run.worktree.path }),
         })),
       ),
     { concurrency: 4 },

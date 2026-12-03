@@ -66,7 +66,7 @@ import { setUp, setupInventory, setupOffer, thisComputer } from "./standing-setu
 import { openFlockChat, refusal, untilStarted } from "./chat";
 import type { FlockConversation } from "./chat";
 import { openDrafts } from "./drafts";
-import { taskFocus } from "./task-chat";
+import { taskFocus, taskWorkdir } from "./task-chat";
 import { scopeKey } from "../shared/chat-view";
 import type { ChatScope } from "../shared/chat-view";
 import { claudeCode, claudeModels } from "./claude";
@@ -980,6 +980,11 @@ const main = Effect.gen(function* () {
                 focus: taskFocus((task) =>
                   doorTo(doors, asked.installation).pipe(
                     Effect.flatMap((door) => taskContextOn(door, task)),
+                  ),
+                ),
+                workdir: taskWorkdir((task) =>
+                  doorTo(doors, asked.installation).pipe(
+                    Effect.flatMap((door) => taskRunsOn(door, task, undefined)),
                   ),
                 ),
               }),
