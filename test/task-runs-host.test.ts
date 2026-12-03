@@ -4,6 +4,9 @@ import { Effect, FileSystem, Option } from "effect";
 import { evidenceDir } from "../src/engine";
 import { frontDoor, socketOf } from "../src/host";
 import { hostInstallation } from "../src/project";
+import { stringifyJson } from "../src/json";
+import { Database } from "bun:sqlite";
+import { stopHost } from "./support/host";
 import { collie, proves } from "./support/world";
 
 const plant = (dir: string, name: string, text: string) =>
@@ -45,8 +48,32 @@ test("a Task's Runs come newest first, paged, each on its installation with its 
           "# Ledger retention audit\n",
         );
 
-        const read = yield* door.taskRuns({ task });
+        const checkout = `${world.state}/worktrees/ledger`;
+        // WARNING: the host keeps its Runs in memory, so the checkout is written while it is down.
+        yield* stopHost(world.state);
+        const db = new Database(`${world.state}/host.db`);
+        db.query("UPDATE collie_runs SET checkout = ? WHERE run = ?").run(
+          stringifyJson({
+            cwd: checkout,
+            branch: "ledger",
+            workspace: null,
+            worktree: {
+              path: checkout,
+              branch: "ledger",
+              created_by_collie: true,
+              managed_by: "git",
+              workspace_id: null,
+            },
+          }),
+          review.runId,
+        );
+        db.close();
+        yield* collie(world, ["board"]);
+        const again = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+
+        const read = yield* again.taskRuns({ task });
         expect(Arr.map(read?.runs ?? [], (one) => one.run)).toEqual([review.runId, plan.runId]);
+        expect(Arr.map(read?.runs ?? [], (one) => one.checkout)).toEqual([checkout, undefined]);
         expect(read?.older).toBe(0);
         for (const one of read?.runs ?? []) {
           expect(one.installation).toBe(installation ?? "");
@@ -64,14 +91,14 @@ test("a Task's Runs come newest first, paged, each on its installation with its 
         expect(planned?.role).toBe("plan");
         expect(planned?.revision).toBe(1);
 
-        const first = yield* door.taskRuns({ task, limit: 1 });
+        const first = yield* again.taskRuns({ task, limit: 1 });
         expect(Arr.map(first?.runs ?? [], (one) => one.run)).toEqual([review.runId]);
         expect(first?.older).toBe(1);
-        const next = yield* door.taskRuns({ task, limit: 1, before: review.runId });
+        const next = yield* again.taskRuns({ task, limit: 1, before: review.runId });
         expect(Arr.map(next?.runs ?? [], (one) => one.run)).toEqual([plan.runId]);
         expect(next?.older).toBe(0);
 
-        expect(yield* door.taskRuns({ task: "no-such-task" })).toBeNull();
+        expect(yield* again.taskRuns({ task: "no-such-task" })).toBeNull();
       }),
     ["plain.workflow.ts"],
   ));

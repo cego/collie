@@ -850,7 +850,7 @@ export const codexDriver: (
           Rec.keys(childEnv()),
         );
         const setting = {
-          cwd: context.dir,
+          cwd: context.cwd(),
           approvalPolicy: "never",
           sandbox: "danger-full-access",
           developerInstructions: `${systemPrompt(hostname())}\n\n${codexConnections(servers)}`,

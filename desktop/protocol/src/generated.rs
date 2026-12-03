@@ -4574,6 +4574,8 @@ pub struct TaskRun {
     pub finished: Option<String>,
     pub evidence: Vec<Artefact>,
     pub unavailable: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkout: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -97,6 +97,8 @@ export const TaskRunView = Schema.Struct({
   finished: Schema.NullOr(Schema.String),
   evidence: Schema.Array(Artefact),
   unavailable: Schema.NullOr(Schema.String),
+  // WARNING: a path on the Run's own Machine, absent once its worktree is gone.
+  checkout: Schema.optionalKey(Schema.String),
 }).annotate({ identifier: "TaskRun" });
 
 export const TaskRunsRead = Schema.Struct({

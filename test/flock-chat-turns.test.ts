@@ -26,7 +26,7 @@ import type { Declaration, Significance } from "../src/board-model";
 import { stageAttachment } from "../desktop/src/bun/attachments";
 import { openFlockChat } from "../desktop/src/bun/chat";
 import { openDrafts } from "../desktop/src/bun/drafts";
-import { taskFocus } from "../desktop/src/bun/task-chat";
+import { taskFocus, taskWorkdir } from "../desktop/src/bun/task-chat";
 import { claudeDriver } from "../desktop/src/bun/claude-driver";
 import type { ClaudeCode } from "../desktop/src/bun/claude-driver";
 import type { AguiEvent } from "../desktop/src/shared/agui";
@@ -46,7 +46,7 @@ import { listing } from "../desktop/src/shared/attachments";
 import { aboutNote, DESKTOP_SAID } from "../desktop/src/shared/chat-view";
 import type { ChatMessage } from "../desktop/src/shared/chat-view";
 import { isString } from "../src/schema";
-import type { TaskContextRead } from "../src/task-context-model";
+import type { TaskContextRead, TaskRunsRead } from "../src/task-context-model";
 import { task } from "./support/task";
 
 type Item = (typeof NewsBatch.Type)["items"][number];
@@ -1835,6 +1835,117 @@ test("a Task's chat is a fresh agent each time it opens, keeps what the human sa
       expect(focused[1]).toContain("keep the ledger row");
       expect(focused[0]).toContain("task_post: applied — post-7");
       expect(focused[0]).toContain("A Slice is building on Run vm-mk:r-1");
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  );
+});
+
+const runsOf = (task: string, checkouts: ReadonlyArray<string | undefined>) =>
+  ({
+    task,
+    runs: Arr.map(checkouts, (checkout, at) => ({
+      installation: "inst-a",
+      run: `r-${at}`,
+      workflow: "implement",
+      state: "running",
+      created: "2026-12-03T12:00:00Z",
+      finished: null,
+      evidence: [],
+      unavailable: null,
+      ...(checkout !== undefined && { checkout }),
+    })),
+    older: 0,
+    unreadable: null,
+  }) satisfies TaskRunsRead;
+
+test("a Task's chat runs in the Task's own checkout on this Machine, and in its own folder when the checkout is elsewhere or gone", () => {
+  const seen: Seen = {
+    prompts: [],
+    contents: [],
+    context: [],
+    refusals: [],
+    interrupts: [],
+    sessions: [],
+    servers: [],
+    efforts: [],
+    transcripts: new Map(),
+  };
+  const base = scripted(seen, answered);
+  const opened: Array<string> = [];
+  const claude: ClaudeCode<string> = {
+    ...base,
+    query: (params) => {
+      opened.push(params.options.cwd);
+      return base.query(params);
+    },
+  };
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "flock-chat-task-cwd-" });
+      const checkout = `${dir}/worktrees/fix-refunds`;
+      yield* fs.makeDirectory(checkout, { recursive: true });
+      const settings: DesktopSettings = { proactive: false };
+      const board = machine([], []);
+      const on = (installation: string, local: boolean, id: string) => ({
+        ...board,
+        installation,
+        local,
+        board: {
+          _tag: "Live" as const,
+          herds: [{ id: "h1" }],
+          tasks: [task({ id, run: "r-0", runs: ["r-0"], name: id })],
+          protocol: PROTOCOL,
+          files: false,
+        },
+      });
+      const options = {
+        drivers: (context: DriverContext) => ({ claude: claudeDriver(claude, context) }),
+        dir,
+        conversation: "flock@mk-pc",
+        machines: () => [on("inst-a", true, "t-1"), on("inst-b", false, "t-9")],
+        proactive: () => false,
+        machineRule: () => undefined,
+        setMachineRule: () => Effect.void,
+        standingDirection: () => undefined,
+        setStandingDirection: () => Effect.succeed(null),
+        inSync: () => Effect.succeed(""),
+        choice: () => opensOn(settings, NO_FLOCK_SETTINGS, Effect.succeed({})),
+        offered: (harness: string) =>
+          offerOf(harness, settings, NO_FLOCK_SETTINGS, Effect.succeed({})),
+        retold: Stream.empty,
+        chatHarness: () => ({
+          harness: settings.chatHarness ?? "claude",
+          model: undefined,
+          effort: undefined,
+        }),
+        setChatHarness: () => Effect.succeed(null),
+      };
+      const chatOn = (
+        scope: { installation: string; id: string },
+        checkouts: Array<string | undefined>,
+      ) =>
+        openFlockChat({
+          ...options,
+          scope: { ...scope, kind: "task" as const },
+          workdir: taskWorkdir((named) => Effect.succeed(runsOf(named, checkouts))),
+        });
+      const local = yield* chatOn({ installation: "inst-a", id: "t-1" }, [
+        `${dir}/worktrees/removed`,
+        checkout,
+      ]);
+      const elsewhere = yield* chatOn({ installation: "inst-b", id: "t-9" }, [checkout]);
+      const gone = yield* chatOn({ installation: "inst-a", id: "t-2" }, [
+        `${dir}/worktrees/removed`,
+        undefined,
+      ]);
+      yield* Stream.runDrain(local.send("where are you?", null, false));
+      yield* Stream.runDrain(elsewhere.send("and you?", null, false));
+      yield* Stream.runDrain(gone.send("and you?", null, false));
+      expect(opened).toEqual([
+        checkout,
+        `${dir}/task-chats/inst-b/t-9`,
+        `${dir}/task-chats/inst-a/t-2`,
+      ]);
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   );
 });
