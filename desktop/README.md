@@ -193,7 +193,8 @@ scrolls its own history. Leaving the Terminal tab closes the attachment.
 **Go to pane** (`board/src/shell/panes.rs`, `open_terminal` in `record.rs`) asks for the agent at
 work under its own Run, as `askedFor` does: an agent of a Run under the card's is found only
 there. The pane stays on the agent it opened on while agents start and stop work; picking an
-agent opens that one, and Reconnect opens the one shown again, never the agent now at work. Until the core says `Opened`, what is typed waits and no
+agent opens that one, and Reconnect opens the one shown again, never the agent now at work.
+Choosing a Project or Board closes the record and releases its pane. Until the core says `Opened`, what is typed waits and no
 size is sent, since `terminalSend` would reach the terminal shown before. The tab says how far
 the pane got: Connecting, Connected, No pane, Not
 connected or Disconnected with the core's reason and Reconnect; a stream that ends without a

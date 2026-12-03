@@ -1185,7 +1185,8 @@ The sidebar lists the **Projects** one Machine made, below the pages and above S
 which stays at the foot however long the list runs. Choose one and the board shows only its
 Tasks, and the sidebar keeps that Project's place, its Following and its chat as you left
 them; **Board** is one press away and comes back to the whole Flock, and choosing the
-Project again returns to what you had there.
+Project again returns to what you had there. Choosing a Project or **Board** closes the record
+that was open and gives its terminal back; its Run carries on.
 A Project's toolbar carries the controls for that Project, beside the Following switch:
 **New Project** names one on this computer, **Star** moves it to the top of the list without
 changing what is filed into it, and **Archive** puts it away. An archived Project is listed
