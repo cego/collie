@@ -36,7 +36,15 @@ import type {
   ReviewRequest,
 } from "./forge";
 import type { ForgeHttp } from "./http";
-import { loginReadiness, graphqlAs, pagesAs, request, requestAs, requestText } from "./http";
+import {
+  loginReadiness,
+  graphqlAs,
+  pagesAs,
+  recheckLogin,
+  request,
+  requestAs,
+  requestText,
+} from "./http";
 import type { Answered, ForgeLogin } from "./http";
 import {
   listIssues,
@@ -1840,6 +1848,7 @@ function changeDiff(ref: MrRef, head: string | null, cwd: string) {
       return unavailable(`${head} is not a commit of ${where}`);
     }
     const repo = mrPath(ref);
+    yield* recheckLogin(LOGIN, cwd);
     const pull = yield* rest(PullSnapshot, cwd, `repos/${repo}/pulls/${ref.iid}`);
     if (!pull.ok) {
       return unavailable(`could not read ${where}: ${pull.reason}`, pull.transient);

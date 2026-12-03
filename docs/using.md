@@ -2242,7 +2242,10 @@ kept the same way, until Desktop quits, and no host is told of them.
 The merge request tab's **Diff** shows that merge request's own diff at the head its panel
 shows, read from GitLab or GitHub when you press it and never by the board. GitLab's is the
 merge request's version at that head, with its base; GitHub's compares the pull request's
-pinned commits, and is refused when it is not the pull request's own diff. A rename, a new
+pinned commits, and is refused when it is not the pull request's own diff. Each read first
+checks the Machine's `glab` or `gh` login again, so after a new login the diff is read as
+that login, and one without access to the project is refused rather than shown what an
+earlier login read. A rename, a new
 file or a binary is drawn as git writes it, and a file or a version the forge leaves out (too
 large, collapsed, or past its file limit) says so. The Diff tab then switches between
 **Branch patch**, the Run's own diff, and the merge request at its head. Each keeps its own
