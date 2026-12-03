@@ -15004,7 +15004,7 @@ scenario(
     ),
 );
 
-for (const named of [" ", "not opened"]) {
+for (const named of [" ", "not opened", "mr:99"]) {
   scenario(
     `a blocked stage of a batch that named ${JSON.stringify(named)} as its merge request fails naming the blocker, asking nothing`,
     () =>

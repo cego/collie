@@ -696,7 +696,7 @@ run naming the blocker, with nothing merged, the batch merge request left open a
 claim kept, so **Recover the retained claim** is offered. Proving on the default branch
 instead is never offered: it would merge before stage is proven, where the default
 branch's pipeline may start production deploys on its own, and renovate has no gate for
-that — the `release` workflow's **Merge, tag and stage** is that path. A batch step that named no merge request, or something Collie cannot read as one, gives
+that — the `release` workflow's **Merge, tag and stage** is that path. A batch step that named no merge request, or one Collie cannot read as a merge request of a named repository, gives
 the question no batch to name, so a blocked stage then fails the run at once, naming the blocker and that no merge request was named.
 
 **It asks you** at the points where asking is the work: a breaking or substantial

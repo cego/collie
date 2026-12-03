@@ -486,7 +486,7 @@ export const renovation = (landing: Landing = shippedLanding) =>
             }),
           );
           const batch =
-            batched.mr_url === undefined || readMrRef(batched.mr_url) === null
+            batched.mr_url === undefined || (readMrRef(batched.mr_url)?.project ?? null) === null
               ? undefined
               : batched.mr_url;
           if (batch !== undefined) {
