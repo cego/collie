@@ -50,6 +50,7 @@ import {
 } from "../../../src/board-model";
 import type { ProjectView } from "../../../src/board-model";
 import { HostDefinitions } from "../../../src/definitions-model";
+import { TaskContextRead } from "../../../src/task-context-model";
 import { PeerView } from "../../../src/peers-model";
 import { ComputerStores, SetupChoice } from "./standing-setup";
 
@@ -735,6 +736,11 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("setupChosen", { success: Schema.NullOr(SetupChoice), stream: true }),
   Rpc.make("takeSetup", { success: Schema.NullOr(SetupChoice) }),
   Rpc.make("setUp", { payload: { choice: SetupChoice }, success: AguiEvent, stream: true }),
+  Rpc.make("taskContext", {
+    payload: { installation: Schema.String, task: Schema.String },
+    success: Schema.NullOr(TaskContextRead),
+    error: ActionFailed,
+  }),
 );
 
 export interface FlockMachine {

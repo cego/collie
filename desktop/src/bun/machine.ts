@@ -1824,6 +1824,9 @@ export const cardDetailOn = (door: Reached, task: string) =>
       .pipe(Effect.map((read) => (read === null || "_tag" in read ? null : read))),
   );
 
+export const taskContextOn = (door: Reached, task: string) =>
+  over(door, door.desktop.taskContext({ task }));
+
 export const definitionsIn = (doors: ReadonlyMap<string, Reached>, installation: string) =>
   doorTo(doors, installation).pipe(
     Effect.flatMap((door) =>
