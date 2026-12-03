@@ -9,7 +9,15 @@ import type { JsonObject } from "../../../src/schema";
 import { decodeStrict, jsonSchemaOf } from "../../../src/toolkit";
 import { IMAGE_BYTES, imageSize, LONG_EDGE, shownAs, TEXTUAL } from "../shared/attachments";
 import { readWhole } from "./carried";
-import { declareVoice, newRequest, reach, readable, reasonOf, writable } from "./flock-tools";
+import {
+  declareVoice,
+  inVoice,
+  newRequest,
+  reach,
+  readable,
+  reasonOf,
+  writable,
+} from "./flock-tools";
 import type { ChatMachine, FlockChat, Reached } from "./flock-tools";
 
 export type ToolContent =
@@ -343,5 +351,6 @@ const answer = Effect.fn("FileTools.answer")(function* (
 
 export const callFileTool = (flock: FlockChat, name: string, input: JsonObject) =>
   answer(flock, name, input).pipe(
+    inVoice(flock),
     Effect.catch((error) => Effect.succeed(text(`${name}: ${reasonOf(error)}`))),
   );

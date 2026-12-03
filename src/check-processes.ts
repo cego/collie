@@ -18,6 +18,7 @@ import {
   flow,
   Result,
 } from "effect";
+import { systemError } from "effect/PlatformError";
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { Scope } from "effect";
@@ -348,7 +349,18 @@ const runningOf = (
   pid: Effect.succeed(handle.pid),
   stdout: keptOf(handle.stdout, kept, "stdout", store),
   stderr: keptOf(handle.stderr, kept, "stderr", store),
-  exit: Effect.map(handle.exitCode, Number),
+  exit: Effect.flatMap(handle.exitStatus, (status) =>
+    status._tag === "Exited"
+      ? Effect.succeed(Number(status.code))
+      : Effect.fail(
+          systemError({
+            _tag: "Unknown",
+            module: "ChildProcess",
+            method: "exitCode",
+            description: `terminated by ${status.signal}`,
+          }),
+        ),
+  ),
   logged: false,
   collected,
 });

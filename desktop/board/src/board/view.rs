@@ -920,32 +920,17 @@ fn card(
                     .max_lines(2)
                     .w_full()
                     .a11y_hidden();
-                // WARNING: a queued Task has no Run record, so its name opens its own view.
-                if queued {
-                    el().key(format!("{id}-name"))
-                        .w_full()
-                        .radius(4.0)
-                        .hover(c.hover)
-                        .cursor(rune::Cursor::Pointer)
-                        .focusable(true)
-                        .focus_ring(2.0, 0.0, c.border_focus)
-                        .role("button")
-                        .label(task.name.clone())
-                        .on_press(move |app: &mut App| app.open_queued(&opens))
-                        .child(name)
-                } else {
-                    el().key(format!("{id}-name"))
-                        .w_full()
-                        .radius(4.0)
-                        .hover(c.hover)
-                        .cursor(rune::Cursor::Pointer)
-                        .focusable(true)
-                        .focus_ring(2.0, 0.0, c.border_focus)
-                        .role("button")
-                        .label(task.name.clone())
-                        .on_press(move |app: &mut App| app.open_card(&opens))
-                        .child(name)
-                }
+                el().key(format!("{id}-name"))
+                    .w_full()
+                    .radius(4.0)
+                    .hover(c.hover)
+                    .cursor(rune::Cursor::Pointer)
+                    .focusable(true)
+                    .focus_ring(2.0, 0.0, c.border_focus)
+                    .role("button")
+                    .label(task.name.clone())
+                    .on_press(move |app: &mut App| app.open_card(&opens))
+                    .child(name)
             })
             .child(status.a11y_hidden()),
     );
@@ -1317,7 +1302,13 @@ fn card(
         }
         footer = footer.child(
             button
-                .on_press(move |app: &mut App| app.do_action(&key, &action))
+                .on_press_tx(move |app: &mut App, tx| {
+                    app.do_action(&key, &action);
+                    // WARNING: this button leaves with the board, and Rune would hand its focus to the chat.
+                    if action == CardAction::GoToTab {
+                        tx.blur();
+                    }
+                })
                 .build(k)
                 .key(format!("{id}-primary")),
         );
@@ -1353,10 +1344,7 @@ fn card(
         })
         .focusable(true)
         .on_key(move |app: &mut App, pressed: &rune::KeyEvent, _| {
-            if pressed.key == Key::Enter
-                && app
-                    .placed_by(&enter)
-                    .is_some_and(|p| p.as_of.is_none() && p.task.queued != Some(true))
+            if pressed.key == Key::Enter && app.placed_by(&enter).is_some_and(|p| p.as_of.is_none())
             {
                 app.open_card(&enter);
                 return true;

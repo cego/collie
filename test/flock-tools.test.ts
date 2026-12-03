@@ -14,12 +14,13 @@ import { RpcClientDefect, RpcClientError } from "effect/rpc/RpcClientError";
 import { ATTACHMENT_BYTES } from "../src/attachments";
 import type { HelleProject } from "../src/helle";
 import { epochMs } from "../src/time";
-import { PROTOCOL } from "../src/board-model";
+import { conversationIn, PROTOCOL, VOICE_HEADER } from "../src/board-model";
+import * as RpcClient from "effect/rpc/RpcClient";
 import type { Declaration, TaskView } from "../src/board-model";
 import type { JsonObject } from "../src/schema";
 import { callFileTool } from "../desktop/src/bun/file-tools";
 import type { ToolContent } from "../desktop/src/bun/file-tools";
-import { callFlockTool } from "../desktop/src/bun/flock-tools";
+import { callFlockTool, projectFocus } from "../desktop/src/bun/flock-tools";
 import type { ChatDoor, ChatMachine, Reached } from "../desktop/src/bun/flock-tools";
 import type { ChatBoard, DesktopSettings } from "../desktop/src/shared/flock";
 import {
@@ -2530,4 +2531,143 @@ test("collie_helle says what Helle answered when it refuses, and how to give Des
       expect(missing.calls).toEqual([]);
       expect((yield* askHelle("token-abc", { claim: "nope" })).said).toContain("answered 404");
     }),
+  ));
+
+const PAYMENTS = { installation: "i-vm-mk", id: "payments" };
+
+const projectFlock = (asked: Array<Asked>) => ({
+  ...flockOf(asked),
+  scope: PAYMENTS,
+  projectName: () => "Payments",
+  machines: () => [
+    machine("mk-pc", [task({ id: "t-a", run: "r-1", runs: ["r-1"] })], asked),
+    {
+      ...machine(
+        "vm-mk",
+        [
+          task({ id: "t-b", run: "r-2", runs: ["r-2"], name: "Fix refunds", projectId: PAYMENTS }),
+          task({ id: "t-c", run: "r-3", runs: ["r-3"], name: "Tune CI" }),
+        ],
+        asked,
+      ),
+      installation: "i-vm-mk",
+    },
+  ],
+});
+
+test("a Project's chat lists its Project's Tasks first and the rest of the Flock after, and acts anywhere", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = projectFlock(asked);
+      const herd = yield* callFlockTool(flock, "collie_herd", {}).pipe(
+        Effect.provide(platformLayer),
+      );
+      const [here, elsewhere] = Str.split(herd, "# Elsewhere in the Flock");
+      expect(here).toContain("# This Project's Tasks");
+      expect(here).toContain("run vm-mk:r-2: Fix refunds");
+      expect(here).not.toContain("r-3");
+      expect(elsewhere).toContain("run vm-mk:r-3: Tune CI");
+      expect(elsewhere).toContain("run mk-pc:r-1");
+
+      expect(
+        yield* callFlockTool(flock, "collie_do", { actions: [{ kind: "stop", run: "r-3" }] }).pipe(
+          Effect.provide(platformLayer),
+        ),
+      ).toBe("stop: applied");
+
+      const focus = (yield* projectFocus(flock)) ?? "";
+      expect(focus).toContain('Project "Payments" (id payments, kept on vm-mk)');
+      expect(focus).toContain('create_task with project "payments" on vm-mk, in any repository');
+      expect(focus).toContain("vm-mk:r-2");
+      expect(focus).not.toContain("r-3");
+      expect(yield* projectFocus(flockOf([]))).toBeUndefined();
+    }),
+  ));
+
+test("each request a chat sends a Machine names the conversation it came from, so two chats sharing the channel stay apart", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const heard: Array<string> = [];
+      const hearing = <F extends ReturnType<typeof flockOf>>(flock: F) => ({
+        ...flock,
+        machines: () =>
+          Arr.map(flock.machines(), (one) => ({
+            ...one,
+            door: {
+              ...one.door,
+              control: (payload: Parameters<ChatDoor["control"]>[0]) =>
+                Effect.gen(function* () {
+                  heard.push((yield* RpcClient.CurrentHeaders)[VOICE_HEADER] ?? "none");
+                  return yield* one.door.control(payload);
+                }),
+              writeFile: (payload: Parameters<ChatDoor["writeFile"]>[0]) =>
+                Effect.gen(function* () {
+                  heard.push((yield* RpcClient.CurrentHeaders)[VOICE_HEADER] ?? "none");
+                  return yield* one.door.writeFile(payload);
+                }),
+            },
+          })),
+      });
+      const asked: Array<Asked> = [];
+      const payments = hearing({
+        ...projectFlock(asked),
+        conversation: "flock@mk-pc/i-vm-mk:betalinger-æøå",
+        said: () => `hold the refunds, æøå 🐑 ${Str.repeat(20_000)("x")}`,
+      });
+      const flock = hearing(flockOf(asked));
+      yield* callFlockTool(payments, "collie_hold", { run: "vm-mk:r-2" });
+      yield* callFlockTool(flock, "collie_hold", { run: "vm-mk:r-2" });
+      yield* callFileTool(payments, "collie_write", { file_path: "vm-mk:/tmp/a", content: "a" });
+
+      expect(Arr.every(heard, (header) => /^[\w-]{1,1024}$/.test(header))).toBe(true);
+      expect(Arr.map(heard, (header) => Option.getOrUndefined(conversationIn(header)))).toEqual([
+        "flock@mk-pc/i-vm-mk:betalinger-æøå",
+        "flock@mk-pc",
+        "flock@mk-pc/i-vm-mk:betalinger-æøå",
+      ]);
+    }).pipe(Effect.provide(platformLayer), Effect.orDie),
+  ));
+
+test("a Project chat's turn carries the handover its own Machine keeps, and the Manager's commitments are kept there", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = { ...projectFlock(asked), said: () => "where are the refunds?" };
+      const focus = (yield* projectFocus(flock)) ?? "";
+      expect(focus).toContain("collie_handover answered by vm-mk");
+      expect(focus).toContain("commitment_close");
+      expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([
+        {
+          machine: "vm-mk",
+          op: "read",
+          payload: {
+            tool: "collie_handover",
+            input: { project: "payments", about: "where are the refunds?", limit: 8 },
+          },
+        },
+      ]);
+
+      asked.length = 0;
+      yield* callFlockTool(flock, "collie_do", {
+        actions: [{ kind: "commitment_open", project: "payments", text: "Report the refund fix" }],
+      });
+      yield* callFlockTool(flock, "collie_handover", {});
+      const done = Arr.filter(asked, (one) => one.op !== "declare");
+      expect(Arr.map(done, (one) => [one.machine, one.op])).toEqual([
+        ["vm-mk", "act"],
+        ["vm-mk", "read"],
+      ]);
+      expect(done[1]?.payload).toEqual({
+        tool: "collie_handover",
+        input: { project: "payments" },
+      });
+
+      asked.length = 0;
+      const other = yield* callFlockTool(flockOf(asked), "collie_do", {
+        actions: [{ kind: "commitment_open", project: "payments", text: "Report the refund fix" }],
+      });
+      expect(other).toContain("<machine>:<project>");
+      expect(asked).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
   ));

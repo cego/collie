@@ -84,6 +84,7 @@ export const serveMcp = Effect.fn("Mcp.serve")(
       name: "collie",
       version: manifest.version,
       protocols: [McpProtocol.v2025_11_25],
+      onStdinEnd: "interrupt",
     }),
   ),
   Effect.provideService(Logger.LogToStderr, true),

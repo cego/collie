@@ -36,6 +36,7 @@ export interface DriverContext {
   readonly ask: (toolUseID: string, signal: AbortSignal) => Promise<Answers | null>;
   readonly noticed: () => string | undefined;
   readonly placement: () => Placement | undefined;
+  readonly focus: () => string | undefined;
 }
 
 export const TurnCost = Schema.Struct({

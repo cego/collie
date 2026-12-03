@@ -968,7 +968,7 @@ fn facts_list_each_offer_with_its_owner_and_refusal_even_while_details_are_loadi
 }
 
 #[test]
-fn a_card_opens_its_runs_record_on_its_first_tab_never_its_terminal_streaming_until_back() {
+fn a_card_opens_its_tasks_overview_first_never_its_terminal_streaming_until_back() {
     let harness = Harness::<App>::new();
     let mut runtime = opened(&harness);
     // Build box's board is a saved one, so its card opens by name, not by a double press.
@@ -993,7 +993,10 @@ fn a_card_opens_its_runs_record_on_its_first_tab_never_its_terminal_streaming_un
         .filter(|k| k.starts_with("tab-"))
         .cloned()
         .collect();
-    assert_eq!(tabs, ["tab-log", "tab-terminal", "tab-facts"]);
+    assert_eq!(
+        tabs,
+        ["tab-overview", "tab-log", "tab-terminal", "tab-facts"]
+    );
 
     harness.fake.push("runDetail", Ok(with_diff()));
     settle(&mut runtime, &harness, 1000.0);
@@ -1004,6 +1007,7 @@ fn a_card_opens_its_runs_record_on_its_first_tab_never_its_terminal_streaming_un
     assert_eq!(
         tabs,
         [
+            "tab-overview",
             "tab-summary",
             "tab-diff",
             "tab-evidence",
@@ -1013,7 +1017,7 @@ fn a_card_opens_its_runs_record_on_its_first_tab_never_its_terminal_streaming_un
             "tab-facts"
         ]
     );
-    let states = named(&runtime, "tab-summary")["states"].clone();
+    let states = named(&runtime, "tab-overview")["states"].clone();
     assert!(
         states
             .as_array()

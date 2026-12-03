@@ -150,7 +150,7 @@ test("a finished Run shows pushed branch movement without rewriting its failed r
         const head = Str.trim((yield* exec(["git", "rev-parse", "HEAD"], { cwd })).stdout);
         yield* stopHost(world.state);
         yield* connect(world.state).pipe(Effect.orDie);
-        // WARNING: a host just started shows the card it was left; its git sync's first round reads the push.
+        // WARNING: a host just started shows the row it was left, which may predate the push; its git sync's first round reads the push.
         const data = yield* until(
           () =>
             collie(world, ["board"]).pipe(
@@ -168,7 +168,7 @@ test("a finished Run shows pushed branch movement without rewriting its failed r
               ),
               Effect.orDie,
             ),
-          (data) => data.tasks[0]?.drift != null,
+          (data) => Str.includes(head)(data.tasks[0]?.drift ?? ""),
         );
         expect(data.tasks[0]?.state).toBe("failed");
         expect(data.tasks[0]?.drift).toContain(`1 commit past ${ended}`);

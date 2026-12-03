@@ -161,7 +161,7 @@ import { runLog } from "./agent-end";
 import { hostLogger, rotateInPlace } from "./host-log";
 import { handoffsDir, handoffsIn } from "./handoffs";
 import { Catalogue, discover, searchPath } from "./discovery";
-import { readTaskContext } from "./task-record";
+import { readTaskContext, readTaskRuns } from "./task-record";
 import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
 import { DefinitionRefused, sharedDefinitions, takeDefinitions } from "./shared-definitions";
@@ -251,6 +251,8 @@ import {
   SteerOutcome,
   Attachments,
   projectViews,
+  conversationIn,
+  VOICE_HEADER,
 } from "./board-model";
 import type {
   RunRevision,
@@ -927,8 +929,49 @@ const serialization = RpcSerialization.layerNdjson;
 // WARNING: One entry per connection, never removed: prune on disconnect if hosts live for months.
 type Declared = Map<
   number,
-  { readonly frontDoor: FrontDoor; readonly from?: Where | undefined; readonly voice?: Voice }
+  {
+    readonly frontDoor: FrontDoor;
+    readonly from?: Where | undefined;
+    readonly voice?: Voice;
+    // WARNING: one per conversation declared on the channel, for as long as it is open.
+    readonly voices?: ReadonlyMap<string, Voice>;
+  }
 >;
+
+class Voiced extends Rpc.ServerClient {
+  constructor(
+    id: number,
+    readonly voice: Voice,
+  ) {
+    super(id);
+  }
+}
+
+const voiceIn = (declared: Declared, client: { readonly id: number }) =>
+  client instanceof Voiced ? client.voice : declared.get(client.id)?.voice;
+
+type Served = Parameters<Rpc.ToHandlerFn<Rpc.Any>>[1];
+
+// WARNING: a chat channel's voice is its last declaration; a request naming its own is credited to that.
+const voicing =
+  (declared: Declared) =>
+  <H extends Record<string, (...args: ReadonlyArray<never>) => object>>(handlers: H) =>
+    Rec.map(handlers, (handler) => (payload: never, given: never) => {
+      const options: Served = given;
+      const named = options.headers[VOICE_HEADER];
+      const channel = declared.get(options.client.id);
+      const voice =
+        named === undefined || channel?.frontDoor !== "chat"
+          ? Option.none()
+          : Option.flatMap(conversationIn(named), (conversation) =>
+              Option.fromNullishOr(channel.voices?.get(conversation)),
+            );
+      const served: Served = Option.isNone(voice)
+        ? options
+        : { ...options, client: new Voiced(options.client.id, voice.value) };
+      // WARNING: Served differs from each handler's options only in `rpc`, which it passes on unchanged.
+      return handler(payload, served as never);
+    }) as H;
 
 const stampIn = (declared: Declared, client: { readonly id: number }) => {
   const channel = declared.get(client.id);
@@ -1399,7 +1442,7 @@ const handlers = (
         ) => {
           const { text, removed } = scrub(given);
           const into = attachmentsDir(runDir(dir, runId));
-          const actor = { ...stampIn(declared, client), ...declared.get(client.id)?.voice };
+          const actor = { ...stampIn(declared, client), ...voiceIn(declared, client) };
           const known =
             (attachments ?? []).length === 0
               ? Str.trim(text) === ""
@@ -1477,7 +1520,11 @@ const handlers = (
           );
         },
       });
-    }).pipe(Effect.map(timingFirstValues), Effect.flatMap(healerBound(declared, dir))),
+    }).pipe(
+      Effect.map(voicing(declared)),
+      Effect.map(timingFirstValues),
+      Effect.flatMap(healerBound(declared, dir)),
+    ),
   );
 
 type SteerAsked = {
@@ -1532,6 +1579,9 @@ const ACTED_KINDS = new Set<string>([
   "task_decision",
   "task_challenge",
   "task_resolve",
+  "commitment_open",
+  "commitment_check",
+  "commitment_close",
 ]);
 const ACT_REVISIONS_KEPT = 1024;
 
@@ -2653,7 +2703,7 @@ export const frontDoorHandlers = (
       const doorOf = (client: { readonly id: number }) => stampOf(client).origin;
       const askerOf: (client: { readonly id: number }) => Asker = (client) => ({
         origin: doorOf(client),
-        ...declared.get(client.id)?.voice,
+        ...voiceIn(declared, client),
       });
       const whoOf = (client: { readonly id: number }) => ({
         ...askerOf(client),
@@ -3182,7 +3232,12 @@ export const frontDoorHandlers = (
                 machine: { installation, name: machineName() },
               };
             }
-            const voiced = frontDoor === "chat" ? { voice: voiceOf(voice) } : {};
+            const spoken = voiceOf(voice);
+            const voices = new Map(already?.voices);
+            if (spoken.conversation !== undefined) {
+              voices.set(spoken.conversation, spoken);
+            }
+            const voiced = frontDoor === "chat" ? { voice: spoken, voices } : {};
             if (already !== undefined) {
               declared.set(client.id, { ...already, ...voiced });
               return;
@@ -3457,6 +3512,18 @@ export const frontDoorHandlers = (
           ),
         taskContext: ({ task, revision, before, limit, compare }) =>
           readTaskContext({ task, revision, before, limit, compare }).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        taskRuns: ({ task, before, limit }) =>
+          readTaskRuns({
+            env,
+            installation,
+            evidence: (run) => Effect.map(artefacts.reconcile(run), (read) => read.items),
+            task,
+            before,
+            limit,
+          }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
@@ -5060,7 +5127,11 @@ export const frontDoorHandlers = (
               : detail;
           }),
       });
-    }).pipe(Effect.map(timingFirstValues), Effect.flatMap(healerBound(declared, dir))),
+    }).pipe(
+      Effect.map(voicing(declared)),
+      Effect.map(timingFirstValues),
+      Effect.flatMap(healerBound(declared, dir)),
+    ),
   );
 
 const installationOf = Effect.fn("Host.installationOf")(function* (dir: string) {

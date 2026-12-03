@@ -102,6 +102,15 @@ test("a head-only cursor sees neither comments nor a pipeline ending, only a new
   ).toBe("Changed");
 });
 
+test("a new head is a change only on a forge answer at or after its 5 minutes, however late it is judged", () => {
+  const pushed = reading({ head: H2 });
+  const answeredAt = (read: number) =>
+    judge({ cursor, observed: stood(H2, T0), reading: pushed, now: T0 + 5 * MIN, read }).verdict
+      ._tag;
+  expect(answeredAt(T0 + 5 * MIN - 1)).toBe("NotYet");
+  expect(answeredAt(T0 + 5 * MIN)).toBe("Changed");
+});
+
 test("a new head younger than 5 minutes is not yet, and a change once it has stood 5 minutes", () => {
   const pushed = reading({ head: H2 });
   const first = judge({ cursor, observed: stood(H1, T0), reading: pushed, now: T0 + MIN });

@@ -1084,6 +1084,9 @@ test("a check whose end is refused keeps its record, so it is still found as lef
             stderr: Stream.empty,
             all: Stream.empty,
             exitCode: ps ? Effect.succeed(ChildProcessSpawner.ExitCode(0)) : Effect.never,
+            exitStatus: ps
+              ? Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(0) })
+              : Effect.never,
             isRunning: Effect.succeed(true),
             kill: () => Effect.void,
             stdin: Sink.drain,

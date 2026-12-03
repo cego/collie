@@ -428,13 +428,16 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                                 .color(k.c.text_base),
                         )
                         .child(el().grow(1.0))
-                        .child(
-                            text(format!("{} · {}", question.step, question.run))
+                        .child({
+                            let source = super::answers::source_of(question, machine);
+                            text(source.clone())
+                                .key("question-source")
+                                .label(source)
                                 .font(k.ty.small)
                                 .color(k.c.text_faint)
                                 .truncate()
-                                .shrink(),
-                        ),
+                                .shrink()
+                        }),
                 );
                 body = body.child(form(app, k, installation, machine, question));
                 if view.n > 1 {
@@ -589,7 +592,13 @@ fn scrolled(body: El) -> El {
 
 /// One question as a questionnaire: its options or its words, Submit, the status, and
 /// the steering entry.
-fn form(app: &App, k: &Kit, installation: &str, machine: &str, question: &Question) -> El {
+pub(crate) fn form(
+    app: &App,
+    k: &Kit,
+    installation: &str,
+    machine: &str,
+    question: &Question,
+) -> El {
     let asked = app.questionnaire_of(installation, question);
     let view = asked.view();
     let step = {

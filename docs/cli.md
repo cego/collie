@@ -1078,7 +1078,10 @@ the Run.
 
 A run shows its question a moment before it stops to wait on it. An answer given in that
 moment is recorded at once and handed to the run once it has stopped, so it cannot wake the
-run out of a later park instead.
+run out of a later park instead. Nothing else waits on that hand-over, nor on a merge request
+wake for a run that is still working: another answer, or another run's wake, is never held
+behind it. A hand-over the engine does not take within 30 seconds is logged, and the next
+wake or host start makes it again.
 
 ## Stop and resume
 

@@ -86,6 +86,7 @@ const withPi = <A, E>(
         },
         ask: () => Promise.resolve(null),
         noticed: () => "A Run ended",
+        focus: () => 'This is the chat of the Project "Payments".',
         placement: () => ({ rule: "Here", machines: [] }),
       };
       const endpoint = yield* loopbackTools(context);
@@ -216,6 +217,7 @@ test("Pi's start isolates resources, keeps the token in its environment and send
       expect(details.prompt.message).toContain("note.txt:");
       expect(details.prompt.message).toContain("Here");
       expect(details.prompt.message).toContain("A Run ended");
+      expect(details.prompt.message).toContain("This is the chat of the Project");
       expect(details.prompt.message).not.toContain("cGRm");
     }),
   ));

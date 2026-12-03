@@ -1,11 +1,11 @@
 {
   "comment": "The oldest hc Collie works with: the one it is verified against, each release carries and doctor's fix installs. A newer hc passes and is never downgraded. To bump: set version and every target's sha256 from https://releases.herdr.dev/core/<version>/manifest.json, copy that release's released.openrpc.json, or what its `hc schema` prints where it has none, to hc.openrpc.json, then pass the contract test and `bun run probe:hc`.",
-  "version": "0.1.21",
+  "version": "0.1.23",
   "schema": "hc.openrpc.json",
   "sha256": {
-    "linux-x86_64": "78424755c10a40dde38a0bdb55c20ac19706e9ae05ed68fc2acf1fcff0d941c1",
-    "linux-aarch64": "e844a2bfab48a226097679d076bc83042fe57fccef5387ef802e5b24e78b529a",
-    "macos-x86_64": "e377e1d342cddce0346da5b2f3c281b9701e4731c00024c7c5028265e77a217f",
-    "macos-aarch64": "1ab38dd9270f63a8f794d6d60e8702eb0d1c85a72bda85d735e5eea43f05ffed"
+    "linux-x86_64": "c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d",
+    "linux-aarch64": "7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d",
+    "macos-x86_64": "e0fb56a1ed6209bfff082ad78344e2b5847fbe3122db55df355d5bbb4c2a8e33",
+    "macos-aarch64": "42627cb9328d181b80aaa82f64e4f404fd7df12f9f8c723269d7208d5ea76d09"
   }
 }

@@ -36,6 +36,7 @@ import {
   Predicate,
   PubSub,
   Random,
+  RcMap,
   Schema,
   Semaphore,
   Stream,
@@ -452,9 +453,8 @@ export const sdkModules: () => ReadonlyArray<readonly [string, object]> = () => 
   return served;
 };
 
-// WARNING: must match package.json; engine.test.ts checks it, or author types are about another Effect.
 export const TOOLCHAIN = {
-  effect: "4.1.5",
+  effect: manifest.dependencies.effect,
   typescript: "^7.0.2",
 } as const;
 
@@ -4944,20 +4944,18 @@ export const hostLayer: (options: {
           }
           const ownRemote = Arr.join(Str.split(here.project, "/").slice(1), "/");
           for (const { checkout, canonical, repository, names } of inventory.checkouts) {
-            if (
-              !(
-                pipe(text, Str.includes(checkout)) ||
-                pipe(expanded, Str.includes(canonical)) ||
-                Arr.some(
-                  names,
-                  (name) =>
-                    (name.project !== here.project &&
-                      (pipe(text, Str.includes(name.project)) ||
-                        pipe(text, Str.includes(pipe(name.project, Str.replace("/", ":")))))) ||
-                    (name.path !== ownRemote && pipe(text, Str.includes(name.path))),
-                )
+            if (!(
+              pipe(text, Str.includes(checkout)) ||
+              pipe(expanded, Str.includes(canonical)) ||
+              Arr.some(
+                names,
+                (name) =>
+                  (name.project !== here.project &&
+                    (pipe(text, Str.includes(name.project)) ||
+                      pipe(text, Str.includes(pipe(name.project, Str.replace("/", ":")))))) ||
+                  (name.path !== ownRemote && pipe(text, Str.includes(name.path))),
               )
-            ) {
+            )) {
               continue;
             }
             if (!repository) {
@@ -7378,16 +7376,25 @@ const wokeText = flow(Schema.encodeResult(Schema.fromJsonString(Woke)), Result.g
 // WARNING: a Run may wake before reading its answer; the wake resumes whatever park it reaches next.
 export const answerDecision: (
   registration: Registration,
-  options: { readonly name: string; readonly executionId: string; readonly value: string },
-) => Effect.Effect<void, never, WorkflowEngine.WorkflowEngine> = (registration, options) => {
+  options: DecisionAnswer,
+) => Effect.Effect<void, never, WorkflowEngine.WorkflowEngine> = (registration, options) =>
+  untilStopped(registration, options.executionId).pipe(
+    Effect.andThen(completeDecision(registration, options)),
+  );
+
+interface DecisionAnswer {
+  readonly name: string;
+  readonly executionId: string;
+  readonly value: string;
+}
+
+const completeDecision = (registration: Registration, options: DecisionAnswer) => {
   const decision = DurableDeferred.make(options.name, { success: Schema.String });
   const token = DurableDeferred.tokenFromExecutionId(decision, {
     workflow: registration.workflow,
     executionId: options.executionId,
   });
-  return untilStopped(registration, options.executionId).pipe(
-    Effect.andThen(DurableDeferred.done(decision, { token, exit: Exit.succeed(options.value) })),
-  );
+  return DurableDeferred.done(decision, { token, exit: Exit.succeed(options.value) });
 };
 
 // WARNING: a failure carries its module file, since a missing service shows only when the body asks for it.
@@ -8533,7 +8540,35 @@ const makeRegistry: (
   let known = yield* store.generations;
   // WARNING: staged copies are cleared on start, never restored.
   yield* clearGenerations(dir);
-  const waking = yield* Semaphore.make(1);
+  const wakings = yield* RcMap.make({ lookup: (_run: string) => Semaphore.make(1) });
+  // WARNING: a wake holds only its own Run's permit, so no other Run's answer or wake waits behind it.
+  const wakingOf = <A, E, R>(effect: Effect.Effect<A, E, R>, run: string) =>
+    Effect.scoped(Effect.flatMap(RcMap.get(wakings, run), (one) => one.withPermits(1)(effect)));
+  const handWithin = (run: string, registration: Registration, options: DecisionAnswer) =>
+    completeDecision(registration, options).pipe(
+      Effect.as(true),
+      Effect.timeoutOrElse({
+        duration: HAND_OVER_TIMEOUT,
+        orElse: () =>
+          Effect.logWarning(
+            `${options.name} was not handed to ${run} within ${HAND_OVER_TIMEOUT}; it is recorded, and the next wake or host start hands it`,
+          ).pipe(Effect.as(false)),
+      }),
+    );
+  // WARNING: the wait for a Run to stop holds no permit, since a Run may run for hours before it stops.
+  const handWhenStopped = (run: string, registration: Registration, options: DecisionAnswer) =>
+    untilStopped(registration, options.executionId).pipe(
+      Effect.andThen(
+        wakingOf(
+          Effect.flatMap(engine.poll(registration.workflow, options.executionId), (polled) =>
+            Option.isNone(polled) ? Effect.succeed(null) : handWithin(run, registration, options),
+          ),
+          run,
+        ),
+      ),
+      Effect.repeat({ until: (handed) => handed !== null }),
+      Effect.map((handed) => handed === true),
+    );
   const controlling = yield* Semaphore.make(1);
   const wakingWatches = new Set<string>();
   const forgetWatch = (run: string, name?: string) =>
@@ -8618,9 +8653,20 @@ const makeRegistry: (
             Layer.succeed(Host)(
               Host.of({
                 ...Context.get(hostServices, Host),
-                held: (runId) => boundary(Context.get(hostServices, Host).held(runId), HOLD, runId),
+                held: (runId) =>
+                  boundary(
+                    Context.get(hostServices, Host).held(runId),
+                    HOLD,
+                    runId,
+                    registration.workflow,
+                  ),
                 stopRequested: (runId) =>
-                  boundary(Context.get(hostServices, Host).stopRequested(runId), STOP, runId),
+                  boundary(
+                    Context.get(hostServices, Host).stopRequested(runId),
+                    STOP,
+                    runId,
+                    registration.workflow,
+                  ),
                 report: machineReport,
                 takeOverLanding: landingTakeover,
               }),
@@ -9547,36 +9593,44 @@ const makeRegistry: (
         if (generation === undefined) {
           continue;
         }
-        const rows = yield* store.asked(row.run);
-        const answered = Arr.filter(rows, (one) => one.answer !== null && one.asker === null);
-        if (answered.length === 0) {
-          continue;
-        }
-        const state = pollStatus(
-          yield* engine.poll(generation.registration.workflow, row.execution),
-          generation.entry,
-        );
-        if (state.status !== "suspended") {
-          continue;
-        }
-        const before = entriesOf.get(generation.registration.workflow)?.get(row.run) ?? 0;
-        const old = yield* parkedOf(row.run);
-        yield* clearParked(row.run);
-        for (const one of answered) {
-          yield* answerDecision(generation.registration, {
-            name: rootOf(rows, one.decision),
-            executionId: row.execution,
-            value: one.answer ?? "",
-          });
-        }
-        if (yield* waitForEntry(generation.registration.workflow, row.run, before)) {
+        if (yield* wakingOf(reconcileRun(row, generation), row.run)) {
           woken.push(row.run);
-        } else {
-          yield* restoreParked(row.run, old);
         }
       }
       return woken;
-    }).pipe(waking.withPermits(1));
+    });
+
+  // WARNING: every answer is handed while the Run is seen stopped; waiting for it to stop again after the first wakes it could take hours.
+  const reconcileRun = (row: RunRow, generation: Generation) =>
+    Effect.gen(function* () {
+      const rows = yield* store.asked(row.run);
+      const answered = Arr.filter(rows, (one) => one.answer !== null && one.asker === null);
+      if (answered.length === 0) {
+        return false;
+      }
+      const state = pollStatus(
+        yield* engine.poll(generation.registration.workflow, row.execution),
+        generation.entry,
+      );
+      if (state.status !== "suspended") {
+        return false;
+      }
+      const before = entriesOf.get(generation.registration.workflow)?.get(row.run) ?? 0;
+      const old = yield* parkedOf(row.run);
+      yield* clearParked(row.run);
+      for (const one of answered) {
+        yield* handWithin(row.run, generation.registration, {
+          name: rootOf(rows, one.decision),
+          executionId: row.execution,
+          value: one.answer ?? "",
+        });
+      }
+      if (yield* waitForEntry(generation.registration.workflow, row.run, before)) {
+        return true;
+      }
+      yield* restoreParked(row.run, old);
+      return false;
+    });
 
   const entryOf = (name: string) =>
     Option.getOrUndefined(Arr.findFirst(known, (route) => route.name === name))?.entry ?? "";
@@ -9841,6 +9895,7 @@ const makeRegistry: (
       readonly execution: string;
     },
     recoveryPark?: string,
+    since?: number,
   ) {
     const claim =
       recoveryPark === undefined
@@ -9898,9 +9953,13 @@ const makeRegistry: (
       found.generation.entry,
     ).status;
     if (status === "suspended") {
-      disarm(runId);
       const entries = entriesOf.get(workflow);
       const before = entries?.get(runId) ?? 0;
+      // WARNING: a later attempt already took the run up; waking again re-runs it.
+      if (since !== undefined && before > since) {
+        return false;
+      }
+      disarm(runId);
       const old = yield* parkedOf(runId);
       yield* clearParked(runId);
       if (recoveryPark !== undefined) {
@@ -9925,10 +9984,10 @@ const makeRegistry: (
       });
     }
     return recoveryPark !== undefined || status === "suspended";
-  }, waking.withPermits(1));
+  }, wakingOf);
 
   // WARNING: a control read at a boundary is read again after the suspend, or a release landing before it is lost.
-  const armed = new Map<string, object>();
+  const armed = new Map<string, { since: number }>();
   const stopsHeard = new Map<string, number>();
   // WARNING: a Run woken by anyone has been woken for every boundary it was armed at.
   const disarm = (runId: string) => {
@@ -9938,7 +9997,12 @@ const makeRegistry: (
       }
     }
   };
-  const boundary = (read: Effect.Effect<boolean>, control: string, runId: string) =>
+  const boundary = (
+    read: Effect.Effect<boolean>,
+    control: string,
+    runId: string,
+    entered: HostWorkflow,
+  ) =>
     Effect.tap(read, (on) => {
       if (on && control === STOP) {
         stopsHeard.set(runId, (stopsHeard.get(runId) ?? 0) + 1);
@@ -9946,11 +10010,16 @@ const makeRegistry: (
       const key = `${control}\u0000${runId}`;
       if (!on) {
         armed.delete(key);
-      }
-      if (!on || armed.has(key)) {
         return Effect.void;
       }
-      const token = {};
+      // WARNING: the watch wakes only the newest attempt that read the control, not one a later wake already re-entered.
+      const since = entriesOf.get(entered)?.get(runId) ?? 0;
+      const watching = armed.get(key);
+      if (watching !== undefined) {
+        watching.since = since;
+        return Effect.void;
+      }
+      const token = { since };
       armed.set(key, token);
       const current = () => armed.get(key) === token;
       return Effect.gen(function* () {
@@ -9968,7 +10037,7 @@ const makeRegistry: (
         }
         armed.delete(key);
         if (!(yield* controlsOf(runId)).includes(control)) {
-          yield* wake(runId, found);
+          yield* wake(runId, found, undefined, token.since);
         }
       }).pipe(
         Effect.ignore,
@@ -11752,18 +11821,15 @@ const makeRegistry: (
         const { registration } = found.success.generation;
         const executionId = found.success.execution;
         const deferred = rootOf(yield* store.asked(options.runId), name);
-        yield* untilStopped(registration, executionId).pipe(
-          Effect.andThen(
-            answerDecision(registration, { name: deferred, executionId, value }).pipe(
-              waking.withPermits(1),
-            ),
-          ),
-          Effect.forkIn(hostScope),
-        );
+        yield* handWhenStopped(options.runId, registration, {
+          name: deferred,
+          executionId,
+          value,
+        }).pipe(Effect.forkIn(hostScope));
       }
 
       return { runId: options.runId, decision: name, value, fresh: settled._tag === "accepted" };
-    }, waking.withPermits(1)),
+    }),
 
     wake: Effect.fn("Engine.Registry.wake")(function* (run: string, name: string, woke: Woke) {
       // WARNING: a row kept by a Stop, or a round's own watch, is a wake nothing is waiting on.
@@ -11795,13 +11861,12 @@ const makeRegistry: (
       }
       wakingWatches.add(run);
       const { generation, execution } = found.value;
-      yield* answerDecision(generation.registration, {
+      yield* handWhenStopped(run, generation.registration, {
         name,
         executionId: execution,
         value: wokeText(woke),
       }).pipe(
-        Effect.andThen(forgetWatch(run, name)),
-        waking.withPermits(1),
+        Effect.flatMap((handed) => (handed ? forgetWatch(run, name) : Effect.void)),
         Effect.ensuring(Effect.sync(() => wakingWatches.delete(run))),
         Effect.forkIn(hostScope),
       );

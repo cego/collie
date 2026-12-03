@@ -12,6 +12,7 @@ import {
   Semaphore,
   Stream,
 } from "effect";
+import type { Path } from "effect";
 import type { TaskView, MrState, Reopened } from "./board-model";
 import { readyRuns } from "./board";
 import { CHAT_TERMINAL, startChat } from "./chat";
@@ -338,6 +339,19 @@ export const mergeWatch = <E, R>(opts: {
     // WARNING: a held or stopped Run keeps its row, and asks for nothing, until it is resumed.
     const asking = yield* opts.asking;
     const rows = Arr.filter(yield* opts.watches.outstanding, (row) => asking.has(row.run));
+    const judged = new Set<WatchRow>();
+    const byMr = Arr.groupBy(rows, (row) => row.mr);
+    const settle = (only: ReadonlyArray<WatchRow>, panels: MrPanels) =>
+      Effect.gen(function* () {
+        yield* settleWatches({
+          panels,
+          now: yield* Clock.currentTimeMillis,
+          rows: only,
+          watches: opts.watches,
+          event,
+        });
+      });
+    const context = yield* Effect.context<R | FileSystem.FileSystem | Path.Path>();
     yield* settleMerges({
       stateDir: opts.env.stateDir,
       cwd: opts.env.cwd,
@@ -355,16 +369,25 @@ export const mergeWatch = <E, R>(opts: {
       demand: demanding(rows),
       event,
       nudged: opts.nudged,
+      judged: (id, answer) => {
+        const read = byMr[id] ?? [];
+        for (const row of read) {
+          judged.add(row);
+        }
+        // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
+        const still = Effect.filter(read, (row) => opts.watches.still(row.run, row.name));
+        return Effect.flatMap(still, (rows) => settle(rows, new Map([[id, answer]]))).pipe(
+          Effect.catchCause((cause) => Effect.logWarning("could not judge a Watch", cause)),
+          Effect.provideContext(context),
+        );
+      },
     });
-    // WARNING: a Stop or Hold that landed while the forge was read beats the answer it gave.
     const still = yield* opts.asking;
-    yield* settleWatches({
-      panels: opts.panels,
-      now: yield* Clock.currentTimeMillis,
-      rows: Arr.filter(rows, (row) => still.has(row.run)),
-      watches: opts.watches,
-      event,
-    });
+    // WARNING: a Watch wakes only on a read of its merge request; the round's end only redelivers.
+    yield* settle(
+      Arr.filter(rows, (row) => !judged.has(row) && row.woke !== null && still.has(row.run)),
+      opts.panels,
+    );
     yield* startRequested({
       env: opts.env,
       gitlabHost,

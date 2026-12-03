@@ -652,8 +652,9 @@ from one instruction before any Run exists), and **Finished**. A decision beats 
 split by whether the work **landed**. The order is the board model's own, and `collie board`,
 chat's `collie_herd` and Desktop list the sections the same way.
 
-A **Queued** card is a Task with no Run yet: its name opens the instruction exactly as it
-was given, with the Workflows its **Checkout** can start — `projects-root`
+A **Queued** card is a Task with no Run yet: its name opens the Task's **Overview**, whose
+goal is the instruction exactly as it was given, and **Start a Run…** offers the Workflows
+its **Checkout** can start — `projects-root`
 unless you name a path or a repository under the Projects root, and the list is read
 for whichever checkout you name. A Workflow that asks for
 Inputs has a field for each one, the instruction filling its goal, and **Start in Task**
@@ -1185,7 +1186,8 @@ The sidebar lists the **Projects** one Machine made, below the pages and above S
 which stays at the foot however long the list runs. Choose one and the board shows only its
 Tasks, and the sidebar keeps that Project's place, its Following and its chat as you left
 them; **Board** is one press away and comes back to the whole Flock, and choosing the
-Project again returns to what you had there.
+Project again returns to what you had there. Choosing a Project or **Board** closes the record
+that was open and gives its terminal back; its Run carries on.
 A Project's toolbar carries the controls for that Project, beside the Following switch:
 **New Project** names one on this computer, **Star** moves it to the top of the list without
 changing what is filed into it, and **Archive** puts it away. An archived Project is listed
@@ -1227,7 +1229,7 @@ record: what is done there goes to that Machine's host, never to another. A card
 merge request on one Machine, and every card from a host older than the list, is drawn as
 before.
 
-The record opens on **Flow**, with one row per Run, oldest first, then Release. A row
+A record's **Flow** has one row per Run, oldest first, then Release. A row
 wraps its Steps to the record's width under a line naming the Run, its Machine and who
 started it; a long Step name is shortened, and its hover and spoken name give it whole.
 Selecting a Step turns the map into a rail: each Run on one line, its Steps
@@ -1452,7 +1454,9 @@ Every Decision and action a card has is on Desktop's cards, and goes to the Mach
 the card is on. A question card shows the first two lines of the question and one button,
 **Answer…**, or **Answer 3 questions…** where the Task's Runs have three open. It opens a
 dialog that takes you through them one at a time: "Question 1 of 3" with the Workflow and
-Run that asks, the whole question in a body that scrolls, then its solutions in the order
+Run that asks, the Machine it runs on and the agent that asked, where an agent did. Two Runs
+asking a question of the same name are two entries, and each answer goes to its own Run.
+It shows the whole question in a body that scrolls, then its solutions in the order
 the host gives them, the recommended one marked **Recommended** and each with what it leads
 to, and **Hold the Run** where the host offers it. Nothing is picked for you: the arrow
 keys, Home and End move the choice, Space or a click picks, and **Submit answer** or
@@ -1462,7 +1466,8 @@ question aside; Enter in that field sends nothing, its button or Ctrl/Cmd+Enter 
 line under the solutions says `Sending…`, then `Answered: <title>`, `Run held · question
 still open`, or the host's reason for refusing, with your pick still shown and nothing sent
 again; trying again after a lost connection sends the same request, which the host takes
-once. Back and Next move between them without answering. A question that arrives while it
+once. Back and Next move between them without answering. The Task's **Overview** shows the
+same questions at once, each under its source line, and answers them the same way. A question that arrives while it
 is open joins it, and one answered elsewhere stays, marked "No longer open". Esc closes it
 at any time and keeps your pick and your words. The record's Flow shows its open question
 the same way. A proposal is read in a record whose Confirm stays off until all of it has been on
@@ -1500,7 +1505,9 @@ ends says why, including its program's exit code where core supplied one.
 Where a Task has several live agents, the switcher lists them by role and status.
 Picking another releases the shown terminal and attaches to the chosen agent. The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
-chosen agent again, so a recovered agent's new terminal is found. Until it connects,
+agent the tab showed again, so a recovered agent's new terminal is found, and never moves
+to another agent at work: only picking one does. An agent whose pane ended stays in the
+switcher, marked ended, and the tab names it: "The pane of <agent> disconnected". Until it connects,
 input waits and resizes do not reach the previous terminal.
 
 **No pane** means the host found no live core terminal for that agent. Pick another
@@ -2021,7 +2028,7 @@ room for a 120-column log line; and Diff and Terminal across the full width. The
 header, the record's banner and its tabs sit in the reading column on every tab, so they do
 not move as you switch, and a narrower window shrinks each column inside the page's margin
 rather than scrolling sideways. The record's back button
-returns to the board, which was never taken down: it comes back scrolled where you left it,
+returns to the record of the Task it was opened from, if any, and then to the board, which was never taken down: it comes back scrolled where you left it,
 its sections open or closed as they were, and the card still selected.
 
 A record outlives its Machine's connection. Desktop renews all three channels when any bridge
@@ -2068,8 +2075,23 @@ and while focus is elsewhere in the window, such as the Flock chat.
 
 Until its details arrive, a record shows a row of placeholder tabs and a placeholder body;
 a Run whose details are not on its Machine says so, and a Machine out of reach shows its
-banner. A record opens on **Flow** where the host supplies one, unless the board asked
-for a tab or a jump chose one. **Summary** gives the
+banner. A card's record opens on its Task's **Overview**, unless the board asked for a tab
+or a jump chose one; a record opened another way opens on **Flow** where the host supplies
+one. **Overview** gives the goal and **Done when** from the Task's current spec, or the
+instruction the Task was queued with; how the Task stands now; each open decision with the
+Workflow, Run, Machine and agent it comes from, answered in place as the question dialog
+answers it; the agents it can reach, each opening its own pane on **Terminal**; its Runs,
+newest first, each with its Workflow, state and Machine, older ones a press away; its
+**Evidence**, every artefact its Runs hold, each named with its kind, revision, Run and
+Machine and opening on that Run's **Artefacts** with it chosen; and its Activity, each entry
+linking the Run it came from. When a Run's evidence or the Task's Runs cannot be read, its
+**Retry** reads that source again and nothing else. **Back** returns to the record before,
+with the tab, the artefact and the control you left it from. An answer goes to the Run and
+decision it was given on, and one another actor gave first stays on its question saying
+what was settled while the others stay answerable. Above the title, the Task's Project and
+the Task name the record: the Project opens its board, the Task returns to the Overview.
+Where the Task has several Runs, the header has a selector for them; a Run opened there, from
+the Overview or from Activity keeps the Task. **Summary** gives the
 Run's status; why it needs attention, in the board's words, unless nothing needs it; its
 outcome — what kind it is, what it still has to prove, what is in its way, what to do next
 and what it delivered; and the Inputs it was given, each with whether it was given or inferred. A section

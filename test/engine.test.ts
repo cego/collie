@@ -13,6 +13,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import * as Workflow from "effect/workflow/Workflow";
 import * as DurableDeferred from "effect/workflow/DurableDeferred";
+import effectPackage from "effect/package.json";
 import { answerDecision, engineLayer, loadEntry, TOOLCHAIN } from "../src/engine";
 import { EngineTouches } from "../src/engine-touches";
 import type { HostCodec, HostPayload, HostWorkflow } from "../src/sdk";
@@ -460,20 +461,9 @@ test("a module on Effect's earlier workflow path runs on the host's own objects,
     }).pipe(Effect.scoped),
   ));
 
-const Manifest = Schema.fromJsonString(
-  Schema.Struct({ dependencies: Schema.Struct({ effect: Schema.String }) }),
-);
-
-test("the Effect an author's declarations come from is the one the host runs", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const manifest = yield* Schema.decodeEffect(Manifest)(
-        yield* fs.readFileString(`${root}package.json`),
-      );
-      expect(manifest.dependencies.effect).toBe(TOOLCHAIN.effect);
-    }),
-  ));
+test("the Effect an author's declarations come from is the one the host runs", () => {
+  expect(TOOLCHAIN.effect).toBe(effectPackage.version);
+});
 
 test("a Run's execution id is the one Effect 4.0.1 derived, so a recorded Run is found again", () =>
   runEffect(

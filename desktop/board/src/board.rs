@@ -13,6 +13,8 @@ pub mod questionnaire;
 pub mod view;
 
 use collie_desktop_protocol::generated::{About, LostState};
+pub use dialogs::dialog;
+pub(crate) use dialogs::form as question_form;
 pub use model::{Flock, Placed, Shown};
 pub use view::{view, view_in};
 
@@ -392,11 +394,23 @@ impl App {
         self.board.told = notices;
         self.settle_dialog();
         self.settle_check();
-        // A record closes when its card leaves the Flock.
+        // A record closes when its card leaves the Flock, except a Task's whose Machine is still
+        // listed: an archived Task's host still holds its records.
         if let (Some(_), Some(key)) = (&self.open_run, self.board.opened.clone())
             && self.placed_by(&key).is_none()
         {
-            self.gesture(Gesture::Close);
+            let kept = self.record.open.as_ref().is_some_and(|record| {
+                record.task.is_some()
+                    && self
+                        .machines
+                        .iter()
+                        .any(|m| m.machine.installation == record.installation)
+            });
+            if kept {
+                self.board.opened = None;
+            } else {
+                self.gesture(Gesture::Close);
+            }
         }
     }
 
@@ -611,20 +625,21 @@ impl App {
                 self.back();
             }
             Some(key) => {
-                let Some((installation, run, machine)) = self.placed_by(&key).map(|p| {
+                let Some((installation, run, machine, task)) = self.placed_by(&key).map(|p| {
                     (
                         p.installation.to_string(),
                         p.task.run.clone(),
                         p.machine.clone(),
+                        p.task.id.clone(),
                     )
                 }) else {
                     return;
                 };
-                if seen {
+                if seen && !run.is_empty() {
                     self.act(&installation, json!({"_tag": "Seen", "runId": run}), None);
                 }
                 self.board.opened = Some(key);
-                self.open_placed(installation, run, machine);
+                self.open_placed(installation, run, machine, task);
             }
         }
     }
@@ -1043,7 +1058,7 @@ impl App {
             card.task.unseen == Some(true),
         );
         match action {
-            CardAction::OpenTask => self.open_queued(key),
+            CardAction::OpenTask => self.open_card(key),
             CardAction::GoToTab => {
                 if as_of.is_none() {
                     self.open_card_at_pane(key);
@@ -1618,6 +1633,7 @@ impl App {
 
     /// The sitting sees the board and the answers as they now stand.
     fn sitting_sees(&mut self) {
+        self.overview_sees();
         let Some(Dialog::Questions {
             card, installation, ..
         }) = &self.board.dialog
