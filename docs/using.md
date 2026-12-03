@@ -1502,7 +1502,9 @@ ends says why, including its program's exit code where core supplied one.
 Where a Task has several live agents, the switcher lists them by role and status.
 Picking another releases the shown terminal and attaches to the chosen agent. The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
-chosen agent again, so a recovered agent's new terminal is found. Until it connects,
+agent the tab showed again, so a recovered agent's new terminal is found, and never moves
+to another agent at work: only picking one does. An agent whose pane ended stays in the
+switcher, marked ended, and the tab names it: "The pane of <agent> disconnected". Until it connects,
 input waits and resizes do not reach the previous terminal.
 
 **No pane** means the host found no live core terminal for that agent. Pick another
