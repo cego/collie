@@ -135,6 +135,12 @@ export const ProposeInput = Schema.Struct({
   interpretation: Schema.String,
   actions: Schema.Array(ActionSchema),
   request_id: Schema.optionalKey(Schema.String),
+  escalate: Schema.optionalKey(
+    Schema.String.annotate({
+      description:
+        "The Task a hard-to-reverse destructive choice is about. Its actions are not carried out: they wait under Needs you and run once when the operator confirms them",
+    }),
+  ),
 });
 
 const SettleSchema = Schema.Union([
@@ -536,7 +542,11 @@ export const CollieTools = Toolkit.make(
       "Reuse request_id when retrying the same request. Use reads for questions, not this. " +
       "Name every Run by the id `collie_herd` lists — a Run that does not exist is refused " +
       "rather than guessed at, and if you are not sure which the human meant, ask them " +
-      "instead of proposing. `interpretation` is what you understood, in their words.",
+      "instead of proposing. `interpretation` is what you understood, in their words. " +
+      "With `escalate` naming a Task, nothing is carried out: a destructive choice with no " +
+      "recoverable backup waits for the operator's confirm, bound to its actions and each " +
+      "named Run's tree. Escalate only that; settle a reversible choice yourself with " +
+      "`task_decision`.",
     parameters: ProposeInput,
   }),
 );

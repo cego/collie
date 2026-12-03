@@ -283,6 +283,14 @@ an agent's.
 **Proposal** — A durable, hash-bound set of actions. Explicit requests execute through
 this record immediately. Unsolicited background suggestions remain pending.
 
+**Escalation** — A Proposal that names the Task it is about and waits for the operator:
+a hard-to-reverse destructive choice with no recoverable backup, which the Manager or an
+agent proposes with `collie_propose`'s `escalate`. It binds its actions and each named
+Run's tree as it stood, so a yes after the tree moved applies nothing. It never expires,
+puts its Task in **Needs you** once, and only a human's yes confirms it: the operator, or
+chat carrying their words. Its answer is posted on the Task as a decision. A reversible
+choice is never one: it is settled with `task_decision`.
+
 **Actor** — Who asked for an operation: the front door its channel declared (`board`,
 `desktop`, `cli-tty`, `cli`, `chat`, `agent`, …) and the request id. The host records it in the Run's audit
 trail with every start, answer, hold, stop, resume, offer invoked, grant, steer,
@@ -305,7 +313,8 @@ terminal or on the board, or chat through `collie_do` — and who did is recorde
 is derived by the front door, never claimed by a caller; native chat's bridge is `chat`,
 stamped by the entrypoint that serves Collie tools, because it runs inside a harness's pane
 and the CLI would otherwise read its terminal as a person. Attribution is audit, never a
-gate. No action kind confirms anything, so a Proposal can never contain its own.
+gate, except for an **Escalation**, which no agent can approve for the operator. No action
+kind confirms anything, so a Proposal can never contain its own.
 
 **Delivery** — One message to one live agent incarnation, with states `queued` (a boundary
 delivery an older Collie held for the agent's next prompt), `reserved`, `deferred` (core answered that the
@@ -483,7 +492,8 @@ host reports, the live agents and what each Run left in its directory, so the Ho
 to no Task is a TaskView of its own.
 
 **Decision** — What a Task is waiting on a human for, and one of the two things that put
-it in **Needs you**: a **question** a Run asked, or a **Proposal** Collie made. A question
+it in **Needs you**: a **question** a Run asked, or a **Proposal** Collie made (an
+**Escalation** among them, which waits on a queued Task too). A question
 is the Workflow's, asked with `ask`, or one a Run's agent asked with its harness's own
 question tool, which Collie puts on the Run and whose answer it delivers to that agent. A
 Codex agent's is read from the App Server Collie runs it through. A pi agent's harness has

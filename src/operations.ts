@@ -56,6 +56,8 @@ import type { TaskChoice, TaskRecord } from "./task";
 import { freshTaskLabel } from "./tasknames";
 import type { StartAbout } from "./tasknames";
 import { readIntent } from "./intent";
+import { readTask } from "./task";
+import { fingerprint } from "./verify";
 import type { Authority } from "./intent";
 import {
   appendLine,
@@ -708,6 +710,7 @@ export const request = Effect.fn("operations.request")(function* (
     readonly actions: ReadonlyArray<Action>;
     // WARNING: stamped by the entrypoint, never read out of the request.
     readonly actor: Actor;
+    readonly escalate?: string | undefined;
   },
 ) {
   if (options.actions.length === 0) {
@@ -765,11 +768,37 @@ export const request = Effect.fn("operations.request")(function* (
     intentVersions: Rec.fromEntries(Arr.map([...intents], ([id, at]) => [id, at.version] as const)),
     by: actorName(options.actor),
   };
-  const recorded = yield* recordProposal(
-    file,
-    Struct.keys(addressed).length === 0 ? proposal : { ...proposal, incarnations: addressed },
+  const bound =
+    Struct.keys(addressed).length === 0 ? proposal : { ...proposal, incarnations: addressed };
+  const task = options.escalate;
+  if (task === undefined) {
+    const recorded = yield* recordProposal(file, bound);
+    return yield* carryOutProposal(env, recorded.id, recorded.content_hash, options.actor, true);
+  }
+  if ((yield* readTask(task)) === null) {
+    return err("invalid_input", `No Task "${task}" here to escalate about; nothing was recorded.`, {
+      task,
+    });
+  }
+  const revisions: Record<string, string> = {};
+  for (const [id, run] of runs) {
+    const tree = yield* Effect.option(fingerprint(run.cwd));
+    if (Option.isSome(tree)) {
+      revisions[id] = revisionOf(tree.value);
+    }
+  }
+  const escalated = yield* recordProposal(file, { ...bound, escalation: { task, revisions } });
+  return ok(
+    { proposal: { id: escalated.id, hash: escalated.content_hash, task } },
+    Arr.join(
+      [
+        `Waiting for the operator's yes on Task ${task}; nothing was done. It counts under Needs you until they answer.`,
+        ...Arr.map(escalated.actions, (action) => `  ? ${describeAction(action)}`),
+        `collie confirm ${escalated.id} --hash ${escalated.content_hash}`,
+      ],
+      "\n",
+    ),
   );
-  return yield* carryOutProposal(env, recorded.id, recorded.content_hash, options.actor, true);
 });
 
 const incarnationsFor = Effect.fn("operations.incarnationsFor")(function* (

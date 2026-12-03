@@ -440,6 +440,9 @@ const proposalsOf = (tasks: ReadonlyArray<TaskView>) =>
 
 const tasksOf = (tasks: ReadonlyArray<TaskView>) => new Set(Arr.map(tasks, ({ id }) => id));
 
+// WARNING: anything naming a Task goes to the Machine whose board has it, so its posts and Needs you are counted there.
+const placeTask = (named: string, known: Boards) => place(named, owning(known, tasksOf), "Task");
+
 const owning = (known: Boards, ids: (tasks: ReadonlyArray<TaskView>) => ReadonlySet<string>) =>
   Arr.map(known, ({ machine, board, unread }) => ({
     machine,
@@ -704,6 +707,10 @@ export const projectContext = (project: {
   "Take in each follow-up its handover shows as new with commitment_check naming its post, once. " +
   "Answer a Task agent's consult with task_post on its Task, about the consult and the earlier decision it rests on, its Run as evidence, " +
   "and the trade-off in composability, flexibility, testability, performance and usability. " +
+  "Settle a reversible technical choice yourself and record it with task_decision on its Task; never ask the operator for one. " +
+  "A hard-to-reverse destructive choice with no recoverable backup is the operator's: collie_propose it with escalate naming its Task. " +
+  "It waits under Needs you, runs once on their yes, and its result is posted on that Task. " +
+  "Confirm an escalation only when the human said yes to it in this conversation. " +
   `Its open commitments, by relevance to this turn:\n${project.handover}`;
 
 const onRun = Effect.fn("FlockTools.onRun")(function* (
@@ -1186,7 +1193,7 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
     about.field === "run"
       ? place(about.name, yield* runOwners(known, about.name), "Run")
       : about.field === "task"
-        ? place(about.name, owning(known, tasksOf), "Task")
+        ? placeTask(about.name, known)
         : place(
             about.name,
             owning(known, () => new Set()),
@@ -1441,13 +1448,14 @@ const ProposeLoose = Schema.Struct({
   interpretation: Schema.String,
   actions: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
   request_id: Schema.optionalKey(Schema.String),
+  escalate: Schema.optionalKey(Schema.String),
 });
 
 const propose = Effect.fn("FlockTools.propose")(
   function* (flock: FlockChat, input: JsonObject) {
-    const { interpretation, actions, request_id } = yield* Schema.decodeUnknownEffect(ProposeLoose)(
-      input,
-    ).pipe(Effect.orDie);
+    const { interpretation, actions, request_id, escalate } = yield* Schema.decodeUnknownEffect(
+      ProposeLoose,
+    )(input).pipe(Effect.orDie);
     const known = yield* boards(flock);
     const placed: Array<Localized> = [];
     for (const action of actions) {
@@ -1457,8 +1465,15 @@ const propose = Effect.fn("FlockTools.propose")(
       }
       placed.push(one.success);
     }
+    const about = escalate === undefined ? null : placeTask(escalate, known);
+    if (about !== null && Result.isFailure(about)) {
+      return about.failure;
+    }
     const named = [
-      ...new Set(Arr.flatMap(placed, ({ machine }) => (machine === null ? [] : [machine]))),
+      ...new Set([
+        ...Arr.flatMap(placed, ({ machine }) => (machine === null ? [] : [machine])),
+        ...(about === null ? [] : [about.success.machine]),
+      ]),
     ];
     const [machine, ...others] = named.length === 0 ? flock.machines() : named;
     if (machine === undefined || others.length > 0) {
@@ -1475,7 +1490,11 @@ const propose = Effect.fn("FlockTools.propose")(
       withFiles(flock, reached, action),
     );
     const done = yield* sentOn(flock, machine, request, "propose", "", input, (reached) =>
-      reached.door.propose({ herd: null, interpretation, actions: carrying, request }),
+      reached.door.propose(
+        about === null
+          ? { herd: null, interpretation, actions: carrying, request }
+          : { herd: null, interpretation, actions: carrying, request, escalate: about.success.id },
+      ),
     ).pipe(Effect.result);
     if (Result.isFailure(done)) {
       return `Request: ${request}\ncollie_propose: ${endedAs(done.failure).state} — ${reasonOf(done.failure)}`;
