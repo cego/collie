@@ -74,7 +74,7 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
 import { RUN_RECORDS, RunRecords, runRecordsLayer } from "./run-records";
 import { controlOf, controlSet, HOLD, untilControlSet } from "./controls";
-import { FINISHED_STEPS, recordFlow, recordFrames } from "./record";
+import { FINISHED_STEPS, recordChanges, recordFlow, recordFrames } from "./record";
 import type { RecordSources } from "./record";
 import { markFirst } from "./record-marks";
 import { doorThread, engineEnd, listDoor } from "./door";
@@ -220,6 +220,7 @@ import type { MrPanels } from "./merges";
 import { mrIdIn, projectHere, shell } from "./mr";
 import { takeUp } from "./take-up";
 import { ForgeHttp, forgeHttpLayer } from "./forge/http";
+import { forgeOf } from "./forge/forge";
 import { fetchRef, followDetail } from "./run-detail";
 import { buildMachineOwn, buildRunDetail } from "./views";
 import {
@@ -775,6 +776,7 @@ const HEALER_READS = new Set([
   "toasts",
   "progress",
   "runFile",
+  "changeDiff",
   "artefacts",
   "artefactSearch",
   "artefactRead",
@@ -5124,6 +5126,24 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
             Effect.provideService(ForgeHttp, forgeHttp),
           ),
+        changeDiff: ({ runId, mr, head }) =>
+          Effect.gen(function* () {
+            const changes = record === undefined ? null : yield* recordChanges(record, runId);
+            const ref = readMrRef(mr);
+            const same = (other: string) => {
+              const one = readMrRef(other);
+              return (
+                one !== null && ref !== null && one.project === ref.project && one.iid === ref.iid
+              );
+            };
+            if (changes === null) {
+              return yield* new HostRefused({ reason: `no Run ${runId}` });
+            }
+            if (ref === null || !Arr.some(changes, same)) {
+              return yield* new HostRefused({ reason: `${mr} is not a change of ${runId}` });
+            }
+            return yield* forgeOf(ref).changeDiff(ref, head, env.cwd);
+          }).pipe(Effect.provideContext(bun), Effect.provideService(ForgeHttp, forgeHttp)),
         toasts: () => Stream.fromPubSub(toasted),
         wrote: ({ paths }) => told(paths).pipe(Effect.provideContext(bun)),
         board: () => published.subscribe,

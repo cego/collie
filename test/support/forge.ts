@@ -1454,6 +1454,21 @@ function glabOnMr(model: ForgeModel, mr: FakeMr, rest: string, args: ReadonlyArr
     );
     return returned;
   }
+  if (pipe(rest, Str.startsWith("versions")) && method === "GET") {
+    const version = {
+      id: 1,
+      head_commit_sha: mr.head ?? "",
+      base_commit_sha: mr.base?.at ?? "",
+      start_commit_sha: mr.base?.at ?? "",
+    };
+    const diffs = [{ old_path: "src/a.ts", new_path: "src/a.ts", diff: mr.diff ?? "" }];
+    const returned: Answer = json(
+      rest === "versions/1"
+        ? { ...version, state: "collected", real_size: "1", diffs }
+        : pageOf(rest, [version]),
+    );
+    return returned;
+  }
   if (pipe(rest, Str.startsWith("notes?")) && method === "GET") {
     const returned: Answer = json(pageOf(rest, mr.comments ?? []));
     return returned;

@@ -5,7 +5,15 @@ import * as Arr from "effect/Array";
 import { Clock, Duration, Effect, FileSystem, Option, Path, Result, Schema } from "effect";
 import { CommandLine } from "effect/process";
 import { mrPath, mrWords } from "../board-model";
-import type { ForgeChecks, Mergeability, MrDetails, MrPanel, MrRef } from "../board-model";
+import type {
+  ChangeDiff,
+  ChangeDiffRead,
+  ForgeChecks,
+  Mergeability,
+  MrDetails,
+  MrPanel,
+  MrRef,
+} from "../board-model";
 import { keepCredentialHelper, whatItSaid } from "../mr";
 import type { Runner } from "../mr";
 import { failedTestsIn } from "../own-tests";
@@ -44,7 +52,14 @@ import {
   viewerLogin,
   myMergeRequests,
 } from "./threads";
-import { judgeComments, QUEUE_MERGERS } from "./review";
+import {
+  changeFileOf,
+  judgeComments,
+  QUEUE_MERGERS,
+  REVISION,
+  shortSha,
+  unavailable,
+} from "./review";
 import type { CommentKind, ForgeComment, MergeAnswer, ReviewRead } from "./review";
 
 import type { PluginEnv } from "../env";
@@ -1780,6 +1795,122 @@ function clone<R>(project: string, into: string, cwd: string, run: Runner<R>) {
   });
 }
 
+const PullSnapshot = Schema.Struct({
+  head: Schema.Struct({ sha: Schema.String }),
+  base: Schema.Struct({ sha: Schema.String }),
+  changed_files: Schema.Finite,
+});
+
+const Compared = Schema.Struct({
+  merge_base_commit: Schema.Struct({ sha: Schema.String }),
+  total_commits: Schema.Finite,
+  commits: Schema.Array(Schema.Struct({ sha: Schema.String })),
+  files: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        filename: Schema.String,
+        previous_filename: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        status: Schema.String,
+        changes: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+        patch: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
+});
+
+// WARNING: GitHub cuts a comparison's file list here and says nothing of the rest.
+const COMPARE_FILES = 300;
+
+const statusOf = (status: string) =>
+  status === "added" || status === "copied"
+    ? "added"
+    : status === "removed"
+      ? "deleted"
+      : status === "renamed"
+        ? "renamed"
+        : "modified";
+
+function changeDiff(ref: MrRef, head: string | null, cwd: string) {
+  const returned: Effect.Effect<ChangeDiffRead, never, ForgeHttp> = Effect.gen(function* () {
+    const where = mrWords(ref).label;
+    if (ref.project === null) {
+      return unavailable(`${where} names no GitHub project`);
+    }
+    if (head !== null && !REVISION.test(head)) {
+      return unavailable(`${head} is not a commit of ${where}`);
+    }
+    const repo = mrPath(ref);
+    const pull = yield* rest(PullSnapshot, cwd, `repos/${repo}/pulls/${ref.iid}`);
+    if (!pull.ok) {
+      return unavailable(`could not read ${where}: ${pull.reason}`, pull.transient);
+    }
+    const wanted = head ?? pull.value.head.sha;
+    const start = pull.value.base.sha;
+    const read = yield* rest(Compared, cwd, `repos/${repo}/compare/${start}...${wanted}`);
+    if (!read.ok) {
+      return unavailable(
+        `could not compare ${where} at ${shortSha(wanted)}: ${read.reason}`,
+        read.transient,
+      );
+    }
+    const compared = read.value;
+    const whole = compared.commits.length === compared.total_commits;
+    const last = whole ? Arr.last(compared.commits) : Option.none();
+    if (Option.isSome(last) && !pipe(last.value.sha, Str.startsWith(wanted))) {
+      return unavailable(
+        `GitHub's comparison ends at ${shortSha(last.value.sha)}, not at ${shortSha(wanted)}`,
+      );
+    }
+    if (Option.isNone(last) && wanted.length < 40) {
+      return unavailable(
+        `GitHub lists ${compared.commits.length} of ${where}'s ${compared.total_commits} commits, so it cannot pin ${wanted}`,
+      );
+    }
+    const listed = compared.files ?? [];
+    if (
+      head === null &&
+      listed.length < COMPARE_FILES &&
+      listed.length !== pull.value.changed_files
+    ) {
+      return unavailable(
+        `GitHub's comparison shows ${listed.length} file${listed.length === 1 ? "" : "s"} where ${where} shows ${pull.value.changed_files}, so it is not that pull request's diff`,
+      );
+    }
+    const files = Arr.map(listed, (one) => {
+      const status = statusOf(one.status);
+      const changes = one.changes ?? 0;
+      const patch = one.patch ?? null;
+      const omitted =
+        patch !== null || (status === "renamed" && changes === 0)
+          ? null
+          : changes === 0
+            ? "GitHub gave no patch for this file: it is binary or empty"
+            : "GitHub gave no patch for this file: it is too large";
+      return changeFileOf({
+        path: one.filename,
+        oldPath: status === "renamed" ? (one.previous_filename ?? one.filename) : one.filename,
+        status,
+        binary: false,
+        hunks: patch ?? "",
+        omitted,
+      });
+    });
+    const diff: ChangeDiff = {
+      _tag: "ChangeDiff",
+      base: compared.merge_base_commit.sha,
+      start,
+      head: Option.match(last, { onNone: () => wanted, onSome: (one) => one.sha }),
+      files,
+      omitted:
+        listed.length >= COMPARE_FILES
+          ? `GitHub lists at most ${COMPARE_FILES} files of a comparison; ${where} changes ${pull.value.changed_files}`
+          : null,
+    };
+    return diff;
+  });
+  return returned;
+}
+
 export const github: Forge = {
   name: "github",
   reviewChanges: (ref, previous, head, cwd) =>
@@ -1841,6 +1972,7 @@ export const github: Forge = {
   ready,
   login,
   details,
+  changeDiff,
   liveTier,
   productionWait,
   deployed,

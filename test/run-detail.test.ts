@@ -211,6 +211,53 @@ test("the drawer's merge request panel is what the host's merge watch read", () 
     ["targeted.workflow.ts"],
   ));
 
+test("a change's diff is read on demand, only for the changes its Run names", () =>
+  proves(
+    "collie-change-diff-",
+    (world) =>
+      Effect.gen(function* () {
+        const head = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+        const bin = yield* FakeBin.make(`${world.home}/bin`);
+        const gitlab = yield* forgeOnPath(bin, "gitlab", {
+          installed: true,
+          loggedIn: ["gitlab.example.com"],
+          login: "me",
+          mrs: [
+            {
+              project: "gitlab.example.com/mk/project",
+              iid: "7",
+              state: "open",
+              title: "Cards",
+              head,
+              diff: "@@ -1 +1 @@\n-a\n+b\n",
+            },
+          ],
+        });
+        const COLLIE_FORGE_API = yield* serveForges(gitlab);
+        yield* bin.restore();
+        const runId = yield* started(world, ["targeted", "--input", `target=${MR}`], {
+          PATH: `${bin.dir}:/usr/bin:/bin`,
+          COLLIE_FORGE_API,
+        });
+        const door = yield* frontDoor(socketOf(world.state));
+        const read = yield* door.changeDiff({
+          runId,
+          mr: "https://gitlab.example.com/mk/project/-/merge_requests/7",
+          head: null,
+        });
+        const other = yield* door
+          .changeDiff({ runId, mr: "mr:gitlab.example.com/mk/project!8", head: null })
+          .pipe(Effect.flip);
+        yield* stopHost(world.state);
+        expect(read).toMatchObject({ _tag: "ChangeDiff", head });
+        expect(read._tag === "ChangeDiff" && read.files[0]?.patch).toBe(
+          "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
+        );
+        expect(other.reason).toBe(`mr:gitlab.example.com/mk/project!8 is not a change of ${runId}`);
+      }).pipe(Effect.orDie),
+    ["targeted.workflow.ts"],
+  ));
+
 const branched = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const repo = yield* fs.makeTempDirectoryScoped({ prefix: "collie-diff-" });

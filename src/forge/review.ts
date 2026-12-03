@@ -1,7 +1,9 @@
 import * as Num from "effect/Number";
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
+import { pipe } from "effect/Function";
 
-import type { ForgeChecks, Mergeability } from "../board-model";
+import type { ChangeFile, ForgeChecks, Mergeability, MrUnavailable } from "../board-model";
 import { epochMs } from "../time";
 
 export type CommentKind = "person" | "bot" | "system";
@@ -92,3 +94,66 @@ export function judgeComments(
 export function links(body: string, url: string) {
   return url !== "" && new RegExp(`${RegExp.escape(url)}(?!\\w)`).test(body);
 }
+
+export interface ForgeFile {
+  readonly path: string;
+  readonly oldPath: string;
+  readonly status: ChangeFile["status"];
+  readonly binary: boolean;
+  readonly hunks: string;
+  readonly omitted: string | null;
+  readonly modes?: { readonly old: string | null; readonly new: string | null };
+}
+
+const counted = (hunks: string, sign: string) =>
+  Arr.filter(Str.split(hunks, "\n"), (line) => pipe(line, Str.startsWith(sign))).length;
+
+// WARNING: built as git writes it, so a reader that takes git's patches draws the rename, the new file or the binary itself.
+export function changeFileOf(file: ForgeFile) {
+  const before = file.status === "added" ? "/dev/null" : `a/${file.oldPath}`;
+  const after = file.status === "deleted" ? "/dev/null" : `b/${file.path}`;
+  const hunks = file.binary || file.omitted !== null ? "" : file.hunks;
+  const lines = [`diff --git a/${file.oldPath} b/${file.path}`];
+  if (file.status === "added") {
+    lines.push(`new file mode ${file.modes?.new ?? "100644"}`);
+  }
+  if (file.status === "deleted") {
+    lines.push(`deleted file mode ${file.modes?.old ?? "100644"}`);
+  }
+  if (file.status === "renamed") {
+    lines.push(`rename from ${file.oldPath}`, `rename to ${file.path}`);
+  }
+  if (file.binary) {
+    lines.push(`Binary files ${before} and ${after} differ`);
+  } else if (hunks !== "") {
+    lines.push(
+      `--- ${before}`,
+      `+++ ${after}`,
+      pipe(hunks, Str.endsWith("\n")) ? pipe(hunks, Str.slice(0, -1)) : hunks,
+    );
+  }
+  const unread = file.binary || file.omitted !== null;
+  const returned: ChangeFile = {
+    path: file.path,
+    oldPath: file.oldPath,
+    status: file.status,
+    added: unread ? null : counted(hunks, "+"),
+    removed: unread ? null : counted(hunks, "-"),
+    patch: `${Arr.join(lines, "\n")}\n`,
+    omitted: file.omitted,
+  };
+  return returned;
+}
+
+export const unavailable = (reason: string, transient?: boolean) => {
+  const returned: MrUnavailable =
+    transient === true
+      ? { _tag: "Unavailable", reason, transient }
+      : { _tag: "Unavailable", reason };
+  return returned;
+};
+
+// WARNING: a revision is a commit id, at least as long as git's shortest, so no text reaches a forge's path.
+export const REVISION = /^[0-9a-f]{7,40}$/;
+
+export const shortSha = (sha: string) => pipe(sha, Str.slice(0, 7));
