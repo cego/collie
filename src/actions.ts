@@ -103,6 +103,15 @@ export const ActionSchema = Schema.Union([
   }),
   Schema.Struct({ kind: Schema.Literal("project_unlink_linear"), project: Schema.String }),
   Schema.Struct({
+    kind: Schema.Literal("linear_intake"),
+    issue: Schema.String.annotate({
+      description: "The Linear issue's identifier (PAY-12), URL or id, in this Machine's workspace",
+    }),
+    project: Schema.optionalKey(Schema.String),
+    // WARNING: a second Task for an issue already taken in is only ever asked for explicitly.
+    distinct: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("task_file"),
     filings: Schema.Array(
       Schema.Struct({

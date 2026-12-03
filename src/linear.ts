@@ -213,6 +213,68 @@ export const resolveLinearProject = Effect.fn("Linear.resolveProject")(function*
   } satisfies LinearLink;
 });
 
+// WARNING: an issue URL's workspace is checked against the key's; an identifier is its team key and number.
+const issueRefOf = (typed: string) => {
+  const text = Str.trim(typed);
+  const url = /^(?:https?:\/\/)?linear\.app\/([^/?#\s]+)\/issue\/([^/?#\s]+)/i.exec(text);
+  const ref = url === null ? text : url[2]!;
+  const named = /^([a-z][a-z0-9]*)-(\d+)$/i.exec(ref);
+  return {
+    workspace: url === null ? null : url[1]!,
+    id: named === null ? ref : "",
+    team: named === null ? "" : Str.toUpperCase(named[1]!),
+    number: named === null ? 0 : Number(named[2]),
+  };
+};
+
+const ISSUE_INTAKE = `query IssueIntake($id: ID!, $team: String!, $number: Float!) {
+  organization { id name urlKey }
+  issues(first: 2, filter: { or: [{ id: { eq: $id } }, { team: { key: { eq: $team } }, number: { eq: $number } }] }) {
+    nodes { id identifier title url }
+  }
+}`;
+
+export const resolveLinearIssue = Effect.fn("Linear.resolveIssue")(function* (
+  creds: LinearCredentials,
+  typed: string,
+) {
+  const { workspace, id, team, number } = issueRefOf(typed);
+  const found = yield* ask(
+    creds,
+    "IssueIntake",
+    ISSUE_INTAKE,
+    { id, team, number },
+    Schema.Struct({
+      organization: Organization,
+      issues: Schema.Struct({
+        nodes: Schema.Array(
+          Schema.Struct({
+            id: Schema.String,
+            identifier: Schema.String,
+            title: Schema.String,
+            url: Schema.String,
+          }),
+        ),
+      }),
+    }),
+  );
+  const org = found.organization;
+  if (workspace !== null && Str.toLowerCase(workspace) !== Str.toLowerCase(org.urlKey)) {
+    return yield* new LinearError({
+      message: `${typed} is in Linear workspace "${workspace}", but the API key on this Machine is for "${org.urlKey}"`,
+      fix: `take in an issue from ${org.name}, or give this Machine a key for "${workspace}"`,
+    });
+  }
+  const [issue] = found.issues.nodes;
+  if (issue === undefined || found.issues.nodes.length > 1) {
+    return yield* new LinearError({
+      message: `no Linear issue "${typed}" in ${org.name}`,
+      fix: "give the issue's identifier, such as PAY-12, its URL from Linear, or its id",
+    });
+  }
+  return { workspace: org.id, workspace_name: org.name, ...issue };
+});
+
 const BACKLOG = `query Backlog($project: String!, $first: Int!, $after: String) {
   organization { id name }
   project(id: $project) {

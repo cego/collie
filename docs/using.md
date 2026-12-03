@@ -1236,6 +1236,18 @@ still for the linked workspace, so a key for another workspace is refused rather
 A refused key, a missing permission, Linear's rate limit and an answer with errors each say
 what to do, and an answer with errors is never used in part.
 
+`collie task intake --issue PAY-12 --project <id>`, or `linear_intake` in chat, takes an issue
+into Collie. The issue can be given as its identifier, its URL or its id. An issue taken in
+once opens the Task it already has, even when that Task has no Run yet and even when another
+Machine keeps it; the answer names the Machine and the Task. An issue never taken in is
+queued as a new Task with no Run, linked to the issue. `--distinct` asks for a separate Task
+on purpose, and the issue's first Task stays the one it opens.
+
+One Machine decides for each Linear workspace: the first one whose key linked a Project in it.
+Paired Machines ask it, so two Machines that select one issue at the same moment open one Task.
+When that Machine cannot be reached, intake answers pending and queues nothing. Ask again once
+it is back.
+
 With a key, **Connections** reads Linear as that key's user and workspace. Without one, it
 reads the Linear MCP server that agents use, as before.
 

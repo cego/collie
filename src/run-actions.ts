@@ -5,7 +5,8 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
 import { Effect, Option, Result, Schema } from "effect";
-import { linearCredentials, resolveLinearProject } from "./linear";
+import { linearCredentials, resolveLinearIssue, resolveLinearProject } from "./linear";
+import { LinearIndex } from "./linear-index";
 import { hostname } from "node:os";
 import type { PlatformError } from "effect/PlatformError";
 import { reason } from "./naming";
@@ -48,6 +49,7 @@ import {
   readTask,
   removeTask,
   unfollowTask,
+  withTaskLock,
   writeTask,
 } from "./task";
 import type { Filing } from "./task";
@@ -111,6 +113,9 @@ import { ProposalRefused } from "./board-model";
 import type { ProposalCarried, StepResult } from "./board-model";
 import { fingerprint } from "./verify";
 import { findRun } from "./runs";
+
+// WARNING: covers dialling the peer too, whose own identity check waits up to five seconds.
+const PEER_ASK = "8 seconds";
 
 const takesFields = Schema.decodeUnknownOption(
   Schema.Struct({
@@ -652,6 +657,8 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if (done === null) {
         return failed(`no Project ${action.project} here`);
       }
+      yield* learnClaims(env, linked.workspace);
+      yield* claimHere(env, linked.workspace);
       const was =
         done.was === undefined || done.was.id === linked.id
           ? ""
@@ -662,6 +669,176 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         project: done.now.id,
       };
     }),
+  );
+  const peerClient = (env: PluginEnv, name: string) =>
+    connectPeer(env.stateDir, name, { as: "host", client: machineName(), stamp: env.hostStamp });
+  // WARNING: what every reachable peer knows is kept, so the earliest claim anywhere decides once it was seen.
+  const learnClaims = (env: PluginEnv, workspace: string) =>
+    Effect.gen(function* () {
+      const index = yield* LinearIndex;
+      const told = yield* Effect.forEach(
+        yield* peersOf(env.stateDir),
+        (peer) =>
+          Effect.scoped(
+            Effect.flatMap(peerClient(env, peer.name), (client) =>
+              client.linearClaim({ workspace }),
+            ),
+          ).pipe(
+            Effect.timeout(PEER_ASK),
+            Effect.orElseSucceed(() => null),
+          ),
+        { concurrency: "unbounded" },
+      );
+      for (const claim of told) {
+        if (claim !== null) {
+          yield* index.claim({ workspace, ...claim });
+        }
+      }
+    });
+  const claimHere = (env: PluginEnv, workspace: string) =>
+    Effect.gen(function* () {
+      const installation = yield* hostInstallation(env.stateDir);
+      if (installation === null) {
+        return;
+      }
+      yield* (yield* LinearIndex).claim({ workspace, installation, claimed_at: yield* nowIso });
+    });
+  const IntakeAnswer = Schema.Struct({
+    state: Schema.Literals(["applied", "failed"]),
+    note: Schema.String,
+    receipt: Schema.optionalKey(
+      Schema.Struct({ installation: Schema.String, task: Schema.String }),
+    ),
+  });
+  // WARNING: the Machine that first linked the workspace admits; when it cannot be reached nothing is queued.
+  registerExecutor("linear_intake", (action, by, env) =>
+    Effect.gen(function* () {
+      const here = (yield* hostInstallation(env.stateDir)) ?? "";
+      const distinct = action.distinct === true;
+      const refused = (note: string) => ({ state: "failed" as const, note });
+      const answer = yield* once(
+        env.stateDir,
+        {
+          operation: "linear_intake",
+          request: by.requestId,
+          ...by,
+          asked: { issue: action.issue, project: action.project ?? null, distinct },
+          result: IntakeAnswer,
+          // WARNING: a pending or refused intake is no answer, so the same request is asked again.
+          settles: (kept) => kept.state === "applied",
+        },
+        Effect.gen(function* () {
+          const resolved = yield* linearCredentials(env).pipe(
+            Effect.flatMap((creds) => resolveLinearIssue(creds, action.issue)),
+            Effect.result,
+          );
+          if (Result.isFailure(resolved)) {
+            return refused(
+              `${resolved.failure.message}; nothing was taken in. Fix: ${resolved.failure.fix}`,
+            );
+          }
+          const issue = resolved.success;
+          const project = action.project === undefined ? null : yield* readProject(action.project);
+          if (action.project !== undefined && (project === null || isArchived(project))) {
+            return refused(`no Project ${action.project} here, or it is archived`);
+          }
+          const index = yield* LinearIndex;
+          yield* learnClaims(env, issue.workspace);
+          if ((yield* index.authority(issue.workspace)) === null) {
+            yield* claimHere(env, issue.workspace);
+          }
+          const decides = yield* index.authority(issue.workspace);
+          const peers = yield* peersOf(env.stateDir);
+          const nameOf = (installation: string) =>
+            installation === here
+              ? machineName()
+              : Option.getOrElse(
+                  Option.map(
+                    Arr.findFirst(peers, (one) => one.installation === installation),
+                    (one) => one.name,
+                  ),
+                  () => installation,
+                );
+          const candidate = yield* newQueuedTask({
+            instruction: `${issue.identifier} ${issue.title}\n${issue.url}`,
+            label: `${issue.identifier} ${issue.title}`,
+            cwd: env.cwd,
+          });
+          const asked = {
+            workspace: issue.workspace,
+            issue: issue.id,
+            identifier: issue.identifier,
+            installation: here,
+            task: candidate.id,
+            intent: `${here}:${by.requestId}`,
+            distinct,
+          };
+          const authority = Option.getOrUndefined(
+            Arr.findFirst(peers, (one) => one.installation === decides?.installation),
+          );
+          const receipt =
+            decides === null || decides.installation === here
+              ? Option.some(yield* index.admit(asked))
+              : authority === undefined
+                ? Option.none()
+                : yield* Effect.scoped(
+                    Effect.flatMap(peerClient(env, authority.name), (client) =>
+                      client.linearAdmit(asked),
+                    ),
+                  ).pipe(Effect.timeout(PEER_ASK), Effect.option);
+          if (Option.isNone(receipt)) {
+            return refused(
+              `pending: ${nameOf(decides?.installation ?? "")} decides which Task ${issue.identifier} opens and could not be reached, so nothing was queued; ask again once it is back`,
+            );
+          }
+          const owner = { installation: receipt.value.installation, task: receipt.value.task };
+          if (owner.installation !== here) {
+            return {
+              state: "applied" as const,
+              note: `${issue.identifier} is already Task ${owner.task} on ${nameOf(owner.installation)}, so that Task opens; to take it in here as a separate Task, ask again with distinct`,
+              receipt: owner,
+            };
+          }
+          const link = {
+            workspace: issue.workspace,
+            issue: issue.id,
+            identifier: issue.identifier,
+            url: issue.url,
+          };
+          // WARNING: written only once the receipt is this Machine's, so a lost reply is mended by asking again.
+          const kept = yield* withTaskLock(
+            owner.task,
+            Effect.gen(function* () {
+              const existing = yield* readTask(owner.task);
+              if (existing !== null) {
+                return existing;
+              }
+              const queued = { ...candidate, id: owner.task, linear: link };
+              return yield* writeTask(
+                project === null
+                  ? queued
+                  : { ...queued, project: { installation: here, id: project.id } },
+              );
+            }),
+          );
+          const elsewhere =
+            kept.project?.id === project?.id ? "" : `, in ${kept.project?.id ?? "no Project"}`;
+          return {
+            state: "applied" as const,
+            note: receipt.value.made
+              ? `${issue.identifier} is taken in as ${distinct ? "a separate " : ""}Task ${owner.task}`
+              : `${issue.identifier} is already Task ${owner.task}${elsewhere}, so that Task opens`,
+            receipt: owner,
+          };
+        }),
+      );
+      if (answer.receipt === undefined) {
+        return failed(answer.note);
+      }
+      return answer.receipt.installation === here
+        ? { ...answer, task: answer.receipt.task }
+        : answer;
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
   registerExecutor("project_unlink_linear", (action) =>
     Effect.gen(function* () {

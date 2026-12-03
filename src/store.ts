@@ -721,6 +721,30 @@ const migrations = (imports: {
       END
     `;
   }),
+  "41_linear_intake": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_linear_claims (
+        workspace TEXT NOT NULL,
+        installation TEXT NOT NULL,
+        claimed_at TEXT NOT NULL,
+        PRIMARY KEY (workspace, installation)
+      ) WITHOUT ROWID
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_linear_intake (
+        workspace TEXT NOT NULL,
+        issue TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        installation TEXT NOT NULL,
+        task TEXT NOT NULL,
+        intent TEXT NOT NULL UNIQUE,
+        identifier TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (workspace, issue, seq)
+      ) WITHOUT ROWID
+    `;
+  }),
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`

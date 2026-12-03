@@ -3,7 +3,13 @@ import { afterAll, expect, test } from "bun:test";
 import { http } from "msw";
 import { setupServer } from "msw/node";
 import { Effect } from "effect";
-import { backlogText, linearBacklog, linearViewer, resolveLinearProject } from "../src/linear";
+import {
+  backlogText,
+  linearBacklog,
+  linearViewer,
+  resolveLinearIssue,
+  resolveLinearProject,
+} from "../src/linear";
 import { answerLinear, standIn } from "./support/linear-standin";
 import { runEffect } from "./support/effect";
 
@@ -120,5 +126,32 @@ test("a link resolves in the key's own workspace, and a key moved to another wor
       const moved = yield* Effect.flip(linearBacklog(creds, link));
       expect(moved.message).toContain('"Other"');
       expect(moved.message).toContain('"CEGO"');
+    }),
+  ));
+
+test("an issue resolves by identifier, URL or id in the key's own workspace, and a URL from another workspace is refused", () =>
+  runEffect(
+    Effect.gen(function* () {
+      linear = standIn();
+      const creds = credsOf(linear.key);
+      const seven = {
+        workspace: "org-cego",
+        workspace_name: "CEGO",
+        id: "issue-3f2a1b9c8d7e-7",
+        identifier: "PAY-7",
+        title: "Payments work 7",
+        url: "https://linear.app/cego/issue/PAY-7",
+      };
+      expect(yield* resolveLinearIssue(creds, "pay-7")).toEqual(seven);
+      expect(
+        yield* resolveLinearIssue(creds, "https://linear.app/cego/issue/PAY-7/payments-work-7"),
+      ).toEqual(seven);
+      expect(yield* resolveLinearIssue(creds, "issue-3f2a1b9c8d7e-7")).toEqual(seven);
+      const elsewhere = yield* Effect.flip(
+        resolveLinearIssue(creds, "https://linear.app/elsewhere/issue/PAY-7"),
+      );
+      expect(elsewhere.message).toContain('is in Linear workspace "elsewhere"');
+      const missing = yield* Effect.flip(resolveLinearIssue(creds, "PAY-999"));
+      expect(missing.message).toContain('no Linear issue "PAY-999" in CEGO');
     }),
   ));

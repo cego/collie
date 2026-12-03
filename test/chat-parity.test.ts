@@ -294,6 +294,7 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["task list", { route: "read", tool: "collie_workspaces" }],
   ["task create", { route: "write", tool: "collie_do" }],
   ["task file", { route: "write", tool: "collie_do" }],
+  ["task intake", { route: "write", tool: "collie_do" }],
   ["task follow", { route: "write", tool: "collie_do" }],
   ["task unfollow", { route: "write", tool: "collie_do" }],
   ["task post", { route: "write", tool: "collie_do" }],
