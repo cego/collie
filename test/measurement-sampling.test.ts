@@ -87,6 +87,7 @@ const measuring = (
       evidence: `${root}/evidence`,
       awaiting: controlOf(records, AWAITING, "run-1"),
       stopped: Effect.succeed(false),
+      untilStopped: Effect.never,
     }),
   ).pipe(
     Effect.flatMap((answered) =>

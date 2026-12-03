@@ -1,4 +1,5 @@
-import { launchesAt, agentsAt, launchedAt } from "./support/records";
+import { launchesAt, agentsAt, launchedAt, sharedMoves } from "./support/records";
+import { hostDatabase } from "../src/records";
 import * as Cause from "effect/Cause";
 
 import * as Struct from "effect/Struct";
@@ -336,25 +337,30 @@ export const register = (share: number) => {
     >,
     over?: Partial<AgentHost>,
   ) =>
-    run.pipe(
-      Effect.provide(
-        Layer.merge(body, steppedBody).pipe(
-          Layer.provideMerge(
-            agentsLayer({
-              ...hostOf(),
-              ...over,
-            }).pipe(Layer.provide(forgeHttpOnPath)),
-          ),
-          Layer.provideMerge(
-            foundationLayer({
-              dir,
-            }),
+    Effect.gen(function* () {
+      // WARNING: the Reactivity the test's own record writes use, so a wait in the session wakes on them as on the host's.
+      const writer = yield* Layer.build(
+        hostDatabase(dir).pipe(Layer.orDie, Layer.provideMerge(sharedMoves(dir))),
+      );
+      return yield* run.pipe(
+        Effect.provide(
+          Layer.merge(body, steppedBody).pipe(
+            Layer.provideMerge(
+              agentsLayer({
+                ...hostOf(),
+                ...over,
+              }).pipe(Layer.provide(forgeHttpOnPath)),
+            ),
+            Layer.provideMerge(
+              foundationLayer({
+                dir,
+                writer,
+              }),
+            ),
           ),
         ),
-      ),
-      Effect.scoped,
-      Effect.orDie,
-    );
+      );
+    }).pipe(Effect.scoped, Effect.orDie);
 
   const started = (runId: string, skip = false) =>
     work.execute({ runId, input: { skip } }).pipe(Effect.result);

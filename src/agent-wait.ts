@@ -1,23 +1,13 @@
-import { Clock, Effect, Option, Schedule } from "effect";
+import { Clock, Effect, Option, Queue, Stream } from "effect";
 
 export type WaitEnd = "clear" | "stopped" | "overrun";
 
-type ReadLine =
-  | { readonly _tag: "read"; readonly working: ReadonlyArray<string> | null }
-  | { readonly _tag: "stopped" };
-
-const untilTrue: <R>(
-  on: Effect.Effect<boolean, never, R>,
-  every: number,
-) => Effect.Effect<boolean, never, R> = (on, every) =>
-  on.pipe(Effect.repeat({ until: (ready) => ready, schedule: Schedule.spaced(every) }));
-
 type WaitOptions<R> = {
   readonly budget: number;
-  readonly poll: number;
   readonly rosterBudget: number;
   readonly working: Effect.Effect<ReadonlyArray<string> | null, never, R>;
-  readonly stopped: Effect.Effect<boolean, never, R>;
+  readonly moved: Stream.Stream<void, never, R>;
+  readonly untilStopped: Effect.Effect<void, never, R>;
   readonly tell: (
     working: ReadonlyArray<string>,
     unknown: boolean,
@@ -29,34 +19,34 @@ type WaitFor = <R>(opts: WaitOptions<R>) => Effect.Effect<WaitEnd, never, R>;
 export const waitForAgents: WaitFor = (opts) =>
   Effect.gen(function* () {
     const deadline = (yield* Clock.currentTimeMillis) + opts.budget;
+    const woken = yield* Queue.sliding<void>(1);
+    yield* Stream.runForEach(opts.moved, () => Queue.offer(woken, undefined)).pipe(
+      Effect.forkScoped,
+    );
     let told = false;
-    for (;;) {
-      const left = Math.max(0, deadline - (yield* Clock.currentTimeMillis));
-      const line = yield* Effect.raceFirst(
-        opts.working.pipe(
-          Effect.timeoutOption(Math.min(opts.rosterBudget, left)),
-          Effect.map((found) => {
-            const returned: ReadLine = { _tag: "read", working: Option.getOrNull(found) };
-            return returned;
-          }),
-        ),
-        untilTrue(opts.stopped, opts.poll).pipe(Effect.as({ _tag: "stopped" } as const)),
-      );
-      if (line._tag === "stopped" || (yield* opts.stopped)) {
-        return "stopped" as const;
+    const looked = Effect.gen(function* () {
+      for (;;) {
+        const left = Math.max(0, deadline - (yield* Clock.currentTimeMillis));
+        const names = Option.getOrNull(
+          yield* opts.working.pipe(Effect.timeoutOption(Math.min(opts.rosterBudget, left))),
+        );
+        if (names !== null && names.length === 0) {
+          return "clear" as const;
+        }
+        if (!told) {
+          told = true;
+          yield* opts.tell(names ?? [], names === null);
+        }
+        const remaining = deadline - (yield* Clock.currentTimeMillis);
+        if (remaining <= 0) {
+          return "overrun" as const;
+        }
+        yield* Queue.take(woken).pipe(Effect.timeoutOption(remaining));
       }
-      const names = line.working;
-      if (names !== null && names.length === 0) {
-        return "clear" as const;
-      }
-      if (!told) {
-        told = true;
-        yield* opts.tell(names ?? [], names === null);
-      }
-      const remaining = deadline - (yield* Clock.currentTimeMillis);
-      if (remaining <= 0) {
-        return "overrun" as const;
-      }
-      yield* Effect.sleep(Math.min(opts.poll, remaining));
-    }
-  });
+    });
+    const ended: WaitEnd = yield* Effect.raceFirst(
+      looked,
+      opts.untilStopped.pipe(Effect.as("stopped" as const)),
+    );
+    return ended;
+  }).pipe(Effect.scoped);

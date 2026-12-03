@@ -10,6 +10,7 @@ import type { Memory } from "./memory";
 import { machineName } from "./peers";
 import { RunRecords } from "./run-records";
 import { took } from "./time";
+import { machineAgainAfter } from "./syncers/machine";
 
 const every = Config.Duration("COLLIE_MEMORY_EVERY").pipe(
   Config.withDefault(Duration.seconds(15)),
@@ -67,6 +68,7 @@ export const waitForMemory = (opts: {
   readonly memory?: boolean;
   readonly asker?: string | null;
   readonly stopped?: Effect.Effect<boolean, never, FileSystem.FileSystem>;
+  readonly untilStopped?: Effect.Effect<void, never, FileSystem.FileSystem>;
   readonly say?: (sentence: string) => Effect.Effect<void>;
 }) =>
   Effect.gen(function* () {
@@ -130,7 +132,7 @@ export const waitForMemory = (opts: {
       }).pipe(Effect.ignore({ log: "Warn" }));
     const freed = Effect.gen(function* () {
       for (;;) {
-        yield* Effect.sleep(period);
+        yield* machineAgainAfter(period);
         const now = yield* read;
         if (now === null) {
           return;
@@ -139,11 +141,7 @@ export const waitForMemory = (opts: {
         yield* mark(now.sentence);
       }
     });
-    const untilStopped = Effect.gen(function* () {
-      while (!(yield* stopped)) {
-        yield* Effect.sleep(Duration.min(period, Duration.seconds(1)));
-      }
-    });
+    const untilStopped = opts.untilStopped ?? Effect.never;
     return yield* Effect.gen(function* () {
       const sentence = first.sentence;
       yield* mark(sentence);

@@ -35,7 +35,6 @@ import {
   Predicate,
   PubSub,
   Random,
-  Schedule,
   Schema,
   Semaphore,
   Stream,
@@ -396,6 +395,8 @@ import * as Workflow from "effect/workflow/Workflow";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import type * as MessageStorage from "effect/cluster/MessageStorage";
 import { stringifyJson } from "./json";
+import { forgeAgainAfter } from "./syncers/forge";
+import { retryOnExecution, untilExecution } from "./syncers/executions";
 
 export class EntryError extends Schema.TaggedError<EntryError, { readonly brand: unique symbol }>()(
   "EntryError",
@@ -3092,12 +3093,15 @@ const releaseEntry = (runId: string) =>
 const entriesOf = new WeakMap<HostWorkflow, Map<string, number>>();
 
 const waitForEntry = (workflow: HostWorkflow, runId: string, before: number) =>
-  Effect.suspend(() =>
-    (entriesOf.get(workflow)?.get(runId) ?? 0) > before ? Effect.succeed(true) : Effect.fail(false),
-  ).pipe(
-    Effect.retry({ times: WAKE_TRIES, schedule: Schedule.spaced(WAKE_INTERVAL) }),
-    Effect.orElseSucceed(() => false),
-  );
+  retryOnExecution(
+    Effect.suspend(() =>
+      (entriesOf.get(workflow)?.get(runId) ?? 0) > before
+        ? Effect.succeed(true)
+        : Effect.fail(false),
+    ),
+    WAKE_INTERVAL,
+    { times: WAKE_TRIES },
+  ).pipe(Effect.orElseSucceed(() => false));
 
 const registrationOf: (definition: WorkflowDefinition, name: string) => Registration = (
   definition,
@@ -3975,13 +3979,11 @@ export const handOverClaim = Effect.fn("Engine.handOverClaim")(function* (option
     }
     const deadline = (yield* Clock.currentTimeMillis) + patience.forMs;
     for (const one of tree.runs) {
-      const stopped = yield* options.stopped(one).pipe(
-        Effect.repeat({
-          until: (stopped) => stopped,
-          schedule: Schedule.spaced(patience.everyMs).pipe(
-            Schedule.while(({ now }) => now < deadline),
-          ),
-        }),
+      const stopped = yield* untilExecution(
+        options.stopped(one),
+        (stopped) => stopped,
+        patience.everyMs,
+        deadline,
       );
       if (!stopped) {
         return yield* new HelleError({
@@ -4281,9 +4283,7 @@ export const hostLayer: (options: {
         controlSet(runId, ...controls).pipe(Effect.provideService(RunRecords, runRecords));
       const set = (control: string, runId: string) => anySet(runId, control);
       const untilSet = (runId: string, ...controls: ReadonlyArray<string>) =>
-        anySet(runId, ...controls).pipe(
-          Effect.repeat({ until: (on) => on, schedule: Schedule.spaced("1 second") }),
-        );
+        runRecords.untilControl(runId, controls).pipe(Effect.as(true));
       const untilStopped = (runId: string) => untilSet(runId, STOP);
       yield* fs.makeDirectory(dir, { recursive: true }).pipe(Effect.orDie);
       const toast = options.toast;
@@ -4507,6 +4507,7 @@ export const hostLayer: (options: {
                 what: `${recorded.pass}: ${spec.name}`,
                 checkout: asked.cwd,
                 stopped: set(STOP, asked.runId),
+                untilStopped: untilSet(asked.runId, STOP).pipe(Effect.asVoid),
               });
               if (memory === "stopped") {
                 return yield* new WorkflowError({
@@ -4623,7 +4624,6 @@ export const hostLayer: (options: {
           const { herdr } = yield* placing;
           return yield* waitForAgents({
             budget: Duration.toMillis(options.collectMs ?? Duration.minutes(120)),
-            poll: AGENT_WAIT_POLL,
             rosterBudget: AGENT_LIST_BUDGET,
             working: herdr.agentList().pipe(
               Effect.provideContext(bun),
@@ -4635,7 +4635,8 @@ export const hostLayer: (options: {
               ),
               Effect.orElseSucceed(() => null),
             ),
-            stopped: set(STOP, runId),
+            moved: herdr.agentRoster().pipe(Stream.provideContext(bun), Stream.as(undefined)),
+            untilStopped: untilSet(runId, STOP).pipe(Effect.asVoid),
             tell: (names, unknown) =>
               under(
                 appendLog(
@@ -6264,6 +6265,7 @@ export const hostLayer: (options: {
                 evidence: evidenceDir(dir, asked.runId),
                 awaiting: controlOf(runRecords, AWAITING, asked.runId),
                 stopped: set(STOP, asked.runId),
+                untilStopped: untilSet(asked.runId, STOP).pipe(Effect.asVoid),
               }).pipe(Effect.mapError((cause) => new WorkflowError({ reason: cause.why })));
               if (answered !== "stopped") {
                 return answered;
@@ -6368,7 +6370,7 @@ export const hostLayer: (options: {
                     ? wait
                     : { repair: blockedLine(mr, wait.why), cause: wait.cause },
                 );
-                yield* Effect.sleep(options.reviewPoll ?? "5 minutes");
+                yield* forgeAgainAfter(options.reviewPoll ?? "5 minutes");
               }
             });
             const standing = yield* Effect.raceFirst(controlled, polled);
@@ -6597,7 +6599,7 @@ export const hostLayer: (options: {
                   return standing;
                 }
                 yield* waitOn(asked.runId, standing);
-                yield* Effect.sleep(options.reviewPoll ?? "5 minutes");
+                yield* forgeAgainAfter(options.reviewPoll ?? "5 minutes");
               }
             });
             const standing: PrerequisiteStanding = yield* Effect.raceFirst(controlled, polled);
@@ -6842,7 +6844,7 @@ export const hostLayer: (options: {
                   absent = read === "none";
                 }
                 yield* show;
-                yield* Effect.sleep(options.productionPoll ?? "5 minutes");
+                yield* forgeAgainAfter(options.productionPoll ?? "5 minutes");
               }
             });
             const carries = yield* Effect.raceFirst(controlled, carried);
@@ -7363,8 +7365,9 @@ export const nextRegistrationName: (
 
 const untilStopped = (registration: Registration, executionId: string) =>
   WorkflowEngine.WorkflowEngine.pipe(
-    Effect.flatMap((engine) => engine.poll(registration.workflow, executionId)),
-    Effect.repeat({ until: Option.isSome, schedule: Schedule.spaced(WAKE_INTERVAL) }),
+    Effect.flatMap((engine) =>
+      untilExecution(engine.poll(registration.workflow, executionId), Option.isSome, WAKE_INTERVAL),
+    ),
     Effect.asVoid,
   );
 
@@ -7881,8 +7884,6 @@ const reviewFacts = <R>(
       following: Arr.some(yield* store.watches([mrId(target)!]), (one) => one.run === runId),
     };
   });
-
-const AGENT_WAIT_POLL = 100;
 
 // WARNING: core answers a terminal.list with no deadline of its own, so a silent socket must not hold the wait.
 const AGENT_LIST_BUDGET = 10_000;
@@ -9944,12 +9945,12 @@ const makeRegistry: (
       return Effect.gen(function* () {
         const found = yield* routed(runId);
         const workflow = found.generation.registration.workflow;
-        yield* engine.poll(workflow, found.execution).pipe(
-          Effect.map((result) => pollStatus(result, found.generation.entry).status),
-          Effect.repeat({
-            until: (status) => status !== "pending" || !current(),
-            schedule: Schedule.spaced(WAKE_INTERVAL),
-          }),
+        yield* untilExecution(
+          engine
+            .poll(workflow, found.execution)
+            .pipe(Effect.map((result) => pollStatus(result, found.generation.entry).status)),
+          (status) => status !== "pending" || !current(),
+          WAKE_INTERVAL,
         );
         if (!current()) {
           return;
@@ -9973,12 +9974,13 @@ const makeRegistry: (
     found: { readonly generation: Generation; readonly execution: string },
     heard: number,
   ) =>
-    engine.poll(found.generation.registration.workflow, found.execution).pipe(
-      Effect.map((result) => pollStatus(result, found.generation.entry).status),
-      Effect.repeat({
-        until: (status) => status !== "pending",
-        schedule: Schedule.spaced(WAKE_INTERVAL),
-      }),
+    untilExecution(
+      engine
+        .poll(found.generation.registration.workflow, found.execution)
+        .pipe(Effect.map((result) => pollStatus(result, found.generation.entry).status)),
+      (status) => status !== "pending",
+      WAKE_INTERVAL,
+    ).pipe(
       Effect.flatMap((status) =>
         Effect.gen(function* () {
           if (
@@ -9997,15 +9999,15 @@ const makeRegistry: (
     );
 
   const settle = (found: { readonly generation: Generation; readonly execution: string }) =>
-    engine.poll(found.generation.registration.workflow, found.execution).pipe(
-      Effect.map((result) => pollStatus(result, found.generation.entry).status),
-      Effect.repeat({
-        until: (status) => status !== "pending",
-        times: WAKE_TRIES,
-        schedule: Schedule.spaced(WAKE_INTERVAL),
-      }),
-      Effect.ignore,
-    );
+    untilExecution(
+      engine
+        .poll(found.generation.registration.workflow, found.execution)
+        .pipe(Effect.map((result) => pollStatus(result, found.generation.entry).status)),
+      (status) => status !== "pending",
+      WAKE_INTERVAL,
+      undefined,
+      WAKE_TRIES,
+    ).pipe(Effect.ignore);
 
   const asked = Effect.fn("Engine.asked")(function* (runId: string) {
     const rows = yield* store.asked(runId);

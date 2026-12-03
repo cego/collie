@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Path } from "effect";
 import * as Arr from "effect/Array";
+import * as Rec from "effect/Record";
+import * as Str from "effect/String";
 import { stringifyJson } from "../src/json";
 import { hostClockOverrides } from "../tools/oxlint/collie/host-clocks";
+import { exec } from "./support/command";
 import { runEffect } from "./support/effect";
 import { root } from "./support/host";
 
@@ -20,15 +23,15 @@ const lint = (files: Record<string, string>) =>
         overrides: hostClockOverrides,
       }),
     );
-    for (const [path, text] of Object.entries(files)) {
+    for (const [path, text] of Rec.toEntries(files)) {
       yield* fs.makeDirectory(paths.dirname(`${dir}/${path}`), { recursive: true });
       yield* fs.writeFileString(`${dir}/${path}`, text);
     }
-    const ran = Bun.spawnSync(
+    const ran = yield* exec(
       [`${root}node_modules/.bin/oxlint`, "-c", ".oxlintrc.json", "--format", "unix", "src"],
       { cwd: dir },
     );
-    return Arr.flatMap(ran.stdout.toString().split("\n"), (line) => {
+    return Arr.flatMap(Str.split(ran.stdout, "\n"), (line) => {
       const found = /^(src\/[^:]+):\d+:\d+: (.*?) is a clock/.exec(line);
       return found === null ? [] : [{ file: found[1], what: found[2] }];
     });

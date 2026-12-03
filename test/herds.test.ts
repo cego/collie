@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, Exit, Fiber, Option, Stream } from "effect";
+import * as Arr from "effect/Array";
 import { Herdr } from "../src/herdr";
 import { agentsIn, focusPane } from "../src/herds";
 import type { AgentEntry } from "../src/registry";
@@ -37,7 +38,7 @@ test("the agent roster is core's as subscribed, and moves only when an agent com
       const core = yield* rig.startCore();
       const herdr = new Herdr(rig.pluginEnv());
       const rosters = herdr.agentRoster().pipe(
-        Stream.map((alive) => alive.map((agent) => `${agent.name}:${agent.status}`)),
+        Stream.map((alive) => Arr.map(alive, (agent) => `${agent.name}:${agent.status}`)),
         Stream.takeUntil((names) => names.includes("impl-1:working")),
         Stream.runCollect,
         Effect.timeoutOption("10 seconds"),

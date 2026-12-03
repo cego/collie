@@ -16,6 +16,9 @@ export const controlSet = (runId: string, ...controls: ReadonlyArray<string>) =>
     return false;
   });
 
+export const untilControlSet = (runId: string, ...controls: ReadonlyArray<string>) =>
+  RunRecords.use((records) => records.untilControl(runId, controls));
+
 export interface Control {
   readonly get: Effect.Effect<string | null>;
   readonly set: (data: string | null) => Effect.Effect<void>;

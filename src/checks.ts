@@ -12,6 +12,7 @@ import { RunRecords } from "./run-records";
 import { epochMs, spanned } from "./time";
 import type { CheckRecord } from "./check-processes";
 import { PASSES } from "./verify-model";
+import { processesAgainAfter } from "./syncers/processes";
 
 export interface DonePass {
   readonly name: string;
@@ -208,7 +209,7 @@ export const followLog = Effect.fn("Checks.followLog")(function* (
   });
   while ((yield* verifyingOf(run.id))?.log === log) {
     yield* drain;
-    yield* Effect.sleep(FOLLOW_EVERY);
+    yield* processesAgainAfter(FOLLOW_EVERY);
   }
   yield* drain;
   if (pending.length > 0) {

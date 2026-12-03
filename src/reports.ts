@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Effect, FileSystem, Layer, Option, Queue, Schedule } from "effect";
+import { Effect, FileSystem, Layer, Option, Queue, Stream } from "effect";
 import type { PluginEnv } from "./env";
 import { Registry, owesReport } from "./engine";
 import type { CrashPoint, RunView } from "./engine";
@@ -26,6 +26,7 @@ export const reportsLayer = (opts: {
   crashAt?: CrashPoint;
   linked: Queue.Dequeue<Peer>;
   live: (installation: string) => Effect.Effect<boolean>;
+  moved: Stream.Stream<void>;
 }) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -164,7 +165,13 @@ export const reportsLayer = (opts: {
           { concurrency: 4, discard: true },
         );
       });
-      yield* Effect.forkScoped(sweep.pipe(Effect.repeat(Schedule.spaced("1 second"))));
+      yield* Effect.forkScoped(
+        Stream.runForEach(Stream.concat(Stream.succeed(undefined), opts.moved), () =>
+          sweep.pipe(
+            Effect.catchCause((cause) => Effect.logWarning("a reports sweep failed", cause)),
+          ),
+        ),
+      );
 
       const retell = (view: RunView, prior: RunReport) =>
         Effect.gen(function* () {

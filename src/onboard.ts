@@ -3,7 +3,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import type { PlatformServices } from "./platform";
-import { Effect, FileSystem, Option, Schedule, Schema, Stream } from "effect";
+import { Effect, FileSystem, Option, Schema, Stream } from "effect";
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { hostname } from "node:os";
@@ -23,6 +23,7 @@ import { connectionOnMachine } from "./connections";
 import { installation, releaseVersion, RELEASE_TAG } from "./release";
 import type { Carried } from "./release";
 import manifest from "../package.json";
+import { retryOnProcesses } from "./syncers/processes";
 
 export type StepStatus = "done" | "in_place" | "skipped" | "needs_root" | "needs_human" | "failed";
 
@@ -620,10 +621,12 @@ export const onboard = Effect.fn("Onboard.onboard")(function* (
           return url === undefined ? Effect.void : tell(url);
         }),
       );
-      const browsed = fs.readFileString(handed).pipe(
-        Effect.map((text) => URL_IN.exec(text)?.[0]),
-        Effect.flatMap((url) => (url === undefined ? Effect.fail("not yet") : tell(url))),
-        Effect.retry({ schedule: Schedule.spaced("300 millis") }),
+      const browsed = retryOnProcesses(
+        fs.readFileString(handed).pipe(
+          Effect.map((text) => URL_IN.exec(text)?.[0]),
+          Effect.flatMap((url) => (url === undefined ? Effect.fail("not yet") : tell(url))),
+        ),
+        "300 millis",
       );
       yield* Effect.raceFirst(
         Effect.all([said, login.exitCode], { concurrency: "unbounded" }),

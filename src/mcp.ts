@@ -13,7 +13,6 @@ import {
   Logger,
   Option,
   Ref,
-  Schedule,
   Schema,
   flow,
   Result,
@@ -28,6 +27,7 @@ import { isJsonObject } from "./schema";
 import type { JsonObject } from "./schema";
 import { callTool, SUBMIT, TOOLS } from "./tools";
 import { ROLE_TOOLS } from "./toolkit";
+import { untilInstallation } from "./syncers/installation";
 
 // WARNING: Nothing may write stdout but the protocol: a stray line is a framing error.
 export const serveMcp = Effect.fn("Mcp.serve")(
@@ -158,12 +158,6 @@ export const replacedOnDisk = (file: string, every: Duration.Input = "2 seconds"
       return yield* Effect.succeed(Effect.never);
     }
     return yield* Effect.succeed(
-      inode.pipe(
-        Effect.repeat({
-          schedule: Schedule.spaced(every),
-          until: (now) => now !== null && now !== start,
-        }),
-        Effect.asVoid,
-      ),
+      untilInstallation(inode, (now) => now !== null && now !== start, every).pipe(Effect.asVoid),
     );
   });

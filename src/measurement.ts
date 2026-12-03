@@ -3,18 +3,7 @@ import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import { loadavg } from "node:os";
-import {
-  Clock,
-  Data,
-  Duration,
-  Effect,
-  FileSystem,
-  Option,
-  Path,
-  Schedule,
-  Schema,
-  Stream,
-} from "effect";
+import { Clock, Data, Duration, Effect, FileSystem, Option, Path, Schema, Stream } from "effect";
 import { AwaitingJson } from "./awaiting";
 import { CheckProcesses } from "./check-processes";
 import type { CheckOf } from "./check-processes";
@@ -326,6 +315,7 @@ export interface Measuring {
   readonly evidence: string;
   readonly awaiting: Control;
   readonly stopped: Effect.Effect<boolean>;
+  readonly untilStopped: Effect.Effect<void>;
   readonly say?: (line: string) => Effect.Effect<void>;
 }
 
@@ -431,6 +421,7 @@ export const measure = Effect.fn("Measurement.measure")(function* (opts: Measuri
         what: `measure ${ask.pass}`,
         checkout: ask.cwd,
         stopped: opts.stopped,
+        untilStopped: opts.untilStopped,
         say,
       });
       if (memory === "stopped") {
@@ -719,9 +710,6 @@ const taking = Effect.fn("Measurement.taking")(function* (
         : { _tag: "Unjudged", reason: judged.failure.message },
     );
   });
-  const stopping = opts.stopped.pipe(
-    Effect.repeat({ until: (stop) => stop, schedule: Schedule.spaced("1 second") }),
-    Effect.as("stopped" as const),
-  );
+  const stopping = opts.untilStopped.pipe(Effect.as("stopped" as const));
   return yield* Effect.raceFirst(work, stopping);
 });

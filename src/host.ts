@@ -37,7 +37,6 @@ import {
   Queue,
   Result,
   Path,
-  Schedule,
   Schema,
   Scope,
   Semaphore,
@@ -74,7 +73,7 @@ import type { Moved } from "./store-writes";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
 import { RUN_RECORDS, RunRecords, runRecordsLayer } from "./run-records";
-import { controlOf, controlSet, HOLD } from "./controls";
+import { controlOf, controlSet, HOLD, untilControlSet } from "./controls";
 import { FINISHED_STEPS, recordFlow, recordFrames } from "./record";
 import type { RecordSources } from "./record";
 import { markFirst } from "./record-marks";
@@ -380,6 +379,9 @@ import {
 } from "./lock";
 import type { LockHolder } from "./lock";
 import { stringifyJson, parseJson } from "./json";
+import { reconnectingToHost, retryingOnHost, untilHost } from "./syncers/host-process";
+import { rotatingOutput } from "./syncers/output";
+import { processesAgainAfter } from "./syncers/processes";
 
 export const BUILD: string = Bun.env.COLLIE_TEST_BUILD ?? manifest.version;
 
@@ -1610,7 +1612,6 @@ const hostBoard = (dir: string) =>
     const env = yield* servingEnv(dir);
     const herdr = new Herdr(env);
     let agentsRead: { readonly alive: ReadonlyArray<AgentInfo> } | undefined;
-    let rearm: Effect.Effect<void> = Effect.void;
     // WARNING: Told synchronously, so a record opened after aliveNow draws it.
     const agentsSeen = new Set<(alive: ReadonlyArray<AgentInfo>) => void>();
     const rosterTold = (alive: ReadonlyArray<AgentInfo>) =>
@@ -2045,10 +2046,6 @@ const hostBoard = (dir: string) =>
         Effect.sync(() => {
           graceEnds = at;
         }),
-      rearmWith: (again: Effect.Effect<void>) =>
-        Effect.sync(() => {
-          rearm = again;
-        }),
       agentsSeen,
       alive: aliveOf(agentsNow),
       aliveNow: aliveOf(agentsNow),
@@ -2078,10 +2075,7 @@ const hostBoard = (dir: string) =>
 
 class SharedBoard extends Context.Service<
   SharedBoard,
-  Omit<
-    Effect.Success<ReturnType<typeof hostBoard>>,
-    "listing" | "rosterTold" | "due" | "rearmWith"
-  > & {
+  Omit<Effect.Success<ReturnType<typeof hostBoard>>, "listing" | "rosterTold" | "due"> & {
     readonly changed: Stream.Stream<void>;
     readonly writes: Stream.Stream<void>;
     readonly boards: Stream.Stream<{
@@ -2128,7 +2122,7 @@ export const sharedBoardLayer = (dir: string) =>
       const store = yield* Store;
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
-      const { listing, rosterTold, due, rearmWith, ...board } = yield* hostBoard(dir);
+      const { listing, rosterTold, due, ...board } = yield* hostBoard(dir);
       // WARNING: nothing is watched; debounced apart from the due timer so a burst of writes cannot hold the board back.
       const writes = yield* Stream.mergeAll(
         [
@@ -2156,7 +2150,6 @@ export const sharedBoardLayer = (dir: string) =>
         due,
       });
       const { boards, latest, built, noted } = shared;
-      yield* rearmWith(shared.rearm);
       const changed = Stream.merge(writes, shared.due);
       const graceEndsAt = (at: number) => Effect.andThen(board.graceEndsAt(at), shared.rearm);
       const listed = board.sweepersOver({
@@ -4089,6 +4082,9 @@ export const frontDoorHandlers = (
                     const stopped = controlSet(runId, STOP).pipe(
                       Effect.provideService(RunRecords, runRecords),
                     );
+                    const untilStopped = untilControlSet(runId, STOP).pipe(
+                      Effect.provideService(RunRecords, runRecords),
+                    );
                     const memory = yield* waitForMemory({
                       env,
                       stateDir: env.stateDir,
@@ -4100,6 +4096,7 @@ export const frontDoorHandlers = (
                           ? (from.agent ?? null)
                           : null,
                       stopped,
+                      untilStopped,
                       say: (sentence) => echo("stderr")(`${sentence}\n`),
                     });
                     if (memory === "stopped") {
@@ -4157,11 +4154,7 @@ export const frontDoorHandlers = (
                         Effect.result,
                       ),
                       // WARNING: Ending the race ends the command's process group with its scope.
-                      stopped.pipe(
-                        Effect.repeat({
-                          until: (stop) => stop,
-                          schedule: Schedule.spaced("1 second"),
-                        }),
+                      untilStopped.pipe(
                         Effect.as(
                           Result.fail(
                             new HostRefused({
@@ -4242,6 +4235,9 @@ export const frontDoorHandlers = (
                       evidence: evidenceDir(env.stateDir, runId),
                       awaiting: controlOf(runRecords, AWAITING, runId),
                       stopped: controlSet(runId, STOP).pipe(
+                        Effect.provideService(RunRecords, runRecords),
+                      ),
+                      untilStopped: untilControlSet(runId, STOP).pipe(
                         Effect.provideService(RunRecords, runRecords),
                       ),
                       say: (text) => Queue.offer(queue, { _tag: "Said", text }).pipe(Effect.asVoid),
@@ -5190,9 +5186,7 @@ export const serve: (
             );
         const stop = yield* boundedStop(dir, lock, checks).pipe(Scope.provide(outer));
         yield* Effect.logInfo(`collie ${BUILD} host started, pid ${process.pid}`);
-        yield* Effect.forkScoped(
-          rotateInPlace(outputOf(dir)).pipe(Effect.repeat(Schedule.spaced("1 minute"))),
-        );
+        yield* Effect.forkScoped(rotatingOutput(rotateInPlace(outputOf(dir))));
         yield* Effect.raceAll([
           model === undefined
             ? own(dir, checks, sweep, door, undefined, writer)
@@ -5375,7 +5369,7 @@ const orphaned = (dir: string) =>
       }
     };
     for (;;) {
-      yield* Effect.sleep("1 second");
+      yield* processesAgainAfter("1 second");
       if (!(yield* fs.exists(lockOf(dir)).pipe(Effect.orElseSucceed(() => true)))) {
         return StopReason.LockGone();
       }
@@ -5560,8 +5554,17 @@ const own = (
                 Layer.effectDiscard(
                   Effect.gen(function* () {
                     const { reportsLayer } = yield* Effect.promise(() => import("./reports"));
+                    const { writes } = yield* SharedBoard;
                     yield* Layer.build(
-                      reportsLayer({ env, installation, stamp, crashAt, linked, live: peers.live }),
+                      reportsLayer({
+                        env,
+                        installation,
+                        stamp,
+                        crashAt,
+                        linked,
+                        live: peers.live,
+                        moved: writes,
+                      }),
                     );
                   }),
                 ),
@@ -5732,11 +5735,7 @@ const STOP_SLACK = Duration.seconds(5);
 // WARNING: Waits by the clock, not a poll count, so load cannot stretch it.
 const stopOwner = Effect.fn("Host.stopOwner")(function* (dir: string, pid: number) {
   const goneWithin = (duration: Duration.Input) =>
-    liveOwner(dir).pipe(
-      Effect.repeat({
-        until: (owner) => owner?.pid !== pid,
-        schedule: Schedule.spaced("100 millis"),
-      }),
+    untilHost(liveOwner(dir), (owner) => owner?.pid !== pid, "100 millis").pipe(
       Effect.timeoutOption(duration),
       Effect.map(Option.isSome),
     );
@@ -5796,11 +5795,7 @@ export const followVerify: <E, R, D>(
                 Effect.tap(declare),
                 Effect.map((client) => client.verifyFollow({ check: taken })),
               ),
-            ).pipe(
-              Stream.retry(
-                Schedule.spaced("500 millis").pipe(Schedule.upTo({ duration: FOLLOW_FOR })),
-              ),
-            );
+            ).pipe(Stream.retry(reconnectingToHost("500 millis", FOLLOW_FOR)));
         return returned;
       }),
     );
@@ -5937,7 +5932,7 @@ export const connectPeer: (
       }),
     ),
     // WARNING: Only a release's host upgrades the far one (levelPeer), so only then is a wait rewarded.
-    Effect.retry({
+    retryingOnHost("200 millis", {
       while: () =>
         hereIsRelease === true &&
         mismatch !== undefined &&
@@ -5945,7 +5940,6 @@ export const connectPeer: (
         RELEASE_TAG.test(build) &&
         RELEASE_TAG.test(mismatch.host) &&
         newer(build, mismatch.host),
-      schedule: Schedule.spaced("200 millis"),
     }),
     Effect.timeoutOrElse({
       duration: REACH_TIMEOUT,
@@ -6018,11 +6012,7 @@ const recordedOwnerOf = Effect.fn("Host.recordedOwner")(function* (dir: string, 
 
 // WARNING: A successor takes the lock before it writes its record, and may already have adopted a check.
 const recordedOwnerWithin = (dir: string, owner: LockHolder) =>
-  recordedOwnerOf(dir, owner).pipe(
-    Effect.repeat({
-      until: (seen) => seen !== null,
-      schedule: Schedule.spaced("20 millis"),
-    }),
+  untilHost(recordedOwnerOf(dir, owner), (seen) => seen !== null, "20 millis").pipe(
     Effect.timeoutOption(ASK_TIMEOUT),
     Effect.map(Option.getOrNull),
   );
@@ -6065,9 +6055,7 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
         host.isRunning.pipe(Effect.orElseSucceed(() => true)),
         liveOwner(dir),
       ]).pipe(Effect.map(([running, owner]) => running || owner !== null));
-      return yield* ask(dir).pipe(
-        Effect.retry({ schedule: Schedule.spaced("20 millis"), while: () => coming }),
-      );
+      return yield* ask(dir).pipe(retryingOnHost("20 millis", { while: () => coming }));
     }),
   );
   return yield* started.pipe(

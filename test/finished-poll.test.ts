@@ -6,7 +6,7 @@ import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
 import type { Schema } from "effect";
-import { Effect, FileSystem, Layer, Queue } from "effect";
+import { Effect, FileSystem, Layer, Queue, Stream } from "effect";
 import type { Scope } from "effect";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import { Rig } from "./support/recorder";
@@ -379,6 +379,7 @@ const sweeping = Effect.gen(function* () {
       stamp: "test",
       linked: yield* Queue.unbounded<Peer>(),
       live: () => Effect.succeed(false),
+      moved: Stream.make(undefined),
     }).pipe(
       Layer.provide(
         Layer.succeed(Registry)({

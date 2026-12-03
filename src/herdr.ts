@@ -19,7 +19,7 @@ import { reason } from "./naming";
 import type { HerdrMachine } from "./peers-model";
 import { viaTarget } from "./ssh-argv";
 import { applyNote, connect as connectCore, coreSocket, snapshotOf } from "./hc";
-import type { HcError, HcMachine, HcMethod, HcSnapshot, HcTerminal } from "./hc";
+import type { HcError, HcMachine, HcMethod, HcNote, HcSnapshot, HcTerminal } from "./hc";
 
 export type AgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
 
@@ -249,34 +249,8 @@ export class Herdr {
     return returned;
   }
 
-  private followed(counts: (type: string) => boolean) {
-    const env = this.env;
-    const ticks = Stream.unwrap(
-      Effect.gen(function* () {
-        const hc = yield* connectCore(yield* coreSocket(env.raw));
-        yield* hc.call("events.subscribe", {});
-        return Stream.concat(
-          Stream.succeed(undefined),
-          Stream.fromQueue(hc.notes).pipe(
-            Stream.catchCause(() => Stream.empty),
-            Stream.filter(
-              (note) =>
-                note.method === "missed" || (note.method === "event" && counts(note.params.type)),
-            ),
-            Stream.as(undefined),
-          ),
-        );
-      }),
-    );
-    const returned: Stream.Stream<void, never, PlatformServices> = ticks.pipe(
-      Stream.catch(() => Stream.empty),
-      Stream.repeat(Schedule.spaced("1 second")),
-    );
-    return returned;
-  }
-
-  // WARNING: subscribed again at once when the stream drops, and backed off only while core cannot be reached; each subscription's snapshot resyncs what moved while it was down.
-  agentRoster() {
+  // WARNING: subscribed again at once when the stream drops, and backed off only while core cannot be reached; each subscription's snapshot, as a told of null, resyncs what moved while it was down.
+  private told() {
     const env = this.env;
     let failures = 0;
     const subscribed = Stream.unwrap(
@@ -284,22 +258,19 @@ export class Herdr {
         const hc = yield* connectCore(yield* coreSocket(env.raw));
         let view = snapshotOf(yield* hc.call("events.subscribe", {}));
         failures = 0;
+        const unnoted: HcNote | null = null;
+        const first = { view, note: unnoted };
         return Stream.concat(
-          Stream.succeed(view),
+          Stream.succeed(first),
           // WARNING: a closed connection shuts its queue down, which reads as an interruption, not an end.
           Stream.fromQueue(hc.notes).pipe(
             Stream.catchCause(() => Stream.empty),
-            Stream.map((note) => (view = applyNote(view, note))),
+            Stream.map((note) => ({ view: (view = applyNote(view, note)), note })),
           ),
         );
       }),
     );
-    const returned: Stream.Stream<
-      ReadonlyArray<AgentInfo>,
-      never,
-      PlatformServices
-    > = subscribed.pipe(
-      Stream.map(rosterOf),
+    return subscribed.pipe(
       Stream.catch(() => {
         failures += 1;
         return Stream.empty;
@@ -309,7 +280,44 @@ export class Herdr {
           Schedule.modifyDelay(() => Effect.sync(() => resubscribeAfter(failures))),
         ),
       ),
+    );
+  }
+
+  private followed(counts: (type: string) => boolean) {
+    const returned: Stream.Stream<void, never, PlatformServices> = this.told().pipe(
+      Stream.filter(
+        ({ note }) =>
+          note === null ||
+          note.method === "missed" ||
+          (note.method === "event" && counts(note.params.type)),
+      ),
+      Stream.as(undefined),
+    );
+    return returned;
+  }
+
+  agentRoster() {
+    const returned: Stream.Stream<
+      ReadonlyArray<AgentInfo>,
+      never,
+      PlatformServices
+    > = this.told().pipe(
+      Stream.map(({ view }) => rosterOf(view)),
       Stream.changesWith((before, after) => statesOf(before) === statesOf(after)),
+    );
+    return returned;
+  }
+
+  agentTold(name: string) {
+    const returned: Stream.Stream<void, never, PlatformServices> = this.told().pipe(
+      Stream.filter(
+        ({ view, note }) =>
+          note === null ||
+          note.method === "missed" ||
+          (note.method === "event" &&
+            (view.terminals.get(note.params.terminal ?? "")?.name ?? name) === name),
+      ),
+      Stream.as(undefined),
     );
     return returned;
   }

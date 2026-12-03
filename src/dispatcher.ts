@@ -32,6 +32,7 @@ import type { Asker } from "./proposals";
 import type { FrontDoor } from "./board-model";
 import { scrub } from "./redact";
 import { keepMessage } from "./attachments";
+import { paneAgainAfter } from "./syncers/panes";
 
 // WARNING: a message may sit reserved until a later reader calls it unknown.
 export const SUBMIT_TIMEOUT_MS = 60_000;
@@ -523,7 +524,7 @@ export const submitPatiently = Effect.fn("Dispatcher.submitPatiently")(function*
     } else if (outcome.ok || outcome.reason !== "deferred") {
       return outcome;
     }
-    yield* Effect.sleep(Duration.millis(wait));
+    yield* paneAgainAfter(Duration.millis(wait));
   }
 });
 
@@ -603,7 +604,7 @@ export const confirmSubmitted = Effect.fn("Dispatcher.confirmSubmitted")(functio
         });
       }
     }
-    yield* Effect.sleep(Duration.millis(deps.pollMs));
+    yield* paneAgainAfter(Duration.millis(deps.pollMs));
   }
 });
 
@@ -731,7 +732,7 @@ export const interrupt = Effect.fn("Dispatcher.interrupt")(function* (
     if ((yield* deps.status(entry.agent)) !== "working") {
       break;
     }
-    yield* Effect.sleep(250);
+    yield* paneAgainAfter(250);
   }
   return yield* channel.submit(text, { ...draft, mode: "now" });
 });

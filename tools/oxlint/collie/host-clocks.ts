@@ -1,4 +1,10 @@
-export const syncerModules = ["src/syncers/**", "src/peers.ts", "src/ci-job.ts", "src/forge/**"];
+export const syncerModules = [
+  "src/syncers/**",
+  "src/peers.ts",
+  "src/ci-job.ts",
+  "src/forge/**",
+  "src/helle.ts",
+];
 
 export const callerModules = ["src/commands/**"];
 

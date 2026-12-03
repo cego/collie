@@ -224,7 +224,8 @@ const rosterReads = (core: { readonly logPath: string }) =>
     (log) =>
       Arr.filter(
         Str.split(log, "\n"),
-        (line) => line.includes('"cmd":"terminal.list"') || line.includes('"cmd":"terminal.get"'),
+        (line) =>
+          Str.includes('"cmd":"terminal.list"')(line) || Str.includes('"cmd":"terminal.get"')(line),
       ).length,
   );
 
