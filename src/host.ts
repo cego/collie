@@ -2473,8 +2473,10 @@ const questionsLayer = Layer.effectDiscard(
     const { changed, graceEndsAt } = yield* SharedBoard;
     const registry = yield* Registry;
     const hosted = yield* Effect.context<HostServices>();
+    // WARNING: a pass at start, since an agent that finished while no host ran writes nothing to wake this.
     yield* Effect.forkScoped(
       changed.pipe(
+        Stream.merge(Stream.make(undefined)),
         Stream.runForEach(() =>
           registry.tendQuestions.pipe(Effect.provideContext(hosted), Effect.flatMap(graceEndsAt)),
         ),
