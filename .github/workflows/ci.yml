@@ -128,7 +128,9 @@ jobs:
       - uses: actions/checkout@v7
         with:
           submodules: true
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libclang-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
+      - uses: ./.github/actions/apt-install
+        with:
+          packages: libxkbcommon-dev libwayland-dev libclang-dev libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
@@ -160,7 +162,9 @@ jobs:
         with:
           submodules: true
       # The terminal's wide-glyph test exercises a real system CJK fallback.
-      - run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev mesa-vulkan-drivers libclang-dev fontconfig fonts-noto-cjk libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
+      - uses: ./.github/actions/apt-install
+        with:
+          packages: libxkbcommon-dev libwayland-dev mesa-vulkan-drivers libclang-dev fontconfig fonts-noto-cjk libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-alsa gstreamer1.0-libav
       - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1

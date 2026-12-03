@@ -1,0 +1,24 @@
+name: Apt install
+description: Install apt packages, caching the .debs so a slow Ubuntu mirror cannot stall the job
+inputs:
+  packages:
+    description: Space-separated package names
+    required: true
+runs:
+  using: composite
+  steps:
+    # azure.archive.ubuntu.com throttled to ~128 kB/s on 2026-12-03 and 207 MB took 27 min.
+    - uses: actions/cache@v6
+      with:
+        path: ~/apt-debs
+        key: apt-${{ runner.os }}-${{ env.ImageVersion }}-${{ hashFiles('.github/actions/apt-install/action.yml') }}-${{ inputs.packages }}
+        restore-keys: apt-${{ runner.os }}-
+    # Update still runs so versions resolve against fresh indexes; only the .debs come from the cache.
+    - shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        mkdir -p ~/apt-debs/partial
+        sudo apt-get update
+        sudo apt-get install -y -o Dir::Cache::archives="$HOME/apt-debs" $PACKAGES
+        sudo chown -R "$USER" ~/apt-debs
