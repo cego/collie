@@ -1363,6 +1363,14 @@ hands each message you send to Collie's tool host, so what `collie_do` carries o
 turn is recorded with your words; the same command on Claude's `Stop` hook forgets them
 when the turn ends, and a message from any other Claude session is not used.
 
+`collie chat --task <id>` opens one Task's own chat in this terminal, as Desktop's
+"Chat about this Task" does: a fresh Claude Code agent each time, seeded from the Task
+context. Each message you send is posted to the Task as a note first, so the Task's next
+Hand-over reads it, and the agent is given the Task context again with it (the
+`chat task-turn` hook). It runs in the Task's own checkout when one of its Runs has a
+worktree on this Machine, and otherwise in a folder of its own; a Project is never a
+directory.
+
 `tools` is the same contract native chat is given, and it is the whole of what chat can
 reach. Claude gets it over a local MCP server (`collie mcp`, which you never type) and Pi
 through a generated extension; this is the third way in.

@@ -68,6 +68,7 @@ export const collie = Effect.fn("World.collie")(function* (
   extra: Readonly<Record<string, string>> = {},
   onStderr: (text: string) => Effect.Effect<void> = () => Effect.void,
   cwd: string = world.project,
+  stdin?: string,
 ) {
   const command = yield* collieCommand;
   const suite = yield* suiteEnv;
@@ -88,6 +89,7 @@ export const collie = Effect.fn("World.collie")(function* (
     },
     stdout: "pipe",
     stderr: "pipe",
+    ...(stdin !== undefined && { stdin: new Blob([stdin]) }),
   });
   const [stdout, stderr, exit] = yield* Effect.all(
     [
