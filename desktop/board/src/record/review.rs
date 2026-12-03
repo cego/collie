@@ -39,6 +39,32 @@ impl Change {
     }
 }
 
+/// Where a review finding was recorded: a file's lines on one side of the change its reviewer
+/// read, and the words it quoted.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Recorded {
+    pub path: String,
+    pub side: Side,
+    pub first: u32,
+    pub last: u32,
+    pub quote: Option<String>,
+}
+
+impl Recorded {
+    /// The revision, file, side and lines, as the finding names them.
+    pub fn said(&self, head: &str) -> String {
+        let side = match self.side {
+            Side::Old => "old side",
+            Side::New => "new side",
+        };
+        let lines = match self.first == self.last {
+            true => format!("line {}", self.first),
+            false => format!("lines {}–{}", self.first, self.last),
+        };
+        format!("Recorded at {head}: {}, {side}, {lines}", self.path)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Draft {
     pub id: String,

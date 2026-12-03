@@ -1218,6 +1218,27 @@ questions, and the board it left no longer shows it. Two operators moving the sa
 cannot undo each other: the move names the membership it saw, and the one that is stale is
 refused with the membership that won.
 
+### A Project's Linear project
+
+A Project can be linked to a Linear project, its planning backlog. The Machine that keeps the
+Project reads Linear with its own personal API key, from `~/.config/linear/env`
+(`LINEAR_API_KEY=…`; `LINEAR_ENV_FILE` names another file). No agent, chat or log is given
+the key. `collie project link-linear --project <id> --linear <the project's URL>`, or
+`project_link_linear` in chat, links it. The project must be in the key's own workspace, so a
+URL from another workspace is refused and nothing is linked. Linking again replaces the link
+and nothing else: the Project's Tasks keep their Runs, history and issue links.
+`collie project unlink-linear` removes it.
+
+`collie project linear --project <id>`, or `collie_linear` in the Project's chat, lists the
+linked project's open issues, 50 at a time, with the cursor for the next page. Reading takes
+nothing into Collie: the board shows only the work taken in. Each read checks that the key is
+still for the linked workspace, so a key for another workspace is refused rather than read.
+A refused key, a missing permission, Linear's rate limit and an answer with errors each say
+what to do, and an answer with errors is never used in part.
+
+With a key, **Connections** reads Linear as that key's user and workspace. Without one, it
+reads the Linear MCP server that agents use, as before.
+
 ### Proposals and Guidance
 
 A Project's **Manager**, or any agent, can propose an instruction for a Project: guidance,
@@ -2126,7 +2147,9 @@ request once by its repository and number, with every Run that opened or targete
 opening on that Run's **MR**, and a bare number whose repository is not recorded left on its
 own Run; its **Reviews**, every reviewer's report and the synthesis apart, each with its
 verdict, findings, the revision it recorded (never the merge request's current head) and its
-merge request, opening that Run's **Review**; and its Activity, each entry linking the Run it
+merge request, opening that Run's **Review**. Under a report, each finding its reviewer placed
+on a file and line of a merge request at a recorded head opens straight in that Run's Diff
+there, as its **Review** tab does, and **Back** returns to it on the Overview; and its Activity, each entry linking the Run it
 came from. When a Run's evidence, the Task's Runs or its changes cannot be read, its
 **Retry** reads that source again and nothing else. **Back** returns to the record before,
 with the tab, the artefact and the control you left it from. An answer goes to the Run and
@@ -2160,7 +2183,12 @@ that file at the top of the tab and scrolls it into view. **Review** renders the
 `file:line` in a finding or anywhere in rendered markdown opens
 **Diff** at that line, or a read-only view of the file from the Run's checkout where no
 hunk shows it, scrolled into view; a finding with a file and no line scrolls that file's diff
-to the top and holds it highlighted in the tree, as a click on its row does. **Diff** is the Run's branch against its merge base — live while the Run
+to the top and holds it highlighted in the tree, as a click on its row does. A finding its
+reviewer placed on a merge request's revision instead opens that merge request's diff at the
+head the reviewer read, with its lines selected on the side they were recorded on (old for
+a deleted line), even after later pushes; Back returns to the finding. When that revision's
+patch is refused, or the file is not in it, the tab says where the finding was recorded
+(revision, file, side and lines) and shows its quote, and never shows the line as it is now. **Diff** is the Run's branch against its merge base — live while the Run
 works, final after — as a file tree beside each file's diff, unified or side by side. **Wrap long lines** wraps
 each open diff's long lines instead of scrolling them sideways, and **Expand all** and
 **Collapse all** open or close every file in the diff, big and binary ones included; a file
@@ -2235,7 +2263,10 @@ kept the same way, until Desktop quits, and no host is told of them.
 The merge request tab's **Diff** shows that merge request's own diff at the head its panel
 shows, read from GitLab or GitHub when you press it and never by the board. GitLab's is the
 merge request's version at that head, with its base; GitHub's compares the pull request's
-pinned commits, and is refused when it is not the pull request's own diff. A rename, a new
+pinned commits, and is refused when it is not the pull request's own diff. Each read first
+checks the Machine's `glab` or `gh` login again, so after a new login the diff is read as
+that login, and one without access to the project is refused rather than shown what an
+earlier login read. A rename, a new
 file or a binary is drawn as git writes it, and a file or a version the forge leaves out (too
 large, collapsed, or past its file limit) says so. The Diff tab then switches between
 **Branch patch**, the Run's own diff, and the merge request at its head. Each keeps its own

@@ -7,6 +7,7 @@ use collie_desktop_board::view;
 use collie_desktop_protocol::generated::TerminalPayload;
 use collie_desktop_terminal::view::Tab;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune_kit::diff::{LineRange, LineRef, Side};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -1036,13 +1037,34 @@ fn report(
 ) -> Value {
     json!({"installation": "inst-pc", "run": run, "workflow": "review", "source": source,
         "agent": null, "synthesis": false, "revision": revision, "change": change,
-        "verdict": verdict, "findings": counts.0, "open": counts.1, "unavailable": null})
+        "verdict": verdict, "findings": counts.0, "open": counts.1, "unavailable": null,
+        "reviewed": null, "located": []})
+}
+
+const LEDGER_MR: &str = "mr:gitlab.example.com/payments/ledger!42";
+const RECORDED: &str = "b2b2b2b2c3";
+
+/// The ledger review's finding on a line the change deletes, at the head it reviewed.
+fn ledger_finding() -> Value {
+    json!({"severity": "major", "title": "Deleted retention check", "file": "ledger.ts",
+        "line": 12.0, "detail": null, "end": 12.0, "side": "old", "quote": "keep(30)",
+        "head": RECORDED})
 }
 
 /// Payments' two !42s in two repositories, three review reports and a legacy bare number.
 fn refunds_changes() -> Value {
     let api = "gitlab.example.com/payments/api!42";
     let ledger = "gitlab.example.com/payments/ledger!42";
+    let mut retention = report(
+        "r-retention",
+        "review-claude",
+        json!(RECORDED),
+        json!(ledger),
+        json!("findings"),
+        (2.0, 2.0),
+    );
+    retention["reviewed"] = json!(LEDGER_MR);
+    retention["located"] = json!([ledger_finding()]);
     json!({"task": "t1", "unreadable": null,
     "changes": [
         {"id": api, "label": "payments/api!42",
@@ -1059,8 +1081,7 @@ fn refunds_changes() -> Value {
     "unresolved": [change_run("r-legacy", "review", "targeted", "mr:42")],
     "reviews": [
         report("r-plan-review", "review", json!(null), json!(null), json!(null), (1.0, 0.0)),
-        report("r-retention", "review-claude", json!("b2b2b2b2c3"), json!(ledger),
-            json!("findings"), (2.0, 2.0)),
+        retention,
         report("r-review", "review-claude", json!("a1a1a1a1d4"), json!(api),
             json!("findings"), (1.0, 1.0)),
     ]})
@@ -1141,6 +1162,79 @@ fn payments_shows_two_same_numbered_changes_apart_with_their_runs_and_each_revie
         (shown.run.as_str(), shown.chosen.as_deref()),
         ("r-implement", Some("mr"))
     );
+}
+
+#[test]
+fn a_reviews_finding_opens_the_reader_at_its_recorded_head_on_the_old_side_and_back_returns_to_it()
+{
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    harness.fake.answer("taskChanges", Ok(refunds_changes()));
+    settle(&harness, &mut runtime);
+    let go = "review-r-retention-review-claude-finding-0";
+    assert_eq!(
+        name(&runtime, go),
+        "ledger.ts:12 at b2b2b2b · Deleted retention check"
+    );
+    assert!(
+        node(&runtime, "review-r-review-review-claude-finding-0").is_none(),
+        "a report with no finding placed lists none"
+    );
+
+    press(&mut runtime, go);
+    let shown = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(
+        (shown.run.as_str(), shown.chosen.as_deref()),
+        ("r-retention", Some("diff"))
+    );
+    assert_eq!(
+        harness.fake.asked_of("changeDiff"),
+        vec![
+            json!({"installation": "inst-pc", "runId": "r-retention", "mr": LEDGER_MR,
+            "head": RECORDED})
+        ]
+    );
+    harness.fake.push("runDetail", Ok(detail("r-retention")));
+    let deleted = "diff --git a/ledger.ts b/ledger.ts\n--- a/ledger.ts\n+++ b/ledger.ts\n@@ -11,3 +11,2 @@\n a\n-keep(30)\n b\n";
+    harness.fake.answer(
+        "changeDiff",
+        Ok(
+            json!({"_tag": "ChangeDiff", "base": "b0", "start": "s0", "head": RECORDED,
+            "omitted": null, "files": [{"path": "ledger.ts", "oldPath": "ledger.ts",
+                "status": "modified", "added": 0, "removed": 1, "patch": deleted,
+                "omitted": null}]}),
+        ),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame(1.0);
+    let tab = runtime.state.diff.as_ref().unwrap();
+    let file = tab.state.file_index("ledger.ts").unwrap();
+    let at = LineRef::new(Side::Old, 12);
+    assert_eq!(
+        tab.state.selection(),
+        Some(LineRange {
+            file,
+            start: at,
+            end: at
+        }),
+        "the deleted line is chosen on the old side"
+    );
+
+    press(&mut runtime, "back");
+    for _ in 0..4 {
+        runtime.frame(0.1);
+    }
+    assert_eq!(runtime.state.record_tab(), "overview");
+    assert_eq!(
+        focused(&runtime).as_deref(),
+        Some(go),
+        "Back returns to the finding"
+    );
+    assert_eq!(harness.fake.asked_of("taskChanges").len(), 1);
 }
 
 #[test]

@@ -366,3 +366,109 @@ fn the_branch_patch_and_each_head_of_the_change_keep_their_own_viewed_files_and_
     label_of(&runtime, "tree-file-src/c.rs");
     assert!(runtime.state.diff.as_ref().unwrap().source.is_none());
 }
+
+const OLD: &str = "0f0e0d0c0b0a09080706050403020100ffeeddcc";
+
+/// The record open on Review, its one finding recorded on the old side at `OLD`, its merge
+/// request since pushed to `HEAD`.
+fn on_finding(harness: &Harness<App>) -> Runtime<App> {
+    let mut runtime = opened(harness);
+    runtime.update(|app, _| {
+        app.open_record(
+            "inst-build".into(),
+            "r1".into(),
+            "Build box".into(),
+            Some("review"),
+        )
+    });
+    let mut read = detail(HEAD, &["src/a.rs"]);
+    read["detail"]["findings"] = json!([{"severity": "major", "title": "Drops the refund",
+        "file": "src/ledger.rs", "line": 2.0, "end": 2.0, "side": "old", "quote": "refund(id)",
+        "detail": null, "head": OLD}]);
+    read["detail"]["reviewed"] = json!(URL);
+    harness.fake.push("runDetail", Ok(read));
+    settle(&mut runtime, harness, 100.0);
+    runtime
+}
+
+fn read_now(harness: &Harness<App>) -> bool {
+    harness
+        .fake
+        .asked_of("runFile")
+        .iter()
+        .any(|asked| asked["ref"] == json!("file:src/ledger.rs"))
+}
+
+#[test]
+fn a_finding_opens_its_change_at_the_head_reviewed_on_the_side_and_lines_recorded_and_back_returns_to_it()
+ {
+    let harness = Harness::<App>::new();
+    let mut runtime = on_finding(&harness);
+    assert!(label_of(&runtime, "finding-go-0").contains("src/ledger.rs:2 at 0f0e0d0"));
+    press(&mut runtime, "finding-go-0", 200.0);
+    assert_eq!(
+        harness.fake.asked_of("changeDiff"),
+        vec![json!({"installation": "inst-build", "runId": "r1", "mr": URL, "head": OLD})]
+    );
+    assert_eq!(runtime.state.record_tab(), "diff");
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(
+            OLD,
+            vec![changed("src/a.rs", "x"), changed("src/ledger.rs", "new")],
+            Value::Null,
+        )),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    runtime.frame_at(350.0);
+    let tab = runtime.state.diff.as_ref().unwrap();
+    let file = tab.state.file_index("src/ledger.rs").unwrap();
+    let at = LineRef::new(Side::Old, 2);
+    assert_eq!(
+        tab.state.selection(),
+        Some(LineRange {
+            file,
+            start: at,
+            end: at
+        })
+    );
+    assert!(!tab.land, "it is scrolled to once it is laid out");
+    assert!(!said(&runtime, "Recorded at"));
+    assert!(!read_now(&harness));
+
+    runtime.update(|app, tx| app.go_back(tx));
+    runtime.frame_at(400.0);
+    assert_eq!(runtime.state.record_tab(), "review");
+    assert!(
+        runtime.state.record.open.is_some(),
+        "Back stays on the record"
+    );
+}
+
+#[test]
+fn a_finding_whose_revision_cannot_be_read_says_where_it_was_recorded_and_never_the_line_as_it_is_now()
+ {
+    let harness = Harness::<App>::new();
+    let mut runtime = on_finding(&harness);
+    press(&mut runtime, "finding-go-0", 200.0);
+    harness.fake.answer(
+        "changeDiff",
+        Ok(json!({"_tag": "Unavailable",
+            "reason": "GitLab keeps no version of gitlab.example.com/mk/project!7 at 0f0e0d0"})),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    assert!(said(&runtime, "GitLab keeps no version"));
+    let place = label_of(&runtime, "finding-recorded");
+    assert!(
+        place.contains(&format!(
+            "Recorded at {OLD}: src/ledger.rs, old side, line 2"
+        )),
+        "{place}"
+    );
+    assert!(said(&runtime, "refund(id)"));
+    assert!(
+        !read_now(&harness),
+        "the file as it is now is never read in its place"
+    );
+    assert!(runtime.state.record.open.as_ref().unwrap().source.is_none());
+}

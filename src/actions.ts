@@ -94,6 +94,15 @@ export const ActionSchema = Schema.Union([
     (kind) => Schema.Struct({ kind: Schema.Literal(kind), project: Schema.String }),
   ),
   Schema.Struct({
+    kind: Schema.Literal("project_link_linear"),
+    project: Schema.String,
+    linear: Schema.String.annotate({
+      description:
+        "The Linear project's URL, slug id or id, in the workspace of this Machine's key",
+    }),
+  }),
+  Schema.Struct({ kind: Schema.Literal("project_unlink_linear"), project: Schema.String }),
+  Schema.Struct({
     kind: Schema.Literal("task_file"),
     filings: Schema.Array(
       Schema.Struct({

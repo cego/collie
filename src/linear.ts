@@ -1,0 +1,302 @@
+import * as Arr from "effect/Array";
+import * as Str from "effect/String";
+import { pipe } from "effect/Function";
+import { Data, Effect, FileSystem, Option, Schema } from "effect";
+import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import * as HttpClient from "effect/http/HttpClient";
+import * as HttpClientRequest from "effect/http/HttpClientRequest";
+import type { PluginEnv } from "./env";
+import { envFileValues } from "./helle";
+import type { LinearLink } from "./project";
+import { redact } from "./redact";
+
+export const LINEAR_URL = "https://api.linear.app/graphql";
+export const BACKLOG_PAGE = 50;
+const REQUEST_MS = 15_000;
+
+export class LinearError extends Data.TaggedError("LinearError")<{
+  readonly message: string;
+  readonly fix: string;
+}> {}
+
+export interface LinearCredentials {
+  readonly url: string;
+  readonly key: string;
+  readonly file: string;
+}
+
+export const linearEnvPath = (env: PluginEnv) =>
+  env.raw["LINEAR_ENV_FILE"] ?? `${env.home}/.config/linear/env`;
+
+const keyFix = (file: string) => `write LINEAR_API_KEY=<a Linear personal API key> to ${file}`;
+
+// WARNING: the key lives in a file only the host reads; no model, answer or log is handed it.
+export const linearCredentials = Effect.fn("Linear.credentials")(function* (env: PluginEnv) {
+  const file = linearEnvPath(env);
+  const text = yield* (yield* FileSystem.FileSystem).readFileString(file).pipe(
+    Effect.mapError(
+      () =>
+        new LinearError({
+          message: `no Linear API key on this Machine (${file})`,
+          fix: keyFix(file),
+        }),
+    ),
+  );
+  const values = envFileValues(text);
+  const key = values.get("LINEAR_API_KEY") ?? "";
+  if (key === "") {
+    return yield* new LinearError({ message: `no LINEAR_API_KEY in ${file}`, fix: keyFix(file) });
+  }
+  return { url: values.get("LINEAR_API_URL") || LINEAR_URL, key, file } satisfies LinearCredentials;
+});
+
+const GraphqlError = Schema.Struct({
+  message: Schema.String,
+  extensions: Schema.optionalKey(Schema.Struct({ code: Schema.optionalKey(Schema.String) })),
+});
+const Envelope = Schema.Struct({
+  data: Schema.optionalKey(Schema.NullOr(Schema.Unknown)),
+  errors: Schema.optionalKey(Schema.Array(GraphqlError)),
+});
+
+const reason = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause));
+
+// WARNING: a partial answer fails whole: Linear can leave out exactly the field a decision rests on.
+const ask = Effect.fn("Linear.ask")(function* <S extends Schema.Top>(
+  creds: LinearCredentials,
+  operation: string,
+  query: string,
+  variables: Readonly<Record<string, string | number | null>>,
+  schema: S,
+) {
+  const hidden = (text: string) => redact(pipe(text, Str.replaceAll(creds.key, "<linear key>")));
+  const failed = (message: string, fix: string) =>
+    new LinearError({ message: hidden(message), fix: hidden(fix) });
+  const reach = `check that ${creds.url} is reachable`;
+  const response = yield* HttpClient.execute(
+    HttpClientRequest.post(creds.url).pipe(
+      HttpClientRequest.setHeader("Authorization", creds.key),
+      HttpClientRequest.bodyJsonUnsafe({ operationName: operation, query, variables }),
+    ),
+  ).pipe(
+    Effect.timeout(REQUEST_MS),
+    Effect.mapError((cause) =>
+      cause._tag === "TimeoutError"
+        ? failed(`Linear did not answer ${operation} within ${REQUEST_MS / 1000}s`, reach)
+        : failed(`Linear could not be asked ${operation}: ${reason(cause)}`, reach),
+    ),
+  );
+  const body = yield* response.json.pipe(Effect.orElseSucceed(() => null));
+  const envelope = Schema.decodeUnknownOption(Envelope)(body);
+  const errors = Option.match(envelope, {
+    onNone: () => [],
+    onSome: (read) => read.errors ?? [],
+  });
+  const codes = new Set(Arr.map(errors, (one) => one.extensions?.code ?? ""));
+  const said = Arr.join(
+    Arr.map(errors, (one) => one.message),
+    "; ",
+  );
+  if (response.status === 429 || codes.has("RATELIMITED")) {
+    const wait = response.headers["retry-after"];
+    return yield* failed(
+      `Linear refused ${operation}: its rate limit is reached`,
+      wait === undefined ? "try again later" : `try again after ${wait} seconds`,
+    );
+  }
+  if (response.status === 401 || codes.has("AUTHENTICATION_ERROR")) {
+    return yield* failed(
+      `Linear did not accept the API key in ${creds.file}`,
+      `replace LINEAR_API_KEY in ${creds.file} with a current personal API key`,
+    );
+  }
+  if (response.status === 403 || codes.has("FORBIDDEN")) {
+    return yield* failed(
+      `the API key in ${creds.file} may not read what ${operation} asked: ${said}`,
+      "use a key whose Linear user can see that project",
+    );
+  }
+  if (response.status < 200 || response.status >= 300 || Option.isNone(envelope)) {
+    return yield* failed(
+      `Linear answered ${operation} with ${response.status}${said === "" ? "" : `: ${said}`}`,
+      "try again; if it persists, check https://linearstatus.com",
+    );
+  }
+  if (errors.length > 0) {
+    return yield* failed(
+      `Linear answered ${operation} only in part (${said}), so none of it was used`,
+      "try again",
+    );
+  }
+  return yield* Schema.decodeUnknownEffect(schema)(envelope.value.data).pipe(
+    Effect.mapError(() =>
+      failed(`Linear's answer to ${operation} is not what Collie asked for`, "try again"),
+    ),
+  );
+}, Effect.provide(FetchHttpClient.layer));
+
+const Organization = Schema.Struct({
+  id: Schema.String,
+  name: Schema.String,
+  urlKey: Schema.String,
+});
+
+export const linearViewer = (creds: LinearCredentials) =>
+  ask(
+    creds,
+    "Viewer",
+    "query Viewer { viewer { id name email } organization { id name urlKey } }",
+    {},
+    Schema.Struct({
+      viewer: Schema.Struct({ id: Schema.String, name: Schema.String, email: Schema.String }),
+      organization: Organization,
+    }),
+  );
+
+// WARNING: a project URL's last word is its slug id; the workspace in it is checked against the key's.
+const projectRefOf = (typed: string) => {
+  const url = /^(?:https?:\/\/)?linear\.app\/([^/?#\s]+)\/project\/([^/?#\s]+)/i.exec(
+    Str.trim(typed),
+  );
+  return url === null
+    ? { workspace: null, ref: Str.trim(typed) }
+    : { workspace: url[1]!, ref: pipe(url[2]!, Str.split("-")).at(-1) ?? "" };
+};
+
+const LINK_PROJECT = `query LinkProject($id: ID!, $slug: String!) {
+  organization { id name urlKey }
+  projects(first: 2, filter: { or: [{ id: { eq: $id } }, { slugId: { eq: $slug } }] }) {
+    nodes { id name url slugId }
+  }
+}`;
+
+export const resolveLinearProject = Effect.fn("Linear.resolveProject")(function* (
+  creds: LinearCredentials,
+  typed: string,
+) {
+  const { workspace, ref } = projectRefOf(typed);
+  const found = yield* ask(
+    creds,
+    "LinkProject",
+    LINK_PROJECT,
+    { id: ref, slug: ref },
+    Schema.Struct({
+      organization: Organization,
+      projects: Schema.Struct({
+        nodes: Schema.Array(
+          Schema.Struct({ id: Schema.String, name: Schema.String, url: Schema.String }),
+        ),
+      }),
+    }),
+  );
+  const org = found.organization;
+  if (workspace !== null && Str.toLowerCase(workspace) !== Str.toLowerCase(org.urlKey)) {
+    return yield* new LinearError({
+      message: `${typed} is in Linear workspace "${workspace}", but the API key on this Machine is for "${org.urlKey}"`,
+      fix: `link a project in ${org.name}, or give this Machine a key for "${workspace}"`,
+    });
+  }
+  const [project] = found.projects.nodes;
+  if (project === undefined || found.projects.nodes.length > 1) {
+    return yield* new LinearError({
+      message: `no Linear project "${typed}" in ${org.name}`,
+      fix: "give the project's URL from Linear, its slug id or its id",
+    });
+  }
+  return {
+    workspace: org.id,
+    workspace_key: org.urlKey,
+    workspace_name: org.name,
+    id: project.id,
+    name: project.name,
+    url: project.url,
+  } satisfies LinearLink;
+});
+
+const BACKLOG = `query Backlog($project: String!, $first: Int!, $after: String) {
+  organization { id name }
+  project(id: $project) {
+    issues(first: $first, after: $after, filter: { state: { type: { nin: ["completed", "canceled"] } } }) {
+      nodes { id identifier title url priority state { name type } assignee { name } }
+      pageInfo { hasNextPage endCursor }
+    }
+  }
+}`;
+
+const Issue = Schema.Struct({
+  id: Schema.String,
+  identifier: Schema.String,
+  title: Schema.String,
+  url: Schema.String,
+  priority: Schema.Finite,
+  state: Schema.Struct({ name: Schema.String, type: Schema.String }),
+  assignee: Schema.NullOr(Schema.Struct({ name: Schema.String })),
+});
+export type LinearIssue = typeof Issue.Type;
+
+// WARNING: the workspace is checked on every read, so a key swapped for another workspace's cannot redirect it.
+export const linearBacklog = Effect.fn("Linear.backlog")(function* (
+  creds: LinearCredentials,
+  link: LinearLink,
+  after?: string,
+) {
+  const read = yield* ask(
+    creds,
+    "Backlog",
+    BACKLOG,
+    { project: link.id, first: BACKLOG_PAGE, after: after ?? null },
+    Schema.Struct({
+      organization: Schema.Struct({ id: Schema.String, name: Schema.String }),
+      project: Schema.NullOr(
+        Schema.Struct({
+          issues: Schema.Struct({
+            nodes: Schema.Array(Issue),
+            pageInfo: Schema.Struct({
+              hasNextPage: Schema.Boolean,
+              endCursor: Schema.NullOr(Schema.String),
+            }),
+          }),
+        }),
+      ),
+    }),
+  );
+  if (read.organization.id !== link.workspace) {
+    return yield* new LinearError({
+      message: `the API key on this Machine is for Linear workspace "${read.organization.name}", but this Project is linked to "${link.name}" in "${link.workspace_name}"`,
+      fix: `give this Machine a key for "${link.workspace_name}", or link a project in "${read.organization.name}"`,
+    });
+  }
+  if (read.project === null) {
+    return yield* new LinearError({
+      message: `Linear has no project "${link.name}" for this key any more`,
+      fix: "link the Project to the Linear project it now uses",
+    });
+  }
+  const issues = read.project.issues;
+  return {
+    issues: issues.nodes,
+    next: issues.pageInfo.hasNextPage ? issues.pageInfo.endCursor : null,
+  };
+});
+
+export const backlogText = (
+  project: string,
+  link: LinearLink,
+  page: { readonly issues: ReadonlyArray<LinearIssue>; readonly next: string | null },
+) =>
+  Arr.join(
+    [
+      `Linear project "${link.name}" in ${link.workspace_name} (${link.url}), its open issues:`,
+      ...(page.issues.length === 0 ? ["(none open)"] : []),
+      ...Arr.map(
+        page.issues,
+        (one) =>
+          `- ${one.identifier} ${one.title} [${one.state.name}]${one.assignee === null ? "" : ` · ${one.assignee.name}`} · ${one.url}`,
+      ),
+      ...(page.next === null
+        ? []
+        : [`More: collie_linear {"project":"${project}","after":"${page.next}"}`]),
+      "Only the issues taken into Collie are on the board.",
+    ],
+    "\n",
+  );

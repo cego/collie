@@ -104,7 +104,15 @@ const payments = Effect.gen(function* () {
       verdict: "findings",
       summary: "Retention is cut short.",
       findings: [
-        { severity: "major", title: "Deleted retention check", file: "ledger.ts", line: 12 },
+        {
+          severity: "major",
+          title: "Deleted retention check",
+          file: "ledger.ts",
+          line: 12,
+          end: 13,
+          side: "old",
+          quote: "keep(30)",
+        },
         { severity: "minor", title: "Typo" },
       ],
     }),
@@ -152,6 +160,28 @@ test("Payments: two MRs of one number stay apart, each with its contributing Run
         [2, 2, false],
         [1, 1, false],
       ]);
+      expect(Arr.map(read.reviews, (one) => one.reviewed)).toEqual([
+        null,
+        LEDGER,
+        "mr:gitlab.example.com/payments/api!42",
+      ]);
+      expect(read.reviews[1]?.located).toEqual([
+        {
+          severity: "major",
+          title: "Deleted retention check",
+          file: "ledger.ts",
+          line: 12,
+          detail: null,
+          end: 13,
+          side: "old",
+          quote: "keep(30)",
+          head: "b2b2b2b",
+        },
+      ]);
+      expect(
+        Arr.map(read.reviews, (one) => one.located.length),
+        "a finding opens from the Overview only with a file, a line, a head and a merge request",
+      ).toEqual([0, 1, 0]);
 
       expect(read.unresolved).toEqual([
         {

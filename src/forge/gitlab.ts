@@ -49,7 +49,7 @@ import type {
   ReviewRequest,
 } from "./forge";
 import type { ForgeHttp } from "./http";
-import { loginReadiness, pagesAs, request, requestAs, requestText } from "./http";
+import { loginReadiness, pagesAs, recheckLogin, request, requestAs, requestText } from "./http";
 import type { Answered, ForgeLogin } from "./http";
 import {
   listIssues,
@@ -1667,6 +1667,7 @@ function changeDiff(ref: MrRef, head: string | null, cwd: string) {
     if (head !== null && !REVISION.test(head)) {
       return unavailable(`${head} is not a commit of ${where}`);
     }
+    yield* recheckLogin(reached.login, cwd);
     const route = `merge_requests/${ref.iid}/versions`;
     const versions = yield* pagesAs(Version, reached.login, cwd, `${reached.project}/${route}`);
     if (!versions.ok) {

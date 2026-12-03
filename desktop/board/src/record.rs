@@ -167,6 +167,8 @@ pub struct Record {
     pub live: overview::Live,
     /// The Task's merge requests and review reports as its host read them, once read.
     pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
+    /// The Review tab's finding the Diff tab was opened at, which Back returns to.
+    pub from_finding: Option<usize>,
 }
 
 impl Record {
@@ -204,6 +206,7 @@ impl Record {
             runs: None,
             live: overview::Live::default(),
             changes: None,
+            from_finding: None,
         }
     }
 
@@ -396,6 +399,17 @@ impl App {
     /// Back from the record shown: to the record of its Task it was opened from, else off the
     /// records altogether.
     pub fn go_back(&mut self, tx: &mut rune::Tx) {
+        if self.record_tab() == "diff"
+            && let Some(at) = self
+                .record
+                .open
+                .as_mut()
+                .and_then(|r| r.from_finding.take())
+        {
+            self.show_tab_tx("review", tx);
+            tx.focus_when_shown(format!("finding-go-{at}"), true);
+            return;
+        }
         let Some(left) = self.record.trail.pop() else {
             self.back();
             return;

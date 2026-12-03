@@ -3,7 +3,9 @@
 
 use super::agents::{agent_tabs, capital, mr_words, ran_on, read_mr_ref};
 use super::evidence::{plan_progress, sort_evidence};
-use super::review::{Anchor, Draft, add_draft, edit_draft, plan_anchor, remove_draft};
+use super::review::{
+    Anchor, Change, Draft, Recorded, add_draft, edit_draft, plan_anchor, remove_draft,
+};
 use super::tabs::{self, KeyAction, KeyFacts, Landing, SummarySection, Tab, Target};
 use super::when::{now, when_of};
 use super::{Form, Item, Record};
@@ -12,8 +14,8 @@ use crate::flow::actions::{ActionView, Tone, lane_actions, next_move, step_actio
 use crate::flow::inspector::{self, Part};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
-    Agent, Category, DetailMr, EvidenceItem, GlyphState, Lane, Node, NodeRun, Review,
-    VerificationResult,
+    Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Review,
+    Side as FindingSide, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
@@ -2624,6 +2626,35 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
         .child(send)
 }
 
+/// Where a finding opens on the revision its reviewer read: the change at its recorded head
+/// and its lines; none without a head, a line or the merge request reviewed.
+pub(super) fn recorded_at(
+    reviewed: Option<&String>,
+    finding: &Finding,
+) -> Option<(Change, Recorded)> {
+    let head = finding.head.clone().filter(|head| !head.is_empty())?;
+    let mr = reviewed?.clone();
+    let reference = read_mr_ref(&mr)?;
+    let first = finding.line? as u32;
+    let change = Change {
+        label: format!("{}{}", mr_words(&reference).sign, reference.iid),
+        mr,
+        head,
+    };
+    let side = match finding.side {
+        Some(FindingSide::Old) => rune_kit::diff::Side::Old,
+        _ => rune_kit::diff::Side::New,
+    };
+    let recorded = Recorded {
+        path: finding.file.clone()?,
+        side,
+        first,
+        last: finding.end.map_or(first, |end| (end as u32).max(first)),
+        quote: finding.quote.clone(),
+    };
+    Some((change, recorded))
+}
+
 fn review_tab(app: &App, record: &Record, k: &Kit) -> El {
     let Some(detail) = record.detail() else {
         return unread(record, "Reading the review…", k);
@@ -2644,14 +2675,21 @@ fn review_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .map(|(at, f)| {
                     let place = f.file.clone().map(|file| {
                         let line = f.line.map(|l| l as u32);
-                        let said = match line {
-                            Some(l) => format!("{file}:{l}"),
-                            None => file.clone(),
+                        let recorded = recorded_at(detail.reviewed.as_ref(), f);
+                        let said = match (line, &recorded) {
+                            (Some(l), Some((change, _))) => {
+                                format!("{file}:{l} at {}", change.head.get(..7).unwrap_or(""))
+                            }
+                            (Some(l), None) => format!("{file}:{l}"),
+                            (None, _) => file.clone(),
                         };
                         let target = Target { file, line };
                         Button::new(said)
                             .variant(ButtonVariant::Ghost)
-                            .on_press_tx(move |app: &mut App, tx| app.follow(target.clone(), tx))
+                            .on_press_tx(move |app: &mut App, tx| match recorded.clone() {
+                                Some((change, spot)) => app.open_finding(at, change, spot),
+                                None => app.follow(target.clone(), tx),
+                            })
                             .build(k)
                             .key(format!("finding-go-{at}"))
                     });

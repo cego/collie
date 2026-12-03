@@ -34,6 +34,11 @@ export function mrsOfRun(run: RunFacts) {
   ]);
 }
 
+export function reviewedMr(run: RunFacts) {
+  const target = diffTargetOf(run.settled)?.value ?? null;
+  return isMrTarget(target) ? target : run.mr;
+}
+
 export function mrOf(run: RunFacts) {
   return mrsOfRun(run)[0] ?? null;
 }

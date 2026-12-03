@@ -4,7 +4,8 @@
 use super::Record;
 use super::act::After;
 use super::agents::agent_tabs;
-use super::view::{quiet, section, segment, segments};
+use super::review::{Change, Recorded};
+use super::view::{quiet, recorded_at, section, segment, segments};
 use super::when::{now, when_of};
 use crate::App;
 use crate::board::answers::{Now, Sitting, open_questions, source_of};
@@ -252,11 +253,37 @@ impl App {
         tab: &str,
         from: String,
     ) {
+        self.enter_from_overview(installation, run, tab, from);
+    }
+
+    /// Opens a finding from the Overview where its reviewer recorded it; Back returns to it
+    /// there.
+    pub fn open_overview_finding(
+        &mut self,
+        installation: String,
+        run: String,
+        from: String,
+        change: Change,
+        recorded: Recorded,
+    ) {
+        if self.enter_from_overview(installation, run, "review", from) {
+            self.show_finding(change, recorded);
+        }
+    }
+
+    fn enter_from_overview(
+        &mut self,
+        installation: String,
+        run: String,
+        tab: &str,
+        from: String,
+    ) -> bool {
         let machine = machine_of(self, &installation);
         let Some((_, _, task, kept)) = self.leave(Some(from)) else {
-            return;
+            return false;
         };
         self.open_record_in(installation, run, machine, Some(task), Some(tab), kept);
+        true
     }
 
     /// Reads the Task's Runs again, and nothing else the Overview shows.
@@ -1001,7 +1028,10 @@ fn reviews(app: &App, record: &Record, k: &Kit) -> Option<El> {
     if read.reviews.is_empty() {
         return None;
     }
-    let rows = read.reviews.iter().map(|one| review_row(app, read, one, k));
+    let rows = read
+        .reviews
+        .iter()
+        .flat_map(|one| std::iter::once(review_row(app, read, one, k)).chain(located(one, k)));
     Some(section(
         "overview-reviews",
         "Reviews",
@@ -1046,6 +1076,43 @@ fn review_row(app: &App, read: &TaskChangesSuccess, one: &TaskReview, k: &Kit) -
         })
         .build(k)
         .key(key)
+}
+
+/// A report's findings placed on the revision reviewed, each opening there in the reader.
+fn located(one: &TaskReview, k: &Kit) -> Vec<El> {
+    one.located
+        .iter()
+        .enumerate()
+        .filter_map(|(at, finding)| {
+            let (change, spot) = recorded_at(one.reviewed.as_ref(), finding)?;
+            let key = format!("review-{}-{}-finding-{at}", one.run, one.source);
+            let said = format!(
+                "{}:{} at {} · {}",
+                spot.path,
+                spot.first,
+                change.head.get(..7).unwrap_or(""),
+                finding.title
+            );
+            let (installation, run, from) =
+                (one.installation.clone(), one.run.clone(), key.clone());
+            Some(
+                Button::new(said)
+                    .variant(ButtonVariant::Ghost)
+                    .control_size(ControlSize::Small)
+                    .on_press(move |app: &mut App| {
+                        app.open_overview_finding(
+                            installation.clone(),
+                            run.clone(),
+                            from.clone(),
+                            change.clone(),
+                            spot.clone(),
+                        )
+                    })
+                    .build(k)
+                    .key(key),
+            )
+        })
+        .collect()
 }
 
 /// What the Task's Runs hold as evidence, each item opening in its own Run's record; a Run

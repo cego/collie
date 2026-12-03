@@ -453,6 +453,22 @@ export const CollieTools = Toolkit.make(
       limit: Schema.optionalKey(Schema.Finite),
     }),
   }),
+  collieTool("collie_linear", {
+    readOnly: true,
+    title: "A Project's Linear backlog",
+    description:
+      "The open issues of the Linear project a Project is linked to, read by the host that " +
+      "keeps the Project with that Machine's own Linear key, which no agent sees. Nothing is " +
+      "taken into Collie by reading: the board shows only the work taken in. Pages by " +
+      "`after`, the cursor the previous answer ended with. Link or relink a Project with " +
+      "collie_do and `project_link_linear`; relinking changes only this backlog.",
+    parameters: Schema.Struct({
+      project: Schema.optionalKey(
+        Schema.String.annotate({ description: "The Project's id; a Project's chat means its own" }),
+      ),
+      after: Schema.optionalKey(Schema.String),
+    }),
+  }),
   collieTool("collie_guidance", {
     readOnly: true,
     title: "Project guidance",
@@ -650,6 +666,7 @@ export const TAKES: Record<ToolName, string> = {
   collie_handover:
     'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',
   collie_guidance: 'It takes nothing, or {"project": "<project id>"}.',
+  collie_linear: 'It takes {"project": "<project id>"}, with "after".',
   collie_report: 'It takes nothing, or {"since": "<ISO date>"}.',
   collie_news: "It takes nothing.",
   collie_definitions: 'It takes {"workflow": "<name>"} or {"persona": "<name>"}.',

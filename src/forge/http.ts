@@ -54,6 +54,8 @@ export class ForgeHttp extends Context.Service<
       call: (provider: Provider, signal: AbortSignal) => Promise<A>,
     ) => Effect.Effect<Answered<A>>;
     readonly attempts: Effect.Effect<number>;
+    // WARNING: a kept token outlives a new login while it stays valid; a restricted read rechecks it first.
+    readonly recheck: (login: ForgeLogin, cwd: string) => Effect.Effect<void>;
   }
 >()("collie/ForgeHttp") {}
 
@@ -386,7 +388,23 @@ const make = (run: Runner, fetch: FetchLike | undefined, base: string | null) =>
         } as const;
       });
 
-    return { ask, attempts: Effect.sync(() => attempts) };
+    const recheck = (login: ForgeLogin, cwd: string) =>
+      lockOf(login.host).withPermits(1)(
+        Effect.gen(function* () {
+          const slot = slotOf(login.key);
+          if (slot.token !== null && (yield* login.token(run, cwd)) !== slot.token) {
+            slot.token = null;
+          }
+        }),
+      );
+
+    return { ask, attempts: Effect.sync(() => attempts), recheck };
+  });
+
+export const recheckLogin = (login: ForgeLogin, cwd: string) =>
+  Effect.gen(function* () {
+    const http = yield* ForgeHttp;
+    yield* http.recheck(login, cwd);
   });
 
 export const loginReadiness: <R>(
