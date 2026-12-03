@@ -53,6 +53,12 @@ const decode = Schema.decodeUnknownEffect(
     }),
   ),
 );
+const protocolVersion = "2025-11-25";
+const initializeParams = {
+  protocolVersion,
+  capabilities: {},
+  clientInfo: { name: "collie-test", version: "1.0.0" },
+};
 
 const openServer = Effect.fn("McpTest.open")(function* (
   launchEnv: Readonly<Record<string, string>> = {},
@@ -106,12 +112,7 @@ const openServer = Effect.fn("McpTest.open")(function* (
     expect(reply.id).toBe(requestId);
     return reply;
   });
-  const protocolVersion = "2025-11-25";
-  const initialized = yield* request("initialize", {
-    protocolVersion,
-    capabilities: {},
-    clientInfo: { name: "collie-test", version: "1.0.0" },
-  });
+  const initialized = yield* request("initialize", initializeParams);
   expect(initialized).toMatchObject({
     result: {
       protocolVersion,
@@ -327,15 +328,7 @@ test("closing MCP stdin cancels an active tool and waits for its cleanup", () =>
       );
       const send = (message: JsonObject) =>
         Queue.offer(input, `${encode({ jsonrpc: "2.0", ...message })}\n`);
-      yield* send({
-        id: 1,
-        method: "initialize",
-        params: {
-          protocolVersion: "2025-11-25",
-          capabilities: {},
-          clientInfo: { name: "collie-test", version: "1.0.0" },
-        },
-      });
+      yield* send({ id: 1, method: "initialize", params: initializeParams });
       yield* Deferred.await(initialized).pipe(Effect.timeout("5 seconds"));
       yield* send({ method: "notifications/initialized" });
       yield* send({

@@ -335,6 +335,5 @@ anchors and aliases. Four things to know:
   needs the duplicate removed.
 - Date-like values stay strings, which is what `forked_from_hash` and version-shaped inputs
   need.
-- The parser is close to YAML 1.2's core schema without being conformant to it: `.inf` and
-  `.nan` read as null, and `1_000` as `1000`. No persona key takes any of those, so this
-  matters only if you were relying on one.
+- An unquoted `1_000` stays a string. The parser reads `.inf` and `.nan` as numbers,
+  and converts numeric mapping keys to strings, so `0o17` becomes the key `"15"`.

@@ -104,9 +104,13 @@ test("YAML 1.2 resolves scalars and keeps mapping keys as strings", () => {
     number: "1_000",
     limit: Infinity,
   });
-  const source = "---\n# persona\nname: On\nforked_from_hash: OLD\n---\n\n# body\n";
+});
+
+test("rewriting a frontmatter scalar keeps comments and CRLF line endings", () => {
+  const source =
+    '---\r\n# persona\r\nname: On\r\nforked_from_hash: "OLD # value"  # upstream\r\n---\r\n\r\n# body\r\n';
   const written = setFrontmatterKey(source, "forked_from_hash", "0o17");
-  expect(written).toBe(pipe(source, Str.replace("OLD", '"0o17"')));
+  expect(written).toBe(pipe(source, Str.replace('"OLD # value"', '"0o17"')));
   expect(parseDocument(written)).toEqual({
     data: { name: "On", forked_from_hash: "0o17" },
     body: "# body",

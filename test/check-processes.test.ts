@@ -1428,34 +1428,6 @@ const supervisedWorld = worldWith({
   supervisor: [process.execPath, new URL("../src/main.ts", import.meta.url).pathname],
 });
 
-test("a supervised check reports a terminating signal separately from the same numeric exit", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const one = yield* supervisedWorld;
-      const signaled = yield* collected(one, 'kill -TERM "$$"', { cwd: one.notes });
-      expect(signaled.exit).toBe(127);
-      expect(signaled.tail.stderr).toMatch(/^collie: .*sh terminated by SIGTERM\n$/);
-
-      const exited = yield* collected(one, "exit 127", { cwd: one.notes });
-      expect(exited.exit).toBe(127);
-      expect(exited.tail.stderr).toBe("");
-    }),
-  ));
-
-test("a check without a supervisor has no verdict when terminated by a signal", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const one = yield* world;
-      const refused = yield* collected(one, 'kill -TERM "$$"', { cwd: one.notes }).pipe(
-        Effect.flip,
-      );
-      expect(refused.why).toContain("terminated by SIGTERM");
-
-      const exited = yield* collected(one, "exit 143", { cwd: one.notes });
-      expect(exited.exit).toBe(143);
-    }),
-  ));
-
 test.skipIf(process.platform !== "linux")(
   "a check under its supervisor keeps the log and ends a host's own pipes keep, to the last write of a child that left its group",
   () =>

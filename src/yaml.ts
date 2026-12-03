@@ -33,7 +33,10 @@ export function isYamlMap(value: YamlValue | undefined): value is YamlMap {
   return value !== undefined && value !== null && !Arr.isArray(value) && isStringMap(value);
 }
 
-const KEY = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_][A-Za-z0-9_./-]*)\s*:(?:[ \t]+(.*))?$/;
+const KEY = /^("(?:[^"\\]|\\.)*"|'[^']*'|[A-Za-z0-9_][A-Za-z0-9_./-]*)[ \t]*:([ \t].*)?\r?$/;
+const PROPERTIES = /^(?:[ \t]+[!&][^ \t]+)+/;
+const INLINE_COMMENT =
+  /^(?:[ \t]*(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|(?![ \t"'#]).*?))?([ \t]+#.*)$/;
 
 export function parseYaml(src: string) {
   const parsed = Result.getOrThrowWith(
@@ -61,12 +64,16 @@ function unquote(raw: string) {
   return raw;
 }
 
+const carriageReturn = (line: string) => (pipe(line, Str.endsWith("\r")) ? "\r" : "");
+
 // WARNING: FENCE must end the block where parseDocument does, or a --- in a block scalar hides a key.
 export function setFrontmatterKey(text: string, key: string, value: string) {
   const lines = Str.split(text, "\n");
+  const first = lines[0] ?? "";
+  const cr = carriageReturn(first);
   const written = `${key}: ${yamlScalar(value)}`;
-  if (!FENCE.test(withoutBom(lines[0] ?? ""))) {
-    return `---\n${written}\n---\n\n${text}`;
+  if (!FENCE.test(withoutBom(first))) {
+    return Arr.join(["---", written, "---", "", text], cr + "\n");
   }
   const close = Option.getOrElse(
     Arr.findFirstIndex(lines, (line, i) => i > 0 && FENCE.test(line)),
@@ -78,9 +85,12 @@ export function setFrontmatterKey(text: string, key: string, value: string) {
     () => -1,
   );
   if (at < 0) {
-    lines.splice(1, 0, written);
+    lines.splice(1, 0, written + cr);
   } else {
-    lines[at] = written;
+    const current = lines[at]!;
+    const scalar = pipe(KEY.exec(current)?.[2] ?? "", Str.replace(PROPERTIES, ""));
+    const comment = INLINE_COMMENT.exec(scalar)?.[1] ?? "";
+    lines[at] = written + comment + carriageReturn(current);
   }
   return Arr.join(lines, "\n");
 }
