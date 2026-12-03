@@ -6,7 +6,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
-import { Config, Effect, FileSystem, Option, Schema, flow, Result } from "effect";
+import { Clock, Config, Effect, FileSystem, Option, Schema, flow, Result } from "effect";
 import type { Scope } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { act, bridgeCommand, openBridge } from "../desktop/src/bun/machine";
@@ -17,6 +17,7 @@ import { isSettled } from "../src/lifecycle";
 import { finishedOnRecord, cardsPath } from "../src/cards";
 import { factsOfView } from "../src/runs";
 import { buildBoard } from "../src/board";
+import { CardRows } from "../src/card-rows";
 import { sectionOf } from "../src/board-model";
 import { recordDisposition } from "../src/disposition";
 import { nowIso } from "../src/time";
@@ -139,6 +140,43 @@ const deliver = (runId: string, agent: string, text: string) => ({
 });
 
 let asked = 0;
+
+test("a steer queued for a busy archived agent revives its Task and reaches the agent when idle", () =>
+  steerable("collie-archived-queue-", (world) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        `${world.config}/config.json`,
+        encode({ harness: "codex", model: "default", compact_at_tokens: 0, trust: "never" }),
+      );
+      const { client, runId, agent } = yield* finishedWithAgent(world);
+      const task = (yield* client.run({ runId }))?.task ?? runId;
+      yield* stopHost(world.state);
+      const at = yield* Clock.currentTimeMillis;
+      yield* CardRows.use((rows) => rows.write([], [], [{ task, at }]));
+      const archived = CardRows.use((rows) => Effect.map(rows.archive, (all) => all.get(task)));
+      expect((yield* archived)?.archived).toBeNumber();
+      const live = yield* connect(world.state);
+      yield* core.report(agent.name, "working");
+      const request = "archived-queue";
+      const sent = yield* live.steer({
+        runId,
+        agent: agent.name,
+        mode: "now",
+        request,
+        text: "Consider this when idle.",
+      });
+      expect(sent).toMatchObject({ delivered: false, queued: true });
+      expect((yield* archived)?.archived).toBeNull();
+      yield* core.report(agent.name, "idle");
+      yield* until(
+        () => live.deliveries({ runId }).pipe(Effect.orDie),
+        (lines) =>
+          Arr.some(lines ?? [], (one) => one.cause.ref === request && one.state === "acknowledged"),
+      );
+      expect(yield* lastTypedTo(agent)).toContain("Consider this when idle.");
+    }),
+  ));
 
 test("the host accepts a queued comment with a truthful receipt and later submits it", () =>
   steerable(

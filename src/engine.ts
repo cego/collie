@@ -12011,7 +12011,7 @@ const makeRegistry: (
         workflowNotice = `${options.runId} has finished (${status}). No Step reads this turn's Output. ${route}`;
       }
       const sent = yield* (yield* Agents).steer({ ...options, workflowNotice });
-      if (sent.delivered) {
+      if (sent.delivered || sent.queued) {
         yield* store.revive([options.runId]);
       }
       yield* superseding(options.runId, options.actor, sent);
