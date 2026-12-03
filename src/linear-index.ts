@@ -1,5 +1,5 @@
 // WARNING: one Machine per Linear workspace admits its issues, so two Machines selecting one issue open one Task.
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
 export const LinearClaim = Schema.Struct({
@@ -28,10 +28,36 @@ export const LinearAdmission = Schema.Struct({
 });
 export type LinearAdmission = typeof LinearAdmission.Type;
 
+// WARNING: written before Linear is asked to create anything, so a lost reply or a restart reuses the same id.
+export const LinearPublication = Schema.Struct({
+  task: Schema.String,
+  intent: Schema.String,
+  workspace: Schema.String,
+  workspace_name: Schema.String,
+  viewer: Schema.String,
+  team: Schema.String,
+  team_key: Schema.String,
+  issue: Schema.String,
+  project: Schema.NullOr(Schema.String),
+  title: Schema.String,
+  description: Schema.String,
+  started_at: Schema.String,
+  linked: Schema.NullOr(
+    Schema.Struct({ identifier: Schema.String, url: Schema.String, at: Schema.String }),
+  ),
+});
+export type LinearPublication = typeof LinearPublication.Type;
+
+const PublicationJson = Schema.fromJsonString(LinearPublication);
+const encodePublication = flow(Schema.encodeResult(PublicationJson), Result.getOrThrow);
+const decodePublication = Schema.decodeOption(PublicationJson);
+
 export interface LinearIndexApi {
   readonly claim: (claim: LinearClaim & { readonly workspace: string }) => Effect.Effect<void>;
   readonly authority: (workspace: string) => Effect.Effect<LinearClaim | null>;
   readonly admit: (asked: LinearAdmission) => Effect.Effect<LinearReceipt>;
+  readonly publication: (task: string) => Effect.Effect<LinearPublication | null>;
+  readonly publish: (publication: LinearPublication) => Effect.Effect<LinearPublication>;
 }
 
 export class LinearIndex extends Context.Service<LinearIndex, LinearIndexApi>()(
@@ -92,6 +118,29 @@ export const linearIndexLayer = Layer.effect(LinearIndex)(
             made: row.intent === asked.intent,
           } satisfies LinearReceipt;
         }).pipe(Effect.orDie),
+      publication: (task) =>
+        sql<{ readonly record: string }>`
+          SELECT record FROM collie_linear_publications WHERE task = ${task}
+        `.pipe(
+          Effect.orDie,
+          Effect.flatMap((rows) => {
+            const [row] = rows;
+            if (row === undefined) {
+              return Effect.succeed(null);
+            }
+            // WARNING: an unreadable journal is never taken as none, or a second issue id would be made.
+            return Option.match(decodePublication(row.record), {
+              onNone: () => Effect.die(new Error(`unreadable Linear publication for ${task}`)),
+              onSome: Effect.succeed,
+            });
+          }),
+        ),
+      publish: (publication) =>
+        sql`
+          INSERT INTO collie_linear_publications (task, issue, record)
+          VALUES (${publication.task}, ${publication.issue}, ${encodePublication(publication)})
+          ON CONFLICT (task) DO UPDATE SET record = excluded.record
+        `.pipe(Effect.as(publication), Effect.orDie),
     } satisfies LinearIndexApi;
   }),
 );

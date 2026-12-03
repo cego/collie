@@ -745,6 +745,17 @@ const migrations = (imports: {
       ) WITHOUT ROWID
     `;
   }),
+  // WARNING: a Task is published once, and its issue id is fixed before Linear is asked.
+  "42_linear_publish": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_linear_publications (
+        task TEXT PRIMARY KEY,
+        issue TEXT NOT NULL UNIQUE,
+        record TEXT NOT NULL
+      ) WITHOUT ROWID
+    `;
+  }),
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`

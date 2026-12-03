@@ -319,7 +319,11 @@ export const mutation = Effect.fn("collie.mutation")(function* (
         Effect.catchDefect(incomplete),
       );
       const withRequest = withRequestId(result, id);
-      if (!withRequest.ok && REJECTED.includes(withRequest.error.code)) {
+      // WARNING: a pending answer settled nothing, so the same request asked again carries on rather than replaying it.
+      if (
+        !withRequest.ok &&
+        (REJECTED.includes(withRequest.error.code) || withRequest.error.code === "pending")
+      ) {
         yield* fs.remove(path);
         return withRequest;
       }

@@ -112,6 +112,16 @@ export const ActionSchema = Schema.Union([
     distinct: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
+    kind: Schema.Literal("linear_publish"),
+    task: Schema.String,
+    team: Schema.String.annotate({
+      description: "The Linear team's key (PAY) or id, in the workspace of this Machine's key",
+    }),
+    // WARNING: what Linear shows is public, so the caller may word it apart from the Task's own words.
+    title: Schema.optionalKey(Schema.String),
+    description: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("task_file"),
     filings: Schema.Array(
       Schema.Struct({

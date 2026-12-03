@@ -105,6 +105,7 @@ const ErrorCode = Schema.Literals([
   "operation_failed",
   "invalid_input",
   "stale_cursor",
+  "pending",
 ]);
 
 export const ExpectedError = Schema.Struct({
