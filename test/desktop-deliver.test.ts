@@ -143,3 +143,16 @@ test("a request its host's call cannot carry is said with what failed where, und
       );
     }),
   ));
+
+test("a Task post from the Overview reaches its host as the operator's words on that Task", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const text = "Refund the duplicate,\nnot the original.";
+      const { said, decoded } = yield* sent(
+        { _tag: "TaskPost", task: "t-1", text },
+        { kind: "task_post", state: "applied", note: "post-1" },
+      );
+      expect(said).toBe("Posted");
+      expect(decoded).toEqual([{ kind: "task_post", task: "t-1", text }]);
+    }),
+  ));

@@ -265,6 +265,7 @@ Run ended, `bodil remote down <name>` takes the instance down once you are done 
 | `COLLIE_CWD`              | Working directory passed to the board, chat and agent processes; also re-roots a CLI run.                                                    |
 | `COLLIE_HOST`             | Host executable for development and tests: one executable path, or a JSON array containing the executable and arguments.                     |
 | `COLLIE_PROC`             | Where the host reads `meminfo` and `pressure/memory` instead of `/proc`, for tests.                                                          |
+| `COLLIE_DF`               | A file the host reads as `df -Pk`'s answer instead of running `df`, for tests.                                                               |
 | `COLLIE_MEMORY_EVERY`     | How often a start held for memory reads the Machine again, for tests; 15 seconds unset.                                                      |
 | `COLLIE_CONFIRM_GRACE`    | How long an idle agent may leave a sent prompt untaken before its Run parks, for tests; 15 seconds unset.                                    |
 | `COLLIE_PEER_TICKET_LIFE` | How long a dial-back ticket a host mints stays good, for tests; 10 seconds unset.                                                            |
@@ -1180,6 +1181,14 @@ card names its Machine. An Unseen card is drawn above the collapsed Finished lis
 and an **Acknowledge** button; opening its record or pressing Acknowledge tells its Machine it
 was seen, which clears it on every Desktop and board.
 
+**Finished earlier**, at the foot of the board, lists the Tasks archived off it — a day after
+they landed — in the Flock or in the Project shown, newest first, each with its Project, its
+Machine, its workflow, how many Runs it had and when it was archived. Nothing is read until it
+is opened; then each Machine is asked for one page, and **Older** asks only the Machine whose
+next page could hold the next Task. A Machine that cannot answer says so under the list, with
+**Retry** for it alone. Pressing a Task opens its newest Run's record on the Task's Overview,
+with that Run's Flow, plan, diff, review, evidence and log; Back returns to the list as it was.
+
 ### Projects, Following and the archive
 
 The sidebar lists the **Projects** one Machine made, below the pages and above Settings,
@@ -2080,8 +2089,13 @@ or a jump chose one; a record opened another way opens on **Flow** where the hos
 one. **Overview** gives the goal and **Done when** from the Task's current spec, or the
 instruction the Task was queued with; how the Task stands now; each open decision with the
 Workflow, Run, Machine and agent it comes from, answered in place as the question dialog
-answers it; the agents it can reach, each opening its own pane on **Terminal**; its Runs;
-and its Activity, each entry linking the Run it came from. An answer goes to the Run and
+answers it; the agents it can reach, each opening its own pane on **Terminal**; its Runs,
+newest first, each with its Workflow, state and Machine, older ones a press away; its
+**Evidence**, every artefact its Runs hold, each named with its kind, revision, Run and
+Machine and opening on that Run's **Artefacts** with it chosen; and its Activity, each entry
+linking the Run it came from. When a Run's evidence or the Task's Runs cannot be read, its
+**Retry** reads that source again and nothing else. **Back** returns to the record before,
+with the tab, the artefact and the control you left it from. An answer goes to the Run and
 decision it was given on, and one another actor gave first stays on its question saying
 what was settled while the others stay answerable. Above the title, the Task's Project and
 the Task name the record: the Project opens its board, the Task returns to the Overview.

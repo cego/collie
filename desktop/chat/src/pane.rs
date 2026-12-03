@@ -120,7 +120,7 @@ fn log<S: Host>(chat: &Chat, k: &Kit) -> El {
         .children(jump)
 }
 
-/// The chat's name: the Flock's, or its Project's.
+/// The chat's name: the Flock's, or its Project's or Task's.
 pub fn title(chat: &Chat) -> String {
     match (&chat.scope, &chat.scope_name) {
         (None, _) => "Flock chat".into(),

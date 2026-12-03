@@ -51,7 +51,10 @@ import {
 } from "./task";
 import type { Filing } from "./task";
 import { FilingSchema } from "./task";
-import { adoptPlan, appendEvent, editSpec, postTo, resolvePost } from "./task-context";
+import { adoptPlan, appendEvent, editSpec, postTo, resolvePost, TaskContext } from "./task-context";
+import { commitmentsOf, writeCommitment } from "./commitments";
+import type { Commitment } from "./commitments";
+import type { Mutable } from "effect/Types";
 import {
   hostInstallation,
   isArchived,
@@ -93,6 +96,7 @@ import {
   admit,
   answeredBy,
   confirm as confirmProposal,
+  decline as declineProposal,
   journalOf,
   read as readProposals,
   stepResults,
@@ -472,7 +476,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           ...by,
           asked,
           result: Schema.Union([
-            Schema.Struct({ task: Schema.String }),
+            Schema.Struct({ task: Schema.String, reused: Schema.optionalKey(Schema.Boolean) }),
             Schema.Struct({ refused: Schema.String }),
           ]),
           // WARNING: a refusal is no answer, so the same request is asked again once the Project is back.
@@ -484,19 +488,42 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           if (action.project !== undefined && (project === null || isArchived(project))) {
             return { refused: `no Project ${action.project} here, or it is archived` };
           }
-          const task = yield* newQueuedTask({ instruction, label: action.label, cwd: env.cwd });
-          const filed =
-            project === null
-              ? task
-              : { ...task, project: { installation: installation ?? "", id: project.id } };
-          const written = yield* writeTask(filed);
-          return { task: written.id };
+          if (project === null) {
+            const task = yield* newQueuedTask({ instruction, label: action.label, cwd: env.cwd });
+            return { task: (yield* writeTask(task)).id };
+          }
+          // WARNING: the same outcome asked again in its Project is the Task already there, so a retried delegation opens no second one.
+          return yield* withProjectLock(
+            project.id,
+            Effect.gen(function* () {
+              const same = Arr.findFirst(
+                yield* listTasks,
+                (one) =>
+                  one.archived_at === undefined &&
+                  one.project?.id === project.id &&
+                  one.instruction === instruction,
+              );
+              if (Option.isSome(same)) {
+                return { task: same.value.id, reused: true };
+              }
+              const task = yield* newQueuedTask({ instruction, label: action.label, cwd: env.cwd });
+              const written = yield* writeTask({
+                ...task,
+                project: { installation: installation ?? "", id: project.id },
+              });
+              return { task: written.id };
+            }),
+          );
         }),
       );
       if ("refused" in made) {
         return failed(made.refused);
       }
-      return { state: "applied" as const, note: made.task, task: made.task };
+      return {
+        state: "applied" as const,
+        note: made.reused === true ? `reused ${made.task}, the open Task for it` : made.task,
+        task: made.task,
+      };
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
   registerExecutor("project_create", (action, by, env) =>
@@ -864,6 +891,48 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           );
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
+  // WARNING: a Run's agent is named with its Run, so its follow-up is the agent's and opens that Run.
+  const agentSource = (by: Actor) =>
+    by.origin === "agent" && by.from?.run !== undefined
+      ? {
+          kind: "agent" as const,
+          run: by.from.run,
+          agent: by.from.agent ?? null,
+          machine: null,
+          revision: null,
+          decision: null,
+          report: null,
+          ref: null,
+        }
+      : null;
+  // WARNING: a type, not an interface, so it stays a JSON value for the receipt.
+  type PostAsked = {
+    task: string;
+    text: string;
+    about?: ReadonlyArray<string>;
+    evidence?: string;
+    commitment?: string;
+  };
+  // WARNING: a plain post asks what it always asked, so a receipt from before links still answers it.
+  const postAsked = (
+    task: string,
+    text: string,
+    about: ReadonlyArray<string>,
+    evidence: string | undefined,
+    commitment: string | undefined,
+  ) => {
+    const asked: PostAsked = { task, text };
+    if (about.length > 0) {
+      asked.about = about;
+    }
+    if (evidence !== undefined) {
+      asked.evidence = evidence;
+    }
+    if (commitment !== undefined) {
+      asked.commitment = commitment;
+    }
+    return asked;
+  };
   const said = (kind: "task_post" | "task_decision") =>
     registerExecutor(kind, (action, by, env) =>
       Effect.gen(function* () {
@@ -871,21 +940,56 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         if (task === null) {
           return failed(taskMissing(action.task));
         }
+        const linked = "about" in action ? (action.about ?? []) : [];
+        if (linked.length > 0) {
+          const known = new Set(
+            Arr.map(
+              yield* TaskContext.use((context) => context.posts(action.task, 10_000, null)),
+              (one) => one.id,
+            ),
+          );
+          const unknown = Arr.filter(linked, (one) => !known.has(one));
+          if (unknown.length > 0) {
+            return failed(`no post ${Arr.join(unknown, ", ")} on Task ${action.task}`);
+          }
+        }
+        const evidence = "evidence" in action ? action.evidence : undefined;
+        const commitment = "commitment" in action ? action.commitment : undefined;
         const made = yield* once(
           env.stateDir,
           {
             operation: kind,
             request: by.requestId,
             ...by,
-            asked: { task: action.task, text: action.text },
+            asked: postAsked(action.task, action.text, linked, evidence, commitment),
             result: Schema.Struct({ id: Schema.String }),
           },
           Effect.map(
             postTo({
               task: action.task,
               by: actorName(by),
-              kind: kind === "task_post" ? "comment" : "decision",
+              kind:
+                commitment !== undefined
+                  ? "commitment"
+                  : kind === "task_post"
+                    ? "comment"
+                    : "decision",
               text: action.text,
+              source:
+                evidence === undefined
+                  ? agentSource(by)
+                  : {
+                      kind: "run",
+                      run: evidence,
+                      agent: by.from?.agent ?? null,
+                      machine: null,
+                      revision: null,
+                      decision: null,
+                      report: null,
+                      ref: null,
+                    },
+              about: commitment === undefined ? linked : [...linked, commitment],
+              actor: by.origin === "agent" ? "agent" : "human",
             }),
             (posted) => ({ id: posted.id }),
           ),
@@ -949,6 +1053,240 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         ),
       );
       return { state: "applied" as const, note: made.id, task: action.task };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  const replyOf = (at: string, by: string, text: string, post: string | undefined) => {
+    const reply: Mutable<Commitment["replies"][number]> = { at, by, text };
+    if (post !== undefined) {
+      reply.post = post;
+    }
+    return reply;
+  };
+  const commitmentIn = (project: string, id: string) =>
+    Effect.map(commitmentsOf(project), (all) =>
+      Option.getOrNull(Arr.findFirst(all, (one) => one.id === id)),
+    );
+  registerExecutor("commitment_open", (action, by, env) =>
+    Effect.gen(function* () {
+      const text = Str.trim(action.text);
+      if (text === "") {
+        return failed("commitment_open needs the words of the commitment");
+      }
+      const made = yield* once(
+        env.stateDir,
+        {
+          operation: "commitment_open",
+          request: by.requestId,
+          ...by,
+          asked: {
+            project: action.project,
+            text,
+            task: action.task ?? null,
+            source: action.source ?? null,
+            awaiting: action.awaiting ?? null,
+          },
+          result: Schema.Struct({ id: Schema.String }),
+          settles: (made_) => made_.id !== "",
+        },
+        withProjectLock(
+          action.project,
+          Effect.gen(function* () {
+            if ((yield* readProject(action.project)) === null) {
+              return { id: "" };
+            }
+            const seq =
+              (Option.getOrNull(Arr.last(yield* commitmentsOf(action.project)))?.seq ?? 0) + 1;
+            const at = yield* nowIso;
+            const written = yield* writeCommitment({
+              project: action.project,
+              seq,
+              id: `c-${seq}`,
+              text,
+              task: action.task ?? null,
+              source: action.source ?? null,
+              awaiting:
+                action.awaiting === undefined || action.awaiting === "" ? null : action.awaiting,
+              opened: { at, by: actorName(by) },
+              checked_at: at,
+              replies: [],
+              closed: null,
+            });
+            return { id: written.id };
+          }),
+        ),
+      );
+      return made.id === ""
+        ? failed(`no Project ${action.project} here`)
+        : { state: "applied" as const, note: made.id, project: action.project };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  registerExecutor("commitment_check", (action, by, env) =>
+    Effect.gen(function* () {
+      const made = yield* once(
+        env.stateDir,
+        {
+          operation: "commitment_check",
+          request: by.requestId,
+          ...by,
+          asked: {
+            project: action.project,
+            commitment: action.commitment,
+            reply: action.reply ?? null,
+            awaiting: action.awaiting ?? null,
+            post: action.post ?? null,
+          },
+          result: Schema.Struct({
+            refused: Schema.NullOr(Schema.String),
+            already: Schema.optionalKey(Schema.Boolean),
+          }),
+          settles: (made_) => made_.refused === null,
+        },
+        withProjectLock(
+          action.project,
+          Effect.gen(function* () {
+            const found = yield* commitmentIn(action.project, action.commitment);
+            if (found === null) {
+              return {
+                refused: `no commitment ${action.commitment} in Project ${action.project} here`,
+              };
+            }
+            if (found.closed !== null) {
+              return { refused: `${found.id} is already ${found.closed.outcome}` };
+            }
+            const post = action.post;
+            if (post !== undefined && Arr.some(found.replies, (one) => one.post === post)) {
+              return { refused: null, already: true };
+            }
+            // WARNING: a Task kept elsewhere cannot be read here, so its post is taken as named.
+            const posted =
+              post === undefined || found.task === null || (yield* readTask(found.task)) === null
+                ? null
+                : Arr.findFirst(
+                    yield* TaskContext.use((context) =>
+                      context.posts(found.task ?? "", 10_000, null),
+                    ),
+                    (one) => one.id === post,
+                  );
+            if (posted !== null && Option.isNone(posted)) {
+              return { refused: `no post ${post} on Task ${found.task}` };
+            }
+            const at = yield* nowIso;
+            const reply = Str.trim(
+              action.reply ?? (posted === null ? "" : Option.getOrThrow(posted).text),
+            );
+            yield* writeCommitment({
+              ...found,
+              checked_at: at,
+              awaiting:
+                action.awaiting === undefined
+                  ? found.awaiting
+                  : action.awaiting === ""
+                    ? null
+                    : action.awaiting,
+              replies:
+                reply === "" && post === undefined
+                  ? found.replies
+                  : [...found.replies, replyOf(at, actorName(by), reply, post)],
+            });
+            return { refused: null };
+          }),
+        ),
+      );
+      return made.refused !== null
+        ? failed(made.refused)
+        : {
+            state: "applied" as const,
+            note:
+              made.already === true
+                ? `${action.post} was already recorded on ${action.commitment}`
+                : action.commitment,
+            project: action.project,
+          };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  registerExecutor("commitment_close", (action, by, env) =>
+    Effect.gen(function* () {
+      const text = Str.trim(action.text);
+      if (text === "") {
+        return failed("commitment_close needs what became of it");
+      }
+      const made = yield* once(
+        env.stateDir,
+        {
+          operation: "commitment_close",
+          request: by.requestId,
+          ...by,
+          asked: {
+            project: action.project,
+            commitment: action.commitment,
+            outcome: action.outcome,
+            text,
+          },
+          result: Schema.Struct({
+            refused: Schema.NullOr(Schema.String),
+            note: Schema.String,
+            task: Schema.optionalKey(Schema.String),
+            outcome: Schema.optionalKey(Schema.String),
+          }),
+          settles: (made_) => made_.refused === null,
+        },
+        withProjectLock(
+          action.project,
+          Effect.gen(function* () {
+            const found = yield* commitmentIn(action.project, action.commitment);
+            if (found === null) {
+              return {
+                refused: `no commitment ${action.commitment} in Project ${action.project} here`,
+                note: "",
+              };
+            }
+            if (found.closed !== null) {
+              return { refused: `${found.id} is already ${found.closed.outcome}`, note: "" };
+            }
+            yield* writeCommitment({
+              ...found,
+              closed: { at: yield* nowIso, by: actorName(by), outcome: action.outcome, text },
+            });
+            if (found.task === null) {
+              return { refused: null, note: `${found.id} ${action.outcome}` };
+            }
+            const words = `Commitment ${action.outcome}: ${found.text} — ${text}`;
+            // WARNING: a Task kept on another Machine is posted to there by the caller, the same route as task_post.
+            if ((yield* readTask(found.task)) === null) {
+              return {
+                refused: null,
+                note: `${found.id} ${action.outcome}; its Task ${found.task} is not on this Machine, so its outcome goes to the Machine that keeps it`,
+                task: found.task,
+                outcome: words,
+              };
+            }
+            yield* postTo({
+              task: found.task,
+              by: actorName(by),
+              kind: "commitment",
+              text: words,
+              about: [`${found.project}:${found.id}`],
+            });
+            return {
+              refused: null,
+              note: `${found.id} ${action.outcome}, recorded on ${found.task}`,
+            };
+          }),
+        ),
+      );
+      if (made.refused !== null) {
+        return failed(made.refused);
+      }
+      const closed: Mutable<ExecutionResult> = {
+        state: "applied",
+        note: made.note,
+        project: action.project,
+      };
+      if (made.task !== undefined && made.outcome !== undefined) {
+        closed.task = made.task;
+        closed.outcome = made.outcome;
+      }
+      return closed;
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
   registerExecutor("update_defaults", (action, _by, env) =>
@@ -1257,9 +1595,51 @@ export const carryOut = Effect.fn("runActions.carryOut")(function* (
       expectedVersions[action.run] = action.base_version + 1;
     }
   }
+  yield* answeredOnTask(
+    judged.proposal,
+    actor,
+    Arr.every(results, (one) => one.state === "applied")
+      ? "Approved and applied"
+      : `Approved, not applied (${Arr.join(
+          Arr.map(
+            results,
+            (one) => `${one.kind} ${one.state}${one.note === "" ? "" : `: ${one.note}`}`,
+          ),
+          "; ",
+        )})`,
+  );
   return { proposal: proposalId, results } satisfies ProposalCarried;
   // WARNING: a hung-up client must not cut steps off from their record.
 }, Effect.uninterruptible);
+
+const answeredOnTask = (proposal: ProposalRecord, actor: Actor, said: string) =>
+  proposal.escalation === undefined
+    ? Effect.void
+    : postTo({
+        task: proposal.escalation.task,
+        by: actorName(actor),
+        kind: "decision",
+        text: `${said}: ${proposal.interpretation}`,
+        about: [proposal.id],
+      }).pipe(Effect.ignore);
+
+export const declineEscalation = Effect.fn("runActions.decline")(function* (
+  journal: string,
+  id: string,
+  actor: Actor,
+) {
+  const done = yield* declineProposal(journal, id, actor);
+  const found = Option.getOrUndefined(
+    Arr.findFirst(
+      yield* readProposals(journal),
+      (line): line is ProposalRecord => line.kind === "proposal" && line.id === id,
+    ),
+  );
+  if (done.refused === null && found !== undefined) {
+    yield* answeredOnTask(found, actor, "Declined");
+  }
+  return done;
+});
 
 export const carryOutProposal = (
   env: PluginEnv,
@@ -1343,7 +1723,7 @@ const admissionFor = Effect.fn("runActions.admissionFor")(function* (
   if (intent === "unreadable") {
     return `${run.id}'s Intent cannot be read`;
   }
-  const bound = proposal?.card;
+  const bound = proposal?.card?.revision ?? proposal?.escalation?.revisions[run.id];
   const here = bound === undefined ? null : yield* fingerprint(run.cwd);
   const now = here === null ? null : `${here.head_sha}:${here.fingerprint}`;
   return admit(action, {
@@ -1356,7 +1736,7 @@ const admissionFor = Effect.fn("runActions.admissionFor")(function* (
     proposedIncarnation: agent === null ? null : (proposal?.incarnations?.[agent] ?? null),
     intentVersion: intent?.version ?? null,
     proposedIntentVersion: proposal?.intent_versions[run.id] ?? null,
-    revision: bound === undefined || now === null ? null : { card: bound.revision, now },
+    revision: bound === undefined || now === null ? null : { card: bound, now },
   });
 });
 

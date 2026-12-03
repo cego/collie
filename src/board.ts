@@ -29,14 +29,15 @@ import { latest, readDispositions, refRuns } from "./disposition";
 import { readSeen, seenSince } from "./seen";
 import { runTitle } from "./naming";
 import { changeKey, planIssuesIn, planReposOf } from "./plan";
-import { everyProposal, pendingFor } from "./proposals";
-import type { ProposalLine } from "./proposals";
+import { escalationsFor, everyProposal, pendingFor } from "./proposals";
+import type { ProposalLine, ProposalRecord } from "./proposals";
 import { everyRegistered } from "./registry";
 import type { AgentEntry } from "./registry";
 import { listRuns, newestFirst, settled as ended } from "./runs";
 import type { RunFacts, RunState } from "./runs";
 import type { PluginEnv } from "./env";
 import { isFollowing, isQueued, listTasks, membershipOf } from "./task";
+import { contextMark } from "./task-context";
 import type { TaskRecord } from "./task";
 import { agoShort, spanned, epochMs } from "./time";
 import {
@@ -736,21 +737,27 @@ const queuedNames = (task: TaskRecord) => {
 };
 
 // WARNING: a queued Task has no Run, so nothing of a live card is invented for it.
-const queuedView = (task: TaskRecord, now: number) => {
+const queuedView = (
+  task: TaskRecord,
+  now: number,
+  context: number,
+  escalated: ProposalRecord | undefined,
+) => {
   const created = epochMs(task.created_at);
   const { project, name } = queuedNames(task);
+  const decision = escalated === undefined ? null : asProposal(escalated);
   const view: TaskView = {
     id: task.id,
     name,
     project,
-    state: "quiet",
+    state: decision === null ? "quiet" : "blocked",
     steps: [],
-    sentence: task.instruction ?? task.label,
+    sentence: decision === null ? (task.instruction ?? task.label) : decisionSentence(decision),
     age: agoShort(Number.isNaN(created) ? 0 : created, now),
     drift: null,
     held: null,
     heldBy: null,
-    decision: null,
+    decision,
     agents: [],
     children: [],
     mr: null,
@@ -770,7 +777,8 @@ const queuedView = (task: TaskRecord, now: number) => {
   };
   const dated: TaskView = Number.isNaN(created) ? view : { ...view, started: created };
   const followed: TaskView = isFollowing(task) ? { ...dated, following: true } : dated;
-  return task.herd ? { ...followed, herd: task.herd } : followed;
+  const marked: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
+  return task.herd ? { ...marked, herd: task.herd } : marked;
 };
 
 const BUILDER_ROLE = "implementer";
@@ -2001,7 +2009,9 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           ),
         );
         const waitsOf = (run: RunFacts) => waits.get(run.id)!;
-        const proposed = Arr.flatMap(everyRun, (run) => waitsOf(run).proposals)[0];
+        const proposed =
+          escalationsFor(proposals, id, now)[0] ??
+          Arr.flatMap(everyRun, (run) => waitsOf(run).proposals)[0];
         const questions = Arr.flatMap(everyRun, (run) => waitsOf(run).questions);
         const decision: Decision | null = proposed ? asProposal(proposed) : (questions[0] ?? null);
 
@@ -2081,6 +2091,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const open = openReports(yield* readDrift(leader.dir).pipe(Effect.orElseSucceed(() => [])));
         const task = leader.task === null ? null : (tasks.get(leader.task) ?? null);
         const membership = task === null ? null : membershipOf(task);
+        const context = task === null ? 0 : yield* contextMark(task.id);
         const { name, project } = namesOf(task?.label ?? "", leader);
         const started = Arr.filter(
           Arr.map(runs, (run) => epochMs(run.created)),
@@ -2555,7 +2566,8 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const withStart: TaskView = first > 0 ? { ...withSaid, started: first } : withSaid;
         const followed: TaskView =
           task !== null && isFollowing(task) ? { ...withStart, following: true } : withStart;
-        const view: TaskView = mrs.length === 0 ? followed : { ...followed, mrs, offers };
+        const withContext: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
+        const view: TaskView = mrs.length === 0 ? withContext : { ...withContext, mrs, offers };
         opts.flows?.set(
           id,
           flowActions(
@@ -2671,12 +2683,15 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         );
   return sortBoard([
     ...(opts.only === undefined
-      ? Arr.map(
+      ? yield* Effect.forEach(
           Arr.filter(
             [...tasks.values()],
             (task) => isQueued(task) && !groups.has(task.id) && !standing(task.id),
           ),
-          (task) => queuedView(task, now),
+          (task) =>
+            Effect.map(contextMark(task.id), (context) =>
+              queuedView(task, now, context, escalationsFor(proposals, task.id, now)[0]),
+            ),
         )
       : []),
     ...Arr.filter([...views, ...standingViews], (view) => view !== null),

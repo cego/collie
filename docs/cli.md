@@ -1423,7 +1423,10 @@ is refused as Collie's own namespace, not a checkout
 `upgrade` — through the same `validate`, the same proposals journal and
 the same executors. It executes the request immediately, with no separate confirmation.
 Supply `request_id` and reuse it on retries to return the original receipt rather than
-repeat the action. There is no arbitrary shell-command action for chat to run — but
+repeat the action. With `escalate` naming a Task, nothing runs: the actions wait as that
+Task's Needs you, bound to each named Run's tree, until a human confirms or declines them,
+and the answer is posted on the Task. That is for a hard-to-reverse destructive choice; a
+reversible one is settled with `task_decision` and never asks. There is no arbitrary shell-command action for chat to run — but
 `set_verification`, carried out in the same call with no yes, names a command Collie
 spawns itself at the gate, outside any agent's permission rules, and it may be `sh -c`
 anything. The merge request lists each check with its command, and that is where the human
