@@ -20,9 +20,9 @@ use act::Notice;
 use base64::Engine;
 use collie_desktop_protocol::client::Client;
 use collie_desktop_protocol::generated::{
-    CardDetailSuccess, Detail, DetailFlow, Encoding, KeptRecord, Lane, Node, NodeRun, Review,
-    RunDetailPayload, RunFile, RunFilePayload, Task, TaskContextSuccess, TerminalPayload,
-    Verification,
+    Activity, CardDetailSuccess, Detail, DetailFlow, Encoding, KeptRecord, Lane, Node, NodeRun,
+    Review, RunDetailPayload, RunFile, RunFilePayload, Task, TaskContextSuccess, TaskRunsSuccess,
+    TerminalPayload, Verification,
 };
 use collie_desktop_terminal::view::Tab;
 use review::{Anchor, Draft};
@@ -162,6 +162,9 @@ pub struct Record {
     pub context: Option<Result<Option<TaskContextSuccess>, String>>,
     /// The Task's open decisions as the Overview shows them, kept once settled.
     pub sitting: Option<crate::board::answers::Sitting>,
+    /// The Task's Runs and their evidence as its host read them, once read.
+    pub runs: Option<Result<Option<TaskRunsSuccess>, String>>,
+    pub live: overview::Live,
 }
 
 impl Record {
@@ -196,6 +199,8 @@ impl Record {
             task: None,
             context: None,
             sitting: None,
+            runs: None,
+            live: overview::Live::default(),
         }
     }
 
@@ -247,6 +252,21 @@ pub struct Trail {
     pub machine: String,
     pub task: String,
     pub tab: String,
+    /// The control that left it, focused again on return.
+    pub focus: Option<String>,
+    pub kept: Kept,
+}
+
+/// What a record had read and chosen, given back on return so it is not read again.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Kept {
+    pub context: Option<Result<Option<TaskContextSuccess>, String>>,
+    pub runs: Option<Result<Option<TaskRunsSuccess>, String>>,
+    /// The context mark `context` was read at, and the earlier Activity paged in before it.
+    pub asked: Option<f64>,
+    pub earlier: Option<Activity>,
+    /// The artefact chosen, by id and revision.
+    pub selected: Option<(String, i64)>,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -307,27 +327,53 @@ impl App {
         let tab = self.record.open_on;
         self.record.trail.clear();
         self.nav.returns_to = None;
-        self.open_record_in(installation, run, machine, Some(task), tab);
+        self.open_record_in(installation, run, machine, Some(task), tab, Kept::default());
     }
 
     /// Opens another Run of the open record's Task on `tab`; Back returns to the record left.
     pub fn open_in_task(&mut self, run: String, tab: &str) {
-        let Some(record) = &self.record.open else {
+        let Some((installation, machine, task, kept)) = self.leave(None) else {
             return;
         };
-        let Some(task) = record.task.clone() else {
-            return;
-        };
+        self.open_record_in(installation, run, machine, Some(task), Some(tab), kept);
+    }
+
+    /// Leaves the open record of a Task for another, kept on the trail with what it read and
+    /// the control `focus` that left it: its installation, Machine and Task, and the Task's
+    /// reads, which the next record of the Task shows too.
+    pub(crate) fn leave(
+        &mut self,
+        focus: Option<String>,
+    ) -> Option<(String, String, String, Kept)> {
+        let tab = self.record_tab();
+        let record = self.record.open.as_ref()?;
+        let task = record.task.clone()?;
         let left = Trail {
             installation: record.installation.clone(),
             run: record.run.clone(),
             machine: record.machine.clone(),
             task: task.clone(),
-            tab: self.record_tab(),
+            tab,
+            focus,
+            kept: Kept {
+                context: record.context.clone(),
+                runs: record.runs.clone(),
+                asked: record.live.asked,
+                earlier: record.live.earlier.clone(),
+                selected: record.artefacts.selected.clone(),
+            },
         };
-        let (installation, machine) = (left.installation.clone(), left.machine.clone());
+        let said = (
+            left.installation.clone(),
+            left.machine.clone(),
+            task,
+            Kept {
+                selected: None,
+                ..left.kept.clone()
+            },
+        );
         self.record.trail.push(left);
-        self.open_record_in(installation, run, machine, Some(task), Some(tab));
+        Some(said)
     }
 
     /// Shows the open record's Task Overview, taking its Task from the board where it was
@@ -344,16 +390,21 @@ impl App {
 
     /// Back from the record shown: to the record of its Task it was opened from, else off the
     /// records altogether.
-    pub fn go_back(&mut self) {
-        match self.record.trail.pop() {
-            Some(left) => self.open_record_in(
-                left.installation,
-                left.run,
-                left.machine,
-                Some(left.task),
-                Some(&left.tab),
-            ),
-            None => self.back(),
+    pub fn go_back(&mut self, tx: &mut rune::Tx) {
+        let Some(left) = self.record.trail.pop() else {
+            self.back();
+            return;
+        };
+        self.open_record_in(
+            left.installation,
+            left.run,
+            left.machine,
+            Some(left.task),
+            Some(&left.tab),
+            left.kept,
+        );
+        if let Some(key) = left.focus {
+            tx.focus_when_shown(key, true);
         }
     }
 
@@ -408,16 +459,17 @@ impl App {
     ) {
         self.record.trail.clear();
         self.nav.returns_to = None;
-        self.open_record_in(installation, run, machine, None, tab);
+        self.open_record_in(installation, run, machine, None, tab, Kept::default());
     }
 
-    fn open_record_in(
+    pub(crate) fn open_record_in(
         &mut self,
         installation: String,
         run: String,
         machine: String,
         task: Option<String>,
         tab: Option<&str>,
+        kept: Kept,
     ) {
         self.close_record();
         self.opened += 1;
@@ -425,6 +477,11 @@ impl App {
         let mut record = Record::new(installation.clone(), run.clone(), machine, self.opened);
         record.chosen = tab.map(String::from);
         record.task = task;
+        record.context = kept.context;
+        record.runs = kept.runs;
+        record.live.asked = kept.asked;
+        record.live.earlier = kept.earlier;
+        record.artefacts.selected = kept.selected;
         self.record.open = Some(record);
         self.record.notice = None;
         self.overview_opened();
@@ -492,6 +549,10 @@ impl App {
         self.close_record();
         if let Some(page) = self.nav.returns_to.take() {
             self.nav.page = page;
+        }
+        // A Task's chat belongs to its record; the board's own comes back with the board.
+        if self.chat.scope.as_ref().is_some_and(|s| s.kind.is_some()) {
+            self.chat_to_board();
         }
     }
 
@@ -650,7 +711,10 @@ impl App {
     fn tab_opened(&mut self) {
         self.sync_pane();
         match self.record_tab().as_str() {
-            "overview" => self.read_task_context(),
+            "overview" => {
+                self.read_task_context();
+                self.read_task_runs();
+            }
             "diff" => self.read_diff(),
             "plan" => self.read_plan_file(),
             "evidence" => self.read_shots(),

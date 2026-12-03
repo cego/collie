@@ -49,6 +49,12 @@ export interface TasksApi {
   readonly ofWorkspace: (workspace: string) => Effect.Effect<TaskRecord | null>;
   readonly put: (task: TaskRecord) => Effect.Effect<TaskRecord>;
   readonly remove: (id: string) => Effect.Effect<void>;
+  // WARNING: keyset-paged on (archived_at, task), so a Task revived between pages shifts none after it.
+  readonly archived: (opts: {
+    readonly project?: ProjectRef | undefined;
+    readonly after?: { readonly at: number; readonly task: string } | undefined;
+    readonly limit: number;
+  }) => Effect.Effect<ReadonlyArray<ArchivedRow>>;
   // WARNING: held from reading a Task to writing it back, so two Runs cannot both replace its workspace.
   readonly locked: <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
   readonly lockedIfFree: <A, E, R>(
@@ -60,6 +66,15 @@ export interface TasksApi {
 export class Tasks extends Context.Service<Tasks, TasksApi>()("collie/Tasks") {}
 
 export const TASKS = "collie/tasks";
+
+export interface ArchivedRow {
+  readonly task: string;
+  readonly record: string;
+  readonly archived_at: number;
+  readonly run: string | null;
+  readonly workflow: string | null;
+  readonly runs: number;
+}
 
 interface TaskRow {
   readonly record: string;
@@ -133,6 +148,28 @@ export const tasksLayer = Layer.effect(Tasks)(
             ),
           )
           .pipe(Effect.andThen(changed(id)), Effect.orDie),
+      archived: ({ project, after, limit }) =>
+        sql<ArchivedRow>`
+          SELECT archive.task, tasks.record, archive.archived_at, newest.run, newest.workflow,
+            (SELECT count(*) FROM collie_runs WHERE task = archive.task) AS runs
+          FROM collie_archive archive
+          JOIN collie_tasks tasks ON tasks.id = archive.task
+          LEFT JOIN collie_runs newest ON newest.run = (
+            SELECT run FROM collie_runs WHERE task = archive.task
+            ORDER BY admitted DESC, run DESC LIMIT 1
+          )
+          WHERE ${sql.and([
+            sql`archive.archived_at IS NOT NULL`,
+            after === undefined
+              ? sql`1`
+              : sql`(archive.archived_at, archive.task) < (${after.at}, ${after.task})`,
+            project === undefined
+              ? sql`1`
+              : sql`json_extract(tasks.record, '$.project.installation') = ${project.installation}
+                  AND json_extract(tasks.record, '$.project.id') = ${project.id}`,
+          ])}
+          ORDER BY archive.archived_at DESC, archive.task DESC LIMIT ${limit}
+        `.pipe(Effect.orDie),
       locked: (id, effect) => Effect.suspend(() => lockOf(id).withPermits(1)(effect)),
       lockedIfFree: (id, effect) =>
         Effect.suspend(() => lockOf(id).withPermitsIfAvailable(1)(effect)),

@@ -46,6 +46,7 @@ import {
   searchesArtefacts,
   TAKES,
 } from "../../../src/toolkit";
+import { TURN_COMMITMENTS } from "../../../src/commitments";
 import { FlockArtefacts } from "../../../src/artefact-search";
 import type { FlockSearch } from "../../../src/artefact-search";
 import type { Staged } from "../shared/attachments";
@@ -259,6 +260,7 @@ export const FlockTools = Toolkit.make(
   CollieTools.tools.collie_artefacts,
   CollieTools.tools.collie_workspaces,
   CollieTools.tools.collie_receipts,
+  CollieTools.tools.collie_handover,
   CollieTools.tools.collie_news,
   CollieTools.tools.collie_models,
   CollieTools.tools.collie_connections,
@@ -436,6 +438,11 @@ const proposalsOf = (tasks: ReadonlyArray<TaskView>) =>
     Arr.flatMap(tasks, ({ decision }) => (decision?.kind === "proposal" ? [decision.id] : [])),
   );
 
+const tasksOf = (tasks: ReadonlyArray<TaskView>) => new Set(Arr.map(tasks, ({ id }) => id));
+
+// WARNING: anything naming a Task goes to the Machine whose board has it, so its posts and Needs you are counted there.
+const placeTask = (named: string, known: Boards) => place(named, owning(known, tasksOf), "Task");
+
 const owning = (known: Boards, ids: (tasks: ReadonlyArray<TaskView>) => ReadonlySet<string>) =>
   Arr.map(known, ({ machine, board, unread }) => ({
     machine,
@@ -601,7 +608,8 @@ const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
   const prefixed = herdOf(known);
   const lost = Arr.flatMap(known, ({ unread }) => (unread === null ? [] : [`- (${unread})`]));
   const scope = flock.scope;
-  if (scope === undefined) {
+  // WARNING: a Task's chat lists the Flock as it is; its Task is in its turn's context.
+  if (scope === undefined || scope.kind === "task") {
     return Arr.join([herdLines(prefixed, now), ...lost], "\n");
   }
   const here = Arr.filter(prefixed, (task) => inProject(scope, task));
@@ -616,6 +624,46 @@ const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
   );
 });
 
+// WARNING: a Project's handover is on the Machine that keeps the Project; a bare id is the chat's own Project, or the only Machine's.
+const projectOwner = (flock: FlockChat, named: string | undefined) => {
+  const machines = flock.machines();
+  // WARNING: a Task chat's scope id is a Task's, never a Project's.
+  const scope = flock.scope?.kind === "task" ? undefined : flock.scope;
+  const colon =
+    named === undefined ? -1 : Option.getOrElse(pipe(named, Str.indexOf(":")), () => -1);
+  if (named !== undefined && colon > 0) {
+    const name = pipe(named, Str.slice(0, colon));
+    const machine = Arr.findFirst(machines, (one) => one.name === name);
+    return Option.isNone(machine)
+      ? Result.fail(`No Machine "${name}". Nothing was done.`)
+      : Result.succeed({ machine: machine.value, project: pipe(named, Str.slice(colon + 1)) });
+  }
+  const project = named ?? scope?.id;
+  const owner =
+    scope !== undefined && project === scope.id
+      ? Arr.findFirst(machines, (one) => one.installation === scope.installation)
+      : machines.length === 1
+        ? Option.some(machines[0]!)
+        : Option.none();
+  return project === undefined || Option.isNone(owner)
+    ? Result.fail(
+        "Name the Project as <machine>:<project>, the Machine that keeps it. Nothing was done.",
+      )
+    : Result.succeed({ machine: owner.value, project });
+};
+
+const HandoverInput = CollieTools.tools.collie_handover.parametersSchema;
+
+const handover = (flock: FlockChat, input: typeof HandoverInput.Type) => {
+  const owner = projectOwner(flock, input.project);
+  return Result.isFailure(owner)
+    ? Effect.succeed(owner.failure)
+    : readOn(owner.success.machine, "collie_handover", {
+        ...input,
+        project: owner.success.project,
+      });
+};
+
 export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (flock: FlockChat) {
   const scope = flock.scope;
   if (scope === undefined) {
@@ -624,11 +672,18 @@ export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (floc
   const known = yield* boards(flock);
   const here = Arr.filter(herdOf(known), (task) => inProject(scope, task));
   const owner = Arr.findFirst(known, ({ machine }) => machine.installation === scope.installation);
+  const said = flock.said();
   return projectContext({
     name: flock.projectName?.() ?? scope.id,
     id: scope.id,
     machine: Option.getOrUndefined(Option.map(owner, ({ machine }) => machine.name)),
     herd: herdLines(here, yield* Clock.currentTimeMillis),
+    handover: yield* handover(
+      flock,
+      said === undefined
+        ? { project: scope.id, limit: TURN_COMMITMENTS }
+        : { project: scope.id, about: said, limit: TURN_COMMITMENTS },
+    ),
   });
 });
 
@@ -637,6 +692,7 @@ export const projectContext = (project: {
   readonly id: string;
   readonly machine: string | undefined;
   readonly herd: string;
+  readonly handover: string;
 }) =>
   `This is the chat of the Project "${project.name}" (id ${project.id}${
     project.machine === undefined ? "" : `, kept on ${project.machine}`
@@ -644,7 +700,20 @@ export const projectContext = (project: {
   `Unless the human names something else, they mean this Project's Tasks. Everything else in the Flock is still in reach. ` +
   `A new Task for this Project is a create_task with project "${project.id}"${
     project.machine === undefined ? "" : ` on ${project.machine}`
-  }, in any repository.\n\nIts Tasks now:\n${project.herd}`;
+  }, in any repository.\n\nIts Tasks now:\n${project.herd}\n\n` +
+  "You are this Project's Manager. Its handover is kept by the Project's host, whatever chat or harness reads it: " +
+  "record each commitment you make with commitment_open, a reply or a recheck of its source with commitment_check, " +
+  "and commitment_close one only once it is fulfilled or cancelled, never for its age. " +
+  "To delegate an outcome: create_task with this Project (the same words reuse its open Task), start an eligible Workflow with that task, " +
+  "then commitment_open with the task, the Run as its source and what you await. " +
+  "Take in each follow-up its handover shows as new with commitment_check naming its post, once. " +
+  "Answer a Task agent's consult with task_post on its Task, about the consult and the earlier decision it rests on, its Run as evidence, " +
+  "and the trade-off in composability, flexibility, testability, performance and usability. " +
+  "Settle a reversible technical choice yourself and record it with task_decision on its Task; never ask the operator for one. " +
+  "A hard-to-reverse destructive choice with no recoverable backup is the operator's: collie_propose it with escalate naming its Task. " +
+  "It waits under Needs you, runs once on their yes, and its result is posted on that Task. " +
+  "Confirm an escalation only when the human said yes to it in this conversation. " +
+  `Its open commitments, by relevance to this turn:\n${project.handover}`;
 
 const onRun = Effect.fn("FlockTools.onRun")(function* (
   flock: FlockChat,
@@ -1014,7 +1083,7 @@ const textAt = (action: JsonObject, key: string) => {
 };
 
 const machineRef = (action: JsonObject) => {
-  for (const field of ["run", "workspace"]) {
+  for (const field of ["run", "workspace", "task"]) {
     const value = action[field];
     if (isString(value)) {
       return { field, name: value };
@@ -1049,6 +1118,12 @@ interface Localized {
 
 const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards, flock: FlockChat) {
   const kind = textAt(action, "kind");
+  if (pipe(kind, Str.startsWith("commitment_"))) {
+    return Result.map(projectOwner(flock, textAt(action, "project") || undefined), (owner) => ({
+      machine: owner.machine,
+      action: { ...action, project: owner.project },
+    }));
+  }
   if (kind === "cleanup" || kind === "home_cleanup") {
     const named = machineField(action, known);
     if (Result.isFailure(named)) {
@@ -1119,11 +1194,13 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
   const where =
     about.field === "run"
       ? place(about.name, yield* runOwners(known, about.name), "Run")
-      : place(
-          about.name,
-          owning(known, () => new Set()),
-          "workspace",
-        );
+      : about.field === "task"
+        ? placeTask(about.name, known)
+        : place(
+            about.name,
+            owning(known, () => new Set()),
+            "workspace",
+          );
   return Result.map(where, ({ machine, id }) => ({
     machine,
     action:
@@ -1200,6 +1277,18 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
       ),
     );
     said.push(`${kind}: ${done.state}${done.note ? ` — ${done.note}` : ""}`);
+    if (kind === "commitment_close" && done.state === "applied") {
+      said.push(
+        ...(yield* outcomeOnTask(
+          flock,
+          known,
+          local,
+          "task" in done && isString(done.task) ? done.task : "",
+          "outcome" in done && isString(done.outcome) ? done.outcome : "",
+          step,
+        )),
+      );
+    }
     if (done.state === "not confirmed") {
       unconfirmed = true;
     }
@@ -1209,6 +1298,43 @@ const carryOut = Effect.fn("FlockTools.do")(function* (flock: FlockChat, input: 
     }
   }
   return `${unconfirmed ? `Request: ${request}\n` : ""}${Arr.join(said, "\n")}`;
+});
+
+// WARNING: the Project's Machine could not post to a Task another Machine keeps, so its outcome goes there as task_post does.
+const outcomeOnTask = Effect.fnUntraced(function* (
+  flock: FlockChat,
+  known: Boards,
+  closed: JsonObject,
+  task: string,
+  outcome: string,
+  step: string,
+) {
+  if (task === "" || outcome === "") {
+    return [];
+  }
+  const post: JsonObject = {
+    kind: "task_post",
+    task,
+    text: outcome,
+    commitment: `${textAt(closed, "project")}:${textAt(closed, "commitment")}`,
+  };
+  const where = yield* placeOne(post, known, flock);
+  if (Result.isFailure(where) || where.success.machine === null) {
+    return [
+      `task_post: failed — no Machine keeps Task ${task}; its outcome stays on the commitment`,
+    ];
+  }
+  const request = `${step}-outcome`;
+  const posted = yield* sentOn(
+    flock,
+    where.success.machine,
+    request,
+    "task_post",
+    task,
+    where.success.action,
+    (reached) => doOne(reached, "task_post", where.success.action, request),
+  ).pipe(Effect.catch((error) => Effect.succeed(endedAs(error))));
+  return [`task_post: ${posted.state}${posted.note ? ` — ${posted.note}` : ""}`];
 });
 
 const CARRIES = new Set(["start", "followup", "take_offer", "deliver"]);
@@ -1324,13 +1450,14 @@ const ProposeLoose = Schema.Struct({
   interpretation: Schema.String,
   actions: Schema.Array(Schema.Record(Schema.String, Schema.Json)),
   request_id: Schema.optionalKey(Schema.String),
+  escalate: Schema.optionalKey(Schema.String),
 });
 
 const propose = Effect.fn("FlockTools.propose")(
   function* (flock: FlockChat, input: JsonObject) {
-    const { interpretation, actions, request_id } = yield* Schema.decodeUnknownEffect(ProposeLoose)(
-      input,
-    ).pipe(Effect.orDie);
+    const { interpretation, actions, request_id, escalate } = yield* Schema.decodeUnknownEffect(
+      ProposeLoose,
+    )(input).pipe(Effect.orDie);
     const known = yield* boards(flock);
     const placed: Array<Localized> = [];
     for (const action of actions) {
@@ -1340,8 +1467,15 @@ const propose = Effect.fn("FlockTools.propose")(
       }
       placed.push(one.success);
     }
+    const about = escalate === undefined ? null : placeTask(escalate, known);
+    if (about !== null && Result.isFailure(about)) {
+      return about.failure;
+    }
     const named = [
-      ...new Set(Arr.flatMap(placed, ({ machine }) => (machine === null ? [] : [machine]))),
+      ...new Set([
+        ...Arr.flatMap(placed, ({ machine }) => (machine === null ? [] : [machine])),
+        ...(about === null ? [] : [about.success.machine]),
+      ]),
     ];
     const [machine, ...others] = named.length === 0 ? flock.machines() : named;
     if (machine === undefined || others.length > 0) {
@@ -1358,7 +1492,11 @@ const propose = Effect.fn("FlockTools.propose")(
       withFiles(flock, reached, action),
     );
     const done = yield* sentOn(flock, machine, request, "propose", "", input, (reached) =>
-      reached.door.propose({ herd: null, interpretation, actions: carrying, request }),
+      reached.door.propose(
+        about === null
+          ? { herd: null, interpretation, actions: carrying, request }
+          : { herd: null, interpretation, actions: carrying, request, escalate: about.success.id },
+      ),
     ).pipe(Effect.result);
     if (Result.isFailure(done)) {
       return `Request: ${request}\ncollie_propose: ${endedAs(done.failure).state} — ${reasonOf(done.failure)}`;
@@ -1655,6 +1793,7 @@ const handlersFor = (flock: FlockChat, sent: JsonObject) =>
       collie_workspaces: () => answer(workspaces(flock)),
       collie_schedules: () => answer(schedules(flock)),
       collie_receipts: (input) => answer(receipts(flock, input)),
+      collie_handover: (input) => answer(handover(flock, input)),
       collie_news: () => answer(news(flock)),
       collie_models: (asked) => answer(models(flock, asked)),
       collie_connections: (asked) => answer(connections(flock, asked)),

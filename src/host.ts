@@ -162,7 +162,7 @@ import { runLog } from "./agent-end";
 import { hostLogger, rotateInPlace } from "./host-log";
 import { handoffsDir, handoffsIn } from "./handoffs";
 import { Catalogue, discover, searchPath } from "./discovery";
-import { readTaskContext } from "./task-record";
+import { readFinishedTasks, readTaskContext, readTaskRuns } from "./task-record";
 import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
 import { DefinitionRefused, sharedDefinitions, takeDefinitions } from "./shared-definitions";
@@ -305,7 +305,6 @@ import {
 import {
   actorName,
   answeredBy,
-  decline,
   journalOf,
   LineSchema as ProposalLineSchema,
   PROPOSALS,
@@ -317,7 +316,7 @@ import {
   voiceOf,
 } from "./proposals";
 import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
-import { carryOut, carryOutAsked, followUpField, startIn } from "./run-actions";
+import { carryOut, carryOutAsked, declineEscalation, followUpField, startIn } from "./run-actions";
 import { projectsRoot } from "./projects";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
@@ -1575,6 +1574,9 @@ const ACTED_KINDS = new Set<string>([
   "task_decision",
   "task_challenge",
   "task_resolve",
+  "commitment_open",
+  "commitment_check",
+  "commitment_close",
 ]);
 const ACT_REVISIONS_KEPT = 1024;
 
@@ -3525,6 +3527,22 @@ export const frontDoorHandlers = (
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
+        taskRuns: ({ task, before, limit }) =>
+          readTaskRuns({
+            env,
+            installation,
+            evidence: (run) => Effect.map(artefacts.reconcile(run), (read) => read.items),
+            task,
+            before,
+            limit,
+          }).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        finishedTasks: ({ project, before, limit }) =>
+          readFinishedTasks({ installation, project, before, limit }).pipe(
+            Effect.provideContext(bun),
+          ),
         definitions: () =>
           readDefinitions(env).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
@@ -3916,7 +3934,7 @@ export const frontDoorHandlers = (
         decline: ({ proposal, hash, request }, { client }) =>
           answeredOnce(proposal, hash, request, "declined", (file, lines) =>
             lines === null
-              ? decline(file, proposal, { ...whoOf(client), requestId: request }).pipe(
+              ? declineEscalation(file, proposal, { ...whoOf(client), requestId: request }).pipe(
                   Effect.flatMap((done) =>
                     done.refused === null
                       ? Effect.succeed({ proposal })
@@ -3929,7 +3947,7 @@ export const frontDoorHandlers = (
           ),
         propose: ({ herd, request: requestId, ...given }, { client }) => {
           const scrubbed = scrubJson(given);
-          const { interpretation, actions } = scrubbed.value;
+          const { interpretation, actions, escalate } = scrubbed.value;
           const removed = scrubbed.removed;
           return Effect.gen(function* () {
             const asker = askerEnv(client);
@@ -3951,11 +3969,14 @@ export const frontDoorHandlers = (
                 operation: "propose",
                 request: requestId,
                 ...whoOf(client),
-                asked: { interpretation, actions },
+                asked:
+                  escalate === undefined
+                    ? { interpretation, actions }
+                    : { interpretation, actions, escalate },
                 result: SteerOutcome,
               },
               // WARNING: A refusal is not kept against its request, so it can be asked again corrected.
-              request(asker, key, { interpretation, actions: decoded.value, actor }).pipe(
+              request(asker, key, { interpretation, actions: decoded.value, actor, escalate }).pipe(
                 Effect.flatMap((result) =>
                   !result.ok && REJECTED.includes(result.error.code)
                     ? Effect.fail(new SteerUnanswered({ outcome: outcomeOf(result) }))

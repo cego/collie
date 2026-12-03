@@ -375,6 +375,9 @@ test("a macOS installer image is created again when hdiutil finds its device bus
         { code: 1, stderr: "hdiutil: create failed - Resource busy\n" },
         { code: 0, stderr: "" },
       ];
+      const fs = yield* FileSystem.FileSystem;
+      const out = yield* fs.makeTempDirectoryScoped({ prefix: "collie-dmg-" });
+      yield* fs.makeDirectory(`${out}/build/macos-arm64/collie-desktop.app`, { recursive: true });
       const asked: Array<Array<unknown>> = [];
       const spawner = ChildProcessSpawner.make((command) =>
         Effect.sync(() => {
@@ -400,7 +403,7 @@ test("a macOS installer image is created again when hdiutil finds its device bus
         }),
       );
       yield* fastForward(
-        packageInstaller("/nonexistent/out", "macos", "arm64").pipe(
+        packageInstaller(out, "macos", "arm64").pipe(
           Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
         ),
       );
@@ -408,5 +411,45 @@ test("a macOS installer image is created again when hdiutil finds its device bus
         ["hdiutil", "create"],
         ["hdiutil", "create"],
       ]);
+    }),
+  ));
+
+test("a macOS installer image gets twice its app's bytes, not hdiutil's own estimate", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const out = yield* fs.makeTempDirectoryScoped({ prefix: "collie-dmg-" });
+      const macos = `${out}/build/macos-arm64/collie-desktop.app/Contents/MacOS`;
+      yield* fs.makeDirectory(macos, { recursive: true });
+      yield* fs.writeFile(`${macos}/launcher`, new Uint8Array(3 * 2 ** 20));
+      yield* fs.writeFile(`${macos}/collie-core`, new Uint8Array(2 ** 19));
+      const asked: Array<ReadonlyArray<unknown>> = [];
+      const spawner = ChildProcessSpawner.make((command) =>
+        Effect.sync(() => {
+          if (command._tag === "StandardCommand") {
+            asked.push(command.args);
+          }
+          const exitCode = Effect.succeed(ChildProcessSpawner.ExitCode(0));
+          return ChildProcessSpawner.makeHandle({
+            pid: ChildProcessSpawner.ProcessId(1),
+            stdout: Stream.empty,
+            stderr: Stream.empty,
+            all: Stream.empty,
+            exitCode,
+            exitStatus: Effect.map(exitCode, (code) => ({ _tag: "Exited", code })),
+            isRunning: Effect.succeed(false),
+            kill: () => Effect.void,
+            stdin: Sink.drain,
+            getInputFd: () => Sink.drain,
+            getOutputFd: () => Stream.empty,
+            unref: Effect.never,
+          });
+        }),
+      );
+      yield* packageInstaller(out, "macos", "arm64").pipe(
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+      expect(asked).toHaveLength(1);
+      expect(asked[0]?.slice(0, 3)).toEqual(["create", "-size", "7m"]);
     }),
   ));
