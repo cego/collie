@@ -183,6 +183,8 @@ pub struct Task {
     pub membership_seq: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub following: Option<bool>,
+    #[serde(rename = "contextSeq", default, skip_serializing_if = "Option::is_none")]
+    pub context_seq: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -2852,6 +2854,7 @@ pub enum ActPayloadAction {
     Start(Start),
     TaskFollow(TaskFollow),
     TaskUnfollow(TaskUnfollow),
+    TaskPost(TaskPost),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3186,6 +3189,20 @@ pub struct TaskUnfollow {
 pub enum TaskUnfollowTag {
     #[serde(rename = "TaskUnfollow")]
     TaskUnfollow,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskPost {
+    #[serde(rename = "_tag")]
+    pub tag: TaskPostTag,
+    pub task: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum TaskPostTag {
+    #[serde(rename = "TaskPost")]
+    TaskPost,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4401,6 +4418,14 @@ pub enum Choice {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskContextPayload {
+    pub installation: String,
+    pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub before: Option<Option<i64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaskContextSuccess {
     pub task: String,
     pub label: String,
@@ -4535,4 +4560,33 @@ pub struct TaskRun {
     pub finished: Option<String>,
     pub evidence: Vec<Artefact>,
     pub unavailable: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinishedTasksPayload {
+    pub installation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub project: Option<Option<ProjectId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub before: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinishedTasksSuccess {
+    pub tasks: Vec<FinishedTask>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinishedTask {
+    pub installation: String,
+    pub task: String,
+    pub label: String,
+    #[serde(rename = "projectId")]
+    pub project_id: Option<ProjectId>,
+    #[serde(rename = "archivedAt")]
+    pub archived_at: f64,
+    pub run: Option<String>,
+    pub runs: f64,
+    pub workflow: Option<String>,
 }

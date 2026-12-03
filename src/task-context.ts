@@ -16,6 +16,7 @@ import { afterMergeIn } from "./plan";
 import { readTask } from "./task";
 import { TASKS } from "./task";
 import { nowIso } from "./time";
+import { TaskWrites } from "./store-writes";
 import { FileSystem, Path } from "effect";
 
 const Actor = Schema.Struct({
@@ -131,6 +132,7 @@ export interface ContextApi {
     before: number | null,
   ) => Effect.Effect<ReadonlyArray<TaskPost>>;
   readonly add: (post: TaskPost) => Effect.Effect<TaskPost | null>;
+  readonly mark: (task: string) => Effect.Effect<number>;
 }
 
 export class TaskContext extends Context.Service<TaskContext, ContextApi>()("collie/TaskContext") {}
@@ -142,7 +144,13 @@ export const taskContextLayer = Layer.effect(TaskContext)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
-    const changed = reactivity.invalidate([TASK_CONTEXT, TASKS]);
+    const told = Option.getOrUndefined(yield* Effect.serviceOption(TaskWrites));
+    // WARNING: told by Task, or the board keeps the card whose context mark moved.
+    const changed = (task: string) =>
+      Effect.andThen(
+        Effect.sync(() => told?.([task])),
+        reactivity.invalidate([TASK_CONTEXT, TASKS]),
+      );
     return {
       revisions: (task) =>
         sql<{ readonly record: string }>`
@@ -159,13 +167,13 @@ export const taskContextLayer = Layer.effect(TaskContext)(
         sql`
           INSERT INTO collie_task_specs (task, revision, record, at)
           VALUES (${spec.task}, ${spec.revision}, ${encodeSpec(spec)}, ${spec.at})
-        `.pipe(Effect.andThen(changed), Effect.as(spec), Effect.orDie),
+        `.pipe(Effect.andThen(changed(spec.task)), Effect.as(spec), Effect.orDie),
       pin: (pin) =>
         sql`
           INSERT INTO collie_task_pins (run, task, revision, record)
           VALUES (${pin.run}, ${pin.task}, ${pin.revision}, ${encodePin(pin)})
           ON CONFLICT (run) DO NOTHING
-        `.pipe(Effect.andThen(changed), Effect.as(pin), Effect.orDie),
+        `.pipe(Effect.andThen(changed(pin.task)), Effect.as(pin), Effect.orDie),
       pinned: (run) =>
         sql<{ readonly record: string }>`
           SELECT record FROM collie_task_pins WHERE run = ${run}
@@ -191,7 +199,17 @@ export const taskContextLayer = Layer.effect(TaskContext)(
           ON CONFLICT (task, id) DO NOTHING
           RETURNING id
         `.pipe(
-          Effect.flatMap((written) => Effect.as(changed, written.length > 0 ? post : null)),
+          Effect.flatMap((written) =>
+            Effect.as(changed(post.task), written.length > 0 ? post : null),
+          ),
+          Effect.orDie,
+        ),
+      mark: (task) =>
+        sql<{ readonly mark: number }>`
+          SELECT (SELECT COALESCE(MAX(seq), 0) FROM collie_task_posts WHERE task = ${task})
+            + (SELECT COALESCE(MAX(revision), 0) FROM collie_task_specs WHERE task = ${task}) AS mark
+        `.pipe(
+          Effect.map((rows) => rows[0]?.mark ?? 0),
           Effect.orDie,
         ),
     } satisfies ContextApi;
@@ -469,6 +487,12 @@ export const taskNotes = (pin: TaskPin, posts: ReadonlyArray<TaskPost>) =>
     post.at > pin.at
       ? Result.succeed(`${post.text} (${post.id})`)
       : Result.failVoid,
+  );
+
+// WARNING: grows with every revision and post, so a reader of the Task's context knows to read it again.
+export const contextMark = (task: string) =>
+  Effect.flatMap(Effect.serviceOption(TaskContext), (context) =>
+    Option.isSome(context) ? context.value.mark(task) : Effect.succeed(0),
   );
 
 export const pinOf = (run: string) => TaskContext.use((context) => context.pinned(run));

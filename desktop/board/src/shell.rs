@@ -178,6 +178,7 @@ impl App {
         left.chat = self.nav.chat;
         self.nav.views.set(&leaving, left);
         self.nav.scope = scope;
+        self.finished_rescoped();
         self.nav.page = Page::Board;
         self.nav.returns_to = None;
         let entering = self.view_of();

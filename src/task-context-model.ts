@@ -106,3 +106,21 @@ export const TaskRunsRead = Schema.Struct({
   unreadable: Schema.NullOr(Schema.String),
 });
 export type TaskRunsRead = typeof TaskRunsRead.Type;
+
+export const FinishedTaskView = Schema.Struct({
+  installation: Schema.String,
+  task: Schema.String,
+  label: Schema.String,
+  projectId: Schema.NullOr(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+  archivedAt: Schema.Finite,
+  run: Schema.NullOr(Schema.String),
+  runs: Schema.Finite,
+  workflow: Schema.NullOr(Schema.String),
+}).annotate({ identifier: "FinishedTask" });
+
+// WARNING: newest archived first; `next` is the cursor of the page after this one, null at the last.
+export const FinishedTasksRead = Schema.Struct({
+  tasks: Schema.Array(FinishedTaskView),
+  next: Schema.NullOr(Schema.String),
+});
+export type FinishedTasksRead = typeof FinishedTasksRead.Type;

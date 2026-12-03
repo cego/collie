@@ -6,7 +6,7 @@ use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::view;
 use collie_desktop_protocol::generated::TerminalPayload;
 use collie_desktop_terminal::view::Tab;
-use rune::{Env, Runtime};
+use rune::{Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -617,4 +617,338 @@ fn older_runs_page_in_after_those_shown() {
     settle(&harness, &mut runtime);
     assert!(node(&runtime, "evidence-r-implement-p-implement").is_some());
     assert!(node(&runtime, "overview-runs-older").is_none());
+}
+
+/// Trace payment timeouts: a custom Workflow's Run on a branch, and a review of its plan, with
+/// no merge request; its one agent has ended.
+fn traced() -> Value {
+    task(
+        "t2",
+        "Trace payment timeouts",
+        "done",
+        json!({"run": "r-trace", "runs": ["r-plan-review", "r-trace"],
+        "projectId": {"installation": "inst-pc", "id": "project-payments"},
+        "agents": [{"name": "r-trace-tracer-r1", "role": "tracer", "status": "ended",
+            "now": null, "run": "r-trace"}]}),
+    )
+}
+
+fn traced_runs() -> Value {
+    json!({"task": "t2", "older": 0.0, "unreadable": null, "runs": [
+        task_run("r-plan-review", "review", "succeeded", json!([])),
+        task_run("r-trace", "drafts", "succeeded",
+            json!([artefact("r-trace", "e-trace", "trace.md", "evidence", 1)])),
+    ]})
+}
+
+/// A settled Run's record as its host keeps it once its checkout is gone: `more` on a bare one.
+fn settled(run: &str, more: Value) -> Value {
+    let mut read = detail(run);
+    read["detail"]["status"] = json!("succeeded");
+    read["detail"]["evidence"] = json!([{"name": "trace.md", "bytes": 16}]);
+    read["detail"]["tail"] = json!({"_tag": "Text", "text": "traced the gateway\n",
+        "truncated": false});
+    for (key, value) in more.as_object().into_iter().flatten() {
+        read["detail"][key] = value.clone();
+    }
+    read
+}
+
+fn tab_keys(runtime: &Runtime<App>) -> Vec<String> {
+    let mut keys = Vec::new();
+    for node in within(&runtime.accessibility_json()) {
+        if let Some(key) = node["key"].as_str().filter(|k| k.starts_with("tab-")) {
+            keys.push(key.to_string());
+        }
+    }
+    keys
+}
+
+#[test]
+fn a_task_whose_agents_ended_and_whose_card_left_the_board_still_opens_each_runs_records() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![traced()])]);
+    press(&mut runtime, "card-t2-name");
+    let mut read = context(json!([]));
+    read["task"] = json!("t2");
+    read["label"] = json!("Trace payment timeouts");
+    harness.fake.answer("taskContext", Ok(read));
+    harness.fake.answer("taskRuns", Ok(traced_runs()));
+    let flows: Value = serde_json::from_str(include_str!("../../fixtures/flows.json")).unwrap();
+    harness.fake.push(
+        "runDetail",
+        Ok(settled(
+            "r-trace",
+            json!({"flow": flows["before"],
+            "diff": {"base": "abc", "live": false, "files": [
+                {"path": "timeouts.md", "status": "added", "added": 1, "removed": 0}]},
+            "plan": {"spec": {"_tag": "Text", "text": "# Trace payment timeouts\n",
+                "truncated": false}, "tickets": []}}),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    assert!(
+        node(&runtime, "overview-agents").is_none(),
+        "no agent is left to reach"
+    );
+
+    // Its work landed and its checkout was cleaned up, so the board archives the Task.
+    runtime.state.apply(
+        serde_json::from_value(json!({"machine": pc(), "message": {
+            "_tag": "Remove", "seq": 2, "id": "t2"}}))
+        .unwrap(),
+    );
+    runtime.invalidate();
+    runtime.frame(1.0);
+    assert_eq!(
+        name(&runtime, "overview-run-r-trace"),
+        "r-trace · drafts · succeeded · on mk-pc",
+        "the Task's own Runs index still lists its Runs"
+    );
+    assert_eq!(
+        name(&runtime, "record-breadcrumb"),
+        "Board › Trace payment timeouts"
+    );
+
+    press(&mut runtime, "overview-run-r-trace");
+    assert_eq!(runtime.state.record_tab(), "summary");
+    let tabs = tab_keys(&runtime);
+    for tab in [
+        "tab-flow",
+        "tab-plan",
+        "tab-diff",
+        "tab-evidence",
+        "tab-log",
+    ] {
+        assert!(tabs.iter().any(|t| t == tab), "no {tab} in {tabs:?}");
+    }
+    assert!(
+        !tabs.iter().any(|t| t == "tab-mr"),
+        "no merge request is made up: {tabs:?}"
+    );
+    press(&mut runtime, "tab-diff");
+    assert_eq!(
+        harness.fake.asked_of("runFile").last().unwrap(),
+        &json!({"installation": "inst-pc", "runId": "r-trace", "ref": "diff:timeouts.md",
+            "offset": 0}),
+        "the branch patch is read from its own Run"
+    );
+
+    press(&mut runtime, "run-selector/run-r-plan-review");
+    harness.fake.push(
+        "runDetail",
+        Ok(settled(
+            "r-plan-review",
+            json!({"review": {"_tag": "Text", "text": "The plan names every timeout.",
+                "truncated": false}}),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    let shown = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(
+        (shown.run.as_str(), shown.task.as_deref()),
+        ("r-plan-review", Some("t2"))
+    );
+    press(&mut runtime, "tab-review");
+    assert_eq!(runtime.state.record_tab(), "review");
+    press(&mut runtime, "back");
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r-trace");
+}
+
+fn post(seq: f64, kind: &str, text: &str) -> Value {
+    json!({"seq": seq, "id": format!("p{seq}"), "kind": kind, "at": "2026-11-11T11:30:00Z",
+        "actor": {"by": "mk", "kind": "human"}, "text": text, "about": [], "source": null})
+}
+
+/// The board pushes the Task again, its context now at `mark`.
+fn moved(runtime: &mut Runtime<App>, task: &Value, mark: f64, seq: u64) {
+    let mut task = task.clone();
+    task["contextSeq"] = json!(mark);
+    runtime.state.apply(
+        serde_json::from_value(json!({"machine": pc(), "message": {
+            "_tag": "Upsert", "seq": seq, "task": task}}))
+        .unwrap(),
+    );
+    runtime.invalidate();
+    runtime.frame(1.0);
+}
+
+/// The Activity's entries, by key, in the order shown.
+fn activity_keys(runtime: &Runtime<App>) -> Vec<String> {
+    let found = node(runtime, "overview-activity").expect("no Activity");
+    within(&found)
+        .into_iter()
+        .filter_map(|n| n["key"].as_str())
+        .filter(|key| key.starts_with("activity-p"))
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn an_amendment_and_a_post_made_elsewhere_show_on_the_open_overview_in_order() {
+    let harness = Harness::new();
+    let (mut task, _) = refunds();
+    task["contextSeq"] = json!(1.0);
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task.clone()])]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.answer(
+        "taskContext",
+        Ok(context(json!([post(1.0, "run_started", "Started")]))),
+    );
+    settle(&harness, &mut runtime);
+    moved(&mut runtime, &task, 1.0, 2);
+    assert_eq!(
+        harness.fake.asked_of("taskContext").len(),
+        1,
+        "a push that leaves the context where it was reads nothing"
+    );
+
+    moved(&mut runtime, &task, 4.0, 3);
+    assert_eq!(harness.fake.asked_of("taskContext").len(), 2);
+    assert!(
+        said_in(&runtime, "overview-objective").contains("paid once"),
+        "what was read stays while it is read again"
+    );
+    moved(&mut runtime, &task, 5.0, 4);
+    assert_eq!(
+        harness.fake.asked_of("taskContext").len(),
+        2,
+        "one read at a time"
+    );
+    let mut amended = context(json!([
+        post(1.0, "run_started", "Started"),
+        post(2.0, "amended", "Plan revision 3: replays too"),
+        post(3.0, "comment", "Refund the duplicate."),
+    ]));
+    amended["current"]["objective"] = json!("A replayed refund is refused.");
+    harness.fake.answer("taskContext", Ok(amended.clone()));
+    settle(&harness, &mut runtime);
+    assert!(said_in(&runtime, "overview-objective").contains("A replayed refund is refused."));
+    assert_eq!(
+        activity_keys(&runtime),
+        ["activity-p1", "activity-p2", "activity-p3"]
+    );
+    assert_eq!(
+        harness.fake.asked_of("taskContext").len(),
+        3,
+        "the mark that moved while reading is read once more"
+    );
+}
+
+#[test]
+fn earlier_activity_pages_in_before_the_first_entry_shown_and_stays_through_a_live_read() {
+    let harness = Harness::new();
+    let (mut task, _) = refunds();
+    task["contextSeq"] = json!(5.0);
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task.clone()])]);
+    press(&mut runtime, "card-t1-name");
+    let mut newest = context(json!([
+        post(4.0, "comment", "four"),
+        post(5.0, "comment", "five")
+    ]));
+    newest["activity"]["older"] = json!(3.0);
+    harness.fake.answer("taskContext", Ok(newest));
+    settle(&harness, &mut runtime);
+    assert_eq!(name(&runtime, "activity-earlier"), "Show 3 earlier");
+    press(&mut runtime, "activity-earlier");
+    assert_eq!(
+        harness.fake.asked_of("taskContext")[1],
+        json!({"installation": "inst-pc", "task": "t1", "before": 4})
+    );
+    harness.fake.answer(
+        "taskContext",
+        Ok(context(json!([
+            post(1.0, "comment", "one"),
+            post(2.0, "comment", "two"),
+            post(3.0, "comment", "three"),
+        ]))),
+    );
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "activity-earlier").is_none());
+    moved(&mut runtime, &task, 6.0, 2);
+    harness.fake.answer(
+        "taskContext",
+        Ok(context(json!([
+            post(5.0, "comment", "five"),
+            post(6.0, "comment", "six"),
+        ]))),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        activity_keys(&runtime),
+        [
+            "activity-p1",
+            "activity-p2",
+            "activity-p3",
+            "activity-p4",
+            "activity-p5",
+            "activity-p6"
+        ]
+    );
+}
+
+fn key(runtime: &mut Runtime<App>, key: Key, mods: Mods) {
+    runtime.key(KeyEvent { key, mods });
+    runtime.frame(1.0);
+}
+
+#[test]
+fn the_composer_posts_to_the_task_on_ctrl_enter_and_keeps_the_words_until_its_host_takes_them() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        name(&runtime, "overview-post-to"),
+        "Posts to Handle duplicate refunds"
+    );
+    press(&mut runtime, "overview-post");
+    key(
+        &mut runtime,
+        Key::Text("Refund the duplicate.".into()),
+        Mods::default(),
+    );
+    key(&mut runtime, Key::Enter, Mods::default());
+    key(
+        &mut runtime,
+        Key::Text("Not the original.".into()),
+        Mods::default(),
+    );
+    assert!(
+        harness.fake.asked_of("act").is_empty(),
+        "Enter is a new line"
+    );
+    let ctrl = Mods {
+        ctrl: true,
+        cmd: true,
+        ..Mods::default()
+    };
+    key(&mut runtime, Key::Enter, ctrl);
+    let words = "Refund the duplicate.\nNot the original.";
+    assert_eq!(
+        harness.fake.asked_of("act")[0]["action"],
+        json!({"_tag": "TaskPost", "task": "t1", "text": words})
+    );
+    harness.fake.answer(
+        "act",
+        Err(collie_desktop_board::calls::CallError(
+            "the host is away".into(),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        runtime.state.record.open.as_ref().unwrap().live.post.text,
+        words,
+        "a post that did not land keeps its words"
+    );
+    press(&mut runtime, "overview-post-send");
+    harness.fake.answer("act", Ok(json!("Posted")));
+    settle(&harness, &mut runtime);
+    assert_eq!(harness.fake.asked_of("act").len(), 2);
+    assert_eq!(
+        runtime.state.record.open.as_ref().unwrap().live.post.text,
+        ""
+    );
 }
