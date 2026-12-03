@@ -330,6 +330,27 @@ pub fn renewal_due(expires: Option<&str>, now: f64) -> bool {
 }
 
 /// An offer's key: its id, or `run:id` where another Run makes it.
+/// What tells one run of a Check from another; its sentence and timing move within one.
+fn invocation(
+    check: &collie_desktop_protocol::generated::Check,
+) -> (
+    &str,
+    &collie_desktop_protocol::generated::Pass,
+    Option<f64>,
+    &str,
+    Option<&str>,
+    Option<&str>,
+) {
+    (
+        &check.name,
+        &check.pass,
+        check.round,
+        &check.revision,
+        check.base.as_deref(),
+        check.job.as_deref(),
+    )
+}
+
 pub fn offer_key(offer: &OffersSuccessItem) -> String {
     match &offer.run {
         Some(run) => format!("{run}:{}", offer.id),
@@ -1132,7 +1153,8 @@ impl App {
         }
     }
 
-    /// An open Check dialog on a card's face reads the card's detail again each time its check moves.
+    /// An open Check dialog on a card's face reads the card's detail again each time its check moves;
+    /// another invocation's tail is not shown meanwhile.
     fn settle_check(&mut self) {
         let Some(Dialog::Check { card, read_for, .. }) = &self.board.dialog else {
             return;
@@ -1151,7 +1173,16 @@ impl App {
         let (installation, task) = (placed.installation.to_string(), placed.task.id.clone());
         self.board.check_reads += 1;
         let asked = self.board.check_reads;
-        if let Some(Dialog::Check { read, read_for, .. }) = &mut self.board.dialog {
+        if let Some(Dialog::Check {
+            read,
+            read_for,
+            detail,
+            ..
+        }) = &mut self.board.dialog
+        {
+            if read_for.as_ref().map(invocation) != check.as_ref().map(invocation) {
+                *detail = None;
+            }
             *read = asked;
             *read_for = check;
         }

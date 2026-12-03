@@ -2115,8 +2115,9 @@ its time.
   instead of subscribing to the board for the `artefacts` flag; the door thread answers
   it, so asking first does not hold a client's first board until the engine serves. All three are additive
   under ADR-0038 D5 and leave `PROTOCOL` as it is: `identity` says `faces: true`, and
-  Desktop then follows `faces`, reads `cardDetail` for a report's address as Open report
-  opens its record, and reads it again each time an open Check dialog's check moves.
+  Desktop then follows `faces` and reads `cardDetail` as it opens a card's record (its
+  Facts list the reports and Check tail), as Open report resolves the report its face
+  showed to an address, and each time an open Check dialog's check moves.
   `board` still sends a previous-version client every card whole; a publication
   prepares its cards (the whole form reads each Check's tail) only while a reader
   follows it, so a host with no such client reads no tail.

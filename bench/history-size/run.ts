@@ -13,7 +13,7 @@ import { stopHost } from "../../test/support/host";
 import { buildTimes, countsIn } from "../../src/costs";
 import type { Dump } from "../../src/costs";
 import { measuring, refusal, userStateDir } from "../record-open/guards";
-import { boardNow, mismatches } from "./seed";
+import { boardNow, followed, mismatches } from "./seed";
 import type { Expected, Seeded } from "./seed";
 import { enter, keptOf, liveOf, waitFilled, worldOf } from "./world";
 
@@ -77,8 +77,6 @@ const builtSince = (pid: number) =>
 const say = (line: string) => Effect.sync(() => console.error(line));
 
 type Door = Effect.Success<ReturnType<typeof frontDoor>>;
-const followed = (door: Door) =>
-  Effect.map(door.capabilities(), (offered) => (offered.faces ? door.faces() : door.board()));
 const RECONNECT = Schedule.spaced("1 second");
 
 const RECONNECTS = 60;

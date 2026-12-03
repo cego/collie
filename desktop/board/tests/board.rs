@@ -1279,7 +1279,12 @@ fn check_output_shows_a_running_checks_last_lines_and_opens_its_record() {
         &harness,
         vec![snapshot(
             &pc(),
-            vec![task("t1", "Busy", "active", json!({"check": check}))],
+            vec![task(
+                "t1",
+                "Busy",
+                "active",
+                json!({"check": check, "narratives": []}),
+            )],
         )],
     );
     record_panes(&mut app);
@@ -1417,6 +1422,44 @@ fn an_open_check_dialog_reads_the_cards_detail_again_as_its_check_moves() {
         node(&runtime, "check-sentence").unwrap()["name"],
         "Running lint."
     );
+    assert!(
+        check_lines(&runtime)
+            .iter()
+            .any(|line| line == "Reading its last lines…")
+    );
+    assert!(node(&runtime, "check-log").is_none());
+}
+
+#[test]
+fn a_new_invocation_of_the_same_check_shows_no_earlier_tail_while_its_own_is_read() {
+    let harness = Harness::new();
+    let board = |check: Value| {
+        snapshot(
+            &pc(),
+            vec![task("t1", "Busy", "active", json!({"check": check}))],
+        )
+    };
+    let mut app = app(
+        &harness,
+        vec![board(faced_check("unit", "Running unit, 1 min."))],
+    );
+    record_panes(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "card-t1-menu");
+    choose(&mut runtime, "Check output…");
+    harness.fake.answer(
+        "cardDetail",
+        Ok(json!({"task": "t1", "revision": "r1", "narratives": [],
+            "check": {"name": "unit", "log": "/tmp/round-1.log", "lastLines": ["round 1 wrote this"]}})),
+    );
+    settle(&harness, &mut runtime);
+    let mut again = faced_check("unit", "Running unit, just started.");
+    again["revision"] = json!("def");
+    again["round"] = json!(2);
+    let moved = board(again);
+    runtime.update(move |app, _| app.apply(serde_json::from_value(moved).unwrap()));
+    settle(&harness, &mut runtime);
+    assert_eq!(harness.fake.asked_of("cardDetail").len(), 2);
     assert!(
         check_lines(&runtime)
             .iter()
