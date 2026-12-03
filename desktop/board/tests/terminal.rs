@@ -560,9 +560,17 @@ fn a_space_typed_after_clicking_go_to_pane_reaches_the_pane_and_presses_nothing(
         collie_desktop_board::shell::Page::Settings,
         "Space did not press the button Tab moved to"
     );
-    assert_eq!(typed_after(&typed, 4), ["a", " ", "b"]);
+    // The pane's own key, sent after the Space, marks when everything before it has arrived.
+    let tab = runtime.state.terminal.as_mut().unwrap();
+    tab.key(&rune::KeyEvent {
+        key: rune::Key::Text("z".into()),
+        mods: rune::Mods::default(),
+    });
+    assert_eq!(typed_after(&typed, 4), ["a", " ", "b", "z"]);
 }
 
+/// Regression cover only: the menu hands focus back to its trigger, which leaves with the board,
+/// so this passed before the fix too.
 #[test]
 fn a_space_typed_after_go_to_pane_from_a_cards_menu_reaches_the_pane() {
     let harness = Harness::new();
