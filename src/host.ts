@@ -161,7 +161,7 @@ import { runLog } from "./agent-end";
 import { hostLogger, rotateInPlace } from "./host-log";
 import { handoffsDir, handoffsIn } from "./handoffs";
 import { Catalogue, discover, searchPath } from "./discovery";
-import { readTaskContext, readTaskRuns } from "./task-record";
+import { readFinishedTasks, readTaskContext, readTaskRuns } from "./task-record";
 import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
 import { DefinitionRefused, sharedDefinitions, takeDefinitions } from "./shared-definitions";
@@ -3525,6 +3525,10 @@ export const frontDoorHandlers = (
             limit,
           }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        finishedTasks: ({ project, before, limit }) =>
+          readFinishedTasks({ installation, project, before, limit }).pipe(
             Effect.provideContext(bun),
           ),
         definitions: () =>

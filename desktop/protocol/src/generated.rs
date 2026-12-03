@@ -4561,3 +4561,32 @@ pub struct TaskRun {
     pub evidence: Vec<Artefact>,
     pub unavailable: Option<String>,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinishedTasksPayload {
+    pub installation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub project: Option<Option<ProjectId>>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub before: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinishedTasksSuccess {
+    pub tasks: Vec<FinishedTask>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FinishedTask {
+    pub installation: String,
+    pub task: String,
+    pub label: String,
+    #[serde(rename = "projectId")]
+    pub project_id: Option<ProjectId>,
+    #[serde(rename = "archivedAt")]
+    pub archived_at: f64,
+    pub run: Option<String>,
+    pub runs: f64,
+    pub workflow: Option<String>,
+}

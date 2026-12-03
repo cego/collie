@@ -694,12 +694,12 @@ const migrations = (imports: {
       yield* sql`ALTER TABLE collie_generations ADD COLUMN hints TEXT`;
     }
   }),
-  "38_agent_lookup": Effect.gen(function* () {
+  "39_agent_lookup": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`CREATE INDEX IF NOT EXISTS collie_agents_name ON collie_agents (agent)`;
     yield* sql`CREATE INDEX IF NOT EXISTS collie_agents_run ON collie_agents (json_extract(record, '$.runId'))`;
   }),
-  "39_live_lookup": Effect.gen(function* () {
+  "40_live_lookup": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
       INSERT OR IGNORE INTO collie_archive (task)
@@ -763,6 +763,13 @@ const migrations = (imports: {
         record TEXT NOT NULL,
         PRIMARY KEY (project, seq)
       ) WITHOUT ROWID
+    `;
+  }),
+  "38_archived_newest": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_archive_archived ON collie_archive (archived_at)
+      WHERE archived_at IS NOT NULL
     `;
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.

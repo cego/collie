@@ -4,7 +4,8 @@ import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
 import { createConnection, createServer } from "node:net";
 import type { Server } from "node:net";
-import { Clock, Deferred, Effect, FileSystem } from "effect";
+import { Clock, Deferred, Effect, Fiber, FileSystem, Option } from "effect";
+import { TestClock } from "effect/testing";
 import type { Duration } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { controlPath, controlPathOf, openConnection, sshConnection } from "../src/ssh-connection";
@@ -33,6 +34,32 @@ const opens = (state: string, ssh: string, bound: Duration.Input = "2 minutes") 
     });
     return { ...opened, stderr: Arr.join(stderr, "") };
   });
+
+// WARNING: forked, so the test can move its clock; `spoke` settles once ssh has said anything or the open has ended.
+const opening = (state: string, ssh: string, bound: Duration.Input) =>
+  Effect.gen(function* () {
+    const said = yield* Deferred.make<void>();
+    const fiber = yield* openConnection(state, vm, {
+      ssh,
+      said: () => Deferred.succeed(said, undefined).pipe(Effect.asVoid),
+      bound,
+    }).pipe(Effect.forkChild);
+    return { fiber, spoke: Effect.raceFirst(Deferred.await(said), Fiber.await(fiber)) };
+  });
+
+// WARNING: polled on the live clock: the test clock may move only once the opener sleeps on it, never while a process or file is under way.
+const nextSleep = (before = Infinity) =>
+  TestClock.testClockWith((clock) =>
+    Effect.gen(function* () {
+      for (;;) {
+        const next = Arr.findFirst(clock.stateUnsafe().sleeps, ([at]) => at < before);
+        if (Option.isSome(next)) {
+          return next.value[0];
+        }
+        yield* clock.withLive(Effect.sleep("1 millis"));
+      }
+    }),
+  );
 
 const run = (argv: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -150,13 +177,17 @@ test("a master that never answers within the opener's bound fails with what ssh 
     Effect.gen(function* () {
       const { state, ssh, fake } = yield* rig;
       yield* fake.hangs(true);
-      const failed = yield* opens(state, ssh, "1 second").pipe(Effect.flip);
+      const { fiber, spoke } = yield* opening(state, ssh, "1 second");
+      // WARNING: the bound passes only once ssh has spoken, however slow the fake is to start.
+      yield* spoke;
+      yield* TestClock.adjust("1 second");
+      const failed = yield* Effect.flip(Fiber.join(fiber));
       expect(failed._tag).toBe("MachineUnreachable");
       if (failed._tag === "MachineUnreachable") {
         expect(failed.machine).toBe("vm-mk");
         expect(failed.seen).toContain("Waiting for SSO login");
       }
-    }),
+    }).pipe(Effect.provide(TestClock.layer())),
   ));
 
 test("waiting on another opener counts against the opener's bound", () =>
@@ -166,17 +197,32 @@ test("waiting on another opener counts against the opener's bound", () =>
       yield* fake.hangs(true);
       const path = yield* controlPath(state, vm);
       const held = yield* Deferred.make<void>();
-      yield* withLock(
+      const release = yield* Deferred.make<void>();
+      const other = yield* withLock(
         `${path}.lock`,
         Effect.die("the lock was taken"),
-        Deferred.succeed(held, undefined).pipe(Effect.andThen(Effect.sleep("400 millis"))),
+        Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(release))),
       ).pipe(Effect.forkChild);
       yield* Deferred.await(held);
-      const started = yield* Clock.currentTimeMillis;
-      const failed = yield* opens(state, ssh, "600 millis").pipe(Effect.flip);
+      const { fiber, spoke } = yield* opening(state, ssh, "600 millis");
+      // WARNING: below 600 ms only the opener's claims sleep; its checks wait on timeouts at the bound and beyond.
+      let next = yield* nextSleep(600);
+      while (next < 400) {
+        yield* TestClock.setTime(next);
+        next = yield* nextSleep(600);
+      }
+      yield* Deferred.succeed(release, undefined);
+      yield* Fiber.join(other);
+      yield* TestClock.setTime(400);
+      yield* spoke;
+      yield* TestClock.adjust("600 millis");
+      const failed = yield* Effect.flip(Fiber.join(fiber));
       expect(failed._tag).toBe("MachineUnreachable");
-      expect((yield* Clock.currentTimeMillis) - started).toBeLessThan(900);
-    }),
+      if (failed._tag === "MachineUnreachable") {
+        expect(failed.seen).toContain("no SSH connection within 200ms");
+        expect(failed.seen).toContain("Waiting for SSO login");
+      }
+    }).pipe(Effect.provide(TestClock.layer())),
   ));
 
 test("a lock held past the opener's bound fails the open at the bound, however slow each claim", () =>
@@ -191,18 +237,32 @@ test("a lock held past the opener's bound fails the open at the bound, however s
         Deferred.succeed(held, undefined).pipe(Effect.andThen(Effect.never)),
       ).pipe(Effect.forkChild);
       yield* Deferred.await(held);
+      const claimed = yield* Deferred.make<void>();
       const started = yield* Clock.currentTimeMillis;
-      const failed = yield* opens(state, ssh, "300 millis").pipe(
+      const fiber = yield* opens(state, ssh, "300 millis").pipe(
         Effect.updateService(FileSystem.FileSystem, (fs) => ({
           ...fs,
           writeFileString: (file, data, options) =>
-            Effect.sleep("20 millis").pipe(Effect.andThen(fs.writeFileString(file, data, options))),
+            Deferred.succeed(claimed, undefined).pipe(
+              Effect.andThen(Effect.sleep("20 millis")),
+              Effect.andThen(fs.writeFileString(file, data, options)),
+            ),
         })),
         Effect.flip,
+        Effect.forkChild,
       );
+      // WARNING: from its first claim on, the opener sleeps only between claims and in their writes.
+      yield* Effect.raceFirst(Deferred.await(claimed), Fiber.await(fiber));
+      while (fiber.pollUnsafe() === undefined) {
+        yield* Effect.raceFirst(
+          nextSleep().pipe(Effect.flatMap(TestClock.setTime)),
+          Fiber.await(fiber),
+        );
+      }
+      const failed = yield* Fiber.join(fiber);
       expect(failed._tag).toBe("MachineUnreachable");
       expect((yield* Clock.currentTimeMillis) - started).toBeLessThan(450);
-    }),
+    }).pipe(Effect.provide(TestClock.layer())),
   ));
 
 test("an opener whose master never answers its check fails within its bound", () =>
