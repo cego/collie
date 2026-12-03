@@ -590,6 +590,9 @@ collie --json decline <proposal id>
 Use optional `--hash <content hash>` when pinning a particular payload. A different hash,
 an expired proposal, or a moved target is still rejected. Commands work from scripts and
 chat without a terminal check; their actual origin is recorded rather than relabeled human.
+An escalation (`collie_propose` with `escalate`) is the exception: it never expires, and
+only a human confirms it, so an agent's confirm is refused with `operator_only`. A
+confirm after a named Run's tree moved skips that action as `revision_moved`.
 Use `steer --dry-run` when you only want a preview.
 
 Immediately before each action runs, everything the proposal assumed is asked again:

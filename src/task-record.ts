@@ -1,13 +1,26 @@
 // WARNING: a Task's record is read from its own revisions and posts, never from a Run's files.
 import * as Arr from "effect/Array";
-import { Effect } from "effect";
+import * as Option from "effect/Option";
+import * as Str from "effect/String";
+import { Cause, Effect, Exit } from "effect";
 import type { Schema } from "effect";
+import type { Artefact } from "./artefact-model";
+import type { PluginEnv } from "./env";
+import { runViews } from "./lifecycle";
+import { factsOfView, newestFirst } from "./runs";
+import type { RunFacts } from "./runs";
 import { compareSpecs, doneIn, objectiveIn } from "./task-spec";
 import type { SpecTicket } from "./task-spec";
 import { activityOf, contextOf } from "./task-context";
 import type { TaskPost, TaskSpec } from "./task-context";
-import { readTask } from "./task";
-import type { PostView, SpecView, TaskContextRead } from "./task-context-model";
+import { Tasks, decodeTaskOption, readTask } from "./task";
+import type {
+  FinishedTasksRead,
+  PostView,
+  SpecView,
+  TaskContextRead,
+  TaskRunsRead,
+} from "./task-context-model";
 
 const view = (spec: TaskSpec) => {
   const returned: Schema.Schema.Type<typeof SpecView> = {
@@ -117,4 +130,100 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
     decisions: activity.decisions,
     unresolved: activity.unresolved,
   } satisfies TaskContextRead;
+});
+
+const NOT_EVIDENCE = new Set(["input", "handoff"]);
+
+export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
+  readonly env: PluginEnv;
+  readonly installation: string;
+  readonly evidence: (run: RunFacts) => Effect.Effect<ReadonlyArray<Artefact>, E, R>;
+  readonly task: string;
+  readonly before?: string | undefined;
+  readonly limit?: number | undefined;
+}) {
+  const task = yield* readTask(input.task).pipe(Effect.orElseSucceed(() => null));
+  if (task === null) {
+    return null;
+  }
+  const listing = yield* runViews(input.env, { _tag: "task", task: input.task });
+  const runs = newestFirst(Arr.map(listing.runs, (view) => factsOfView(input.env.stateDir, view)));
+  const from =
+    input.before === undefined
+      ? 0
+      : Option.getOrElse(
+          Arr.findFirstIndex(runs, (run) => run.id === input.before),
+          () => runs.length - 1,
+        ) + 1;
+  const page = Arr.take(Arr.drop(runs, from), Math.min(Math.max(input.limit ?? 20, 1), 100));
+  const read = yield* Effect.forEach(
+    page,
+    (run) =>
+      Effect.exit(input.evidence(run)).pipe(
+        Effect.map((evidence) => ({
+          installation: input.installation,
+          run: run.id,
+          workflow: run.workflow,
+          state: run.state,
+          created: run.created,
+          finished: run.finished,
+          evidence: Exit.isSuccess(evidence)
+            ? Arr.filter(evidence.value, (item) => !NOT_EVIDENCE.has(item.role))
+            : [],
+          unavailable: Exit.isSuccess(evidence)
+            ? null
+            : Str.split(Str.trim(Cause.pretty(evidence.cause)), "\n")[0],
+        })),
+      ),
+    { concurrency: 4 },
+  );
+  return {
+    task: task.id,
+    runs: read,
+    older: runs.length - from - page.length,
+    unreadable: listing.unreadable,
+  } satisfies TaskRunsRead;
+});
+
+const cursorOf = (before: string | undefined) =>
+  Option.flatMap(Option.fromUndefinedOr(before), (written) =>
+    Option.map(
+      Option.filter(Str.indexOf(":")(written), (at) => at > 0),
+      (at) => ({ at: Number(Str.slice(0, at)(written)), task: Str.slice(at + 1)(written) }),
+    ),
+  );
+
+export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (input: {
+  readonly installation: string;
+  readonly project?: { readonly installation: string; readonly id: string } | undefined;
+  readonly before?: string | undefined;
+  readonly limit?: number | undefined;
+}) {
+  const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
+  const rows = yield* Tasks.use((tasks) =>
+    tasks.archived({
+      project: input.project,
+      after: Option.getOrUndefined(cursorOf(input.before)),
+      limit: limit + 1,
+    }),
+  );
+  const page = Arr.take(rows, limit);
+  const last = page.at(-1);
+  return {
+    tasks: Arr.flatMap(page, (row) =>
+      Option.toArray(
+        Option.map(decodeTaskOption(row.record), (task) => ({
+          installation: input.installation,
+          task: row.task,
+          label: task.label,
+          projectId: task.project ?? null,
+          archivedAt: row.archived_at,
+          run: row.run,
+          runs: row.runs,
+          workflow: row.workflow,
+        })),
+      ),
+    ),
+    next: rows.length > limit && last !== undefined ? `${last.archived_at}:${last.task}` : null,
+  } satisfies FinishedTasksRead;
 });

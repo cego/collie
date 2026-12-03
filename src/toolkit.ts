@@ -135,6 +135,12 @@ export const ProposeInput = Schema.Struct({
   interpretation: Schema.String,
   actions: Schema.Array(ActionSchema),
   request_id: Schema.optionalKey(Schema.String),
+  escalate: Schema.optionalKey(
+    Schema.String.annotate({
+      description:
+        "The Task a hard-to-reverse destructive choice is about. Its actions are not carried out: they wait under Needs you and run once when the operator confirms them",
+    }),
+  ),
 });
 
 const SettleSchema = Schema.Union([
@@ -375,6 +381,29 @@ export const CollieTools = Toolkit.make(
       run: fields.run.annotate({ description: "The Run id; omit for the board's selection" }),
     })),
   }),
+  collieTool("collie_handover", {
+    readOnly: true,
+    title: "A Project's handover",
+    description:
+      "The commitments a Project's Manager has made and not yet closed, kept by the host " +
+      "that keeps the Project across chats, harnesses and restarts: each with its Task, " +
+      "where it came from, the response still outstanding, its replies and when it was last " +
+      "checked. One unchecked for a while is marked stale: recheck its source, then record " +
+      "what you found with `commitment_check`. `about` puts the entries most relevant to " +
+      "a question first; `task` and `source` keep only that Task's or source's; " +
+      "`closed` adds the fulfilled and cancelled ones with their outcome. Pages by `after`.",
+    parameters: Schema.Struct({
+      project: Schema.optionalKey(
+        Schema.String.annotate({ description: "The Project's id; a Project's chat means its own" }),
+      ),
+      about: Schema.optionalKey(Schema.String),
+      task: Schema.optionalKey(Schema.String),
+      source: Schema.optionalKey(Schema.String),
+      closed: Schema.optionalKey(Schema.Boolean),
+      after: Schema.optionalKey(Schema.Finite),
+      limit: Schema.optionalKey(Schema.Finite),
+    }),
+  }),
   collieTool("collie_report", {
     readOnly: true,
     title: "How Runs went",
@@ -474,7 +503,11 @@ export const CollieTools = Toolkit.make(
       "Carry out, at once, anything the board does: its own actions " +
       `on a named Run (${Arr.join(ASKED_KINDS, ", ")}), \`create_task\` to queue a Task from one ` +
       "instruction before any Run exists, `task_post`, `task_decision`, `task_challenge` " +
-      "and `task_resolve` to write on a Task, `task_edit_spec` to amend its plan against the " +
+      "and `task_resolve` to write on a Task (a `task_post` can name the posts it answers in " +
+      "`about` and the Run it rests on as `evidence`), `commitment_open`, `commitment_check` " +
+      "(with `post` to record a follow-up once) and " +
+      "`commitment_close` to keep a Project's handover (close one only once fulfilled or " +
+      "cancelled, never for its age), `task_edit_spec` to amend its plan against the " +
       "revision you read and `task_adopt_plan` to adopt a Run's plan, and its decisions — " +
       "`confirm` a waiting proposal by its id and the hash `collie_receipts` lists beside " +
       "it, `decline` one by the same two, `disposition` to record what became of a finished Run's " +
@@ -509,7 +542,11 @@ export const CollieTools = Toolkit.make(
       "Reuse request_id when retrying the same request. Use reads for questions, not this. " +
       "Name every Run by the id `collie_herd` lists — a Run that does not exist is refused " +
       "rather than guessed at, and if you are not sure which the human meant, ask them " +
-      "instead of proposing. `interpretation` is what you understood, in their words.",
+      "instead of proposing. `interpretation` is what you understood, in their words. " +
+      "With `escalate` naming a Task, nothing is carried out: a destructive choice with no " +
+      "recoverable backup waits for the operator's confirm, bound to its actions and each " +
+      "named Run's tree. Escalate only that; settle a reversible choice yourself with " +
+      "`task_decision`.",
     parameters: ProposeInput,
   }),
 );
@@ -541,6 +578,8 @@ export const TAKES: Record<ToolName, string> = {
   collie_run: `It takes {"run": "<run id>"}, nothing at all for the board's selection, {"list": true} with "status", "limit", "fields", "since", or "after" alone, {"run": "<run id>", "ref": "log"} with "start", "count" or "search", or {"compare": [...], "against": [...]} with optional "audit" and "plant" to compare two sets of Runs.`,
   collie_workspaces: "It takes nothing.",
   collie_receipts: `It takes {"run": "<run id>"}, or nothing at all for the board's selection.`,
+  collie_handover:
+    'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',
   collie_report: 'It takes nothing, or {"since": "<ISO date>"}.',
   collie_news: "It takes nothing.",
   collie_definitions: 'It takes {"workflow": "<name>"} or {"persona": "<name>"}.',
@@ -556,7 +595,7 @@ export const TAKES: Record<ToolName, string> = {
 
 const HERD_CARDS = 40;
 
-function cardLine(view: TaskView, now: number) {
+export function cardLine(view: TaskView, now: number) {
   if (view.queued === true) {
     return `- task ${view.id}: ${view.name}${view.project === "" ? "" : ` (${view.project})`}, queued, no Run. ${view.sentence}`;
   }

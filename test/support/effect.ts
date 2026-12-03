@@ -40,6 +40,7 @@ export const suiteEnv = Config.all({
   COLLIE_TEST_STARTS: Config.String("COLLIE_TEST_STARTS").pipe(Config.withDefault("")),
   COLLIE_TEST_FILE: Config.String("COLLIE_TEST_FILE").pipe(Config.withDefault("")),
   COLLIE_PROC: Config.String("COLLIE_PROC").pipe(Config.withDefault("")),
+  COLLIE_DF: Config.String("COLLIE_DF").pipe(Config.withDefault("")),
   COLLIE_MEMORY_EVERY: Config.String("COLLIE_MEMORY_EVERY").pipe(Config.withDefault("")),
   // WARNING: a host holds no file watch; one that comes back fails the test that started it.
   COLLIE_HOST_REFUSES: Config.succeed("true"),

@@ -249,20 +249,37 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   // WARNING: absent is the Flock's own chat, kept where it always was.
   readonly scope?: ChatScope;
   readonly projectName?: () => string | undefined;
+  // WARNING: absent is a Project's focus; a Task's chat reads its Task context through Desktop.
+  readonly focus?: (
+    flock: FlockChat,
+  ) => Effect.Effect<
+    string | undefined,
+    never,
+    SecureRandom.SecureRandom | FileSystem.FileSystem | Path.Path
+  >;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const scope = yield* Effect.scope;
   const random = yield* SecureRandom.SecureRandom;
   const paths = yield* Path.Path;
+  const fresh = opts.scope?.kind === "task";
   const home =
     opts.scope === undefined
       ? opts.dir
-      : paths.join(opts.dir, "project-chats", opts.scope.installation, opts.scope.id);
+      : paths.join(
+          opts.dir,
+          fresh ? "task-chats" : "project-chats",
+          opts.scope.installation,
+          opts.scope.id,
+        );
   yield* fs.makeDirectory(home, { recursive: true });
   const file = paths.join(home, opts.scope === undefined ? "flock-chat.json" : "chat.json");
-  const saved = yield* fs
-    .readFileString(file)
-    .pipe(Effect.flatMap(Schema.decodeUnknownEffect(SessionFile)), Effect.option);
+  // WARNING: a Task's chat is a fresh agent each time it opens, seeded from Task context, never resumed.
+  const saved = fresh
+    ? Option.none<typeof SessionFile.Type>()
+    : yield* fs
+        .readFileString(file)
+        .pipe(Effect.flatMap(Schema.decodeUnknownEffect(SessionFile)), Effect.option);
   let said: string | undefined;
   let carried: ReadonlyArray<Staged> | undefined;
   let noticed: FlockBatch | undefined;
@@ -502,7 +519,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     said = voice.said;
     carried = voice.files;
     noticed = voice.said === undefined ? undefined : voice.news;
-    focus = yield* projectFocus(flock);
+    focus = yield* (opts.focus ?? projectFocus)(flock).pipe(Effect.provideContext(services));
     turning = running;
     yield* tell;
     yield* running.session.offer(content);

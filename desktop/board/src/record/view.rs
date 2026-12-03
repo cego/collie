@@ -519,7 +519,7 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
         } else {
             "Back to the record before"
         })
-        .on_press(App::go_back)
+        .on_press_tx(|app: &mut App, tx| app.go_back(tx))
         .build(k)
         .key("back");
     let status = detail.map(|d| status_pill(&d.status, k));
