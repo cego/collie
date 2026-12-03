@@ -374,7 +374,10 @@ impl App {
         let (Some(id), installation) = (record.task.clone(), record.installation.clone()) else {
             return;
         };
-        let name = self.task_of_record().map(|task| task.name.clone());
+        let name = self
+            .task_of_record()
+            .map(|task| task.name.clone())
+            .or_else(|| label_read(record));
         let scope = ChatScope {
             installation,
             id,
@@ -571,15 +574,18 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
                     .color(k.c.text_base)
                     .wrap()
                     .w_full(),
-                Button::new("Chat about this Task")
-                    .variant(ButtonVariant::Outline)
-                    .control_size(ControlSize::Small)
-                    .on_press(App::chat_about_task)
-                    .build(k)
-                    .key("overview-chat"),
             ],
         ));
     }
+    // Also for a Task the board no longer lists: why it was done is asked after.
+    sections.push(
+        Button::new("Chat about this Task")
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press(App::chat_about_task)
+            .build(k)
+            .key("overview-chat"),
+    );
     if let Some(decisions) = decisions(app, record, k) {
         sections.push(decisions);
     }
