@@ -2,9 +2,11 @@
 //! from `runFile`, viewed ticks, big files closed, and selected lines made review comments. Its
 //! logic is a copy of `diff-view.ts`, which stays its owner.
 
-use super::review::{Anchor, Draft, add_draft, diff_anchor, lines_at};
+use super::review::{Anchor, Change, Draft, add_draft, diff_anchor, lines_at};
 use crate::App;
-use collie_desktop_protocol::generated::{File, FileStatus};
+use collie_desktop_protocol::generated::{
+    ChangeDiffFile, ChangeDiffFileStatus, ChangeDiffPayload, ChangeDiffSuccess, File, FileStatus,
+};
 use rune::edit::TextEdit;
 use rune::{Drag, El, Phase, Picked, PointerEvent, Tx, col, icon, row, text};
 use rune_kit::diff::FileStatus as Drawn;
@@ -301,6 +303,14 @@ pub struct DiffTab {
     pub origin: (f32, f32),
     /// A press held on the diff's code.
     pub pressed: Option<Pressed>,
+    /// Where the patch comes from: a change at one head, or the Run's own branch when none.
+    pub source: Option<Change>,
+    /// A change's patches, read whole with it, by path.
+    pub patches: HashMap<String, String>,
+    /// Why the forge shows a file's diff no further, by path.
+    pub omitted: HashMap<String, String>,
+    /// What is said of the whole diff: it is being read, could not be, or is cut short.
+    pub said: Option<String>,
 }
 
 /// A press held on a line of the diff's code, and the lines it has been dragged over.
@@ -335,6 +345,42 @@ impl DiffTab {
             writing: None,
             origin: (0.0, 0.0),
             pressed: None,
+            source: None,
+            patches: HashMap::new(),
+            omitted: HashMap::new(),
+            said: None,
+        }
+    }
+
+    /// A change's tab while its diff is read from the forge.
+    fn asking(change: Change) -> DiffTab {
+        DiffTab {
+            said: Some(format!("Reading {}…", change.said())),
+            source: Some(change),
+            built: false,
+            ..DiffTab::new(Vec::new())
+        }
+    }
+
+    /// The lines selected, as a draft on this tab's source.
+    fn anchor(&self) -> Option<Anchor> {
+        match diff_anchor(&self.state)? {
+            Anchor::Diff {
+                path,
+                side,
+                first,
+                last,
+                lines,
+                ..
+            } => Some(Anchor::Diff {
+                path,
+                side,
+                first,
+                last,
+                lines,
+                of: self.source.clone(),
+            }),
+            plan => Some(plan),
         }
     }
 
@@ -379,8 +425,15 @@ impl DiffTab {
     pub fn annotate(&mut self, drafts: &[Draft]) {
         let at = |anchor: &Anchor, id: &str| match anchor {
             Anchor::Diff {
-                path, side, last, ..
+                path,
+                side,
+                last,
+                of,
+                ..
             } => {
+                if *of != self.source {
+                    return None;
+                }
                 let file = self.state.file_index(path)?;
                 Some(Annotation::new(file, LineRef::new(*side, *last), id))
             }
@@ -451,6 +504,9 @@ impl App {
         let Some(record) = &self.record.open else {
             return;
         };
+        if self.diff.as_ref().is_some_and(|tab| tab.source.is_some()) {
+            return;
+        }
         let Some(diff) = record.detail().and_then(|d| d.diff.clone()) else {
             return;
         };
@@ -512,7 +568,11 @@ impl App {
             .as_ref()
             .is_some_and(|r| r.items.contains_key(&item));
         let Some(tab) = &mut self.diff else { return };
-        if had || tab.reading.contains(path) || tab.queued.iter().any(|q| q == path) {
+        if had
+            || tab.source.is_some()
+            || tab.reading.contains(path)
+            || tab.queued.iter().any(|q| q == path)
+        {
             return;
         }
         tab.queued.push(path.to_string());
@@ -563,8 +623,15 @@ impl App {
 
     /// A file's patch came: draw it, and read on.
     pub(super) fn diff_part_read(&mut self, item: &str) {
-        if let (Some(tab), Some(path)) = (&mut self.diff, item.strip_prefix("diff:")) {
+        let branch = [self.diff.as_mut(), self.kept_diff.as_mut()]
+            .into_iter()
+            .flatten()
+            .find(|tab| tab.source.is_none());
+        if let (Some(tab), Some(path)) = (branch, item.strip_prefix("diff:")) {
             tab.reading.remove(path);
+        }
+        if self.diff.as_ref().is_some_and(|tab| tab.source.is_some()) {
+            return;
         }
         self.redraw_diff();
         self.read_more_files();
@@ -578,17 +645,19 @@ impl App {
         let mut drawn = Vec::new();
         let mut read = HashSet::new();
         for file in &tab.files {
-            match record.items.get(&format!("diff:{}", file.path)) {
-                Some(super::Item::Read(bytes)) => {
-                    let parsed = parse(&String::from_utf8_lossy(bytes));
-                    if !parsed.is_empty() {
-                        read.insert(file.path.clone());
-                        drawn.extend(parsed);
-                        continue;
-                    }
-                    drawn.push(unread(file));
-                }
-                _ => drawn.push(unread(file)),
+            let patch = match &tab.source {
+                Some(_) => tab.patches.get(&file.path).cloned(),
+                None => match record.items.get(&format!("diff:{}", file.path)) {
+                    Some(super::Item::Read(bytes)) => Some(String::from_utf8_lossy(bytes).into()),
+                    _ => None,
+                },
+            };
+            let parsed = patch.map(|patch| parse(&patch)).unwrap_or_default();
+            if parsed.is_empty() {
+                drawn.push(unread(file));
+            } else {
+                read.insert(file.path.clone());
+                drawn.extend(parsed);
             }
         }
         // Setting the files lets go of the lines selected; they are chosen again where kept.
@@ -660,7 +729,7 @@ impl App {
     pub fn choose_diff_lines(&mut self, range: Option<LineRange>) {
         let Some(tab) = &mut self.diff else { return };
         tab.state.set_selection(range);
-        match diff_anchor(&tab.state) {
+        match tab.anchor() {
             Some(anchor) => {
                 tab.writing = Some(anchor);
                 tab.comment.focused = true;
@@ -794,7 +863,7 @@ impl App {
         let Some(anchor) = tab
             .writing
             .clone()
-            .or_else(|| diff_anchor(&tab.state))
+            .or_else(|| tab.anchor())
             .filter(|_| !said.is_empty())
         else {
             return;
@@ -821,7 +890,11 @@ impl App {
         let Some(file) = tab.files.iter().find(|f| f.path == path) else {
             return;
         };
-        let ticks = self.record.viewed.entry(record.key()).or_default();
+        let ticks = self
+            .record
+            .viewed
+            .entry(viewed_key(record, &tab.source))
+            .or_default();
         *ticks = if is_viewed(ticks, file, &tab.base) {
             untick_viewed(ticks, path)
         } else {
@@ -845,6 +918,9 @@ impl App {
         let Some(record) = &self.record.open else {
             return HashSet::new();
         };
+        if let Some(tab) = self.diff.as_ref().filter(|tab| tab.source.is_some()) {
+            return tab.files.iter().map(|f| f.path.clone()).collect();
+        }
         record
             .items
             .iter()
@@ -903,6 +979,160 @@ impl App {
             None => tab.state.scroll_to_file(index, tx),
         }
     }
+
+    /// Shows a change's diff on the Diff tab, read from its forge the first time it is asked
+    /// at this head; the Run's own patch is kept aside as it was.
+    pub fn open_change_diff(&mut self, change: Change) {
+        let Some(record) = &mut self.record.open else {
+            return;
+        };
+        record.chosen = Some("diff".into());
+        let (installation, run, serial) = (
+            record.installation.clone(),
+            record.run.clone(),
+            record.serial,
+        );
+        if self.diff.as_ref().is_some_and(|tab| tab.source.is_some()) {
+            self.close_diff_comment();
+        }
+        let tabs = [self.diff.take(), self.kept_diff.take()];
+        let (mut branch, mut same) = (None, None);
+        for tab in tabs.into_iter().flatten() {
+            match &tab.source {
+                None => branch = Some(tab),
+                Some(had) if *had == change => same = Some(tab),
+                Some(_) => {}
+            }
+        }
+        if let Some(tab) = &mut branch {
+            tab.left_at = tab.active();
+            tab.writing = None;
+            tab.state.set_selection(None);
+        }
+        self.kept_diff = branch;
+        if let Some(tab) = same {
+            self.diff = Some(tab);
+            self.diff_drafts_changed();
+            return;
+        }
+        self.diff = Some(DiffTab::asking(change.clone()));
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let payload = ChangeDiffPayload {
+            installation: installation.clone(),
+            run_id: run.clone(),
+            mr: change.mr.clone(),
+            head: (!change.head.is_empty()).then(|| change.head.clone()),
+        };
+        core.request(
+            "changeDiff",
+            payload,
+            move |app: &mut App, read: Result<ChangeDiffSuccess, _>| {
+                if app.record.open.as_ref().is_none_or(|r| {
+                    r.serial != serial || r.run != run || r.installation != installation
+                }) {
+                    return;
+                }
+                app.change_read(&change, read.map_err(|e| e.to_string()));
+            },
+        );
+    }
+
+    /// A change's diff came, or why it could not: drawn on its tab, wherever that is now.
+    fn change_read(&mut self, asked: &Change, read: Result<ChangeDiffSuccess, String>) {
+        let shown = self
+            .diff
+            .as_ref()
+            .is_some_and(|tab| tab.source.as_ref() == Some(asked) && !tab.built);
+        let slot = if shown {
+            &mut self.diff
+        } else {
+            &mut self.kept_diff
+        };
+        let Some(tab) = slot
+            .as_mut()
+            .filter(|tab| tab.source.as_ref() == Some(asked) && !tab.built)
+        else {
+            return;
+        };
+        tab.built = true;
+        let diff = match read {
+            Ok(ChangeDiffSuccess::ChangeDiff(diff)) => diff,
+            Ok(ChangeDiffSuccess::Unavailable(none)) => {
+                tab.said = Some(none.reason);
+                return;
+            }
+            Err(failed) => {
+                tab.said = Some(failed);
+                return;
+            }
+        };
+        tab.source = Some(Change {
+            head: diff.head.clone(),
+            ..asked.clone()
+        });
+        tab.said = diff.omitted;
+        tab.base = diff.base;
+        let files: Vec<File> = diff.files.iter().map(file_of).collect();
+        tab.files = files_of(&diff_tree(&files));
+        tab.patches = diff
+            .files
+            .iter()
+            .map(|f| (f.path.clone(), f.patch.clone()))
+            .collect();
+        tab.omitted = diff
+            .files
+            .into_iter()
+            .filter_map(|f| Some((f.path, f.omitted?)))
+            .collect();
+        if shown {
+            self.redraw_diff();
+        }
+    }
+
+    /// Shows the Run's own patch, or the change kept beside it, each as it was left.
+    pub fn show_diff_source(&mut self, change: bool) {
+        if self.diff.as_ref().is_some_and(|tab| tab.source.is_some()) == change {
+            return;
+        }
+        self.diff_left();
+        let kept = self.kept_diff.take();
+        self.kept_diff = self.diff.take();
+        self.diff = kept;
+        if change {
+            self.diff_drafts_changed();
+            return;
+        }
+        self.read_diff();
+        self.redraw_diff();
+        self.read_more_files();
+    }
+}
+
+/// A change's file as the tree lists it; a rename is a change to the file at its new path.
+fn file_of(file: &ChangeDiffFile) -> File {
+    File {
+        path: file.path.clone(),
+        status: match file.status {
+            ChangeDiffFileStatus::Added => FileStatus::Added,
+            ChangeDiffFileStatus::Deleted => FileStatus::Deleted,
+            ChangeDiffFileStatus::Modified | ChangeDiffFileStatus::Renamed => FileStatus::Modified,
+        },
+        added: file.added,
+        removed: file.removed,
+    }
+}
+
+/// Whose viewed ticks a tab shows: the Run's own patch, or each change of the Run apart.
+pub fn viewed_key(record: &super::Record, source: &Option<Change>) -> (String, String) {
+    match source {
+        None => record.key(),
+        Some(change) => (
+            record.installation.clone(),
+            format!("{}\n{}", record.run, change.mr),
+        ),
+    }
 }
 
 fn tree_rows(app: &App, nodes: &[TreeNode], depth: usize, k: &Kit, out: &mut Vec<El>) {
@@ -910,14 +1140,14 @@ fn tree_rows(app: &App, nodes: &[TreeNode], depth: usize, k: &Kit, out: &mut Vec
         return;
     };
     let Some(tab) = &app.diff else { return };
-    let ticks = app.record.viewed.get(&record.key());
+    let ticks = app.record.viewed.get(&viewed_key(record, &tab.source));
     let drafted: Vec<String> = app
         .record
         .drafts_of(record)
         .iter()
         .filter_map(|d| match &d.anchor {
-            Anchor::Diff { path, .. } => Some(path.clone()),
-            Anchor::Plan { .. } => None,
+            Anchor::Diff { path, of, .. } if *of == tab.source => Some(path.clone()),
+            _ => None,
         })
         .collect();
     let active = tab.active();
@@ -977,11 +1207,16 @@ fn tree_rows(app: &App, nodes: &[TreeNode], depth: usize, k: &Kit, out: &mut Vec
                     FileStatus::Deleted => k.c.danger.icon,
                     FileStatus::Modified => k.c.warning.icon,
                 };
-                let counts = match facts.lines {
-                    Some((added, removed)) => format!("+{added} −{removed}"),
-                    None => "binary".into(),
+                let omitted = tab.omitted.get(key);
+                let counts = match (facts.lines, omitted) {
+                    (_, Some(_)) => "not shown".into(),
+                    (Some((added, removed)), None) => format!("+{added} −{removed}"),
+                    (None, None) => "binary".into(),
                 };
                 let mut said = vec![label.clone()];
+                if let Some(why) = omitted {
+                    said.push(why.clone());
+                }
                 if viewed {
                     said.push("viewed".into());
                 }
@@ -1079,7 +1314,7 @@ pub fn view(app: &App, k: &Kit) -> El {
     let ticks = app
         .record
         .viewed
-        .get(&record.key())
+        .get(&viewed_key(record, &tab.source))
         .cloned()
         .unwrap_or_default();
     let split = tab.state.mode() == DiffMode::Split;
@@ -1109,12 +1344,48 @@ pub fn view(app: &App, k: &Kit) -> El {
             .build(k)
             .key(key.to_string())
     };
+    let change = tab
+        .source
+        .as_ref()
+        .or(app.kept_diff.as_ref().and_then(|kept| kept.source.as_ref()));
+    let has_branch = tab.source.is_none()
+        || app.kept_diff.is_some()
+        || record
+            .detail()
+            .and_then(|d| d.diff.as_ref())
+            .is_some_and(|d| !d.files.is_empty());
+    let source = change.map(|change| {
+        let said = change.said();
+        if !has_branch {
+            return text(said)
+                .key("diff-source")
+                .font(k.ty.text_xsmall_medium)
+                .color(k.c.text_muted);
+        }
+        SegmentedControl::new(
+            &["Branch patch", said.as_str()],
+            Some(tab.source.is_some() as usize),
+        )
+        .label("Diff of")
+        .on_pick(|app: &mut App, at, _| app.show_diff_source(at == 1))
+        .build(k)
+        .key("diff-source")
+    });
+    let said = tab.said.clone().map(|said| {
+        text(said)
+            .key("diff-said")
+            .role("status")
+            .font(k.ty.text_xsmall)
+            .color(k.c.text_muted)
+    });
     let toolbar = row()
         .key("diff-toolbar")
         .gap(12.0)
         .center_y()
         .flex_wrap()
         .w_full()
+        .children(source)
+        .children(said)
         .child(
             text(viewed_count(&ticks, &tab.files, &tab.base))
                 .key("diff-viewed")
@@ -1184,13 +1455,31 @@ pub fn view(app: &App, k: &Kit) -> El {
             .record
             .open
             .as_ref()
-            .and_then(|r| app.record.viewed.get(&r.key()));
+            .and_then(|r| app.record.viewed.get(&viewed_key(r, &tab.source)));
         let viewed = tab
             .files
             .iter()
             .find(|f| f.path == path)
             .is_some_and(|f| ticks.is_some_and(|t| is_viewed(t, f, &tab.base)));
         let key = format!("viewed-{path}");
+        if let Some(why) = tab.omitted.get(&path) {
+            return row()
+                .gap(8.0)
+                .center_y()
+                .child(
+                    text(why.clone())
+                        .key(format!("omitted-{path}"))
+                        .font(kit.ty.text_xsmall)
+                        .color(kit.c.text_faint),
+                )
+                .child(
+                    Checkbox::new(viewed)
+                        .label("Viewed")
+                        .on_toggle(move |app: &mut App| app.toggle_viewed(&path))
+                        .build(&kit)
+                        .key(key),
+                );
+        }
         let unread = tab
             .state
             .file_index(&path)

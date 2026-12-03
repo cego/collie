@@ -4060,6 +4060,63 @@ pub struct MoveSchedulePayload {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeDiffPayload {
+    pub installation: String,
+    #[serde(rename = "runId")]
+    pub run_id: String,
+    pub mr: String,
+    pub head: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ChangeDiffSuccess {
+    ChangeDiff(ChangeDiff),
+    Unavailable(Unavailable),
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeDiff {
+    #[serde(rename = "_tag")]
+    pub tag: ChangeDiffTag,
+    pub base: String,
+    pub start: String,
+    pub head: String,
+    pub files: Vec<ChangeDiffFile>,
+    pub omitted: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ChangeDiffTag {
+    #[serde(rename = "ChangeDiff")]
+    ChangeDiff,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangeDiffFile {
+    pub path: String,
+    pub status: ChangeDiffFileStatus,
+    pub added: Option<i64>,
+    pub removed: Option<i64>,
+    #[serde(rename = "oldPath")]
+    pub old_path: String,
+    pub patch: String,
+    pub omitted: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ChangeDiffFileStatus {
+    #[serde(rename = "added")]
+    Added,
+    #[serde(rename = "modified")]
+    Modified,
+    #[serde(rename = "deleted")]
+    Deleted,
+    #[serde(rename = "renamed")]
+    Renamed,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StagePayload {
     pub key: String,
     pub name: String,
