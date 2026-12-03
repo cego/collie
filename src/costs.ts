@@ -16,6 +16,7 @@ export interface Build {
   readonly ended?: number;
 }
 const builds: Array<Build> = [];
+let planted: Database | undefined;
 const building = new Set<Build>();
 
 const add = (at: number, n: number) => {
@@ -158,6 +159,7 @@ export const timedBuild = <A, E, R>(build: Effect.Effect<A, E, R>) =>
     if (counts === undefined) {
       return build;
     }
+    planted?.query("SELECT * FROM collie_runs").all();
     const started: Build = { began: monotonicMs() };
     building.add(started);
     return build.pipe(
@@ -176,6 +178,12 @@ export const countCosts = Effect.gen(function* () {
     return;
   }
   keepCosts(`${file}.counts`);
+  // WARNING: the History-size gate's own proof: a read of every Run on each board build, which it must fail.
+  if (yield* Config.Boolean("COLLIE_COSTS_PLANT_HISTORY").pipe(Config.withDefault(false))) {
+    planted = new Database(`${yield* Config.String("COLLIE_STATE_DIR")}/host.db`, {
+      readonly: true,
+    });
+  }
   yield* Effect.sync(() =>
     process.on("SIGUSR2", () => {
       writeFileSync(

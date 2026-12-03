@@ -184,6 +184,7 @@ export default defineConfig({
         "desktop/core/record-terminal.ts",
         "bench/desktop-start/run.ts",
         "bench/desktop-start/start.ts",
+        "bench/history-size/gate.ts",
         "bench/history-size/prepare.ts",
         "bench/history-size/run.ts",
         "bench/history-size/seed.ts",
