@@ -4,7 +4,8 @@ import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
 import { createConnection, createServer } from "node:net";
 import type { Server } from "node:net";
-import { Clock, Deferred, Effect, FileSystem } from "effect";
+import { Clock, Deferred, Effect, Fiber, FileSystem } from "effect";
+import { TestClock } from "effect/testing";
 import type { Duration } from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { controlPath, controlPathOf, openConnection, sshConnection } from "../src/ssh-connection";
@@ -150,13 +151,22 @@ test("a master that never answers within the opener's bound fails with what ssh 
     Effect.gen(function* () {
       const { state, ssh, fake } = yield* rig;
       yield* fake.hangs(true);
-      const failed = yield* opens(state, ssh, "1 second").pipe(Effect.flip);
+      const spoke = yield* Deferred.make<void>();
+      const opening = yield* openConnection(state, vm, {
+        ssh,
+        said: () => Deferred.succeed(spoke, undefined).pipe(Effect.asVoid),
+        bound: "1 second",
+      }).pipe(Effect.forkChild);
+      // WARNING: the bound passes only once ssh has spoken, however slow the fake is to start.
+      yield* Effect.raceFirst(Deferred.await(spoke), Fiber.await(opening));
+      yield* TestClock.adjust("1 second");
+      const failed = yield* Effect.flip(Fiber.join(opening));
       expect(failed._tag).toBe("MachineUnreachable");
       if (failed._tag === "MachineUnreachable") {
         expect(failed.machine).toBe("vm-mk");
         expect(failed.seen).toContain("Waiting for SSO login");
       }
-    }),
+    }).pipe(Effect.provide(TestClock.layer())),
   ));
 
 test("waiting on another opener counts against the opener's bound", () =>
