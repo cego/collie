@@ -662,13 +662,18 @@ fn standing(app: &App, record: &Record, k: &Kit) -> Option<El> {
     } else if record.detail().is_none() {
         NOT_THERE.into()
     } else if !app.record_live() {
-        let as_of = record.kept.as_ref().and_then(|kept| kept.as_of);
+        let as_of = record
+            .kept
+            .as_ref()
+            .and_then(|kept| kept.as_of)
+            .or_else(|| app.record_seen());
+        let away = format!("Not current: {} is out of reach", record.machine);
         match as_of {
             Some(ms) => format!(
-                "Not current: showing what it last said, as of {}",
+                "{away}; showing what it last said, as of {}",
                 when_of(&iso_of(ms), now())
             ),
-            None => "Not current: its Machine is out of reach.".into(),
+            None => format!("{away}."),
         }
     } else {
         return None;
@@ -3140,10 +3145,20 @@ fn pane_link(app: &App) -> Link {
 /// how far it got.
 fn pane_facts(app: &App, link: &Link, k: &Kit) -> Vec<El> {
     let away = (!app.record_live()).then(|| {
+        let machine = app.record.open.as_ref().map_or("", |r| r.machine.as_str());
+        let pane = app
+            .record
+            .terminal_agent
+            .as_ref()
+            .map_or_else(|| "the pane".to_string(), |a| format!("the pane of {a}"));
+        let seen = app
+            .record_seen()
+            .map(|at| format!(", {}", crate::board::as_of_said(at, app.offset())))
+            .unwrap_or_default();
         pill(
             "terminal-away",
-            "Out of reach · last drawn",
-            "Its Machine is out of reach; this is what the pane last drew.",
+            &format!("Out of reach · last drawn{seen}"),
+            &format!("{machine} is out of reach; this is what {pane} last drew{seen}."),
             k.c.warning,
             k,
         )

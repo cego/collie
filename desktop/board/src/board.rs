@@ -385,7 +385,11 @@ impl App {
     pub fn apply(&mut self, item: FlockItem) {
         let seen = self.board.focus_seen.borrow().clone();
         self.pages.machines.heard(&item);
+        let was_live = self.record_live();
         model::apply_item(&mut self.machines, &mut self.board.flock, item);
+        if !was_live && self.record_live() {
+            self.route_returned();
+        }
         self.keep_focus(seen);
         self.settle_answers();
         self.read_credentials();

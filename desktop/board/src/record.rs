@@ -642,6 +642,29 @@ impl App {
             .is_none_or(|m| self.is_live(m))
     }
 
+    /// When the open record's Machine was last seen, while it is out of reach.
+    pub fn record_seen(&self) -> Option<f64> {
+        let record = self.record.open.as_ref()?;
+        self.machines
+            .iter()
+            .find(|m| m.machine.installation == record.installation)?
+            .as_of
+    }
+
+    /// The open record's Machine is back: a pane its loss ended reattaches the same agent.
+    pub fn route_returned(&mut self) {
+        let lost = self.terminal.as_ref().is_some_and(|tab| {
+            matches!(
+                tab.link(),
+                collie_desktop_terminal::view::Link::Failed(_)
+                    | collie_desktop_terminal::view::Link::Ended(_)
+            )
+        });
+        if lost {
+            self.reconnect();
+        }
+    }
+
     /// Why a gesture could not go now, sent along so the host can say so.
     pub fn unsent(&self) -> Option<String> {
         (!self.record_live()).then(|| "its Machine is out of reach".to_string())
