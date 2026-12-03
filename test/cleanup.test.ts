@@ -382,15 +382,13 @@ test("doctor's low-disk warning says what a sweep would free", () =>
         const fs = yield* FileSystem.FileSystem;
         yield* generation(world, "stale", 8, 64 * 1024);
         yield* collie(world, ["cleanup"]);
-        const bin = `${world.home}/bin`;
-        yield* fs.makeDirectory(bin);
+        const df = `${world.home}/df`;
         yield* fs.writeFileString(
-          `${bin}/df`,
-          "#!/bin/sh\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/sda1 104857600 96468992 8388608 92%% /\\n'\n",
-          { mode: 0o755 },
+          df,
+          "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 104857600 96468992 8388608 92% /\n",
         );
 
-        const doctor = yield* collie(world, ["doctor"], { PATH: `${bin}:/usr/bin:/bin` });
+        const doctor = yield* collie(world, ["doctor"], { COLLIE_DF: df });
         const checks = yield* Schema.decodeUnknownEffect(
           Schema.Struct({
             checks: Schema.Array(Schema.Struct({ name: Schema.String, detail: Schema.String })),
