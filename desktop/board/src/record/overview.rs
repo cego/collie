@@ -449,6 +449,23 @@ impl App {
         }
     }
 
+    // WARNING: read as it is pressed, so a Task moved since the Overview opened goes to its new home.
+    pub fn guidance_of_task(&mut self, tx: &mut Tx) {
+        let Some(home) = self
+            .task_of_record()
+            .and_then(|task| task.project_id.clone().flatten())
+        else {
+            return;
+        };
+        self.open_guidance(
+            Scope {
+                installation: home.installation,
+                id: home.id,
+            },
+            tx,
+        );
+    }
+
     /// Opens the board of the Task's Project, or the board the record was opened over.
     pub fn open_crumb(&mut self, project: Option<Scope>, tx: &mut Tx) {
         match project {
@@ -633,6 +650,17 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
             .build(k)
             .key("overview-chat"),
     );
+    if task.is_some_and(|task| task.project_id.clone().flatten().is_some()) {
+        sections.push(
+            Button::new("Project guidance")
+                .variant(ButtonVariant::Outline)
+                .control_size(ControlSize::Small)
+                .help("Open the guidance of the Project this Task is in")
+                .on_press_tx(|app: &mut App, tx| app.guidance_of_task(tx))
+                .build(k)
+                .key("overview-guidance"),
+        );
+    }
     if let Some(decisions) = decisions(app, record, k) {
         sections.push(decisions);
     }

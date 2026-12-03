@@ -3,7 +3,7 @@
 
 use crate::chat::{self, Chat};
 use crate::host::{Done, Each, Ended, Host, Stop};
-use collie_desktop_protocol::generated::About;
+use collie_desktop_protocol::generated::{About, Scope};
 use rune::{Cx, El, Tx};
 use serde_json::Value;
 
@@ -19,6 +19,8 @@ pub struct Alone {
     pub back: Option<Box<dyn Fn()>>,
     /// Asks the board's window to open the card a message is about; only it opens one.
     pub about: Option<Box<dyn Fn(About)>>,
+    /// Asks the board's window to open a Project's Guidance; only it shows pages.
+    pub guidance: Option<Box<dyn Fn(Scope)>>,
 }
 
 impl Host for Alone {
@@ -53,6 +55,12 @@ impl Host for Alone {
             open(about.clone());
         }
         None
+    }
+
+    fn open_project_guidance(&mut self, project: &Scope, _tx: &mut Tx) {
+        if let Some(open) = &self.guidance {
+            open(project.clone());
+        }
     }
 }
 

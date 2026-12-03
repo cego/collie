@@ -132,3 +132,8 @@ icon!(
     "chat-window",
     r#"<rect x="2.5" y="3" width="11" height="10" rx="1.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M2.5 5.75H13.5" stroke="currentColor" stroke-width="1.2"/>"#
 );
+icon!(
+    GUIDANCE,
+    "collie-guidance",
+    r#"<path d="M3.5 2.5H11.5C12.1 2.5 12.5 2.9 12.5 3.5V13.5H4.5C3.9 13.5 3.5 13.1 3.5 12.5Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M6 5.5H10M6 8H10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
+);
