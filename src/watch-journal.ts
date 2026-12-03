@@ -84,16 +84,12 @@ const journalFileSystem = Effect.flatMap(Effect.serviceOption(RunModel), (model)
 );
 
 export const recordWatchEvent = (stateDir: string) => (event: WatchEvent) =>
-  Effect.flatMap(journalFileSystem, (fs) =>
-    appendJournal(watchJournalPath(stateDir), WatchEventJson, event).pipe(
-      Effect.provideService(FileSystem.FileSystem, fs),
-      Effect.orDie,
-    ),
+  appendJournal(watchJournalPath(stateDir), WatchEventJson, event).pipe(
+    Effect.provideServiceEffect(FileSystem.FileSystem, journalFileSystem),
+    Effect.orDie,
   );
 
 export const readWatchJournal = (stateDir: string) =>
-  Effect.flatMap(journalFileSystem, (fs) =>
-    readJournal(watchJournalPath(stateDir), WatchEventJson).pipe(
-      Effect.provideService(FileSystem.FileSystem, fs),
-    ),
+  readJournal(watchJournalPath(stateDir), WatchEventJson).pipe(
+    Effect.provideServiceEffect(FileSystem.FileSystem, journalFileSystem),
   );
