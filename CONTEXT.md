@@ -208,8 +208,9 @@ Linear project. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/dra
 by the operator and agents working on one **Task**. It can exist before the first **Run**
 and spans later Runs and agents working in parallel.
 
-**Project chat** — A conversation whose history, reads and actions belong to one
-**Project**. Opening that Project brings its conversation back beside its board.
+**Project chat** — The **Flock chat** focused on one **Project**: the same reach, with its
+own history and each turn starting with that Project's **Tasks**. Opening that Project
+brings its conversation back beside its board.
 
 **Project Manager** — An agent responsible for the long-term health of a **Project** and
 its **Tasks**. Operators and agents can consult it about a Task in the context of that
