@@ -694,12 +694,12 @@ const migrations = (imports: {
       yield* sql`ALTER TABLE collie_generations ADD COLUMN hints TEXT`;
     }
   }),
-  "37_agent_lookup": Effect.gen(function* () {
+  "38_agent_lookup": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`CREATE INDEX IF NOT EXISTS collie_agents_name ON collie_agents (agent)`;
     yield* sql`CREATE INDEX IF NOT EXISTS collie_agents_run ON collie_agents (json_extract(record, '$.runId'))`;
   }),
-  "38_live_lookup": Effect.gen(function* () {
+  "39_live_lookup": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
       INSERT OR IGNORE INTO collie_archive (task)
