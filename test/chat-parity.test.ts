@@ -437,13 +437,32 @@ test("every operation a human has, native chat has a route to", () =>
       const carried = new Set(registeredKinds());
       const offered = encodeJson(toolNamed("collie_propose")!.input);
 
+      // WARNING: Each read without a host waits on host starts; asked one by one, they outlast bun's limit under load.
+      const readOf = (route: { readonly tool: string; readonly input?: JsonObject }) =>
+        `${route.tool} ${encodeJson(route.input ?? {})}`;
+      const asked = new Map<string, { readonly tool: string; readonly input?: JsonObject }>();
+      for (const [, route] of INVENTORY) {
+        if (route.route === "read") {
+          asked.set(readOf(route), route);
+        }
+      }
+      const answers = new Map(
+        yield* Effect.forEach(
+          asked,
+          ([key, route]) =>
+            Effect.map(
+              toolNamed(route.tool)?.call(env, route.input ?? {}) ?? Effect.succeed(""),
+              (answer) => [key, answer] as const,
+            ),
+          { concurrency: "unbounded" },
+        ).pipe(Effect.provideService(ConfigProvider.ConfigProvider, noHostStarts)),
+      );
+
       for (const [operation, route] of INVENTORY) {
         if (route.route === "read") {
           const tool = toolNamed(route.tool);
           expect([operation, tool !== null]).toEqual([operation, true]);
-          const answer = yield* tool!
-            .call(env, route.input ?? {})
-            .pipe(Effect.provideService(ConfigProvider.ConfigProvider, noHostStarts));
+          const answer = answers.get(readOf(route))!;
           expect([operation, answer.length > 0]).toEqual([operation, true]);
           expect([operation, pipe_(answer, Str.startsWith("Collie could not read that"))]).toEqual([
             operation,
