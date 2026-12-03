@@ -2,7 +2,9 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Schema, flow, Result } from "effect";
+import * as RpcClient from "effect/rpc/RpcClient";
 import { readAudit } from "../src/audit";
+import { VOICE_HEADER } from "../src/board-model";
 import { cliOrigin } from "../src/commands/shared";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { foundationLayer, runDir } from "../src/engine";
@@ -279,6 +281,50 @@ test("a chat channel says each turn's words again, and each operation is recorde
           door: "chat",
           words: "start the proof",
         });
+      }).pipe(Effect.orDie),
+    ["proof.workflow.ts", "helper.ts", "notes.md"],
+  ));
+
+test("two chats sharing a Machine's channel each have their own operations recorded as theirs, whichever declared last", () =>
+  proves(
+    "collie-actor-scopes-",
+    (world) =>
+      Effect.gen(function* () {
+        const host = yield* connect(world.state);
+        const door = yield* frontDoor(socketOf(world.state));
+        const flock = { conversation: "flock@mk-pc", said: "what needs me?" };
+        const payments = { conversation: "flock@mk-pc/inst:payments", said: "hold the proof" };
+        const as = (voice: typeof flock) => ({ [VOICE_HEADER]: asJson(voice) });
+        yield* door.declare({ frontDoor: "chat", ...payments });
+        const { runId } = yield* door
+          .start({
+            project: world.project,
+            id: "proof",
+            request: "start-1",
+            input: { note: "scopes" },
+          })
+          .pipe(RpcClient.withHeaders(as(payments)));
+        yield* until(
+          () => host.status({ runId }),
+          (status) => status.status === "suspended",
+        );
+        yield* door.declare({ frontDoor: "chat", ...flock });
+        yield* door
+          .control({ runId, control: "hold", set: true, request: "hold-1" })
+          .pipe(RpcClient.withHeaders(as(payments)));
+        yield* door
+          .control({ runId, control: "hold", set: false, request: "release-1" })
+          .pipe(RpcClient.withHeaders(as(flock)));
+
+        const trail = yield* trailOf(world.state, runId);
+        expect(
+          Arr.map(trail, ({ operation, actor }) => [operation, actor.conversation, actor.said]),
+        ).toEqual([
+          ["start", payments.conversation, payments.said],
+          ["hold", payments.conversation, payments.said],
+          ["unhold", flock.conversation, flock.said],
+        ]);
+        yield* stopHost(world.state);
       }).pipe(Effect.orDie),
     ["proof.workflow.ts", "helper.ts", "notes.md"],
   ));

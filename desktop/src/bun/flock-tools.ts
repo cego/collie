@@ -10,7 +10,8 @@ import { Cause, Clock, Effect, Exit, Option, Predicate, Result, Schema, Struct }
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
-import { HostRefused, NEWS_BATCH, PROTOCOL } from "../../../src/board-model";
+import { HostRefused, NEWS_BATCH, PROTOCOL, VOICE_HEADER } from "../../../src/board-model";
+import * as RpcClient from "effect/rpc/RpcClient";
 import type {
   Declaration,
   FLOCK_READS,
@@ -476,7 +477,7 @@ const placeArtefact = (flock: FlockChat, known: Boards, named: string) =>
         Effect.catch(({ reason }) => Effect.succeed(Result.fail(reason))),
       );
 
-export const declareVoice = (flock: FlockChat, machine: Reached) => {
+const turnVoice = (flock: FlockChat) => {
   const said = flock.said();
   const files =
     Option.getOrUndefined(
@@ -494,8 +495,19 @@ export const declareVoice = (flock: FlockChat, machine: Reached) => {
   if (files.length > 0) {
     voice = { ...voice, attachments: files };
   }
-  return machine.door.declare(voice);
+  return voice;
 };
+
+export const declareVoice = (flock: FlockChat, machine: Reached) =>
+  machine.door.declare(turnVoice(flock));
+
+// WARNING: the Flock's and each Project's chat share a Machine's chat channel, so each request names its conversation.
+export const inVoice =
+  (flock: FlockChat) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+    RpcClient.withHeaders(effect, {
+      [VOICE_HEADER]: stringifyJson(Struct.omit(turnVoice(flock), ["frontDoor"])),
+    });
 
 export const writable = (machine: ChatMachine) =>
   reach(machine).pipe(
@@ -1659,7 +1671,7 @@ export const callFlockTool = Effect.fn("FlockTools.call")(
     const toolkit = yield* FlockTools.pipe(
       Effect.provide(FlockTools.toLayer(handlersFor(flock, input))),
     );
-    return yield* answerWith(toolkit, name, input);
+    return yield* answerWith(toolkit, name, input).pipe(inVoice(flock));
   },
   Effect.catch((cause) => Effect.succeed(`Collie could not answer: ${String(cause)}`)),
 );

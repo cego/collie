@@ -14,7 +14,8 @@ import { RpcClientDefect, RpcClientError } from "effect/rpc/RpcClientError";
 import { ATTACHMENT_BYTES } from "../src/attachments";
 import type { HelleProject } from "../src/helle";
 import { epochMs } from "../src/time";
-import { PROTOCOL } from "../src/board-model";
+import { ChatVoice, PROTOCOL, VOICE_HEADER } from "../src/board-model";
+import * as RpcClient from "effect/rpc/RpcClient";
 import type { Declaration, TaskView } from "../src/board-model";
 import type { JsonObject } from "../src/schema";
 import { callFileTool } from "../desktop/src/bun/file-tools";
@@ -2562,7 +2563,7 @@ test("a Project's chat lists its Project's Tasks first and the rest of the Flock
       const herd = yield* callFlockTool(flock, "collie_herd", {}).pipe(
         Effect.provide(platformLayer),
       );
-      const [here = "", elsewhere = ""] = Str.split(herd, "# Elsewhere in the Flock");
+      const [here, elsewhere] = Str.split(herd, "# Elsewhere in the Flock");
       expect(here).toContain("# This Project's Tasks");
       expect(here).toContain("run vm-mk:r-2: Fix refunds");
       expect(here).not.toContain("r-3");
@@ -2582,4 +2583,51 @@ test("a Project's chat lists its Project's Tasks first and the rest of the Flock
       expect(focus).not.toContain("r-3");
       expect(yield* projectFocus(flockOf([]))).toBeUndefined();
     }),
+  ));
+
+test("each request a chat sends a Machine names the conversation it came from, so two chats sharing the channel stay apart", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const heard: Array<string> = [];
+      const hearing = <F extends ReturnType<typeof flockOf>>(flock: F) => ({
+        ...flock,
+        machines: () =>
+          Arr.map(flock.machines(), (one) => ({
+            ...one,
+            door: {
+              ...one.door,
+              control: (payload: Parameters<ChatDoor["control"]>[0]) =>
+                Effect.gen(function* () {
+                  heard.push((yield* RpcClient.CurrentHeaders)[VOICE_HEADER] ?? "none");
+                  return yield* one.door.control(payload);
+                }),
+              writeFile: (payload: Parameters<ChatDoor["writeFile"]>[0]) =>
+                Effect.gen(function* () {
+                  heard.push((yield* RpcClient.CurrentHeaders)[VOICE_HEADER] ?? "none");
+                  return yield* one.door.writeFile(payload);
+                }),
+            },
+          })),
+      });
+      const asked: Array<Asked> = [];
+      const payments = hearing({
+        ...projectFlock(asked),
+        conversation: "flock@mk-pc/i-vm-mk:payments",
+        said: () => "hold the refunds",
+      });
+      const flock = hearing(flockOf(asked));
+      yield* callFlockTool(payments, "collie_hold", { run: "vm-mk:r-2" });
+      yield* callFlockTool(flock, "collie_hold", { run: "vm-mk:r-2" });
+      yield* callFileTool(payments, "collie_write", { file_path: "vm-mk:/tmp/a", content: "a" });
+
+      expect(
+        yield* Effect.forEach(heard, (header) =>
+          Schema.decodeEffect(Schema.fromJsonString(ChatVoice))(header),
+        ),
+      ).toEqual([
+        { conversation: "flock@mk-pc/i-vm-mk:payments", said: "hold the refunds" },
+        { conversation: "flock@mk-pc", said: "stop the board bugs one" },
+        { conversation: "flock@mk-pc/i-vm-mk:payments", said: "hold the refunds" },
+      ]);
+    }).pipe(Effect.provide(platformLayer), Effect.orDie),
   ));

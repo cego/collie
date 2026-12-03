@@ -1326,6 +1326,14 @@ export const Declaration = Schema.Struct({
 });
 export type Declaration = typeof Declaration.Type;
 
+// WARNING: a chat channel's conversations share it, so each request names its own voice.
+export const VOICE_HEADER = "collie-voice";
+export const ChatVoice = Schema.Struct({
+  conversation: Declaration.fields.conversation,
+  said: Declaration.fields.said,
+  attachments: Declaration.fields.attachments,
+});
+
 export const Significance = Schema.Literals(["routine", "try-it", "decision", "consequential"]);
 export type Significance = typeof Significance.Type;
 
