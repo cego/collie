@@ -142,3 +142,50 @@ fn a_scopes_conversation_read_late_lands_in_it_not_in_the_one_shown() {
     scope_to(&mut alone, Some(payments()), Some("Payments".into()));
     assert_eq!(words(&alone), ["payments only"]);
 }
+
+fn saved(asked: &Asked) -> Vec<Value> {
+    asked
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(tag, _, _)| tag == "saveDraft")
+        .map(|(_, payload, _)| payload.clone())
+        .collect()
+}
+
+#[test]
+fn each_scopes_draft_is_kept_by_the_core_and_comes_back_after_a_restart() {
+    let asked: Asked = Arc::default();
+    let mut alone = chat_with(&asked);
+    chat::open(&mut alone);
+    assert_eq!(answer(&mut alone, &asked, "draft", json!("")), json!({}));
+    alone.chat.composer = TextEdit::new("flock words");
+    chat::tick(&mut alone, 0.0);
+    scope_to(&mut alone, Some(payments()), Some("Payments".into()));
+    assert_eq!(
+        answer(&mut alone, &asked, "draft", json!("")),
+        json!({ "scope": { "installation": "inst-a", "id": "payments" } })
+    );
+    alone.chat.composer = TextEdit::new("payments words");
+    scope_to(&mut alone, None, None);
+    chat::tick(&mut alone, 0.0);
+    assert_eq!(
+        saved(&asked),
+        [
+            json!({ "text": "flock words" }),
+            json!({ "text": "payments words", "scope": { "installation": "inst-a", "id": "payments" } }),
+        ]
+    );
+
+    let asked: Asked = Arc::default();
+    let mut again = chat_with(&asked);
+    chat::open(&mut again);
+    answer(&mut again, &asked, "draft", json!("flock words"));
+    assert_eq!(again.chat.composer.text, "flock words");
+    scope_to(&mut again, Some(payments()), Some("Payments".into()));
+    answer(&mut again, &asked, "draft", json!("payments words"));
+    assert_eq!(again.chat.composer.text, "payments words");
+    scope_to(&mut again, None, None);
+    assert_eq!(again.chat.composer.text, "flock words");
+    assert!(saved(&asked).is_empty(), "{:?}", saved(&asked));
+}

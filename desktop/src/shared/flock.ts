@@ -725,6 +725,14 @@ export const DesktopRpcs = RpcGroup.make(
     },
     error: ActionFailed,
   }),
+  Rpc.make("draft", {
+    payload: { scope: Schema.optionalKey(ChatScope) },
+    success: Schema.String,
+  }),
+  Rpc.make("saveDraft", {
+    payload: { text: Schema.String, scope: Schema.optionalKey(ChatScope) },
+    error: ActionFailed,
+  }),
   Rpc.make("popOut"),
   Rpc.make("popIn"),
   // WARNING: tells the scope whose conversation changed, "" for the Flock's.

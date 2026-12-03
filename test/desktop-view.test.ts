@@ -157,6 +157,8 @@ const served = (main: Channel<ToView, ToMain>) =>
         transcript: () => Effect.die("not asked"),
         conversations: () => Effect.die("not asked"),
         reopen: () => Effect.die("not asked"),
+        draft: () => Effect.die("not asked"),
+        saveDraft: () => Effect.die("not asked"),
         popOut: () => Effect.die("not asked"),
         popIn: () => Effect.die("not asked"),
         conversationChanges: () => Stream.make("current"),

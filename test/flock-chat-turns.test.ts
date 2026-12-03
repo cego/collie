@@ -25,6 +25,7 @@ import { PROTOCOL } from "../src/board-model";
 import type { Declaration, Significance } from "../src/board-model";
 import { stageAttachment } from "../desktop/src/bun/attachments";
 import { openFlockChat } from "../desktop/src/bun/chat";
+import { openDrafts } from "../desktop/src/bun/drafts";
 import { claudeDriver } from "../desktop/src/bun/claude-driver";
 import type { ClaudeCode } from "../desktop/src/bun/claude-driver";
 import type { AguiEvent } from "../desktop/src/shared/agui";
@@ -1661,3 +1662,25 @@ test("a Project's conversation is its own file, session and question, with the F
     '{"session":"flock-old","harness":"claude"}',
   );
 });
+
+test("each scope's draft, the Flock's included, is kept by Desktop's core through a restart", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "flock-chat-drafts-" });
+      const payments = { installation: "inst-a", id: "payments" };
+      const before = yield* openDrafts(dir);
+      yield* before.save(undefined, "what needs me?");
+      yield* before.save(payments, "refunds");
+      yield* before.save(payments, "refunds and chargebacks");
+      yield* before.save({ installation: "inst-a", id: "ci" }, "gone");
+      yield* before.save({ installation: "inst-a", id: "ci" }, "");
+
+      const after = yield* openDrafts(dir);
+      expect([
+        yield* after.draft(undefined),
+        yield* after.draft(payments),
+        yield* after.draft({ installation: "inst-a", id: "ci" }),
+      ]).toEqual(["what needs me?", "refunds and chargebacks", ""]);
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  ));

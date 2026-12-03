@@ -79,6 +79,7 @@ struct Scoped {
     expanded: HashSet<String>,
     turn: Option<Box<dyn FnOnce()>>,
     live: Option<u64>,
+    draft_kept: Option<String>,
 }
 
 #[derive(Default)]
@@ -161,6 +162,8 @@ pub struct Chat {
     turns: u64,
     /// The turn whose events are still heard; none once it is cancelled.
     live: Option<u64>,
+    /// What the core keeps as the shown scope's draft; none until it is read.
+    draft_kept: Option<String>,
     queued: u64,
     subscriptions: HashMap<&'static str, Subscription>,
     /// Takings of subscriptions so far, so each has its own number.
@@ -194,6 +197,7 @@ impl Chat {
             expanded: std::mem::take(&mut self.expanded),
             turn: self.turn.take(),
             live: self.live.take(),
+            draft_kept: self.draft_kept.take(),
         }
     }
 
@@ -217,6 +221,7 @@ impl Chat {
         self.expanded = held.expanded;
         self.turn = held.turn;
         self.live = held.live;
+        self.draft_kept = held.draft_kept;
     }
 
     /// Shows `key`'s conversation and parks the one shown; false where no such scope is held.
@@ -555,6 +560,7 @@ fn scoped(chat: &Chat) -> Value {
 /// Shows `scope`'s conversation beside its board, keeping the one left as it was: its draft, its
 /// turn under way and its questions. A reply to the one left still lands in it.
 pub fn scope_to<S: Host>(s: &mut S, scope: Option<ProjectId>, name: Option<String>) {
+    keep_draft(s);
     let chat = s.chat_mut();
     if let Some(follow) = &chat.follow {
         follow(scope.clone(), name.clone());
@@ -576,11 +582,60 @@ pub fn scope_to<S: Host>(s: &mut S, scope: Option<ProjectId>, name: Option<Strin
         return;
     }
     subscribe(s, "chatChoices");
+    if s.chat().draft_kept.is_none() {
+        read_draft(s);
+    }
     if s.chat().loaded {
         maybe_reload(s);
     } else {
         reload(s);
     }
+}
+
+/// The draft the core kept for the scope shown; the composer takes it unless typed in since.
+fn read_draft<S: Host>(s: &mut S) {
+    let key = s.chat().key();
+    ask(
+        s,
+        "draft",
+        scoped(s.chat()),
+        move |s: &mut S, read: Result<String, String>| {
+            within(s, &key, move |s| {
+                let chat = s.chat_mut();
+                let Ok(text) = read else {
+                    return;
+                };
+                if chat.composer.text.is_empty() {
+                    let focused = chat.composer.focused;
+                    chat.composer = TextEdit::new(&text);
+                    chat.composer.focused = focused;
+                }
+                chat.draft_kept = Some(text);
+            });
+        },
+    );
+}
+
+/// Hands the core the composer's words where they changed since it last kept them.
+fn keep_draft<S: Host>(s: &mut S) {
+    let chat = s.chat_mut();
+    let text = chat.composer.text.clone();
+    if chat.draft_kept.as_ref().is_none_or(|kept| *kept == text) {
+        return;
+    }
+    chat.draft_kept = Some(text.clone());
+    let mut payload = scoped(chat);
+    payload["text"] = json!(text);
+    ask(
+        s,
+        "saveDraft",
+        payload,
+        |_: &mut S, done: Result<Value, String>| {
+            if let Err(why) = done {
+                log::event("chat", "draft not kept", None, &[("why", &why)]);
+            }
+        },
+    );
 }
 
 /// The `turn`th turn's stream ended with no word of its end: the reply is over all the same.
@@ -750,6 +805,7 @@ pub fn open<S: Host>(s: &mut S) {
     }
     s.chat_mut().refresh_trouble();
     reload(s);
+    read_draft(s);
 }
 
 /// Takes `tag` (again), ending the taking before it.
@@ -990,6 +1046,7 @@ fn epoch_ms() -> f64 {
 /// The app's clock at `now` (epoch ms): each subscription whose wait is over is taken again.
 /// Says whether anything the chat shows changed.
 pub fn tick<S: Host>(s: &mut S, now: f64) -> bool {
+    keep_draft(s);
     let due: Vec<&'static str> = SUBSCRIPTIONS
         .into_iter()
         .filter(|tag| {
@@ -1019,6 +1076,7 @@ pub fn reconnect<S: Host>(s: &mut S) {
 
 /// Ends the chat's subscriptions and any turn, as its window closes.
 pub fn close<S: Host>(s: &mut S) {
+    keep_draft(s);
     let chat = s.chat_mut();
     for (_, mut sub) in std::mem::take(&mut chat.subscriptions) {
         if let Some(stop) = sub.stop.take() {

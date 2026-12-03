@@ -65,6 +65,7 @@ import { actionsLog, reasonOf } from "./sent";
 import { setUp, setupInventory, setupOffer, thisComputer } from "./standing-setup";
 import { openFlockChat, refusal, untilStarted } from "./chat";
 import type { FlockConversation } from "./chat";
+import { openDrafts } from "./drafts";
 import { scopeKey } from "../shared/chat-view";
 import type { ChatScope } from "../shared/chat-view";
 import { claudeCode, claudeModels } from "./claude";
@@ -953,6 +954,7 @@ const main = Effect.gen(function* () {
     untilStarted,
     Effect.map(Effect.result),
   );
+  const drafts = yield* openDrafts(own);
   const projectChats = new Map<string, typeof chat>();
   const projectChanged = yield* PubSub.unbounded<string>();
   const chatsOpening = yield* Semaphore.make(1);
@@ -1678,6 +1680,11 @@ const main = Effect.gen(function* () {
           refused === null ? Effect.void : Effect.fail(new ActionFailed({ reason: refused })),
         ),
       ),
+    draft: ({ scope: asked }) => drafts.draft(asked),
+    saveDraft: ({ text, scope: asked }) =>
+      drafts
+        .save(asked, text)
+        .pipe(Effect.mapError((cause) => new ActionFailed({ reason: cause.message }))),
     popOut: () => {
       const returned: Effect.Effect<
         void,
