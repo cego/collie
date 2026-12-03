@@ -547,10 +547,11 @@ is shown the same way. A Run can have several at once, and each front door says 
 ranks first.
 
 **Watch** — A Run waiting, with no agent and no forge read of its own, until its merge
-request changes in a way that matters: a new head that has stood 5 minutes, a comment that
+request changes in a way that matters: a new head that has stood 5 minutes since the merge
+watch read it, a comment that
 is not Collie's, or the head's pipeline ending; a running pipeline is waited for 30 minutes
-at most. Merged or closed ends it. The merge watch judges it on each round from what it
-already read, and wakes the Run. Its card waits on the author, which is never overdue. A
+at most. Merged or closed ends it. The merge watch judges it only when it reads that merge
+request, and wakes the Run; a round that does not read it only delivers a wake already decided. Its card waits on the author, which is never overdue. A
 question asked while watching shares the Watch's name, and a wake withdraws it.
 
 **Follow-through** — A `review` of a merge request that, with `review.follow_through` on,
@@ -644,7 +645,8 @@ reads is the only forge answer a card or a listing's offers see; taking an offer
 request a Live Task owes, whatever its section, age or the Dispositions of its Runs, follows a
 merged one to production, and keeps asking about a closed one in case it is reopened. Only a
 merge request settled by `abandoned` is not asked about, unless a Run's own Watch is still
-watching it. Each answer it keeps carries the time it was read and the head it was read at,
+watching it. A round reads the merge requests a Watch is watching first, and judges each
+Watch as soon as its answer is in, not once the round's other reads are done. Each answer it keeps carries the time it was read and the head it was read at,
 across a host restart, and an answer of open read after a recorded `merged` outranks it: the
 merge request is owed again, and no record is rewritten. An answer with no read time, as an
 earlier host wrote them, counts as never asked until the next round asks it. A forge that
