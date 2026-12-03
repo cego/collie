@@ -131,6 +131,7 @@ import {
   workflowsIn,
   taskContextOn,
   taskRunsOn,
+  finishedTasksOn,
   endChildren,
   flockStream,
   forgetMachine,
@@ -1419,6 +1420,10 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskContextOn(door, task))),
     taskRuns: ({ installation, task, before }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskRunsOn(door, task, before))),
+    finishedTasks: ({ installation, project, before }) =>
+      doorTo(doors, installation).pipe(
+        Effect.flatMap((door) => finishedTasksOn(door, project, before)),
+      ),
     updates: () => Stream.map(updates.news, (news) => ({ version: manifest.version, news })),
     checkForUpdates: () => updates.check,
     restart: () =>

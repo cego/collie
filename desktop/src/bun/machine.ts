@@ -1830,6 +1830,12 @@ export const taskContextOn = (door: Reached, task: string) =>
 export const taskRunsOn = (door: Reached, task: string, before: string | undefined) =>
   over(door, door.desktop.taskRuns({ task, before }));
 
+export const finishedTasksOn = (
+  door: Reached,
+  project: { readonly installation: string; readonly id: string } | undefined,
+  before: string | undefined,
+) => over(door, door.desktop.finishedTasks({ project, before }));
+
 export const definitionsIn = (doors: ReadonlyMap<string, Reached>, installation: string) =>
   doorTo(doors, installation).pipe(
     Effect.flatMap((door) =>
