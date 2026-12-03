@@ -106,6 +106,9 @@ schedule, or a sleep in a loop in host code. A syncer module may keep one: a mod
 `src/syncers/`, named for the outside world it reads, or `peers.ts`, `ci-job.ts`, `helle.ts` or
 `src/forge/`. So may a CLI command, which runs in its caller. A wait on something the host is told
 of, such as a control, a Run's write or an agent's state, waits on that event instead.
+The engine's cluster keeps its storage and assignment loops on a syncer's clock: they read the
+durable messages the engine stored, a durable sleep's due delivery among them, which no event
+announces. The host log writes a line when it is logged rather than on a window..
 
 **D15. A History-size gate.** `bench/history-size/` runs a host with 20 Live Tasks and 1,000 or
 10,000 History Runs under a pinned workload, and reports host CPU, idle CPU, build

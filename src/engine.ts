@@ -1,3 +1,4 @@
+import { syncerClock } from "./costs";
 import type { ForgeHere } from "./mr";
 import { ShippingGo, writeStageProof } from "./shipping";
 import { Artefacts } from "./artefacts";
@@ -3582,6 +3583,7 @@ export function engineLayer(options: {
             Layer.provide([Layer.orDie(SqlRunnerStorage.layer), RunnerHealth.layerNoop]),
             Layer.provide(ShardingConfig.layerFromEnv(bounded)),
             Layer.provide([oneShard.pipe(Layer.provideMerge(sql)), Digest.layerWebCrypto]),
+            Layer.provide(syncerClock),
           );
           return ClusterWorkflowEngine.layer.pipe(Layer.provideMerge(cluster));
         },

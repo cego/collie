@@ -2,7 +2,7 @@
 import { existsSync, renameSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import type { Statement } from "bun:sqlite";
-import { Clock, Config, Duration, Effect, Option } from "effect";
+import { Clock, Config, Duration, Effect, Layer, Option } from "effect";
 import * as Arr from "effect/Array";
 import { stringifyJson } from "./json";
 
@@ -87,24 +87,27 @@ const instrument = () => {
 
 const { setTimeout: uncountedTimeout, clearTimeout: uncountedClear } = globalThis;
 
+const unclockedOf = (clock: Clock.Clock) => {
+  const unclocked: Clock.Clock = Object.assign(Object.create(clock), {
+    sleep: (duration: Duration.Duration) =>
+      Effect.callback<void>((resume) => {
+        const handle = uncountedTimeout(() => resume(Effect.void), Duration.toMillis(duration));
+        return Effect.sync(() => uncountedClear(handle));
+      }),
+  });
+  return unclocked;
+};
+
 export const syncer = <A, E, R>(work: Effect.Effect<A, E, R>) =>
   Effect.suspend(() =>
     counts === undefined
       ? work
-      : Clock.clockWith((clock) => {
-          const unclocked: Clock.Clock = Object.assign(Object.create(clock), {
-            sleep: (duration: Duration.Duration) =>
-              Effect.callback<void>((resume) => {
-                const handle = uncountedTimeout(
-                  () => resume(Effect.void),
-                  Duration.toMillis(duration),
-                );
-                return Effect.sync(() => uncountedClear(handle));
-              }),
-          });
-          return Effect.provideService(work, Clock.Clock, unclocked);
-        }),
+      : Clock.clockWith((clock) => Effect.provideService(work, Clock.Clock, unclockedOf(clock))),
   );
+
+export const syncerClock = Layer.effect(Clock.Clock)(
+  Clock.clockWith((clock) => Effect.succeed(counts === undefined ? clock : unclockedOf(clock))),
+);
 
 const mapped = (path: string) => {
   const bytes = Bun.mmap(path);
