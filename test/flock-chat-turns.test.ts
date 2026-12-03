@@ -26,6 +26,7 @@ import type { Declaration, Significance } from "../src/board-model";
 import { stageAttachment } from "../desktop/src/bun/attachments";
 import { openFlockChat } from "../desktop/src/bun/chat";
 import { openDrafts } from "../desktop/src/bun/drafts";
+import { taskFocus } from "../desktop/src/bun/task-chat";
 import { claudeDriver } from "../desktop/src/bun/claude-driver";
 import type { ClaudeCode } from "../desktop/src/bun/claude-driver";
 import type { AguiEvent } from "../desktop/src/shared/agui";
@@ -1685,3 +1686,118 @@ test("each scope's draft, the Flock's included, is kept by Desktop's core throug
       ]).toEqual(["what needs me?", "refunds and chargebacks", ""]);
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   ));
+
+const REFUNDS = { installation: "inst-a", id: "t-1", kind: "task" as const };
+
+test("a Task's chat is a fresh agent each time it opens, keeps what the human says as a Task note, and starts from its Task context", () => {
+  const seen: Seen = {
+    prompts: [],
+    contents: [],
+    context: [],
+    refusals: [],
+    interrupts: [],
+    sessions: [],
+    servers: [],
+    efforts: [],
+    transcripts: new Map([["task-old", []]]),
+  };
+  const base = scripted(seen, answered);
+  const opened: Array<{ readonly cwd: string; readonly tools: ReadonlyArray<string> }> = [];
+  const claude: ClaudeCode<string> = {
+    ...base,
+    query: (params) => {
+      opened.push({ cwd: params.options.cwd, tools: params.options.tools });
+      return base.query(params);
+    },
+  };
+  const acted: Array<unknown> = [];
+  const read: Array<string> = [];
+  return Effect.runPromise(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "flock-chat-task-" });
+      yield* fs.makeDirectory(`${dir}/task-chats/inst-a/t-1`, { recursive: true });
+      yield* fs.writeFileString(
+        `${dir}/task-chats/inst-a/t-1/chat.json`,
+        '{"session":"task-old","harness":"claude"}',
+      );
+      const settings: DesktopSettings = { proactive: false };
+      const board = machine([], []);
+      const door: ChatDoor = {
+        ...board.door!,
+        act: (payload) =>
+          Effect.sync(() => {
+            acted.push(payload);
+            return [{ kind: "task_post", state: "applied", note: "post-7" }];
+          }),
+      };
+      const options = {
+        drivers: (context: DriverContext) => ({ claude: claudeDriver(claude, context) }),
+        dir,
+        conversation: "flock@mk-pc",
+        machines: () => [
+          {
+            ...board,
+            door,
+            installation: "inst-a",
+            board: {
+              _tag: "Live" as const,
+              herds: [{ id: "h1" }],
+              tasks: [task({ id: "t-1", run: "r-1", runs: ["r-1"], name: "Fix refunds" })],
+              protocol: PROTOCOL,
+              files: false,
+            },
+          },
+        ],
+        proactive: () => false,
+        machineRule: () => undefined,
+        setMachineRule: () => Effect.void,
+        standingDirection: () => undefined,
+        setStandingDirection: () => Effect.succeed(null),
+        inSync: () => Effect.succeed(""),
+        choice: () => opensOn(settings, NO_FLOCK_SETTINGS, Effect.succeed({})),
+        offered: (harness: string) =>
+          offerOf(harness, settings, NO_FLOCK_SETTINGS, Effect.succeed({})),
+        retold: Stream.empty,
+        chatHarness: () => ({
+          harness: settings.chatHarness ?? "claude",
+          model: undefined,
+          effort: undefined,
+        }),
+        setChatHarness: () => Effect.succeed(null),
+      };
+      const flock = yield* openFlockChat(options);
+      const refunds = yield* openFlockChat({
+        ...options,
+        scope: REFUNDS,
+        focus: taskFocus((named) =>
+          Effect.sync(() => {
+            read.push(named);
+            return null;
+          }),
+        ),
+      });
+      yield* Stream.runDrain(flock.send("anything new?", null, false));
+      yield* Stream.runDrain(refunds.send("keep the ledger row", null, false));
+
+      expect(opened).toHaveLength(2);
+      expect(opened[1]!.cwd).toBe(`${dir}/task-chats/inst-a/t-1`);
+      expect(opened[1]!.tools).toEqual(opened[0]!.tools);
+      expect(seen.servers[1]).toEqual(seen.servers[0]);
+      expect(seen.sessions[1]).not.toMatchObject({ resume: "task-old" });
+      expect(seen.sessions[1]).not.toMatchObject({ sessionId: "task-old" });
+      expect(acted).toEqual([
+        expect.objectContaining({
+          actions: [{ kind: "task_post", task: "t-1", text: "keep the ledger row" }],
+        }),
+      ]);
+      expect(read).toEqual(["t-1"]);
+      const focused = Arr.filter(seen.context, (context) =>
+        pipe_(context, Str.includes('Task "Fix refunds"')),
+      );
+      expect(focused).toHaveLength(1);
+      expect(focused[0]).toContain("task_post: applied — post-7");
+      expect(focused[0]).toContain("A Slice is building on Run vm-mk:r-1");
+    }).pipe(Effect.scoped, Effect.provide(platformLayer)),
+  );
+});

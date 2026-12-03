@@ -14,7 +14,7 @@ use crate::board::model::{
 use crate::calls::CallError;
 use crate::pages::usage::Level;
 use crate::{App, board_pane, chat_pane_in, icons, pages};
-use collie_desktop_protocol::generated::ProjectId;
+use collie_desktop_protocol::generated::Scope as ChatScope;
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
@@ -183,14 +183,7 @@ impl App {
         self.nav.returns_to = None;
         let entering = self.view_of();
         self.nav.chat = entering.chat;
-        let chat_scope = self.nav.scope.as_ref().map(|scope| ProjectId {
-            installation: scope.installation.clone(),
-            id: scope.id.clone(),
-        });
-        let name = self
-            .scoped_project()
-            .map(|(_, project)| project.name.clone());
-        collie_desktop_chat::chat::scope_to(self, chat_scope, name);
+        self.chat_to_board();
         let scroll = self
             .nav
             .scroll
@@ -199,6 +192,18 @@ impl App {
             .copied()
             .unwrap_or(0.0);
         tx.scroll_to_y("board-scroll", scroll);
+    }
+    /// Shows the board's own chat: its Project's, or the Flock's.
+    pub(crate) fn chat_to_board(&mut self) {
+        let chat_scope = self.nav.scope.as_ref().map(|scope| ChatScope {
+            installation: scope.installation.clone(),
+            id: scope.id.clone(),
+            kind: None,
+        });
+        let name = self
+            .scoped_project()
+            .map(|(_, project)| project.name.clone());
+        collie_desktop_chat::chat::scope_to(self, chat_scope, name);
     }
     /// This computer's Machine: the one no route names a target for.
     pub fn local_installation(&self) -> Option<&str> {

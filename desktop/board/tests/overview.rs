@@ -952,3 +952,34 @@ fn the_composer_posts_to_the_task_on_ctrl_enter_and_keeps_the_words_until_its_ho
         ""
     );
 }
+
+#[test]
+fn a_tasks_overview_opens_its_own_chat_beside_it_and_the_board_brings_its_own_back() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    runtime.state.open_chat();
+    press(&mut runtime, "card-t1-name");
+    let before = harness.fake.asked_of("transcript").len();
+    press(&mut runtime, "overview-chat");
+    let refunds = json!({"installation": "inst-pc", "id": "t1", "kind": "task"});
+    assert_eq!(
+        runtime.state.chat.scope.as_ref().map(|s| json!(s)),
+        Some(refunds.clone())
+    );
+    assert!(
+        runtime.state.nav.chat.is_open(),
+        "the chat is shown beside the Task"
+    );
+    assert_eq!(
+        collie_desktop_chat::pane::title(&runtime.state.chat),
+        "Handle duplicate refunds chat"
+    );
+    let read = harness.fake.asked_of("transcript");
+    assert_eq!(read[before..], [json!({ "scope": refunds })], "{read:?}");
+    runtime.update(|board, _| board.back());
+    assert_eq!(
+        runtime.state.chat.scope, None,
+        "the Flock's chat is the board's again"
+    );
+}

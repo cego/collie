@@ -13,7 +13,7 @@ use crate::words::questions_of;
 use base64::Engine;
 use collie_desktop_protocol::generated::{
     About, AguiEvent, ChatChoicesSuccess, Choice, Conversation, ConversationsSuccess,
-    DesktopTurnsSuccess, FlockSettingsSuccess, ProjectId, SayPayload, SetSettingsPayload,
+    DesktopTurnsSuccess, FlockSettingsSuccess, SayPayload, Scope, ScopeKind, SetSettingsPayload,
     SettingsSuccess, SetupInventorySuccessItem, StagedOrRefusedItem, StagedOrRefusedItem0,
     TranscriptSuccessItem,
 };
@@ -27,7 +27,7 @@ use std::path::PathBuf;
 /// Sends the `n`th turn somewhere other than the core's `say`, and gives back what cancels it.
 pub type Say = Box<dyn Fn(SayPayload, u64) -> Box<dyn FnOnce()>>;
 /// Shows a scope, with its name, in the chat's other window.
-pub type Follow = Box<dyn Fn(Option<ProjectId>, Option<String>)>;
+pub type Follow = Box<dyn Fn(Option<Scope>, Option<String>)>;
 
 /// The menu of the chat's that is open, one at a time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,17 +50,21 @@ pub enum Setup {
 /// How many bytes of a pasted image go to the core in one `stage` call.
 const PART: usize = 1024 * 1024;
 
-/// The key a scope's conversation is held by, as the board keys its scope: `""` is the Flock's.
-pub fn scope_key(scope: Option<&ProjectId>) -> String {
+/// The key a scope's conversation is held by, as the core keys it: `""` is the Flock's, and a
+/// Project's is the board's key for it.
+pub fn scope_key(scope: Option<&Scope>) -> String {
     scope
-        .map(|s| format!("{}:{}", s.installation, s.id))
+        .map(|s| match s.kind {
+            Some(ScopeKind::Task) => format!("task:{}:{}", s.installation, s.id),
+            None => format!("{}:{}", s.installation, s.id),
+        })
         .unwrap_or_default()
 }
 
 /// What one scope's conversation holds while another scope's is shown.
 #[derive(Default)]
 struct Scoped {
-    scope: Option<ProjectId>,
+    scope: Option<Scope>,
     name: Option<String>,
     transcript: Transcript,
     composer: TextEdit,
@@ -86,7 +90,7 @@ struct Scoped {
 pub struct Chat {
     pub logo: collie_desktop_theme::Logo,
     /// The Project this conversation is scoped to; none is the Flock's own.
-    pub scope: Option<ProjectId>,
+    pub scope: Option<Scope>,
     /// The scoped Project's name, as the board shows it.
     pub scope_name: Option<String>,
     /// Shows the board's scope in the chat's own window while it is popped out.
@@ -559,7 +563,7 @@ fn scoped(chat: &Chat) -> Value {
 
 /// Shows `scope`'s conversation beside its board, keeping the one left as it was: its draft, its
 /// turn under way and its questions. A reply to the one left still lands in it.
-pub fn scope_to<S: Host>(s: &mut S, scope: Option<ProjectId>, name: Option<String>) {
+pub fn scope_to<S: Host>(s: &mut S, scope: Option<Scope>, name: Option<String>) {
     keep_draft(s);
     let chat = s.chat_mut();
     if let Some(follow) = &chat.follow {

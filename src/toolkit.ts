@@ -585,7 +585,7 @@ export const TAKES: Record<ToolName, string> = {
 
 const HERD_CARDS = 40;
 
-function cardLine(view: TaskView, now: number) {
+export function cardLine(view: TaskView, now: number) {
   if (view.queued === true) {
     return `- task ${view.id}: ${view.name}${view.project === "" ? "" : ` (${view.project})`}, queued, no Run. ${view.sentence}`;
   }

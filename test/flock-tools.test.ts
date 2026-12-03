@@ -2730,3 +2730,33 @@ test("a closed commitment's outcome is posted to its Task on the Machine that ke
       });
     }).pipe(Effect.provide(platformLayer)),
   ));
+
+test("a Task's action goes to the Machine whose board has the Task, among several", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const said = yield* callFlockTool(flockOf(asked), "collie_do", {
+        actions: [{ kind: "task_post", task: "t-b", text: "keep the ledger row" }],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).not.toContain("failed");
+      const acts = Arr.filter(asked, ({ op }) => op === "act");
+      expect(Arr.map(acts, ({ machine }) => machine)).toEqual(["vm-mk"]);
+      expect(acts[0]?.payload).toMatchObject({
+        actions: [{ kind: "task_post", task: "t-b", text: "keep the ledger row" }],
+      });
+    }),
+  ));
+
+test("a Task's chat never reads its Task id as a Project's handover", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = {
+        ...projectFlock(asked),
+        scope: { installation: "i-vm-mk", id: "t-b", kind: "task" as const },
+      };
+      const said = yield* callFlockTool(flock, "collie_handover", {});
+      expect(said).toContain("<machine>:<project>");
+      expect(Arr.filter(asked, ({ op }) => op === "read")).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
