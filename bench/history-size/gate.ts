@@ -1,0 +1,78 @@
+import { parseArgs } from "node:util";
+import { Schema } from "effect";
+import * as Arr from "effect/Array";
+import { parseJson, stringifyJson } from "../../src/json";
+import { root } from "./world";
+
+export const Sample = Schema.Struct({
+  history: Schema.Finite,
+  host_cpu_ms: Schema.Finite,
+  first_board_ms: Schema.Finite,
+  rows_read: Schema.Finite,
+  derivations: Schema.Finite,
+  wakeups: Schema.Finite,
+  board_mismatches: Schema.Finite,
+});
+export type Sample = typeof Sample.Type;
+
+const GROWS = ["host_cpu_ms", "rows_read", "derivations", "first_board_ms"] as const;
+// WARNING: a margin is a share of the 1k reading plus a floor, so a small number's noise is not growth.
+export const MARGIN = 0.1;
+export const FLOORS: Record<(typeof GROWS)[number], number> = {
+  host_cpu_ms: 1500,
+  rows_read: 200,
+  derivations: 20,
+  first_board_ms: 150,
+};
+
+export const judged = (small: Sample, large: Sample) => [
+  ...Arr.flatMap(GROWS, (metric) => {
+    const allowed = small[metric] * (1 + MARGIN) + FLOORS[metric];
+    return large[metric] > allowed
+      ? [
+          `${metric} grows with History: ${large[metric]} at ${large.history} against ${small[metric]} at ${small.history}, more than ${Math.round(allowed)}`,
+        ]
+      : [];
+  }),
+  ...Arr.flatMap([small, large], (one) => [
+    ...(one.board_mismatches === 0
+      ? []
+      : [`${one.board_mismatches} board mismatches at ${one.history}`]),
+    ...(one.wakeups === 0 ? [] : [`${one.wakeups} wake-ups in the quiet window at ${one.history}`]),
+  ]),
+];
+
+const sampled = (history: number, env: Record<string, string>) => {
+  const ran = Bun.spawnSync(
+    [process.execPath, `${root}bench/history-size/run.ts`, "--history", String(history)],
+    { cwd: root, env: { ...Bun.env, ...env }, stdio: ["ignore", "pipe", "inherit"] },
+  );
+  if (ran.exitCode !== 0) {
+    console.error(`history-size gate: the ${history} sample failed`);
+    process.exit(2);
+  }
+  return parseJson(Sample, ran.stdout.toString().trim().split("\n").at(-1) ?? "");
+};
+
+if (import.meta.main) {
+  const { values } = parseArgs({
+    args: Bun.argv.slice(2),
+    options: { plant: { type: "boolean", default: false } },
+  });
+  const prepared = Bun.spawnSync([process.execPath, `${root}bench/history-size/prepare.ts`], {
+    cwd: root,
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  if (prepared.exitCode !== 0) {
+    process.exit(2);
+  }
+  const env = { COLLIE_COSTS_PLANT_HISTORY: values.plant ? "true" : "false" };
+  const small = sampled(1000, env);
+  const large = sampled(10_000, env);
+  const failures = judged(small, large);
+  console.log(stringifyJson({ small, large, failures }));
+  for (const failure of failures) {
+    console.error(`history-size gate: ${failure}`);
+  }
+  process.exit(failures.length === 0 ? 0 : 1);
+}

@@ -13,7 +13,6 @@ import {
   FileSystem,
   Option,
   Random,
-  Schedule,
   Schema,
   Stream,
   flow,
@@ -30,6 +29,7 @@ import { RUNNING_CHECK, RunRecords } from "./run-records";
 import type { RunRecordsApi } from "./run-records";
 import { epochMs, nowIso } from "./time";
 import { FailedTestSchema, IsolatedSchema, VerificationSchema } from "./verify-model";
+import { processesAgainAfter, retryOnProcesses, untilProcesses } from "./syncers/processes";
 
 export const CHECK_INSTALLATION = "COLLIE_CHECK_INSTALLATION";
 export const CHECK_ID = "COLLIE_CHECK_ID";
@@ -281,7 +281,7 @@ const commandPid = (
   supervisor: ChildProcessSpawner.ChildProcessHandle,
 ) =>
   Effect.raceFirst(
-    pidIn(fs, stateDir, id).pipe(Effect.retry(Schedule.spaced("10 millis"))),
+    retryOnProcesses(pidIn(fs, stateDir, id), "10 millis"),
     supervisor.exitCode.pipe(Effect.ignore, Effect.andThen(pidIn(fs, stateDir, id))),
   ).pipe(Effect.orElseSucceed(() => null));
 
@@ -500,12 +500,11 @@ const goneWithin = (
 ) =>
   Effect.gen(function* () {
     const until = (yield* Clock.currentTimeMillis) + within;
-    return yield* provedOf(record, installation).pipe(
-      Effect.map(isGone),
-      Effect.repeat({
-        until: (gone) => gone,
-        schedule: Schedule.spaced("100 millis").pipe(Schedule.while(({ now }) => now < until)),
-      }),
+    return yield* untilProcesses(
+      provedOf(record, installation).pipe(Effect.map(isGone)),
+      (gone) => gone,
+      "100 millis",
+      until,
     );
   });
 
@@ -638,7 +637,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
         if (!running) {
           return yield* exitIn(fs, dir, record.id);
         }
-        yield* Effect.sleep("250 millis");
+        yield* processesAgainAfter("250 millis");
       }
     }).pipe(Effect.provideContext(services));
 
@@ -1053,7 +1052,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
       if ((yield* Clock.currentTimeMillis) >= until) {
         return;
       }
-      yield* Effect.sleep("100 millis");
+      yield* processesAgainAfter("100 millis");
     }
   }).pipe(Effect.provideContext(services));
 

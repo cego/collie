@@ -111,6 +111,10 @@ here are in [`src/README.md`](src/README.md).
   `src/measurement-verdict.ts`, `test/measurement.test.ts`, `test/measurement-verdict.test.ts`.
   The `tune-up` Workflow → [`docs/workflows.md`](docs/workflows.md#tune-up),
   `workflows/tune-up.workflow.ts`, `personas/tuner.md`, `test/support/baseline.ts`.
+- **Host clocks, syncers** → [ADR-draft-the-host-works-only-when-asked-or-told](docs/adr/draft-the-host-works-only-when-asked-or-told.md)
+  D13–D15, `src/syncers/`, `tools/oxlint/collie/host-clocks.ts`, `tools/oxlint/collie/rules/no-host-clock.ts`,
+  `test/no-host-clock.test.ts`; core's agent events: `told` in `src/herdr.ts`, `test/board-routing.test.ts`;
+  the History-size gate: `bench/history-size/gate.ts`, `test/history-size-gate.test.ts`.
 - **Checks Collie runs, as seen** → [ADR-0042](docs/adr/0042-a-check-collie-runs-is-seen-while-it-runs.md),
   `src/checks.ts`, `src/verify.ts`, `src/commands/run.ts`.
 - **Home chat** → [`docs/using.md`](docs/using.md#talking-to-collie-about-a-herd),

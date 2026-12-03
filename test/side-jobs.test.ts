@@ -272,7 +272,7 @@ test("News and the merge watch read the host's latest board, and list no Runs of
         asking: Effect.succeed(new Set<string>()),
         sweepers: Effect.succeed([]),
       }).pipe(Effect.timeout("12 seconds"), Effect.ignore, fastForward);
-      expect(reads).toBeGreaterThanOrEqual(5);
+      expect(reads).toBeGreaterThanOrEqual(1);
       expect(listings).toBe(1);
     }),
   ));

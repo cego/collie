@@ -1,6 +1,6 @@
 import { Herdr, HerdrError } from "../../src/herdr";
 import { isString } from "../../src/schema";
-import { hostRecords, hostRunRecords, launchesAt, overHost } from "./records";
+import { hostRecords, hostRunRecords, launchesAt, overHost, sharedMoves } from "./records";
 
 // WARNING: Every scenario runs as shipped and under unrelated ids; the same assertions must hold both times.
 import * as Arr from "effect/Array";
@@ -115,7 +115,7 @@ import { inputsFor, offersFrom } from "../../src/offers";
 import { Store } from "../../src/store";
 import { readStageProof } from "../../src/shipping";
 import type { ShippingGo } from "../../src/shipping";
-import { recordsAt } from "../../src/records";
+import { hostDatabase, recordsAt } from "../../src/records";
 import type { Records } from "../../src/records";
 import { registerAgent, scopeFor } from "../../src/registry";
 import type { Registered } from "../../src/registry";
@@ -329,28 +329,34 @@ const session = <A, E>(
   agents?: Partial<AgentHost>,
 ) =>
   Clock.clockWith((clock) =>
-    run.pipe(
-      Effect.provide(
-        agentsLayer({ ...hostOf(), ...agents }).pipe(
-          Layer.provideMerge(children),
-          Layer.provideMerge(
-            override === undefined
-              ? foundationLayer(foundation())
-              : override.pipe(Layer.provideMerge(foundationLayer(foundation()))),
-          ),
-          Layer.provideMerge(inProcessForgeSpawner),
-          Layer.provideMerge(
-            ConfigProvider.layerAdd(
-              ConfigProvider.fromUnknown({
-                COLLIE_FORGE_API: forgeApi,
-                COLLIE_ROOT: ROOT,
-                COLLIE_RELEASE_MERGE_SPACING: "1 millis",
-                COLLIE_TEST_FAST_SQLITE: "true",
-              }),
+    Effect.gen(function* () {
+      // WARNING: the Reactivity the test's own record writes use, so a wait in the session wakes on them as on the host's.
+      const writer = yield* Layer.build(
+        hostDatabase(dir).pipe(Layer.orDie, Layer.provideMerge(sharedMoves(dir))),
+      );
+      const host = foundationLayer({ ...foundation(), writer });
+      return yield* run.pipe(
+        Effect.provide(
+          agentsLayer({ ...hostOf(), ...agents }).pipe(
+            Layer.provideMerge(children),
+            Layer.provideMerge(
+              override === undefined ? host : override.pipe(Layer.provideMerge(host)),
+            ),
+            Layer.provideMerge(inProcessForgeSpawner),
+            Layer.provideMerge(
+              ConfigProvider.layerAdd(
+                ConfigProvider.fromUnknown({
+                  COLLIE_FORGE_API: forgeApi,
+                  COLLIE_ROOT: ROOT,
+                  COLLIE_RELEASE_MERGE_SPACING: "1 millis",
+                  COLLIE_TEST_FAST_SQLITE: "true",
+                }),
+              ),
             ),
           ),
         ),
-      ),
+      );
+    }).pipe(
       Effect.scoped,
       // WARNING: The hang guard stays on real time; the Run keeps the scenario's clock.
       Effect.provideService(Clock.Clock, clock),

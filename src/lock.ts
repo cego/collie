@@ -9,11 +9,11 @@ import {
   Option,
   Path,
   Random,
-  Schedule,
   flow,
   Result,
 } from "effect";
 import { startedOf } from "./processes";
+import { retryOnProcesses } from "./syncers/processes";
 
 const LOCK_CLAIM_RETRIES = 40;
 export const LOCK_CLAIM_SPACING_MS = 25;
@@ -78,17 +78,18 @@ const acquireLock = Effect.fn("acquireLock")(function* (
   const nextClaimInTime = Clock.currentTimeMillis.pipe(
     Effect.map((now) => now + LOCK_CLAIM_SPACING_MS < until),
   );
-  return yield* claim.pipe(
-    Effect.flatMap((claimed) =>
-      claimed ? Effect.succeed(true) : Effect.fail(new LockContended()),
+  return yield* retryOnProcesses(
+    claim.pipe(
+      Effect.flatMap((claimed) =>
+        claimed ? Effect.succeed(true) : Effect.fail(new LockContended()),
+      ),
     ),
-    Effect.retry({
-      times: Duration.isDuration(claims) ? undefined : claims,
-      schedule: Schedule.spaced(LOCK_CLAIM_SPACING_MS),
+    LOCK_CLAIM_SPACING_MS,
+    {
+      ...(!Duration.isDuration(claims) && { times: claims }),
       while: (error) => (error instanceof LockContended ? nextClaimInTime : false),
-    }),
-    Effect.catchTag("LockContended", () => Effect.succeed(false)),
-  );
+    },
+  ).pipe(Effect.catchTag("LockContended", () => Effect.succeed(false)));
 });
 
 // WARNING: The release is attached before the first claim, or an interrupt between them strands the lock.

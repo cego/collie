@@ -1,6 +1,8 @@
-import { Schedule } from "effect";
+import { Duration, Effect, Schedule } from "effect";
 
-export const TRANSIENT = Schedule.min([
-  Schedule.exponential("5 seconds"),
-  Schedule.spaced("5 minutes"),
-]).pipe(Schedule.upTo({ duration: "1 hour" }));
+export const TRANSIENT = Schedule.exponential("5 seconds").pipe(
+  Schedule.modifyDelay(({ duration }) =>
+    Effect.succeed(Duration.min(duration, Duration.minutes(5))),
+  ),
+  Schedule.upTo({ duration: "1 hour" }),
+);

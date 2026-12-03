@@ -34,6 +34,15 @@ const StatesJson = Schema.fromJsonString(Schema.Record(Schema.String, MrEntry));
 // WARNING: the shape written before checks were kept, a bare state per merge request.
 const OldStatesJson = Schema.fromJsonString(Schema.Record(Schema.String, StateSchema));
 
+const failedRead = (entry: MrEntry) =>
+  entry.asked !== undefined &&
+  (entry.read === undefined || epochMs(entry.asked) > epochMs(entry.read));
+
+const reading = ({ asked: _, ...entry }: MrEntry) => encodeEntry(entry);
+
+const movedReading = (prior: MrEntry, next: MrEntry) =>
+  failedRead(prior) !== failedRead(next) || reading(prior) !== reading(next);
+
 export const newerEntry = (known: MrEntry | undefined, incoming: MrEntry) => {
   const read = epochMs(known?.read ?? "") || -Infinity;
   const next = epochMs(incoming.read ?? "") || -Infinity;
@@ -111,19 +120,34 @@ export const mergeRequestsLayer = Layer.effect(MergeRequests)(
                       known.set(id, entry);
                     }
                   }
+                  const moved: Array<string> = [];
                   for (const [id, entry] of entries) {
+                    const prior = known.get(id);
+                    const next = newerEntry(prior, entry);
+                    const encoded = encodeEntry(next);
+                    if (prior !== undefined && encodeEntry(prior) === encoded) {
+                      continue;
+                    }
                     yield* sql`
                       INSERT INTO collie_merge_requests (id, entry)
-                      VALUES (${id}, ${encodeEntry(newerEntry(known.get(id), entry))})
+                      VALUES (${id}, ${encoded})
                       ON CONFLICT (id) DO UPDATE SET entry = excluded.entry
                     `;
+                    if (prior === undefined || movedReading(prior, next)) {
+                      moved.push(id);
+                    }
                   }
+                  return moved;
                 }),
               )
               .pipe(
-                Effect.andThen(reactivity.invalidate([MERGE_REQUESTS])),
-                Effect.tap(() =>
-                  Effect.sync(() => toldFacts?.(Arr.map([...entries.keys()], named.mr))),
+                Effect.flatMap((moved) =>
+                  moved.length === 0
+                    ? Effect.void
+                    : Effect.andThen(
+                        reactivity.invalidate([MERGE_REQUESTS]),
+                        Effect.sync(() => toldFacts?.(Arr.map(moved, named.mr))),
+                      ),
                 ),
                 Effect.orDie,
               ),

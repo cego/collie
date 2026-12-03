@@ -777,7 +777,13 @@ test("the card, collie_run and collie_herd say the same of a Run waiting for mem
         COLLIE_PROC: proc,
       });
       const waiting = yield* Effect.forkChild(
-        waitForMemory({ env, stateDir, runId: run.id, what: "r-memory-build's launch" }),
+        waitForMemory({
+          env,
+          stateDir,
+          runId: run.id,
+          what: "r-memory-build's launch",
+          untilStopped: Effect.never,
+        }),
       );
       while ((yield* memoryWaitOf(run.id)) === null) {
         yield* Effect.sleep("10 millis");

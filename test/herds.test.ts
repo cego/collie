@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, Exit, Fiber, Option, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, Option, Stream } from "effect";
+import * as Arr from "effect/Array";
 import { Herdr } from "../src/herdr";
-import { agentsIn, focusPane, herdChanges } from "../src/herds";
+import { agentsIn, focusPane } from "../src/herds";
 import type { AgentEntry } from "../src/registry";
 import { newTask, readTask, writeTask } from "../src/task";
 import { runEffect } from "./support/effect";
@@ -31,17 +32,37 @@ const registered: (agent: string, terminal: string) => AgentEntry = (agent, term
   incarnation: { terminalId: terminal, agentSession: null, backend: "core" },
 });
 
-test("past the read it starts with, a change is what core tells of a terminal it ran", () =>
+test("the agent roster is core's as subscribed, and moves only when an agent comes, goes or changes state", () =>
   runEffect(
     Effect.gen(function* () {
+      const core = yield* rig.startCore();
       const herdr = new Herdr(rig.pluginEnv());
-      const twice = herdChanges(herdr).pipe(Stream.take(2), Stream.runCount);
-      expect(yield* twice.pipe(Effect.timeoutOption("1 second"))).toEqual(Option.none());
-
-      const next = yield* twice.pipe(Effect.timeoutOption("10 seconds"), Effect.forkChild);
-      yield* Effect.sleep("300 millis");
+      const subscribed = yield* Deferred.make<void>();
+      const idle = yield* Deferred.make<void>();
+      const rosters = herdr.agentRoster().pipe(
+        Stream.map((alive) => Arr.map(alive, (agent) => `${agent.name}:${agent.status}`)),
+        Stream.tap((names) =>
+          names.length === 0
+            ? Deferred.succeed(subscribed, undefined)
+            : names.includes("impl-1:idle")
+              ? Deferred.succeed(idle, undefined)
+              : Effect.void,
+        ),
+        Stream.takeUntil((names) => names.includes("impl-1:working")),
+        Stream.runCollect,
+        Effect.timeoutOption("10 seconds"),
+        Effect.forkChild,
+      );
+      const seen = yield* rosters;
+      yield* Deferred.await(subscribed);
       yield* rig.addAgent("impl-1");
-      expect(yield* Fiber.join(next)).toEqual(Option.some(2));
+      yield* Deferred.await(idle);
+      core.cd("impl-1", "/elsewhere");
+      yield* core.print("impl-1", "output moves no agent\n");
+      yield* core.report("impl-1", "working");
+      expect(yield* Fiber.join(seen)).toEqual(
+        Option.some([[], ["impl-1:unknown"], ["impl-1:idle"], ["impl-1:working"]]),
+      );
     }),
   ));
 

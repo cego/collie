@@ -1,7 +1,7 @@
 // WARNING: each record is named by the file an older build kept it in: the import reads and the rollback writes those names.
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Clock, Context, Effect, Layer, Option } from "effect";
+import { Clock, Context, Effect, Layer, Option, Stream } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { StoreWrites } from "./store-writes";
@@ -10,6 +10,7 @@ import { touchCardsOf } from "./archive";
 export const RUN_RECORDS_MIGRATION_ID = 25;
 export const RUN_RECORDS_MIGRATION = `${RUN_RECORDS_MIGRATION_ID}_run_records`;
 export const MERGE_REQUEST = "merge-request";
+const RUN_MOVED = "collie/run-moved";
 
 export const AREAS = ["runs", "evidence"] as const;
 
@@ -147,6 +148,8 @@ export interface RunRecordsApi {
     key?: string,
     moves?: string,
   ) => Effect.Effect<void>;
+  readonly untilControl: (run: string, controls: ReadonlyArray<string>) => Effect.Effect<void>;
+  readonly runTold: (run: string) => Stream.Stream<void>;
 }
 
 export interface ControlRow {
@@ -288,7 +291,10 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     const moved = (run: string) =>
       Effect.andThen(
         Effect.sync(() => told?.(run === "" ? [] : [run])),
-        reactivity.invalidate([RUN_RECORDS]),
+        Effect.andThen(
+          reactivity.invalidate([RUN_RECORDS]),
+          reactivity.invalidate({ [RUN_MOVED]: [run] }),
+        ),
       );
     const worked = (run: string, topic: string) =>
       BOOKKEEPING.has(topic)
@@ -489,8 +495,21 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           Effect.andThen(touched(moves)),
           sql.withTransaction,
           Effect.andThen(moved(moves)),
+          Effect.andThen(
+            run === moves ? Effect.void : reactivity.invalidate({ [RUN_MOVED]: [run] }),
+          ),
           Effect.orDie,
         ),
+      untilControl: (run, controls) =>
+        reactivity
+          .stream(
+            { [RUN_MOVED]: [run] },
+            sql<{ readonly n: number }>`
+              SELECT count(*) AS n FROM collie_controls WHERE run = ${run} AND control IN ${sql.in(controls)}
+            `.pipe(Effect.map(([row]) => (row?.n ?? 0) > 0)),
+          )
+          .pipe(Stream.takeUntil(Boolean), Stream.runDrain, Effect.orDie),
+      runTold: (run) => reactivity.stream({ [RUN_MOVED]: [run] }, Effect.void),
     };
     return returned;
   }),

@@ -2,7 +2,8 @@ import type * as Types from "effect/Types";
 import * as Option from "effect/Option";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Clock, Config, Duration, Effect, Schedule, Schema } from "effect";
+import { Clock, Config, Duration, Effect, Schema } from "effect";
+import { outageRounds } from "./syncers/outages";
 import type { RunView } from "./engine";
 import type { PluginEnv } from "./env";
 import { configValue, readConfig } from "./config";
@@ -134,7 +135,6 @@ export const recoverParks = <E, R>(opts: {
             : null,
         );
       });
-    yield* Effect.sleep(every);
     yield* Effect.gen(function* () {
       let failed = false;
       let checked = false;
@@ -299,7 +299,7 @@ export const recoverParks = <E, R>(opts: {
           Effect.ignore,
         ),
       ),
-      Effect.repeat(Schedule.spaced(every)),
+      outageRounds(every, true),
     );
   });
 
@@ -541,7 +541,7 @@ export const healParks = <E, R, E2, R2>(opts: {
       }
     }).pipe(
       Effect.catchCause((cause) => Effect.logWarning("heal round failed", cause)),
-      Effect.repeat(Schedule.spaced(every)),
+      outageRounds(every),
     );
     const base = Duration.toMillis(every);
     const retries = new Map<string, { next: number; delay: number }>();
@@ -587,7 +587,7 @@ export const healParks = <E, R, E2, R2>(opts: {
       }
     }).pipe(
       Effect.catchCause((cause) => Effect.logWarning("heal report round failed", cause)),
-      Effect.repeat(Schedule.spaced(every)),
+      outageRounds(every),
     );
     yield* Effect.all([judging, reporting], { concurrency: 2, discard: true });
   });
