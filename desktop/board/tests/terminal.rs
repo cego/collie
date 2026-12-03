@@ -5,16 +5,21 @@
 
 mod support;
 
+use collie_desktop_board::board::model::Scope;
+use collie_desktop_board::calls::Post;
 use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::shell::panes::{self, Heard};
 use collie_desktop_board::{App, view};
 use collie_desktop_protocol::client::RpcError;
 use collie_desktop_protocol::generated::{
     ActionFailed, ActionFailedTag, TerminalEvent, TerminalPayload,
 };
-use collie_desktop_terminal::view::Tab;
+use collie_desktop_terminal::view::{Link, Tab};
 use rune::{Env, Runtime};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
+use support::clock::FrameAt;
+use support::pane::{Queued, Typed, pane_core, typed_after, until};
 use support::{said, tap};
 
 const RUN: &str = "run-1.implement";
@@ -186,7 +191,7 @@ fn a_pane_that_cannot_connect_says_so_plainly_and_connects_again() {
     runtime.frame(0.2);
     assert!(said(
         &runtime,
-        "Couldn't connect to the pane: that Machine is not connected"
+        "Couldn't connect to the pane of run-1-imp-build-r1: that Machine is not connected"
     ));
     assert!(said(&runtime, "Pane: Not connected"));
     assert!(!keys(&runtime).iter().any(|k| k == "terminal-cursor"));
@@ -213,7 +218,7 @@ fn a_pane_that_ended_says_it_disconnected_dims_what_it_drew_and_connects_again()
     runtime.frame(1.0);
     assert!(said(
         &runtime,
-        "The pane disconnected: the connection to vm-mk dropped"
+        "The pane of run-1-imp-build-r1 disconnected: the connection to vm-mk dropped"
     ));
     assert!(said(&runtime, "Pane: Disconnected"));
     assert!(!keys(&runtime).iter().any(|k| k == "terminal-cursor"));
@@ -221,6 +226,94 @@ fn a_pane_that_ended_says_it_disconnected_dims_what_it_drew_and_connects_again()
     assert!(grid.opacity < 0.6, "{}", grid.opacity);
     let mut at = 2.0;
     tap(&mut runtime, "terminal-reconnect", &mut at);
+    assert_eq!(asked.lock().unwrap().len(), 2);
+}
+
+#[test]
+fn a_pane_that_ended_names_its_agent_and_reconnects_to_it_never_to_the_one_now_at_work() {
+    let harness = Harness::new();
+    let (app, asked) = app(&harness, "working");
+    let mut runtime = runtime(app, true);
+    go_to_pane(&mut runtime);
+    hear(&mut runtime, opened(), 0.2);
+    // The builder is gone from the board and the planner is at work again.
+    runtime.update(|app, _| {
+        app.apply(
+            serde_json::from_value(snapshot(json!([{"name": "run-1-grill-r1",
+                "role": "planner", "status": "working", "now": null, "run": "run-1"}])))
+            .unwrap(),
+        );
+        app.show_tab("terminal");
+    });
+    hear(
+        &mut runtime,
+        event(json!({"_tag": "Ended", "reason": "the agent exited"})),
+        0.3,
+    );
+    runtime.frame(1.0);
+    assert!(said(
+        &runtime,
+        "The pane of run-1-imp-build-r1 disconnected: the agent exited"
+    ));
+    let shown = keys(&runtime);
+    assert!(
+        shown.iter().any(|k| k == "agent-run-1-imp-build-r1"),
+        "the ended pane lost its tab: {shown:?}"
+    );
+    assert!(shown.iter().any(|k| k == "agent-run-1-grill-r1"));
+    let mut at = 2.0;
+    tap(&mut runtime, "terminal-reconnect", &mut at);
+    let agent = |asked: &Asked| asked.lock().unwrap().last().unwrap().agent.clone();
+    assert_eq!(agent(&asked).as_deref(), Some("run-1-imp-build-r1"));
+    tap(&mut runtime, "agent-run-1-grill-r1", &mut at);
+    assert_eq!(
+        agent(&asked).as_deref(),
+        Some("run-1-grill-r1"),
+        "only an explicit choice moves to another agent"
+    );
+}
+
+#[test]
+fn selecting_another_project_gives_the_pane_back_and_keeps_its_late_frames_out() {
+    let harness = Harness::new();
+    let (app, asked) = app(&harness, "working");
+    let mut runtime = runtime(app, true);
+    go_to_pane(&mut runtime);
+    hear(&mut runtime, opened(), 0.2);
+    let left = runtime.state.opened;
+    runtime.update(|app, tx| {
+        let mut ledger = snapshot(agents("working"));
+        ledger["message"]["projects"] = json!([{"installation": "i-vm", "id": "p-ledger",
+            "name": "Ledger", "starred": false, "archived": false, "tasks": 0, "needs": 0}]);
+        app.apply(serde_json::from_value(ledger).unwrap());
+        app.open_scope(
+            Some(Scope {
+                installation: "i-vm".into(),
+                id: "p-ledger".into(),
+            }),
+            tx,
+        );
+    });
+    runtime.frame(0.3);
+    assert!(runtime.state.terminal.is_none(), "the pane is still held");
+    assert!(
+        runtime.state.record.open.is_none(),
+        "the record of the Project left is still shown"
+    );
+    assert_eq!(runtime.state.title(), "Ledger");
+    go_to_pane(&mut runtime);
+    runtime.update(move |app, _| {
+        let late = event(json!({"_tag": "Opened", "at": {"session": null,
+            "workspace": "Front door", "tab": "plan", "pane": "wTJ:p0",
+            "agent": "run-1-grill-r1"}}));
+        app.pane_heard(left, Heard::Event(late));
+    });
+    runtime.frame(0.4);
+    assert_eq!(
+        runtime.state.record.terminal_agent.as_deref(),
+        Some("run-1-imp-build-r1"),
+        "a frame of the pane left reached the one shown"
+    );
     assert_eq!(asked.lock().unwrap().len(), 2);
 }
 
@@ -351,4 +444,146 @@ fn keys_typed_after_go_to_pane_reach_the_pane_without_a_click_but_tab_still_move
     press(&mut runtime, rune::Key::Tab);
     let focused = runtime.accessibility_json().to_string();
     assert!(focused.contains("\"focused\""), "Tab moved focus nowhere");
+}
+
+/// The board on a core whose pane keeps what it is sent, with the window's keys as `main` gives
+/// them, counting each pane asked for.
+fn live_board(harness: &Harness<App>) -> (Runtime<App>, Queued, Typed, Arc<Mutex<usize>>) {
+    let (client, typed) = pane_core();
+    let queued: Queued = Arc::default();
+    let into = queued.clone();
+    let post: Post<App> = Arc::new(move |change| into.lock().unwrap().push(change));
+    let open = panes::opener(client, post);
+    let asked: Arc<Mutex<usize>> = Arc::default();
+    let count = asked.clone();
+    let mut app = App::default();
+    app.core = Some(harness.core.clone());
+    app.apply(serde_json::from_value(snapshot(agents("working"))).unwrap());
+    app.go_to = Some(Box::new(move |payload, machine, opened| {
+        *count.lock().unwrap() += 1;
+        open(payload, machine, opened)
+    }));
+    let mut runtime = runtime(app, true);
+    runtime.on_key = Some(collie_desktop_board::shell::on_key);
+    (runtime, queued, typed, asked)
+}
+
+fn pane_live(app: &App) -> bool {
+    app.terminal
+        .as_ref()
+        .is_some_and(|t| t.link() == Link::Live)
+}
+
+fn nodes(node: &Value) -> Vec<&Value> {
+    let mut found = vec![node];
+    for child in node["children"].as_array().into_iter().flatten() {
+        found.extend(nodes(child));
+    }
+    found
+}
+
+/// The key, else the name, of the control that has focus.
+fn focused(runtime: &Runtime<App>) -> Option<String> {
+    let tree = runtime.accessibility_json();
+    nodes(&tree)
+        .into_iter()
+        .find(|n| {
+            n["states"]
+                .as_array()
+                .is_some_and(|states| states.iter().any(|s| s == "focused"))
+        })
+        .map(|n| {
+            n["key"]
+                .as_str()
+                .or(n["name"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        })
+}
+
+fn press_key(runtime: &mut Runtime<App>, key: rune::Key, at: &mut f64) {
+    runtime.key(rune::KeyEvent {
+        key,
+        mods: rune::Mods::default(),
+    });
+    runtime.frame_at(*at);
+    *at += 100.0;
+}
+
+fn type_text(runtime: &mut Runtime<App>, text: &str, at: &mut f64) {
+    for c in text.chars() {
+        press_key(runtime, rune::Key::Text(c.to_string()), at);
+    }
+}
+
+/// What stays put while the pane takes keys: the Flock chat, the page, the record's tab.
+fn surroundings(app: &App) -> (bool, collie_desktop_board::shell::Page, String) {
+    (app.nav.chat.is_open(), app.nav.page, app.record_tab())
+}
+
+/// Types `a b` on the shown pane and holds that it reached the pane, and only the pane.
+fn space_reaches_the_pane(
+    runtime: &mut Runtime<App>,
+    typed: &Typed,
+    asked: &Arc<Mutex<usize>>,
+    at: &mut f64,
+) {
+    assert_eq!(
+        focused(runtime),
+        None,
+        "a control kept focus after Go to pane"
+    );
+    let before = surroundings(&runtime.state);
+    type_text(runtime, "a b", at);
+    assert_eq!(typed_after(typed, 3), ["a", " ", "b"]);
+    assert_eq!(surroundings(&runtime.state), before);
+    assert!(runtime.state.board.menu.is_none(), "a card's menu opened");
+    assert_eq!(*asked.lock().unwrap(), 1, "the pane was asked for again");
+}
+
+#[test]
+fn a_space_typed_after_clicking_go_to_pane_reaches_the_pane_and_presses_nothing() {
+    let harness = Harness::new();
+    let (mut runtime, queued, typed, asked) = live_board(&harness);
+    let mut at = 10.0;
+    tap(&mut runtime, "card-t1-primary", &mut at);
+    until(&mut runtime, &queued, pane_live);
+    space_reaches_the_pane(&mut runtime, &typed, &asked, &mut at);
+
+    while focused(&runtime).as_deref() != Some("nav-settings") {
+        assert!(at < 5000.0, "Tab never reached Settings");
+        press_key(&mut runtime, rune::Key::Tab, &mut at);
+    }
+    press_key(&mut runtime, rune::Key::Text(" ".into()), &mut at);
+    assert_eq!(
+        runtime.state.nav.page,
+        collie_desktop_board::shell::Page::Settings,
+        "Space did not press the button Tab moved to"
+    );
+    // The pane's own key, sent after the Space, marks when everything before it has arrived.
+    let tab = runtime.state.terminal.as_mut().unwrap();
+    tab.key(&rune::KeyEvent {
+        key: rune::Key::Text("z".into()),
+        mods: rune::Mods::default(),
+    });
+    assert_eq!(typed_after(&typed, 4), ["a", " ", "b", "z"]);
+}
+
+/// Regression cover only: the menu hands focus back to its trigger, which leaves with the board,
+/// so this passed before the fix too.
+#[test]
+fn a_space_typed_after_go_to_pane_from_a_cards_menu_reaches_the_pane() {
+    let harness = Harness::new();
+    let (mut runtime, queued, typed, asked) = live_board(&harness);
+    let mut at = 10.0;
+    tap(&mut runtime, "card-t1-menu", &mut at);
+    let tree = runtime.accessibility_json();
+    let item = nodes(&tree)
+        .into_iter()
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Go to pane")
+        .and_then(|n| n["key"].as_str().map(String::from))
+        .unwrap_or_else(|| panic!("no Go to pane in the menu: {tree:#}"));
+    tap(&mut runtime, &item, &mut at);
+    until(&mut runtime, &queued, pane_live);
+    space_reaches_the_pane(&mut runtime, &typed, &asked, &mut at);
 }

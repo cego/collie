@@ -920,32 +920,17 @@ fn card(
                     .max_lines(2)
                     .w_full()
                     .a11y_hidden();
-                // WARNING: a queued Task has no Run record, so its name opens its own view.
-                if queued {
-                    el().key(format!("{id}-name"))
-                        .w_full()
-                        .radius(4.0)
-                        .hover(c.hover)
-                        .cursor(rune::Cursor::Pointer)
-                        .focusable(true)
-                        .focus_ring(2.0, 0.0, c.border_focus)
-                        .role("button")
-                        .label(task.name.clone())
-                        .on_press(move |app: &mut App| app.open_queued(&opens))
-                        .child(name)
-                } else {
-                    el().key(format!("{id}-name"))
-                        .w_full()
-                        .radius(4.0)
-                        .hover(c.hover)
-                        .cursor(rune::Cursor::Pointer)
-                        .focusable(true)
-                        .focus_ring(2.0, 0.0, c.border_focus)
-                        .role("button")
-                        .label(task.name.clone())
-                        .on_press(move |app: &mut App| app.open_card(&opens))
-                        .child(name)
-                }
+                el().key(format!("{id}-name"))
+                    .w_full()
+                    .radius(4.0)
+                    .hover(c.hover)
+                    .cursor(rune::Cursor::Pointer)
+                    .focusable(true)
+                    .focus_ring(2.0, 0.0, c.border_focus)
+                    .role("button")
+                    .label(task.name.clone())
+                    .on_press(move |app: &mut App| app.open_card(&opens))
+                    .child(name)
             })
             .child(status.a11y_hidden()),
     );
@@ -960,9 +945,12 @@ fn card(
     } else {
         (c.surface_raised, c.border_weak)
     };
-    let latest_report = task.narratives.as_ref().and_then(|reports| reports.last());
+    let latest_report = crate::record::reports::CardReport::of(task);
+    let sentence = super::model::sentence_at(task, app.board.now());
     let narrative = crate::record::reports::concise(
-        latest_report.map_or(task.sentence.as_str(), |report| report.summary.as_str()),
+        latest_report
+            .as_ref()
+            .map_or(sentence.as_str(), |report| report.summary.as_str()),
     );
     let watched = id.to_string();
     let mut card = col()
@@ -1148,8 +1136,13 @@ fn card(
                 .w_full(),
         );
     }
-    if let Some(report) = latest_report {
-        card = card.child(crate::record::reports::report(report, k));
+    if let Some(report) = &latest_report {
+        card = card.child(crate::record::reports::report(
+            report,
+            p.installation,
+            &task.id,
+            k,
+        ));
     }
     if !recovery.history.is_empty() {
         let count = task.recovery.as_ref().map_or(0, Vec::len);
@@ -1164,19 +1157,18 @@ fn card(
         );
     }
     if (latest_report.is_some() || !recovery.history.is_empty())
-        && latest_report.is_none_or(|report| {
+        && latest_report.as_ref().is_none_or(|report| {
             report.state != collie_desktop_protocol::generated::NarrativeState::Ready
         })
     {
-        let retry_installation = latest_report
-            .and_then(|report| report.origin.as_ref())
-            .map_or_else(
-                || p.installation.to_string(),
-                |origin| origin.installation.clone(),
-            );
-        let retry_run = latest_report
-            .and_then(|report| report.origin.as_ref())
-            .map_or_else(|| task.run.clone(), |origin| origin.run.clone());
+        let retries = latest_report
+            .as_ref()
+            .and_then(|report| report.retries.clone());
+        let retry_installation = retries.as_ref().map_or_else(
+            || p.installation.to_string(),
+            |(installation, _)| installation.clone(),
+        );
+        let retry_run = retries.map_or_else(|| task.run.clone(), |(_, run)| run);
         let installation = retry_installation.clone();
         let run = retry_run.clone();
         card = card.child(
@@ -1273,7 +1265,7 @@ fn card(
     let foot: Vec<String> = [
         queued.then(|| "0 Runs".to_string()),
         (!p.place.is_empty()).then(|| p.place.clone()),
-        Some(task.age.clone()),
+        Some(super::model::age_at(task, app.board.now())),
         // A card the host served from its last projection says when it was derived.
         p.as_of
             .or(task.as_of.filter(|_| task.confirmed == Some(false)))
@@ -1310,7 +1302,13 @@ fn card(
         }
         footer = footer.child(
             button
-                .on_press(move |app: &mut App| app.do_action(&key, &action))
+                .on_press_tx(move |app: &mut App, tx| {
+                    app.do_action(&key, &action);
+                    // WARNING: this button leaves with the board, and Rune would hand its focus to the chat.
+                    if action == CardAction::GoToTab {
+                        tx.blur();
+                    }
+                })
                 .build(k)
                 .key(format!("{id}-primary")),
         );
@@ -1346,10 +1344,7 @@ fn card(
         })
         .focusable(true)
         .on_key(move |app: &mut App, pressed: &rune::KeyEvent, _| {
-            if pressed.key == Key::Enter
-                && app
-                    .placed_by(&enter)
-                    .is_some_and(|p| p.as_of.is_none() && p.task.queued != Some(true))
+            if pressed.key == Key::Enter && app.placed_by(&enter).is_some_and(|p| p.as_of.is_none())
             {
                 app.open_card(&enter);
                 return true;

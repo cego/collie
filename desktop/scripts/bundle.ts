@@ -362,7 +362,14 @@ export const packageInstaller = (out: string, os: Os, arch: string) =>
         "-format",
         "UDZO",
         `${out}/artifacts/${os}-${arch}-collie-desktop.dmg`,
-      ]);
+      ]).pipe(
+        // WARNING: macOS runners' disk images are briefly busy; hdiutil then fails a create it would finish later.
+        Effect.retry({
+          times: 4,
+          schedule: Schedule.exponential("1 second"),
+          while: (error) => Str.includes("Resource busy")(error.message),
+        }),
+      );
     } else {
       yield* fs.copyFile(`${ROOT}desktop/scripts/install-linux.sh`, `${build}/installer`);
       yield* fs.chmod(`${build}/installer`, 0o755);

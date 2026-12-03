@@ -44,9 +44,11 @@ into the ticket that needs it, for that ticket's build to land. The end menu is 
 asked at its end either. A plan whose tickets cannot be built then fails with why, rather
 than asking again.
 
-**What happens:** a planner reads the goal and repository, asks only when a missing
-decision changes the work, then writes `SPEC.md` and one ticket per slice into the run's
-`plan/` directory. A design artifact the work follows is copied into `plan/design/`, and the
+**What happens:** a planner reads the goal and the repository and decides rather than asks:
+it records each assumption under `decided` and as a decision on the Task, names the work's
+slug and outcome, which **Implement now** starts `implement` under, then writes `SPEC.md`
+and one ticket per slice into the run's `plan/` directory. It asks only for a decision that
+is yours alone. A design artifact the work follows is copied into `plan/design/`, and the
 spec and tickets name that copy before its URL, so the build reads the copy. There is no
 mandatory interview, summary approval, or manual skill handoff. Plans never enter the repository
 ([ADR-0002](adr/0002-plan-artefacts-live-in-the-run-directory.md)).
@@ -54,11 +56,9 @@ mandatory interview, summary approval, or manual skill handoff. Plans never ente
 A criterion is one the ticket's absence would make false, never a text search. Before a
 criterion names a command, the planner runs it on the default branch's head: one that passes
 there is labelled a guard, and one that fails there becomes "the branch adds no failure over
-the base", naming the failures already present. The second opinion raises a criterion true
-by construction, a guard not labelled as one, and one whose only proof is a text search. A
-criterion for text a ticket adds, such as a doc, is a reviewer's confirmation that it
-describes the behaviour as built, because its presence is true as soon as it is written; the
-second opinion raises one that only says the text is there
+the base", naming the failures already present. A criterion for text a ticket adds, such as
+a doc, is a reviewer's confirmation that it describes the behaviour as built, because its
+presence is true as soon as it is written
 ([ADR-draft-a-tautology-proves-nothing](adr/draft-a-tautology-proves-nothing.md)).
 
 A criterion that something is faster, smaller or lighter is a Measurement, never a timing
@@ -66,7 +66,8 @@ script. The planner writes a benchmark plan beside the ticket, `NN-<slug>.benchm
 in `plan/issues/`, as the JSON [`collie measure --plan`](cli.md#measure) takes: the harness's
 `paths` and no `commits` yet. The ticket names it on a `**Benchmark:**` line. A benchmark
 plan `collie measure` would refuse fails the Tickets step with its reason, before any
-`implement` starts.
+`implement` starts. The Slice that builds such a ticket is told to calibrate the base and
+measure its head with `collie measure`, and the final Measurement reaches the merge request.
 
 **Ends with a menu:** and you can answer it in conversation. Telling the planner
 "proceed", "implement", "build" or "go" makes it answer the menu with
@@ -76,71 +77,44 @@ plan `collie measure` would refuse fails the Tickets step with its reason, befor
   child of this run: stopping the plan reaches the build, and the build is its own Run with
   its own card. A plan whose tickets name several repositories is one per repository,
   which that `implement` starts; see [Plans that span repositories](#plans-that-span-repositories).
-- **Second opinion** — one reviewer round over the plan, then the menu again; where it
-  reports findings, the planner gets a follow-up round to revise.
 - **Offload to Linear** — the planner files the tickets as Linear issues. It asks once
   which team they go to, and that answer stands for the rest of the run.
 - **Refine** — another planner round, as often as you like.
 - **Finish planning** — finish without starting implementation or another planning round.
 
-**Its [Flow](../CONTEXT.md)** forecasts **Grill**, **Spec**, **Tickets** and **End menu**,
-the menu a run per round. Unbuildable, Second opinion and its Revise, Offload to Linear and
-Refine are drawn off the path, each after the Step before it. Started with `then=implement`,
-it forecasts Grill, Spec and Tickets alone: End menu is never asked, so it is not drawn. The
-implement or architecture Run it starts is a row of its own.
-
-**On the Slice path** (the `slice_path` setting, recorded on the Run as the feature
-`slices`) there is no Grill and no Second opinion. The Spec step reads the goal and the
-repository and decides rather than asks: it records each assumption under `decided` and as a
-decision on the Task, and names the work's slug and outcome, which **Implement now** starts
-`implement` under. Its Flow forecasts Spec, Tickets and End menu
-([ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md)).
+**Its [Flow](../CONTEXT.md)** forecasts **Spec**, **Tickets** and **End menu**, the menu a
+run per round. Unbuildable, Offload to Linear and Refine are drawn off the path, each after
+the Step before it. Started with `then=implement`, it forecasts Spec and Tickets alone: End
+menu is never asked, so it is not drawn. The implement or architecture Run it starts is a
+row of its own. There is no Grill and no Second opinion
+([ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md) D1).
 
 Module: [`workflows/plan.workflow.ts`](../workflows/plan.workflow.ts), with its prompts in
 [`workflows/plan.md`](../workflows/plan.md).
 
 ## `implement`
 
-**For:** building a change end to end on a branch, reviewing it, fixing what the review
-found, and opening the merge request.
+**For:** building a change end to end on a branch, a Slice at a time, each checked and
+reviewed, and ending at a merge request with a green pipeline
+([ADR-draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed](adr/draft-an-implement-slice-is-built-by-its-own-agent-and-handed-back-never-failed.md)).
 
 **Inputs:** `plan`, a work source, and `repo` and `then`, optional. It does not need a plan run: inference gathers the three
 newest finished `plan` runs for this repo and a Linear issue id in the branch name. One
 candidate is taken as the answer; none or several bring up a menu of them plus **Type it…**,
 which accepts a Linear id or URL, a path to a plan directory, or a plain description of the
-work. What was resolved is recorded with its kind, and the build prompt reads both
+work. What was resolved is recorded with its kind, and the prompts read both
 `{{inputs.plan}}` and `{{inputs.plan_kind}}` (`plan-dir`, `linear`, `review`, `followup` or
-`text`). It carries only that kind's instructions, its `## source.<kind>` section of
-[`implement.md`](../workflows/implement.md), and only the outcome's, its
-`## outcome.<kind>` section; a Run with no outcome kind is told only its checks have to pass.
-`review` is what a run chained from a review carries: the findings are the tickets. For
-`linear` and `text` the implementer writes the spec and a task list into the run's `plan/`
-before it builds, so every run leaves the same audit trail.
+`text`). `review` is what a run chained from a review carries: the findings are the tickets.
 
-Under the shared setting `inline_plan: on` (default `off`), a Run whose source is anything
-but a plan directory starts with a **Plan** step of its own. The implementer, on the `build`
-agent, writes `SPEC.md` and one ticket per piece into the Run's `plan/`, following a
-planning version of its source's section, and builds nothing. The plan is then read like a plan Run's:
-
-- A plan the plan reading refuses goes back to that step once with the reason, and the Run
-  halts if it is refused again. So does a plan with no ticket, one whose tickets name another
-  repository, or one with a criterion in `SPEC.md`, or a checkbox in a text source, that no
-  ticket carries word for word. The same goes for a review source's finding that is still
-  open and named in no ticket.
-- Each ticket's `**Checks:**` line names the Run's checks, or the names its builder records
-  through `collie verify --name`, or `None`: the gate looks for a pass under each name.
-- One ticket is built in one pass on the same agent.
-- Several tickets are built one at a time, in their `Blocked by` order, as a plan's are, and
-  the merge request names each.
-
-The value is fixed on the Run when it starts. A Run started with it `off`, or before the
-setting existed, builds in one pass as before. A restarted Run builds from the plan it
-recorded and does not plan again.
-
-Under the shared setting `agent_sessions: ticket` (default `run`), each ticket after the
-first is built by an agent of its own, and the merge request by `deliver`; `round` also
-gives each review-fix round a fresh fixer. See
-[Which agent does a Run's work](using.md#which-agent-does-a-runs-work).
+A source that is not a plan directory starts with a **Plan** step. The implementer, on the
+`build` agent, writes `SPEC.md` and one ticket per piece into the Run's `plan/`, following
+its kind's `## plan.<kind>` section of [`implement.md`](../workflows/implement.md), and builds
+nothing. The plan is then read like a plan Run's: a plan the reading refuses, one with no
+ticket, one whose tickets name another repository, one with a criterion in `SPEC.md` or a
+checkbox in a text source that no ticket carries word for word, or a review source's open
+finding named in no ticket, goes back to that step with the reason, under the same
+no-progress rule as a Slice. The same agent then builds Slice 1. A restarted Run builds from
+the plan it recorded and does not plan again.
 
 `repo` is one repository's share of a plan that spans several, as the tickets' `Repo:`
 line names it, and `change` is one Change of that share, as their `Change:` line names it:
@@ -163,30 +137,10 @@ a new `<your GitLab login>/<task>` from `--input task=`, else, given another Run
 plan directory, the branch that Run's Task is on until its merge request lands, else a new
 one from the plan directory's own name, or the work itself. Nobody is asked for one ([the full order](cli.md#start-a-run)).
 
-**Follow-ups:** **Keep going on this** names its entry: **Checks**, **Review**, or **Build**.
-It carries the original work source and recovers the finished Run's branch. A completed
-clean review must settle the same requirements, outcome, pushed head, fingerprint, and
-diff target before Checks can be the entry. That review can belong to another Run of the
-same Task. A green pipeline alone doesn't qualify. Older Runs without those associations
-need review again. A review of only completed tickets cannot settle the whole plan.
-External issue bodies also need a fresh review while the host cannot
-snapshot their current requirements.
-
-Where the branch already carries implementation, the follow-up starts at Review and uses
-the same bounded fix-and-review rally. Reviewers see commits since the previous review,
-the original requirements, and any additional work you requested. A missing requirement
-goes to the builder as a finding. With no established implementation, it starts at Build.
-The host reads the facts again when you take the offer. A clean checkout behind the
-pushed branch fast-forwards; divergent history or unpublished work refuses that checkout
-change. Changed requirements, head, outcome, or target require review again. Checks still
-prove the current revision, and delivery updates the branch's existing merge request.
-Repeated recoveries retain verification records from the full chain of established
-recoveries, including the original bug reproduction. Each record keeps its Run and
-revision; a passing check still has to match the current tree.
-When an intermediate recovery has no build or ticket Output, the follow-up uses the
-nearest ancestor's original build claims along that chain. A recovery that already
-recorded missing claims can read its ancestry on replay without changing that record.
-The parent keeps its terminal status and finishing revision
+**Follow-ups:** **Keep going on this** carries the original work source and the
+finished Run's directory. It builds one Slice, `recovery`, on a fresh agent, told where the
+Run it follows left its findings and plan; the Slice is checked, reviewed and delivered as
+any other. The parent keeps its terminal status and finishing revision
 ([ADR-draft-a-finished-delivery-names-the-way-back-to-work](adr/draft-a-finished-delivery-names-the-way-back-to-work.md)).
 
 The merge request step calls [`collie run publish`](cli.md#publish-a-runs-merge-request).
@@ -196,48 +150,35 @@ Descriptions name repository commands and results; open questions omit internal 
 The Run's record retains the ticket names and assumptions.
 Tune-up uses the same publishing command after its measurements and checks finish.
 
-**What happens:** one implementer agent builds, a commit per ticket. It reviews what it
-built with the same pass `review` runs — one complete review — and loops on the findings for
-at most four review and fix rounds. Every commit is pushed, so the reviewers read the change
-rather than the state before it. Before any reviewer sees a ticket, each of its acceptance
-criteria needs an answer, and one left unanswered or not met goes back to the builder. The
-criteria are read from the ticket again before each hand-back, so a ticket the planner
-amended is judged as it reads now. A ticket goes back twice at most, and the Run then asks
-rather than fails: the question names the ticket and the criteria still unmet, so the
-ticket can be amended. A hand-back that leaves the tree as it found it and reports a
-blocking finding is handed back once more without asking, with two tries fresh, as **Hand
-back** was answered 18 of 19 times, and the log says Collie did it. The next time that
-ticket does so it asks, since another could not move that blocker, and that question
-names the blockers too. **Hand back** reads the ticket again, goes on with no builder turn if
-nothing is unmet any more, and otherwise hands it back with two tries fresh. **Stop** parks
-the Run with that reason, before any review. A resume asks the builder again under a new
-operation and reads its new Output. An unattended Run waits on either question. A ticket's `## After merge` outcomes are not criteria:
-the merge request names them under **Open questions**. A criterion only CI, a merge
-or a deploy can show may be answered `after merge: <reason>`: it does not end the Run, the
-reviewer blocks one the Run could have shown, and the merge request names the
-criterion and the reason under the same heading
-([ADR-draft-a-criterion-is-what-the-run-can-show-before-its-merge-request](adr/draft-a-criterion-is-what-the-run-can-show-before-its-merge-request.md)).
-The builder records each new test failing before the code that makes it pass, never offers a
-text search as a verification, and does not count as met a criterion only a
-[Tautology](../CONTEXT.md) shows.
-A ticket with a `**Benchmark:**` line is proved by the host's Measurement. Its build step
-tells the builder to commit the harness and add its commits to the plan, run
-[`collie measure`](cli.md#measure) with `--pass calibration` and then `--pass final` on the
-finished tree, and read the verdict per metric. It forbids timing an A/B comparison by hand
-and taking a lock of its own. The merge request names the `final` Measurement's id and each
-metric's verdict. Every other planned ticket's step is unchanged.
-A builder that writes its own tickets, from text, a Linear issue, a follow-up or a review,
-proves a speed-up criterion the same way: it is told to write the benchmark plan beside its
-ticket, `plan/issues/NN-<slug>.benchmark.json` in the Run's directory, and to take it with
-the same steps.
-The merge request is opened or updated last, and not at
-all only where there is no GitLab to open one on. Missing evidence does not keep it
-closed: an opened merge request is not a gate that passed, and what is unproved is
-written into it (see **Ends:**).
+**What happens:** a plan is built a Slice, one ticket, at a time, in the order its `Blocked by` lines and prerequisites allow, each after
+the default branch is merged in; a conflict goes into the Slice's prompt. Slice 1 is built on
+`build`, and each later Slice on an agent of its own, `build-<ticket>`, which takes over
+from its Quiet predecessor and reads only the trimmed Hand-over: the ticket, one line per
+accepted Slice, the Checks, the branch and head, and the Task notes. A Slice's agent fixes
+whatever it meets, including a Check that already failed before the branch. After each
+round Collie checks that the head is pushed and runs every Check not left to CI on it, with
+no rerun and no baseline. Whatever failed, or a Run that names no Check, goes back to the
+same agent as the next round; an Output that does not decode goes back with its problem.
+Once the Checks pass, one fresh reviewer, `<ticket>.r<round>.review-<seat>`, reviews what the
+Slice changed since it started; no reviewer runs while a Check fails. Its blocking findings
+go back to the Slice's agent as the next round. A finding the agent disputes asks you:
+**Reviewer stands** hands it back, **Builder stands** drops it for the rest of the Run, and **Hold**
+parks the Run until a resume asks again. The Slice is accepted when its Checks pass at its
+pushed head and the review is clean. The Run parks `no-progress` when the same
+failure comes back with nothing it points at changed, after 3 rounds that each bring back a
+failure from the round before, or after 6 rounds; a resume, or a finding dropped by
+**Builder stands**, gives the Slice a fresh budget. Once every Slice is accepted, the agent
+`deliver` takes over from the last builder with the trimmed Hand-over and opens the merge
+request (D4). Collie then waits for the pipeline at the pushed head, reading the merge
+request every 30 s for up to 2 hours. Forge errors are retried for up to an hour. A missing
+merge request URL, a blocking finding such as a refused wording, an unpushed head or a red
+pipeline goes back to `deliver` as the next round, `mr.round-<n>`, under the same
+no-progress rule. Once the pipeline is green the Run goes on as `then` says: `finish` ends
+at the merge request.
 
 **Outcome.** `--input outcome=bug|refactor|investigation|docs|migration|feature` says what
 kind of result this run has to prove, and so what evidence closes it — see
-[Outcomes](cli.md#outcomes). `plan` settles it during the interview and forwards it, so a
+[Outcomes](cli.md#outcomes). `plan` settles it while it writes the spec and forwards it, so a
 chained build is never asked again. Left empty, a run is held to its checks and nothing
 more: unclassified work is not a feature by default, and asking
 documentation for a feature's evidence would ask for tickets that do not exist.
@@ -285,6 +226,34 @@ is offered. **Release** and **Merge** both start a [`release`](#release) Run, wi
 and deploys on the human's go, and Merge only merges. A ready card's primary is
 **Release**.
 
+A Run started before this release on the implement path it removed and already at **What
+next** asks it again, and one started with `then` `release` whose Release child had started
+waits on that child; one that had not started building is built in Slices. Any other fails
+when it replays, saying so; **Keep going on this** builds on what it left.
+
+The gate, CI fix rounds and Flakes that [`tune-up`](#tune-up) delivers through are
+described under [Delivery](#delivery).
+
+**Its [Flow](../CONTEXT.md)** forecasts **Build**, a run per Slice, then **Checks**, **Merge
+request** and **What next**. A source that is planned first draws **Plan** before Build. With `then`
+set to `finish` or `release`, and once its merge request reads that it merges itself,
+**What next** is never asked, so the Run forecasts without it. A plan that spans
+repositories forecasts again once it is read, to **Change runs** alone, a run per Change.
+**What next** has a run per question, and each Stage Run and the release Run it starts is a
+row of its own.
+
+Its implementer, once Exhausted or past its `upTo`, is followed by codex `gpt-6.2-sol`
+before your own `fallbacks`.
+
+Module: [`workflows/implement.workflow.ts`](../workflows/implement.workflow.ts), with the Slice
+path in [`workflows/slicing.ts`](../workflows/slicing.ts) and its content in
+[`workflows/implement.md`](../workflows/implement.md).
+
+## Delivery
+
+The gate and the merge request step [`tune-up`](#tune-up) delivers through, from
+[`workflows/delivering.ts`](../workflows/delivering.ts).
+
 A Run whose gate passed with nothing to land completes without a merge request: its branch
 has no commits over where it leaves the default branch, the same base the gate's baseline
 runs at, and nothing uncommitted, as when a ticket is proved met by work already merged. The
@@ -293,14 +262,8 @@ log records, `nothing to land: no commits over <base>, where this branch leaves 
 branch>, and nothing uncommitted`, and its card offers no follow-up. A branch with commits
 that cannot be pushed parks for repair, as below.
 
-It parks its Step with the reason and what to correct when its spec cannot be read,
-the builder stops, a ticket's blocking findings remain unresolved, or the final rally halts,
-including a disputed blocker. `run resume` or `retry-noted` continues on the same worktree,
-branch and agents. A missing spec is read again; a stopped build gets a new operation.
-A stopped rally gets one more fix-and-review round. Unresolved disputes stay on its card
-at their original blocking severity while it is parked. If it still cannot converge, it parks
-again with the new reason. No retry is automatic. A delivery the
-Merge request step's agent left undone — the branch not pushed, no merge request URL, or a
+A delivery the Merge request
+step's agent left undone — the branch not pushed, no merge request URL, or a
 blocking finding — does not fail it: the Run parks at Merge request with the reason, and a
 resume asks that agent again, told of the merge request already open. Its `minor` findings
 never stop the step: each is recorded in the Run's record as `unsettled: <title>`, and all of
@@ -313,7 +276,7 @@ A test the branch adds or changes is never a Flake: one that fails, then passes 
 is still the Run's own and goes to the fixes, its finding saying it passed alone, and it is
 not run at the base. A failed check whose output names no tests is re-run whole once instead, since a check
 that fails and then passes is a flake. The gate then hands
-what a check could still prove to the implementer for up to four fixes; a reviewer's
+what a check could still prove to the builder for up to four fixes; a reviewer's
 judgement or an Output's claim is not handed over, since no fix moves it. Before any fix, each
 test still failing after its rerun is run alone once where the branch leaves the default
 branch. The merge request names each test that fails there too, with that revision, as
@@ -396,47 +359,8 @@ the commit. The CI fix loop is kept apart from the gate's: what fails, how it is
 again and the steps a replay depends on all differ, and only the round limit and the
 dispute rule are shared.
 
-**Its [Flow](../CONTEXT.md)** forecasts **Build**, a run per ticket, then **Review**, a run
-per review-and-fix round, **Checks**, the gate with its fix rounds, **Merge request** and
-**What next**. With `then` set to `finish` or `release`, and once its merge request reads
-that it merges itself, **What next** is never asked, so the Run forecasts without it. A CI fix
-round is drawn off the path. A plan that spans repositories forecasts
-again once it is read, to **Change runs** alone, a run per Change. **What next** has a run
-per question, and each Stage Run and the release Run it starts is a row of its own. Checks still unproved after the gate's fixes park the Run with **Checks** failed,
-and a resume runs them again.
-
-Its implementer, once Exhausted or past its `upTo`, is followed by codex `gpt-6.2-sol`
-before your own `fallbacks`.
-
-**On the Slice path** (the feature `slices`) a plan directory is built a Slice, one
-ticket, at a time, in the order its `Blocked by` lines and prerequisites allow, each after
-the default branch is merged in; a conflict goes into the Slice's prompt. Slice 1 is built on
-`build`, and each later Slice on an agent of its own, `build-<ticket>`, which takes over
-from its Quiet predecessor and reads only the trimmed Hand-over: the ticket, one line per
-accepted Slice, the Checks, the branch and head, and the Task notes. A Slice's agent fixes
-whatever it meets, including a Check that already failed before the branch. After each
-round Collie checks that the head is pushed and runs every Check not left to CI on it, with
-no rerun and no baseline. Whatever failed, or a Run that names no Check, goes back to the
-same agent as the next round; an Output that does not decode goes back with its problem.
-Once the Checks pass, one fresh reviewer, `<ticket>.r<round>.review-<seat>`, reviews what the
-Slice changed since it started; no reviewer runs while a Check fails. Its blocking findings
-go back to the Slice's agent as the next round. A finding the agent disputes asks you:
-**Reviewer stands** hands it back, **Builder stands** drops it for the Slice, and **Hold**
-parks the Run until a resume asks again. The Slice is accepted when its Checks pass at its
-pushed head and the review is clean. The Run parks `no-progress` when the same
-failure comes back with nothing it points at changed, after 3 rounds that each bring back a
-failure from the round before, or after 6 rounds; a resume or a ruling gives the Slice a
-fresh budget. Once every Slice is accepted, the agent
-`deliver` takes over from the last builder with the trimmed Hand-over and opens the merge
-request (D4). Collie then waits for the pipeline at the pushed head, reading the merge
-request every 30 s for up to 2 hours. Forge errors are retried for up to an hour. A missing
-merge request URL, a blocking finding such as a refused wording, an unpushed head or a red
-pipeline goes back to `deliver` as the next round, `mr.round-<n>`, under the same
-no-progress rule. Once the pipeline is green the Run goes on as `then` says: `finish` ends
-at the merge request. Other work sources and follow-ups fail at once.
-
-Module: [`workflows/implement.workflow.ts`](../workflows/implement.workflow.ts), with its
-content in [`workflows/implement.md`](../workflows/implement.md).
+Checks still unproved after the gate's fixes park the Run with **Checks** failed, and a
+resume runs them again.
 
 ## Plans that span repositories
 
@@ -1487,9 +1411,9 @@ with no Discover or Harness Output fails the Run, naming the files it looked for
    (behaviour, APIs, accessibility, reliability, security, data integrity, no weakened test
    or disabled validation) and `measurement_valid` (realistic fixtures, no hidden caching
    tradeoff, the harness apart from the product, no secret or personal data in what is
-   published). The tuner fixes what blocks in the same bounded rally as `implement`'s, and
+   published). The tuner fixes what blocks in a bounded rally of review-and-fix rounds, and
    each review round starts with a new `final` Measurement of the tree it reads.
-9. **Checks** and **Merge request**, through the delivery `implement` uses: Collie runs the
+9. **Checks** and **Merge request**, through the [Delivery](#delivery): Collie runs the
    Run's checks on the tree, the tuner fixes what they lack, opens the merge request and
    fixes what a check left to CI fails on its head. A gate or CI fix that moves the tree is
    measured and reviewed again before the outcome is read. The merge request's description

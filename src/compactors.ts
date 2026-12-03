@@ -130,6 +130,7 @@ const EventSchema = Schema.Struct({
     "submit",
     "out",
     "stopped",
+    "settled",
   ]),
   tokens: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
   request: Schema.optionalKey(Schema.String),
@@ -212,7 +213,12 @@ function protectedLines(lines: ReadonlyArray<string>) {
         continue;
       }
       bound = true;
-    } else if (kind === "usage" || kind === "submit" || lifecycle === KEEP_LIFECYCLE) {
+    } else if (
+      kind === "usage" ||
+      kind === "submit" ||
+      kind === "settled" ||
+      lifecycle === KEEP_LIFECYCLE
+    ) {
       continue;
     } else {
       lifecycle += 1;
@@ -435,7 +441,13 @@ export default function (pi) {
       if (kind === "session") {
         if (bound) continue;
         bound = true;
-      } else if (kind === undefined || kind === "usage" || lifecycle === KEEP_LIFECYCLE) {
+      } else if (
+        kind === undefined ||
+        kind === "usage" ||
+        kind === "submit" ||
+        kind === "settled" ||
+        lifecycle === KEEP_LIFECYCLE
+      ) {
         continue;
       } else lifecycle += 1;
       keep.add(i);
@@ -495,6 +507,11 @@ export default function (pi) {
   // How the last turn died, where it did: pi may still retry it until it settles.
   let died = null;
   pi.on("session_start", async (_event, ctx) => sample(ctx));
+  // A run's start and its settling bracket the turn, so Collie knows when no stop is coming.
+  pi.on("agent_start", async (_event, ctx) => {
+    bind(ctx);
+    write({ kind: "submit" });
+  });
   pi.on("turn_end", async (event, ctx) => {
     sample(ctx);
     // pi does not retry a spent subscription, so an error stop saying so is the end of it.
@@ -510,6 +527,7 @@ export default function (pi) {
     sample(ctx);
     if (died !== null && event?.aborted !== true)
       write({ kind: "stopped", reason: died || undefined, transcript: ctx.sessionManager.getSessionFile() ?? undefined });
+    else write({ kind: "settled" });
     died = null;
   });
 
@@ -894,6 +912,10 @@ export const recordClaudeEvent = Effect.fn("Compactors.recordClaudeEvent")(funct
     }
     return "";
   }
+  if (event === "Stop") {
+    yield* writeEvent(dir, { session, kind: "settled" });
+    return "";
+  }
   if (event === "PreCompact" || event === "PostCompact") {
     const request =
       event === "PreCompact" && payload.trigger === "manual"
@@ -958,6 +980,8 @@ export function claudeSettings(dir: string, stopFailure: boolean) {
         PreCompact: [hook],
         PostCompact: [hook],
         UserPromptSubmit: [submitted],
+        // WARNING: Stop or StopFailure ends every turn, so a stop still to come is told from none.
+        Stop: [submitted],
         PreToolUse: [{ matcher: "AskUserQuestion", hooks: [{ type: "command", command: helper }] }],
         ...(stopFailure && { StopFailure: [failed] }),
       },
@@ -1031,6 +1055,24 @@ export const ranOutSince = Effect.fn("Compactors.ranOutSince")(function* (
   return out === undefined
     ? null
     : { why: out.reason ?? "its usage ran out", transcript: out.transcript ?? null };
+});
+
+// WARNING: Codex and OpenCode log no stop, so there is nothing to wait for.
+const LOGS_TURNS: ReadonlySet<string> = new Set(["claude", "pi"]);
+
+// WARNING: ordered, not timed: the harness stamps its own clock, and a trimmed start reads as not settled.
+export const turnSettled = Effect.fn("Compactors.turnSettled")(function* (
+  dir: string,
+  harness: string,
+) {
+  if (!LOGS_TURNS.has(harness)) {
+    return true;
+  }
+  const last = Arr.findLast(
+    yield* readEvents(dir).pipe(Effect.orElseSucceed(() => [])),
+    (event) => event.kind === "submit" || event.kind === "settled" || event.kind === "stopped",
+  );
+  return Option.exists(last, (event) => event.kind !== "submit");
 });
 
 export const stoppedSince = Effect.fn("Compactors.stoppedSince")(function* (

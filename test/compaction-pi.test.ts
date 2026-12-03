@@ -10,6 +10,7 @@ import {
   COMPACTION_PORTS,
   ranOutSince,
   stoppedSince,
+  turnSettled,
   VERIFIED_VERSIONS,
 } from "../src/compactors";
 
@@ -414,6 +415,7 @@ const loadedPi = Effect.gen(function* () {
   };
   handlers.get("session_start")!({}, piCtx);
   return {
+    start: () => handlers.get("agent_start")!({}, piCtx),
     turn: (message: PiEvent["message"]) => handlers.get("turn_end")!({ message }, piCtx),
     settle: (aborted: boolean) => handlers.get("agent_settled")!({ aborted }, piCtx),
   };
@@ -431,6 +433,23 @@ test("an error turn pi settles on is its harness stopping, with pi's message and
         at: expect.any(Number),
         transcript: PI_SESSION,
       });
+    }),
+  ));
+
+test("a run pi started is settled only once pi settles it, on a stop or without one", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const driven = yield* loadedPi;
+      driven.start();
+      expect(yield* turnSettled(dir, "pi")).toBe(false);
+      driven.turn({ stopReason: "stop" });
+      driven.settle(false);
+      expect(yield* turnSettled(dir, "pi")).toBe(true);
+      driven.start();
+      driven.turn({ stopReason: "error", errorMessage: EXPIRED });
+      expect(yield* turnSettled(dir, "pi")).toBe(false);
+      driven.settle(false);
+      expect(yield* turnSettled(dir, "pi")).toBe(true);
     }),
   ));
 

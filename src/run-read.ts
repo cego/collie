@@ -144,6 +144,7 @@ export const readArtefactLines = (
     runId,
     (client, runId) =>
       withArtefacts(
+        client.capabilities(),
         client.board(),
         wholeText((offset) => client.artefactRead({ runId, id, revision, offset })),
       ),

@@ -13,6 +13,8 @@ pub mod questionnaire;
 pub mod view;
 
 use collie_desktop_protocol::generated::{About, LostState};
+pub use dialogs::dialog;
+pub(crate) use dialogs::form as question_form;
 pub use model::{Flock, Placed, Shown};
 pub use view::{view, view_in};
 
@@ -22,7 +24,8 @@ use answers::{Answering, Sitting, answer_key, open_questions};
 use cards::CardAction;
 use clicks::{BoardState, Gesture, Landed};
 use collie_desktop_protocol::generated::{
-    CredentialsSuccess, FlockItem, OffersSuccessItem, Proposal, Question, WorkflowsSuccessItem,
+    CardDetailSuccess, CardDetailSuccessCheck, CredentialsSuccess, FlockItem, OffersSuccessItem,
+    Proposal, Question, WorkflowsSuccessItem,
 };
 use questionnaire::{Does, Event, Questionnaire};
 use rune::TextEdit;
@@ -139,9 +142,14 @@ pub enum Dialog {
         title: String,
         sitting: Sitting,
     },
-    /// A card's running check: what it is doing and its last lines, read off the live card.
+    /// A card's running check: what it is doing and its last lines, read off the live card,
+    /// or from its detail when the card is a face.
     Check {
         card: String,
+        detail: Option<CardDetailSuccessCheck>,
+        /// The read its detail is awaited from, and the card's check that read was for.
+        read: u64,
+        read_for: Option<collie_desktop_protocol::generated::Check>,
     },
     NewProject {
         edit: TextEdit,
@@ -193,6 +201,8 @@ pub struct Board {
     sends: u64,
     /// Each read of a queued Task's Workflows, so a late one lands only where it was asked for.
     lookups: u64,
+    /// Each read of a card's Check detail, so a late one lands only in the dialog that asked.
+    check_reads: u64,
     pub dialog: Option<Dialog>,
     /// The card whose actions menu is open, by key.
     pub menu: Option<String>,
@@ -225,6 +235,8 @@ pub struct Board {
     /// Subscriptions the core cut off in a row since the last value.
     renewals: u32,
     credentials_stop: Option<Stop>,
+    /// The five seconds the cards' ages were last drawn in.
+    ages_drawn: u64,
 }
 
 fn subscribe_flock(core: &crate::calls::Core<App>, attempt: u64) -> Stop {
@@ -267,6 +279,14 @@ pub fn new_request() -> String {
 impl Board {
     pub fn now(&self) -> f64 {
         self.clock.unwrap_or_else(collie_desktop_protocol::epoch_ms)
+    }
+
+    /// A card says its ages as times, so the board is drawn again as they move.
+    pub fn ages_moved(&mut self, now: f64) -> bool {
+        let drawn = (now / 5000.0) as u64;
+        let moved = drawn != self.ages_drawn;
+        self.ages_drawn = drawn;
+        moved
     }
 }
 
@@ -322,6 +342,27 @@ pub fn renewal_due(expires: Option<&str>, now: f64) -> bool {
 }
 
 /// An offer's key: its id, or `run:id` where another Run makes it.
+/// What tells one run of a Check from another; its sentence and timing move within one.
+fn invocation(
+    check: &collie_desktop_protocol::generated::Check,
+) -> (
+    &str,
+    &collie_desktop_protocol::generated::Pass,
+    Option<f64>,
+    &str,
+    Option<&str>,
+    Option<&str>,
+) {
+    (
+        &check.name,
+        &check.pass,
+        check.round,
+        &check.revision,
+        check.base.as_deref(),
+        check.job.as_deref(),
+    )
+}
+
 pub fn offer_key(offer: &OffersSuccessItem) -> String {
     match &offer.run {
         Some(run) => format!("{run}:{}", offer.id),
@@ -352,11 +393,24 @@ impl App {
         }
         self.board.told = notices;
         self.settle_dialog();
-        // A record closes when its card leaves the Flock.
+        self.settle_check();
+        // A record closes when its card leaves the Flock, except a Task's whose Machine is still
+        // listed: an archived Task's host still holds its records.
         if let (Some(_), Some(key)) = (&self.open_run, self.board.opened.clone())
             && self.placed_by(&key).is_none()
         {
-            self.gesture(Gesture::Close);
+            let kept = self.record.open.as_ref().is_some_and(|record| {
+                record.task.is_some()
+                    && self
+                        .machines
+                        .iter()
+                        .any(|m| m.machine.installation == record.installation)
+            });
+            if kept {
+                self.board.opened = None;
+            } else {
+                self.gesture(Gesture::Close);
+            }
         }
     }
 
@@ -571,20 +625,21 @@ impl App {
                 self.back();
             }
             Some(key) => {
-                let Some((installation, run, machine)) = self.placed_by(&key).map(|p| {
+                let Some((installation, run, machine, task)) = self.placed_by(&key).map(|p| {
                     (
                         p.installation.to_string(),
                         p.task.run.clone(),
                         p.machine.clone(),
+                        p.task.id.clone(),
                     )
                 }) else {
                     return;
                 };
-                if seen {
+                if seen && !run.is_empty() {
                     self.act(&installation, json!({"_tag": "Seen", "runId": run}), None);
                 }
                 self.board.opened = Some(key);
-                self.open_placed(installation, run, machine);
+                self.open_placed(installation, run, machine, task);
             }
         }
     }
@@ -1003,14 +1058,20 @@ impl App {
             card.task.unseen == Some(true),
         );
         match action {
-            CardAction::OpenTask => self.open_queued(key),
+            CardAction::OpenTask => self.open_card(key),
             CardAction::GoToTab => {
                 if as_of.is_none() {
                     self.open_card_at_pane(key);
                 }
             }
             CardAction::CheckOutput => {
-                self.board.dialog = Some(Dialog::Check { card: key.into() });
+                self.board.dialog = Some(Dialog::Check {
+                    card: key.into(),
+                    detail: None,
+                    read: 0,
+                    read_for: None,
+                });
+                self.settle_check();
             }
             CardAction::Attach => {
                 self.attach_to(key);
@@ -1115,6 +1176,58 @@ impl App {
                 |_: &mut App, _: Result<Value, CallError>| {},
             );
         }
+    }
+
+    /// An open Check dialog on a card's face reads the card's detail again each time its check moves;
+    /// another invocation's tail is not shown meanwhile.
+    fn settle_check(&mut self) {
+        let Some(Dialog::Check { card, read_for, .. }) = &self.board.dialog else {
+            return;
+        };
+        let Some(placed) = self.placed_by(card) else {
+            return;
+        };
+        let check = placed.task.check.clone().flatten();
+        if check
+            .as_ref()
+            .is_none_or(|check| check.last_lines.is_some())
+            || *read_for == check
+        {
+            return;
+        }
+        let (installation, task) = (placed.installation.to_string(), placed.task.id.clone());
+        self.board.check_reads += 1;
+        let asked = self.board.check_reads;
+        if let Some(Dialog::Check {
+            read,
+            read_for,
+            detail,
+            ..
+        }) = &mut self.board.dialog
+        {
+            if read_for.as_ref().map(invocation) != check.as_ref().map(invocation) {
+                *detail = None;
+            }
+            *read = asked;
+            *read_for = check;
+        }
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        core.request(
+            "cardDetail",
+            json!({"installation": installation, "task": task}),
+            move |app: &mut App, got: Result<Option<CardDetailSuccess>, CallError>| match got {
+                Ok(got) => {
+                    if let Some(Dialog::Check { detail, read, .. }) = &mut app.board.dialog
+                        && *read == asked
+                    {
+                        *detail = got.and_then(|got| got.check);
+                    }
+                }
+                Err(failed) => app.notify(failed.0, false, None),
+            },
+        );
     }
 
     /// Asks the Run what it offers now: its module's decision at this moment, not the card's.
@@ -1455,7 +1568,7 @@ impl App {
                 Dialog::Words { card, .. }
                 | Dialog::Offers { card, .. }
                 | Dialog::Proposal { card, .. }
-                | Dialog::Check { card },
+                | Dialog::Check { card, .. },
             ) => card.clone(),
             _ => return,
         };
@@ -1520,6 +1633,7 @@ impl App {
 
     /// The sitting sees the board and the answers as they now stand.
     fn sitting_sees(&mut self) {
+        self.overview_sees();
         let Some(Dialog::Questions {
             card, installation, ..
         }) = &self.board.dialog

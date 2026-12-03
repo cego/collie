@@ -92,7 +92,6 @@ const sourcesOf: (
   alive: Effect.succeed([]),
   offers: () => Effect.succeed([]),
   mr: () => Effect.succeed(null),
-  plans: new Map(),
 });
 
 const KEY = { tail: true, pages: 1, refreshMr: false, parts: true } as const;
@@ -126,6 +125,35 @@ test("a Flow-only read preserves the record's Flow without waiting for its attac
         );
         expect(flow).toEqual(timedFlow(full!.detail.flow!, yield* Clock.currentTimeMillis));
       }).pipe(Effect.provideService(Clock.Clock, clock));
+    }),
+  ));
+
+test("opening a settled History Run's record keeps none of its rendered plan", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { dir, runs } = yield* stateOf(2);
+      const history = runs[1]!;
+      yield* fs.makeDirectory(`${history.dir}/plan/issues`, { recursive: true });
+      yield* fs.writeFileString(`${history.dir}/plan/SPEC.md`, "# Spec\n");
+      yield* fs.writeFileString(`${history.dir}/plan/issues/01-a.md`, "# A\n- [ ] one\n");
+      const model = yield* makeRunModel(dir, "installation");
+      const sources = sourcesOf(dir, model, runs);
+      model.hold(new Set([runs[0].id]));
+
+      const planOf = () =>
+        recordFrames(sources, { runId: history.id, ...KEY }, Stream.never).pipe(
+          Stream.filter(isDone),
+          Stream.take(1),
+          Stream.runCollect,
+          Effect.map((frames) => frames[0]?.plan),
+        );
+      const first = yield* planOf();
+      model.hold(new Set([runs[0].id, history.id]));
+      const live = yield* planOf();
+
+      expect(first?.tickets[0]?.title).toBe("A");
+      expect(live).not.toBe(first);
     }),
   ));
 

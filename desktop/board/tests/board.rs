@@ -995,6 +995,100 @@ fn two_questions_are_answered_in_one_sitting_moving_on_to_the_next() {
     assert!(node(&runtime, "question-text").is_none());
 }
 
+/// One Task whose implement and review Runs both ask `approve`, each through its own agent.
+fn same_question_of_two_runs() -> (Value, Value, Value) {
+    let mut implement = question("r-implement", "approve", "Ship the API change?");
+    implement["step"] = json!("implement");
+    implement["agent"] = json!("r-implement-build-r1");
+    let mut review = question("r-review", "approve", "Ship the ledger change?");
+    review["step"] = json!("review");
+    review["agent"] = json!("r-review-reviewer-r2");
+    let task = task(
+        "t1",
+        "Handle duplicate refunds",
+        "blocked",
+        json!({"decision": implement, "runs": ["r-implement", "r-review"],
+            "questions": [implement, review]}),
+    );
+    (task, implement, review)
+}
+
+#[test]
+fn two_runs_asking_the_same_question_say_where_each_comes_from_and_each_answer_goes_to_its_own_run()
+{
+    let harness = Harness::new();
+    let (task, _, _) = same_question_of_two_runs();
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![task])]);
+    press(&mut runtime, "card-t1-answer");
+    assert_eq!(
+        node(&runtime, "question-source").unwrap()["name"],
+        "implement · r-implement on mk-pc · asked by r-implement-build-r1"
+    );
+    press(&mut runtime, "question-next");
+    assert_eq!(
+        node(&runtime, "question-source").unwrap()["name"],
+        "review · r-review on mk-pc · asked by r-review-reviewer-r2"
+    );
+    press(&mut runtime, "option-1");
+    press(&mut runtime, "submit-answer");
+    harness.fake.answer("act", Ok(json!("Answered")));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        node(&runtime, "question-text").unwrap()["name"],
+        "Ship the API change?",
+        "the first question is still open"
+    );
+    press(&mut runtime, "option-0");
+    press(&mut runtime, "submit-answer");
+    let sent: Vec<Value> = acts(&harness).iter().map(|a| a["action"].clone()).collect();
+    assert_eq!(
+        sent,
+        vec![
+            json!({"_tag": "Answer", "runId": "r-review", "decision": "approve", "value": "no"}),
+            json!({"_tag": "Answer", "runId": "r-implement", "decision": "approve", "value": "yes"}),
+        ]
+    );
+}
+
+#[test]
+fn an_answer_another_actor_gave_first_shows_what_was_settled_and_the_other_run_stays_answerable() {
+    let harness = Harness::new();
+    let (task, _, review) = same_question_of_two_runs();
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![task.clone()])]);
+    press(&mut runtime, "card-t1-answer");
+    press(&mut runtime, "option-0");
+    press(&mut runtime, "submit-answer");
+    let settled = r#""approve" was already answered "no" by cli"#;
+    harness.fake.refuse("act", settled);
+    settle(&harness, &mut runtime);
+    assert_eq!(node(&runtime, "answer-state").unwrap()["name"], settled);
+    let mut answered = task;
+    answered["decision"] = review.clone();
+    answered["questions"] = json!([review]);
+    runtime.state.apply(
+        serde_json::from_value(json!({"machine": pc(), "message": {
+            "_tag": "Upsert", "seq": 2, "task": answered}}))
+        .unwrap(),
+    );
+    redraw(&mut runtime);
+    assert_eq!(
+        node(&runtime, "answer-state").unwrap()["name"],
+        settled,
+        "the stale answer still says what was settled"
+    );
+    press(&mut runtime, "question-next");
+    assert_eq!(
+        node(&runtime, "question-source").unwrap()["name"],
+        "review · r-review on mk-pc · asked by r-review-reviewer-r2"
+    );
+    press(&mut runtime, "option-0");
+    press(&mut runtime, "submit-answer");
+    assert_eq!(
+        acts(&harness).last().unwrap()["action"],
+        json!({"_tag": "Answer", "runId": "r-review", "decision": "approve", "value": "yes"})
+    );
+}
+
 #[test]
 fn a_proposal_is_confirmed_only_once_read_to_its_end_and_declined_at_any_time() {
     let harness = Harness::new();
@@ -1279,7 +1373,12 @@ fn check_output_shows_a_running_checks_last_lines_and_opens_its_record() {
         &harness,
         vec![snapshot(
             &pc(),
-            vec![task("t1", "Busy", "active", json!({"check": check}))],
+            vec![task(
+                "t1",
+                "Busy",
+                "active",
+                json!({"check": check, "narratives": []}),
+            )],
         )],
     );
     record_panes(&mut app);
@@ -1305,6 +1404,203 @@ fn check_output_shows_a_running_checks_last_lines_and_opens_its_record() {
     press(&mut runtime, "check-open-record");
     assert!(runtime.state.board.dialog.is_none());
     assert_eq!(runtime.state.board.opened.as_deref(), Some("inst-pc:t1"));
+    assert!(harness.fake.asked_of("cardDetail").is_empty());
+}
+
+fn faced_check(name: &str, sentence: &str) -> Value {
+    json!({"name": name, "pass": "gate", "round": null, "revision": "abc",
+        "base": null, "elapsedMs": 60_000, "usualMs": null, "others": 0, "sentence": sentence})
+}
+
+fn check_lines(runtime: &Runtime<App>) -> Vec<String> {
+    let lines = node(runtime, "check-lines").unwrap();
+    within(&lines)
+        .iter()
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn a_late_check_detail_lands_only_in_the_dialog_that_asked_for_it() {
+    let harness = Harness::new();
+    let mut app = app(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![
+                task(
+                    "t1",
+                    "Busy",
+                    "active",
+                    json!({"check": faced_check("unit", "Running unit, 1 min.")}),
+                ),
+                task(
+                    "t2",
+                    "Also busy",
+                    "active",
+                    json!({"check": faced_check("unit", "Running unit, 2 min.")}),
+                ),
+            ],
+        )],
+    );
+    record_panes(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "card-t1-menu");
+    choose(&mut runtime, "Check output…");
+    runtime.update(|app, _| app.board.dialog = None);
+    press(&mut runtime, "card-t2-menu");
+    choose(&mut runtime, "Check output…");
+    harness.fake.answer(
+        "cardDetail",
+        Ok(json!({"task": "t1", "revision": "r1", "narratives": [],
+            "check": {"name": "unit", "pass": "gate", "round": null, "revision": "abc", "base": null, "log": "/tmp/t1.log", "lastLines": ["t1 wrote this"]}})),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        node(&runtime, "check-sentence").unwrap()["name"],
+        "Running unit, 2 min."
+    );
+    assert!(node(&runtime, "check-log").is_none());
+    assert!(
+        !check_lines(&runtime)
+            .iter()
+            .any(|line| line.contains("t1 wrote this"))
+    );
+}
+
+#[test]
+fn an_open_check_dialog_reads_the_cards_detail_again_as_its_check_moves() {
+    let harness = Harness::new();
+    let board = |check: Value| {
+        snapshot(
+            &pc(),
+            vec![task("t1", "Busy", "active", json!({"check": check}))],
+        )
+    };
+    let mut app = app(
+        &harness,
+        vec![board(faced_check("unit", "Running unit, 1 min."))],
+    );
+    record_panes(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "card-t1-menu");
+    choose(&mut runtime, "Check output…");
+    harness.fake.answer(
+        "cardDetail",
+        Ok(json!({"task": "t1", "revision": "r1", "narratives": [],
+            "check": {"name": "unit", "pass": "gate", "round": null, "revision": "abc", "base": null, "log": "/tmp/unit.log", "lastLines": ["ok 1 boards"]}})),
+    );
+    settle(&harness, &mut runtime);
+
+    let moved = board(faced_check("unit", "Running unit, 2 min."));
+    runtime.update(move |app, _| app.apply(serde_json::from_value(moved).unwrap()));
+    settle(&harness, &mut runtime);
+    assert_eq!(harness.fake.asked_of("cardDetail").len(), 2);
+    harness.fake.answer(
+        "cardDetail",
+        Ok(json!({"task": "t1", "revision": "r2", "narratives": [],
+            "check": {"name": "unit", "pass": "gate", "round": null, "revision": "abc", "base": null, "log": "/tmp/unit.log", "lastLines": ["ok 1 boards", "ok 2 cards"]}})),
+    );
+    settle(&harness, &mut runtime);
+    assert!(
+        check_lines(&runtime)
+            .iter()
+            .any(|line| line == "ok 1 boards\nok 2 cards")
+    );
+
+    let lint = board(faced_check("lint", "Running lint."));
+    runtime.update(move |app, _| app.apply(serde_json::from_value(lint).unwrap()));
+    settle(&harness, &mut runtime);
+    assert_eq!(harness.fake.asked_of("cardDetail").len(), 3);
+    assert_eq!(
+        node(&runtime, "check-sentence").unwrap()["name"],
+        "Running lint."
+    );
+    assert!(
+        check_lines(&runtime)
+            .iter()
+            .any(|line| line == "Reading its last lines…")
+    );
+    assert!(node(&runtime, "check-log").is_none());
+}
+
+#[test]
+fn a_new_invocation_of_the_same_check_shows_no_earlier_tail_while_its_own_is_read() {
+    let harness = Harness::new();
+    let board = |check: Value| {
+        snapshot(
+            &pc(),
+            vec![task("t1", "Busy", "active", json!({"check": check}))],
+        )
+    };
+    let mut app = app(
+        &harness,
+        vec![board(faced_check("unit", "Running unit, 1 min."))],
+    );
+    record_panes(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "card-t1-menu");
+    choose(&mut runtime, "Check output…");
+    harness.fake.answer(
+        "cardDetail",
+        Ok(json!({"task": "t1", "revision": "r1", "narratives": [],
+            "check": {"name": "unit", "pass": "gate", "round": null, "revision": "abc", "base": null, "log": "/tmp/round-1.log", "lastLines": ["round 1 wrote this"]}})),
+    );
+    settle(&harness, &mut runtime);
+    let mut again = faced_check("unit", "Running unit, just started.");
+    again["revision"] = json!("def");
+    again["round"] = json!(2);
+    let moved = board(again);
+    runtime.update(move |app, _| app.apply(serde_json::from_value(moved).unwrap()));
+    settle(&harness, &mut runtime);
+    assert_eq!(harness.fake.asked_of("cardDetail").len(), 2);
+    assert!(
+        check_lines(&runtime)
+            .iter()
+            .any(|line| line == "Reading its last lines…")
+    );
+    assert!(node(&runtime, "check-log").is_none());
+}
+
+#[test]
+fn check_output_on_a_cards_face_reads_its_last_lines_from_the_cards_detail() {
+    let harness = Harness::new();
+    let check = json!({"name": "unit", "pass": "gate", "round": null, "revision": "abc",
+        "base": null, "elapsedMs": 60_000, "usualMs": null, "others": 0,
+        "sentence": "Running unit, 1 min."});
+    let mut app = app(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task("t1", "Busy", "active", json!({"check": check}))],
+        )],
+    );
+    record_panes(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "card-t1-menu");
+    choose(&mut runtime, "Check output…");
+    assert_eq!(
+        harness.fake.asked_of("cardDetail"),
+        [json!({"installation": "inst-pc", "task": "t1"})]
+    );
+    harness.fake.answer(
+        "cardDetail",
+        Ok(json!({"task": "t1", "revision": "r1", "narratives": [],
+            "check": {"name": "unit", "pass": "gate", "round": null, "revision": "abc", "base": null, "log": "/tmp/unit.log",
+                "lastLines": ["ok 1 boards", "ok 2 cards"]}})),
+    );
+    settle(&harness, &mut runtime);
+    let lines = node(&runtime, "check-lines").unwrap();
+    assert!(
+        within(&lines)
+            .iter()
+            .any(|n| n["name"] == "ok 1 boards\nok 2 cards"),
+        "{lines:#}"
+    );
+    assert_eq!(
+        node(&runtime, "check-log").unwrap()["name"],
+        "Written to /tmp/unit.log on its Machine"
+    );
 }
 
 #[test]
@@ -2338,8 +2634,7 @@ fn a_queued_task_opens_its_instruction_and_takes_a_workflow_and_checkout_for_its
         )],
     );
     settle(&harness, &mut runtime);
-    // The card's name opens its own view: there is no Run record for it to open.
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     settle(&harness, &mut runtime);
     redraw(&mut runtime);
     let instruction = node(&runtime, "queued-instruction").expect("the instruction it was given");
@@ -2364,6 +2659,14 @@ fn a_queued_task_opens_its_instruction_and_takes_a_workflow_and_checkout_for_its
         node(&runtime, "queued-start").is_none(),
         "the dialog is done"
     );
+}
+
+/// Opens a queued Task's start dialog from its Overview, off any record open before.
+fn start_queued(runtime: &mut Runtime<App>, card: &str) {
+    runtime.state.back();
+    redraw(runtime);
+    press(runtime, &format!("{card}-name"));
+    press(runtime, "overview-start-run");
 }
 
 fn startables(workflows: Vec<(&str, &str, Vec<&str>)>) -> Value {
@@ -2411,7 +2714,7 @@ fn a_queued_task_starts_its_first_run_on_the_inputs_its_workflow_asks_for() {
     };
     let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![queued()])]);
     settle(&harness, &mut runtime);
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     settle(&harness, &mut runtime);
     press(&mut runtime, "queued-workflow-plan");
     redraw(&mut runtime);
@@ -2432,7 +2735,7 @@ fn a_queued_task_starts_its_first_run_on_the_inputs_its_workflow_asks_for() {
         json!({"workspace": "projects-root", "goal": said})
     );
 
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     settle(&harness, &mut runtime);
     press(&mut runtime, "queued-workflow-implement");
     redraw(&mut runtime);
@@ -2477,7 +2780,7 @@ fn a_workflow_list_read_for_one_queued_task_never_fills_another() {
         ],
     );
     settle(&harness, &mut runtime);
-    press(&mut runtime, "card-t-pc-name");
+    start_queued(&mut runtime, "card-t-pc");
     redraw(&mut runtime);
     assert!(
         node(&runtime, "queued-reading").is_some(),
@@ -2485,7 +2788,7 @@ fn a_workflow_list_read_for_one_queued_task_never_fills_another() {
     );
     runtime.state.board.dialog = None;
     redraw(&mut runtime);
-    press(&mut runtime, "card-t-vm-name");
+    start_queued(&mut runtime, "card-t-vm");
     redraw(&mut runtime);
     assert!(harness.fake.answer(
         "workflows",
@@ -2534,7 +2837,7 @@ fn changing_a_queued_tasks_checkout_unarms_the_workflow_and_inputs_chosen_for_th
         )],
     );
     settle(&harness, &mut runtime);
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     settle(&harness, &mut runtime);
     press(&mut runtime, "queued-workflow-plan");
     redraw(&mut runtime);
@@ -2594,7 +2897,7 @@ fn a_queued_task_lists_the_workflows_its_checkout_has_not_the_machines_own() {
         )],
     );
     settle(&harness, &mut runtime);
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     settle(&harness, &mut runtime);
     let asked = harness.fake.asked_of("workflows");
     assert_eq!(
@@ -2641,7 +2944,7 @@ fn a_workflow_list_read_before_a_queued_task_was_reopened_never_fills_the_new_on
         )],
     );
     settle(&harness, &mut runtime);
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     redraw(&mut runtime);
     assert!(
         node(&runtime, "queued-reading").is_some(),
@@ -2649,7 +2952,7 @@ fn a_workflow_list_read_before_a_queued_task_was_reopened_never_fills_the_new_on
     );
     runtime.state.board.dialog = None;
     redraw(&mut runtime);
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     redraw(&mut runtime);
     assert!(
         harness
@@ -2718,7 +3021,7 @@ fn a_queued_task_form_keeps_start_inside_a_narrow_window_however_many_workflows_
     );
     runtime.frame(0.0);
     runtime.frame(0.016);
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     settle(&harness, &mut runtime);
     press(&mut runtime, "queued-workflow-w-0");
     settle(&harness, &mut runtime);
@@ -2931,4 +3234,64 @@ fn moving_a_task_by_its_project_id_leaves_the_scope_it_was_in_and_comes_back_wit
         "with the same Runs"
     );
     assert_eq!(card.task.membership_seq, Some(7.0));
+}
+
+#[test]
+fn a_cards_sentence_and_age_are_drawn_from_its_times_at_the_boards_now() {
+    let harness = Harness::new();
+    let four_hours_ago = NOW - 4.0 * 3_600_000.0;
+    let card = task(
+        "t-quiet",
+        "Keep the cards",
+        "quiet",
+        json!({
+            "sentence": "Building, but silent for 1 hour.",
+            "said": [
+                {"text": "Building, but silent for "},
+                {"text": "1 hour", "since": four_hours_ago},
+                {"text": "."},
+            ],
+            "age": "1h ago",
+            "started": four_hours_ago,
+        }),
+    );
+    let runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![card])]);
+    let said = node(&runtime, "sentence").unwrap()["name"].clone();
+    assert_eq!(said, "Building, but silent for 4 hours.");
+    let facts = node(&runtime, "facts").unwrap()["name"].clone();
+    assert!(facts.as_str().unwrap().contains("4h ago"), "{facts}");
+}
+
+#[test]
+fn a_detail_read_for_one_round_that_answers_with_the_next_shows_no_tail_under_the_first() {
+    let harness = Harness::new();
+    let mut app = app(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t1",
+                "Busy",
+                "active",
+                json!({"check": faced_check("unit", "Running unit, 1 min.")}),
+            )],
+        )],
+    );
+    record_panes(&mut app);
+    let mut runtime = runtime(app);
+    press(&mut runtime, "card-t1-menu");
+    choose(&mut runtime, "Check output…");
+    harness.fake.answer(
+        "cardDetail",
+        Ok(json!({"task": "t1", "revision": "r2", "narratives": [],
+            "check": {"name": "unit", "pass": "gate", "round": 2, "revision": "def", "base": null,
+                "log": "/tmp/round-2.log", "lastLines": ["round 2 wrote this"]}})),
+    );
+    settle(&harness, &mut runtime);
+    assert!(
+        check_lines(&runtime)
+            .iter()
+            .any(|line| line == "Reading its last lines…")
+    );
+    assert!(node(&runtime, "check-log").is_none());
 }

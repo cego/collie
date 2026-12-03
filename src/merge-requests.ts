@@ -4,6 +4,7 @@ import { Context, Effect, FileSystem, Layer, Option, Path, Result, Schema, flow 
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ForgeChecks, Mergeability } from "./board-model";
+import { FactWrites, named } from "./store-writes";
 import { epochMs } from "./time";
 
 // WARNING: an older host's file, read once and left in place for a downgrade.
@@ -52,6 +53,7 @@ export interface ForgeLogin {
 
 export interface MergeRequestsApi {
   readonly entries: Effect.Effect<ReadonlyMap<string, MrEntry>>;
+  readonly entriesOf: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyMap<string, MrEntry>>;
   readonly merge: (entries: ReadonlyMap<string, MrEntry>) => Effect.Effect<void>;
   readonly login: (host: string) => Effect.Effect<ForgeLogin | null>;
   readonly putLogin: (host: string, login: ForgeLogin) => Effect.Effect<void>;
@@ -67,6 +69,7 @@ export const mergeRequestsLayer = Layer.effect(MergeRequests)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
+    const toldFacts = Option.getOrUndefined(yield* Effect.serviceOption(FactWrites));
     const rows = sql<{ readonly id: string; readonly entry: string }>`
       SELECT id, entry FROM collie_merge_requests
     `;
@@ -81,6 +84,16 @@ export const mergeRequestsLayer = Layer.effect(MergeRequests)(
       );
     return {
       entries: rows.pipe(Effect.map(decoded), Effect.orDie),
+      entriesOf: (ids) =>
+        Effect.forEach(
+          Arr.chunksOf(ids, 500),
+          (chunk) => sql<{ readonly id: string; readonly entry: string }>`
+            SELECT id, entry FROM collie_merge_requests WHERE id IN ${sql.in(chunk)}
+          `,
+        ).pipe(
+          Effect.map((found) => decoded(Arr.flatten(found))),
+          Effect.orDie,
+        ),
       merge: (entries) =>
         entries.size === 0
           ? Effect.void
@@ -107,7 +120,13 @@ export const mergeRequestsLayer = Layer.effect(MergeRequests)(
                   }
                 }),
               )
-              .pipe(Effect.andThen(reactivity.invalidate([MERGE_REQUESTS])), Effect.orDie),
+              .pipe(
+                Effect.andThen(reactivity.invalidate([MERGE_REQUESTS])),
+                Effect.tap(() =>
+                  Effect.sync(() => toldFacts?.(Arr.map([...entries.keys()], named.mr))),
+                ),
+                Effect.orDie,
+              ),
       login: (host) =>
         sql<{ readonly login: string | null; readonly read: number }>`
           SELECT login, read FROM collie_forge_logins WHERE host = ${host}

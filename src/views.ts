@@ -294,7 +294,11 @@ const planStamps = Effect.fn("Views.planStamps")(function* (run: RunFacts) {
   return Arr.join(stamps, "\n");
 });
 
-export type PlanCache = Map<string, { readonly stamps: string; readonly plan: PlanPanel | null }>;
+type PlanEntry = { readonly stamps: string; readonly plan: PlanPanel | null };
+export type PlanCache = {
+  readonly get: (key: string) => PlanEntry | undefined;
+  readonly set: (key: string, entry: PlanEntry) => void;
+};
 
 // WARNING: keyed by cap too: a further page reads further into a spec that was cut short.
 const plannedFor = Effect.fn("Views.plannedFor")(function* (

@@ -612,7 +612,7 @@ test("a park on the slice path is passed over, and a classic Run's is not", () =
   expect(passedOver({ ...facts, slices: false, recoveries: [] })).toBeNull();
 });
 
-test("a Run of a workflow declaring slices needs you at once, while another workflow's Run under the same setting still heals", () =>
+test("a Run of a workflow declaring slices needs you at once, while another workflow's Run still heals", () =>
   proves(
     "collie-heal-slices-",
     (world) =>
@@ -627,9 +627,6 @@ test("a Run of a workflow declaring slices needs you at once, while another work
             Str.replace('id: "parks-on-cue",', 'id: "implement",\n  slices: true,')(source),
           )
           .pipe(Effect.orDie);
-        expect((yield* collie(world, ["settings", "set", "slice_path", "on"])).envelope.ok).toBe(
-          true,
-        );
         const healed = (id: string) =>
           Effect.gen(function* () {
             const cue = `${world.home}/${id}`;

@@ -1,3 +1,4 @@
+import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
 import type { RunView } from "../src/engine";
 import { factsOfView } from "../src/runs";
@@ -104,6 +105,29 @@ test("a Run stopped or failed on its question asks nobody, and keeps the questio
     }),
   );
   expect(failed.asking).toEqual([]);
+});
+
+test("a question an agent asked names that agent, and a Step's question names none", () => {
+  const facts = factsOfView(
+    "/state",
+    view({
+      waiting: [
+        {
+          name: "ask-review-1",
+          prompt: "Ship it?",
+          options: [],
+          answer: null,
+          asker: "review",
+          steer: "r1-review-r2",
+        },
+        { name: "scope", prompt: "Which repo?", options: [], answer: null, steer: "r1-build-r1" },
+      ],
+    }),
+  );
+  expect(Arr.map(facts.asking, (one) => [one.name, one.agent])).toEqual([
+    ["ask-review-1", "r1-review-r2"],
+    ["scope", undefined],
+  ]);
 });
 
 test("a finished Run's agent that asks after a steer is still asking, unless the Run was stopped", () => {

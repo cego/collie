@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
-import { Effect } from "effect";
+import { Effect, FileSystem, Path } from "effect";
 import type { Mutable } from "effect/Types";
 import type { ActionSchema } from "../actions";
 import { Command, Flag } from "effect/cli";
@@ -221,6 +221,77 @@ const follow = (kind: "task_follow" | "task_unfollow", said: string) =>
         }),
       ),
   ).pipe(Command.withDescription(`Stop or start keeping a Task in view (${said})`));
+const post = Command.make(
+  "post",
+  {
+    task: Flag.String("task").pipe(Flag.withDescription("The Task's id, as `task list` prints it")),
+    text: Flag.String("text").pipe(Flag.withDescription("The comment, as its Activity shows it")),
+    requestId: requestIdFlag,
+  },
+  ({ task, text, requestId }) =>
+    mutating({ operation: "task_post", run: null, args: { task } }, requestId, (env, id) =>
+      Effect.gen(function* () {
+        const [done] = yield* actAsked(env, {
+          door: yield* cliDoor(env),
+          actions: [{ kind: "task_post", task, text }],
+          request: id,
+        });
+        if (done === undefined || done.state !== "applied") {
+          return err("operation_failed", done?.note || "The host did not post it.");
+        }
+        return { ok: true as const, data: { task, post: done.note }, human: `Posted ${done.note}` };
+      }),
+    ),
+).pipe(Command.withDescription("Post a comment to a Task's Activity"));
+
+const amend = Command.make(
+  "amend",
+  {
+    task: Flag.String("task").pipe(Flag.withDescription("The Task's id, as `task list` prints it")),
+    spec: Flag.String("spec").pipe(Flag.withDescription("The file holding the whole new spec")),
+    base: Flag.Int("base").pipe(
+      Flag.withDescription(
+        "The revision the edit was made against; an edit that names another is refused",
+      ),
+    ),
+    rationale: Flag.String("rationale").pipe(
+      Flag.withDescription("Why it changed, as Activity says it"),
+      Flag.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ task, spec, base, rationale, requestId }) =>
+    mutating(
+      { operation: "task_edit_spec", run: null, args: { task, base } },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const text = yield* (yield* FileSystem.FileSystem).readFileString(
+            (yield* Path.Path).resolve(spec),
+          );
+          const action: Mutable<Extract<typeof ActionSchema.Encoded, { kind: "task_edit_spec" }>> =
+            {
+              kind: "task_edit_spec",
+              task,
+              text,
+              base_revision: base,
+            };
+          if (rationale._tag === "Some") {
+            action.rationale = rationale.value;
+          }
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [action],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || "The host did not amend the spec.");
+          }
+          return { ok: true as const, data: { task, note: done.note }, human: done.note };
+        }),
+    ),
+).pipe(Command.withDescription("Amend a Task's spec against the revision the edit was made on"));
+
 export const task = Command.make("task").pipe(
   Command.withDescription("The Tasks a Run can be started into"),
   Command.withSubcommands([
@@ -229,5 +300,7 @@ export const task = Command.make("task").pipe(
     file,
     follow("task_follow", "follow"),
     follow("task_unfollow", "unfollow"),
+    post,
+    amend,
   ]),
 );

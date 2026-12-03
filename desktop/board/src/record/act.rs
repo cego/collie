@@ -41,6 +41,8 @@ pub enum After {
     },
     /// Another action, sent as a gesture of its own.
     Then(Box<(ActPayloadAction, After)>),
+    /// The Task post composer empties, unless its words changed since.
+    Posted(String),
 }
 
 /// A request id the host takes once, the same on every try of one gesture.
@@ -129,6 +131,13 @@ impl App {
             After::ClearDrafts { run, sent } => {
                 let drafts = self.record.drafts.entry(run).or_default();
                 *drafts = super::review::clear_sent(drafts, &sent);
+            }
+            After::Posted(said) => {
+                if let Some(record) = &mut self.record.open
+                    && record.live.post.text.trim() == said
+                {
+                    record.live.post = rune::edit::TextEdit::default();
+                }
             }
             After::Then(next) => {
                 let (action, after) = *next;

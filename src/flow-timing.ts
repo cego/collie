@@ -18,6 +18,19 @@ export const stepElapsed = (
   return active.started === null ? 0 : Math.max(0, now - epochMs(active.started));
 };
 
+export const turnsLong = (flow: Flow) =>
+  Arr.flatMap(
+    [...Arr.flatMap(flow.lanes, (lane) => lane.nodes), ...(flow.release ?? [])],
+    (node: FlowNode) => {
+      if (node.state !== "running" || node.usual == null || node.long === true) {
+        return [];
+      }
+      const active =
+        Option.getOrUndefined(Arr.findLast(node.runs, (one) => one.state === "running")) ?? node;
+      return active.started === null ? [] : [epochMs(active.started) + node.usual * 2 + 1];
+    },
+  );
+
 export const flowNotice = (flow: Flow, now: number) => {
   const lane = Arr.findFirst(flow.lanes, (one) => one.run === flow.current?.run);
   const node = Option.getOrUndefined(

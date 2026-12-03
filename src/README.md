@@ -33,6 +33,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `bridge.ts`             | `collie bridge`: a front door's stdio piped to this Machine's host, declared as it                                          |
 | `board-stream.ts`       | The board's builds, shared, and its diff: a snapshot, then each Task that changed                                           |
 | `publication.ts`        | Board publications and run replies encoded once for every reader; an outbox bounded in bytes, a Snapshot to catch up        |
+| `card-face.ts`          | A card's face, its whole form for a previous-version client, and its detail at a revision, read when a client opens it      |
 | `run-model.ts`          | The host's Run model: each Run's disk inputs and facts in memory, dirtied per Run, with Run revisions                       |
 | `record.ts`             | A Run's record read from the model: its Task's Runs only, the Flow first, each part after, a frame only when it moved       |
 | `door.ts`               | The host's door: a Worker that owns `host.sock`, reads records itself, passes the rest to the engine                        |

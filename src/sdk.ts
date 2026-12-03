@@ -102,7 +102,7 @@ export { MAX_ROUNDS, noProgress, ROUNDS, type Failure, type Round } from "./no-p
 /** Backoff for a failure that clears on its own: from 5 s, doubling, at most 5 min apart, for an hour. */
 export { TRANSIENT } from "./transient";
 export { repoArgs } from "./forge/gitlab";
-export { mrForgeFacts } from "./forge/forge";
+export { COLLIE_REPOSITORY, mrForgeFacts } from "./forge/forge";
 /** How much of a Subscription is used, as the host reads it (ADR-0049). */
 export { subscriptionOf, usedFor, type UsageReading } from "./usage-model";
 export {
@@ -189,6 +189,7 @@ export {
   MrOutputSchema,
   PlanOutputSchema,
   ReviewOutputSchema,
+  PublicSynthesisSchema,
   ReassessmentSchema,
   SynthesisSchema,
 } from "./output";
@@ -637,7 +638,7 @@ export interface Declarations {
   readonly closes?: "reported";
   /** The healer: what the host starts for a park its own recovery could not clear. */
   readonly heals?: true;
-  /** Takes the Slice path when the `slice_path` setting is on: recorded on the Run when it starts. */
+  /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage for up to an hour. */
   readonly slices?: true;
   readonly followUps?: ReadonlyArray<FollowUp>;
   readonly actions?: ReadonlyArray<ActionProvider>;
@@ -1110,6 +1111,10 @@ export interface HostApi {
    * its card links it, says it waits on it, and follows what the forge says of it.
    */
   readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
+  /** The merge request this Run recorded, or null where it recorded none. */
+  readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
+  /** The child Run this Run started as `invocation`, or null where it started none. */
+  readonly startedChild: (runId: string, invocation: string) => Effect.Effect<string | null>;
   /**
    * Fetches the default branch and, where it has moved, merges it into the branch checked
    * out at `cwd`: a merge commit, never a rebase or a push. A checkout with uncommitted

@@ -36,7 +36,6 @@ import {
 } from "collie";
 import type {
   Finding,
-  HandOverGiven,
   Snapshot,
   SynthesisReport,
   Template,
@@ -45,7 +44,6 @@ import type {
 } from "collie";
 import { CommandLine } from "effect/process";
 import { Result } from "effect";
-import type * as Types from "effect/Types";
 import { Effect, FileSystem, Schema, Stream } from "effect";
 import { connection } from "./connections.ts";
 import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
@@ -140,8 +138,6 @@ interface Fixing {
 }
 
 interface Opening {
-  readonly built?: string;
-  readonly ledger?: string;
   readonly evidence: string;
   readonly unreviewed: string;
   readonly unsettled: string;
@@ -175,12 +171,8 @@ export interface Reviewed {
 export interface Delivery<I extends Told, O extends Opened> {
   readonly cwd: string;
   readonly source: { readonly value: string; readonly kind: string };
-  readonly onto?: string | undefined;
   readonly agent: string;
   readonly role: string;
-  // WARNING: set only where `agent` has not yet run.
-  readonly takesOver?: { readonly agent: string; readonly why: string };
-  readonly handOver?: HandOverGiven;
   readonly input: I;
   readonly checksNow: Effect.Effect<string, never, Needs>;
   readonly prompts: {
@@ -192,15 +184,8 @@ export interface Delivery<I extends Told, O extends Opened> {
   readonly outcome: Effect.Effect<string, never, Needs>;
   readonly outcomeJournaled: Effect.Effect<string, never, Needs>;
   readonly outputs: () => Parameters<typeof evidenceGapsOf>[0]["outputs"];
-  readonly tickets: ReadonlyArray<{
-    readonly file: string;
-    readonly checks: ReadonlyArray<string>;
-  }>;
   readonly roots: ReadonlyArray<string>;
   readonly rallied: Reviewed;
-  readonly built?: string;
-  readonly ledger?: string;
-  readonly unsettled: ReadonlyArray<string>;
   readonly integrate: (operation: string) => Effect.Effect<unknown, WorkflowError, Needs>;
   readonly review: Effect.Effect<
     (answered: string) => Effect.Effect<SynthesisReport, WorkflowError, Needs>,
@@ -242,19 +227,6 @@ const spawned = (granted: ReadonlyArray<VerifySpec>, verifications: ReadonlyArra
       : { ...spec, executable: ran.executable, argv: ran.argv, cwd: ran.cwd };
   });
 
-const deliveredBy = (ask: Pick<Delivery<Told, Opened>, "agent" | "takesOver" | "handOver">) => {
-  const on: Types.Mutable<Pick<Delivery<Told, Opened>, "agent" | "takesOver" | "handOver">> = {
-    agent: ask.agent,
-  };
-  if (ask.takesOver !== undefined) {
-    on.takesOver = ask.takesOver;
-  }
-  if (ask.handOver !== undefined) {
-    on.handOver = ask.handOver;
-  }
-  return on;
-};
-
 export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =>
   Effect.gen(function* () {
     const host = yield* Host;
@@ -285,7 +257,7 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
         reviewed: ["synthesize"],
         reviewedOn: on === undefined ? undefined : { synthesize: on },
         roots: ask.roots,
-        tickets: ask.tickets,
+        tickets: [],
       };
       return {
         gaps: evidenceGapsOf(asked),
@@ -418,7 +390,7 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
           }));
           const fixed = yield* agentWork({
             operation: `gate-fix-${at}`,
-            ...deliveredBy(ask),
+            agent: ask.agent,
             role: ask.role,
             pushes: true,
             instructions: ask.prompts.fix,
@@ -581,7 +553,6 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
     // WARNING: failed before this Run changed anything and still fails: reported, never passed.
     const preexisting = baseFailuresOf(journal);
     const unsettled = [
-      ...ask.unsettled,
       ...rallied.unsettled,
       ...Arr.map(
         stalled?.disputed ?? [],
@@ -616,11 +587,7 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
     const leftToCi = Arr.filter(checks, (spec) => spec.ci !== undefined);
     const mrUrl = yield* mergeRequest(
       Effect.gen(function* () {
-        const ready = yield* host.mr({
-          cwd,
-          source: ask.source,
-          onto: ask.onto,
-        });
+        const ready = yield* host.mr({ cwd, source: ask.source });
         if (!ready.ok) {
           const head = pipe_((yield* host.evidence(runId, cwd)).final.head_sha, Str.slice(0, 12));
           const unproved = Arr.map(
@@ -661,7 +628,7 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
         });
         const opened = yield* agentWork({
           operation: attempt === 1 ? "mr" : `mr-${attempt}`,
-          ...deliveredBy(ask),
+          agent: ask.agent,
           role: ask.role,
           pushes: true,
           // WARNING: not merging: only a message of its own asks for that.
@@ -678,8 +645,6 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
             verify: renderApproved(spawned(checks, settledEvidence.verifications)),
             // WARNING: read after the gate settled, so the merge request cites the passing runs.
             evidence: renderEvidence(settledEvidence),
-            built: ask.built ?? "",
-            ledger: ask.ledger ?? "",
             unreviewed,
             unsettled: Arr.join(
               Arr.map(unsettled, (line) => `- ${line}`),
@@ -692,15 +657,7 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
               template: ready.template,
               issues: linear.state === "ok" ? Arr.join(ready.issues, ", ") : "",
               existing: ready.existing ?? "",
-              publish: Result.getOrThrow(
-                CommandLine.join([
-                  "collie",
-                  "run",
-                  "publish",
-                  runId,
-                  ...(ask.onto ? ["--onto", ask.onto] : []),
-                ]),
-              ),
+              publish: Result.getOrThrow(CommandLine.join(["collie", "run", "publish", runId])),
             },
             target_repo: ready.repository ? `--repo ${ready.repository}` : "",
           },
@@ -890,7 +847,7 @@ export const deliver = <I extends Told, O extends Opened>(ask: Delivery<I, O>) =
       const fixed = yield* ciFix(
         agentWork({
           operation: `ci-fix-${at}`,
-          ...deliveredBy(ask),
+          agent: ask.agent,
           role: ask.role,
           pushes: true,
           instructions: ask.prompts.ciFix,

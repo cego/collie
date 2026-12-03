@@ -208,8 +208,9 @@ Linear project. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/dra
 by the operator and agents working on one **Task**. It can exist before the first **Run**
 and spans later Runs and agents working in parallel.
 
-**Project chat** — A conversation whose history, reads and actions belong to one
-**Project**. Opening that Project brings its conversation back beside its board.
+**Project chat** — The **Flock chat** focused on one **Project**: the same reach, with its
+own history and each turn starting with that Project's **Tasks**. Opening that Project
+brings its conversation back beside its board.
 
 **Project Manager** — An agent responsible for the long-term health of a **Project** and
 its **Tasks**. Operators and agents can consult it about a Task in the context of that
@@ -217,7 +218,10 @@ Project.
 
 **Project handover** — A Project's current record of what its **Project Manager** owes,
 what it is waiting for and where to follow up. It survives changes of chat session,
-harness and model.
+harness and model. It is the Project's commitments, kept by the host that keeps the Project:
+each with its Task, its source, the response still outstanding and when it was last checked.
+A stale one is rechecked at its source, never closed for its age; a closed one is recorded
+on its Task. Each Project chat turn carries the most relevant open ones.
 
 **Chat harness** — Which native chat Collie opens with, `claude` (the default, on an
 existing installation as much as a new one) or `pi`, from `chat_harness` in `config.json`.
@@ -523,7 +527,9 @@ integrating: it rechecks that origin lists that branch again, since the forge's 
 while git over SSH is refused. `no-progress` is a **Slice** stopped by **No progress**: it needs you and never
 starts a Heal. `agent-not-ready` is a step or repair delivery core kept refusing as still
 starting past its patience window: it rechecks that core lists its agents, the resume sends the
-same delivery again, and it never starts a Heal. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
+same delivery again, and it never starts a Heal. `relaunch-refused` is an agent that core lost and
+that exited within seconds of each of its last three consecutive starts again: it is not started
+again, it needs you and never starts a Heal, and a resume starts it once more with a fresh count. Counted per cause in `collie run report` (ADR-draft-a-run-recovers-where-it-parks).
 
 **Recovery** — What the host does about a park, without being asked: an **Output reminder**
 to an agent whose turn ended without writing its Output, and a resume once a recheck shows the
@@ -536,8 +542,8 @@ needs you: its agent may only message the parked Run's own agents and resume it.
 the parked Run's facts, never its Output, and it always records a finding for everyone who
 runs Collie. One per park's identity, and another only when the last said its diagnosis is
 incomplete; three per Run, one at a time per Machine; never for a Run with a
-**Decision**, **Hold** or **Stop**, for a Heal, or for an implement Run on the **Slice** path
-(ADR-draft-a-run-recovers-where-it-parks).
+**Decision**, **Hold** or **Stop**, for a Heal, or for a Run built in **Slices**, as every
+implement Run is (ADR-draft-a-run-recovers-where-it-parks).
 
 **Wait** — What holds a Run up at a moment: a **Decision** on it, **Stalled**, a **Hold**,
 **Short of memory**, **Short of disk**, or something it awaits that ends by itself. A Check Collie runs for it
@@ -545,10 +551,11 @@ is shown the same way. A Run can have several at once, and each front door says 
 ranks first.
 
 **Watch** — A Run waiting, with no agent and no forge read of its own, until its merge
-request changes in a way that matters: a new head that has stood 5 minutes, a comment that
+request changes in a way that matters: a new head that has stood 5 minutes since the merge
+watch read it, a comment that
 is not Collie's, or the head's pipeline ending; a running pipeline is waited for 30 minutes
-at most. Merged or closed ends it. The merge watch judges it on each round from what it
-already read, and wakes the Run. Its card waits on the author, which is never overdue. A
+at most. Merged or closed ends it. The merge watch judges it only when it reads that merge
+request, and wakes the Run; a round that does not read it only delivers a wake already decided. Its card waits on the author, which is never overdue. A
 question asked while watching shares the Watch's name, and a wake withdraws it.
 
 **Follow-through** — A `review` of a merge request that, with `review.follow_through` on,
@@ -630,7 +637,7 @@ one that still owes a merge request stays on the board however old it is.
 
 **Live Task** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): a Task that is not archived: every Task on the board, in any section. The host holds its Runs and keeps its card current. Not a section: Needs you, Waiting on you, Working and Finished are all Live.
 
-**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, a new Run on its branch or merge request, or its merge request reopening makes it Live again. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
+**Archived** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): what a Task becomes once it has been Finished for 24 hours and is not Unseen. Recorded once, never derived again. A steer to one of its agents, a resume, a Follow-up, or a new Run on its branch or merge request makes it Live again, and so does its merge request seen reopened by a read someone asked for, such as opening its detail; the forge is never polled about it while it is archived. Not Cleanup, which closes a Task's agents and worktrees once it is Finished, and not Landed.
 
 **History** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): the Runs of archived Tasks. Kept a year, read on request, and never held, swept or derived by the host.
 
@@ -639,10 +646,11 @@ became of it, every minute for one on a card and every 5 minutes for the rest, a
 after a Run publishes it, and records `merged` as that forge's word when it merged. What it
 reads is the only forge answer a card or a listing's offers see; taking an offer asks again
 (ADR-draft-the-board-is-a-projection-of-facts-the-host-syncs). It asks about every merge
-request a Task owes, whatever its section, age or the Dispositions of its Runs, follows a
+request a Live Task owes, whatever its section, age or the Dispositions of its Runs, follows a
 merged one to production, and keeps asking about a closed one in case it is reopened. Only a
 merge request settled by `abandoned` is not asked about, unless a Run's own Watch is still
-watching it. Each answer it keeps carries the time it was read and the head it was read at,
+watching it. A round reads the merge requests a Watch is watching first, and judges each
+Watch as soon as its answer is in, not once the round's other reads are done. Each answer it keeps carries the time it was read and the head it was read at,
 across a host restart, and an answer of open read after a recorded `merged` outranks it: the
 merge request is owed again, and no record is rewritten. An answer with no read time, as an
 earlier host wrote them, counts as never asked until the next round asks it. A forge that

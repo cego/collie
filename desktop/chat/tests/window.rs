@@ -61,11 +61,11 @@ fn the_chat_in_its_own_window_reads_the_conversation_and_puts_itself_back() {
 
     let (x, y) = rt.find("chat-pop").unwrap();
     rt.pointer_move(x, y);
-    rt.frame(100.0);
+    rt.frame(0.100);
     rt.pointer_down(x, y);
-    rt.frame(150.0);
+    rt.frame(0.150);
     rt.pointer_up(x, y);
-    rt.frame(250.0);
+    rt.frame(0.250);
     assert_eq!(*popped.lock().unwrap(), [false]);
 
     rt.update(closed);
@@ -100,11 +100,11 @@ fn p2_pressing_the_card_in_the_chats_own_window_asks_the_boards_window_to_open_i
     rt.frame(0.0);
     let (x, y) = rt.find("chat-about").expect("the message's card");
     rt.pointer_move(x, y);
-    rt.frame(100.0);
+    rt.frame(0.100);
     rt.pointer_down(x, y);
-    rt.frame(150.0);
+    rt.frame(0.150);
     rt.pointer_up(x, y);
-    rt.frame(250.0);
+    rt.frame(0.250);
     let asked = asked.lock().unwrap();
     assert_eq!(asked.len(), 1);
     assert_eq!(asked[0].task, "b2");

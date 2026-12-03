@@ -193,7 +193,8 @@ scrolls its own history. Leaving the Terminal tab closes the attachment.
 **Go to pane** (`board/src/shell/panes.rs`, `open_terminal` in `record.rs`) asks for the agent at
 work under its own Run, as `askedFor` does: an agent of a Run under the card's is found only
 there. The pane stays on the agent it opened on while agents start and stop work; picking an
-agent or Reconnect opens it again. Until the core says `Opened`, what is typed waits and no
+agent opens that one, and Reconnect opens the one shown again, never the agent now at work.
+Choosing a Project or Board closes the record and releases its pane. Until the core says `Opened`, what is typed waits and no
 size is sent, since `terminalSend` would reach the terminal shown before. The tab says how far
 the pane got: Connecting, Connected, No pane, Not
 connected or Disconnected with the core's reason and Reconnect; a stream that ends without a
@@ -345,7 +346,16 @@ Other areas call `collie_desktop_protocol::log::event(area, what, reason, ids)`.
 ### An open Run's record
 
 Pressing a card, or `App::go_to_pane`, opens the Run's record and streams `runDetail` until Back;
-a later record that leaves a part out keeps the last one, as Desktop's does. Large items (a
+a later record that leaves a part out keeps the last one, as Desktop's does. A card opens it
+through its Task (`Record::task`), which adds the **Overview** tab first
+(`board/src/record/overview.rs`): the Task's spec and Activity read once from `taskContext`,
+its open decisions held in a `Sitting` and answered with the board's own questionnaire form,
+its agents, its Runs and evidence read in pages from `taskRuns` (each Run named with its
+installation; a Run's evidence retried alone through `artefacts`), and the header's Run
+selector and breadcrumb. A queued Task's record has no Run and reads no `runDetail`. Another
+Run opened inside the Task pushes the record left on `Records::trail`, with what it read and
+chose (`Kept`) and the control that left it; Back pops it, focuses that control again and
+reads nothing again, before it leaves for the board. Large items (a
 plan file, a report, a shot, each file's patch) are read from `runFile`, paged as Desktop's view
 does. `board/src/flow/` ports `flow-actions.ts` and `flow-inspector.ts`: the next move, lane and
 step actions, notes, questions and proposals are sent through `act` under a request id, and a

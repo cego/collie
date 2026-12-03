@@ -14,6 +14,7 @@ use crate::board::model::{
 use crate::calls::CallError;
 use crate::pages::usage::Level;
 use crate::{App, board_pane, chat_pane_in, icons, pages};
+use collie_desktop_protocol::generated::ProjectId;
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
@@ -170,6 +171,8 @@ impl App {
     /// Scopes the board and its chat to `scope`, keeping what the one left had and restoring
     /// what the one entered had: its Following, its chat, and where its board was scrolled.
     pub fn open_scope(&mut self, scope: Option<Scope>, tx: &mut Tx) {
+        // WARNING: an open record and its pane belong to the scope left; its Run carries on.
+        self.back();
         let leaving = self.view_key();
         let mut left = self.view_of();
         left.chat = self.nav.chat;
@@ -179,6 +182,14 @@ impl App {
         self.nav.returns_to = None;
         let entering = self.view_of();
         self.nav.chat = entering.chat;
+        let chat_scope = self.nav.scope.as_ref().map(|scope| ProjectId {
+            installation: scope.installation.clone(),
+            id: scope.id.clone(),
+        });
+        let name = self
+            .scoped_project()
+            .map(|(_, project)| project.name.clone());
+        collie_desktop_chat::chat::scope_to(self, chat_scope, name);
         let scroll = self
             .nav
             .scroll

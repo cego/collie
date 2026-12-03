@@ -1,7 +1,7 @@
 //! The open record as Rune draws it: its header, how current it is, what the last gesture came
 //! to, its tabs, and the tab shown.
 
-use super::agents::{agent_tabs, mr_words, ran_on, read_mr_ref};
+use super::agents::{agent_tabs, capital, mr_words, ran_on, read_mr_ref};
 use super::evidence::{plan_progress, sort_evidence};
 use super::review::{Anchor, Draft, add_draft, edit_draft, plan_anchor, remove_draft};
 use super::tabs::{self, KeyAction, KeyFacts, Landing, SummarySection, Tab, Target};
@@ -12,7 +12,8 @@ use crate::flow::actions::{ActionView, Tone, lane_actions, next_move, step_actio
 use crate::flow::inspector::{self, Part};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
-    Category, DetailMr, EvidenceItem, GlyphState, Lane, Node, NodeRun, Review, VerificationResult,
+    Agent, Category, DetailMr, EvidenceItem, GlyphState, Lane, Node, NodeRun, Review,
+    VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
@@ -34,13 +35,13 @@ fn scrolled(key: &str, content: El) -> El {
     collie_desktop_chat::glide::smooth::<App>(scroller, key)
 }
 
-fn heading(said: &str, k: &Kit) -> El {
+pub(super) fn heading(said: &str, k: &Kit) -> El {
     text(said.to_string())
         .font(k.ty.text_small_medium)
         .color(k.c.text_strong)
 }
 
-fn section(key: &str, said: &str, k: &Kit, body: impl IntoIterator<Item = El>) -> El {
+pub(super) fn section(key: &str, said: &str, k: &Kit, body: impl IntoIterator<Item = El>) -> El {
     col()
         .key(key.to_string())
         .role("group")
@@ -70,10 +71,10 @@ pub(super) fn quiet(said: impl Into<String>, k: &Kit) -> El {
 }
 
 /// Prose is read at most this wide.
-const READING_W: f32 = 920.0;
+pub(super) const READING_W: f32 = 920.0;
 
 /// Sections one under another, a hairline between each.
-fn ruled(into: El, sections: impl IntoIterator<Item = El>, k: &Kit) -> El {
+pub(super) fn ruled(into: El, sections: impl IntoIterator<Item = El>, k: &Kit) -> El {
     let mut into = into.gap(20.0);
     for (at, one) in sections.into_iter().enumerate() {
         if at > 0 {
@@ -122,7 +123,7 @@ fn facts(rows: impl IntoIterator<Item = El>) -> El {
 
 /// A track of segments, as rune-kit's SegmentedControl draws one, its segments as wide as
 /// their words.
-fn segments(k: &Kit) -> El {
+pub(super) fn segments(k: &Kit) -> El {
     row()
         .h(32.0)
         .padding(2.0)
@@ -137,7 +138,7 @@ fn segments(k: &Kit) -> El {
         })
 }
 
-fn segment(said: String, chosen: bool, k: &Kit) -> El {
+pub(super) fn segment(said: String, chosen: bool, k: &Kit) -> El {
     let seg = row()
         .h(28.0)
         .px(12.0)
@@ -434,6 +435,10 @@ pub fn view(app: &App, k: &Kit) -> Option<El> {
         }
     };
     let body = match shown.as_str() {
+        "overview" => scrolled(
+            "overview-scroll",
+            super::overview::overview_tab(app, record, k),
+        ),
         "flow" => flow_tab(app, record, k),
         "summary" => scrolled("summary-scroll", summary_tab(app, record, k)),
         "plan" => plan_tab(app, record, k),
@@ -460,7 +465,11 @@ pub fn view(app: &App, k: &Kit) -> Option<El> {
         col()
             .key("record")
             .role("group")
-            .label(format!("Run {}", record.run))
+            .label(if record.run.is_empty() {
+                "Task".to_string()
+            } else {
+                format!("Run {}", record.run)
+            })
             // Go to pane opens the record on its pane at once.
             .transition(Transition::none())
             .padding(20.0)
@@ -505,8 +514,12 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
             )
         });
     let back = IconButton::new(&icons::BACK)
-        .label("Back to the board")
-        .on_press(App::back)
+        .label(if app.record.trail.is_empty() {
+            "Back to the board"
+        } else {
+            "Back to the record before"
+        })
+        .on_press_tx(|app: &mut App, tx| app.go_back(tx))
         .build(k)
         .key("back");
     let status = detail.map(|d| status_pill(&d.status, k));
@@ -517,6 +530,14 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
             .color(k.c.text_faint)
             .a11y_hidden()
     };
+    let runs = super::overview::run_selector(app, record, k);
+    let run_said = (runs.is_none() && !record.run.is_empty()).then(|| {
+        text(record.run.clone())
+            .key("record-run")
+            .font(k.ty.mono)
+            .color(k.c.text_muted)
+            .selectable(true)
+    });
     let meta = row()
         .key("record-meta")
         .gap(6.0)
@@ -529,14 +550,10 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
                 .truncate()
         }))
         .children(has_workflow.then(dot))
-        .child(
-            text(record.run.clone())
-                .key("record-run")
-                .font(k.ty.mono)
-                .color(k.c.text_muted)
-                .selectable(true),
+        .children(
+            runs.or(run_said)
+                .map(|said| row().gap(6.0).center_y().child(said).child(dot())),
         )
-        .child(dot())
         .child(
             row()
                 .gap(4.0)
@@ -559,6 +576,7 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
                 .gap(3.0)
                 .grow(1.0)
                 .min_w(0.0)
+                .children(super::overview::breadcrumb(app, k))
                 .child(
                     text(title)
                         .key("record-title")
@@ -635,7 +653,9 @@ fn parked(record: &Record, k: &Kit) -> Option<El> {
 /// Whether the record is current: still reading, no longer coming, or from a Machine out of
 /// reach.
 fn standing(app: &App, record: &Record, k: &Kit) -> Option<El> {
-    let said = if let Some(why) = &record.ended {
+    let said = if record.run.is_empty() {
+        return None;
+    } else if let Some(why) = &record.ended {
         format!("The record stopped coming: {why}")
     } else if record.kept.is_none() {
         "Reading the record…".into()
@@ -3170,12 +3190,17 @@ fn pane_facts(app: &App, link: &Link, k: &Kit) -> Vec<El> {
         .collect()
 }
 
-/// Why the pane is not live, with Reconnect; none while it connects or is live.
-fn pane_ended(link: &Link, record: &Record, k: &Kit) -> Option<El> {
+/// Why the pane is not live, naming whose it is, with Reconnect; none while it connects or is
+/// live.
+fn pane_ended(link: &Link, record: &Record, agent: Option<&str>, k: &Kit) -> Option<El> {
     let plain = |why: &str| crate::shell::panes::plainly(why, &record.machine);
+    let pane = agent.map_or_else(
+        || "the pane".to_string(),
+        |agent| format!("the pane of {agent}"),
+    );
     let why = match link {
-        Link::Failed(why) => format!("Couldn't connect to the pane: {}", plain(why)),
-        Link::Ended(why) => format!("The pane disconnected: {}", plain(why)),
+        Link::Failed(why) => format!("Couldn't connect to {pane}: {}", plain(why)),
+        Link::Ended(why) => format!("{} disconnected: {}", capital(&pane), plain(why)),
         Link::NoPane => "This Run has no live agent's pane to show here.".to_string(),
         Link::Connecting | Link::Live => return None,
     };
@@ -3251,7 +3276,22 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
         .map(|t| t.agents.clone())
         .unwrap_or_default();
     let shown = app.record.terminal_agent.clone();
-    let shown_agent = agents.iter().find(|a| Some(&a.name) == shown.as_ref());
+    // An agent the board no longer lists stays a tab, ended, beside the ones still there.
+    let gone = shown
+        .as_ref()
+        .filter(|name| !agents.iter().any(|a| &a.name == *name))
+        .map(|name| Agent {
+            name: name.clone(),
+            role: None,
+            status: super::agents::ENDED.into(),
+            now: None,
+            run: record.run.clone(),
+            fallback: None,
+        });
+    let shown_agent = agents
+        .iter()
+        .find(|a| Some(&a.name) == shown.as_ref())
+        .or(gone.as_ref());
     let tabs = agent_tabs(&agents, shown_agent);
     let switcher = (tabs.len() > 1).then(|| {
         segments(k)
@@ -3294,7 +3334,12 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
         .instant_changes()
         .transition(Transition::none())
         .child(bar)
-        .children(pane_ended(&link, record, k))
+        .children(pane_ended(
+            &link,
+            record,
+            app.record.terminal_agent.as_deref(),
+            k,
+        ))
         .child(
             col()
                 .key("terminal-body")
@@ -3340,7 +3385,12 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .instant_changes()
         .transition(Transition::none())
         .child(bar)
-        .children(pane_ended(&link, record, k))
+        .children(pane_ended(
+            &link,
+            record,
+            app.record.terminal_agent.as_deref(),
+            k,
+        ))
         .child(
             col()
                 .key("terminal-body")
@@ -3436,11 +3486,13 @@ fn facts_tab(app: &App, record: &Record, k: &Kit) -> El {
         })
         .collect();
     let offers = (!offered.is_empty()).then(|| section("facts-offers", "Offers", k, offered));
+    let card = card_facts(app, record, k);
     let Some(detail) = record.detail() else {
         return col()
             .gap(4.0)
             .child(fact("Run", record.run.clone(), k))
             .child(fact("Machine", record.machine.clone(), k))
+            .children(card)
             .children(offers);
     };
     let mut rows = vec![
@@ -3521,9 +3573,50 @@ fn facts_tab(app: &App, record: &Record, k: &Kit) -> El {
             .into_iter()
             .chain(agents)
             .chain(steering)
+            .chain(card)
             .chain(offers),
         k,
     )
+}
+
+/// The card's reports and running Check tail, from its detail or, from a previous-version host, the card.
+fn card_facts(app: &App, record: &Record, k: &Kit) -> Vec<El> {
+    let task = app.task_of_record();
+    let narratives = record
+        .card
+        .as_ref()
+        .map(|card| card.narratives.as_slice())
+        .or_else(|| task.and_then(|task| task.narratives.as_deref()))
+        .unwrap_or_default();
+    let tail = match &record.card {
+        Some(card) => card
+            .check
+            .as_ref()
+            .map(|check| (check.name.clone(), check.last_lines.clone())),
+        None => task
+            .and_then(|task| task.check.clone().flatten())
+            .and_then(|check| Some((check.name, check.last_lines?))),
+    };
+    let reports = (!narratives.is_empty()).then(|| {
+        section(
+            "facts-reports",
+            "Reports",
+            k,
+            narratives
+                .iter()
+                .map(|report| fact(&report.title, report.summary.clone(), k))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let check = tail.map(|(name, lines)| {
+        section(
+            "facts-check",
+            "Check",
+            k,
+            [fact(&name, lines.join("\n"), k)],
+        )
+    });
+    reports.into_iter().chain(check).collect()
 }
 
 fn mr_tab(record: &Record, tab: &str, k: &Kit) -> El {

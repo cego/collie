@@ -47,10 +47,8 @@ export const focusPane = Effect.fn("Herds.focusPane")(function* (
 });
 
 export const agentsIn = (sessions: ReadonlyArray<LiveHerd>) =>
-  Effect.forEach(
-    sessions,
-    (session) => session.herdr.agentList().pipe(Effect.orElseSucceed(() => [])),
-    { concurrency: "unbounded" },
-  ).pipe(Effect.map((each) => ({ alive: Arr.flatten(each) })));
+  Effect.forEach(sessions, (session) => session.herdr.agentList(), {
+    concurrency: "unbounded",
+  }).pipe(Effect.map((each) => ({ alive: Arr.flatten(each) })));
 
 export const herdChanges = (herdr: Herdr) => herdr.changes().pipe(Stream.debounce("200 millis"));

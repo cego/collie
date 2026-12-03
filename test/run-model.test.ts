@@ -7,7 +7,7 @@ import { Deferred, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
 import { TaskView } from "../src/board-model";
 import { buildBoard } from "../src/board";
 import { readEnv } from "../src/env";
-import { makeRunModel, RunModel, runModelLayer } from "../src/run-model";
+import { makeRunModel, RunModel, runModelLayer, STRAYS_KEPT } from "../src/run-model";
 import { writeTask } from "../src/task";
 import { epochMs } from "../src/time";
 import { runEffect } from "./support/effect";
@@ -139,6 +139,146 @@ test("a Task written moves the Revision of its Runs, and no other Run's", () =>
     }),
   ));
 
+test("a Run the model no longer observes keeps none of its reads", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const log = `${dir}/runs/r1/log`;
+      yield* fs.makeDirectory(`${dir}/runs/r1`, { recursive: true });
+      yield* fs.writeFileString(log, "one\n");
+      yield* model.observe([runFacts({ id: "r1", task: "t1", dir: `${dir}/runs/r1` })]);
+      expect(yield* model.reading.readFileString(log)).toBe("one\n");
+      yield* fs.writeFileString(log, "two\n");
+      expect(yield* model.reading.readFileString(log)).toBe("one\n");
+
+      yield* model.observe([]);
+
+      expect(yield* model.reading.readFileString(log)).toBe("two\n");
+    }),
+  ));
+
+test("a Run outside the observed Live set is read from disk and noted nowhere", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const log = `${dir}/runs/r2/log`;
+      yield* fs.makeDirectory(`${dir}/runs/r2`, { recursive: true });
+      yield* fs.writeFileString(log, "one\n");
+      yield* model.observe([runFacts({ id: "r1", task: "t1", dir: `${dir}/runs/r1` })]);
+
+      expect(yield* model.reading.readFileString(log)).toBe("one\n");
+      yield* fs.writeFileString(log, "two\n");
+      expect(yield* model.reading.readFileString(log)).toBe("two\n");
+      yield* model.note([runFacts({ id: "r2", task: "t2", dir: `${dir}/runs/r2` })]);
+      expect(model.indexes().byTask.has("t2")).toBe(false);
+    }),
+  ));
+
+test("a record of a Run the model does not hold moves no revision when it changes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["r1"]));
+      const before = model.revision("r2");
+
+      model.stampRecord("r2-record", "r2", [], "one");
+      model.stampRecord("r2-record", "r2", [], "two");
+
+      expect(model.revision("r2")).toEqual(before);
+    }),
+  ));
+
+test("a Step finish of a Run that left the Live set is stamped anew once it is back; one never held is kept", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["r1"]));
+      model.finishedAt("r1", "build", 5);
+      model.finishedAt("r2", "build", 6);
+
+      model.hold(new Set());
+      model.hold(new Set(["r1", "r2"]));
+
+      expect(model.finishedAt("r1", "build", 20)).toBe(20);
+      expect(model.finishedAt("r2", "build", 21)).toBe(6);
+    }),
+  ));
+
+test("a Step finish of a Run the model does not hold is kept", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["other"]));
+
+      const first = model.finishedAt("r", "s");
+
+      expect(model.finishedAt("r", "s", 99)).toBe(first);
+    }),
+  ));
+
+test("a model keeps the finishes and revisions of only so many Runs it does not hold", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["live"]));
+      model.finishedAt("live", "s", 1);
+
+      for (const n of Arr.range(0, STRAYS_KEPT)) {
+        model.finishedAt(`r${n}`, "s");
+      }
+
+      expect(model.revision("r0").seq).toBe(0);
+      expect(model.finishedAt("r0", "s", 7)).toBe(7);
+      expect(model.revision(`r${STRAYS_KEPT}`).seq).toBeGreaterThan(0);
+      expect(model.finishedAt("live", "s", 9)).toBe(1);
+    }),
+  ));
+
+test("a Task card whose Runs all left the Live set is kept by no stamp", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const view = card();
+      model.hold(new Set(["a", "b"]));
+      const [first] = model.stamp([view]);
+
+      model.hold(new Set(["c"]));
+
+      expect(model.stamp([view])[0]).not.toBe(first);
+    }),
+  ));
+
+test("a plan rendered for a Run that left the Live set mid-render is kept nowhere", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.hold(new Set(["r1"]));
+      const rendering = model.plansOf("r1");
+
+      model.hold(new Set());
+      rendering?.set("r1:1", { stamps: "s", plan: null });
+      model.hold(new Set(["r1"]));
+
+      expect(model.plansOf("r1")?.get("r1:1")).toBeUndefined();
+    }),
+  ));
+
 test("files the model keeps as missing read as missing, and keep no Error alive", () =>
   runEffect(
     Effect.gen(function* () {
@@ -200,6 +340,62 @@ test("a read kept while another Run's file changed is read from disk once", () =
       yield* model.reading.readFileString(file);
 
       expect(reads).toBe(1);
+    }),
+  ));
+
+test("a Run's move a build took is not carried into the next build", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const a = runFacts({ id: "a", task: "t1", dir: `${dir}/runs/a` });
+      const b = runFacts({ id: "b", task: "t2", dir: `${dir}/runs/b` });
+      yield* model.observe([a, b]);
+      model.takeMoved();
+      model.wrote(["a"]);
+      const taken = model.takeMoved();
+      yield* model.observe([{ ...a, state: "succeeded" }, b], taken.names);
+      expect([...taken.names]).toEqual(["run:a"]);
+      model.wrote(["b"]);
+      expect([...model.takeMoved().names]).toEqual(["run:b"]);
+    }),
+  ));
+
+test("observing the named Runs alone keeps the others and forgets one no longer Live", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const a = runFacts({ id: "a", task: "t1", dir: `${dir}/runs/a` });
+      const b = runFacts({ id: "b", task: "t2", dir: `${dir}/runs/b` });
+      const c = runFacts({ id: "c", task: "t3", dir: `${dir}/runs/c` });
+      expect(model.liveOrder()).toEqual([]);
+      yield* model.observe([a, b]);
+      expect(model.liveOrder()).toEqual(["a", "b"]);
+      const into = new Set<string>();
+      yield* model.observeNamed(["b", "c"], [c], into);
+      expect(model.liveOrder()).toEqual(["a", "c"]);
+      expect(model.factsOf("b")).toBeUndefined();
+      expect(model.indexes().byTask.has("t2")).toBe(false);
+      expect(Arr.map(model.liveRuns(), (run) => run.id).sort()).toEqual(["a", "c"]);
+      expect([...into].sort()).toEqual(["run:c"]);
+      yield* model.observeNamed(["a"], [], new Set());
+      expect(model.liveOrder()).toEqual(["c"]);
+    }),
+  ));
+
+test("a door holds the Runs a listing adds and lets go of the ones it says are gone", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.held(["a", "b"], []);
+      expect([model.holds("a"), model.holds("b"), model.holds("c")]).toEqual([true, true, false]);
+      model.held(["c"], ["a"]);
+      expect([model.holds("a"), model.holds("b"), model.holds("c")]).toEqual([false, true, true]);
     }),
   ));
 
@@ -351,6 +547,51 @@ test("two models of one state directory number their Runs as one, each told what
       expect(writer.revision("r1")).toEqual(moved);
       expect(moved.epoch).toBe("shared");
     }).pipe(Effect.scoped),
+  ));
+
+test("a History Run's finish a client was shown is not stale once a Live Run left", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const counter = new Int32Array(new SharedArrayBuffer(4));
+      const told: Array<Effect.Effect<void>> = [];
+      let engine: Effect.Success<ReturnType<typeof makeRunModel>> | undefined;
+      const door = yield* makeRunModel(dir, "installation", {
+        counter,
+        epoch: "shared",
+        touched: (id, seq, facts) =>
+          void told.push(Effect.sync(() => engine!.heard(id, seq, facts))),
+        invalidated: () => {},
+        disabled: () => {},
+      });
+      engine = yield* makeRunModel(dir, "installation", {
+        counter,
+        epoch: "shared",
+        touched: (id, seq, facts) => void told.push(Effect.sync(() => door.heard(id, seq, facts))),
+        invalidated: () => {},
+        disabled: () => {},
+      });
+      const deliver = Effect.suspend(() => Effect.all(told.splice(0), { discard: true }));
+      const rendered = () => {
+        engine.finishedAt("history", "wrap", door.finishedAt("history", "wrap"));
+        return door.stampRecord("history-record", "history", ["history"], "wrap done");
+      };
+      yield* engine.observe([runFacts({ id: "live", task: "t1", dir: `${dir}/runs/live` })]);
+      door.held(["live"], []);
+      const shown = rendered();
+      yield* deliver;
+
+      yield* engine.observeNamed(["live"], [], new Set());
+      door.gone(["live"]);
+      door.held([], ["live"]);
+      rendered();
+      yield* deliver;
+
+      expect(
+        engine.finishedAt("history", "wrap", engine.revision("history").seq),
+      ).toBeLessThanOrEqual(shown.seq);
+    }),
   ));
 
 test("only a Run's files or its row move what its facts were read at; a card or a record moving it does not", () =>

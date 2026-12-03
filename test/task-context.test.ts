@@ -13,9 +13,11 @@ import {
   pinOf,
   postTo,
   resolvePost,
+  contextMark,
 } from "../src/task-context";
 import { doneIn, objectiveIn } from "../src/task-spec";
 import { newQueuedTask, readTask, writeTask } from "../src/task";
+import { TaskWrites } from "../src/store-writes";
 import { recordsAt } from "./support/records";
 import { runEffect } from "./support/effect";
 import { FIRST_SPEC, SECOND_RATIONALE, SECOND_SPEC } from "./task-context.fixture";
@@ -168,6 +170,28 @@ test("a comment posted before the first Run keeps its author, and a second host 
       );
       expect((yield* readTask(task))?.queued_at).toBeDefined();
     }).pipe(Effect.provide(recordsAt(stateDir))),
+  ));
+
+test("an amendment and a post each tell the Run model their Task moved, and grow its context mark", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const moved: Array<string> = [];
+      yield* Effect.gen(function* () {
+        const task = yield* queued();
+        moved.length = 0;
+        const before = yield* contextMark(task);
+        yield* editSpec({ task, text: FIRST_SPEC, actor: "human", expected: 0 });
+        expect(moved).toEqual([task]);
+        const amended = yield* contextMark(task);
+        expect(amended).toBeGreaterThan(before);
+        yield* postTo({ task, by: "mk", kind: "comment", text: "Refund the duplicate." });
+        expect(moved).toEqual([task, task]);
+        expect(yield* contextMark(task)).toBeGreaterThan(amended);
+      }).pipe(
+        Effect.provide(recordsAt(stateDir)),
+        Effect.provideService(TaskWrites, (tasks) => moved.push(...tasks)),
+      );
+    }),
   ));
 
 test("a challenge and the resolution that settles it both stay, and the resolution names both", () =>

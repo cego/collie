@@ -25,7 +25,6 @@ import type { RunFacts } from "./runs";
 import { readTask } from "./task";
 import type { TaskRecord } from "./task";
 import { buildRunDetail, tailOf, textsOf } from "./views";
-import type { PlanCache } from "./views";
 
 export interface RecordSources {
   readonly env: PluginEnv;
@@ -37,7 +36,8 @@ export interface RecordSources {
   readonly alive: Effect.Effect<ReadonlyArray<AgentInfo>>;
   readonly offers: (runId: string) => Effect.Effect<ReadonlyArray<OfferView>>;
   readonly mr: (run: RunFacts, fresh: boolean) => Effect.Effect<MrPanel | null>;
-  readonly plans: PlanCache;
+  // WARNING: the door is told which Runs are held after the engine holds them, so it records every finish it shows.
+  readonly everyFinish?: boolean;
 }
 
 export interface RecordKey {
@@ -92,7 +92,7 @@ const recordCard = (sources: RecordSources, runId: string) =>
     const found = card?.flow ?? null;
     const ids = Arr.map(runs, (one) => one.id);
     for (const lane of found?.lanes ?? []) {
-      for (const node of lane.nodes) {
+      for (const node of sources.everyFinish === true || model.holds(lane.run) ? lane.nodes : []) {
         if (FINISHED_STEPS.has(node.state)) {
           model.finishedAt(lane.run, node.id);
         } else {
@@ -116,7 +116,7 @@ export const recordBase = (sources: RecordSources, runId: string, pages: number)
       runs,
       mr: null,
       pages,
-      plans: sources.plans,
+      plans: sources.model.plansOf(runId),
       flow,
       parts: false,
     });
@@ -202,7 +202,7 @@ export const recordFrames = (
           run,
           runs,
           pages: key.pages,
-          plans: sources.plans,
+          plans: model.plansOf(run.id),
         });
         return [
           part("texts", texts),

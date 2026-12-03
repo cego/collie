@@ -46,6 +46,14 @@ export const Earlier = Schema.Struct({
 });
 export type Earlier = typeof Earlier.Type;
 
+// WARNING: the Flock's chat names no scope; a Project's names the Machine that owns it and its id.
+export const ChatScope = Schema.Struct({ installation: Schema.String, id: Schema.String });
+export type ChatScope = typeof ChatScope.Type;
+
+// WARNING: the board keys a scope the same way, and "" is the Flock's.
+export const scopeKey = (scope: ChatScope | undefined) =>
+  scope === undefined ? "" : `${scope.installation}:${scope.id}`;
+
 export const HeldConversation = Schema.Struct({ session: Schema.String, harness: Schema.String });
 export type HeldConversation = typeof HeldConversation.Type;
 

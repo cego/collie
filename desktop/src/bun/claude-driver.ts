@@ -90,6 +90,7 @@ export const claudeDriver: <Server>(
           userServers,
           ask: opts.ask,
           noticed: opts.noticed,
+          focus: opts.focus,
           placement: opts.placement,
           standing: () => opts.flock.standingDirection(),
         }),

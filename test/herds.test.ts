@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, Fiber, Option, Stream } from "effect";
+import { Effect, Exit, Fiber, Option, Stream } from "effect";
 import { Herdr } from "../src/herdr";
 import { agentsIn, focusPane, herdChanges } from "../src/herds";
 import type { AgentEntry } from "../src/registry";
@@ -109,7 +109,7 @@ test("Go to pane on a Run whose builder work moved on opens the live builder's p
     }),
   ));
 
-test("a core that does not answer has no agents, and no pane to go to", () =>
+test("a core that does not answer gives no roster rather than an empty one, and no pane to go to", () =>
   runEffect(
     Effect.gen(function* () {
       const terminal = yield* rig.addAgent("impl-1");
@@ -117,7 +117,7 @@ test("a core that does not answer has no agents, and no pane to go to", () =>
         { herd: null, herdr: new Herdr(rig.pluginEnv({ HC_SOCKET: `${rig.root}/gone.sock` })) },
       ];
 
-      expect(yield* agentsIn(sessions)).toEqual({ alive: [] });
+      expect(Exit.isFailure(yield* Effect.exit(agentsIn(sessions)))).toBe(true);
       expect(yield* focusPane(sessions, [registered("impl-1", terminal)])).toBeNull();
     }),
   ));

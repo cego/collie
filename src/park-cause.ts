@@ -26,6 +26,7 @@ export const ParkCause = Schema.Literals([
   "no-progress",
   "production-absent",
   "agent-not-ready",
+  "relaunch-refused",
   "unknown",
 ]);
 export type ParkCause = typeof ParkCause.Type;
@@ -109,6 +110,12 @@ export const PARK_CAUSES: Readonly<Record<ParkCause, Entry>> = {
     neverHeals: true,
   },
   "agent-not-ready": { kind: "rechecks", neverHeals: true },
+  "relaunch-refused": {
+    kind: "needs-you",
+    reason:
+      "its agent exited at once on each start after core lost it, so Collie stopped starting it",
+    neverHeals: true,
+  },
   unknown: { kind: "needs-you", reason: "nothing names why it parked" },
 };
 

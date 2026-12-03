@@ -18,7 +18,6 @@ import type { PlatformServices } from "./platform";
 import type { Records } from "./records";
 import { STOP } from "./controls";
 import { RunRecords } from "./run-records";
-import { readEnv } from "./env";
 import { FrontDoor, mrLabel, sectionOf, Where, CleanupReport } from "./board-model";
 import type { TaskView, CleanupItem, CleanupKept } from "./board-model";
 import { herdrFailureReason } from "./herdr";
@@ -385,18 +384,8 @@ export const settlingOf = (opts: {
   Effect.gen(function* () {
     const states = yield* readMrStates(opts.stateDir);
     const forge = yield* readForge(opts.stateDir);
-    const views =
-      opts.views === null
-        ? []
-        : yield* (yield* Effect.promise(() => import("./board"))).buildBoard({
-            env: readEnv({ COLLIE_STATE_DIR: opts.stateDir }),
-            runs: opts.runs,
-            tasks: opts.tasks,
-            includeHistory: true,
-            // WARNING: settlement needs work facts, not offers from this host's own socket.
-            offers: () => Effect.succeed([]),
-          });
-    const viewOf = new Map(Arr.map([...views, ...(opts.views ?? [])], (view) => [view.id, view]));
+    const views = opts.views ?? [];
+    const viewOf = new Map(Arr.map(views, (view) => [view.id, view]));
     const landedAt = new Map<string, Landed>();
     const landedOn = new Map<string, Landed>();
     const openOn = new Map<string, string>();
