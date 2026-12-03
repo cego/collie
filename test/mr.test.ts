@@ -1054,6 +1054,69 @@ test("github: a comparison that is not the pull request's snapshot, or ends at a
     }),
   ));
 
+// WARNING: an earlier login's token stays valid at the forge, as a personal access token does after another login.
+test("a change's diff is read as the Machine's login of now, and a new login without access to the project never gets the patch an earlier one read", () =>
+  runEffect(
+    Effect.gen(function* () {
+      for (const forge of ["gitlab", "github"] as const) {
+        const fake = fakeForge(forge, {
+          installed: true,
+          loggedIn: [FORGE_HOST[forge]],
+          login: "me",
+          mrs: [],
+          token: "first",
+        });
+        const routes: ReadonlyArray<readonly [string, unknown]> =
+          forge === "gitlab"
+            ? gitlabVersions([entry({ diff: "@@ -1 +1 @@\n-old\n+secret\n" })])
+            : ([
+                ["repos/owner/repo/pulls/30", pull(1)],
+                [
+                  `repos/owner/repo/compare/${START}...${HEAD}`,
+                  compared([
+                    {
+                      filename: "src/a.ts",
+                      status: "modified",
+                      changes: 2,
+                      patch: "@@ -1 +1 @@\n-old\n+secret",
+                    },
+                  ]),
+                ],
+              ] as const);
+        const sent: Array<string> = [];
+        const layer = forgeHttpTest(fake.run, (url, init) => {
+          const token = pipe(
+            new Headers(init?.headers).get("authorization") ?? "",
+            Str.replace(/^Bearer /, ""),
+          );
+          const path = decodeURIComponent(new URL(url).pathname);
+          const hit = Arr.findFirst(routes, ([route]) => pipe(path, Str.endsWith(route)));
+          if (hit._tag === "None") {
+            return fake.fetch(url, init);
+          }
+          sent.push(token);
+          return Promise.resolve(
+            token === "first"
+              ? Response.json(hit.value[1])
+              : Response.json({ message: "404 Project Not Found" }, { status: 404 }),
+          );
+        });
+        const [before, after] = yield* Effect.gen(function* () {
+          const read = FORGES[forge].changeDiff(ref(forge), HEAD, "/w");
+          const first = yield* read;
+          fake.set({ ...fake.model(), token: "second" });
+          return [first, yield* read] as const;
+        }).pipe(Effect.provide(layer));
+        expect(before._tag, forge).toBe("ChangeDiff");
+        expect(after._tag, `${forge}: the new login is refused, not shown the patch`).toBe(
+          "Unavailable",
+        );
+        expect(stringifyJson(after)).not.toContain("secret");
+        expect(sent.at(-1)).toBe("second");
+      }
+    }),
+  ));
+
 test("github: a comparison at GitHub's 300-file limit says the rest are not shown", () =>
   runEffect(
     Effect.gen(function* () {

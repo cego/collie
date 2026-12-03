@@ -4266,6 +4266,7 @@ export const hostLayer: (options: {
               Effect.updateService(ForgeHttp, (http) =>
                 ForgeHttp.of({
                   attempts: http.attempts,
+                  recheck: http.recheck,
                   ask: (login, cwd, call) =>
                     http
                       .ask(login, cwd, call)
