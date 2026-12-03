@@ -711,6 +711,15 @@ const migrations = (imports: {
     yield* sql`
       CREATE INDEX IF NOT EXISTS collie_runs_pending ON collie_runs (admitted, run) WHERE accepted IS NULL
     `;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_runs_card_moved AFTER UPDATE OF task ON collie_runs
+      WHEN old.task IS NOT new.task
+      BEGIN
+        INSERT OR IGNORE INTO collie_archive (task) VALUES (COALESCE(new.task, new.run));
+        DELETE FROM collie_archive WHERE task = old.run AND old.task IS NULL
+          AND NOT EXISTS (SELECT 1 FROM collie_runs WHERE task = old.run);
+      END
+    `;
   }),
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -1403,15 +1412,7 @@ function makeStore(stateDir: string | undefined) {
               UPDATE collie_runs
               SET checkout = ${placed.checkout}, task = COALESCE(${placed.task}, task)
               WHERE run = ${run}
-            `.pipe(
-            Effect.tap(() =>
-              placed.task === null
-                ? Effect.void
-                : sql`DELETE FROM collie_archive WHERE task = ${run} AND NOT EXISTS (
-                    SELECT 1 FROM collie_runs WHERE task = ${run}
-                  )`,
-            ),
-          ),
+            `,
         ).pipe(Effect.orDie);
         yield* reviveCards(placed.task === null ? [] : [placed.task]).pipe(
           Effect.provideService(SqlClient.SqlClient, sql),
