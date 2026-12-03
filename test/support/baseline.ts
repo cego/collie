@@ -14981,6 +14981,10 @@ scenario(
 for (const [given, url] of [
   ["mr:gitlab.example.com/x/app!99", "https://gitlab.example.com/x/app/-/merge_requests/99"],
   ["https://GitHub.com/owner/repo/pull/99", "https://github.com/owner/repo/pull/99"],
+  [
+    "https://gitlab.example.com:443/x/app/-/merge_requests/99",
+    "https://gitlab.example.com/x/app/-/merge_requests/99",
+  ],
 ] as const) {
   scenario(`a blocked stage names a batch given as ${given} by its forge URL`, () =>
     runEffect(
