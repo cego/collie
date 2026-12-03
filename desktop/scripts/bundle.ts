@@ -346,19 +346,33 @@ const compatibilityManager = (os: Os, arch: string, work: string) =>
     return `${source}/${member}`;
   }).pipe(Effect.provide(FetchHttpClient.layer));
 
+// WARNING: hdiutil's own -srcfolder estimate can run out of room mid-copy; UDZO compresses the slack.
+const imageSize = (dir: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    let bytes = 0;
+    for (const entry of yield* fs.readDirectory(dir, { recursive: true })) {
+      const info = yield* fs.stat(`${dir}/${entry}`);
+      bytes += info.type === "File" ? Number(info.size) : 0;
+    }
+    return `${Math.ceil((2 * bytes) / 2 ** 20)}m`;
+  });
+
 // WARNING: keeps the existing one-line installer's signed asset names.
 export const packageInstaller = (out: string, os: Os, arch: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const build = `${out}/build/${os}-${arch}`;
     if (os === "macos") {
+      const app = `${build}/${bundleNameOf(os)}`;
       yield* run("hdiutil", [
         "create",
-        "-verbose",
+        "-size",
+        yield* imageSize(app),
         "-volname",
         "Collie",
         "-srcfolder",
-        `${build}/${bundleNameOf(os)}`,
+        app,
         "-ov",
         "-format",
         "UDZO",
