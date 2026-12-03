@@ -1066,6 +1066,10 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
     Effect.map(commitmentsOf(project), (all) =>
       Option.getOrNull(Arr.findFirst(all, (one) => one.id === id)),
     );
+  // WARNING: the operator's confirmed answer is the guidance, so nothing else is written.
+  registerExecutor("guidance", (action) =>
+    Effect.succeed({ state: "applied" as const, note: `guidance for Project ${action.project}` }),
+  );
   registerExecutor("commitment_open", (action, by, env) =>
     Effect.gen(function* () {
       const text = Str.trim(action.text);
@@ -1493,6 +1497,7 @@ export const carryOut = Effect.fn("runActions.carryOut")(function* (
   hash: string | undefined,
   actor: Actor,
   ownRequest = false,
+  edited?: string,
 ) {
   // WARNING: without registration every action is refused as executor_missing, which would misstate this build.
   yield* registerRunExecutors();
@@ -1525,6 +1530,7 @@ export const carryOut = Effect.fn("runActions.carryOut")(function* (
     hash ?? proposal?.content_hash ?? "",
     actor,
     versions,
+    edited,
   );
   if ("refused" in judged) {
     return yield* new ProposalRefused({ refused: judged.refused, detail: judged.detail });

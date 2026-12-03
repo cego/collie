@@ -5,7 +5,7 @@ import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
-import type { FrontDoor, Where } from "./board-model";
+import type { FrontDoor, GuidanceView, Where } from "./board-model";
 import {
   Context,
   DateTime,
@@ -23,6 +23,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { Action, ActionKind } from "./actions";
 import { ActionSchema } from "./actions";
 import { nowIso, epochMs } from "./time";
+import { isArchived, listProjects } from "./project";
 
 export const EXPIRES_AFTER_MS = 30 * 60 * 1000;
 
@@ -63,6 +64,8 @@ const SettledSchema = Schema.Struct({
   conversation: Schema.optionalKey(Schema.String),
   said: Schema.optionalKey(Schema.String),
   attachments: Schema.optionalKey(Schema.Array(Schema.String)),
+  // WARNING: the operator's own wording for guidance, which replaces what was proposed.
+  text: Schema.optionalKey(Schema.String),
 });
 
 // WARNING: a started line with no settlement is a crash mid-action: confirm refuses rather than rerunning.
@@ -279,7 +282,8 @@ export type ConfirmRefusal =
   | "hash_mismatch"
   | "intent_moved"
   | "reconcile_required"
-  | "operator_only";
+  | "operator_only"
+  | "not_editable";
 
 export interface Confirmed {
   readonly proposal: ProposalRecord;
@@ -321,8 +325,15 @@ export function escalationsFor(lines: ReadonlyArray<ProposalLine>, task: string,
   return Arr.filter(unanswered(lines, nowMs), (line) => line.escalation?.task === task);
 }
 
+export const isGuidance = (line: ProposalRecord) =>
+  line.actions.length === 1 && line.actions[0]?.kind === "guidance";
+
+// WARNING: what waits for the operator never expires and only a human's word answers it.
+const waitsForOperator = (line: ProposalRecord) =>
+  line.escalation !== undefined || isGuidance(line);
+
 const lapsed = (line: ProposalRecord, nowMs: number) =>
-  line.escalation === undefined && epochMs(line.expires_at) <= nowMs;
+  !waitsForOperator(line) && epochMs(line.expires_at) <= nowMs;
 
 const lastUnanswered = new WeakMap<
   ReadonlyArray<ProposalLine>,
@@ -356,6 +367,7 @@ export function judgeConfirmation(
   actor: Actor,
   nowMs: number,
   currentVersions: ReadonlyMap<string, number>,
+  edited?: string,
 ) {
   const found = Option.getOrUndefined(
     Arr.findFirst(
@@ -399,8 +411,18 @@ export function judgeConfirmation(
     return returned;
   }
 
-  // WARNING: an agent's yes to an escalation would let it authorise its own irreversible act.
-  if (found.escalation !== undefined && !speaksForHuman(actor)) {
+  if (edited !== undefined && (!isGuidance(found) || Str.trim(edited) === "")) {
+    const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
+      refused: "not_editable",
+      detail: isGuidance(found)
+        ? "guidance needs wording; accept it as proposed or write the instruction"
+        : `"${id}" is carried out as proposed; only guidance takes the operator's own wording`,
+    };
+    return returned;
+  }
+
+  // WARNING: an agent's yes would let it authorise its own irreversible act, or write its own guidance.
+  if (waitsForOperator(found) && !speaksForHuman(actor)) {
     const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
       refused: "operator_only",
       detail: `"${id}" waits for the operator's yes, and ${actorName(actor)} does not speak for them`,
@@ -444,6 +466,7 @@ export const confirm = Effect.fn("Proposals.confirm")(function* (
   hash: string,
   actor: Actor,
   currentVersions: ReadonlyMap<string, number>,
+  edited?: string,
 ) {
   const at = yield* nowIso;
   return yield* atomically(
@@ -455,17 +478,19 @@ export const confirm = Effect.fn("Proposals.confirm")(function* (
         actor,
         epochMs(at),
         currentVersions,
+        edited,
       );
       if ("refused" in judged) {
         return judged;
       }
-      yield* append(journal, {
+      const answer: ProposalLine = {
         kind: "confirmed",
         id,
         at,
         by: actorName(actor),
         ...voiceOf(actor),
-      });
+      };
+      yield* append(journal, edited === undefined ? answer : { ...answer, text: Str.trim(edited) });
       return judged;
     }),
   );
@@ -508,6 +533,115 @@ export const decline = Effect.fn("Proposals.decline")(function* (
     }),
   );
 });
+
+const doorIn = (by: string) =>
+  pipe(
+    by,
+    Str.slice(
+      0,
+      Option.getOrElse(pipe(by, Str.indexOf(":")), () => by.length),
+    ),
+  );
+
+const approverOf = (by: string) => {
+  const door = doorIn(by);
+  return door === "human" ? "operator" : door === "chat" ? "operator, in chat" : door;
+};
+
+// WARNING: the wording is the operator's answer when there is one; the proposal keeps what was asked.
+export function guidanceOf(lines: ReadonlyArray<ProposalLine>) {
+  const answers = new Map<string, Schema.Schema.Type<typeof SettledSchema>>();
+  for (const line of lines) {
+    if ((line.kind === "confirmed" || line.kind === "declined") && !answers.has(line.id)) {
+      answers.set(line.id, line);
+    }
+  }
+  return Arr.flatMap(lines, (line) => {
+    const asked = line.kind === "proposal" ? line.actions[0] : undefined;
+    if (line.kind !== "proposal" || !isGuidance(line) || asked?.kind !== "guidance") {
+      return [];
+    }
+    const answer = answers.get(line.id);
+    const entry: Omit<GuidanceView, "project_name" | "archived"> = {
+      id: line.id,
+      hash: line.content_hash,
+      project: asked.project,
+      task: asked.task ?? null,
+      proposed: asked.text,
+      rationale: line.interpretation,
+      proposed_by: doorIn(line.by),
+      proposed_at: line.created_at,
+      state:
+        answer === undefined ? "pending" : answer.kind === "confirmed" ? "accepted" : "rejected",
+      text: answer?.kind === "confirmed" ? (answer.text ?? asked.text) : null,
+      approver: answer === undefined ? null : approverOf(answer.by),
+      answered_at: answer?.at ?? null,
+    };
+    return [entry];
+  });
+}
+
+// WARNING: an archived Project's guidance and pending proposals stay listed, marked archived.
+export const guidanceListing = Effect.fn("Proposals.guidanceListing")(function* (
+  project: string | undefined,
+) {
+  const projects = new Map(Arr.map(yield* listProjects, (one) => [one.id, one] as const));
+  return Arr.flatMap(guidanceOf(yield* everyProposal), (entry) => {
+    if (project !== undefined && entry.project !== project) {
+      return [];
+    }
+    const kept = projects.get(entry.project);
+    return [
+      {
+        ...entry,
+        project_name: kept?.name ?? entry.project,
+        archived: kept !== undefined && isArchived(kept),
+      } satisfies GuidanceView,
+    ];
+  });
+});
+
+export function guidanceText(entries: ReadonlyArray<GuidanceView>, project: string | undefined) {
+  if (entries.length === 0) {
+    return project === undefined
+      ? "No guidance has been proposed on this Machine."
+      : `No guidance has been proposed for Project ${project}.`;
+  }
+  const groups = Arr.groupBy(entries, (entry) => entry.project);
+  return Arr.join(
+    Arr.map(Rec.values(groups), (group) => {
+      const head = group[0];
+      const title = `${head.project_name} (${head.project}${head.archived ? ", archived" : ""})`;
+      return Arr.join(
+        [
+          title,
+          ...Arr.map(group, (entry) =>
+            Arr.join(
+              [
+                entry.state === "accepted"
+                  ? `- guidance: "${entry.text}"`
+                  : `- ${entry.state}: "${entry.proposed}"`,
+                ...(entry.state === "accepted" && entry.text !== entry.proposed
+                  ? [`  edited from: "${entry.proposed}"`]
+                  : []),
+                `  why: ${entry.rationale}`,
+                `  proposed by ${entry.proposed_by} at ${entry.proposed_at}${
+                  entry.task === null ? "" : ` from Task ${entry.task}`
+                }`,
+                entry.approver === null
+                  ? `  waits for the operator: collie confirm ${entry.id} --hash ${entry.hash} [--text "<their wording>"], or collie decline`
+                  : `  ${entry.state} by ${entry.approver} at ${entry.answered_at}`,
+              ],
+              "\n",
+            ),
+          ),
+        ],
+        "\n",
+      );
+    }),
+    "\n\n",
+  );
+}
 
 export function answeredBy(lines: ReadonlyArray<ProposalLine>, request: string) {
   return Option.getOrUndefined(
@@ -654,6 +788,7 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "commitment_open",
   "commitment_check",
   "commitment_close",
+  "guidance",
   "update_defaults",
   "fork_definition",
   "home_cleanup",

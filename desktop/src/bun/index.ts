@@ -116,6 +116,7 @@ import {
   cataloguesOn,
   machineOwnOn,
   schedulesOn,
+  guidanceOn,
   cleanupOn,
   sweepOn,
   changeScheduleOn,
@@ -1456,6 +1457,12 @@ const main = Effect.gen(function* () {
       Effect.forEach(
         doors.entries(),
         ([installation, door]) => schedulesOn({ ...door.machine, installation }, door.desktop),
+        { concurrency: "unbounded" },
+      ),
+    guidance: () =>
+      Effect.forEach(
+        doors.entries(),
+        ([installation, door]) => guidanceOn({ ...door.machine, installation }, door.desktop),
         { concurrency: "unbounded" },
       ),
     catalogues: () =>

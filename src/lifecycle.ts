@@ -1598,16 +1598,22 @@ export const confirmProposed: (
     readonly proposal: string;
     readonly hash: string;
     readonly request: string;
+    readonly text?: string | undefined;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
   asks(
     env,
     (client) =>
-      client.confirm({
-        proposal: options.proposal,
-        hash: options.hash,
-        request: options.request,
-      }),
+      client.confirm(
+        options.text === undefined
+          ? { proposal: options.proposal, hash: options.hash, request: options.request }
+          : {
+              proposal: options.proposal,
+              hash: options.hash,
+              request: options.request,
+              text: options.text,
+            },
+      ),
     options.door,
   ).pipe(Effect.map((answered) => (answered.ok ? carriedResult(answered.value) : answered)));
 

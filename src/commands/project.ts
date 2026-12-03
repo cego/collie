@@ -109,6 +109,27 @@ const handover = Command.make(
       ),
     ),
 ).pipe(Command.withDescription("A Project's handover: the commitments its Manager keeps open"));
+const guidance = Command.make(
+  "guidance",
+  {
+    project: optional("project", "Only this Project's; omit for every Project, archived ones too"),
+  },
+  (asked) =>
+    answering((env) =>
+      Effect.map(
+        callTool(
+          env,
+          "collie_guidance",
+          Option.match(asked.project, { onNone: () => ({}), onSome: (project) => ({ project }) }),
+        ),
+        (text) => ({ ok: true as const, data: { guidance: text }, human: text }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    "A Project's guidance: the wording the operator approved, and the proposals pending or rejected",
+  ),
+);
 export const project = Command.make("project").pipe(
   Command.withDescription("The Projects this Machine owns"),
   Command.withSubcommands([
@@ -119,5 +140,6 @@ export const project = Command.make("project").pipe(
     change("archive", "project_archive", "archive", "Archive"),
     change("restore", "project_restore", "restore", "Restore"),
     handover,
+    guidance,
   ]),
 );

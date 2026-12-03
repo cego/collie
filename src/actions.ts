@@ -187,6 +187,15 @@ export const ActionSchema = Schema.Union([
     // WARNING: "" says nothing is outstanding any more.
     awaiting: Schema.optionalKey(Schema.String),
   }),
+  // WARNING: proposed only, never acted: it becomes guidance through the operator's yes alone.
+  Schema.Struct({
+    kind: Schema.Literal("guidance"),
+    project: Schema.String,
+    text: Schema.String,
+    task: Schema.optionalKey(
+      Schema.String.annotate({ description: "The Task this instruction came out of" }),
+    ),
+  }),
   Schema.Struct({
     kind: Schema.Literal("commitment_close"),
     project: Schema.String,

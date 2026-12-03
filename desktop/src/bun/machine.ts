@@ -74,7 +74,7 @@ import { CREDENTIAL_SAID } from "../shared/in-sync";
 import type { Lag } from "../shared/in-sync";
 import { UPGRADE_SAID } from "../shared/usage";
 import { SCHEDULES_UPGRADE_SAID } from "../shared/schedules";
-import type { MachineSchedules } from "../shared/schedules";
+import { GUIDANCE_UPGRADE_SAID } from "../shared/flock";
 import { CLEANUP_UPGRADE_SAID } from "../shared/machine-cleanup";
 import type { ScheduleChange } from "../../../src/schedule-model";
 import type { Action, ActionSchema } from "../../../src/actions";
@@ -1630,7 +1630,11 @@ export const act = (
           );
       case "Confirm":
         return door
-          .confirm({ proposal: action.proposal, hash: action.hash, request })
+          .confirm(
+            action.text === undefined
+              ? { proposal: action.proposal, hash: action.hash, request }
+              : { proposal: action.proposal, hash: action.hash, request, text: action.text },
+          )
           .pipe(Effect.as("Confirmed"));
       case "Decline":
         return door
@@ -2208,21 +2212,32 @@ export const machineOwnOn: (
     return { _tag: "OwnRead", machine, reading };
   });
 
-export const schedulesOn = (
+interface Listed<A> {
+  readonly installation: string;
+  readonly profile: string;
+  readonly name: string;
+  readonly items: ReadonlyArray<A>;
+  readonly problem: string | null;
+  readonly unreachable: boolean;
+}
+
+// WARNING: a Machine that cannot answer still gets its row saying why, so a page never drops it.
+const listedOn = <A>(
   { installation, profile, name }: KnownMachine & { readonly installation: string },
-  door: Pick<Door, "schedules">,
+  asked: Effect.Effect<ReadonlyArray<A>, HostRefused | RpcClientError.RpcClientError>,
+  upgrade: string,
 ) => {
-  const read = (over: Partial<MachineSchedules>) => ({
+  const none: Listed<A> = {
     installation,
     profile,
     name,
-    schedules: [],
+    items: [],
     problem: null,
     unreachable: false,
-    ...over,
-  });
-  return door.schedules().pipe(
-    Effect.map(({ schedules }) => read({ schedules })),
+  };
+  const read = (over: Partial<Listed<A>>) => ({ ...none, ...over });
+  return asked.pipe(
+    Effect.map((items) => read({ items })),
     Effect.timeoutOrElse({
       duration: "15 seconds",
       orElse: () =>
@@ -2248,7 +2263,7 @@ export const schedulesOn = (
       return Effect.succeed(
         defect._tag === "Success" &&
           pipe_(String(defect.success), Str.startsWith("Unknown request tag"))
-          ? read({ problem: SCHEDULES_UPGRADE_SAID })
+          ? read({ problem: upgrade })
           : read({
               unreachable: true,
               problem: Str.split(Cause.pretty(cause), "\n")[0],
@@ -2257,6 +2272,24 @@ export const schedulesOn = (
     }),
   );
 };
+
+export const schedulesOn = (
+  machine: KnownMachine & { readonly installation: string },
+  door: Pick<Door, "schedules">,
+) =>
+  listedOn(
+    machine,
+    Effect.map(door.schedules(), ({ schedules }) => schedules),
+    SCHEDULES_UPGRADE_SAID,
+  ).pipe(Effect.map(({ items, ...listed }) => ({ ...listed, schedules: items })));
+
+export const guidanceOn = (
+  machine: KnownMachine & { readonly installation: string },
+  door: Pick<Door, "guidance">,
+) =>
+  listedOn(machine, door.guidance({}), GUIDANCE_UPGRADE_SAID).pipe(
+    Effect.map(({ items, ...listed }) => ({ ...listed, guidance: items })),
+  );
 
 export const cleanupOn = (doors: DoorMap<Reached>, profile: string) =>
   Effect.suspend(() => {

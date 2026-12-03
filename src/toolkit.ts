@@ -154,6 +154,12 @@ const SettleSchema = Schema.Union([
     kind: Schema.Literal("confirm"),
     proposal: Schema.String,
     hash: Schema.String,
+    text: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Guidance only: the operator's own wording, accepted instead of the proposed one",
+      }),
+    ),
   }),
   Schema.Struct({ kind: Schema.Literal("decline"), proposal: Schema.String, hash: Schema.String }),
   Schema.Struct({
@@ -417,6 +423,23 @@ export const CollieTools = Toolkit.make(
       limit: Schema.optionalKey(Schema.Finite),
     }),
   }),
+  collieTool("collie_guidance", {
+    readOnly: true,
+    title: "Project guidance",
+    description:
+      "The instructions the operator approved for a Project, and the guidance proposals " +
+      "still waiting or rejected: each with the wording proposed, the rationale, the Task " +
+      "it came from, who proposed it and who answered it when. An accepted entry's wording " +
+      "is the operator's, which may differ from what was proposed. Propose guidance with " +
+      "collie_propose and one `guidance` action, the rationale as the interpretation; only " +
+      "the operator can accept it, edit it or reject it. With no `project`, every Project's, " +
+      "archived ones included.",
+    parameters: Schema.Struct({
+      project: Schema.optionalKey(
+        Schema.String.annotate({ description: "The Project's id; omit for every Project" }),
+      ),
+    }),
+  }),
   collieTool("collie_report", {
     readOnly: true,
     title: "How Runs went",
@@ -594,6 +617,7 @@ export const TAKES: Record<ToolName, string> = {
   collie_receipts: `It takes {"run": "<run id>"}, or nothing at all for the board's selection.`,
   collie_handover:
     'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',
+  collie_guidance: 'It takes nothing, or {"project": "<project id>"}.',
   collie_report: 'It takes nothing, or {"since": "<ISO date>"}.',
   collie_news: "It takes nothing.",
   collie_definitions: 'It takes {"workflow": "<name>"} or {"persona": "<name>"}.',

@@ -2704,6 +2704,65 @@ test("a Project chat's turn carries the handover its own Machine keeps, and the 
     }).pipe(Effect.provide(platformLayer)),
   ));
 
+test("guidance is proposed to and read from the Machine that keeps its Project, and the operator's wording reaches it", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = projectFlock(asked);
+      yield* callFlockTool(flock, "collie_propose", {
+        interpretation: "refunds went out twice last week",
+        actions: [{ kind: "guidance", project: "payments", text: "Two approvers for refunds" }],
+        request_id: "g-1",
+      });
+      expect(asked.at(-1)).toMatchObject({
+        machine: "vm-mk",
+        op: "propose",
+        payload: {
+          actions: [{ kind: "guidance", project: "payments", text: "Two approvers for refunds" }],
+        },
+      });
+
+      const reads = () => Arr.filter(asked, ({ op }) => op === "read");
+      asked.length = 0;
+      const everywhere = yield* callFlockTool(flock, "collie_guidance", {});
+      expect(everywhere).toContain("<machine>:<proposal id>");
+      expect(Arr.map(reads(), ({ machine, payload }) => [machine, payload])).toEqual([
+        ["mk-pc", { tool: "collie_guidance", input: {} }],
+        ["vm-mk", { tool: "collie_guidance", input: {} }],
+      ]);
+      asked.length = 0;
+      yield* callFlockTool(flock, "collie_guidance", { project: "payments" });
+      expect(Arr.map(reads(), ({ machine, payload }) => [machine, payload])).toEqual([
+        ["vm-mk", { tool: "collie_guidance", input: { project: "payments" } }],
+      ]);
+
+      asked.length = 0;
+      yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "confirm",
+            proposal: "vm-mk:p-1",
+            hash: "h",
+            text: "Two approvers, one from Finance",
+          },
+        ],
+        request_id: "yes-1",
+      });
+      expect(Arr.filter(asked, ({ op }) => op === "confirm")).toEqual([
+        {
+          machine: "vm-mk",
+          op: "confirm",
+          payload: {
+            proposal: "p-1",
+            hash: "h",
+            request: "yes-1-0",
+            text: "Two approvers, one from Finance",
+          },
+        },
+      ]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
 test("a closed commitment's outcome is posted to its Task on the Machine that keeps it, once", () =>
   Effect.runPromise(
     Effect.gen(function* () {

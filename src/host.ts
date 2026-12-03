@@ -305,6 +305,7 @@ import {
 import {
   actorName,
   answeredBy,
+  guidanceListing,
   journalOf,
   LineSchema as ProposalLineSchema,
   PROPOSALS,
@@ -3900,7 +3901,7 @@ export const frontDoorHandlers = (
               editString({ path, oldString, newString, replaceAll }, env.stateDir),
             ),
           ),
-        confirm: ({ proposal, hash, request }, { client }) =>
+        confirm: ({ proposal, hash, request, text }, { client }) =>
           answeredOnce(proposal, hash, request, "confirmed", (file, lines) =>
             lines === null
               ? Effect.uninterruptible(
@@ -3912,10 +3913,14 @@ export const frontDoorHandlers = (
                     const done = yield* Deferred.make<Carried>();
                     carrying.set(carryingKey(proposal, request), done);
                     const exit = yield* Effect.exit(
-                      carryOut(askerEnv(client), proposal, hash, {
-                        ...whoOf(client),
-                        requestId: request,
-                      }),
+                      carryOut(
+                        askerEnv(client),
+                        proposal,
+                        hash,
+                        { ...whoOf(client), requestId: request },
+                        false,
+                        text,
+                      ),
                     );
                     carrying.delete(carryingKey(proposal, request));
                     yield* Deferred.succeed(done, exit);
@@ -3930,6 +3935,7 @@ export const frontDoorHandlers = (
                     ),
                 ),
           ),
+        guidance: ({ project }) => guidanceListing(project),
         decline: ({ proposal, hash, request }, { client }) =>
           answeredOnce(proposal, hash, request, "declined", (file, lines) =>
             lines === null

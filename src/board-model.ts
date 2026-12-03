@@ -1234,6 +1234,25 @@ export const ProposalCarried = Schema.Struct({
 });
 export type ProposalCarried = typeof ProposalCarried.Type;
 
+// WARNING: one record from proposal to answer, so Proposals and Guidance never disagree about a wording.
+export const GuidanceView = Schema.Struct({
+  id: Schema.String,
+  hash: Schema.String,
+  project: Schema.String,
+  project_name: Schema.String,
+  archived: Schema.Boolean,
+  task: Schema.NullOr(Schema.String),
+  proposed: Schema.String,
+  rationale: Schema.String,
+  proposed_by: Schema.String,
+  proposed_at: Schema.String,
+  state: Schema.Literals(["pending", "accepted", "rejected"]),
+  text: Schema.NullOr(Schema.String),
+  approver: Schema.NullOr(Schema.String),
+  answered_at: Schema.NullOr(Schema.String),
+});
+export type GuidanceView = typeof GuidanceView.Type;
+
 export class ProposalRefused extends Schema.TaggedError<
   ProposalRefused,
   { readonly brand: unique symbol }
@@ -1405,6 +1424,7 @@ export const FLOCK_READS = [
   "collie_artefacts",
   "collie_handover",
   "collie_task_changes",
+  "collie_guidance",
 ] as const;
 
 export const ShellResult = Schema.Struct({
@@ -1627,7 +1647,12 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: HostRefused,
   }),
   Rpc.make("confirm", {
-    payload: { proposal: Schema.String, hash: Schema.String, request: Schema.String },
+    payload: {
+      proposal: Schema.String,
+      hash: Schema.String,
+      request: Schema.String,
+      text: Schema.optionalKey(Schema.String),
+    },
     success: ProposalCarried,
     error: Schema.Union([HostRefused, ProposalRefused, RequestConflict]),
   }),
@@ -1726,6 +1751,11 @@ export const FrontDoorRpcs = RpcGroup.make(
     },
     success: Schema.Json,
     error: Schema.Union([HostRefused, RequestConflict]),
+  }),
+  Rpc.make("guidance", {
+    payload: { project: Schema.optionalKey(Schema.String) },
+    success: Schema.Array(GuidanceView),
+    error: HostRefused,
   }),
   Rpc.make("decline", {
     payload: { proposal: Schema.String, hash: Schema.String, request: Schema.String },

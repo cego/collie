@@ -5,6 +5,7 @@ pub mod cleanup;
 pub mod clock;
 pub mod common;
 pub mod flock;
+pub mod guidance;
 pub mod in_sync;
 pub mod machines;
 pub mod onboard;
@@ -21,4 +22,5 @@ pub struct Pages {
     pub schedules: schedules::Schedules,
     pub usage: usage::Usage,
     pub artefacts: artefacts::Artefacts,
+    pub guidance: guidance::Guidance,
 }
