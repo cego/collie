@@ -1501,14 +1501,7 @@ function makeStore(stateDir: string | undefined) {
           : selected(
               sql`SELECT ${columns} FROM collie_runs WHERE run IN ${sql.in(runs)} ORDER BY admitted, run`,
             ),
-      live: selected(sql`
-        SELECT ${columns} FROM collie_runs runs
-        WHERE NOT EXISTS (
-          SELECT 1 FROM collie_archive archive
-          WHERE archive.task = COALESCE(runs.task, runs.run) AND archive.archived_at IS NOT NULL
-        )
-        ORDER BY admitted, run
-      `),
+      live: all,
       history: (after, limit, scope = {}) =>
         selected(sql`
           SELECT ${columns} FROM collie_runs WHERE ${sql.and([
