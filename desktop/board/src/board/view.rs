@@ -961,10 +961,11 @@ fn card(
         (c.surface_raised, c.border_weak)
     };
     let latest_report = crate::record::reports::CardReport::of(task);
+    let sentence = super::model::sentence_at(task, app.board.now());
     let narrative = crate::record::reports::concise(
         latest_report
             .as_ref()
-            .map_or(task.sentence.as_str(), |report| report.summary.as_str()),
+            .map_or(sentence.as_str(), |report| report.summary.as_str()),
     );
     let watched = id.to_string();
     let mut card = col()
@@ -1279,7 +1280,7 @@ fn card(
     let foot: Vec<String> = [
         queued.then(|| "0 Runs".to_string()),
         (!p.place.is_empty()).then(|| p.place.clone()),
-        Some(task.age.clone()),
+        Some(super::model::age_at(task, app.board.now())),
         // A card the host served from its last projection says when it was derived.
         p.as_of
             .or(task.as_of.filter(|_| task.confirmed == Some(false)))

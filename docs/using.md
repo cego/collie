@@ -266,7 +266,6 @@ Run ended, `bodil remote down <name>` takes the instance down once you are done 
 | `COLLIE_HOST`             | Host executable for development and tests: one executable path, or a JSON array containing the executable and arguments.                     |
 | `COLLIE_PROC`             | Where the host reads `meminfo` and `pressure/memory` instead of `/proc`, for tests.                                                          |
 | `COLLIE_MEMORY_EVERY`     | How often a start held for memory reads the Machine again, for tests; 15 seconds unset.                                                      |
-| `COLLIE_BOARD_TICK`       | How often the host builds the board again with nothing written, for tests; 5 seconds unset.                                                  |
 | `COLLIE_CONFIRM_GRACE`    | How long an idle agent may leave a sent prompt untaken before its Run parks, for tests; 15 seconds unset.                                    |
 | `COLLIE_PEER_TICKET_LIFE` | How long a dial-back ticket a host mints stays good, for tests; 10 seconds unset.                                                            |
 | `GITLAB_USER_LOGIN`       | Who a generated branch is namespaced under on GitLab. Unset, Collie asks `glab` who you are for this checkout's host.                        |

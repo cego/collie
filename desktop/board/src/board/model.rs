@@ -606,6 +606,70 @@ pub fn sort_board(placed: &mut [Placed<'_>]) {
     });
 }
 
+/// `n units`, as `spanned` in src/time.ts.
+pub fn spanned(ms: f64) -> String {
+    let seconds = (ms / 1000.0).round().max(0.0) as i64;
+    for (unit, size) in [("day", 86_400), ("hour", 3600), ("minute", 60)] {
+        let n = seconds / size;
+        if n >= 1 {
+            return format!("{n} {unit}{}", if n == 1 { "" } else { "s" });
+        }
+    }
+    String::new()
+}
+
+/// As `agoMs` in src/time.ts.
+pub fn ago(then: f64, now: f64) -> String {
+    let span = spanned(now - then);
+    if span.is_empty() {
+        "just now".to_string()
+    } else {
+        format!("{span} ago")
+    }
+}
+
+/// As `agoShort` in src/time.ts.
+pub fn ago_short(at: f64, now: f64) -> String {
+    if at <= 0.0 {
+        return String::new();
+    }
+    let seconds = ((now - at) / 1000.0).floor() as i64;
+    if seconds < 5 {
+        return "now".to_string();
+    }
+    if seconds < 60 {
+        return format!("{seconds}s ago");
+    }
+    for (short, size) in [("d", 86_400), ("h", 3600), ("m", 60)] {
+        let n = seconds / size;
+        if n >= 1 {
+            return format!("{n}{short} ago");
+        }
+    }
+    "now".to_string()
+}
+
+/// A card's sentence at `now`, as `sentenceAt` in src/board-model.ts.
+pub fn sentence_at(task: &Task, now: f64) -> String {
+    match &task.said {
+        None => task.sentence.clone(),
+        Some(parts) => parts
+            .iter()
+            .map(|part| match (part.ago, part.since) {
+                (Some(then), _) => ago(then, now),
+                (None, Some(since)) => spanned(now - since),
+                (None, None) => part.text.clone(),
+            })
+            .collect(),
+    }
+}
+
+/// A card's age at `now`, as `ageAt` in src/board-model.ts.
+pub fn age_at(task: &Task, now: f64) -> String {
+    task.started
+        .map_or_else(|| task.age.clone(), |started| ago_short(started, now))
+}
+
 /// Waiting on you shows a week open.
 pub const WAIT_FOLD_MS: f64 = 7.0 * 24.0 * 60.0 * 60.0 * 1000.0;
 

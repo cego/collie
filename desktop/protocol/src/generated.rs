@@ -116,7 +116,11 @@ pub struct Task {
     pub latest_report: Option<LatestReport>,
     pub steps: Vec<Step>,
     pub sentence: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<Vec<SaidItem>>,
     pub age: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started: Option<f64>,
     pub drift: Option<String>,
     pub held: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
@@ -288,6 +292,15 @@ pub enum StepState {
     Failed,
     #[serde(rename = "todo")]
     Todo,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SaidItem {
+    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ago: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

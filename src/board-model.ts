@@ -32,6 +32,7 @@ import { HostDefinitions, SharedDefinition } from "./definitions-model";
 import { VerifySpecSchema } from "./verify-spec";
 import { OwnInventory, OwnWords } from "./own-words-model";
 import { MERGE_POLL_MS, ShippingAction, ShippingGo } from "./shipping";
+import { agoMs, agoShort, spanned } from "./time";
 
 const STATE_ORDER = [
   "blocked",
@@ -414,6 +415,14 @@ export const mrReadiness = (one: TaskMr, mrs: ReadonlyArray<TaskMr>) => {
   );
 };
 
+// WARNING: a part with ago or since is rendered at its reader's now; its text is how it read when derived.
+export const SaidPart = Schema.Struct({
+  text: Schema.String,
+  ago: Schema.optionalKey(Schema.Finite),
+  since: Schema.optionalKey(Schema.Finite),
+});
+export type SaidPart = typeof SaidPart.Type;
+
 export const ReportFace = Schema.Struct({
   summary: Schema.String,
   blocker: Schema.NullOr(Schema.String),
@@ -436,7 +445,9 @@ export const TaskView = Schema.Struct({
   latestReport: Schema.optionalKey(ReportFace),
   steps: Schema.Array(BoardStep),
   sentence: Schema.String,
+  said: Schema.optionalKey(Schema.Array(SaidPart)),
   age: Schema.String,
+  started: Schema.optionalKey(Schema.Finite),
   drift: Schema.NullOr(Schema.String),
   held: Schema.NullOr(Schema.String),
   park: Schema.optionalKey(Schema.NullOr(Park)),
@@ -482,6 +493,24 @@ export const TaskView = Schema.Struct({
   following: Schema.optionalKey(Schema.Boolean),
 });
 export type TaskView = typeof TaskView.Type;
+
+export const saidAt = (parts: ReadonlyArray<SaidPart>, now: number) =>
+  Arr.join(
+    Arr.map(parts, (part) =>
+      part.ago !== undefined
+        ? agoMs(part.ago, now)
+        : part.since !== undefined
+          ? spanned(now - part.since)
+          : part.text,
+    ),
+    "",
+  );
+
+export const sentenceAt = (view: TaskView, now: number) =>
+  view.said === undefined ? view.sentence : saidAt(view.said, now);
+
+export const ageAt = (view: TaskView, now: number) =>
+  view.started === undefined ? view.age : agoShort(view.started, now);
 export const ProjectView = Schema.Struct({
   installation: Schema.String,
   id: Schema.String,

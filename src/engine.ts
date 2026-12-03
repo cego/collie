@@ -33,6 +33,7 @@ import {
   Option,
   Path,
   Predicate,
+  PubSub,
   Random,
   Schedule,
   Schema,
@@ -282,6 +283,7 @@ import { SELF, argumentsWithout, inputsFor, offersFrom } from "./offers";
 import type { Declared, Offer } from "./offers";
 import { isOutcome, REQUESTABLE } from "./outcome";
 import { Foreground } from "./foreground";
+import { StoreWrites } from "./store-writes";
 import {
   Store,
   isSetAside,
@@ -8125,8 +8127,6 @@ export type RunView = typeof RunView.Type;
 
 const encodeView = flow(Schema.encodeResult(Schema.fromJsonString(RunView)), Result.getOrThrow);
 
-const SWEEP_INTERVAL = "500 millis";
-const WHOLE_SWEEP_EVERY = 60;
 const REPORT_PAGE = 500;
 
 const WAKE_INTERVAL = "250 millis";
@@ -8248,7 +8248,7 @@ export interface RegistryApi {
     readonly mode?: AgentsSdk.DeliveryMode;
     readonly actor?: Asker;
   }) => Effect.Effect<typeof Steered.Type, HostRefused, HostServices>;
-  readonly tendQuestions: Effect.Effect<void, never, HostServices>;
+  readonly tendQuestions: Effect.Effect<number, never, HostServices>;
   readonly waiting: (runId: string) => Effect.Effect<ReadonlyArray<OpenDecision>>;
   readonly view: (runId: string) => Effect.Effect<RunView | null>;
   readonly forgetClaim: (slug: string) => Effect.Effect<ReadonlyArray<string>>;
@@ -8262,6 +8262,11 @@ export interface RegistryApi {
     asked: RunsAsked,
     read?: FileSystem.FileSystem,
     kept?: KeptViews,
+  ) => Effect.Effect<ReadonlyArray<RunView>>;
+  readonly liveOf: (
+    runs: ReadonlyArray<string>,
+    read: FileSystem.FileSystem,
+    kept: KeptViews,
   ) => Effect.Effect<ReadonlyArray<RunView>>;
   readonly history: (
     after: { readonly admitted: string; readonly run: string } | null,
@@ -10109,7 +10114,9 @@ const makeRegistry: (
       }
       keeping.add(kept);
       const decided = yield* store.decided;
-      const live = new Set(Arr.map(yield* store.runs, (row) => row.run));
+      const live = new Set(
+        Arr.map(yield* store.liveOf(Arr.map(rows, (row) => row.run)), (row) => row.run),
+      );
       const views: Array<RunView | undefined> = Arr.map(rows, (row) => keptHit(row, decided, kept));
       yield* Effect.forEach(
         rows,
@@ -10156,10 +10163,22 @@ const makeRegistry: (
         ),
       );
 
-  // WARNING: writes to upstream's tables invalidate nothing of Collie's, so one shared fiber polls on a schedule.
-  const watched = new Map<string, { readonly row: RunRow; said: string; at?: number }>();
+  const watched = new Map<string, { readonly row: RunRow; said: string }>();
+  const runOf = new Map<string, string>();
+  let watchers = 0;
+  const unseen = new Set<string>();
+  const seeing = yield* PubSub.sliding<void>(1);
+  const reread = (runs: ReadonlyArray<string>) => {
+    if (watchers > 0 && runs.length > 0) {
+      for (const one of runs) {
+        unseen.add(one);
+      }
+      PubSub.publishUnsafe(seeing, undefined);
+    }
+  };
   const remember = (row: RunRow) => {
     liveExecutions.add(row.execution);
+    runOf.set(row.execution, row.run);
     watched.set(row.run, { row, said: "" });
   };
   for (const row of yield* store.runs) {
@@ -10168,6 +10187,7 @@ const makeRegistry: (
   yield* store.moved(({ left, joined }) => {
     for (const row of left) {
       liveExecutions.delete(row.execution);
+      runOf.delete(row.execution);
       watched.delete(row.run);
       asleep.delete(row.execution);
       finished.delete(row.execution);
@@ -10177,33 +10197,36 @@ const makeRegistry: (
     }
     for (const row of joined) {
       liveExecutions.add(row.execution);
+      runOf.set(row.execution, row.run);
       if (!watched.has(row.run)) {
         remember(row);
       }
     }
+    // WARNING: the engine may write for a Run before it joins, so a joining Run is read again.
+    reread(Arr.map(joined, (row) => row.run));
   });
-  let watchers = 0;
 
-  let sweeps = 0;
-  const sweep = Effect.gen(function* () {
-    if (watchers === 0) {
-      return;
+  const storeWrites = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
+  // WARNING: an engine write is upstream's, so nothing of Collie's hears it unless told here.
+  touches?.heard((execution) => {
+    const run = execution === null ? undefined : runOf.get(execution);
+    const runs = execution === null ? [...runOf.values()] : run === undefined ? [] : [run];
+    if (runs.length > 0) {
+      storeWrites?.(runs);
+      reread(runs);
     }
+  });
+  const see = Effect.gen(function* () {
     const { boundary } = yield* Foreground;
-    const whole = ++sweeps % WHOLE_SWEEP_EVERY === 0;
+    const runs = [...unseen];
+    unseen.clear();
     let changed = false;
-    for (const [runId, entry] of watched) {
-      // WARNING: another reader may have seen the Run fall asleep since this sweep said it, so skip only what this sweep read.
-      if (
-        !whole &&
-        entry.said !== "" &&
-        stillAsleep(entry.row.execution) &&
-        entry.at === touches?.of(entry.row.execution)
-      ) {
+    for (const runId of runs) {
+      const entry = watched.get(runId);
+      if (entry === undefined) {
         continue;
       }
       yield* boundary;
-      entry.at = touches?.of(entry.row.execution);
       const view = yield* viewOf(entry.row, undefined, true);
       const said = encodeView(view);
       if (said === entry.said) {
@@ -10219,7 +10242,7 @@ const makeRegistry: (
       yield* store.announce;
     }
   });
-  yield* Effect.forkScoped(sweep.pipe(Effect.repeat(Schedule.spaced(SWEEP_INTERVAL))));
+  yield* Effect.forkScoped(Stream.fromPubSub(seeing).pipe(Stream.runForEach(() => see)));
 
   const held = Effect.sync(() => ({
     live: [...live.keys()].sort(),
@@ -10435,7 +10458,9 @@ const makeRegistry: (
     );
   });
 
+  // WARNING: answers when the earliest grace it waits on ends, since nothing else wakes it then.
   const reviseQuestions = Effect.gen(function* () {
+    let graceEnds = Infinity;
     const agents = yield* Agents;
     const setAside = yield* store.setAside;
     const setAsideRuns = Arr.dedupe(Arr.map(setAside, (row) => row.run));
@@ -10483,10 +10508,12 @@ const makeRegistry: (
         if (asksItself) {
           return false;
         }
-        return (
-          seenWorking.has(keyOf(agent)) ||
-          (yield* Clock.currentTimeMillis) - epochMs(since) >= graceMs
-        );
+        const ends = epochMs(since) + graceMs;
+        if (seenWorking.has(keyOf(agent)) || (yield* Clock.currentTimeMillis) >= ends) {
+          return true;
+        }
+        graceEnds = Math.min(graceEnds, ends);
+        return false;
       });
       const ended = yield* Effect.forEach(messaged, (one) => finished(one.agent, one.at));
       if (!Arr.every(ended, (one) => one)) {
@@ -10507,6 +10534,7 @@ const makeRegistry: (
         });
       }
     }
+    return graceEnds;
   });
 
   const agentIn = Effect.fn("Engine.agentIn")(function* (dir: string) {
@@ -11417,6 +11445,8 @@ const makeRegistry: (
         ),
       );
     },
+    liveOf: (runs, read, kept) =>
+      store.liveOf(runs).pipe(Effect.flatMap((rows) => keptViews(rows, 1, read, kept))),
     history: (
       after: { readonly admitted: string; readonly run: string } | null,
       limit: number,
@@ -12010,7 +12040,7 @@ const makeRegistry: (
           superseding(queued.runId, queued.actor, sent).pipe(Effect.provideContext(services)),
       );
       yield* missedMessages;
-      yield* reviseQuestions;
+      return yield* reviseQuestions;
     }),
   };
   return returned;

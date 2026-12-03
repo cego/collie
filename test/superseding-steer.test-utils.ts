@@ -41,9 +41,8 @@ export const register = (share: number) => {
   const PICKS = [{ label: "Postgres (Recommended)" }, { label: "SQLite" }, { label: "JSONL" }];
 
   const GRACE_MS = 1500;
-  const TICK_MS = 200;
-  // WARNING: Must exceed the grace and two board ticks, or no revision has opened yet.
-  const SETTLED = Duration.millis(GRACE_MS + 4 * TICK_MS);
+  // WARNING: Must exceed the grace and the board build after it, or no revision has opened yet.
+  const SETTLED = Duration.millis(GRACE_MS + 800);
 
   type Client = Effect.Success<ReturnType<typeof connect>>;
 
@@ -117,7 +116,6 @@ export const register = (share: number) => {
             COLLIE_STATE_DIR: world.state,
             COLLIE_USER_DIR: world.config,
             COLLIE_HOST_SUPERSEDE_GRACE_MS: String(GRACE_MS),
-            COLLIE_BOARD_TICK: `${TICK_MS} millis`,
           };
           yield* Effect.acquireRelease(
             Effect.sync(() => {
@@ -273,7 +271,7 @@ export const register = (share: number) => {
           HC_SOCKET: Bun.env.HC_SOCKET ?? "",
         });
         const reached = { machine: { profile: "local", name: "mk-pc" }, desktop: bridge };
-        // WARNING: herdr's live agents are read only at the board's next tick, so wait for it.
+        // WARNING: herdr's live agents reach the card a build after their event, so wait for it.
         const card = yield* until(
           () => cardOf(at),
           (task) => task?.questions?.[0]?.steer?.agent != null,
@@ -844,7 +842,7 @@ export const register = (share: number) => {
         expect(go).toMatchObject({ answer: null });
         expect(go.cause).toMatch(new RegExp(`^${at.agent}:submit:\\d+$`));
 
-        // WARNING: herdr's live agents are read only at the board's next tick, so wait for it.
+        // WARNING: herdr's live agents reach the card a build after their event, so wait for it.
         const card = yield* until(
           () => cardOf(at),
           (task) => task?.state === "active",
@@ -871,6 +869,8 @@ export const register = (share: number) => {
         expect((yield* cardOf(at))?.decision).not.toBeNull();
 
         yield* typedIn(at, "Now something else");
+        // WARNING: a human's prompt starts the agent's turn, which is what tells the host to look.
+        yield* at.status("working");
         yield* setAside(at, "go");
       }),
     ));
@@ -906,7 +906,7 @@ export const register = (share: number) => {
   test("a workflow Choice's steering entry names the agent `run steer` reaches, and blank words are refused and supersede nothing", () =>
     atQuestion("collie-steer-entry-", (at) =>
       Effect.gen(function* () {
-        // WARNING: herdr's live agents are read only at the board's next tick, so wait for it.
+        // WARNING: herdr's live agents reach the card a build after their event, so wait for it.
         const card = yield* until(
           () => cardOf(at),
           (one) => one?.questions?.[0]?.steer?.agent != null,

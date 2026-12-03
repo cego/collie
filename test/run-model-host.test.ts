@@ -66,7 +66,6 @@ test("each change made outside the host reaches the board once the host is told 
         const extra = {
           PATH: `${bin.dir}:${Bun.env.PATH}`,
           COLLIE_FORGE_API,
-          COLLIE_BOARD_TICK: "1 hour",
         };
         const start = (args: ReadonlyArray<string>) =>
           collie(world, ["run", "start", ...args], extra).pipe(
