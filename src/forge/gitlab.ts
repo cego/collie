@@ -1810,6 +1810,7 @@ function changeThreads(ref: MrRef, cwd: string) {
     if (!reached.ok) {
       return unavailable(reached.reason);
     }
+    yield* recheckLogin(reached.login, cwd);
     const project = yield* requestAs(ProjectAccess, reached.login, cwd, reached.project);
     if (!project.ok) {
       return unavailable(
@@ -1862,6 +1863,8 @@ const sendThread = (ref: MrRef, write: ThreadWrite, cwd: string) =>
     if (!reached.ok) {
       return reached;
     }
+    // WARNING: the login may have changed since the threads were read; a write must never go out as an earlier one.
+    yield* recheckLogin(reached.login, cwd);
     const discussions = `${reached.project}/merge_requests/${ref.iid}/discussions`;
     if (write._tag === "StartThread") {
       const end = linePoint(write.path, write.to);

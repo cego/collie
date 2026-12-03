@@ -42,6 +42,7 @@ const Sent = Schema.Struct({
     Schema.Struct({
       thread: Schema.optionalKey(Schema.String),
       body: Schema.optionalKey(Schema.String),
+      after: Schema.optionalKey(Schema.NullOr(Schema.String)),
     }),
   ),
   commit_id: Schema.optionalKey(Schema.String),
@@ -64,6 +65,7 @@ interface Served {
   readsFail: boolean;
   writer: boolean;
   afterWrite: () => void;
+  pad: (replies: number) => void;
   posted: typeof Sent.Type | null;
 }
 
@@ -118,6 +120,7 @@ const gitlabServer = () => {
     readsFail: false,
     writer: true,
     afterWrite: () => undefined,
+    pad: () => undefined,
     posted: null,
     fetch: (url, init) =>
       sentOf(init).then((sent) => {
@@ -201,12 +204,27 @@ const githubServer = () => {
     author: { login: "me" },
     originalCommit: { oid: commit },
   });
+  const pageOf = (one: GithubThread, after: string | null | undefined) => {
+    const from = Number(after ?? "0");
+    return {
+      pageInfo: { hasNextPage: from + 100 < one.comments.length, endCursor: String(from + 100) },
+      nodes: one.comments.slice(from, from + 100),
+    };
+  };
   const served: Served = {
     writes: [],
     loseAck: 0,
     readsFail: false,
     writer: true,
     afterWrite: () => undefined,
+    pad: (replies) => {
+      for (let at = 0; at < replies; at++) {
+        threads[0]?.comments.push({
+          ...comment(`reply ${at}`, PUSHED),
+          author: { login: "someone" },
+        });
+      }
+    },
     posted: null,
     fetch: (url, init) =>
       sentOf(init).then((sent) => {
@@ -240,6 +258,14 @@ const githubServer = () => {
             },
           });
         }
+        if (graphql && Str.includes("node(id:")(query)) {
+          if (served.readsFail || thread._tag === "None") {
+            return answer({ message: "Server Error" }, 502);
+          }
+          return answer({
+            data: { node: { comments: pageOf(thread.value, sent.variables?.after) } },
+          });
+        }
         if (graphql && Str.includes("reviewThreads")(query)) {
           if (served.readsFail) {
             return answer({ message: "Server Error" }, 502);
@@ -262,7 +288,7 @@ const githubServer = () => {
                       diffSide: one.diffSide,
                       originalLine: one.originalLine,
                       originalStartLine: one.originalStartLine,
-                      comments: { nodes: one.comments },
+                      comments: pageOf(one, undefined),
                     })),
                   },
                 },
@@ -527,4 +553,72 @@ for (const forge of ["gitlab", "github"] as const) {
         expect(served.writes).toEqual(["start"]);
       }),
     ));
+
+  test(`${forge}: every thread read and write goes out as the Machine's login of now, not one it read earlier`, () =>
+    runEffect(
+      Effect.gen(function* () {
+        const served = SERVERS[forge]();
+        const fake = fakeForge(forge, {
+          installed: true,
+          loggedIn: [FORGE_HOST[forge]],
+          login: "me",
+          mrs: [],
+          token: "first",
+        });
+        const sentAs: Array<string> = [];
+        let changeAfter = Number.POSITIVE_INFINITY;
+        const layer = forgeHttpTest(fake.run, (url, init) => {
+          sentAs.push(
+            Str.replace(/^Bearer /, "")(new Headers(init?.headers).get("authorization") ?? ""),
+          );
+          if (sentAs.length === changeAfter) {
+            fake.set({ ...fake.model(), token: "second" });
+          }
+          return served.fetch(url, init);
+        });
+        const threads = FORGES[forge].changeThreads(ref(forge), "/w");
+        yield* Effect.gen(function* () {
+          yield* threads;
+          const read = sentAs.length;
+          fake.set({ ...fake.model(), token: "second" });
+          yield* threads;
+          expect(sentAs[read], `${forge}: a read after the login changed`).toBe("second");
+          fake.set({ ...fake.model(), token: "first" });
+          yield* threads;
+          changeAfter = sentAs.length + 1;
+          expect(
+            yield* FORGES[forge].writeThread(ref(forge), deletion("op-login-1"), "/w"),
+          ).toMatchObject({
+            _tag: "Written",
+          });
+        }).pipe(Effect.provide(layer));
+        expect(served.writes).toEqual(["start"]);
+        expect(sentAs.at(-1), `${forge}: the write after the login changed mid-write`).toBe(
+          "second",
+        );
+      }),
+    ));
 }
+
+test("github: a key is found on a thread longer than one page of replies, so a lost answer is never posted twice", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const served = githubServer();
+      const at = reach("github", served);
+      yield* at.write(deletion("op-long-1"));
+      served.pad(150);
+      const [thread] = threadsOf(yield* at.read());
+      expect(thread?.notes).toHaveLength(151);
+      const reply = {
+        _tag: "ReplyThread",
+        key: "op-long-2",
+        thread: thread!.id,
+        body: "After all that?",
+      } as const;
+      served.loseAck = 1;
+      expect(yield* at.write(reply)).toMatchObject({ _tag: "Written", reconciled: true });
+      expect(yield* at.write(reply)).toMatchObject({ _tag: "Written", reconciled: true });
+      expect(threadsOf(yield* at.read())[0]?.notes.at(-1)).toMatchObject({ key: "op-long-2" });
+      expect(served.writes).toEqual(["start", "reply"]);
+    }),
+  ));

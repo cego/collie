@@ -1843,6 +1843,23 @@ const statusOf = (status: string) =>
         ? "renamed"
         : "modified";
 
+const ThreadComments = Schema.Struct({
+  pageInfo: Schema.Struct({ hasNextPage: Schema.Boolean, endCursor: optionalText }),
+  nodes: Schema.Array(
+    Schema.Struct({
+      databaseId: Schema.NullOr(Schema.Finite),
+      body: Schema.String,
+      createdAt: Schema.String,
+      author: Schema.NullOr(Login),
+      originalCommit: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
+    }),
+  ),
+});
+const MoreComments = Schema.Struct({
+  node: Schema.NullOr(Schema.Struct({ comments: ThreadComments })),
+});
+const COMMENT_FIELDS = `pageInfo { hasNextPage endCursor } nodes { databaseId body createdAt author { login } originalCommit { oid } }`;
+const MORE_COMMENTS = `query($thread: ID!, $after: String) { node(id: $thread) { ... on PullRequestReviewThread { comments(first: ${PAGE}, after: $after) { ${COMMENT_FIELDS} } } } }`;
 const ChangeThreadsData = Schema.Struct({
   repository: Schema.NullOr(
     Schema.Struct({
@@ -1863,17 +1880,7 @@ const ChangeThreadsData = Schema.Struct({
                 diffSide: Schema.Literals(["LEFT", "RIGHT"]),
                 originalLine: Schema.NullOr(Schema.Finite),
                 originalStartLine: Schema.NullOr(Schema.Finite),
-                comments: Schema.Struct({
-                  nodes: Schema.Array(
-                    Schema.Struct({
-                      databaseId: Schema.NullOr(Schema.Finite),
-                      body: Schema.String,
-                      createdAt: Schema.String,
-                      author: Schema.NullOr(Login),
-                      originalCommit: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
-                    }),
-                  ),
-                }),
+                comments: ThreadComments,
               }),
             ),
           }),
@@ -1882,7 +1889,7 @@ const ChangeThreadsData = Schema.Struct({
     }),
   ),
 });
-const CHANGE_THREADS = `query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { viewerPermission pullRequest(number: $number) { locked reviewThreads(first: ${PAGE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved viewerCanReply viewerCanResolve viewerCanUnresolve path diffSide originalLine originalStartLine comments(first: ${PAGE}) { nodes { databaseId body createdAt author { login } originalCommit { oid } } } } } } } }`;
+const CHANGE_THREADS = `query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { viewerPermission pullRequest(number: $number) { locked reviewThreads(first: ${PAGE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved viewerCanReply viewerCanResolve viewerCanUnresolve path diffSide originalLine originalStartLine comments(first: ${PAGE}) { ${COMMENT_FIELDS} } } } } } }`;
 const REPLY_THREAD = `mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } } }`;
 const RESOLVE_THREAD = `mutation($thread: ID!) { thread: resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }`;
 const REOPEN_THREAD = `mutation($thread: ID!) { thread: unresolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }`;
@@ -1894,6 +1901,7 @@ function changeThreads(ref: MrRef, cwd: string) {
     if (ref.project === null) {
       return unavailable(`${where} names no GitHub project`);
     }
+    yield* recheckLogin(LOGIN, cwd);
     const [owner, name = ""] = Str.split(mrPath(ref), "/");
     const threads: Array<ChangeThread> = [];
     let after: string | null = null;
@@ -1914,7 +1922,28 @@ function changeThreads(ref: MrRef, cwd: string) {
         return unavailable(`GitHub has no ${where}`);
       }
       for (const one of pull.reviewThreads.nodes) {
-        const first = one.comments.nodes[0];
+        const comments = [...one.comments.nodes];
+        let more: typeof ThreadComments.Type.pageInfo = one.comments.pageInfo;
+        // WARNING: a write's key may sit on any reply, so every reply is read before a key is called absent.
+        while (more.hasNextPage && more.endCursor) {
+          const page: Answered<typeof MoreComments.Type> = yield* graphqlAs(
+            MoreComments,
+            LOGIN,
+            cwd,
+            MORE_COMMENTS,
+            { thread: one.id, after: more.endCursor },
+          );
+          const read = page.ok ? page.value.node?.comments : undefined;
+          if (read === undefined) {
+            return unavailable(
+              `could not read every reply on a thread of ${where}${page.ok ? "" : `: ${page.reason}`}`,
+              !page.ok && page.transient,
+            );
+          }
+          comments.push(...read.nodes);
+          more = read.pageInfo;
+        }
+        const first = comments[0];
         threads.push({
           id: one.id,
           revision: first?.originalCommit?.oid ?? null,
@@ -1927,7 +1956,7 @@ function changeThreads(ref: MrRef, cwd: string) {
           resolved: one.isResolved,
           canReply: one.viewerCanReply,
           canResolve: one.isResolved ? one.viewerCanUnresolve : one.viewerCanResolve,
-          notes: Arr.map(one.comments.nodes, (comment) =>
+          notes: Arr.map(comments, (comment) =>
             threadNote(
               String(comment.databaseId ?? ""),
               comment.author?.login ?? "ghost",
@@ -1955,6 +1984,7 @@ const sideOf = (line: DiffLine) =>
 
 const sendThread = (ref: MrRef, write: ThreadWrite, cwd: string) =>
   Effect.gen(function* () {
+    yield* recheckLogin(LOGIN, cwd);
     if (write._tag === "StartThread") {
       const to = sideOf(write.to);
       const from = sideOf(write.from);
