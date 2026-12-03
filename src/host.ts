@@ -778,6 +778,7 @@ const HEALER_READS = new Set([
   "progress",
   "runFile",
   "changeDiff",
+  "changeThreads",
   "artefacts",
   "artefactSearch",
   "artefactRead",
@@ -3104,6 +3105,24 @@ export const frontDoorHandlers = (
           }
           return yield* act(file, lines);
         }).pipe(plainly);
+      const changeOf = (runId: string, mr: string) =>
+        Effect.gen(function* () {
+          const changes = record === undefined ? null : yield* recordChanges(record, runId);
+          const ref = readMrRef(mr) ?? readMrRef(`mr:${mr}`);
+          const same = (other: string) => {
+            const one = readMrRef(other);
+            return (
+              one !== null && ref !== null && one.project === ref.project && one.iid === ref.iid
+            );
+          };
+          if (changes === null) {
+            return yield* new HostRefused({ reason: `no Run ${runId}` });
+          }
+          if (ref === null || !Arr.some(changes, same)) {
+            return yield* new HostRefused({ reason: `${mr} is not a change of ${runId}` });
+          }
+          return ref;
+        });
       const takeUpRun = (runId: string, recoveryPark?: string, healing?: string) =>
         takeUp({ registry, stateDir: env.stateDir }, runId, recoveryPark, healing);
       const progressFor = (runId: string) =>
@@ -5137,23 +5156,23 @@ export const frontDoorHandlers = (
             Effect.provideService(ForgeHttp, forgeHttp),
           ),
         changeDiff: ({ runId, mr, head }) =>
-          Effect.gen(function* () {
-            const changes = record === undefined ? null : yield* recordChanges(record, runId);
-            const ref = readMrRef(mr) ?? readMrRef(`mr:${mr}`);
-            const same = (other: string) => {
-              const one = readMrRef(other);
-              return (
-                one !== null && ref !== null && one.project === ref.project && one.iid === ref.iid
-              );
-            };
-            if (changes === null) {
-              return yield* new HostRefused({ reason: `no Run ${runId}` });
-            }
-            if (ref === null || !Arr.some(changes, same)) {
-              return yield* new HostRefused({ reason: `${mr} is not a change of ${runId}` });
-            }
-            return yield* forgeOf(ref).changeDiff(ref, head, env.cwd);
-          }).pipe(Effect.provideContext(bun), Effect.provideService(ForgeHttp, forgeHttp)),
+          changeOf(runId, mr).pipe(
+            Effect.flatMap((ref) => forgeOf(ref).changeDiff(ref, head, env.cwd)),
+            Effect.provideContext(bun),
+            Effect.provideService(ForgeHttp, forgeHttp),
+          ),
+        changeThreads: ({ runId, mr }) =>
+          changeOf(runId, mr).pipe(
+            Effect.flatMap((ref) => forgeOf(ref).changeThreads(ref, env.cwd)),
+            Effect.provideContext(bun),
+            Effect.provideService(ForgeHttp, forgeHttp),
+          ),
+        changeThreadWrite: ({ runId, mr, write }) =>
+          changeOf(runId, mr).pipe(
+            Effect.flatMap((ref) => forgeOf(ref).writeThread(ref, write, env.cwd)),
+            Effect.provideContext(bun),
+            Effect.provideService(ForgeHttp, forgeHttp),
+          ),
         toasts: () => Stream.fromPubSub(toasted),
         wrote: ({ paths }) => told(paths).pipe(Effect.provideContext(bun)),
         board: () => published.subscribe,

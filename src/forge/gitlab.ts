@@ -24,6 +24,10 @@ import type {
   MrUnavailable,
   ChangeDiff,
   ChangeDiffRead,
+  ChangeThread,
+  ChangeThreadsRead,
+  DiffLine,
+  ThreadWrite,
 } from "../board-model";
 import { epochMs } from "../time";
 import { failedTestsIn } from "../own-tests";
@@ -66,6 +70,7 @@ import {
   myMergeRequests,
 } from "./threads";
 import { changeFileOf, judgeComments, REVISION, shortSha, unavailable } from "./review";
+import { markedBody, threadNote, writeThread } from "./discussion";
 import type { ForgeComment, MergeAnswer, ReviewRead } from "./review";
 
 export const MR_TEMPLATE = ".gitlab/merge_request_templates/default.md";
@@ -1728,6 +1733,174 @@ function changeDiff(ref: MrRef, head: string | null, cwd: string) {
   return returned;
 }
 
+const optionalLine = Schema.optionalKey(Schema.NullOr(Schema.Finite));
+const RangeEnd = Schema.Struct({ old_line: optionalLine, new_line: optionalLine });
+const ThreadDiscussion = Schema.Struct({
+  id: Schema.String,
+  notes: Schema.Array(
+    Schema.Struct({
+      id: Schema.Finite,
+      body: Schema.String,
+      author: Schema.NullOr(Schema.Struct({ username: Schema.String })),
+      created_at: Schema.String,
+      system: optionalFlag,
+      resolvable: optionalFlag,
+      resolved: optionalFlag,
+      position: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Struct({
+            head_sha: optionalText,
+            old_path: optionalText,
+            new_path: optionalText,
+            old_line: optionalLine,
+            new_line: optionalLine,
+            line_range: Schema.optionalKey(
+              Schema.NullOr(Schema.Struct({ start: RangeEnd, end: RangeEnd })),
+            ),
+          }),
+        ),
+      ),
+    }),
+  ),
+});
+const Access = Schema.NullOr(Schema.Struct({ access_level: Schema.Finite }));
+const ProjectAccess = Schema.Struct({
+  visibility: optionalText,
+  permissions: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ project_access: Access, group_access: Access })),
+  ),
+});
+const Created = Schema.Struct({ id: Schema.String });
+const REPORTER = 20;
+const DEVELOPER = 30;
+
+const threadOf = (discussion: typeof ThreadDiscussion.Type, level: number, comment: boolean) => {
+  const notes = Arr.filter(discussion.notes, (one) => one.system !== true);
+  const first = notes[0];
+  const position = first?.position ?? null;
+  const side = position === null ? null : position.new_line == null ? "old" : "new";
+  const lineOf = (end: typeof RangeEnd.Type | undefined) =>
+    (side === "old" ? end?.old_line : end?.new_line) ?? null;
+  const end = position === null ? null : lineOf(position);
+  const resolvable = Arr.some(notes, (one) => one.resolvable === true);
+  const thread: ChangeThread = {
+    id: discussion.id,
+    revision: position?.head_sha ?? null,
+    path: position?.new_path ?? null,
+    oldPath: position?.old_path ?? null,
+    side,
+    line: lineOf(position?.line_range?.start) ?? end,
+    end,
+    resolvable,
+    resolved:
+      resolvable && Arr.every(notes, (one) => one.resolvable !== true || one.resolved === true),
+    canReply: comment,
+    canResolve: resolvable && level >= DEVELOPER,
+    notes: Arr.map(notes, (one) =>
+      threadNote(String(one.id), one.author?.username ?? "ghost", one.created_at, one.body),
+    ),
+  };
+  return thread;
+};
+
+function changeThreads(ref: MrRef, cwd: string) {
+  const returned: Effect.Effect<ChangeThreadsRead, never, ForgeHttp> = Effect.gen(function* () {
+    const where = whereOf(ref);
+    const reached = projectRest(ref, cwd);
+    if (!reached.ok) {
+      return unavailable(reached.reason);
+    }
+    yield* recheckLogin(reached.login, cwd);
+    const project = yield* requestAs(ProjectAccess, reached.login, cwd, reached.project);
+    if (!project.ok) {
+      return unavailable(
+        `could not read who may comment on ${where}: ${project.reason}`,
+        project.transient,
+      );
+    }
+    const discussions = yield* pagesAs(
+      ThreadDiscussion,
+      reached.login,
+      cwd,
+      `${reached.project}/merge_requests/${ref.iid}/discussions`,
+    );
+    if (!discussions.ok) {
+      return unavailable(
+        `could not read ${where}'s threads: ${discussions.reason}`,
+        discussions.transient,
+      );
+    }
+    const access = project.value.permissions;
+    const level = Math.max(
+      access?.project_access?.access_level ?? 0,
+      access?.group_access?.access_level ?? 0,
+    );
+    // WARNING: GitLab says no more than the access level; anyone signed in may comment on a public project.
+    const comment = level >= REPORTER || project.value.visibility === "public";
+    return {
+      _tag: "ChangeThreads",
+      canStart: comment,
+      threads: Arr.map(
+        Arr.filter(discussions.value, (one) => Arr.some(one.notes, (note) => note.system !== true)),
+        (one) => threadOf(one, level, comment),
+      ),
+    } as const;
+  });
+  return returned;
+}
+
+// WARNING: GitLab's own line code: both counters of a line, on the file's new path.
+const linePoint = (path: string, line: DiffLine) => ({
+  line_code: `${new Bun.CryptoHasher("sha1").update(path).digest("hex")}_${line.old}_${line.new}`,
+  type: line.side === "both" ? null : line.side,
+  old_line: line.side === "new" ? null : line.old,
+  new_line: line.side === "old" ? null : line.new,
+});
+
+const sendThread = (ref: MrRef, write: ThreadWrite, cwd: string) =>
+  Effect.gen(function* () {
+    const reached = projectRest(ref, cwd);
+    if (!reached.ok) {
+      return reached;
+    }
+    // WARNING: the login may have changed since the threads were read; a write must never go out as an earlier one.
+    yield* recheckLogin(reached.login, cwd);
+    const discussions = `${reached.project}/merge_requests/${ref.iid}/discussions`;
+    if (write._tag === "StartThread") {
+      const end = linePoint(write.path, write.to);
+      const posted = yield* request(reached.login, cwd, "POST", discussions, {
+        body: markedBody(write.body, write.key),
+        position: {
+          position_type: "text",
+          base_sha: write.base,
+          start_sha: write.start,
+          head_sha: write.head,
+          old_path: write.oldPath,
+          new_path: write.path,
+          old_line: end.old_line,
+          new_line: end.new_line,
+          line_range: { start: linePoint(write.path, write.from), end },
+        },
+      });
+      return posted.ok
+        ? ({
+            ok: true,
+            value: Option.getOrNull(
+              Option.map(Schema.decodeUnknownOption(Created)(posted.value), (one) => one.id),
+            ),
+          } as const)
+        : posted;
+    }
+    const thread = `${discussions}/${encodeURIComponent(write.thread)}`;
+    const sent =
+      write._tag === "ReplyThread"
+        ? yield* request(reached.login, cwd, "POST", `${thread}/notes`, {
+            body: markedBody(write.body, write.key),
+          })
+        : yield* request(reached.login, cwd, "PUT", thread, { resolved: write.resolved });
+    return sent.ok ? ({ ok: true, value: write.thread } as const) : sent;
+  });
+
 export const gitlab: Forge = {
   name: "gitlab",
   reviewChanges: (ref, previous, head, cwd, run) =>
@@ -1815,6 +1988,17 @@ export const gitlab: Forge = {
   login: glabLogin,
   details: mrDetails,
   changeDiff,
+  changeThreads,
+  writeThread: (ref, write, cwd) =>
+    writeThread(
+      {
+        where: whereOf(ref),
+        display: "GitLab",
+        read: changeThreads(ref, cwd),
+        send: (one) => sendThread(ref, one, cwd),
+      },
+      write,
+    ),
   liveTier,
   productionWait,
   deployed,

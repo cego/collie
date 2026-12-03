@@ -78,7 +78,7 @@ import { GUIDANCE_UPGRADE_SAID } from "../shared/flock";
 import { CLEANUP_UPGRADE_SAID } from "../shared/machine-cleanup";
 import type { ScheduleChange } from "../../../src/schedule-model";
 import type { Action, ActionSchema } from "../../../src/actions";
-import type { ActionResult } from "../../../src/board-model";
+import type { ActionResult, ThreadWrite } from "../../../src/board-model";
 import type { Mutable } from "effect/Types";
 import { moveSchedule } from "../../../src/schedule-move";
 import type { ScheduleDoor } from "../../../src/schedule-move";
@@ -1995,6 +1995,13 @@ export const runFileOn = (door: Reached, runId: string, ref: string, offset?: nu
 
 export const changeDiffOn = (door: Reached, runId: string, mr: string, head: string | null) =>
   over(door, door.desktop.changeDiff({ runId, mr, head }));
+
+export const changeThreadsOn = (door: Reached, runId: string, mr: string) =>
+  over(door, door.desktop.changeThreads({ runId, mr }));
+
+// WARNING: a write is not retried here; the client retries with the same key once it has decided to.
+export const changeThreadWriteOn = (door: Reached, runId: string, mr: string, write: ThreadWrite) =>
+  over(door, door.desktop.changeThreadWrite({ runId, mr, write }));
 
 export const artefactsOn = (door: Reached, supported: boolean, runId: string, refresh?: boolean) =>
   supported

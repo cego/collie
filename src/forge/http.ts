@@ -437,7 +437,7 @@ export const request = (
   cwd: string,
   method: "GET" | "POST" | "PUT",
   path: string,
-  body?: Record<string, string>,
+  body?: Schema.Json,
 ) =>
   Effect.flatMap(ForgeHttp, (http) =>
     http.ask(login, cwd, (provider, signal) =>
