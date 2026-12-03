@@ -127,6 +127,11 @@ export const twoMachines = <A, E>(
           { mode: 0o755 },
         );
         const coreLog = `${dir}/core-calls.jsonl`;
+        const disk = `${dir}/df`;
+        yield* fs.writeFileString(
+          disk,
+          "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 104857600 52428800 52428800 50% /\n",
+        );
         const env = {
           PATH: `${bin}:${tripwire.binDir}:/usr/bin:/bin`,
           SHELL: shell,
@@ -137,6 +142,7 @@ export const twoMachines = <A, E>(
           COLLIE_CWD: world.project,
           COLLIE_HOST: asCommand(command),
           COLLIE_PEER_PORT: String(options.ports?.[name] ?? 0),
+          COLLIE_DF: disk,
           ...suite,
           ...options.env,
           HC_SOCKET: `${dir}/hc.sock`,
