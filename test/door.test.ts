@@ -135,6 +135,24 @@ test("the door answers a Run's record and the host's identity while the engine a
     }).pipe(Effect.scoped),
   ));
 
+test("the door says what this host offers while the engine answers nothing", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-door-" });
+      const socket = `${dir}/host.sock`;
+      const { heard } = yield* silentEngine(dir, socket, []);
+
+      const client = yield* frontDoor(socket);
+      expect(yield* client.capabilities().pipe(Effect.timeout("5 seconds"))).toEqual({
+        files: true,
+        artefacts: true,
+        faces: true,
+      });
+      expect(Arr.filter(heard, (one) => one._tag === "Request")).toEqual([]);
+    }).pipe(Effect.scoped),
+  ));
+
 test("the door reads a record before any client asks, and tells the engine nothing of it", () =>
   runEffect(
     Effect.gen(function* () {

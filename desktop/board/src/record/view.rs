@@ -3436,11 +3436,13 @@ fn facts_tab(app: &App, record: &Record, k: &Kit) -> El {
         })
         .collect();
     let offers = (!offered.is_empty()).then(|| section("facts-offers", "Offers", k, offered));
+    let card = card_facts(app, record, k);
     let Some(detail) = record.detail() else {
         return col()
             .gap(4.0)
             .child(fact("Run", record.run.clone(), k))
             .child(fact("Machine", record.machine.clone(), k))
+            .children(card)
             .children(offers);
     };
     let mut rows = vec![
@@ -3521,9 +3523,50 @@ fn facts_tab(app: &App, record: &Record, k: &Kit) -> El {
             .into_iter()
             .chain(agents)
             .chain(steering)
+            .chain(card)
             .chain(offers),
         k,
     )
+}
+
+/// The card's reports and running Check tail, from its detail or, from a previous-version host, the card.
+fn card_facts(app: &App, record: &Record, k: &Kit) -> Vec<El> {
+    let task = app.task_of_record();
+    let narratives = record
+        .card
+        .as_ref()
+        .map(|card| card.narratives.as_slice())
+        .or_else(|| task.and_then(|task| task.narratives.as_deref()))
+        .unwrap_or_default();
+    let tail = match &record.card {
+        Some(card) => card
+            .check
+            .as_ref()
+            .map(|check| (check.name.clone(), check.last_lines.clone())),
+        None => task
+            .and_then(|task| task.check.clone().flatten())
+            .and_then(|check| Some((check.name, check.last_lines?))),
+    };
+    let reports = (!narratives.is_empty()).then(|| {
+        section(
+            "facts-reports",
+            "Reports",
+            k,
+            narratives
+                .iter()
+                .map(|report| fact(&report.title, report.summary.clone(), k))
+                .collect::<Vec<_>>(),
+        )
+    });
+    let check = tail.map(|(name, lines)| {
+        section(
+            "facts-check",
+            "Check",
+            k,
+            [fact(&name, lines.join("\n"), k)],
+        )
+    });
+    reports.into_iter().chain(check).collect()
 }
 
 fn mr_tab(record: &Record, tab: &str, k: &Kit) -> El {

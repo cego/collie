@@ -140,7 +140,7 @@ const usualRemembered = Effect.fn("Checks.usualRemembered")(function* (
 const USUALS_KEPT = 256;
 const usuals = new Map<string, number | null>();
 
-export const runningCheck = Effect.fn("Checks.running")(function* (
+export const checkFace = Effect.fn("Checks.face")(function* (
   run: RunFacts,
   runs: ReadonlyArray<RunFacts>,
   markers: ReadonlyMap<string, Verifying>,
@@ -162,13 +162,21 @@ export const runningCheck = Effect.fn("Checks.running")(function* (
     others: Arr.filter([...markers.keys()], (id) => id !== run.id).length,
   };
   const facts = marker.job === undefined ? read : { ...read, job: marker.job };
-  const log = marker.log ?? null;
   return {
     ...facts,
     sentence: checkSentence(facts),
-    log,
-    lastLines: yield* lastLinesOf(log),
+    log: marker.log ?? null,
   } satisfies RunningCheck;
+});
+
+export const runningCheck = Effect.fn("Checks.running")(function* (
+  run: RunFacts,
+  runs: ReadonlyArray<RunFacts>,
+  markers: ReadonlyMap<string, Verifying>,
+  now: number,
+) {
+  const face = yield* checkFace(run, runs, markers, now);
+  return face === null ? null : { ...face, lastLines: yield* lastLinesOf(face.log) };
 });
 
 const FOLLOW_EVERY = "250 millis";

@@ -12,19 +12,20 @@ pub mod tabs;
 mod view;
 pub mod when;
 
+use crate::calls::CallError;
 use crate::flow::inspector::{self, PartTab, StepLog};
 use crate::{App, flow};
 use act::Notice;
 use base64::Engine;
 use collie_desktop_protocol::client::Client;
 use collie_desktop_protocol::generated::{
-    Detail, DetailFlow, Encoding, KeptRecord, Lane, Node, NodeRun, Review, RunDetailPayload,
-    RunFile, RunFilePayload, Task, TerminalPayload, Verification,
+    CardDetailSuccess, Detail, DetailFlow, Encoding, KeptRecord, Lane, Node, NodeRun, Review,
+    RunDetailPayload, RunFile, RunFilePayload, Task, TerminalPayload, Verification,
 };
 use collie_desktop_terminal::view::Tab;
 use review::{Anchor, Draft};
 use rune::edit::TextEdit;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use tabs::{Landing, TabFacts};
 
@@ -150,6 +151,8 @@ pub struct Record {
     pub at_active: bool,
     /// The evidence items opened under their rows: a check's output, a kept log, a note.
     pub expanded: Vec<String>,
+    /// The detail a card's face leaves out: its reports and Check tail.
+    pub card: Option<CardDetailSuccess>,
 }
 
 impl Record {
@@ -180,6 +183,7 @@ impl Record {
             flow_height: 0.0,
             at_active: false,
             expanded: Vec::new(),
+            card: None,
         }
     }
 
@@ -345,7 +349,35 @@ impl App {
             );
             self.stop_record = Some(stop);
         }
+        self.read_card_detail();
         self.tab_opened();
+    }
+
+    /// Reads the open record's card detail where its card is a face; a previous-version host's card carries it.
+    fn read_card_detail(&mut self) {
+        let Some(task) = self
+            .task_of_record()
+            .filter(|task| task.narratives.is_none())
+            .map(|task| task.id.clone())
+        else {
+            return;
+        };
+        let (Some(core), Some(record)) = (self.core.clone(), self.record.open.as_ref()) else {
+            return;
+        };
+        let serial = record.serial;
+        core.request(
+            "cardDetail",
+            json!({"installation": record.installation, "task": task}),
+            move |app: &mut App, read: Result<Option<CardDetailSuccess>, CallError>| match read {
+                Ok(read) => {
+                    if let Some(record) = app.record.open.as_mut().filter(|r| r.serial == serial) {
+                        record.card = read;
+                    }
+                }
+                Err(failed) => app.warn(failed.0),
+            },
+        );
     }
 
     /// Closes the open record and leaves its terminal.

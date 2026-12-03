@@ -1,5 +1,15 @@
 import * as Arr from "effect/Array";
-import { Deferred, Effect, Equal, Exit, Result, Schema, Stream, SubscriptionRef } from "effect";
+import {
+  Deferred,
+  Effect,
+  Equal,
+  Exit,
+  Result,
+  Schema,
+  Semaphore,
+  Stream,
+  SubscriptionRef,
+} from "effect";
 import { BoardMessage } from "./board-model";
 import { Foreground } from "./foreground";
 import { boardDiff } from "./board-stream";
@@ -123,6 +133,7 @@ export const publishBoard = <R>(options: {
   readonly noted: () => number;
   readonly bound: number;
   readonly encode?: (message: BoardMessage) => string;
+  readonly prepare?: (board: Board) => Effect.Effect<Board>;
 }) =>
   Effect.gen(function* () {
     const encode = options.encode ?? encodeBoardMessage;
@@ -132,8 +143,15 @@ export const publishBoard = <R>(options: {
       return returned;
     };
     const diff = boardDiff();
-    let current: { readonly covers: number; readonly board: Board; readonly seq: number } | null =
-      null;
+    const prepare = options.prepare ?? Effect.succeed;
+    type Built = { readonly covers: number; readonly board: Board };
+    let latest: Built | null = null;
+    let current: {
+      readonly covers: number;
+      readonly board: Board;
+      readonly seq: number;
+      readonly from: Built;
+    } | null = null;
     let snapshot: { readonly key: string; readonly publication: Publication } | null = null;
     const outboxes = new Set<Outbox>();
     const moved = yield* SubscriptionRef.make(0);
@@ -159,11 +177,16 @@ export const publishBoard = <R>(options: {
         }
       }
     };
-    yield* options.boards.pipe(
-      Stream.runForEach(({ covers, board }) =>
-        Effect.suspend(() => {
+    const preparing = yield* Semaphore.make(1);
+    const caughtUp = preparing.withPermits(1)(
+      Effect.suspend(() => {
+        const from = latest!;
+        if (current?.from === from) {
+          return Effect.void;
+        }
+        return Effect.map(prepare(from.board), (board) => {
           const { seq, changes } = diff(board);
-          current = { covers, board, seq };
+          current = { covers: from.covers, board, seq, from };
           if (outboxes.size > 0) {
             for (const message of changes ?? []) {
               deliver(publication(message));
@@ -171,7 +194,17 @@ export const publishBoard = <R>(options: {
             // WARNING: a reader woken mid-build would be resynced before the rest of that build reaches it.
             outboxes.forEach(ring);
           }
-          return SubscriptionRef.update(moved, (n) => n + 1);
+        });
+      }),
+    );
+    yield* options.boards.pipe(
+      Stream.runForEach((built) =>
+        Effect.suspend(() => {
+          latest = built;
+          return Effect.andThen(
+            outboxes.size > 0 ? caughtUp : Effect.void,
+            SubscriptionRef.update(moved, (n) => n + 1),
+          );
         }),
       ),
       Effect.forkScoped,
@@ -199,7 +232,7 @@ export const publishBoard = <R>(options: {
       Effect.gen(function* () {
         const since = options.noted();
         yield* SubscriptionRef.changes(moved).pipe(
-          Stream.filter(() => current !== null && current.covers >= since),
+          Stream.filter(() => latest !== null && latest.covers >= since),
           Stream.runHead,
           waiting,
         );
@@ -208,6 +241,7 @@ export const publishBoard = <R>(options: {
         const next = Effect.gen(function* () {
           for (;;) {
             if (box.behind) {
+              yield* waiting(caughtUp);
               const head = yield* options.head;
               box.behind = false;
               box.pending = [];

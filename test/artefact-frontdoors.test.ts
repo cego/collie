@@ -11,6 +11,7 @@ test("an old host's absent capability refuses catalogue writes with an upgrade e
     Effect.gen(function* () {
       let writes = 0;
       const door = {
+        capabilities: () => Effect.die("the host has no capabilities read"),
         board: () =>
           Stream.make({
             _tag: "Snapshot" as const,
@@ -23,6 +24,7 @@ test("an old host's absent capability refuses catalogue writes with an upgrade e
           }),
       };
       const result = yield* withArtefacts(
+        door.capabilities(),
         door.board(),
         Effect.sync(() => ++writes),
       ).pipe(Effect.result);
@@ -31,6 +33,33 @@ test("an old host's absent capability refuses catalogue writes with an upgrade e
         expect(result.failure).toMatchObject({ reason: expect.stringContaining("Upgrade") });
       }
       expect(writes).toBe(0);
+    }),
+  ));
+
+test("a host that tells its capabilities is not asked for its board, and one that cannot is read from its board", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const told = yield* withArtefacts(
+        Effect.succeed({ files: true, artefacts: true, faces: true }),
+        Stream.die("the board was subscribed"),
+        Effect.succeed("written"),
+      );
+      expect(told).toBe("written");
+      const previous = yield* withArtefacts(
+        Effect.die("the host has no capabilities read"),
+        Stream.make({
+          _tag: "Snapshot" as const,
+          installation: "previous",
+          build: "previous",
+          protocol: 5,
+          herds: [],
+          tasks: [],
+          seq: 0,
+          artefacts: true,
+        }),
+        Effect.succeed("written"),
+      );
+      expect(previous).toBe("written");
     }),
   ));
 

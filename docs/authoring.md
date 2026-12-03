@@ -314,8 +314,7 @@ review's, so `collie upgrade` keeps reaching it. Give `reviewer` a list instead 
 panel: one reviewer per seat, each on its own harness, model and effort — and persona or
 instructions, where a seat names them — reconciled into one review
 ([the SDK](sdk.md#panels-several-agents-for-one-role) has the shape). The same shape moves plan's planner
-(`harness`, `model` and `effort` beside `...original.agents`) while its second opinion keeps
-the reviewer role's own choice.
+(`harness`, `model` and `effort` beside `...original.agents`).
 
 Check it before you rely on it:
 

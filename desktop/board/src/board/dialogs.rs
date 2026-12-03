@@ -4,7 +4,7 @@
 use super::questionnaire::{Event, Where};
 use super::{Dialog, Words, offer_form, offer_key};
 use crate::App;
-use collie_desktop_protocol::generated::Question;
+use collie_desktop_protocol::generated::{CardDetailSuccessCheck, Question};
 use rune::{El, LiveRegion, TextEdit, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ControlSize, Dialog as Modal, Kit, TextArea, TextInput};
 
@@ -471,7 +471,7 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }
-        Dialog::Check { card } => check_output(app, k, card, layer),
+        Dialog::Check { card, detail, .. } => check_output(app, k, card, detail.as_ref(), layer),
         Dialog::Proposal {
             card,
             proposal,
@@ -855,7 +855,13 @@ fn edit_at(which: String) -> impl for<'a> Fn(&'a mut App) -> &'a mut TextEdit {
 }
 
 /// A card's running check as the card says it now: its sentence and the last lines it wrote.
-fn check_output(app: &App, k: &Kit, card: &str, layer: &mut Vec<El>) {
+fn check_output(
+    app: &App,
+    k: &Kit,
+    card: &str,
+    detail: Option<&CardDetailSuccessCheck>,
+    layer: &mut Vec<El>,
+) {
     let placed = app.placed_by(card);
     let check = placed.as_ref().and_then(|p| p.task.check.clone().flatten());
     let name = placed
@@ -874,10 +880,25 @@ fn check_output(app: &App, k: &Kit, card: &str, layer: &mut Vec<El>) {
                     .wrap()
                     .w_full(),
             );
-            let lines = if check.last_lines.is_empty() {
-                "It has written nothing yet.".to_string()
-            } else {
-                check.last_lines.join("\n")
+            let detail = detail.filter(|detail| {
+                super::invocation(check)
+                    == (
+                        detail.name.as_str(),
+                        &detail.pass,
+                        detail.round,
+                        detail.revision.as_str(),
+                        detail.base.as_deref(),
+                        detail.job.as_deref(),
+                    )
+            });
+            let tail = check
+                .last_lines
+                .clone()
+                .or_else(|| detail.map(|detail| detail.last_lines.clone()));
+            let lines = match tail {
+                None => "Reading its last lines…".to_string(),
+                Some(tail) if tail.is_empty() => "It has written nothing yet.".to_string(),
+                Some(tail) => tail.join("\n"),
             };
             body = body.child(
                 col()
@@ -899,7 +920,12 @@ fn check_output(app: &App, k: &Kit, card: &str, layer: &mut Vec<El>) {
                             .w_full(),
                     ),
             );
-            if let Some(log) = &check.log {
+            if let Some(log) = check
+                .log
+                .clone()
+                .flatten()
+                .or_else(|| detail.and_then(|detail| detail.log.clone()))
+            {
                 body = body.child(
                     text(format!("Written to {log} on its Machine"))
                         .key("check-log")

@@ -172,6 +172,70 @@ fn failed_preparation_keeps_the_blocker_and_legacy_reader_with_an_explicit_retry
     assert!(harness.fake.asked_of("artefactSeen").is_empty());
 }
 
+fn faced(harness: &Harness<App>, face: Value) -> Runtime<App> {
+    let mut card = task(Value::Null);
+    card["latestReport"] = face;
+    let mut app = flock_app(harness);
+    app.apply(serde_json::from_value(json!({"machine":{"installation":"i-pc", "profile":"local", "name":"mk-pc"},
+        "message":{"_tag":"Snapshot", "installation":"i-pc", "build":"0.118.0", "protocol":7, "files":true,
+            "herds":[], "tasks":[card], "seq":1}})).unwrap());
+    runtime(app)
+}
+
+#[test]
+fn a_faces_report_opens_the_record_at_the_address_its_cards_detail_reads() {
+    let harness = Harness::<App>::new();
+    let mut runtime = faced(
+        &harness,
+        json!({"summary":"Healed: escalated.", "blocker":"Login missing",
+            "nextAction":"Restore the login on vm.", "state":"ready", "reason":null, "title":"Socket diagnosis"}),
+    );
+    assert!(said(&runtime, "Login missing"));
+    assert!(said(&runtime, "Restore the login on vm."));
+    let mut at = 100.0;
+    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("cardDetail"),
+        [json!({"installation":"i-pc", "task":"t-parent"})]
+    );
+    assert!(harness.fake.asked_of("runDetail").is_empty());
+    harness.fake.answer(
+        "cardDetail",
+        Ok(json!({"task":"t-parent", "revision":"d1", "narratives":[ready()], "check":null})),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("runDetail"),
+        [json!({"installation":"i-vm", "runId":"r-helper"})]
+    );
+    retained(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("artefactRead"),
+        [
+            json!({"installation":"i-vm", "runId":"r-helper", "id":"a-report", "revision":1, "offset":0})
+        ]
+    );
+}
+
+#[test]
+fn a_faces_failed_report_is_retried_where_it_was_prepared() {
+    let harness = Harness::<App>::new();
+    let mut runtime = faced(
+        &harness,
+        json!({"summary":"Healed: escalated.", "blocker":"Login missing", "nextAction":null,
+            "state":"failed", "reason":"Retained copy denied",
+            "retries":{"installation":"i-vm", "run":"r-helper"}}),
+    );
+    assert!(said(&runtime, "Retained copy denied"));
+    assert!(!said(&runtime, "Open report"));
+    let mut at = 100.0;
+    tap_label(&mut runtime, "Retry report preparation", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("artefacts"),
+        [json!({"installation":"i-vm", "runId":"r-helper", "refresh":true})]
+    );
+}
+
 #[test]
 fn a_failed_read_is_unseen_and_retry_reads_again_without_reopening_the_card() {
     use collie_desktop_board::calls::CallError;
@@ -355,4 +419,117 @@ fn accepted_producer_fixture() {
     runtime.update(|app, _| app.back());
     runtime.frame_at(at + 200.0);
     assert!(said(&runtime, &name));
+}
+
+fn faced_ready() -> Value {
+    json!({"summary":"Healed: escalated.", "blocker":"Login missing",
+        "nextAction":"Restore the login on vm.", "state":"ready", "reason":null, "title":"Socket diagnosis"})
+}
+
+fn card_detail(narratives: Value, check: Value) -> Value {
+    json!({"task":"t-parent", "revision":"d1", "narratives":narratives, "check":check})
+}
+
+fn shown_facts(harness: &Harness<App>, runtime: &mut Runtime<App>) {
+    harness.fake.push(
+        "runDetail",
+        Ok(json!({"detail":detail(), "asOf":null, "bytes":100})),
+    );
+    settle(harness, runtime);
+    runtime.update(|app, _| app.show_tab("facts"));
+    runtime.frame_at(300.0);
+}
+
+#[test]
+fn opening_a_faced_cards_record_reads_its_detail_and_shows_what_its_face_leaves_out() {
+    let harness = Harness::<App>::new();
+    let mut runtime = faced(&harness, faced_ready());
+    runtime.update(|app, _| app.open_card("i-pc:t-parent"));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("cardDetail"),
+        [json!({"installation":"i-pc", "task":"t-parent"})]
+    );
+    let mut earlier = ready();
+    earlier["title"] = json!("Earlier diagnosis");
+    earlier["summary"] = json!("Restarted the socket once.");
+    harness.fake.answer(
+        "cardDetail",
+        Ok(card_detail(
+            json!([earlier, ready()]),
+            json!({"name":"lint", "pass":"gate", "round":null, "revision":"abc", "base":null, "log":"/runs/lint.log", "lastLines":["12 pass", "1 fail: seeds"]}),
+        )),
+    );
+    shown_facts(&harness, &mut runtime);
+    assert!(said(&runtime, "Restarted the socket once."));
+    assert!(said(&runtime, "12 pass\n1 fail: seeds"));
+}
+
+#[test]
+fn a_previous_version_cards_record_shows_the_reports_its_card_carries_without_asking() {
+    let harness = Harness::<App>::new();
+    let mut earlier = ready();
+    earlier["title"] = json!("Earlier diagnosis");
+    earlier["summary"] = json!("Restarted the socket once.");
+    let mut runtime = opened(&harness, json!([earlier, ready()]));
+    runtime.update(|app, _| app.open_card("i-pc:t-parent"));
+    settle(&harness, &mut runtime);
+    assert!(harness.fake.asked_of("cardDetail").is_empty());
+    shown_facts(&harness, &mut runtime);
+    assert!(said(&runtime, "Restarted the socket once."));
+}
+
+#[test]
+fn a_faces_report_opens_the_revision_its_face_showed_when_a_replacement_followed() {
+    let harness = Harness::<App>::new();
+    let mut runtime = faced(&harness, faced_ready());
+    let mut at = 100.0;
+    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    let mut replacement = ready();
+    replacement["summary"] = json!("Healed: the login is back.");
+    replacement["address"]["id"] = json!("a-replacement");
+    replacement["address"]["revision"] = json!(2);
+    harness.fake.answer(
+        "cardDetail",
+        Ok(card_detail(json!([ready(), replacement]), Value::Null)),
+    );
+    settle(&harness, &mut runtime);
+    let record = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(record.artefacts.selected, Some(("a-report".to_string(), 1)));
+}
+
+#[test]
+fn a_report_read_that_lands_after_another_record_opened_leaves_that_record() {
+    let harness = Harness::<App>::new();
+    let mut runtime = faced(&harness, faced_ready());
+    let mut at = 100.0;
+    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    runtime.update(|app, _| app.open_card("i-pc:t-parent"));
+    settle(&harness, &mut runtime);
+    harness
+        .fake
+        .answer("cardDetail", Ok(card_detail(json!([ready()]), Value::Null)));
+    settle(&harness, &mut runtime);
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r-parent");
+}
+
+#[test]
+fn the_latest_open_report_press_opens_its_report_whichever_read_lands_first() {
+    let harness = Harness::<App>::new();
+    let mut runtime = faced(&harness, faced_ready());
+    let mut at = 100.0;
+    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    let mut later = ready();
+    later["address"]["revision"] = json!(2);
+    harness
+        .fake
+        .answer("cardDetail", Ok(card_detail(json!([ready()]), Value::Null)));
+    settle(&harness, &mut runtime);
+    harness
+        .fake
+        .answer("cardDetail", Ok(card_detail(json!([later]), Value::Null)));
+    settle(&harness, &mut runtime);
+    let record = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(record.artefacts.selected, Some(("a-report".to_string(), 2)));
 }

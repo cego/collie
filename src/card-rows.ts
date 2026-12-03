@@ -49,6 +49,9 @@ export interface CardRowsApi {
     archive?: ReadonlyArray<Archiving>,
   ) => Effect.Effect<void>;
   readonly archive: Effect.Effect<ReadonlyMap<string, Archived>>;
+  readonly archiveOf: (
+    cards: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyMap<string, Archived>>;
   // WARNING: read before a pass reads its facts; an archive written with it loses to any revival since.
   readonly moved: Effect.Effect<number>;
   readonly revive: (cards: ReadonlyArray<string>) => Effect.Effect<void>;
@@ -145,6 +148,25 @@ export const cardRowsLayer = Layer.effect(CardRows)(
         ),
         Effect.orDie,
       ),
+      archiveOf: (cards) =>
+        Effect.map(
+          Effect.forEach(
+            Arr.chunksOf(cards, 500),
+            (chunk) =>
+              sql<{
+                readonly task: string;
+                readonly archived_at: number | null;
+                readonly revived_at: number | null;
+              }>`SELECT task, archived_at, revived_at FROM collie_archive WHERE task IN ${sql.in(chunk)}`,
+          ),
+          (chunks) =>
+            new Map(
+              Arr.map(Arr.flatten(chunks), (row) => [
+                row.task,
+                { archived: row.archived_at, revived: row.revived_at },
+              ]),
+            ),
+        ).pipe(Effect.orDie),
       moved: sql<{
         readonly moved: number | null;
       }>`SELECT n AS moved FROM collie_archive_moves`.pipe(

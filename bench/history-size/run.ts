@@ -13,7 +13,7 @@ import { stopHost } from "../../test/support/host";
 import { buildTimes, countsIn } from "../../src/costs";
 import type { Dump } from "../../src/costs";
 import { measuring, refusal, userStateDir } from "../record-open/guards";
-import { boardNow, mismatches } from "./seed";
+import { boardNow, followed, mismatches } from "./seed";
 import type { Expected, Seeded } from "./seed";
 import { enter, keptOf, liveOf, waitFilled, worldOf } from "./world";
 
@@ -138,8 +138,10 @@ const sample = Effect.gen(function* () {
   const board = yield* frontDoor(socketOf(world.state));
   const shown = yield* Deferred.make<void>();
   yield* following("the board", (door) =>
-    Stream.runForEach(door.board(), (frame) =>
-      frame._tag === "Snapshot" ? Deferred.succeed(shown, undefined) : Effect.void,
+    Effect.flatMap(followed(door), (board) =>
+      Stream.runForEach(board, (frame) =>
+        frame._tag === "Snapshot" ? Deferred.succeed(shown, undefined) : Effect.void,
+      ),
     ),
   );
   yield* Deferred.await(shown).pipe(Effect.timeout("10 minutes"));
@@ -153,9 +155,9 @@ const sample = Effect.gen(function* () {
   yield* following("Desktop", (desktop) =>
     Effect.andThen(
       desktop.declare({ frontDoor: "desktop" }),
-      Effect.all([Stream.runDrain(desktop.board()), Stream.runDrain(desktop.toasts())], {
-        concurrency: 2,
-      }),
+      Effect.flatMap(followed(desktop), (board) =>
+        Effect.all([Stream.runDrain(board), Stream.runDrain(desktop.toasts())], { concurrency: 2 }),
+      ),
     ),
   );
   const seededWrong = Option.match(yield* boardRead("seeded"), {

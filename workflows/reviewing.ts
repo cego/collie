@@ -38,7 +38,6 @@ import { Effect, FileSystem, Option, Result, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
 import type { WorkflowEngine, WorkflowInstance } from "effect/workflow/WorkflowEngine";
 import markdown from "./review.md" with { type: "text" };
-import type { Reviewed } from "./delivering.ts";
 
 const content = contentOf(markdown);
 const text = Schema.String;
@@ -116,7 +115,7 @@ export const synthesisStep = step({
   produces: "review",
 });
 
-export interface ReviewAsk {
+interface ReviewAsk {
   readonly target: string;
   readonly plan: string;
   readonly proves: string;
@@ -511,10 +510,6 @@ const disputesOf = (findings: ReadonlyArray<Finding>) =>
       `disputed blocking finding: [${one.severity}] ${one.title}${one.file ? ` (${one.file})` : ""}${one.reason ? `: ${one.reason}` : ""}`,
   );
 
-export interface Rallied extends Reviewed {
-  readonly halted: string | null;
-}
-
 // WARNING: the last fix has no review after it, so its account is judged against the journal, not taken on its word.
 export const rally = (ask: {
   readonly rounds: { n: number };
@@ -526,9 +521,6 @@ export const rally = (ask: {
   readonly source?: string | null;
   readonly prefix: string;
   readonly obstacle: string;
-  readonly resume?: { readonly previous: Rallied; readonly reviewers: string };
-  readonly ledger?: ReadonlyArray<Finding>;
-  readonly taken?: ReadonlyArray<string>;
   readonly integrate: (
     operation: string,
   ) => Effect.Effect<Integration & { readonly base: string }, WorkflowError, Needs>;
@@ -549,46 +541,13 @@ export const rally = (ask: {
     const { prefix } = ask;
     let disputed: Array<Finding> = [];
     let seen: { readonly at: number; readonly keys: ReadonlyArray<string> } | null = null;
-    const delta =
-      ask.resume === undefined && (yield* host.place(runId)).features?.review_delta === true;
+    const delta = (yield* host.place(runId)).features?.review_delta === true;
     let prior: { readonly head: string; readonly open: ReadonlyArray<Finding> } | null = null;
-    let ledger = ask.ledger;
-
-    const repair = Effect.gen(function* () {
-      const resumed = ask.resume;
-      if (resumed === undefined) {
-        return;
-      }
-      const open = [
-        ...Arr.filter(
-          resumed.previous.reviewed.findings,
-          (one) =>
-            !Arr.some(
-              resumed.previous.disputes,
-              (dispute) => findingKey(dispute) === findingKey(one),
-            ),
-        ),
-        ...resumed.previous.disputes,
-      ];
-      const fixed = yield* ask.fix({
-        operation: `${prefix}fix`,
-        at: 1,
-        proves: yield* ask.proves,
-        findings: formatFindings(open),
-        open,
-      });
-      const settled = new Set(Arr.map([...fixed.fixed, ...fixed.disputed], findingKey));
-      disputed = [
-        ...Arr.filter(resumed.previous.disputes, (one) => !settled.has(findingKey(one))),
-        ...fixed.disputed,
-      ];
-    });
 
     for (let at = 1; at <= ROUNDS; at++) {
       ask.rounds.n += 1;
       const ended = yield* reviewRound(
         Effect.gen(function* () {
-          yield* repair;
           const merged = yield* ask.integrate(`${prefix}merge-${at}`);
           const proves = yield* ask.proves;
           const unopened = yield* checkedBeforeReview({
@@ -612,14 +571,13 @@ export const rally = (ask: {
               },
             };
           }
-          const head =
-            delta || ledger !== undefined
-              ? yield* Activity.make({
-                  name: `${prefix}review-head-${at}`,
-                  success: Schema.String,
-                  execute: host.reviewedHead({ target: "", cwd: ask.cwd }),
-                })
-              : "";
+          const head = delta
+            ? yield* Activity.make({
+                name: `${prefix}review-head-${at}`,
+                success: Schema.String,
+                execute: host.reviewedHead({ target: "", cwd: ask.cwd }),
+              })
+            : "";
           const given =
             !delta || prior === null || head === ""
               ? ""
@@ -639,28 +597,17 @@ export const rally = (ask: {
             proves,
             previous: "",
             delta: given,
-            answered:
-              ask.resume !== undefined
-                ? agents.outputFor(runId, `${prefix}fix`)
-                : at === 1
-                  ? ""
-                  : agents.outputFor(runId, `${prefix}fix-${at - 1}`),
+            answered: at === 1 ? "" : agents.outputFor(runId, `${prefix}fix-${at - 1}`),
             prefix,
-            ledger,
             stamped: head,
-            taken: ask.taken,
-            reviewers: ask.resume?.reviewers,
             obstacle: ask.obstacle,
             risks: ask.risks,
             criteria: ask.criteria,
             base: merged.base,
             at,
-            of: ask.resume === undefined ? ROUNDS : 1,
+            of: ROUNDS,
             disputed,
           });
-          if (ledger !== undefined) {
-            ledger = synthesis.findings;
-          }
           const unresolved = Arr.filter(synthesis.findings, (one) => !isResolved(one));
           for (const conflict of conflictingDispositions(synthesis)) {
             yield* host.record(runId, `review ${at}: ${conflict}`);
@@ -707,15 +654,6 @@ export const rally = (ask: {
               unreviewed: "",
               unsettled: [],
               disputes: [],
-              reviewed: synthesis,
-            };
-          }
-          if (ask.resume !== undefined) {
-            return {
-              halted: `round_unresolved: ${formatFindings(round.live)}`,
-              unreviewed: "",
-              unsettled: disputesOf(disputed),
-              disputes: Arr.filter(disputed, isBlocking),
               reviewed: synthesis,
             };
           }

@@ -112,6 +112,8 @@ pub struct Task {
     pub state: State,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub narratives: Option<Vec<Narrative>>,
+    #[serde(rename = "latestReport", default, skip_serializing_if = "Option::is_none")]
+    pub latest_report: Option<LatestReport>,
     pub steps: Vec<Step>,
     pub sentence: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -216,8 +218,8 @@ pub struct Narrative {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
     pub at: Option<String>,
-    #[serde(rename = "observedAt")]
-    pub observed_at: String,
+    #[serde(rename = "observedAt", default, skip_serializing_if = "Option::is_none")]
+    pub observed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -250,6 +252,26 @@ pub struct Origin {
     pub installation: String,
     pub run: String,
     pub step: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LatestReport {
+    pub summary: String,
+    pub blocker: Option<String>,
+    #[serde(rename = "nextAction")]
+    pub next_action: Option<String>,
+    pub state: NarrativeState,
+    pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retries: Option<Retries>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Retries {
+    pub installation: String,
+    pub run: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -641,9 +663,10 @@ pub struct Check {
     pub usual_ms: Option<f64>,
     pub others: f64,
     pub sentence: String,
-    pub log: Option<String>,
-    #[serde(rename = "lastLines")]
-    pub last_lines: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
+    pub log: Option<Option<String>>,
+    #[serde(rename = "lastLines", default, skip_serializing_if = "Option::is_none")]
+    pub last_lines: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3194,6 +3217,34 @@ pub enum Ships {
     Merge,
     #[serde(rename = "release")]
     Release,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CardDetailPayload {
+    pub installation: String,
+    pub task: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CardDetailSuccess {
+    pub task: String,
+    pub revision: String,
+    pub narratives: Vec<Narrative>,
+    pub check: Option<CardDetailSuccessCheck>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CardDetailSuccessCheck {
+    pub name: String,
+    pub pass: Pass,
+    pub round: Option<f64>,
+    pub revision: String,
+    pub base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub job: Option<String>,
+    pub log: Option<String>,
+    #[serde(rename = "lastLines")]
+    pub last_lines: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
