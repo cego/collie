@@ -1,5 +1,5 @@
 // WARNING: nothing here runs an action: confirm returns the actions that may run, and their executors run them.
-import { StoreWrites } from "./store-writes";
+import { StoreWrites, TaskWrites } from "./store-writes";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
@@ -43,6 +43,14 @@ export const RecordSchema = Schema.Struct({
   card: Schema.optionalKey(Schema.Struct({ id: Schema.String, revision: Schema.String })),
   // WARNING: a role's name and pane pass to its next occupant, so a delivery must not reach a process that never saw the proposal.
   incarnations: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  // WARNING: an escalation waits for the operator: it never expires and only a human's word confirms it.
+  escalation: Schema.optionalKey(
+    Schema.Struct({
+      task: Schema.String,
+      // WARNING: each named Run's tree as it stood, so a yes never applies to a tree that moved since.
+      revisions: Schema.Record(Schema.String, Schema.String),
+    }),
+  ),
   by: Schema.String,
   state: Schema.Literal("pending"),
 });
@@ -113,6 +121,7 @@ export const proposalsLayer = Layer.effect(Proposals)(
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
+    const toldTasks = Option.getOrUndefined(yield* Effect.serviceOption(TaskWrites));
     const lock = Semaphore.makeUnsafe(1);
     const returned: ProposalsApi = {
       lines: (journal) =>
@@ -145,6 +154,13 @@ export const proposalsLayer = Layer.effect(Proposals)(
             )
           `;
           told?.(Arr.map(runs, (row) => row.run));
+          const escalated = yield* sql<{ readonly task: string | null }>`
+            SELECT json_extract(line, '$.escalation.task') AS task FROM collie_proposals
+            WHERE kind = 'proposal' AND proposal = (
+              SELECT proposal FROM collie_proposals WHERE seq = last_insert_rowid()
+            )
+          `;
+          toldTasks?.(Arr.flatMap(escalated, (row) => (row.task === null ? [] : [row.task])));
           yield* reactivity.invalidate([PROPOSALS]);
         }).pipe(Effect.orDie),
       atomically: lock.withPermits(1),
@@ -175,6 +191,7 @@ export interface Recorded {
   readonly intentVersions: Record<string, number>;
   readonly card?: { readonly id: string; readonly revision: string };
   readonly incarnations?: Record<string, string>;
+  readonly escalation?: ProposalRecord["escalation"];
   readonly by: string;
 }
 
@@ -198,8 +215,10 @@ export const record = Effect.fn("Proposals.record")(function* (journal: string, 
     state: "pending",
   };
   const bound: ProposalRecord = what.card === undefined ? line : { ...line, card: what.card };
-  const written: ProposalRecord =
+  const addressed: ProposalRecord =
     what.incarnations === undefined ? bound : { ...bound, incarnations: what.incarnations };
+  const written: ProposalRecord =
+    what.escalation === undefined ? addressed : { ...addressed, escalation: what.escalation };
   yield* atomically(append(journal, written));
   return written;
 });
@@ -259,7 +278,8 @@ export type ConfirmRefusal =
   | "expired"
   | "hash_mismatch"
   | "intent_moved"
-  | "reconcile_required";
+  | "reconcile_required"
+  | "operator_only";
 
 export interface Confirmed {
   readonly proposal: ProposalRecord;
@@ -288,11 +308,21 @@ function unsettled(lines: ReadonlyArray<ProposalLine>, id: string) {
   return indices;
 }
 
+// WARNING: an escalation is shown on the Task it names, never again on a Task its Runs belong to.
 export function pendingFor(lines: ReadonlyArray<ProposalLine>, run: string, nowMs: number) {
-  return Arr.filter(unanswered(lines, nowMs), (line) =>
-    Arr.some(line.targets, (target) => target.run === run),
+  return Arr.filter(
+    unanswered(lines, nowMs),
+    (line) =>
+      line.escalation === undefined && Arr.some(line.targets, (target) => target.run === run),
   );
 }
+
+export function escalationsFor(lines: ReadonlyArray<ProposalLine>, task: string, nowMs: number) {
+  return Arr.filter(unanswered(lines, nowMs), (line) => line.escalation?.task === task);
+}
+
+const lapsed = (line: ProposalRecord, nowMs: number) =>
+  line.escalation === undefined && epochMs(line.expires_at) <= nowMs;
 
 const lastUnanswered = new WeakMap<
   ReadonlyArray<ProposalLine>,
@@ -312,7 +342,7 @@ function unanswered(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
   const records = Arr.filter(
     lines,
     (line): line is ProposalRecord =>
-      line.kind === "proposal" && !answered.has(line.id) && epochMs(line.expires_at) > nowMs,
+      line.kind === "proposal" && !answered.has(line.id) && !lapsed(line, nowMs),
   );
   lastUnanswered.set(lines, { nowMs, records });
   return records;
@@ -323,7 +353,7 @@ export function judgeConfirmation(
   lines: ReadonlyArray<ProposalLine>,
   id: string,
   hash: string,
-  _actor: Actor,
+  actor: Actor,
   nowMs: number,
   currentVersions: ReadonlyMap<string, number>,
 ) {
@@ -369,7 +399,15 @@ export function judgeConfirmation(
     return returned;
   }
 
-  if (epochMs(found.expires_at) <= nowMs) {
+  // WARNING: an agent's yes to an escalation would let it authorise its own irreversible act.
+  if (found.escalation !== undefined && !speaksForHuman(actor)) {
+    const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
+      refused: "operator_only",
+      detail: `"${id}" waits for the operator's yes, and ${actorName(actor)} does not speak for them`,
+    };
+    return returned;
+  }
+  if (lapsed(found, nowMs)) {
     const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
       refused: "expired",
       detail: `"${id}" expired at ${found.expires_at}`,

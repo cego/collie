@@ -96,6 +96,7 @@ import {
   admit,
   answeredBy,
   confirm as confirmProposal,
+  decline as declineProposal,
   journalOf,
   read as readProposals,
   stepResults,
@@ -1594,9 +1595,51 @@ export const carryOut = Effect.fn("runActions.carryOut")(function* (
       expectedVersions[action.run] = action.base_version + 1;
     }
   }
+  yield* answeredOnTask(
+    judged.proposal,
+    actor,
+    Arr.every(results, (one) => one.state === "applied")
+      ? "Approved and applied"
+      : `Approved, not applied (${Arr.join(
+          Arr.map(
+            results,
+            (one) => `${one.kind} ${one.state}${one.note === "" ? "" : `: ${one.note}`}`,
+          ),
+          "; ",
+        )})`,
+  );
   return { proposal: proposalId, results } satisfies ProposalCarried;
   // WARNING: a hung-up client must not cut steps off from their record.
 }, Effect.uninterruptible);
+
+const answeredOnTask = (proposal: ProposalRecord, actor: Actor, said: string) =>
+  proposal.escalation === undefined
+    ? Effect.void
+    : postTo({
+        task: proposal.escalation.task,
+        by: actorName(actor),
+        kind: "decision",
+        text: `${said}: ${proposal.interpretation}`,
+        about: [proposal.id],
+      }).pipe(Effect.ignore);
+
+export const declineEscalation = Effect.fn("runActions.decline")(function* (
+  journal: string,
+  id: string,
+  actor: Actor,
+) {
+  const done = yield* declineProposal(journal, id, actor);
+  const found = Option.getOrUndefined(
+    Arr.findFirst(
+      yield* readProposals(journal),
+      (line): line is ProposalRecord => line.kind === "proposal" && line.id === id,
+    ),
+  );
+  if (done.refused === null && found !== undefined) {
+    yield* answeredOnTask(found, actor, "Declined");
+  }
+  return done;
+});
 
 export const carryOutProposal = (
   env: PluginEnv,
@@ -1680,7 +1723,7 @@ const admissionFor = Effect.fn("runActions.admissionFor")(function* (
   if (intent === "unreadable") {
     return `${run.id}'s Intent cannot be read`;
   }
-  const bound = proposal?.card;
+  const bound = proposal?.card?.revision ?? proposal?.escalation?.revisions[run.id];
   const here = bound === undefined ? null : yield* fingerprint(run.cwd);
   const now = here === null ? null : `${here.head_sha}:${here.fingerprint}`;
   return admit(action, {
@@ -1693,7 +1736,7 @@ const admissionFor = Effect.fn("runActions.admissionFor")(function* (
     proposedIncarnation: agent === null ? null : (proposal?.incarnations?.[agent] ?? null),
     intentVersion: intent?.version ?? null,
     proposedIntentVersion: proposal?.intent_versions[run.id] ?? null,
-    revision: bound === undefined || now === null ? null : { card: bound.revision, now },
+    revision: bound === undefined || now === null ? null : { card: bound, now },
   });
 });
 

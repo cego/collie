@@ -754,6 +754,27 @@ fn a_queued_task_is_its_own_section_with_nothing_to_open() {
 }
 
 #[test]
+fn a_queued_task_escalated_to_the_operator_needs_them_once() {
+    let escalated = task(
+        "t-ledger",
+        "blocked",
+        json!({"queued": true, "run": "", "runs": [],
+            "projectId": {"installation": "inst-pc", "id": "project-payments"},
+            "decision": {"kind": "proposal", "id": "p-1", "hash": "h-1",
+                "text": "Retire the legacy refunds ledger",
+                "actions": [{"text": "clean up finished Runs", "allowed": true}]}}),
+    );
+    let card: Task = serde_json::from_value(escalated.clone()).unwrap();
+    assert_eq!(section_of(&card), Section::NeedsYou);
+    assert_eq!(card_actions(&card), vec![CardAction::OpenTask]);
+    let (machines, _) = heard(vec![with_projects(
+        vec![escalated],
+        vec![project("project-payments", "Payments", false, false)],
+    )]);
+    assert_eq!(needs_of(&machines, &payments()), 1);
+}
+
+#[test]
 fn a_card_from_a_host_before_queued_tasks_still_sits_where_it_did() {
     let older = task("t-old", "active", json!({"at": 2.0}));
     let card: Task = serde_json::from_value(older.clone()).unwrap();

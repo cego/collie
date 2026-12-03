@@ -731,6 +731,38 @@ test("a proposal's actions go to the one Machine they name, with their own ids",
     }),
   ));
 
+test("an escalation goes to the Machine whose board has its Task, and a Task and Run on two Machines send nothing", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      yield* call(asked, "collie_propose", {
+        interpretation: "drop the board bugs' half-written branch",
+        actions: [{ kind: "stop", run: "r-2" }],
+        escalate: "t-b",
+        request_id: "req-1",
+      });
+      expect(asked.at(-1)).toEqual({
+        machine: "vm-mk",
+        op: "propose",
+        payload: {
+          herd: null,
+          interpretation: "drop the board bugs' half-written branch",
+          actions: [{ kind: "stop", run: "r-2" }],
+          request: "req-1",
+          escalate: "t-b",
+        },
+      });
+      asked.length = 0;
+      const split = yield* call(asked, "collie_propose", {
+        interpretation: "drop it",
+        actions: [{ kind: "stop", run: "r-2" }],
+        escalate: "t-a",
+      });
+      expect(split).toContain("propose each Machine's separately");
+      expect(Arr.filter(asked, (one) => one.op === "propose")).toEqual([]);
+    }),
+  ));
+
 test("the Flock lists each Machine's Schedules and pauses a remote one by its qualified name", () =>
   Effect.runPromise(
     Effect.gen(function* () {

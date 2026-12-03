@@ -1842,17 +1842,22 @@ export const proposeActions: (
     readonly interpretation: string;
     readonly actions: ReadonlyArray<Action>;
     readonly request: string;
+    readonly escalate?: string | undefined;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
   asks(
     env,
-    (client) =>
-      client.propose({
+    (client) => {
+      const asked = {
         herd: options.herd,
         interpretation: options.interpretation,
         actions: options.actions,
         request: options.request,
-      }),
+      };
+      return client.propose(
+        options.escalate === undefined ? asked : { ...asked, escalate: options.escalate },
+      );
+    },
     options.door,
   ).pipe(Effect.map((answered) => (answered.ok ? opResultOf(answered.value) : answered)));
 
