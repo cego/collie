@@ -201,6 +201,8 @@ fn prompt<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
         .placeholder(
             if running {
                 "Enter queues it, Ctrl+Enter sends it now"
+            } else if chat.scope.as_ref().is_some_and(|s| s.kind.is_some()) {
+                "Ask about this Task"
             } else if chat.scope.is_some() {
                 "Ask about this Project"
             } else {

@@ -22,7 +22,7 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
-import { TaskContextRead } from "./task-context-model";
+import { FinishedTasksRead, TaskContextRead, TaskRunsRead } from "./task-context-model";
 
 export { PASSES, Pass } from "./verify-model";
 import { IntentChangeSchema, ChangedIntent } from "./intent-model";
@@ -493,6 +493,8 @@ export const TaskView = Schema.Struct({
   ),
   membershipSeq: Schema.optionalKey(Schema.Finite),
   following: Schema.optionalKey(Schema.Boolean),
+  // WARNING: absent where the Task has no spec or Activity yet, or its host is older.
+  contextSeq: Schema.optionalKey(Schema.Finite),
 });
 export type TaskView = typeof TaskView.Type;
 
@@ -1265,6 +1267,8 @@ export const ActionResult = Schema.Struct({
   project: Schema.optionalKey(Schema.String),
   // WARNING: one entry per Task a filing was asked about, so a caller retries exactly the ones that did not land.
   filed: Schema.optionalKey(Schema.Array(FilingSchema)),
+  // WARNING: a closed commitment's words for its Task when another Machine keeps that Task, for the caller to post there.
+  outcome: Schema.optionalKey(Schema.String),
 });
 export type ActionResult = typeof ActionResult.Type;
 
@@ -1394,6 +1398,7 @@ export const FLOCK_READS = [
   "collie_receipts",
   "collie_workspaces",
   "collie_artefacts",
+  "collie_handover",
 ] as const;
 
 export const ShellResult = Schema.Struct({
@@ -1626,6 +1631,8 @@ export const FrontDoorRpcs = RpcGroup.make(
       interpretation: Schema.String,
       actions: Schema.Array(Schema.Json),
       request: Schema.String,
+      // WARNING: names the Task a destructive choice is about; its actions wait for the operator's confirm.
+      escalate: Schema.optionalKey(Schema.String),
     },
     success: SteerOutcome,
   }),
@@ -1775,6 +1782,24 @@ export const FrontDoorRpcs = RpcGroup.make(
       compare: Schema.optional(Schema.Struct({ from: Schema.Int, to: Schema.Int })),
     },
     success: Schema.NullOr(TaskContextRead),
+    error: HostRefused,
+  }),
+  Rpc.make("taskRuns", {
+    payload: {
+      task: Schema.String,
+      before: Schema.optional(Schema.String),
+      limit: Schema.optional(Schema.Int),
+    },
+    success: Schema.NullOr(TaskRunsRead),
+    error: HostRefused,
+  }),
+  Rpc.make("finishedTasks", {
+    payload: {
+      project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+      before: Schema.optional(Schema.String),
+      limit: Schema.optional(Schema.Int),
+    },
+    success: FinishedTasksRead,
     error: HostRefused,
   }),
   Rpc.make("definitions", { success: HostDefinitions, error: HostRefused }),
@@ -2784,7 +2809,7 @@ export function shippingLabel(view: Pick<TaskView, "shipping" | "offer">) {
 
 export function sectionOf(view: Pick<TaskView, "state" | "landed" | "shipping" | "queued">) {
   if (view.queued === true) {
-    return "queued";
+    return view.state === "blocked" ? "needs-you" : "queued";
   }
   if (view.state === "blocked") {
     return view.shipping == null ? "needs-you" : "ready-to-ship";

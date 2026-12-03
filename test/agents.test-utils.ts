@@ -1251,6 +1251,9 @@ export const register = (share: number) => {
       Effect.orElseSucceed(() => false),
     );
 
+  // WARNING: an agent at work is not reminded, and a reminder would spend a queued output before the restart.
+  const atWork = { writes: [], output: null, owed: true };
+
   const wrote = (runId: string, about: string) =>
     FileSystem.FileSystem.pipe(
       Effect.flatMap((fs) => fs.readFileString(outputPath(runId))),
@@ -3374,7 +3377,7 @@ export const register = (share: number) => {
     runEffect(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        yield* rig.queueOutputs([{ verdict: "maybe" }, null]);
+        yield* rig.queueOutputs([{ verdict: "maybe" }, atWork]);
         yield* interrupted("r1", prompted("not usable"));
         expect(sent(yield* rig.calls(), "not usable")).toBe(1);
 
@@ -7058,7 +7061,7 @@ export const register = (share: number) => {
   test("a restart after the agent that ran out is closed starts no third agent, and carries on with the new one", () =>
     runEffect(
       Effect.gen(function* () {
-        yield* rig.queueOutputs([null, { verdict: "clean", note: "after the restart" }]);
+        yield* rig.queueOutputs([atWork, { verdict: "clean", note: "after the restart" }]);
         const closed: Reached = rig.calls().pipe(
           Effect.map((calls) => closedPanes(calls).length > 0),
           Effect.orElseSucceed(() => false),
@@ -7081,7 +7084,7 @@ export const register = (share: number) => {
   test("a restart after the new agent is launched collects from it rather than starting another", () =>
     runEffect(
       Effect.gen(function* () {
-        yield* rig.queueOutputs([null, null, { verdict: "clean", note: "from the new agent" }]);
+        yield* rig.queueOutputs([atWork, atWork, { verdict: "clean", note: "from the new agent" }]);
         yield* Effect.scoped(
           Effect.gen(function* () {
             yield* Effect.forkScoped(runsOut(agentFor("r1")));
@@ -10617,7 +10620,7 @@ export const register = (share: number) => {
     runEffect(
       Effect.gen(function* () {
         yield* skillsInstalled;
-        yield* rig.queueOutputs([null, { verdict: "clean", note: "back" }]);
+        yield* rig.queueOutputs([atWork, { verdict: "clean", note: "back" }]);
         yield* interrupted("r1", prompted("Your task for this step"));
         const initial = yield* Schema.decodeEffect(SkillOverridesSettings)(
           yield* settingsAt(yield* rig.calls()),
@@ -10714,7 +10717,7 @@ export const register = (share: number) => {
         yield* configured(
           encodeJson({ claude_subagents: encodeJson({ model: "sonnet", cacheTtl: "1h" }) }),
         );
-        yield* rig.queueOutputs([null, { verdict: "clean", note: "back" }]);
+        yield* rig.queueOutputs([atWork, { verdict: "clean", note: "back" }]);
         yield* interrupted("r1", prompted("Your task for this step"));
         yield* session(halted("r1"), { collectMs: 30_000 });
         yield* configured(

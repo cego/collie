@@ -376,7 +376,8 @@ short writes the same `memory-wait` control with a `Short of disk` sentence, so 
 reads it the one way. A compaction waits too, through the `room` its `CompactionDeps` is
 given by a reused agent's boundary in `src/agents.ts`, before the attempt is recorded and
 asked for; it waits with `memory: false`, for disk alone. `COLLIE_DF` names a file read as
-`df`'s answer, as `COLLIE_PROC` does for memory, and the test Rig sets both.
+`df`'s answer, as `COLLIE_PROC` does for memory. The test Rig and every host a test starts
+set both, so no test reads the real Machine's free memory or disk.
 
 ### A compaction whose completion was lost
 

@@ -128,6 +128,19 @@ export const ActionSchema = Schema.Union([
     kind: Schema.Literal("task_post"),
     task: Schema.String,
     text: Schema.String,
+    // WARNING: posts on the same Task only, so an answer's link never dangles.
+    about: Schema.optionalKey(
+      Schema.Array(Schema.String).annotate({
+        description:
+          "The Task's posts this answers or rests on, such as a consult and an earlier decision",
+      }),
+    ),
+    evidence: Schema.optionalKey(
+      Schema.String.annotate({ description: "The Run whose work or evidence this rests on" }),
+    ),
+    commitment: Schema.optionalKey(
+      Schema.String.annotate({ description: "<project>:<commitment> whose outcome this records" }),
+    ),
   }),
   Schema.Struct({
     kind: Schema.Literal("task_decision"),
@@ -145,6 +158,40 @@ export const ActionSchema = Schema.Union([
     task: Schema.String,
     decision: Schema.String,
     challenge: Schema.String,
+    text: Schema.String,
+  }),
+  // WARNING: a commitment is kept by the host that keeps its Project, and named by the id it was given there.
+  Schema.Struct({
+    kind: Schema.Literal("commitment_open"),
+    project: Schema.String,
+    text: Schema.String,
+    task: Schema.optionalKey(Schema.String),
+    source: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "Where it came from: <machine>:<run>, an agent, a review or a link",
+      }),
+    ),
+    awaiting: Schema.optionalKey(
+      Schema.String.annotate({ description: "The response still outstanding, and from whom" }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("commitment_check"),
+    project: Schema.String,
+    commitment: Schema.String,
+    reply: Schema.optionalKey(Schema.String),
+    // WARNING: a follow-up recorded by its post is recorded once, whoever records it again.
+    post: Schema.optionalKey(
+      Schema.String.annotate({ description: "The post on its Task this follow-up is" }),
+    ),
+    // WARNING: "" says nothing is outstanding any more.
+    awaiting: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("commitment_close"),
+    project: Schema.String,
+    commitment: Schema.String,
+    outcome: Schema.Literals(["fulfilled", "cancelled"]),
     text: Schema.String,
   }),
   Schema.Struct({ kind: Schema.Literal("resume"), run: Schema.String }),

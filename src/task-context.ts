@@ -16,6 +16,7 @@ import { afterMergeIn } from "./plan";
 import { readTask } from "./task";
 import { TASKS } from "./task";
 import { nowIso } from "./time";
+import { TaskWrites } from "./store-writes";
 import { FileSystem, Path } from "effect";
 
 const Actor = Schema.Struct({
@@ -92,6 +93,7 @@ export const TaskPostSchema = Schema.Struct({
     "answer",
     "adopted",
     "amended",
+    "commitment",
   ]),
   at: Schema.String,
   actor: Actor,
@@ -130,6 +132,7 @@ export interface ContextApi {
     before: number | null,
   ) => Effect.Effect<ReadonlyArray<TaskPost>>;
   readonly add: (post: TaskPost) => Effect.Effect<TaskPost | null>;
+  readonly mark: (task: string) => Effect.Effect<number>;
 }
 
 export class TaskContext extends Context.Service<TaskContext, ContextApi>()("collie/TaskContext") {}
@@ -141,7 +144,13 @@ export const taskContextLayer = Layer.effect(TaskContext)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
-    const changed = reactivity.invalidate([TASK_CONTEXT, TASKS]);
+    const told = Option.getOrUndefined(yield* Effect.serviceOption(TaskWrites));
+    // WARNING: told by Task, or the board keeps the card whose context mark moved.
+    const changed = (task: string) =>
+      Effect.andThen(
+        Effect.sync(() => told?.([task])),
+        reactivity.invalidate([TASK_CONTEXT, TASKS]),
+      );
     return {
       revisions: (task) =>
         sql<{ readonly record: string }>`
@@ -158,13 +167,13 @@ export const taskContextLayer = Layer.effect(TaskContext)(
         sql`
           INSERT INTO collie_task_specs (task, revision, record, at)
           VALUES (${spec.task}, ${spec.revision}, ${encodeSpec(spec)}, ${spec.at})
-        `.pipe(Effect.andThen(changed), Effect.as(spec), Effect.orDie),
+        `.pipe(Effect.andThen(changed(spec.task)), Effect.as(spec), Effect.orDie),
       pin: (pin) =>
         sql`
           INSERT INTO collie_task_pins (run, task, revision, record)
           VALUES (${pin.run}, ${pin.task}, ${pin.revision}, ${encodePin(pin)})
           ON CONFLICT (run) DO NOTHING
-        `.pipe(Effect.andThen(changed), Effect.as(pin), Effect.orDie),
+        `.pipe(Effect.andThen(changed(pin.task)), Effect.as(pin), Effect.orDie),
       pinned: (run) =>
         sql<{ readonly record: string }>`
           SELECT record FROM collie_task_pins WHERE run = ${run}
@@ -190,7 +199,17 @@ export const taskContextLayer = Layer.effect(TaskContext)(
           ON CONFLICT (task, id) DO NOTHING
           RETURNING id
         `.pipe(
-          Effect.flatMap((written) => Effect.as(changed, written.length > 0 ? post : null)),
+          Effect.flatMap((written) =>
+            Effect.as(changed(post.task), written.length > 0 ? post : null),
+          ),
+          Effect.orDie,
+        ),
+      mark: (task) =>
+        sql<{ readonly mark: number }>`
+          SELECT (SELECT COALESCE(MAX(seq), 0) FROM collie_task_posts WHERE task = ${task})
+            + (SELECT COALESCE(MAX(revision), 0) FROM collie_task_specs WHERE task = ${task}) AS mark
+        `.pipe(
+          Effect.map((rows) => rows[0]?.mark ?? 0),
           Effect.orDie,
         ),
     } satisfies ContextApi;
@@ -362,6 +381,7 @@ export const renderBriefing = (input: {
   readonly posts: ReadonlyArray<TaskPost>;
   readonly instruction: string | null;
   readonly revision: number;
+  readonly project?: string | null | undefined;
 }) =>
   Arr.join(
     Arr.filter(
@@ -377,6 +397,11 @@ export const renderBriefing = (input: {
           ),
         ),
         ...(input.instruction === null ? [] : [`Original instruction: ${input.instruction}`]),
+        ...(input.project === null || input.project === undefined
+          ? []
+          : [
+              `This Task is in Project ${input.project}. Its Manager follows the Task: post your follow-ups, findings and questions for it on the Task with task_post, and it answers there.`,
+            ]),
         ...listed("Requirements:", requirementsOf(input.spec)),
         ...listed(
           "Tickets:",
@@ -447,6 +472,7 @@ export const pinRun = Effect.fn("TaskContext.pinRun")(function* (input: {
       posts,
       instruction: task?.instruction ?? null,
       revision,
+      project: task?.project?.id ?? null,
     }),
   };
   yield* TaskContext.use((context_) => context_.pin(pin));
@@ -461,6 +487,12 @@ export const taskNotes = (pin: TaskPin, posts: ReadonlyArray<TaskPost>) =>
     post.at > pin.at
       ? Result.succeed(`${post.text} (${post.id})`)
       : Result.failVoid,
+  );
+
+// WARNING: grows with every revision and post, so a reader of the Task's context knows to read it again.
+export const contextMark = (task: string) =>
+  Effect.flatMap(Effect.serviceOption(TaskContext), (context) =>
+    Option.isSome(context) ? context.value.mark(task) : Effect.succeed(0),
   );
 
 export const pinOf = (run: string) => TaskContext.use((context) => context.pinned(run));
@@ -509,10 +541,12 @@ export const appendEvent = Effect.fn("TaskContext.appendEvent")(function* (input
 export const postTo = Effect.fn("TaskContext.postTo")(function* (input: {
   readonly task: string;
   readonly by: string;
-  readonly kind: "comment" | "decision" | "challenge";
+  readonly kind: "comment" | "decision" | "challenge" | "commitment";
   readonly text: string;
   readonly source?: TaskPost["source"] | undefined;
   readonly about?: ReadonlyArray<string> | undefined;
+  // WARNING: who wrote it, not where it points: an answer citing a Run is still its writer's.
+  readonly actor?: Actor["kind"] | undefined;
 }) {
   const id = yield* newPostId();
   const last = Option.getOrNull(
@@ -524,7 +558,10 @@ export const postTo = Effect.fn("TaskContext.postTo")(function* (input: {
     id,
     kind: input.kind,
     at: yield* nowIso,
-    actor: actorFor(input.by, input.source ?? null),
+    actor:
+      input.actor === undefined
+        ? actorFor(input.by, input.source ?? null)
+        : { by: input.by, kind: input.actor },
     text: input.text,
     source: input.source ?? null,
     about: [...(input.about ?? [])],
