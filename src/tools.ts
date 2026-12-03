@@ -18,6 +18,7 @@ import { choiceLines, newRequestId, runFacts } from "./operations";
 import { recordsReadLayer } from "./records";
 import { commitmentsOf, handoverText } from "./commitments";
 import { TaskContext } from "./task-context";
+import { taskChangesText } from "./task-changes";
 import { projectsRoot } from "./projects";
 import type { Action } from "./actions";
 import type { Launched } from "./launches";
@@ -46,6 +47,7 @@ import {
   connectionReadings,
   hostRunProposals,
   hostTasks,
+  hostTaskChanges,
   flockArtefacts,
   flockRunPage,
   asksArtefactRun,
@@ -308,6 +310,17 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
                     ),
                   ),
     collie_workspaces: () => answer(workspaceFacts(env)),
+    collie_task_changes: ({ task }) =>
+      answer(
+        Effect.map(
+          Effect.result(hostTaskChanges(env, task)),
+          Result.match({
+            onSuccess: (read) => taskChangesText(task, read),
+            onFailure: (unread) =>
+              `The host did not say Task "${task}"'s changes: ${unread.message}`,
+          }),
+        ),
+      ),
     collie_receipts: (input) =>
       answer(
         onSelectedRun(env, selected, input, "collie_receipts", (run) =>

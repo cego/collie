@@ -132,6 +132,7 @@ import {
   workflowsIn,
   taskContextOn,
   taskRunsOn,
+  taskChangesOn,
   finishedTasksOn,
   endChildren,
   flockStream,
@@ -1428,6 +1429,8 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskContextOn(door, task, before))),
     taskRuns: ({ installation, task, before }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskRunsOn(door, task, before))),
+    taskChanges: ({ installation, task }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
     finishedTasks: ({ installation, project, before }) =>
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) => finishedTasksOn(door, project, before)),

@@ -11,6 +11,7 @@ import type { PluginEnv } from "../env";
 import { hostInstallation } from "../project";
 import type { Filing } from "../task";
 import { err } from "../operations";
+import { callTool } from "../tools";
 import { answering, cliDoor, mutating, requestIdFlag } from "./shared";
 
 const whyNot = (filed: Filing) => {
@@ -292,6 +293,23 @@ const amend = Command.make(
     ),
 ).pipe(Command.withDescription("Amend a Task's spec against the revision the edit was made on"));
 
+const changes = Command.make(
+  "changes",
+  {
+    task: Flag.String("task").pipe(Flag.withDescription("The Task's id, as `task list` prints it")),
+  },
+  ({ task }) =>
+    answering((env) =>
+      Effect.map(callTool(env, "collie_task_changes", { task }), (text) => ({
+        ok: true as const,
+        data: { changes: text },
+        human: text,
+      })),
+    ),
+).pipe(
+  Command.withDescription("A Task's merge requests and review reports, as its host reads them"),
+);
+
 export const task = Command.make("task").pipe(
   Command.withDescription("The Tasks a Run can be started into"),
   Command.withSubcommands([
@@ -302,5 +320,6 @@ export const task = Command.make("task").pipe(
     follow("task_unfollow", "unfollow"),
     post,
     amend,
+    changes,
   ]),
 );

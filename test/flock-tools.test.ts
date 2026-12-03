@@ -2792,3 +2792,23 @@ test("a Task's chat never reads its Task id as a Project's handover", () =>
       expect(Arr.filter(asked, ({ op }) => op === "read")).toEqual([]);
     }).pipe(Effect.provide(platformLayer)),
   ));
+
+test("a Task's changes are read on the Machine whose board holds the Task", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const said = yield* callFlockTool(flockOf(asked), "collie_task_changes", { task: "t-b" });
+      expect(said).toContain("collie_task_changes answered by vm-mk");
+      expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([
+        {
+          machine: "vm-mk",
+          op: "read",
+          payload: { tool: "collie_task_changes", input: { task: "t-b" } },
+        },
+      ]);
+      asked.length = 0;
+      const missing = yield* callFlockTool(flockOf(asked), "collie_task_changes", { task: "t-z" });
+      expect(missing).toContain('No Task "t-z" on any Machine');
+      expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
