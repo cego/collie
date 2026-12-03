@@ -132,6 +132,7 @@ const served = (main: Channel<ToView, ToMain>) =>
         terminalSend: () => Effect.die("not asked"),
         runDetail: () => Stream.die("not asked"),
         runFile: () => Effect.die("not asked"),
+        changeDiff: () => Effect.die("not asked"),
         artefacts: () => Effect.die("not asked"),
         artefactSearch: () => Effect.die("not asked"),
         artefactRead: () => Effect.die("not asked"),

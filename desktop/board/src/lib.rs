@@ -50,6 +50,8 @@ pub struct App {
     /// The open pane's Run, by installation and id.
     pub open_run: Option<(String, String)>,
     pub diff: Option<DiffTab>,
+    /// The Diff tab's other source while one is shown: the Run's own patch or a change's.
+    pub kept_diff: Option<DiffTab>,
     pub flow: Option<flow::FlowMap>,
     stop_record: Option<Box<dyn FnOnce()>>,
     /// The open Run's record, and each Run's review comment drafts and viewed files.

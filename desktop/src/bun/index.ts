@@ -122,6 +122,7 @@ import {
   changeScheduleOn,
   moveScheduleOn,
   runFileOn,
+  changeDiffOn,
   artefactsOn,
   artefactReadOn,
   runOwnerOn,
@@ -1613,6 +1614,10 @@ const main = Effect.gen(function* () {
     runFile: ({ installation, runId, ref, offset }) =>
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) => runFileOn(door, runId, ref, offset)),
+      ),
+    changeDiff: ({ installation, runId, mr, head }) =>
+      doorTo(doors, installation).pipe(
+        Effect.flatMap((door) => changeDiffOn(door, runId, mr, head)),
       ),
     artefacts: ({ installation, runId, refresh }) =>
       doorTo(doors, installation).pipe(

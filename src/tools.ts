@@ -19,6 +19,7 @@ import { recordsReadLayer } from "./records";
 import { commitmentsOf, handoverText } from "./commitments";
 import { TaskContext } from "./task-context";
 import { taskChangesText } from "./task-changes";
+import { changeDiffText } from "./change-diff";
 import { projectsRoot } from "./projects";
 import type { Action } from "./actions";
 import type { Launched } from "./launches";
@@ -48,6 +49,7 @@ import {
   hostRunProposals,
   hostTasks,
   hostTaskChanges,
+  hostChangeDiff,
   flockArtefacts,
   flockRunPage,
   asksArtefactRun,
@@ -321,6 +323,17 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
           }),
         ),
       ),
+    collie_change_diff: ({ run, head, ...asked }) =>
+      answer(
+        Effect.map(
+          Effect.result(hostChangeDiff(env, run, asked.mr, head ?? null)),
+          Result.match({
+            onSuccess: (read) => changeDiffText(asked, read),
+            onFailure: (unread) =>
+              `The host did not read ${asked.mr} for Run ${run}: ${unread.message}`,
+          }),
+        ),
+      ),
     collie_receipts: (input) =>
       answer(
         onSelectedRun(env, selected, input, "collie_receipts", (run) =>
@@ -431,7 +444,8 @@ export const callTool = (env: PluginEnv, name: string, input: JsonObject) =>
     ? submitted(env, input)
     : !isToolName(name)
       ? Effect.succeed("")
-      : (name === "collie_run" || name === "collie_receipts") && isString(input.run)
+      : (name === "collie_run" || name === "collie_receipts" || name === "collie_change_diff") &&
+          isString(input.run)
         ? Effect.gen(function* () {
             const run = input.run;
             if (!isString(run)) {

@@ -279,6 +279,7 @@ pub fn anchor_said(anchor: &Anchor) -> String {
             first,
             last,
             side,
+            of,
             ..
         } => {
             let lines = if first == last {
@@ -291,7 +292,11 @@ pub fn anchor_said(anchor: &Anchor) -> String {
             } else {
                 ""
             };
-            format!("On {path}, {lines}{was}")
+            let change = of
+                .as_ref()
+                .map(|c| format!(", in {}", c.said()))
+                .unwrap_or_default();
+            format!("On {path}, {lines}{was}{change}")
         }
     }
 }
@@ -2495,8 +2500,16 @@ fn with_drafts(app: &App, record: &Record, tab: El, k: &Kit) -> El {
 /// The drafts, who they go to, and Send: one message, as ADR-0051 has it.
 fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
     // A diff's draft is edited under its line while the Diff is shown.
-    let inline =
-        |draft: &Draft| matches!(draft.anchor, Anchor::Diff { .. }) && app.record_tab() == "diff";
+    let inline = |draft: &Draft| match &draft.anchor {
+        Anchor::Diff { of, .. } => {
+            app.record_tab() == "diff"
+                && app
+                    .diff
+                    .as_ref()
+                    .is_some_and(|tab| tab.source.as_ref() == of.as_ref())
+        }
+        Anchor::Plan { .. } => false,
+    };
     let rows = drafts.iter().map(|draft| {
         let (edit, gone) = (draft.id.clone(), draft.id.clone());
         let editing = record.editing.as_deref() == Some(draft.id.as_str());
@@ -3660,6 +3673,11 @@ fn mr_panel(mr: &collie_desktop_protocol::generated::Details, k: &Kit) -> El {
     };
     let words = read_mr_ref(&mr.url).map_or_else(|| mr_words(&reference), |found| mr_words(&found));
     let url = mr.url.clone();
+    let change = super::review::Change {
+        mr: mr.url.clone(),
+        label: format!("{}{}", words.sign, mr.iid),
+        head: mr.head_sha.clone(),
+    };
     let mut rows = vec![
         fact("State", mr.state.clone(), k),
         fact("Author", mr.author.clone(), k),
@@ -3719,6 +3737,14 @@ fn mr_panel(mr: &collie_desktop_protocol::generated::Details, k: &Kit) -> El {
                         .wrap()
                         .grow(1.0)
                         .min_w(0.0),
+                )
+                .child(
+                    Button::new("Diff")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(move |app: &mut App| app.open_change_diff(change.clone()))
+                        .build(k)
+                        .key("mr-diff")
+                        .label(format!("Show the {}'s diff", words.noun)),
                 )
                 .child(
                     Button::new("Open")

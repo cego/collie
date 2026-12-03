@@ -140,6 +140,10 @@ test("an empty caller reads a Run's records from its owning Machine, named or no
           data: { running: null, done: [] },
         });
         expect((yield* first.cli([...prefix, "run", "actions", runId])).envelope.ok).toBe(true);
+        const diff = ["run", "change-diff", runId, "--mr", "example.test/team/app!1"];
+        expect(encode((yield* first.cli([...prefix, ...diff])).envelope)).toContain(
+          `example.test/team/app!1 is not a change of ${runId}`,
+        );
       }
     }),
   ));
