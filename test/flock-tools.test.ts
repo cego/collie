@@ -2671,3 +2671,62 @@ test("a Project chat's turn carries the handover its own Machine keeps, and the 
       expect(asked).toEqual([]);
     }).pipe(Effect.provide(platformLayer)),
   ));
+
+test("a closed commitment's outcome is posted to its Task on the Machine that keeps it, once", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const outcome = "Commitment fulfilled: Report the refund fix — Merged.";
+      const keeper = machine(
+        "vm-mk",
+        [task({ id: "t-b", run: "r-2", runs: ["r-2"], name: "Fix refunds", projectId: PAYMENTS })],
+        asked,
+      );
+      const flock = {
+        ...projectFlock(asked),
+        machines: () => [
+          machine("mk-pc", [task({ id: "t-a", run: "r-1", runs: ["r-1"] })], asked),
+          {
+            ...keeper,
+            installation: "i-vm-mk",
+            door: {
+              ...keeper.door,
+              act: (payload: { readonly actions: ReadonlyArray<unknown> }) =>
+                Effect.sync(() => {
+                  asked.push({ machine: "vm-mk", op: "act", payload });
+                  return [
+                    {
+                      kind: "commitment_close",
+                      state: "applied",
+                      note: "c-1 fulfilled; its Task t-a is not on this Machine",
+                      project: "payments",
+                      task: "t-a",
+                      outcome,
+                    },
+                  ];
+                }),
+            },
+          },
+        ],
+      };
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "commitment_close",
+            project: "payments",
+            commitment: "c-1",
+            outcome: "fulfilled",
+            text: "Merged.",
+          },
+        ],
+        request_id: "close-1",
+      });
+      expect(said).toContain("task_post: applied");
+      const acts = Arr.filter(asked, (one) => one.op === "act");
+      expect(Arr.map(acts, (one) => one.machine)).toEqual(["vm-mk", "mk-pc"]);
+      expect(acts[1]?.payload).toEqual({
+        actions: [{ kind: "task_post", task: "t-a", text: outcome, commitment: "payments:c-1" }],
+        request: "close-1-0-outcome",
+      });
+    }).pipe(Effect.provide(platformLayer)),
+  ));
