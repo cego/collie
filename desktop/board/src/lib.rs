@@ -189,7 +189,14 @@ impl Host for App {
 
 /// The Board page's pane: the open Run, else the board.
 pub fn board_pane(board: &App, k: &Kit, layer: &mut Vec<El>) -> El {
-    record::view(board, k).unwrap_or_else(|| board::view_in(board, k, layer))
+    match record::view(board, k) {
+        Some(record) => {
+            // WARNING: a Task's Overview opens the board's dialogs too, such as a queued Task's start.
+            board::dialog(board, k, layer);
+            record
+        }
+        None => board::view_in(board, k, layer),
+    }
 }
 
 /// The chat as the window's trailing pane, its menus on the window's `layer`.

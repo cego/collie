@@ -35,13 +35,13 @@ fn scrolled(key: &str, content: El) -> El {
     collie_desktop_chat::glide::smooth::<App>(scroller, key)
 }
 
-fn heading(said: &str, k: &Kit) -> El {
+pub(super) fn heading(said: &str, k: &Kit) -> El {
     text(said.to_string())
         .font(k.ty.text_small_medium)
         .color(k.c.text_strong)
 }
 
-fn section(key: &str, said: &str, k: &Kit, body: impl IntoIterator<Item = El>) -> El {
+pub(super) fn section(key: &str, said: &str, k: &Kit, body: impl IntoIterator<Item = El>) -> El {
     col()
         .key(key.to_string())
         .role("group")
@@ -71,10 +71,10 @@ pub(super) fn quiet(said: impl Into<String>, k: &Kit) -> El {
 }
 
 /// Prose is read at most this wide.
-const READING_W: f32 = 920.0;
+pub(super) const READING_W: f32 = 920.0;
 
 /// Sections one under another, a hairline between each.
-fn ruled(into: El, sections: impl IntoIterator<Item = El>, k: &Kit) -> El {
+pub(super) fn ruled(into: El, sections: impl IntoIterator<Item = El>, k: &Kit) -> El {
     let mut into = into.gap(20.0);
     for (at, one) in sections.into_iter().enumerate() {
         if at > 0 {
@@ -123,7 +123,7 @@ fn facts(rows: impl IntoIterator<Item = El>) -> El {
 
 /// A track of segments, as rune-kit's SegmentedControl draws one, its segments as wide as
 /// their words.
-fn segments(k: &Kit) -> El {
+pub(super) fn segments(k: &Kit) -> El {
     row()
         .h(32.0)
         .padding(2.0)
@@ -138,7 +138,7 @@ fn segments(k: &Kit) -> El {
         })
 }
 
-fn segment(said: String, chosen: bool, k: &Kit) -> El {
+pub(super) fn segment(said: String, chosen: bool, k: &Kit) -> El {
     let seg = row()
         .h(28.0)
         .px(12.0)
@@ -435,6 +435,10 @@ pub fn view(app: &App, k: &Kit) -> Option<El> {
         }
     };
     let body = match shown.as_str() {
+        "overview" => scrolled(
+            "overview-scroll",
+            super::overview::overview_tab(app, record, k),
+        ),
         "flow" => flow_tab(app, record, k),
         "summary" => scrolled("summary-scroll", summary_tab(app, record, k)),
         "plan" => plan_tab(app, record, k),
@@ -461,7 +465,11 @@ pub fn view(app: &App, k: &Kit) -> Option<El> {
         col()
             .key("record")
             .role("group")
-            .label(format!("Run {}", record.run))
+            .label(if record.run.is_empty() {
+                "Task".to_string()
+            } else {
+                format!("Run {}", record.run)
+            })
             // Go to pane opens the record on its pane at once.
             .transition(Transition::none())
             .padding(20.0)
@@ -506,8 +514,12 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
             )
         });
     let back = IconButton::new(&icons::BACK)
-        .label("Back to the board")
-        .on_press(App::back)
+        .label(if app.record.trail.is_empty() {
+            "Back to the board"
+        } else {
+            "Back to the record before"
+        })
+        .on_press(App::go_back)
         .build(k)
         .key("back");
     let status = detail.map(|d| status_pill(&d.status, k));
@@ -518,6 +530,14 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
             .color(k.c.text_faint)
             .a11y_hidden()
     };
+    let runs = super::overview::run_selector(app, record, k);
+    let run_said = (runs.is_none() && !record.run.is_empty()).then(|| {
+        text(record.run.clone())
+            .key("record-run")
+            .font(k.ty.mono)
+            .color(k.c.text_muted)
+            .selectable(true)
+    });
     let meta = row()
         .key("record-meta")
         .gap(6.0)
@@ -530,14 +550,10 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
                 .truncate()
         }))
         .children(has_workflow.then(dot))
-        .child(
-            text(record.run.clone())
-                .key("record-run")
-                .font(k.ty.mono)
-                .color(k.c.text_muted)
-                .selectable(true),
+        .children(
+            runs.or(run_said)
+                .map(|said| row().gap(6.0).center_y().child(said).child(dot())),
         )
-        .child(dot())
         .child(
             row()
                 .gap(4.0)
@@ -560,6 +576,7 @@ fn header(app: &App, record: &Record, k: &Kit) -> El {
                 .gap(3.0)
                 .grow(1.0)
                 .min_w(0.0)
+                .children(super::overview::breadcrumb(app, k))
                 .child(
                     text(title)
                         .key("record-title")
@@ -636,7 +653,9 @@ fn parked(record: &Record, k: &Kit) -> Option<El> {
 /// Whether the record is current: still reading, no longer coming, or from a Machine out of
 /// reach.
 fn standing(app: &App, record: &Record, k: &Kit) -> Option<El> {
-    let said = if let Some(why) = &record.ended {
+    let said = if record.run.is_empty() {
+        return None;
+    } else if let Some(why) = &record.ended {
         format!("The record stopped coming: {why}")
     } else if record.kept.is_none() {
         "Reading the record…".into()

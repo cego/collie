@@ -36,6 +36,8 @@ export interface RecordSources {
   readonly alive: Effect.Effect<ReadonlyArray<AgentInfo>>;
   readonly offers: (runId: string) => Effect.Effect<ReadonlyArray<OfferView>>;
   readonly mr: (run: RunFacts, fresh: boolean) => Effect.Effect<MrPanel | null>;
+  // WARNING: the door is told which Runs are held after the engine holds them, so it records every finish it shows.
+  readonly everyFinish?: boolean;
 }
 
 export interface RecordKey {
@@ -90,7 +92,7 @@ const recordCard = (sources: RecordSources, runId: string) =>
     const found = card?.flow ?? null;
     const ids = Arr.map(runs, (one) => one.id);
     for (const lane of found?.lanes ?? []) {
-      for (const node of model.holds(lane.run) ? lane.nodes : []) {
+      for (const node of sources.everyFinish === true || model.holds(lane.run) ? lane.nodes : []) {
         if (FINISHED_STEPS.has(node.state)) {
           model.finishedAt(lane.run, node.id);
         } else {

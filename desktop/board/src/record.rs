@@ -6,6 +6,7 @@ pub mod agents;
 pub mod artefacts;
 pub mod diff;
 pub mod evidence;
+mod overview;
 pub mod reports;
 pub mod review;
 pub mod tabs;
@@ -20,7 +21,8 @@ use base64::Engine;
 use collie_desktop_protocol::client::Client;
 use collie_desktop_protocol::generated::{
     CardDetailSuccess, Detail, DetailFlow, Encoding, KeptRecord, Lane, Node, NodeRun, Review,
-    RunDetailPayload, RunFile, RunFilePayload, Task, TerminalPayload, Verification,
+    RunDetailPayload, RunFile, RunFilePayload, Task, TaskContextSuccess, TerminalPayload,
+    Verification,
 };
 use collie_desktop_terminal::view::Tab;
 use review::{Anchor, Draft};
@@ -153,6 +155,13 @@ pub struct Record {
     pub expanded: Vec<String>,
     /// The detail a card's face leaves out: its reports and Check tail.
     pub card: Option<CardDetailSuccess>,
+    /// The Task the record was opened through, which gives it an Overview; a queued Task's
+    /// record has no Run.
+    pub task: Option<String>,
+    /// The Task's spec and Activity as its host read them, once read; none where it keeps none.
+    pub context: Option<Result<Option<TaskContextSuccess>, String>>,
+    /// The Task's open decisions as the Overview shows them, kept once settled.
+    pub sitting: Option<crate::board::answers::Sitting>,
 }
 
 impl Record {
@@ -184,6 +193,9 @@ impl Record {
             at_active: false,
             expanded: Vec::new(),
             card: None,
+            task: None,
+            context: None,
+            sitting: None,
         }
     }
 
@@ -208,6 +220,8 @@ pub struct Records {
     pub made: u64,
     pub notice: Option<Notice>,
     pub sending: bool,
+    /// The records of the Task opened before this one, which Back returns to, newest last.
+    pub trail: Vec<Trail>,
     /// The agent the open terminal shows: the one asked for, then the one the core focused.
     pub terminal_agent: Option<String>,
     /// The cols and rows the last terminal was laid out at, which the next one opens at.
@@ -223,6 +237,16 @@ impl Records {
     pub fn drafts_of(&self, record: &Record) -> &[Draft] {
         self.drafts.get(&record.key()).map_or(&[], Vec::as_slice)
     }
+}
+
+/// A record of the Task left for another, and the tab it showed.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trail {
+    pub installation: String,
+    pub run: String,
+    pub machine: String,
+    pub task: String,
+    pub tab: String,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -270,11 +294,67 @@ impl App {
         self.open_record(installation, run, machine, Some("terminal"));
     }
 
-    /// Opens a card's record as the gesture that opened it asked: its first tab, unless Go to
-    /// pane or the Flow strip asked for another.
-    pub fn open_placed(&mut self, installation: String, run: String, machine: String) {
+    /// Opens a card's record, through its Task, as the gesture that opened it asked: its
+    /// Overview, unless Go to pane or the Flow strip asked for another tab. A queued Task's
+    /// `run` is empty.
+    pub fn open_placed(
+        &mut self,
+        installation: String,
+        run: String,
+        machine: String,
+        task: String,
+    ) {
         let tab = self.record.open_on;
-        self.open_record(installation, run, machine, tab);
+        self.record.trail.clear();
+        self.nav.returns_to = None;
+        self.open_record_in(installation, run, machine, Some(task), tab);
+    }
+
+    /// Opens another Run of the open record's Task on `tab`; Back returns to the record left.
+    pub fn open_in_task(&mut self, run: String, tab: &str) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let Some(task) = record.task.clone() else {
+            return;
+        };
+        let left = Trail {
+            installation: record.installation.clone(),
+            run: record.run.clone(),
+            machine: record.machine.clone(),
+            task: task.clone(),
+            tab: self.record_tab(),
+        };
+        let (installation, machine) = (left.installation.clone(), left.machine.clone());
+        self.record.trail.push(left);
+        self.open_record_in(installation, run, machine, Some(task), Some(tab));
+    }
+
+    /// Shows the open record's Task Overview, taking its Task from the board where it was
+    /// opened another way.
+    pub fn show_overview(&mut self) {
+        let task = self.task_of_record().map(|task| task.id.clone());
+        if let Some(record) = &mut self.record.open
+            && record.task.is_none()
+        {
+            record.task = task;
+        }
+        self.show_tab("overview");
+    }
+
+    /// Back from the record shown: to the record of its Task it was opened from, else off the
+    /// records altogether.
+    pub fn go_back(&mut self) {
+        match self.record.trail.pop() {
+            Some(left) => self.open_record_in(
+                left.installation,
+                left.run,
+                left.machine,
+                Some(left.task),
+                Some(&left.tab),
+            ),
+            None => self.back(),
+        }
     }
 
     /// Opens a card's record on its Flow, the Run's active Step chosen, its details shown and
@@ -326,15 +406,29 @@ impl App {
         machine: String,
         tab: Option<&str>,
     ) {
-        self.close_record();
+        self.record.trail.clear();
         self.nav.returns_to = None;
+        self.open_record_in(installation, run, machine, None, tab);
+    }
+
+    fn open_record_in(
+        &mut self,
+        installation: String,
+        run: String,
+        machine: String,
+        task: Option<String>,
+        tab: Option<&str>,
+    ) {
+        self.close_record();
         self.opened += 1;
         self.open_run = Some((installation.clone(), run.clone()));
         let mut record = Record::new(installation.clone(), run.clone(), machine, self.opened);
         record.chosen = tab.map(String::from);
+        record.task = task;
         self.record.open = Some(record);
         self.record.notice = None;
-        if let Some(core) = self.core.clone() {
+        self.overview_opened();
+        if let Some(core) = self.core.clone().filter(|_| !run.is_empty()) {
             let serial = self.opened;
             let payload = RunDetailPayload {
                 installation,
@@ -392,7 +486,9 @@ impl App {
         self.flow = None;
     }
 
+    /// Leaves the records for the page they were opened from.
     pub fn back(&mut self) {
+        self.record.trail.clear();
         self.close_record();
         if let Some(page) = self.nav.returns_to.take() {
             self.nav.page = page;
@@ -449,18 +545,22 @@ impl App {
     /// The board's card for the open record's Run, where its Machine lists it.
     pub fn task_of_record(&self) -> Option<&Task> {
         let record = self.record.open.as_ref()?;
-        self.machines
+        let mut cards = self
+            .machines
             .iter()
             .filter(|m| m.machine.installation == record.installation)
-            .flat_map(|m| &m.cards)
-            .find(|task| {
-                task.run == record.run
-                    || task.runs.contains(&record.run)
-                    || task
-                        .children
-                        .iter()
-                        .any(|child| child.run.as_deref() == Some(record.run.as_str()))
-            })
+            .flat_map(|m| &m.cards);
+        if let Some(id) = &record.task {
+            return cards.find(|task| task.id == *id);
+        }
+        cards.find(|task| {
+            task.run == record.run
+                || task.runs.contains(&record.run)
+                || task
+                    .children
+                    .iter()
+                    .any(|child| child.run.as_deref() == Some(record.run.as_str()))
+        })
     }
 
     /// Whether the open record's Machine is reached; one the board does not list is taken as
@@ -484,6 +584,14 @@ impl App {
         let Some(record) = &self.record.open else {
             return Vec::new();
         };
+        let overview = record.task.is_some().then(|| tabs::Tab {
+            label: "Overview".into(),
+            value: "overview".into(),
+            loading: false,
+        });
+        if record.run.is_empty() {
+            return overview.into_iter().collect();
+        }
         let mr = self.task_of_record().and_then(|task| task.mr.clone());
         let mut tabs = tabs::record_tabs(&facts_of(
             record,
@@ -503,6 +611,7 @@ impl App {
                 },
             );
         }
+        tabs.splice(0..0, overview);
         tabs
     }
 
@@ -541,6 +650,7 @@ impl App {
     fn tab_opened(&mut self) {
         self.sync_pane();
         match self.record_tab().as_str() {
+            "overview" => self.read_task_context(),
             "diff" => self.read_diff(),
             "plan" => self.read_plan_file(),
             "evidence" => self.read_shots(),

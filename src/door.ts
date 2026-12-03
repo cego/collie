@@ -524,6 +524,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
         ? undefined
         : {
             env,
+            everyFinish: true,
             model: {
               ...model,
               note: () => Effect.void,
