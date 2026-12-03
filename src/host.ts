@@ -1681,6 +1681,10 @@ const hostBoard = (dir: string) =>
           )
         : Effect.succeed(agentsRead),
     );
+    // WARNING: Asked, so listed now: an exit core has not yet sent would still show the agent alive.
+    const agentsAsked = Effect.flatMap(Effect.option(agentsIn([{ herd: null, herdr }])), (read) =>
+      Option.isSome(read) ? Effect.as(rosterTold(read.value.alive), read.value) : agentsNow,
+    );
     const kept: KeptViews | undefined =
       model === undefined ? undefined : { revision: model.factsAt, views: new Map() };
     const facts = new WeakMap<RunView, RunFacts>();
@@ -2101,7 +2105,7 @@ const hostBoard = (dir: string) =>
         }),
       agentsSeen,
       alive: aliveOf(agentsNow),
-      aliveNow: aliveOf(agentsNow),
+      aliveNow: aliveOf(agentsAsked),
       sweepers,
       sweepersOver,
       record: registry.mergeRequest,
