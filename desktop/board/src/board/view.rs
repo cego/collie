@@ -869,6 +869,7 @@ fn label_of(action: &CardAction, primary: bool) -> Option<String> {
     Some(match action {
         CardAction::GoToTab => "Go to pane".into(),
         CardAction::OpenTask => "Open Task".into(),
+        CardAction::ChatAboutTask => "Chat about this Task".into(),
         CardAction::CheckOutput => "Check output…".into(),
         CardAction::Attach => "Attach files…".into(),
         CardAction::Steer => "Steer…".into(),

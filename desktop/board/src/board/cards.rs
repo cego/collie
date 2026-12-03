@@ -186,6 +186,8 @@ pub enum CardAction {
     GoToTab,
     /// A queued Task's own view, where it is read and its first Run is started.
     OpenTask,
+    /// The Task's own chat, a fresh agent seeded from its Task context.
+    ChatAboutTask,
     Steer,
     Attach,
     OpenMr {
@@ -280,9 +282,9 @@ fn dispose_each(one: &Mr, disposition: Disposition) -> CardAction {
 pub fn card_actions(task: &Task) -> Vec<CardAction> {
     // WARNING: a queued Task has no Run to open, steer, hold or stop.
     if task.queued == Some(true) {
-        return vec![CardAction::OpenTask];
+        return vec![CardAction::OpenTask, CardAction::ChatAboutTask];
     }
-    let mut actions = vec![CardAction::GoToTab];
+    let mut actions = vec![CardAction::GoToTab, CardAction::ChatAboutTask];
     let settled = is_settled(&task.state);
     if !settled {
         actions.extend([CardAction::Steer, CardAction::Attach]);
