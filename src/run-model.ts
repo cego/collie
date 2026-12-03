@@ -595,6 +595,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
 
   const finishes = new Map<string, number>();
   // WARNING: a first finish seen moves its Run, since a write lands before its revision is heard; a record showing the Step unfinished is then older than the finish.
+  // WARNING: kept for a Run not held too: a record can show a finish before either model holds its Run, and a finish first seen later would make that record stale.
   const finishedAt = (run: string, step: string, seq?: number) => {
     const key = `${run}\0${step}`;
     const was = finishes.get(key);
@@ -602,9 +603,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       return was;
     }
     const at = seq ?? touch(run);
-    if (holds(run)) {
-      finishes.set(key, at);
-    }
+    finishes.set(key, at);
     return at;
   };
   const plans = new Map<string, Parameters<PlanCache["set"]>[1]>();
