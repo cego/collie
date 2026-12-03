@@ -33,6 +33,12 @@ export const fromAboutNote = (text: string) => {
 
 export const DESKTOP_SAID = "Desktop noticed, while you were not asked:";
 
+export const FLOCK_ASKS = "The Flock chat asks you, this Project's Manager:";
+
+export type Consulted =
+  | { readonly session: string; readonly answer: string }
+  | { readonly refused: string };
+
 export const DesktopTurn = Schema.Literals(["started", "ended"]);
 export type DesktopTurn = typeof DesktopTurn.Type;
 

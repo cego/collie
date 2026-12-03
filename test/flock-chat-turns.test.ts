@@ -25,6 +25,7 @@ import { PROTOCOL } from "../src/board-model";
 import type { Declaration, Significance } from "../src/board-model";
 import { stageAttachment } from "../desktop/src/bun/attachments";
 import { openFlockChat } from "../desktop/src/bun/chat";
+import type { FlockConversation } from "../desktop/src/bun/chat";
 import { openDrafts } from "../desktop/src/bun/drafts";
 import { taskFocus, taskWorkdir } from "../desktop/src/bun/task-chat";
 import { claudeDriver } from "../desktop/src/bun/claude-driver";
@@ -43,7 +44,7 @@ import type { SdkMessage } from "../desktop/src/bun/agui";
 import { callFlockTool } from "../desktop/src/bun/flock-tools";
 import type { ChatDoor, ChatMachine, FlockChat } from "../desktop/src/bun/flock-tools";
 import { listing } from "../desktop/src/shared/attachments";
-import { aboutNote, DESKTOP_SAID } from "../desktop/src/shared/chat-view";
+import { aboutNote, DESKTOP_SAID, FLOCK_ASKS } from "../desktop/src/shared/chat-view";
 import type { ChatMessage } from "../desktop/src/shared/chat-view";
 import { isString } from "../src/schema";
 import type { TaskContextRead, TaskRunsRead } from "../src/task-context-model";
@@ -1507,6 +1508,7 @@ const scopedPair = <A, E>(
   body: (chats: {
     readonly flock: Effect.Success<ReturnType<typeof openFlockChat>>;
     readonly payments: Effect.Success<ReturnType<typeof openFlockChat>>;
+    readonly ledger: Effect.Success<ReturnType<typeof openFlockChat>>;
     readonly dir: string;
   }) => Effect.Effect<
     A,
@@ -1567,13 +1569,25 @@ const scopedPair = <A, E>(
         }),
         setChatHarness: () => Effect.succeed(null),
       };
-      const flock = yield* openFlockChat(options);
+      const managers = new Map<string, FlockConversation>();
+      const flock = yield* openFlockChat({
+        ...options,
+        consult: (scope, question) =>
+          managers.get(scope.id)?.asked(question) ?? Effect.succeed({ refused: "no such chat" }),
+      });
       const payments = yield* openFlockChat({
         ...options,
         scope: PAYMENTS,
         projectName: () => "Payments",
       });
-      return yield* body({ flock, payments, dir });
+      const ledger = yield* openFlockChat({
+        ...options,
+        scope: LEDGER,
+        projectName: () => "Ledger",
+      });
+      managers.set(PAYMENTS.id, payments);
+      managers.set(LEDGER.id, ledger);
+      return yield* body({ flock, payments, ledger, dir });
     }).pipe(Effect.scoped, Effect.provide(platformLayer)),
   );
 
@@ -1663,6 +1677,130 @@ test("a Project's conversation is its own file, session and question, with the F
         expect(projectFile.session).not.toBe("flock-old");
       }),
     '{"session":"flock-old","harness":"claude"}',
+  );
+});
+
+const LEDGER = { installation: "inst-a", id: "project-2" };
+
+const managerTurn = (answer: string) => {
+  const block = (index: number, id: string, text: string) => [
+    { ...SAID, event: { type: "message_start", message: { id } } },
+    { ...SAID, event: { type: "content_block_start", index, content_block: { type: "text" } } },
+    {
+      ...SAID,
+      event: { type: "content_block_delta", index, delta: { type: "text_delta", text } },
+    },
+    { ...SAID, event: { type: "content_block_stop", index } },
+  ];
+  return [
+    ...block(0, "m-look", "Let me read the handover."),
+    {
+      ...SAID,
+      event: {
+        type: "content_block_start",
+        index: 1,
+        content_block: { type: "tool_use", id: "toolu_handover", name: "collie_handover" },
+      },
+    },
+    { ...SAID, event: { type: "content_block_stop", index: 1 } },
+    {
+      type: "user",
+      parent_tool_use_id: null,
+      message: {
+        content: [
+          {
+            type: "tool_result",
+            tool_use_id: "toolu_handover",
+            content: "c-1 waits on the vendor's quote",
+          },
+        ],
+      },
+    },
+    ...block(0, "m-answer", answer),
+    ...answered("").slice(-1),
+  ];
+};
+
+const PAYMENTS_SAYS = "Refunds are paid once since vm-mk:t-1 (Run r-1).";
+const LEDGER_SAYS = "The books close on Fridays, decided on vm-mk:t-3.";
+
+test("the Flock asks two Managers in their own chats and hears only each one's answer, under its Manager", () => {
+  const seen: Seen = {
+    prompts: [],
+    contents: [],
+    context: [],
+    refusals: [],
+    interrupts: [],
+    sessions: [],
+    servers: [],
+    efforts: [],
+    transcripts: new Map(),
+  };
+  const asks = (text: string) => pipe_(text, Str.startsWith(FLOCK_ASKS));
+  const sides = {
+    flock: scripted(seen, answered),
+    "project-1": scripted(seen, (text) =>
+      asks(text) ? managerTurn(PAYMENTS_SAYS) : answered(text),
+    ),
+    "project-2": scripted(seen, (text) => (asks(text) ? managerTurn(LEDGER_SAYS) : answered(text))),
+  };
+  const chats: Array<FlockChat> = [];
+  const claude: ClaudeCode<string> = {
+    ...sides.flock,
+    query: (params) =>
+      (pipe_(params.options.cwd, Str.endsWith("project-1"))
+        ? sides["project-1"]
+        : pipe_(params.options.cwd, Str.endsWith("project-2"))
+          ? sides["project-2"]
+          : sides.flock
+      ).query(params),
+    server: (flock) => {
+      chats.push(flock);
+      return "collie";
+    },
+  };
+  const words = (messages: ReadonlyArray<ChatMessage>) =>
+    Arr.flatMap(messages, ({ parts }) =>
+      Arr.flatMap(parts, (part) => (part.type === "text" ? [part.content] : [])),
+    );
+  return scopedPair(claude, ({ flock, payments, ledger }) =>
+    Effect.gen(function* () {
+      yield* Stream.runDrain(payments.send("Between us: the vendor wants 40k", null, false));
+      yield* Stream.runDrain(flock.send("How are Payments and Ledger?", null, false));
+      const own = Arr.findFirst(chats, (chat) => chat.scope === undefined);
+      const said = yield* callFlockTool(Option.getOrThrow(own), "collie_ask_managers", {
+        projects: ["vm-mk:project-1", "vm-mk:project-2"],
+        question: "Where do refunds and the books stand?",
+      });
+      expect(said).toContain(`vm-mk:project-1`);
+      expect(said).toContain(PAYMENTS_SAYS);
+      expect(said).toContain(`vm-mk:project-2`);
+      expect(said).toContain(LEDGER_SAYS);
+      expect(Str.split(said, "vm-mk:project-2")[0]).toContain(PAYMENTS_SAYS);
+      expect(said).not.toContain("vendor");
+      expect(said).not.toContain("40k");
+      expect(said).not.toContain("Let me read the handover");
+
+      const asked = words(yield* payments.transcript);
+      expect(asked[0]).toBe("Between us: the vendor wants 40k");
+      expect(asked[1]).toContain("Where do refunds and the books stand?");
+      expect(words(yield* ledger.transcript)[0]).toContain("Where do refunds and the books stand?");
+      expect(words(yield* flock.transcript)).toEqual(["How are Payments and Ledger?"]);
+
+      const fromManager = Arr.findFirst(chats, (chat) => chat.scope?.id === "project-1");
+      expect(
+        yield* callFlockTool(Option.getOrThrow(fromManager), "collie_ask_managers", {
+          projects: ["vm-mk:project-2"],
+          question: "And yours?",
+        }),
+      ).toContain("Only the Flock chat asks Managers");
+      expect(
+        yield* callFlockTool(Option.getOrThrow(own), "collie_ask_managers", {
+          projects: ["nowhere:project-9"],
+          question: "Anyone?",
+        }),
+      ).toContain('No Machine "nowhere"');
+    }),
   );
 });
 

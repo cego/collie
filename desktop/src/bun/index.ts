@@ -840,6 +840,9 @@ const main = Effect.gen(function* () {
         },
       );
     });
+  const chatServices = yield* Effect.context<
+    FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
+  >();
   const chatOptions: Parameters<typeof openFlockChat>[0] = {
     drivers: (context) =>
       loopbackTools(context).pipe(
@@ -851,6 +854,12 @@ const main = Effect.gen(function* () {
       ),
     dir: own,
     conversation: `flock@${local}`,
+    consult: (scope, question) =>
+      withChat(
+        (opened) => opened.asked(question),
+        { refused: "its chat could not start" },
+        scope,
+      ).pipe(Effect.provide(chatServices)),
     proactive: () => flockValue("flock_chat.proactive") !== false,
     machineRule: () => {
       const rule = flockValue("machine_rule");
