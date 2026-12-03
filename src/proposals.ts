@@ -24,6 +24,7 @@ import type { Action, ActionKind } from "./actions";
 import { ActionSchema } from "./actions";
 import { nowIso, epochMs } from "./time";
 import { isArchived, listProjects } from "./project";
+import type { ProjectRef } from "./project";
 
 export const EXPIRES_AFTER_MS = 30 * 60 * 1000;
 
@@ -237,14 +238,18 @@ export interface Voice {
   readonly conversation?: string;
   readonly said?: string;
   readonly attachments?: ReadonlyArray<string>;
+  readonly project?: ProjectRef;
 }
 
 export type Asker = Omit<Actor, "requestId">;
 
-export function voiceOf({ conversation, said, attachments }: Voice) {
+export function voiceOf({ conversation, said, attachments, project }: Voice) {
   let voice: Voice = {};
   if (conversation !== undefined) {
     voice = { ...voice, conversation };
+  }
+  if (project !== undefined) {
+    voice = { ...voice, project };
   }
   if (said !== undefined) {
     voice = { ...voice, said };

@@ -21,7 +21,7 @@ import type { JsonObject } from "../src/schema";
 import { callFileTool } from "../desktop/src/bun/file-tools";
 import type { ToolContent } from "../desktop/src/bun/file-tools";
 import { callFlockTool, projectFocus } from "../desktop/src/bun/flock-tools";
-import type { ChatDoor, ChatMachine, Reached } from "../desktop/src/bun/flock-tools";
+import type { ChatDoor, ChatMachine, FlockChat, Reached } from "../desktop/src/bun/flock-tools";
 import type { ChatBoard, DesktopSettings } from "../desktop/src/shared/flock";
 import {
   editSettings,
@@ -2631,6 +2631,29 @@ test("a Project's chat lists its Project's Tasks first and the rest of the Flock
       expect(focus).not.toContain("r-3");
       expect(yield* projectFocus(flockOf([]))).toBeUndefined();
     }),
+  ));
+
+test("a Project's chat declares its Project as the Manager's with each request; a Task's chat and the Flock's declare none", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const doing = (flock: FlockChat) =>
+        callFlockTool(flock, "collie_do", { actions: [{ kind: "stop", run: "vm-mk:r-2" }] });
+      yield* doing(projectFlock(asked));
+      yield* doing({
+        ...projectFlock(asked),
+        scope: { installation: "i-vm-mk", id: "t-b", kind: "task" as const },
+      });
+      yield* doing(flockOf(asked));
+      const declared = Arr.map(
+        Arr.filter(asked, ({ op }) => op === "declare"),
+        ({ payload }) => payload,
+      );
+      expect(declared).toHaveLength(3);
+      expect(declared[0]).toMatchObject({ project: PAYMENTS });
+      expect(declared[1]).not.toHaveProperty("project");
+      expect(declared[2]).not.toHaveProperty("project");
+    }).pipe(Effect.provide(platformLayer)),
   ));
 
 test("each request a chat sends a Machine names the conversation it came from, so two chats sharing the channel stay apart", () =>

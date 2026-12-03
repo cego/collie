@@ -48,10 +48,12 @@ import {
   newQueuedTask,
   readTask,
   removeTask,
+  sameProject,
   unfollowTask,
   withTaskLock,
   writeTask,
 } from "./task";
+import { isString } from "./schema";
 import type { Filing } from "./task";
 import { FilingSchema } from "./task";
 import { adoptPlan, appendEvent, editSpec, postTo, resolvePost, TaskContext } from "./task-context";
@@ -104,6 +106,7 @@ import {
   read as readProposals,
   stepResults,
   stepSettled,
+  speaksForHuman,
   stepStarted,
   voiceOf,
 } from "./proposals";
@@ -1916,6 +1919,34 @@ const stepOf = (actor: Actor, step: string | number) => ({
   requestId: `${actor.requestId}:${step}`,
 });
 
+// WARNING: a Manager's own authority is its Project's Tasks as they are now; the operator's words carry the operator's.
+const outsideAuthority = Effect.fn("runActions.outsideAuthority")(function* (
+  env: PluginEnv,
+  action: Action,
+  actor: Actor,
+) {
+  const manager = actor.project;
+  if (manager === undefined || speaksForHuman(actor)) {
+    return null;
+  }
+  const ran =
+    "run" in action && isString(action.run)
+      ? ((yield* findRun(env, action.run))?.task ?? null)
+      : null;
+  const named = [
+    ...(action.kind === "task_file" ? Arr.map(action.filings, (one) => one.task) : []),
+    ...("task" in action && isString(action.task) ? [action.task] : []),
+    ...(ran === null ? [] : [ran]),
+  ];
+  for (const id of named) {
+    const task = yield* readTask(id);
+    if (task !== null && !sameProject(task.project ?? null, manager)) {
+      return `${id} is not in this Project, so its Manager cannot act on it on its own: a Task moved out takes the Manager's authority with it. The operator, or the Manager of the Project it is in now, can. Nothing was done.`;
+    }
+  }
+  return null;
+});
+
 // WARNING: carried out without a proposal, because the human already asked for it.
 export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
   env: PluginEnv,
@@ -1937,7 +1968,8 @@ export const carryOutAsked = Effect.fn("runActions.carryOutAsked")(function* (
       results.push({ kind: action.kind, state: "skipped", note: "executor_missing" });
       continue;
     }
-    const refusal = yield* admissionFor(env, action, null);
+    const refusal =
+      (yield* outsideAuthority(env, action, actor)) ?? (yield* admissionFor(env, action, null));
     if (refusal !== null) {
       results.push({ kind: action.kind, state: "skipped", note: refusal });
       continue;
