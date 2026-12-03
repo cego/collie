@@ -490,14 +490,13 @@ export const renovation = (landing: Landing = shippedLanding) =>
           const said = batched.mr_url ?? "";
           const named = readMrRef(said);
           const url = named === null ? null : mrUrlOf(named);
+          const opened = url !== null && URL.canParse(url) ? new URL(url).href : null;
           const batch =
-            url !== null &&
-            URL.canParse(url) &&
-            new URL(url).href === url &&
-            readMrRef(url) !== null &&
+            opened !== null &&
+            readMrRef(opened) !== null &&
             mrId(said) !== null &&
-            mrId(url) === mrId(said)
-              ? url
+            mrId(opened) === mrId(said)
+              ? opened
               : undefined;
           if (batch !== undefined) {
             yield* host.mergeRequest(runId, batch);
