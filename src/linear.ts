@@ -275,6 +275,128 @@ export const resolveLinearIssue = Effect.fn("Linear.resolveIssue")(function* (
   return { workspace: org.id, workspace_name: org.name, ...issue };
 });
 
+const PUBLISH_TEAM = `query PublishTeam($id: String!, $key: String!) {
+  organization { id name urlKey }
+  viewer { id }
+  teams(first: 2, filter: { or: [{ id: { eq: $id } }, { key: { eq: $key } }] }) {
+    nodes { id key name }
+  }
+}`;
+
+// WARNING: the viewer is part of the identity, so a publication started with one key is never finished with another.
+export const resolveLinearTeam = Effect.fn("Linear.resolveTeam")(function* (
+  creds: LinearCredentials,
+  typed: string,
+) {
+  const ref = Str.trim(typed);
+  const found = yield* ask(
+    creds,
+    "PublishTeam",
+    PUBLISH_TEAM,
+    { id: ref, key: Str.toUpperCase(ref) },
+    Schema.Struct({
+      organization: Organization,
+      viewer: Schema.Struct({ id: Schema.String }),
+      teams: Schema.Struct({
+        nodes: Schema.Array(
+          Schema.Struct({ id: Schema.String, key: Schema.String, name: Schema.String }),
+        ),
+      }),
+    }),
+  );
+  const [team] = found.teams.nodes;
+  if (team === undefined || found.teams.nodes.length > 1) {
+    return yield* new LinearError({
+      message: `no Linear team "${typed}" in ${found.organization.name}`,
+      fix: "give the team's key, such as PAY, or its id",
+    });
+  }
+  return {
+    workspace: found.organization.id,
+    workspace_name: found.organization.name,
+    viewer: found.viewer.id,
+    ...team,
+  };
+});
+
+const Published = Schema.Struct({
+  id: Schema.String,
+  identifier: Schema.String,
+  url: Schema.String,
+  team: Schema.Struct({ id: Schema.String }),
+});
+const publishedOf = (issue: typeof Published.Type) => ({ ...issue, team: issue.team.id });
+
+const PUBLISHED_ISSUE = `query PublishedIssue($id: ID!) {
+  organization { id }
+  issues(first: 2, filter: { id: { eq: $id } }) {
+    nodes { id identifier url team { id } }
+  }
+}`;
+
+// WARNING: an outcome is proven by the id Collie chose, never by matching a title.
+export const readBackIssue = Effect.fn("Linear.readBackIssue")(function* (
+  creds: LinearCredentials,
+  id: string,
+) {
+  const found = yield* ask(
+    creds,
+    "PublishedIssue",
+    PUBLISHED_ISSUE,
+    { id },
+    Schema.Struct({
+      organization: Schema.Struct({ id: Schema.String }),
+      issues: Schema.Struct({ nodes: Schema.Array(Published) }),
+    }),
+  );
+  const [issue] = found.issues.nodes;
+  return {
+    workspace: found.organization.id,
+    issue: issue === undefined ? null : publishedOf(issue),
+  };
+});
+
+const PUBLISH_ISSUE = `mutation PublishIssue($id: String!, $teamId: String!, $title: String!, $description: String!, $projectId: String) {
+  issueCreate(input: { id: $id, teamId: $teamId, title: $title, description: $description, projectId: $projectId }) {
+    success
+    issue { id identifier url team { id } }
+  }
+}`;
+
+export const createLinearIssue = Effect.fn("Linear.createIssue")(function* (
+  creds: LinearCredentials,
+  asked: {
+    readonly id: string;
+    readonly team: string;
+    readonly title: string;
+    readonly description: string;
+    readonly project: string | null;
+  },
+) {
+  const made = yield* ask(
+    creds,
+    "PublishIssue",
+    PUBLISH_ISSUE,
+    {
+      id: asked.id,
+      teamId: asked.team,
+      title: asked.title,
+      description: asked.description,
+      projectId: asked.project,
+    },
+    Schema.Struct({
+      issueCreate: Schema.Struct({ success: Schema.Boolean, issue: Schema.NullOr(Published) }),
+    }),
+  );
+  if (!made.issueCreate.success || made.issueCreate.issue === null) {
+    return yield* new LinearError({
+      message: "Linear did not say the issue was created",
+      fix: "ask again; the issue is read back by its id before anything is created again",
+    });
+  }
+  return publishedOf(made.issueCreate.issue);
+});
+
 const BACKLOG = `query Backlog($project: String!, $first: Int!, $after: String) {
   organization { id name }
   project(id: $project) {

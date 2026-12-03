@@ -2666,6 +2666,7 @@ human line and a failure prints `error.message`.
 | `invalid_state`       | The run, or the installation, is not in a state where that makes sense — `upgrade --to` on a development checkout.                                                             |
 | `invalid_input`       | A flag or argument was wrong.                                                                                                                                                  |
 | `stale_cursor`        | A `run list` token was given by a host that has started again since; `details.machines` name it. List again from the first page, or take a fresh `cursor`.                     |
+| `pending`             | Nothing is settled yet: a Machine it needs could not be reached, or whether Linear acted is not known. No receipt is kept, so the same `--request-id` asked again carries on.  |
 | `operation_failed`    | Anything else, including a caught defect.                                                                                                                                      |
 
 ## Retrying safely

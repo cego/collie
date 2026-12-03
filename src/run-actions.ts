@@ -5,8 +5,17 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
 import { Effect, Option, Result, Schema } from "effect";
-import { linearCredentials, resolveLinearIssue, resolveLinearProject } from "./linear";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import {
+  createLinearIssue,
+  linearCredentials,
+  readBackIssue,
+  resolveLinearIssue,
+  resolveLinearProject,
+  resolveLinearTeam,
+} from "./linear";
 import { LinearIndex } from "./linear-index";
+import type { LinearAdmission } from "./linear-index";
 import { hostname } from "node:os";
 import type { PlatformError } from "effect/PlatformError";
 import { reason } from "./naming";
@@ -703,6 +712,41 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       }
       yield* (yield* LinearIndex).claim({ workspace, installation, claimed_at: yield* nowIso });
     });
+  // WARNING: the Machine that first linked the workspace admits; when it cannot be reached nothing is admitted.
+  const admitted = (env: PluginEnv, here: string, asked: LinearAdmission) =>
+    Effect.gen(function* () {
+      const index = yield* LinearIndex;
+      yield* learnClaims(env, asked.workspace);
+      if ((yield* index.authority(asked.workspace)) === null) {
+        yield* claimHere(env, asked.workspace);
+      }
+      const decides = yield* index.authority(asked.workspace);
+      const peers = yield* peersOf(env.stateDir);
+      const nameOf = (installation: string) =>
+        installation === here
+          ? machineName()
+          : Option.getOrElse(
+              Option.map(
+                Arr.findFirst(peers, (one) => one.installation === installation),
+                (one) => one.name,
+              ),
+              () => installation,
+            );
+      const authority = Option.getOrUndefined(
+        Arr.findFirst(peers, (one) => one.installation === decides?.installation),
+      );
+      const receipt =
+        decides === null || decides.installation === here
+          ? Option.some(yield* index.admit(asked))
+          : authority === undefined
+            ? Option.none()
+            : yield* Effect.scoped(
+                Effect.flatMap(peerClient(env, authority.name), (client) =>
+                  client.linearAdmit(asked),
+                ),
+              ).pipe(Effect.timeout(PEER_ASK), Effect.option);
+      return { receipt, decider: nameOf(decides?.installation ?? ""), nameOf };
+    });
   const IntakeAnswer = Schema.Struct({
     state: Schema.Literals(["applied", "failed"]),
     note: Schema.String,
@@ -742,23 +786,6 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           if (action.project !== undefined && (project === null || isArchived(project))) {
             return refused(`no Project ${action.project} here, or it is archived`);
           }
-          const index = yield* LinearIndex;
-          yield* learnClaims(env, issue.workspace);
-          if ((yield* index.authority(issue.workspace)) === null) {
-            yield* claimHere(env, issue.workspace);
-          }
-          const decides = yield* index.authority(issue.workspace);
-          const peers = yield* peersOf(env.stateDir);
-          const nameOf = (installation: string) =>
-            installation === here
-              ? machineName()
-              : Option.getOrElse(
-                  Option.map(
-                    Arr.findFirst(peers, (one) => one.installation === installation),
-                    (one) => one.name,
-                  ),
-                  () => installation,
-                );
           const candidate = yield* newQueuedTask({
             instruction: `${issue.identifier} ${issue.title}\n${issue.url}`,
             label: `${issue.identifier} ${issue.title}`,
@@ -773,22 +800,10 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             intent: `${here}:${by.requestId}`,
             distinct,
           };
-          const authority = Option.getOrUndefined(
-            Arr.findFirst(peers, (one) => one.installation === decides?.installation),
-          );
-          const receipt =
-            decides === null || decides.installation === here
-              ? Option.some(yield* index.admit(asked))
-              : authority === undefined
-                ? Option.none()
-                : yield* Effect.scoped(
-                    Effect.flatMap(peerClient(env, authority.name), (client) =>
-                      client.linearAdmit(asked),
-                    ),
-                  ).pipe(Effect.timeout(PEER_ASK), Effect.option);
+          const { receipt, decider, nameOf } = yield* admitted(env, here, asked);
           if (Option.isNone(receipt)) {
             return refused(
-              `pending: ${nameOf(decides?.installation ?? "")} decides which Task ${issue.identifier} opens and could not be reached, so nothing was queued; ask again once it is back`,
+              `pending: ${decider} decides which Task ${issue.identifier} opens and could not be reached, so nothing was queued; ask again once it is back`,
             );
           }
           const owner = { installation: receipt.value.installation, task: receipt.value.task };
@@ -838,6 +853,179 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       return answer.receipt.installation === here
         ? { ...answer, task: answer.receipt.task }
         : answer;
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  // WARNING: the journal, then the reservation, then Linear: a lost reply or a restart finds the same issue id again.
+  registerExecutor("linear_publish", (action, by, env) =>
+    Effect.gen(function* () {
+      const here = (yield* hostInstallation(env.stateDir)) ?? "";
+      const refused = (note: string) => ({ state: "failed" as const, note });
+      const answer = yield* once(
+        env.stateDir,
+        {
+          operation: "linear_publish",
+          request: by.requestId,
+          ...by,
+          asked: {
+            task: action.task,
+            team: action.team,
+            title: action.title ?? null,
+            description: action.description ?? null,
+          },
+          result: IntakeAnswer,
+          // WARNING: a pending or refused publication is no answer, so the same request carries on when asked again.
+          settles: (kept) => kept.state === "applied",
+        },
+        withTaskLock(
+          action.task,
+          Effect.gen(function* () {
+            const task = yield* readTask(action.task);
+            if (task === null) {
+              return refused(`no Task ${action.task} here`);
+            }
+            const index = yield* LinearIndex;
+            const kept = yield* index.publication(task.id);
+            if (task.linear !== undefined && kept?.issue !== task.linear.issue) {
+              return refused(
+                `Task ${task.id} is already linked to Linear issue ${task.linear.identifier}, so it is not published again`,
+              );
+            }
+            const redirected = (journal: { readonly team_key: string }) =>
+              refused(
+                `Task ${task.id} is published to Linear team ${journal.team_key}, and a publication cannot be redirected; ask again with ${journal.team_key}`,
+              );
+            const owner = { installation: here, task: task.id };
+            if (kept !== null && kept.linked !== null && task.linear !== undefined) {
+              const asked = Str.toUpperCase(Str.trim(action.team));
+              return asked === kept.team_key || action.team === kept.team
+                ? {
+                    state: "applied" as const,
+                    note: `Task ${task.id} is published as ${kept.linked.identifier} (${kept.linked.url})`,
+                    receipt: owner,
+                  }
+                : redirected(kept);
+            }
+            const resolved = yield* linearCredentials(env).pipe(
+              Effect.flatMap((creds) =>
+                Effect.map(resolveLinearTeam(creds, action.team), (team) => ({ creds, team })),
+              ),
+              Effect.result,
+            );
+            if (Result.isFailure(resolved)) {
+              return refused(
+                `${resolved.failure.message}; nothing was published. Fix: ${resolved.failure.fix}`,
+              );
+            }
+            const { creds, team } = resolved.success;
+            if (kept !== null && kept.team !== team.id) {
+              return redirected(kept);
+            }
+            if (
+              kept !== null &&
+              (kept.workspace !== team.workspace || kept.viewer !== team.viewer)
+            ) {
+              return refused(
+                `the API key on this Machine is now for Linear workspace "${team.workspace_name}"${kept.workspace === team.workspace ? " as another user" : ""}, but Task ${task.id}'s publication started in "${kept.workspace_name}" with another key, so nothing was sent. Fix: put back the key it started with`,
+              );
+            }
+            const where =
+              task.project === undefined || task.project === null
+                ? null
+                : yield* projectAt(env, task.project);
+            if (where === "unavailable") {
+              return refused(
+                `pending: the Machine that keeps Task ${task.id}'s Project could not be reached, so nothing was sent to Linear; ask again once it is back`,
+              );
+            }
+            const linked = where?.project.linear;
+            const journal =
+              kept ??
+              (yield* index.publish({
+                task: task.id,
+                intent: `${here}:${by.requestId}`,
+                workspace: team.workspace,
+                workspace_name: team.workspace_name,
+                viewer: team.viewer,
+                team: team.id,
+                team_key: team.key,
+                issue: yield* (yield* SecureRandom.SecureRandom).uuidV4(),
+                project: linked?.workspace === team.workspace ? linked.id : null,
+                title: action.title ?? task.label,
+                description: action.description ?? task.instruction ?? "",
+                started_at: yield* nowIso,
+                linked: null,
+              }));
+            const reserved = yield* admitted(env, here, {
+              workspace: journal.workspace,
+              issue: journal.issue,
+              identifier: "",
+              installation: here,
+              task: task.id,
+              intent: journal.intent,
+              distinct: false,
+            });
+            if (Option.isNone(reserved.receipt)) {
+              return refused(
+                `pending: ${reserved.decider} decides for this Linear workspace and could not be reached, so nothing was sent to Linear; ask again once it is back`,
+              );
+            }
+            if (
+              reserved.receipt.value.installation !== here ||
+              reserved.receipt.value.task !== task.id
+            ) {
+              return refused(
+                `the issue id ${journal.issue} is reserved for another Task, so nothing was sent`,
+              );
+            }
+            const back = yield* readBackIssue(creds, journal.issue).pipe(Effect.result);
+            if (Result.isFailure(back)) {
+              return refused(
+                `pending: ${back.failure.message}; whether Linear has the issue is not known yet, so nothing is linked. Fix: ${back.failure.fix}`,
+              );
+            }
+            const made =
+              back.success.issue === null
+                ? yield* createLinearIssue(creds, {
+                    id: journal.issue,
+                    team: journal.team,
+                    title: journal.title,
+                    description: journal.description,
+                    project: journal.project,
+                  }).pipe(Effect.result)
+                : Result.succeed(back.success.issue);
+            if (Result.isFailure(made)) {
+              return refused(
+                `pending: ${made.failure.message}; whether Linear made the issue is not known yet, so nothing is linked. Fix: ${made.failure.fix}; asking again reads the issue back by the id Collie chose before anything is created`,
+              );
+            }
+            const issue = made.success;
+            if (issue.team !== journal.team) {
+              return refused(
+                `Linear has ${issue.identifier} under the id reserved for Task ${task.id}, but in another team, so it is not linked`,
+              );
+            }
+            yield* writeTask({
+              ...task,
+              linear: {
+                workspace: journal.workspace,
+                issue: issue.id,
+                identifier: issue.identifier,
+                url: issue.url,
+              },
+            });
+            yield* index.publish({
+              ...journal,
+              linked: { identifier: issue.identifier, url: issue.url, at: yield* nowIso },
+            });
+            return {
+              state: "applied" as const,
+              note: `Task ${task.id} is published as ${issue.identifier} (${issue.url})`,
+              receipt: owner,
+            };
+          }),
+        ),
+      );
+      return answer.state === "applied" ? { ...answer, task: action.task } : failed(answer.note);
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
   registerExecutor("project_unlink_linear", (action) =>

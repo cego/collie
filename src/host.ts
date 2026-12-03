@@ -1601,6 +1601,7 @@ const ACTED_KINDS = new Set<string>([
   "project_link_linear",
   "project_unlink_linear",
   "linear_intake",
+  "linear_publish",
   "task_file",
   "task_follow",
   "task_unfollow",

@@ -14,6 +14,10 @@ import { err } from "../operations";
 import { callTool } from "../tools";
 import { answering, cliDoor, mutating, requestIdFlag } from "./shared";
 
+// WARNING: a pending answer is told apart, so its request id is asked again rather than replayed.
+const unsettled = (note: string) =>
+  Str.startsWith("pending:")(note) ? err("pending", note) : err("operation_failed", note);
+
 const whyNot = (filed: Filing) => {
   switch (filed.result) {
     case "stale":
@@ -171,7 +175,7 @@ const intake = Command.make(
             request: id,
           });
           if (done === undefined || done.state !== "applied" || done.receipt === undefined) {
-            return err("operation_failed", done?.note || "The host took nothing in.");
+            return unsettled(done?.note || "The host took nothing in.");
           }
           return { ok: true as const, data: done.receipt, human: done.note };
         }),
@@ -179,6 +183,63 @@ const intake = Command.make(
 ).pipe(
   Command.withDescription(
     "Open the Task a Linear issue was taken in as, or queue one for it with no Run",
+  ),
+);
+
+const publish = Command.make(
+  "publish",
+  {
+    task: Flag.String("task").pipe(Flag.withDescription("The Task's id, as `task list` prints it")),
+    team: Flag.String("team").pipe(
+      Flag.withDescription("The Linear team's key (PAY) or id, in this Machine's workspace"),
+    ),
+    title: Flag.String("title").pipe(
+      Flag.withDescription("The issue's public title; the Task's label by default"),
+      Flag.optional,
+    ),
+    description: Flag.String("description").pipe(
+      Flag.withDescription("The issue's public description; the Task's instruction by default"),
+      Flag.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ task, team, title, description, requestId }) =>
+    mutating(
+      {
+        operation: "linear_publish",
+        run: null,
+        args: {
+          task,
+          team,
+          title: Option.getOrElse(title, () => ""),
+          description: Option.getOrElse(description, () => ""),
+        },
+      },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const action: Mutable<Extract<typeof ActionSchema.Encoded, { kind: "linear_publish" }>> =
+            { kind: "linear_publish", task, team };
+          if (Option.isSome(title)) {
+            action.title = title.value;
+          }
+          if (Option.isSome(description)) {
+            action.description = description.value;
+          }
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [action],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return unsettled(done?.note || "The host published nothing.");
+          }
+          return { ok: true as const, data: { task }, human: done.note };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Publish a Task to a Linear team as a new issue, once, and link the Task to it",
   ),
 );
 
@@ -369,6 +430,7 @@ export const task = Command.make("task").pipe(
     list,
     create,
     intake,
+    publish,
     file,
     follow("task_follow", "follow"),
     follow("task_unfollow", "unfollow"),

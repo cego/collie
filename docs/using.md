@@ -1248,6 +1248,16 @@ Paired Machines ask it, so two Machines that select one issue at the same moment
 When that Machine cannot be reached, intake answers pending and queues nothing. Ask again once
 it is back.
 
+`collie task publish --task <id> --team PAY`, or `linear_publish` in chat, publishes a Task
+as a new issue in that team and links the Task to it. `--title` and `--description` give the
+public words, and the Task's label and instruction are the default. A Task in a linked Project
+also goes into that Linear project. A Task is published once. Before Linear is asked, Collie
+writes down the issue id it chose and reserves it for the Task at the Machine that decides for
+the workspace. So a reply that is lost, or a restart, never makes a second issue: asking again
+reads the issue back by that id and links it. While that is unsettled the answer is pending,
+and another Machine that selects the new issue opens the original Task. Asking with another
+team, or with a key for another workspace or user, is refused, and nothing is sent.
+
 With a key, **Connections** reads Linear as that key's user and workspace. Without one, it
 reads the Linear MCP server that agents use, as before.
 
