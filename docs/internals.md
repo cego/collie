@@ -2057,11 +2057,16 @@ its time.
   reaches those entry points: `collie` running as bun under `BUN_BE_BUN`,
   real `git`, `ps` and `sleep`, the `sh` shims and stubs, and the fake `ssh` and the
   master it keeps. Core uses a persistent socket rather than an executable per request.
-  A board build reuses the agent listing until a core event or its five-second tick
-  invalidates it. A Run's record uses the board's listing; `run show` requests a fresh
+  A board build reuses the agent listing until a core event invalidates it, and a core
+  event that leaves every agent's status as it was builds nothing. A Run's record uses the board's listing; `run show` requests a fresh
   listing, which also becomes the board's. Historical measurements below predate the
   core-only migration.
-  A timer tick requests a board refresh without advancing its write coverage. Readers
+  The board's one timer fires at the earliest `due` among its kept cards, the next time
+  one shows is due to change: a Finished card's archiving, a running check passing its usual
+  time, a Flow Step passing twice its usual, a quiet line, a proposal expiring. A superseding
+  steer's grace and a core roster that could not be read are deadlines on the same timer, not
+  timers of their own; a roster a core event failed to read rearms it, since that event builds nothing. With the Run model off, the timer fires at the earliest such time the
+  last build found. It requests a board refresh without advancing its write coverage. Readers
   wait for writes the host has seen, while an idle timer refresh can finish in the
   background. A write during that refresh still requires a subsequent covering build.
   The board is read from the host's Run model (`src/run-model.ts`,
@@ -2129,7 +2134,7 @@ its time.
   a frame of its own, and the frame with `pending` empty is stamped with the record's
   revision. A record that moved while none of its Runs did, as a merge request or an agent
   moves it, moves its own Run. After that a frame is sent only when a write the host saw
-  changes what the record carries; the 5 s tick is not one of them. A minute count is sent
+  changes what the record carries. A minute count is sent
   as a `clock` beside a `said` left empty, and the front door says it (`timedFlow` in
   `src/flow-timing.ts`). A going Run's diff is taken again for every frame, so an edit not yet committed shows; a
   settled Run's is kept until its checkout's git directories move. A request with `held` at the current epoch and revision is answered
@@ -2138,7 +2143,7 @@ its time.
   shows going again finishes anew; one already finished when shown is not stale), which the CLI
   says as `invalid_state`; each act's result carries the Run's revision after it, which the
   caller's next frame is at least. A request without `parts` is sent whole records, their
-  minutes said, on every change and tick, as an older Desktop expects.
+  minutes said, on every change, as an older Desktop expects.
   The native view keeps records subscribed after they close (`desktop/board/src/record.rs`
   owns their lifetime): the open one, the last 8 opened and a
   card pointed at for 150 ms, at most 16 MB of frames as Desktop weighs them, the least
@@ -2170,11 +2175,30 @@ its time.
     logs how long that took ("the door has read 10 records to warm it").
 - **Interactive reads come first** (D6 of that ADR). The board keeps each Task's card with the
   key it was derived from (`KeptCards` in `src/board.ts`): its Runs' revisions, markers,
-  agents, pending work and merge request states. A build derives a card again only when its
-  key moves or the time it shows is due to change, so a write derives one card and a tick
-  none. The Run views are kept the same way once their execution has finished (`KeptViews`
+  agents, pending work and merge request states. A build is told what moved since the last
+  one: the Runs and Tasks the model's writers name, a merge request the forge syncer wrote, a
+  branch the git syncer read, a checkout's Connection reading and a module directory's
+  revision (`FactWrites` in `src/store-writes.ts`), and the check markers and watches it
+  reads itself. The moved names are routed through an index of the names each card reads to
+  the cards that hold them, and only those cards' Runs are looked up by id in the Run model and
+  grouped: the listing is not read, and a card none of whose names moved, or whose time to change
+  has not come, stands as kept, neither regrouped nor its inputs read. Cards come due from a
+  queue ordered by time, not a pass over every card, and a card taken from it stays due until
+  a build redraws it, so a build that fails leaves it for the next. A name no kept card reads
+  any more leaves the index. The host reads only the named Runs, from the store's Live rows,
+  which the store keeps by Run and by card and updates by the cards a write touched, and what it
+  finds moved belongs to that build rather than the next. A Run that joins or leaves the Live
+  Runs, as an archive or a revive makes it, names itself. The door is told what every build
+  since its last listing moved, with the order the newest of them committed, not that of the board it got nor of a build still running, since the board stream may skip one. Its Runs starting or ending a check names every Run with a running check, whose cards
+  count the others; a module revision moves only the cards whose Runs work under that project, and a
+  user or shipped one moves every card. Clearing one engine address moves only that Run. A
+  build derives a card that does not stand, counted as a derivation whether or not its key
+  moved, so a write derives one card and a quiet host none. A running check's elapsed time is a
+  time the client renders, like an age. Cards carry absolute times (`said`, `started`) and each client renders ages from
+  them. The engine has no sweep: each write it makes is counted by `EngineTouches`, which tells
+  the Run model and re-views that Run for whoever watches it. The Run views are kept the same way once their execution has finished (`KeptViews`
   in `src/engine.ts`). A pass over many Runs (the model's fill, a board re-derive, the
-  engine's sweep, `tendQuestions`, Cleanup) takes `Foreground`'s `boundary` before each Run
+  `tendQuestions`, Cleanup) takes `Foreground`'s `boundary` before each Run
   (`src/foreground.ts`). Every front-door answer runs under `serve`, a stream until its
   first value, termination or 250 ms. Every boundary holds its pass for at most 250 ms while a
   request holds its lease. Physical file I/O temporarily releases that request's hold while

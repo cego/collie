@@ -233,6 +233,8 @@ pub struct Board {
     /// Subscriptions the core cut off in a row since the last value.
     renewals: u32,
     credentials_stop: Option<Stop>,
+    /// The five seconds the cards' ages were last drawn in.
+    ages_drawn: u64,
 }
 
 fn subscribe_flock(core: &crate::calls::Core<App>, attempt: u64) -> Stop {
@@ -275,6 +277,14 @@ pub fn new_request() -> String {
 impl Board {
     pub fn now(&self) -> f64 {
         self.clock.unwrap_or_else(collie_desktop_protocol::epoch_ms)
+    }
+
+    /// A card says its ages as times, so the board is drawn again as they move.
+    pub fn ages_moved(&mut self, now: f64) -> bool {
+        let drawn = (now / 5000.0) as u64;
+        let moved = drawn != self.ages_drawn;
+        self.ages_drawn = drawn;
+        moved
     }
 }
 

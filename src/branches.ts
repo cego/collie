@@ -6,6 +6,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 import { readFinalCard } from "./cards";
 import { projectHere, shell } from "./mr";
 import { branchMovement } from "./recovery";
+import { FactWrites, named } from "./store-writes";
 
 export const Branch = Schema.Struct({
   head: Schema.NullOr(Schema.String),
@@ -47,6 +48,7 @@ export const branchesLayer = Layer.effect(Branches)(
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
+    const toldFacts = Option.getOrUndefined(yield* Effect.serviceOption(FactWrites));
     const all = sql<{ readonly key: string; readonly row: string }>`
       SELECT key, row FROM collie_branches
     `.pipe(
@@ -104,6 +106,7 @@ export const branchesLayer = Layer.effect(Branches)(
             )
             .pipe(Effect.orDie);
           yield* reactivity.invalidate([BRANCHES]);
+          toldFacts?.(Arr.map(moved, ([key]) => named.branch(key)));
         }),
     } satisfies BranchesApi;
   }),

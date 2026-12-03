@@ -309,6 +309,62 @@ test("a read kept while another Run's file changed is read from disk once", () =
     }),
   ));
 
+test("a Run's move a build took is not carried into the next build", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const a = runFacts({ id: "a", task: "t1", dir: `${dir}/runs/a` });
+      const b = runFacts({ id: "b", task: "t2", dir: `${dir}/runs/b` });
+      yield* model.observe([a, b]);
+      model.takeMoved();
+      model.wrote(["a"]);
+      const taken = model.takeMoved();
+      yield* model.observe([{ ...a, state: "succeeded" }, b], taken.names);
+      expect([...taken.names]).toEqual(["run:a"]);
+      model.wrote(["b"]);
+      expect([...model.takeMoved().names]).toEqual(["run:b"]);
+    }),
+  ));
+
+test("observing the named Runs alone keeps the others and forgets one no longer Live", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const a = runFacts({ id: "a", task: "t1", dir: `${dir}/runs/a` });
+      const b = runFacts({ id: "b", task: "t2", dir: `${dir}/runs/b` });
+      const c = runFacts({ id: "c", task: "t3", dir: `${dir}/runs/c` });
+      expect(model.liveOrder()).toEqual([]);
+      yield* model.observe([a, b]);
+      expect(model.liveOrder()).toEqual(["a", "b"]);
+      const into = new Set<string>();
+      yield* model.observeNamed(["b", "c"], [c], into);
+      expect(model.liveOrder()).toEqual(["a", "c"]);
+      expect(model.factsOf("b")).toBeUndefined();
+      expect(model.indexes().byTask.has("t2")).toBe(false);
+      expect(Arr.map(model.liveRuns(), (run) => run.id).sort()).toEqual(["a", "c"]);
+      expect([...into].sort()).toEqual(["run:c"]);
+      yield* model.observeNamed(["a"], [], new Set());
+      expect(model.liveOrder()).toEqual(["c"]);
+    }),
+  ));
+
+test("a door holds the Runs a listing adds and lets go of the ones it says are gone", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      const model = yield* makeRunModel(dir, "installation");
+      model.held(["a", "b"], []);
+      expect([model.holds("a"), model.holds("b"), model.holds("c")]).toEqual([true, true, false]);
+      model.held(["c"], ["a"]);
+      expect([model.holds("a"), model.holds("b"), model.holds("c")]).toEqual([false, true, true]);
+    }),
+  ));
+
 test("revisions grow within an epoch, per Run, and a Task's is the highest of its Runs'", () =>
   runEffect(
     Effect.gen(function* () {

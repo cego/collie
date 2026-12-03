@@ -3136,6 +3136,32 @@ fn moving_a_task_by_its_project_id_leaves_the_scope_it_was_in_and_comes_back_wit
 }
 
 #[test]
+fn a_cards_sentence_and_age_are_drawn_from_its_times_at_the_boards_now() {
+    let harness = Harness::new();
+    let four_hours_ago = NOW - 4.0 * 3_600_000.0;
+    let card = task(
+        "t-quiet",
+        "Keep the cards",
+        "quiet",
+        json!({
+            "sentence": "Building, but silent for 1 hour.",
+            "said": [
+                {"text": "Building, but silent for "},
+                {"text": "1 hour", "since": four_hours_ago},
+                {"text": "."},
+            ],
+            "age": "1h ago",
+            "started": four_hours_ago,
+        }),
+    );
+    let runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![card])]);
+    let said = node(&runtime, "sentence").unwrap()["name"].clone();
+    assert_eq!(said, "Building, but silent for 4 hours.");
+    let facts = node(&runtime, "facts").unwrap()["name"].clone();
+    assert!(facts.as_str().unwrap().contains("4h ago"), "{facts}");
+}
+
+#[test]
 fn a_detail_read_for_one_round_that_answers_with_the_next_shows_no_tail_under_the_first() {
     let harness = Harness::new();
     let mut app = app(

@@ -69,7 +69,8 @@ import {
   summaryOf,
 } from "./run-list";
 import { hostDatabase } from "./records";
-import { StoreWrites } from "./store-writes";
+import { StoreWrites, named } from "./store-writes";
+import type { Moved } from "./store-writes";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
 import { RUN_RECORDS, RunRecords, runRecordsLayer } from "./run-records";
@@ -77,8 +78,8 @@ import { controlOf, controlSet, HOLD } from "./controls";
 import { FINISHED_STEPS, recordFlow, recordFrames } from "./record";
 import type { RecordSources } from "./record";
 import { markFirst } from "./record-marks";
-import { doorThread, engineEnd } from "./door";
-import type { EngineEnd, Listed, Opened } from "./door";
+import { doorThread, engineEnd, listDoor } from "./door";
+import type { EngineEnd, Listed, Opened, Unlisted } from "./door";
 import { costsPath, countCosts, syncer } from "./costs";
 import { SLOW_RPC_MS, firstValueTimed } from "./first-value";
 import { TurnScheduler } from "./turns";
@@ -112,7 +113,7 @@ import {
 } from "./engine";
 import type { HostServices, KeptViews, Locate } from "./engine";
 import { RequestedBy, sortBoard } from "./board-model";
-import { CardRows, cardWrites } from "./card-rows";
+import { CardRows, writeCards } from "./card-rows";
 import type { Written } from "./card-rows";
 import { MERGE_REQUESTS } from "./merge-requests";
 import { MODULE_REVISIONS, ModuleRevisions, onSyncedRevisions } from "./module-revisions";
@@ -212,7 +213,7 @@ import { Herdr, isSettled } from "./herdr";
 import type { AgentInfo } from "./herdr";
 import { taskOffers } from "./offers";
 import type { Offer } from "./offers";
-import { buildBoard, ownedMrs, taskFlowOf } from "./board";
+import { buildBoard, earliestDue, ownedMrs, taskFlowOf } from "./board";
 import type { KeptCards } from "./board";
 import { mrOf, readForge, watchedMr } from "./merges";
 import type { MrPanels } from "./merges";
@@ -1247,7 +1248,7 @@ const handlers = (
               stringifyJson(asked),
               revision,
               Effect.gen(function* () {
-                const live = Option.match(built, { onNone: () => [], onSome: (one) => one.runs });
+                const live = Option.match(built, { onNone: () => [], onSome: (one) => one.runs() });
                 const cards = Option.match(built, { onNone: () => [], onSome: (one) => one.views });
                 const marked = (facts: RunFacts) => ({
                   facts,
@@ -1550,12 +1551,6 @@ const fromText = Schemaflow(
   Result.getOrThrow,
 );
 
-// WARNING: Built again with nothing written, so 'silent for' stays true.
-const boardTick = Config.Duration("COLLIE_BOARD_TICK").pipe(
-  Config.withDefault(Duration.seconds(5)),
-  Effect.orDie,
-);
-
 const factsOfRun = (registry: typeof Registry.Service, dir: string, runId: string) =>
   Effect.map(registry.view(runId), (view) => (view === null ? undefined : factsOfView(dir, view)));
 
@@ -1603,6 +1598,8 @@ interface BoardSource<E, F> {
   ) => Effect.Effect<ReadonlyArray<TaskView>, F>;
 }
 
+const ROSTER_AGAIN_MS = 5000;
+
 const hostBoard = (dir: string) =>
   Effect.gen(function* () {
     const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
@@ -1618,13 +1615,26 @@ const hostBoard = (dir: string) =>
     const herdsNow = yield* Effect.cachedWithTTL(liveHerds(herdr, env), SESSIONS_EVERY);
     // WARNING: A write moves no agent: herdr is read again only after herdrMoved.
     const [agentsCached, herdrMoved] = yield* Effect.cachedInvalidateWithTTL(
-      Effect.flatMap(herdsNow, agentsIn),
+      Effect.option(Effect.flatMap(herdsNow, agentsIn)),
       Duration.infinity,
     );
-    let agentsRead: Effect.Success<typeof agentsCached> | undefined;
+    let agentsRead: { readonly alive: ReadonlyArray<AgentInfo> } | undefined;
+    let agentsSaid = "";
+    let rosterAgain = Infinity;
+    let rearm: Effect.Effect<void> = Effect.void;
     // WARNING: Told synchronously, so a record opened after aliveNow draws it.
     const agentsSeen = new Set<(alive: ReadonlyArray<AgentInfo>) => void>();
-    const agentsNow = Effect.map(agentsCached, (agents) => {
+    // WARNING: a roster core could not give is no roster: the last one stands, read again on the due timer.
+    const agentsNow = Effect.gen(function* () {
+      const read = yield* agentsCached;
+      if (Option.isNone(read)) {
+        yield* herdrMoved;
+        rosterAgain = (yield* Clock.currentTimeMillis) + ROSTER_AGAIN_MS;
+        yield* rearm;
+        return agentsRead ?? { alive: [] };
+      }
+      rosterAgain = Infinity;
+      const agents = read.value;
       if (agents !== agentsRead) {
         for (const told of agentsSeen) {
           told(agents.alive);
@@ -1703,7 +1713,18 @@ const hostBoard = (dir: string) =>
     const cards: KeptCards | undefined =
       model === undefined
         ? undefined
-        : { revision: model.inputsAt, content: model.content, kept: new Map() };
+        : {
+            revision: model.inputsAt,
+            content: model.content,
+            kept: new Map(),
+            runs: {
+              run: model.factsOf,
+              children: (id) => model.indexes().byParent.get(id) ?? [],
+              requested: (id) => model.indexes().byRequester.get(id) ?? [],
+              tasked: (task) => model.indexes().byTask.get(task) ?? [],
+              live: model.liveRuns,
+            },
+          };
     // WARNING: the previous host's cards stand until the first pass, unconfirmed until it finds their sources unmoved.
     const rows = cards === undefined ? [] : yield* CardRows.use((rows) => rows.all);
     const seeded = new Map<string, TaskView>();
@@ -1729,40 +1750,38 @@ const hostBoard = (dir: string) =>
       }),
     );
     const project = (views: ReadonlyArray<TaskView>, moved: number) =>
-      Effect.gen(function* () {
-        if (cards === undefined) {
-          return;
-        }
-        const { put, drop, archive } = cardWrites(
-          cards,
-          written,
-          views,
-          yield* Clock.currentTimeMillis,
-          moved,
-        );
-        yield* CardRows.use((rows) => rows.write(put, drop, archive));
-      }).pipe(
+      (cards === undefined ? Effect.void : writeCards(cards, written)(views, moved)).pipe(
         Effect.provideContext(bun),
         Effect.catchCause((cause) =>
           Effect.logWarning("the board's cards were not written", cause),
         ),
       );
+    if (model !== undefined) {
+      yield* store.moved(({ left, joined }) =>
+        model.wroteFacts(Arr.map([...left, ...joined], (row) => named.run(row.run))),
+      );
+    }
     const offered = new Map<string, ReadonlyArray<OfferView>>();
-    const boardOf = (facts: ReadonlyArray<RunFacts>, alive: ReadonlyArray<AgentInfo>) =>
+    const unlisted: Unlisted = {
+      roster: () => model?.liveRuns() ?? [],
+      full: null,
+      order: [],
+      runs: new Map(),
+    };
+    let soonest = Infinity;
+    let graceEnds = Infinity;
+    const boardOf = (
+      facts: ReadonlyArray<RunFacts> | undefined,
+      alive: ReadonlyArray<AgentInfo>,
+      moved: Moved | undefined,
+    ) =>
       Effect.gen(function* () {
         if (cards !== undefined) {
-          cards.modules = Arr.join(
-            Arr.map(
-              [...(yield* ModuleRevisions.use((rows) => rows.all))].sort(([a], [b]) =>
-                a < b ? -1 : a > b ? 1 : 0,
-              ),
-              ([dir, revision]) => `${dir}@${revision}`,
-            ),
-            "\n",
-          );
+          cards.modules = yield* ModuleRevisions.use((rows) => rows.all);
           cards.connections = yield* ConnectionRows.use((rows) => rows.readings);
         }
         const refused = yield* hostRefuses;
+        soonest = Infinity;
         return yield* buildBoard({
           env,
           runs: facts,
@@ -1776,6 +1795,10 @@ const hostBoard = (dir: string) =>
               Effect.tap((offers) => Effect.sync(() => offered.set(runId, offers))),
             ),
           cards,
+          moved,
+          dueAt: (due) => {
+            soonest = Math.min(soonest, due);
+          },
           watching: Effect.map(
             store.outstanding,
             (rows) => new Set(Arr.map(rows, (row) => row.run)),
@@ -1824,22 +1847,58 @@ const hostBoard = (dir: string) =>
           }
         }
         for (const name of moved) {
-          yield* model.invalidate(`${env.stateDir}/compaction/${name}`);
+          yield* model.invalidate(`${env.stateDir}/compaction/${name}`, [...runs]);
         }
       });
-    const listingOf = (agents: typeof agentsNow) =>
+    const listingOf = <E>(
+      agents: Effect.Effect<{ readonly alive: ReadonlyArray<AgentInfo> }, E, PlatformServices>,
+    ) =>
       Effect.gen(function* () {
         const { alive } = yield* agents.pipe(Effect.provideContext(bun));
         yield* turned(alive);
         noteIdle(idle, alive, yield* Clock.currentTimeMillis);
-        const facts = yield* live;
-        // WARNING: Observed before the build, so each card's key holds the revisions as read.
-        if (model !== undefined) {
-          yield* model.observe(facts);
-        }
-        const views = yield* boardOf(facts, alive);
-        const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
-        return { runs: facts, views, alive, projects };
+        // WARNING: the Live rows are refreshed first, so a Run joining or leaving names itself in this build's move.
+        yield* store.liveOf([]);
+        // WARNING: taken before any fact it covers is read, so a write landing during the read moves the next build too.
+        const moved = model?.takeMoved();
+        return yield* Effect.gen(function* () {
+          const facts =
+            model === undefined || moved === undefined || moved.all ? yield* live : undefined;
+          let routed: ReadonlyArray<readonly [string, RunFacts | null]> | null = null;
+          // WARNING: Observed before the build, so each card's key holds the revisions as read; what it finds moved is this build's.
+          if (model !== undefined && moved !== undefined) {
+            if (facts === undefined) {
+              const named = Arr.flatMap([...moved.names], (name) =>
+                Str.startsWith("run:")(name) ? [Str.slice("run:".length)(name)] : [],
+              );
+              const read = Arr.map(yield* registry.liveOf(named, model.reading, kept!), factsOf);
+              yield* model.observeNamed(named, read, moved.names);
+              const found = new Map(Arr.map(read, (run) => [run.id, run] as const));
+              routed = Arr.map(named, (id) => [id, found.get(id) ?? null] as const);
+            } else {
+              yield* model.observe(facts, moved.names);
+            }
+          }
+          const views = yield* boardOf(facts, alive, moved);
+          const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
+          const runs = () => facts ?? model?.liveRuns() ?? [];
+          if (routed === null) {
+            unlisted.full = runs();
+            unlisted.runs.clear();
+          } else {
+            for (const [id, run] of routed) {
+              unlisted.runs.set(id, run);
+            }
+            unlisted.order = model!.liveOrder();
+          }
+          return { runs, views, alive, projects };
+        }).pipe(
+          Effect.onExit((exit) =>
+            exit._tag === "Success" || moved === undefined
+              ? Effect.void
+              : Effect.sync(() => model?.putBack(moved)),
+          ),
+        );
       });
     let filled = false;
     const listing = Effect.gen(function* () {
@@ -1863,7 +1922,7 @@ const hostBoard = (dir: string) =>
         }
         seeded.clear();
         yield* Effect.logInfo(
-          `the Run model holds ${built.runs.length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
+          `the Run model holds ${built.runs().length} Runs, filled in ${took} ms; ${confirmed} of ${rows.length} cards the last host left were confirmed unchanged`,
         );
       }
       return { ...built, views };
@@ -1990,7 +2049,30 @@ const hostBoard = (dir: string) =>
       kept,
       factsOf,
       offered,
+      unlisted,
       herdrMoved,
+      agentsMoved: Effect.gen(function* () {
+        yield* herdrMoved;
+        const said = stringifyJson((yield* agentsNow.pipe(Effect.provideContext(bun))).alive);
+        const moved = said !== agentsSaid;
+        agentsSaid = said;
+        return moved;
+      }).pipe(Effect.orElseSucceed(() => true)),
+      due: Effect.map(Clock.currentTimeMillis, (now) =>
+        Math.min(
+          cards === undefined ? soonest : earliestDue(cards),
+          graceEnds > now ? graceEnds : Infinity,
+          rosterAgain,
+        ),
+      ),
+      graceEndsAt: (at: number) =>
+        Effect.sync(() => {
+          graceEnds = at;
+        }),
+      rearmWith: (again: Effect.Effect<void>) =>
+        Effect.sync(() => {
+          rearm = again;
+        }),
       agentsSeen,
       alive: aliveOf(agentsLast),
       aliveNow: aliveOf(Effect.andThen(herdrMoved, agentsNow)),
@@ -2020,11 +2102,14 @@ const hostBoard = (dir: string) =>
 
 class SharedBoard extends Context.Service<
   SharedBoard,
-  Omit<Effect.Success<ReturnType<typeof hostBoard>>, "listing" | "herdrMoved"> & {
+  Omit<
+    Effect.Success<ReturnType<typeof hostBoard>>,
+    "listing" | "herdrMoved" | "agentsMoved" | "due" | "rearmWith"
+  > & {
     readonly changed: Stream.Stream<void>;
     readonly writes: Stream.Stream<void>;
     readonly boards: Stream.Stream<{
-      readonly runs: ReadonlyArray<RunFacts>;
+      readonly runs: () => ReadonlyArray<RunFacts>;
       readonly views: ReadonlyArray<TaskView>;
       readonly alive: ReadonlyArray<AgentInfo>;
       readonly projects: ReadonlyArray<ProjectView>;
@@ -2067,8 +2152,8 @@ export const sharedBoardLayer = (dir: string) =>
       const store = yield* Store;
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
-      const { listing, herdrMoved, ...board } = yield* hostBoard(dir);
-      // WARNING: nothing is watched; debounced apart from the tick so a burst of writes cannot hold the board back.
+      const { listing, agentsMoved, due, rearmWith, ...board } = yield* hostBoard(dir);
+      // WARNING: nothing is watched; debounced apart from the due timer so a burst of writes cannot hold the board back.
       const writes = yield* Stream.mergeAll(
         [
           (model?.changed ?? Stream.empty).pipe(
@@ -2078,7 +2163,9 @@ export const sharedBoardLayer = (dir: string) =>
           herdChanges(board.herdr).pipe(
             Stream.provideContext(board.bun),
             Stream.catch(() => Stream.empty),
-            Stream.tap(() => herdrMoved),
+            Stream.mapEffect(() => agentsMoved),
+            Stream.filter(Boolean),
+            Stream.map(() => undefined),
           ),
           store.watching(Effect.void),
           boardTableWrites.pipe(Stream.provideService(Reactivity.Reactivity, reactivity)),
@@ -2090,22 +2177,21 @@ export const sharedBoardLayer = (dir: string) =>
         written++;
       });
       yield* Effect.addFinalizer(() => Effect.sync(unwatch));
-      const refresh = yield* Stream.tick(yield* boardTick).pipe(
-        Stream.tap(() => herdrMoved),
-        Stream.share({ capacity: 1, strategy: "sliding" }),
-      );
-      const changed = Stream.merge(writes, refresh);
-      const { boards, latest, built, noted } = yield* shareBoard({
+      const shared = yield* shareBoard({
         build: listing,
         changed: writes,
-        refresh,
         written: () => written,
+        due,
       });
+      const { boards, latest, built, noted } = shared;
+      yield* rearmWith(shared.rearm);
+      const changed = Stream.merge(writes, shared.due);
+      const graceEndsAt = (at: number) => Effect.andThen(board.graceEndsAt(at), shared.rearm);
       const listed = board.sweepersOver({
         runs: board.runs,
         views: () => Effect.map(latest, (built) => built.views),
       });
-      return { ...board, changed, writes, boards, built, noted, listed, latest };
+      return { ...board, graceEndsAt, changed, writes, boards, built, noted, listed, latest };
     }),
   );
 
@@ -2192,7 +2278,8 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
         Effect.forever,
         Effect.forkScoped,
       );
-      const { boards, kept, factsOf, offered, bun, agentsSeen, alive } = yield* SharedBoard;
+      const { boards, kept, factsOf, offered, unlisted, bun, agentsSeen, alive } =
+        yield* SharedBoard;
       const agents = (alive: ReadonlyArray<AgentInfo>) =>
         door.post({ _tag: "Listed", runs: [], gone: [], order: null, alive, offers: [] });
       yield* Effect.acquireRelease(
@@ -2210,38 +2297,9 @@ const doorFeedLayer = (door: EngineEnd, panels: MrPanels) =>
           const returned: Listed = { fact, seq: readAt(fact) };
           return returned;
         });
-      const posted = new Map<string, RunFacts>();
-      let order: ReadonlyArray<string> = [];
-      yield* Effect.forkScoped(
-        Stream.runForEach(boards, ({ runs }) =>
-          Effect.sync(() => {
-            const ids = Arr.map(runs, (run) => run.id);
-            const present = new Set(ids);
-            const gone = Arr.filter([...posted.keys()], (id) => !present.has(id));
-            const moved =
-              ids.length !== order.length || Arr.some(ids, (id, at) => order[at] !== id);
-            const fresh = listed(Arr.filter(runs, (run) => posted.get(run.id) !== run));
-            for (const id of gone) {
-              posted.delete(id);
-            }
-            for (const run of runs) {
-              posted.set(run.id, run);
-            }
-            if (moved) {
-              order = ids;
-            }
-            const offers = [...offered];
-            offered.clear();
-            door.post({
-              _tag: "Listed",
-              runs: fresh,
-              gone,
-              order: moved ? ids : null,
-              offers,
-            });
-          }),
-        ),
-      );
+      const post = listDoor(door.post, listed, unlisted, offered);
+      // WARNING: the stream may skip a board, so each post drains every change since the last one.
+      yield* Effect.forkScoped(Stream.runForEach(boards, () => Effect.sync(post)));
       const answer = (ask: number, value: Effect.Effect<unknown>) =>
         value.pipe(
           Effect.flatMap((found) =>
@@ -2320,8 +2378,13 @@ const sideJobsLayer = (
         sideJobs({
           env,
           herdr,
-          board,
-          boards,
+          board: Effect.map(board, (built) => ({ views: built.views, runs: built.runs() })),
+          boards: Stream.map(boards, (built) => ({
+            views: built.views,
+            get runs() {
+              return built.runs();
+            },
+          })),
           rows,
           nudges: Stream.fromQueue(nudges),
           panels,
@@ -2357,7 +2420,7 @@ const sideJobsLayer = (
       );
       yield* Effect.forkScoped(
         board.pipe(
-          Effect.flatMap(({ runs }) => retitleGenericTasks(runs)),
+          Effect.flatMap(({ runs }) => retitleGenericTasks(runs())),
           Effect.provideContext(bun),
           Effect.ignore({ log: "Warn" }),
         ),
@@ -2367,12 +2430,14 @@ const sideJobsLayer = (
 
 const questionsLayer = Layer.effectDiscard(
   Effect.gen(function* () {
-    const { changed } = yield* SharedBoard;
+    const { changed, graceEndsAt } = yield* SharedBoard;
     const registry = yield* Registry;
     const hosted = yield* Effect.context<HostServices>();
     yield* Effect.forkScoped(
       changed.pipe(
-        Stream.runForEach(() => registry.tendQuestions.pipe(Effect.provideContext(hosted))),
+        Stream.runForEach(() =>
+          registry.tendQuestions.pipe(Effect.provideContext(hosted), Effect.flatMap(graceEndsAt)),
+        ),
       ),
     );
   }),
