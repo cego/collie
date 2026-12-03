@@ -10,6 +10,12 @@ const LOOPS = new Set([
   "WhileStatement",
   "DoWhileStatement",
 ]);
+const EFFECT_LOOPS = new Set([
+  "Effect.forever",
+  "Effect.repeat",
+  "Effect.loop",
+  "Effect.whileLoop",
+]);
 const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
 
 function memberName(callee: ESTree.Node): string | null {
@@ -38,6 +44,19 @@ function inRepeat(node: ESTree.Node): boolean {
 function inLoop(node: ESTree.Node): boolean {
   for (let at = node.parent; at != null; at = at.parent) {
     if (LOOPS.has(at.type)) return true;
+    if (at.type === "CallExpression") {
+      if (EFFECT_LOOPS.has(memberName(at.callee) ?? "")) return true;
+      if (
+        at.callee.type === "MemberExpression" &&
+        !at.callee.computed &&
+        at.callee.property.type === "Identifier" &&
+        at.callee.property.name === "pipe" &&
+        at.arguments.some((arg) =>
+          EFFECT_LOOPS.has(memberName(arg.type === "CallExpression" ? arg.callee : arg) ?? ""),
+        )
+      )
+        return true;
+    }
     if (FUNCTIONS.has(at.type) && !(at.type === "FunctionExpression" && at.generator)) return false;
   }
   return false;

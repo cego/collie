@@ -76,3 +76,24 @@ test("a command, which runs in the caller and not the host, may keep a clock", (
   runEffect(
     Effect.map(lint({ "src/commands/run.ts": spaced }), (found) => expect(found).toEqual([])),
   ));
+
+test("Effect loops cannot repeat a sleep in a host module", () =>
+  runEffect(
+    Effect.map(
+      lint({
+        "src/engine.ts": `import { Effect } from "effect";
+export const piped = Effect.sleep("1 second").pipe(Effect.forever);
+export const direct = Effect.forever(Effect.sleep("1 second"));
+export const generated = Effect.gen(function* () {
+  yield* Effect.sleep("1 second");
+}).pipe(Effect.repeat({ until: () => false }));
+`,
+      }),
+      (found) =>
+        expect(Arr.map(found, (one) => one.what)).toEqual([
+          "A sleep in a loop",
+          "A sleep in a loop",
+          "A sleep in a loop",
+        ]),
+    ),
+  ));
