@@ -14978,6 +14978,43 @@ scenario(
     ),
 );
 
+scenario("a blocked stage names a batch given as an mr: reference by its forge URL", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const bin = yield* renovatable();
+      claimed.length = 0;
+      yield* rig.queueOutputs([
+        TRACKED,
+        { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+        {
+          verdict: "clean",
+          mr_url: "mr:gitlab.example.com/x/app!99",
+          branch: "deps/batch",
+        },
+        STAGE_BLOCKED,
+      ]);
+      const status = yield* driven(
+        { entry: shipped("renovate"), runId: "r-stage-ref", input: {}, host: withoutHelle },
+        (run) =>
+          Effect.gen(function* () {
+            yield* goAsked(run.asked, "stage-blocked");
+            yield* run.answer("stage-blocked", "leave");
+            return yield* ended(run.status);
+          }),
+      );
+      yield* bin.restore();
+      expect(status).toMatchObject({ status: "failed" });
+      const reason = status.status === "failed" ? status.reason : "";
+      expect(reason).toContain("the stage secret STAGE_TOKEN is empty");
+      expect(reason).toContain("nothing is merged");
+      expect(reason).toContain("https://gitlab.example.com/x/app/-/merge_requests/99 is left open");
+      expect(yield* prompts()).toHaveLength(4);
+      expect(claimed).toContain("claim r-stage-ref");
+      expect(claimed).not.toContain("release r-stage-ref");
+    }),
+  ),
+);
+
 scenario(
   "a blocked stage of a batch that named no merge request fails naming the blocker, asking nothing",
   () =>
@@ -15004,7 +15041,14 @@ scenario(
     ),
 );
 
-for (const named of [" ", "not opened", "mr:99", "mr:cego/collie!99"]) {
+for (const named of [
+  " ",
+  "not opened",
+  "mr:99",
+  "mr:cego/collie!99",
+  "gitlab.example.com/group/app!99",
+  "github.com/owner/repo#99",
+]) {
   scenario(
     `a blocked stage of a batch that named "${named}" as its merge request fails naming the blocker, asking nothing`,
     () =>

@@ -11,6 +11,8 @@ import {
   defineWorkflow,
   forecast,
   mrId,
+  mrUrlOf,
+  readMrRef,
   step,
 } from "collie";
 import { Effect, Schema } from "effect";
@@ -485,10 +487,11 @@ export const renovation = (landing: Landing = shippedLanding) =>
               output: Batched,
             }),
           );
-          const batch =
+          const named =
             batched.mr_url === undefined || mrId(batched.mr_url) === null
-              ? undefined
-              : batched.mr_url;
+              ? null
+              : readMrRef(batched.mr_url);
+          const batch = named === null ? undefined : (mrUrlOf(named) ?? undefined);
           if (batch !== undefined) {
             yield* host.mergeRequest(runId, batch);
           }
