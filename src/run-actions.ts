@@ -4,7 +4,8 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { withNotice } from "./redact";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Option, Result, Schema } from "effect";
+import { linearCredentials, resolveLinearProject } from "./linear";
 import { hostname } from "node:os";
 import type { PlatformError } from "effect/PlatformError";
 import { reason } from "./naming";
@@ -555,29 +556,27 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   );
   // WARNING: an absent key, not a present undefined: a Project's JSON refuses undefined where a time is optional.
   const projectTimes = (
-    project: { readonly id: string; readonly name: string; readonly created_at: string },
+    project: ProjectRecord,
     times: { readonly starred_at?: string | undefined; readonly archived_at?: string | undefined },
   ) => {
-    const { id, name, created_at } = project;
+    const { starred_at: _starred, archived_at: _archived, ...kept } = project;
     if (times.starred_at !== undefined && times.archived_at !== undefined) {
       const both: ProjectRecord = {
-        id,
-        name,
-        created_at,
+        ...kept,
         starred_at: times.starred_at,
         archived_at: times.archived_at,
       };
       return both;
     }
     if (times.starred_at !== undefined) {
-      const starred: ProjectRecord = { id, name, created_at, starred_at: times.starred_at };
+      const starred: ProjectRecord = { ...kept, starred_at: times.starred_at };
       return starred;
     }
     if (times.archived_at !== undefined) {
-      const archived: ProjectRecord = { id, name, created_at, archived_at: times.archived_at };
+      const archived: ProjectRecord = { ...kept, archived_at: times.archived_at };
       return archived;
     }
-    const bare: ProjectRecord = { id, name, created_at };
+    const bare: ProjectRecord = kept;
     return bare;
   };
   const projectChange = (
@@ -628,6 +627,69 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   projectChange("project_unstar");
   projectChange("project_archive");
   projectChange("project_restore");
+  registerExecutor("project_link_linear", (action, _by, env) =>
+    Effect.gen(function* () {
+      if ((yield* readProject(action.project)) === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      const link = yield* linearCredentials(env).pipe(
+        Effect.flatMap((creds) => resolveLinearProject(creds, action.linear)),
+        Effect.result,
+      );
+      if (Result.isFailure(link)) {
+        return failed(`${link.failure.message}; nothing was linked. Fix: ${link.failure.fix}`);
+      }
+      const linked = link.success;
+      const done = yield* withProjectLock(
+        action.project,
+        Effect.gen(function* () {
+          const project = yield* readProject(action.project);
+          return project === null
+            ? null
+            : { was: project.linear, now: yield* writeProject({ ...project, linear: linked }) };
+        }),
+      );
+      if (done === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      const was =
+        done.was === undefined || done.was.id === linked.id
+          ? ""
+          : `; it was "${done.was.name}", and its Tasks keep their Runs, history and issue links`;
+      return {
+        state: "applied" as const,
+        note: `${done.now.name} is linked to Linear project "${linked.name}" in ${linked.workspace_name} (${linked.url})${was}`,
+        project: done.now.id,
+      };
+    }),
+  );
+  registerExecutor("project_unlink_linear", (action) =>
+    Effect.gen(function* () {
+      const done = yield* withProjectLock(
+        action.project,
+        Effect.gen(function* () {
+          const project = yield* readProject(action.project);
+          if (project === null) {
+            return null;
+          }
+          const { linear, ...unlinked } = project;
+          yield* writeProject(unlinked);
+          return { name: project.name, was: linear };
+        }),
+      );
+      if (done === null) {
+        return failed(`no Project ${action.project} here`);
+      }
+      return {
+        state: "applied" as const,
+        note:
+          done.was === undefined
+            ? `${done.name} was linked to no Linear project`
+            : `${done.name} is no longer linked to Linear project "${done.was.name}"; its Tasks keep their issue links`,
+        project: action.project,
+      };
+    }),
+  );
   // WARNING: a destination belongs to the Machine that made it, so its existence is asked there.
   const projectAt = (env: PluginEnv, ref: ProjectRef) =>
     Effect.gen(function* () {

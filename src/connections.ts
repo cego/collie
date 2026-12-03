@@ -9,7 +9,7 @@ import {
   probeGitlab,
   probeGithub,
   probeHelle,
-  probeLinearMcp,
+  probeLinear,
 } from "./connection-probes";
 import { shell } from "./mr";
 import type { Runner } from "./mr";
@@ -70,7 +70,7 @@ export const connectionProbes = (
     { id: "gitlab", read: probeGitlab(env, run), fix: GLAB_RELOGIN },
     { id: "github", read: probeGithub(env, run), fix: `${ghLogin.relogin} --web` },
     { id: "helle", read: probeHelle(env), fix: `check HELLE_API_TOKEN in ${helleEnvPath(env)}` },
-    { id: "linear", read: probeLinearMcp(env), fix: LINEAR_MCP_FIX },
+    { id: "linear", read: probeLinear(env), fix: LINEAR_MCP_FIX },
     { id: "slack", read: probeSlack(env, slack), fix: SLACK_FIX },
   ] satisfies ReadonlyArray<
     ConnectionProbe<

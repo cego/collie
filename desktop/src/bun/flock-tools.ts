@@ -261,6 +261,7 @@ export const FlockTools = Toolkit.make(
   CollieTools.tools.collie_workspaces,
   CollieTools.tools.collie_receipts,
   CollieTools.tools.collie_handover,
+  CollieTools.tools.collie_linear,
   CollieTools.tools.collie_task_changes,
   CollieTools.tools.collie_guidance,
   CollieTools.tools.collie_change_diff,
@@ -655,16 +656,16 @@ const projectOwner = (flock: FlockChat, named: string | undefined) => {
     : Result.succeed({ machine: owner.value, project });
 };
 
-const HandoverInput = CollieTools.tools.collie_handover.parametersSchema;
-
-const handover = (flock: FlockChat, input: typeof HandoverInput.Type) => {
+// WARNING: a Project's records and its Linear key are on the Machine that keeps it, so it is asked there.
+const onProjectOwner = (
+  flock: FlockChat,
+  tool: "collie_handover" | "collie_linear",
+  input: JsonObject & { readonly project?: string },
+) => {
   const owner = projectOwner(flock, input.project);
   return Result.isFailure(owner)
     ? Effect.succeed(owner.failure)
-    : readOn(owner.success.machine, "collie_handover", {
-        ...input,
-        project: owner.success.project,
-      });
+    : readOn(owner.success.machine, tool, { ...input, project: owner.success.project });
 };
 
 // WARNING: with no Project, every Machine's, since an archived Project's pending proposals must still be found.
@@ -706,8 +707,9 @@ export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (floc
     id: scope.id,
     machine: Option.getOrUndefined(Option.map(owner, ({ machine }) => machine.name)),
     herd: herdLines(here, yield* Clock.currentTimeMillis),
-    handover: yield* handover(
+    handover: yield* onProjectOwner(
       flock,
+      "collie_handover",
       said === undefined
         ? { project: scope.id, limit: TURN_COMMITMENTS }
         : { project: scope.id, about: said, limit: TURN_COMMITMENTS },
@@ -1845,7 +1847,8 @@ const handlersFor = (flock: FlockChat, sent: JsonObject) =>
       collie_workspaces: () => answer(workspaces(flock)),
       collie_schedules: () => answer(schedules(flock)),
       collie_receipts: (input) => answer(receipts(flock, input)),
-      collie_handover: (input) => answer(handover(flock, input)),
+      collie_handover: (input) => answer(onProjectOwner(flock, "collie_handover", input)),
+      collie_linear: (input) => answer(onProjectOwner(flock, "collie_linear", input)),
       collie_task_changes: (input) => answer(taskChanges(flock, input)),
       collie_guidance: (input) => answer(guidance(flock, input)),
       collie_change_diff: (input) => answer(changeDiff(flock, input)),
