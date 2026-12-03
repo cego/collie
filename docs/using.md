@@ -2080,8 +2080,13 @@ or a jump chose one; a record opened another way opens on **Flow** where the hos
 one. **Overview** gives the goal and **Done when** from the Task's current spec, or the
 instruction the Task was queued with; how the Task stands now; each open decision with the
 Workflow, Run, Machine and agent it comes from, answered in place as the question dialog
-answers it; the agents it can reach, each opening its own pane on **Terminal**; its Runs;
-and its Activity, each entry linking the Run it came from. An answer goes to the Run and
+answers it; the agents it can reach, each opening its own pane on **Terminal**; its Runs,
+newest first, each with its Workflow, state and Machine, older ones a press away; its
+**Evidence**, every artefact its Runs hold, each named with its kind, revision, Run and
+Machine and opening on that Run's **Artefacts** with it chosen; and its Activity, each entry
+linking the Run it came from. When a Run's evidence or the Task's Runs cannot be read, its
+**Retry** reads that source again and nothing else. **Back** returns to the record before,
+with the tab, the artefact and the control you left it from. An answer goes to the Run and
 decision it was given on, and one another actor gave first stays on its question saying
 what was settled while the others stay answerable. Above the title, the Task's Project and
 the Task name the record: the Project opens its board, the Task returns to the Overview.
