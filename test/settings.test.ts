@@ -68,7 +68,7 @@ describe("Collie's settings", () => {
 
   test("parse what was typed into the value written", () => {
     expect(parseSetting("max_iterations", " 7 ")).toEqual({ value: 7 });
-    expect(parseSetting("agent_sessions", "ticket")).toEqual({ value: "ticket" });
+    expect(parseSetting("output_submit", "tool")).toEqual({ value: "tool" });
     expect(parseSetting("proactive", "false")).toEqual({ value: false });
     expect(parseSetting("notifications.run-done", "true")).toEqual({ value: true });
     expect(parseSetting("models.claude", "claude-x, claude-y,")).toEqual({
@@ -89,44 +89,10 @@ describe("Collie's settings", () => {
     expect(parseSetting("review.follow_through", "true")).toEqual({ value: true });
   });
 
-  test("plan a source that is not a plan before building it only once turned on", () => {
-    expect(settingOf("inline_plan")).toMatchObject({
-      kind: "choice",
-      choices: ["off", "on"],
-      fallback: "off",
-    });
-    expect(parseSetting("inline_plan", "on")).toEqual({ value: "on" });
-    expect(parseSetting("inline_plan", "off")).toEqual({ value: "off" });
-    expect(parseSetting("inline_plan", "true")).toEqual({
-      refused: 'inline_plan has to be one of off, on, not "true"',
-    });
-  });
-
-  test("each Run's agents are one for the Run until another policy is chosen", () => {
-    expect(settingOf("agent_sessions")).toMatchObject({
-      kind: "choice",
-      choices: ["run", "ticket", "round"],
-      fallback: "run",
-    });
-    for (const value of ["run", "ticket", "round"]) {
-      expect(parseSetting("agent_sessions", value)).toEqual({ value });
+  test("settings this release retired are none of Collie's", () => {
+    for (const key of ["inline_plan", "agent_sessions", "slice_path"]) {
+      expect(settingOf(key)).toBeUndefined();
     }
-    expect(parseSetting("agent_sessions", "slice")).toEqual({
-      refused: 'agent_sessions has to be one of run, ticket, round, not "slice"',
-    });
-  });
-
-  test("an implement Run takes the Slice path only once turned on", () => {
-    expect(settingOf("slice_path")).toMatchObject({
-      kind: "choice",
-      choices: ["off", "on"],
-      fallback: "off",
-    });
-    expect(parseSetting("slice_path", "on")).toEqual({ value: "on" });
-    expect(parseSetting("slice_path", "off")).toEqual({ value: "off" });
-    expect(parseSetting("slice_path", "true")).toEqual({
-      refused: 'slice_path has to be one of off, on, not "true"',
-    });
   });
 
   test("share a release for approval only once turned on, and in the channel named", () => {
@@ -178,8 +144,8 @@ describe("Collie's settings", () => {
     expect(parseSetting("max_iterations", "five")).toEqual({
       refused: 'max_iterations has to be a whole number, not "five"',
     });
-    expect(parseSetting("agent_sessions", "everywhere")).toEqual({
-      refused: 'agent_sessions has to be one of run, ticket, round, not "everywhere"',
+    expect(parseSetting("output_submit", "everywhere")).toEqual({
+      refused: 'output_submit has to be one of file, tool, not "everywhere"',
     });
     expect(parseSetting("gitlab_host", "not a host")).toHaveProperty("refused");
     expect(parseSetting("proactive", "maybe")).toHaveProperty("refused");
@@ -253,9 +219,6 @@ describe("Each setting explains itself", () => {
       "release.approval_channel",
       "review.follow_through",
       "review.intake_machine",
-      "inline_plan",
-      "agent_sessions",
-      "slice_path",
     ],
     Board: ["board_quiet_ms", "run_model"],
     Chat: ["flock_chat.proactive", "machine_rule", "standing_direction", "proactive"],

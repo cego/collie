@@ -568,9 +568,6 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     /** What its workflow does, fixed when it started; absent from an older host. */
     readonly features?: {
       readonly review_delta?: boolean;
-      readonly findings_ledger?: boolean;
-      readonly inline_plan?: boolean;
-      readonly agent_sessions?: "run" | "ticket" | "round";
       readonly before_review?: boolean;
       readonly slices?: boolean;
     };
@@ -1231,6 +1228,10 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly release: (runId: string) => Effect.Effect<ReadonlyArray<string>>;
     /** Records the merge request this Run opened, as a fact its card reads. */
     readonly mergeRequest: (runId: string, url: string) => Effect.Effect<void>;
+    /** The merge request this Run recorded, or null where it recorded none. */
+    readonly recordedMergeRequest: (runId: string) => Effect.Effect<string | null>;
+    /** The child Run this Run started as \`invocation\`, or null where it started none. */
+    readonly startedChild: (runId: string, invocation: string) => Effect.Effect<string | null>;
     /**
      * Fetches the default branch and, where it has moved, merges it into the checkout at cwd:
      * a merge commit, never a rebase or a push. Uncommitted changes are left alone (\`waiting\`);
@@ -1661,7 +1662,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly closes?: "reported";
     /** The healer: what the host starts for a park its own recovery could not clear. */
     readonly heals?: true;
-    /** Takes the Slice path when the slice_path setting is on. */
+    /** Built in Slices, recorded on each Run when it starts: it never heals, and retries an agent's herdr or forge outage. */
     readonly slices?: true;
     readonly followUps?: ReadonlyArray<FollowUp>;
     readonly actions?: ReadonlyArray<ActionProvider>;
@@ -6846,6 +6847,11 @@ export const hostLayer: (options: {
             yield* waitOn(asked.runId, null);
             return carries;
           }).pipe(Effect.provideContext(services)),
+        recordedMergeRequest: (runId) => mergeRequestOf(runId).pipe(Effect.orDie),
+        startedChild: (runId, invocation) =>
+          store
+            .run(`${runId}.${invocation}`)
+            .pipe(Effect.map((row) => (row?.parent === runId ? row.run : null))),
         mergeRequest: (runId, url) =>
           runRecords.put(runId, MERGE_REQUEST, `${url}\n`).pipe(
             Effect.andThen(noteOpened(store, runId, url)),
@@ -9348,7 +9354,7 @@ const makeRegistry: (
       Effect.ignore({ log: "Unhandled" }),
     );
     if (claimed.fresh) {
-      yield* recordFeatures(claimed.row.run, userDir, generation.slices === true).pipe(
+      yield* recordFeatures(claimed.row.run, generation.slices === true).pipe(
         Effect.provideContext(bun),
       );
     }
@@ -11199,7 +11205,7 @@ const makeRegistry: (
       parent: options.parent ? yield* store.run(options.parent) : null,
     }).pipe(Effect.provideContext(bun), Effect.ignore({ log: "Unhandled" }));
     if (claimed.fresh) {
-      yield* recordFeatures(claimed.row.run, userDir, generation.slices === true).pipe(
+      yield* recordFeatures(claimed.row.run, generation.slices === true).pipe(
         Effect.provideContext(bun),
       );
     }

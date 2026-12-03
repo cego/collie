@@ -14,19 +14,6 @@ as the Run is.
 
 {{attendance}}
 
-## grill
-
-{{linear}}
-
-Read the goal and the repository first. Ask only when a missing decision changes what
-you should build. When the goal is clear, proceed without an interview or approval of
-a summary. Do not ask me to invoke another skill or to confirm that you may write the plan.
-For larger work, break it into manageable pieces yourself.
-
-{{kinds}}
-
-Then write your Output, with what we settled under `decided`.
-
 ## spec
 
 {{deciding}}You were started with {{skill:to-spec}}. Write the spec to `{{run.dir}}/plan/SPEC.md`. It opens with an
@@ -173,30 +160,6 @@ The tickets in `{{run.dir}}/plan/issues/` cannot be built as they are:
 Fix the tickets so that reason no longer holds, changing nothing else about the plan.
 
 Then write your Output, naming the directory you wrote them to.
-
-## second-opinion
-
-Read `{{run.dir}}/plan/SPEC.md` and every ticket in `{{run.dir}}/plan/issues/`.
-
-Review the plan, not the code: stories the spec is missing, seams in the wrong place,
-tickets that cannot land on their own, an order that cannot work, criteria nobody can
-check. Do not review the repository, do not propose implementations, and change nothing.
-
-Raise, too, each criterion that is true by construction, including one that only says a
-file or text the change adds is present, each guard not labelled as one, and each criterion
-whose only proof is a text search.
-
-## revise
-
-A second reviewer read the plan and found:
-
-{{findings}}
-
-Fix the spec and the tickets where you agree. Where you do not, leave them and record
-why under `disputed`.
-
-Then write your Output. The `changelog` is sent to an implementer already building from
-this plan, with the diff, so write it for that reader.
 
 ## offload
 
