@@ -2561,6 +2561,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               checkout: cwd,
               memory: false,
               stopped: stoppedRun(launched.runId),
+              untilStopped: under(untilControlSet(launched.runId, STOP)),
             }),
           ),
       };
@@ -3128,6 +3129,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               what: `${agent}'s launch`,
               checkout: ask.cwd,
               stopped: stoppedRun(ask.runId),
+              untilStopped: under(untilControlSet(ask.runId, STOP)),
             });
         if (memory === "waited") {
           return yield* launch(ask, fresh, note);

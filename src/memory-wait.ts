@@ -68,7 +68,7 @@ export const waitForMemory = (opts: {
   readonly memory?: boolean;
   readonly asker?: string | null;
   readonly stopped?: Effect.Effect<boolean, never, FileSystem.FileSystem>;
-  readonly untilStopped?: Effect.Effect<void, never, FileSystem.FileSystem>;
+  readonly untilStopped: Effect.Effect<void, never, FileSystem.FileSystem>;
   readonly say?: (sentence: string) => Effect.Effect<void>;
 }) =>
   Effect.gen(function* () {
@@ -141,7 +141,6 @@ export const waitForMemory = (opts: {
         yield* mark(now.sentence);
       }
     });
-    const untilStopped = opts.untilStopped ?? Effect.never;
     return yield* Effect.gen(function* () {
       const sentence = first.sentence;
       yield* mark(sentence);
@@ -151,7 +150,7 @@ export const waitForMemory = (opts: {
       }
       const ended = yield* Effect.raceFirst(
         freed.pipe(Effect.as("waited" as const)),
-        untilStopped.pipe(Effect.as("stopped" as const)),
+        opts.untilStopped.pipe(Effect.as("stopped" as const)),
       );
       return ended === "waited" && (yield* stopped) ? "stopped" : ended;
     }).pipe(

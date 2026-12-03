@@ -11261,6 +11261,7 @@ export const register = (share: number) => {
                 runId: "r1",
                 what: 'collie verify "unit"',
                 asker: agentFor("r1"),
+                untilStopped: Effect.never,
               }).pipe(overHost(() => dir)),
             );
             yield* until(holdsBudgetOf("r1", agentFor("r1")).pipe(overHost(() => dir)));
