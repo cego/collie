@@ -129,6 +129,59 @@ const create = Command.make(
     ),
 ).pipe(Command.withDescription("Queue a Task from one instruction, before any Run exists"));
 
+const intake = Command.make(
+  "intake",
+  {
+    issue: Flag.String("issue").pipe(
+      Flag.withDescription("The Linear issue's identifier (PAY-12), URL or id"),
+    ),
+    project: Flag.String("project").pipe(
+      Flag.withDescription("The Project on this Machine a new Task is filed in"),
+      Flag.optional,
+    ),
+    distinct: Flag.Boolean("distinct").pipe(
+      Flag.withDescription("Take it in as a separate Task even when it already has one"),
+      Flag.withDefault(false),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ issue, project, distinct, requestId }) =>
+    mutating(
+      {
+        operation: "linear_intake",
+        run: null,
+        args: { issue, project: project._tag === "Some" ? project.value : "", distinct },
+      },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const action: Mutable<Extract<typeof ActionSchema.Encoded, { kind: "linear_intake" }>> = {
+            kind: "linear_intake",
+            issue,
+          };
+          if (project._tag === "Some") {
+            action.project = project.value;
+          }
+          if (distinct) {
+            action.distinct = true;
+          }
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [action],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied" || done.receipt === undefined) {
+            return err("operation_failed", done?.note || "The host took nothing in.");
+          }
+          return { ok: true as const, data: done.receipt, human: done.note };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Open the Task a Linear issue was taken in as, or queue one for it with no Run",
+  ),
+);
+
 const file = Command.make(
   "file",
   {
@@ -315,6 +368,7 @@ export const task = Command.make("task").pipe(
   Command.withSubcommands([
     list,
     create,
+    intake,
     file,
     follow("task_follow", "follow"),
     follow("task_unfollow", "unfollow"),

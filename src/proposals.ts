@@ -778,6 +778,7 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "project_restore",
   "project_link_linear",
   "project_unlink_linear",
+  "linear_intake",
   "task_file",
   "task_follow",
   "task_unfollow",

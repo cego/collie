@@ -1309,6 +1309,8 @@ export const ActionResult = Schema.Struct({
   filed: Schema.optionalKey(Schema.Array(FilingSchema)),
   // WARNING: a closed commitment's words for its Task when another Machine keeps that Task, for the caller to post there.
   outcome: Schema.optionalKey(Schema.String),
+  // WARNING: the owner-qualified Task a Linear issue opens, which may be on another Machine.
+  receipt: Schema.optionalKey(Schema.Struct({ installation: Schema.String, task: Schema.String })),
 });
 export type ActionResult = typeof ActionResult.Type;
 

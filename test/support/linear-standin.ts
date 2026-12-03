@@ -47,6 +47,8 @@ const Asked = Schema.Struct({
     project: Schema.optionalKey(Schema.String),
     first: Schema.optionalKey(Schema.Finite),
     after: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    team: Schema.optionalKey(Schema.String),
+    number: Schema.optionalKey(Schema.Finite),
   }),
 });
 const decodeAsked = Schema.decodeUnknownPromise(Asked);
@@ -132,6 +134,26 @@ const answer = (linear: LinearStandIn, request: Request, body: typeof Asked.Type
       (one) => one.id === variables.id || one.slugId === variables.slug,
     );
     return Response.json({ data: { organization: linear.organization, projects: { nodes } } });
+  }
+  if (operation === "IssueIntake") {
+    const nodes = Arr.filter(
+      linear.issues,
+      (one) =>
+        one.id === variables.id || one.identifier === `${variables.team}-${variables.number}`,
+    );
+    return Response.json({
+      data: {
+        organization: linear.organization,
+        issues: {
+          nodes: Arr.map(nodes, ({ id, identifier, title, url }) => ({
+            id,
+            identifier,
+            title,
+            url,
+          })),
+        },
+      },
+    });
   }
   if (operation === "Backlog") {
     const project = Arr.findFirst(linear.projects, (one) => one.id === variables.project);
