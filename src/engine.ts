@@ -451,9 +451,8 @@ export const sdkModules: () => ReadonlyArray<readonly [string, object]> = () => 
   return served;
 };
 
-// WARNING: must match package.json; engine.test.ts checks it, or author types are about another Effect.
 export const TOOLCHAIN = {
-  effect: "4.1.5",
+  effect: manifest.dependencies.effect,
   typescript: "^7.0.2",
 } as const;
 
