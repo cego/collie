@@ -1,0 +1,124 @@
+import * as Arr from "effect/Array";
+import { afterAll, expect, test } from "bun:test";
+import { http } from "msw";
+import { setupServer } from "msw/node";
+import { Effect } from "effect";
+import { backlogText, linearBacklog, linearViewer, resolveLinearProject } from "../src/linear";
+import { answerLinear, standIn } from "./support/linear-standin";
+import { runEffect } from "./support/effect";
+
+const URL = "https://linear.standin/graphql";
+let linear = standIn();
+const network = setupServer(http.post(URL, ({ request }) => answerLinear(linear)(request)));
+network.listen({ onUnhandledRequest: "error" });
+afterAll(() => network.close());
+
+const credsOf = (key: string) => ({ url: URL, key, file: "/home/mk/.config/linear/env" });
+const PAYMENTS = "https://linear.app/cego/project/payments-v2-3f2a1b9c8d7e";
+
+test("a backlog read pages by Linear's cursor, lists only open issues, and sends the key only as its Authorization header", () =>
+  runEffect(
+    Effect.gen(function* () {
+      linear = standIn();
+      const creds = credsOf(linear.key);
+      const link = yield* resolveLinearProject(creds, PAYMENTS);
+      expect(link).toEqual({
+        workspace: "org-cego",
+        workspace_key: "cego",
+        workspace_name: "CEGO",
+        id: linear.projects[0]!.id,
+        name: "Payments v2",
+        url: PAYMENTS,
+      });
+      const first = yield* linearBacklog(creds, link);
+      expect(first.issues.length).toBe(50);
+      const second = yield* linearBacklog(creds, link, first.next ?? "");
+      expect(Arr.map(second.issues, (one) => one.identifier)).toEqual(["PAY-51"]);
+      expect(second.next).toBeNull();
+      const shown = Arr.map([...first.issues, ...second.issues], (one) => one.identifier);
+      expect(shown).not.toContain("PAY-52");
+      expect(shown).not.toContain("PAY-53");
+      expect(shown).not.toContain("PAY-60");
+
+      const text = backlogText("p-1", link, first);
+      expect(text).toContain('Linear project "Payments v2" in CEGO');
+      expect(text).toContain(
+        "- PAY-2 Payments work 2 [Todo] · Ann · https://linear.app/cego/issue/PAY-2",
+      );
+      expect(text).toContain(`{"project":"p-1","after":"${first.next}"}`);
+      expect(backlogText("p-1", link, second)).not.toContain('"after"');
+
+      expect(Arr.map(linear.seen, (one) => one.authorization)).toEqual([
+        linear.key,
+        linear.key,
+        linear.key,
+      ]);
+      expect(Arr.map(linear.seen, (one) => one.variables.first)).toEqual([undefined, 50, 50]);
+      expect(text).not.toContain(linear.key);
+    }),
+  ));
+
+test("a refused key, a forbidden read, a rate limit and a partial answer each fail with their own fix, and the key is never said", () =>
+  runEffect(
+    Effect.gen(function* () {
+      linear = standIn();
+      const creds = credsOf(linear.key);
+      const link = yield* resolveLinearProject(creds, PAYMENTS);
+      const wrong = credsOf("lin_api_wrong000000000000000000000000000000");
+      const refused = yield* Effect.flip(linearViewer(wrong));
+      expect(refused.message).toContain(
+        "Linear did not accept the API key in /home/mk/.config/linear/env",
+      );
+      expect(refused.fix).toContain("LINEAR_API_KEY");
+
+      linear.faults.push("forbidden");
+      const forbidden = yield* Effect.flip(linearBacklog(creds, link));
+      expect(forbidden.message).toContain("may not read");
+      expect(forbidden.message).toContain("You do not have access to this project");
+
+      linear.faults.push("rate");
+      const limited = yield* Effect.flip(linearBacklog(creds, link));
+      expect(limited.message).toContain("rate limit");
+      expect(limited.fix).toBe("try again after 30 seconds");
+
+      linear.faults.push("partial");
+      const partial = yield* Effect.flip(linearBacklog(creds, link));
+      expect(partial.message).toContain("only in part");
+      expect(partial.message).toContain("Issue.state");
+
+      for (const failure of [refused, forbidden, limited, partial]) {
+        expect(`${failure.message} ${failure.fix}`).not.toContain(wrong.key);
+        expect(`${failure.message} ${failure.fix}`).not.toContain(linear.key);
+      }
+    }),
+  ));
+
+test("a link resolves in the key's own workspace, and a key moved to another workspace cannot redirect a read", () =>
+  runEffect(
+    Effect.gen(function* () {
+      linear = standIn();
+      const creds = credsOf(linear.key);
+      const elsewhere = yield* Effect.flip(
+        resolveLinearProject(
+          creds,
+          "https://linear.app/elsewhere/project/payments-v2-3f2a1b9c8d7e",
+        ),
+      );
+      expect(elsewhere.message).toContain('Linear workspace "elsewhere"');
+      expect(elsewhere.message).toContain('"cego"');
+      expect(yield* resolveLinearProject(creds, "9a8b7c6d5e4f")).toMatchObject({
+        name: "Payments ops",
+      });
+      expect(yield* resolveLinearProject(creds, linear.projects[1]!.id)).toMatchObject({
+        name: "Payments ops",
+      });
+      const none = yield* Effect.flip(resolveLinearProject(creds, "nothing-here"));
+      expect(none.message).toContain('no Linear project "nothing-here" in CEGO');
+
+      const link = yield* resolveLinearProject(creds, PAYMENTS);
+      linear.organization = { id: "org-other", name: "Other", urlKey: "other" };
+      const moved = yield* Effect.flip(linearBacklog(creds, link));
+      expect(moved.message).toContain('"Other"');
+      expect(moved.message).toContain('"CEGO"');
+    }),
+  ));

@@ -4,6 +4,7 @@ import { Effect, FileSystem, Option, Path, Result, Schema, flow } from "effect";
 import type { PluginEnv } from "./env";
 import { credentials, helleMe } from "./helle";
 import { helleUrlOf } from "./helle-url";
+import { linearCredentials, linearEnvPath, linearViewer } from "./linear";
 import type { ConnectionReading as Probe } from "./connection-model";
 
 export type { ConnectionReading as Probe } from "./connection-model";
@@ -209,6 +210,27 @@ export const probeLinearMcp = Effect.fn("Connections.probeLinearMcp")(function* 
       fix: LINEAR_MCP_FIX,
     } satisfies Probe)
   );
+});
+
+// WARNING: a key is what the host reads Linear with, so it decides; agents still reach Linear by MCP.
+export const probeLinear = Effect.fn("Connections.probeLinear")(function* (env: PluginEnv) {
+  if (!(yield* (yield* FileSystem.FileSystem).exists(linearEnvPath(env)))) {
+    return yield* probeLinearMcp(env);
+  }
+  const read = yield* linearCredentials(env).pipe(Effect.flatMap(linearViewer), Effect.result);
+  if (Result.isFailure(read)) {
+    return {
+      state: "broken",
+      detail: read.failure.message,
+      fix: read.failure.fix,
+    } satisfies Probe;
+  }
+  const { viewer, organization } = read.success;
+  return {
+    state: "ok",
+    account: viewer.email,
+    detail: `${organization.name} (${organization.urlKey}) as ${viewer.name}`,
+  } satisfies Probe;
 });
 
 export { probeGitlab } from "./forge/gitlab-checks";

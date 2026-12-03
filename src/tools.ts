@@ -16,6 +16,8 @@ import type * as Tool from "effect/ai/Tool";
 import type { PluginEnv } from "./env";
 import { choiceLines, newRequestId, runFacts } from "./operations";
 import { recordsReadLayer } from "./records";
+import { backlogText, linearBacklog, linearCredentials } from "./linear";
+import { readProject } from "./project";
 import { commitmentsOf, handoverText } from "./commitments";
 import { TaskContext } from "./task-context";
 import { taskChangesText } from "./task-changes";
@@ -372,6 +374,12 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
               }),
             ),
       ),
+    collie_linear: ({ project, after }) =>
+      answer(
+        project === undefined
+          ? Effect.succeed(refused("collie_linear", "it needs the Project", TAKES.collie_linear))
+          : said(linearFacts(env, project, after)),
+      ),
     collie_guidance: ({ project }) =>
       answer(
         said(
@@ -545,6 +553,8 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "project_unstar",
     "project_archive",
     "project_restore",
+    "project_link_linear",
+    "project_unlink_linear",
     "task_file",
     "task_follow",
     "task_unfollow",
@@ -892,6 +902,31 @@ const modelsFacts = Effect.fn("Tools.modelsFacts")(function* (
     return `- (the models could not be read: ${read.error.message})`;
   }
   return modelsLines(read.value, harness);
+});
+
+const linearFacts = Effect.fn("Tools.linear")(function* (
+  env: PluginEnv,
+  id: string,
+  after: string | undefined,
+) {
+  // WARNING: no host database yet is no Project yet; opening one read-only would fail.
+  const project = (yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))
+    ? yield* readProject(id).pipe(Effect.provide(recordsReadLayer(env.stateDir)))
+    : null;
+  if (project === null) {
+    return `No Project ${id} on this Machine.`;
+  }
+  const link = project.linear;
+  if (link === undefined) {
+    return `Project "${project.name}" is linked to no Linear project. Link one with collie_do {"kind": "project_link_linear", "project": "${id}", "linear": "<the project's URL from Linear>"}.`;
+  }
+  const page = yield* linearCredentials(env).pipe(
+    Effect.flatMap((creds) => linearBacklog(creds, link, after)),
+    Effect.result,
+  );
+  return Result.isSuccess(page)
+    ? backlogText(id, link, page.success)
+    : `Collie could not read "${link.name}" from Linear: ${page.failure.message}. Fix: ${page.failure.fix}`;
 });
 
 const connectionFacts = Effect.fn("Tools.connectionFacts")(function* (env: PluginEnv) {

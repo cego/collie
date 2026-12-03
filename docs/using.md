@@ -1218,6 +1218,27 @@ questions, and the board it left no longer shows it. Two operators moving the sa
 cannot undo each other: the move names the membership it saw, and the one that is stale is
 refused with the membership that won.
 
+### A Project's Linear project
+
+A Project can be linked to a Linear project, its planning backlog. The Machine that keeps the
+Project reads Linear with its own personal API key, from `~/.config/linear/env`
+(`LINEAR_API_KEY=…`; `LINEAR_ENV_FILE` names another file). No agent, chat or log is given
+the key. `collie project link-linear --project <id> --linear <the project's URL>`, or
+`project_link_linear` in chat, links it. The project must be in the key's own workspace, so a
+URL from another workspace is refused and nothing is linked. Linking again replaces the link
+and nothing else: the Project's Tasks keep their Runs, history and issue links.
+`collie project unlink-linear` removes it.
+
+`collie project linear --project <id>`, or `collie_linear` in the Project's chat, lists the
+linked project's open issues, 50 at a time, with the cursor for the next page. Reading takes
+nothing into Collie: the board shows only the work taken in. Each read checks that the key is
+still for the linked workspace, so a key for another workspace is refused rather than read.
+A refused key, a missing permission, Linear's rate limit and an answer with errors each say
+what to do, and an answer with errors is never used in part.
+
+With a key, **Connections** reads Linear as that key's user and workspace. Without one, it
+reads the Linear MCP server that agents use, as before.
+
 ### Proposals and Guidance
 
 A Project's **Manager**, or any agent, can propose an instruction for a Project: guidance,
