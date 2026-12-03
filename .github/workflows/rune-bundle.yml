@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        n: [1, 2, 3, 4, 5, 6, 7, 8]
+        n: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -68,12 +68,37 @@ jobs:
           COLLIE_TEAMID: ${{ secrets.ELECTROBUN_TEAMID }}
           COLLIE_APPLEAPIKEY: ${{ secrets.ELECTROBUN_APPLEAPIKEY }}
           COLLIE_APPLEAPIISSUER: ${{ secrets.ELECTROBUN_APPLEAPIISSUER }}
-      - name: forensics
+      - name: experiment
         if: always()
         run: |
           set +e
-          df -h /System/Volumes/Data
-          ls -la desktop/dist/artifacts
-          log show --last 15m --style compact --predicate 'process == "diskarbitrationd" OR process == "diskimages-helper" OR process == "hdiutil" OR eventMessage CONTAINS[c] "dissent"' > "$RUNNER_TEMP/da.log" 2>&1
-          wc -l "$RUNNER_TEMP/da.log"
-          grep -i -E 'dissent|busy|unmount|eject|space|error|fail' "$RUNNER_TEMP/da.log" | tail -150
+          app=desktop/dist/build/macos-arm64/collie-desktop.app
+          m="$app/Contents/MacOS"
+          resign() { for p in "$m/collie-core" "$m/launcher" "$app"; do codesign --force --options runtime --sign - "$p" 2>/dev/null; done; }
+          blocks() { stat -f '%z bytes %b blocks(512)' "$m/launcher"; du -sk "$app" | cut -f1; }
+          echo "== size check"
+          resign; echo "right after signing:"; blocks; sync; echo "after sync:"; blocks
+          for variant in plain sync size hybrid; do
+            ok=0; fail=0
+            for i in $(seq 1 15); do
+              resign
+              rm -rf "$RUNNER_TEMP"/x.dmg "$RUNNER_TEMP"/h.dmg "$RUNNER_TEMP"/stage
+              case $variant in
+                plain) out=$(hdiutil create -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/x.dmg" 2>&1) ;;
+                sync) sync; out=$(hdiutil create -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/x.dmg" 2>&1) ;;
+                size) out=$(hdiutil create -size 400m -volname Collie -srcfolder "$app" -ov -format UDZO "$RUNNER_TEMP/x.dmg" 2>&1) ;;
+                hybrid) mkdir "$RUNNER_TEMP/stage" && cp -c -R "$app" "$RUNNER_TEMP/stage/" && out=$(hdiutil makehybrid -quiet -hfs -hfs-volume-name Collie -o "$RUNNER_TEMP/h.dmg" "$RUNNER_TEMP/stage" 2>&1 && hdiutil convert -quiet "$RUNNER_TEMP/h.dmg" -format UDZO -o "$RUNNER_TEMP/x.dmg" 2>&1) ;;
+              esac
+              if [ $? -eq 0 ]; then ok=$((ok+1)); else fail=$((fail+1)); echo "$variant $i: $out" | tail -2; fi
+            done
+            echo "== $variant ok=$ok fail=$fail"
+          done
+          echo "== verify hybrid image"
+          ls -l "$RUNNER_TEMP/x.dmg"
+          mnt="$RUNNER_TEMP/mnt"; mkdir -p "$mnt"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$RUNNER_TEMP/x.dmg"
+          ls -la "$mnt" "$mnt"/*.app/Contents/MacOS "$mnt"/*.app/Contents/Resources
+          codesign --verify --deep --strict --verbose=2 "$mnt"/collie-desktop.app
+          diff -r "$app" "$mnt/collie-desktop.app" && echo "identical tree"
+          cp -R "$mnt/collie-desktop.app" "$RUNNER_TEMP/installed.app" && codesign --verify --deep --strict --verbose=2 "$RUNNER_TEMP/installed.app"
+          hdiutil detach "$mnt"
