@@ -252,7 +252,7 @@ import {
   SteerOutcome,
   Attachments,
   projectViews,
-  ChatVoice,
+  conversationIn,
   VOICE_HEADER,
 } from "./board-model";
 import type {
@@ -921,7 +921,13 @@ const serialization = RpcSerialization.layerNdjson;
 // WARNING: One entry per connection, never removed: prune on disconnect if hosts live for months.
 type Declared = Map<
   number,
-  { readonly frontDoor: FrontDoor; readonly from?: Where | undefined; readonly voice?: Voice }
+  {
+    readonly frontDoor: FrontDoor;
+    readonly from?: Where | undefined;
+    readonly voice?: Voice;
+    // WARNING: one per conversation declared on the channel, for as long as it is open.
+    readonly voices?: ReadonlyMap<string, Voice>;
+  }
 >;
 
 class Voiced extends Rpc.ServerClient {
@@ -936,9 +942,6 @@ class Voiced extends Rpc.ServerClient {
 const voiceIn = (declared: Declared, client: { readonly id: number }) =>
   client instanceof Voiced ? client.voice : declared.get(client.id)?.voice;
 
-const heardVoice = Schema.decodeUnknownOption(Schema.fromJsonString(ChatVoice));
-
-// WARNING: a chat channel's voice is its last declaration; a request naming its own is credited to that.
 type Served = Parameters<Rpc.ToHandlerFn<Rpc.Any>>[1];
 
 // WARNING: a chat channel's voice is its last declaration; a request naming its own is credited to that.
@@ -948,13 +951,16 @@ const voicing =
     Rec.map(handlers, (handler) => (payload: never, given: never) => {
       const options: Served = given;
       const named = options.headers[VOICE_HEADER];
+      const channel = declared.get(options.client.id);
       const voice =
-        named === undefined || declared.get(options.client.id)?.frontDoor !== "chat"
+        named === undefined || channel?.frontDoor !== "chat"
           ? Option.none()
-          : heardVoice(named);
+          : Option.flatMap(conversationIn(named), (conversation) =>
+              Option.fromNullishOr(channel.voices?.get(conversation)),
+            );
       const served: Served = Option.isNone(voice)
         ? options
-        : { ...options, client: new Voiced(options.client.id, voiceOf(voice.value)) };
+        : { ...options, client: new Voiced(options.client.id, voice.value) };
       // WARNING: Served differs from each handler's options only in `rpc`, which it passes on unchanged.
       return handler(payload, served as never);
     }) as H;
@@ -3236,7 +3242,12 @@ export const frontDoorHandlers = (
                 machine: { installation, name: machineName() },
               };
             }
-            const voiced = frontDoor === "chat" ? { voice: voiceOf(voice) } : {};
+            const spoken = voiceOf(voice);
+            const voices = new Map(already?.voices);
+            if (spoken.conversation !== undefined) {
+              voices.set(spoken.conversation, spoken);
+            }
+            const voiced = frontDoor === "chat" ? { voice: spoken, voices } : {};
             if (already !== undefined) {
               declared.set(client.id, { ...already, ...voiced });
               return;

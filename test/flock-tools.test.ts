@@ -14,7 +14,7 @@ import { RpcClientDefect, RpcClientError } from "effect/rpc/RpcClientError";
 import { ATTACHMENT_BYTES } from "../src/attachments";
 import type { HelleProject } from "../src/helle";
 import { epochMs } from "../src/time";
-import { ChatVoice, PROTOCOL, VOICE_HEADER } from "../src/board-model";
+import { conversationIn, PROTOCOL, VOICE_HEADER } from "../src/board-model";
 import * as RpcClient from "effect/rpc/RpcClient";
 import type { Declaration, TaskView } from "../src/board-model";
 import type { JsonObject } from "../src/schema";
@@ -2612,22 +2612,19 @@ test("each request a chat sends a Machine names the conversation it came from, s
       const asked: Array<Asked> = [];
       const payments = hearing({
         ...projectFlock(asked),
-        conversation: "flock@mk-pc/i-vm-mk:payments",
-        said: () => "hold the refunds",
+        conversation: "flock@mk-pc/i-vm-mk:betalinger-æøå",
+        said: () => `hold the refunds, æøå 🐑 ${Str.repeat(20_000)("x")}`,
       });
       const flock = hearing(flockOf(asked));
       yield* callFlockTool(payments, "collie_hold", { run: "vm-mk:r-2" });
       yield* callFlockTool(flock, "collie_hold", { run: "vm-mk:r-2" });
       yield* callFileTool(payments, "collie_write", { file_path: "vm-mk:/tmp/a", content: "a" });
 
-      expect(
-        yield* Effect.forEach(heard, (header) =>
-          Schema.decodeEffect(Schema.fromJsonString(ChatVoice))(header),
-        ),
-      ).toEqual([
-        { conversation: "flock@mk-pc/i-vm-mk:payments", said: "hold the refunds" },
-        { conversation: "flock@mk-pc", said: "stop the board bugs one" },
-        { conversation: "flock@mk-pc/i-vm-mk:payments", said: "hold the refunds" },
+      expect(Arr.every(heard, (header) => /^[\w-]{1,1024}$/.test(header))).toBe(true);
+      expect(Arr.map(heard, (header) => Option.getOrUndefined(conversationIn(header)))).toEqual([
+        "flock@mk-pc/i-vm-mk:betalinger-æøå",
+        "flock@mk-pc",
+        "flock@mk-pc/i-vm-mk:betalinger-æøå",
       ]);
     }).pipe(Effect.provide(platformLayer), Effect.orDie),
   ));

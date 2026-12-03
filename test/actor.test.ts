@@ -1,10 +1,11 @@
+import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Schema, flow, Result } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
 import { readAudit } from "../src/audit";
-import { VOICE_HEADER } from "../src/board-model";
+import { VOICE_HEADER, voiceHeader } from "../src/board-model";
 import { cliOrigin } from "../src/commands/shared";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { foundationLayer, runDir } from "../src/engine";
@@ -293,8 +294,12 @@ test("two chats sharing a Machine's channel each have their own operations recor
         const host = yield* connect(world.state);
         const door = yield* frontDoor(socketOf(world.state));
         const flock = { conversation: "flock@mk-pc", said: "what needs me?" };
-        const payments = { conversation: "flock@mk-pc/inst:payments", said: "hold the proof" };
-        const as = (voice: typeof flock) => ({ [VOICE_HEADER]: asJson(voice) });
+        // WARNING: header values must be short ASCII; these words are neither.
+        const payments = {
+          conversation: "flock@mk-pc/inst:betalinger-æøå",
+          said: `hold it, æøå 🐑 ${Str.repeat(20_000)("x")}`,
+        };
+        const as = (voice: typeof flock) => ({ [VOICE_HEADER]: voiceHeader(voice.conversation) });
         yield* door.declare({ frontDoor: "chat", ...payments });
         const { runId } = yield* door
           .start({

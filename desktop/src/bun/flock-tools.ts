@@ -10,7 +10,13 @@ import { Cause, Clock, Effect, Exit, Option, Predicate, Result, Schema, Struct }
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
-import { HostRefused, NEWS_BATCH, PROTOCOL, VOICE_HEADER } from "../../../src/board-model";
+import {
+  HostRefused,
+  NEWS_BATCH,
+  PROTOCOL,
+  VOICE_HEADER,
+  voiceHeader,
+} from "../../../src/board-model";
 import * as RpcClient from "effect/rpc/RpcClient";
 import type {
   Declaration,
@@ -505,9 +511,7 @@ export const declareVoice = (flock: FlockChat, machine: Reached) =>
 export const inVoice =
   (flock: FlockChat) =>
   <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    RpcClient.withHeaders(effect, {
-      [VOICE_HEADER]: stringifyJson(Struct.omit(turnVoice(flock), ["frontDoor"])),
-    });
+    RpcClient.withHeaders(effect, { [VOICE_HEADER]: voiceHeader(flock.conversation) });
 
 export const writable = (machine: ChatMachine) =>
   reach(machine).pipe(
