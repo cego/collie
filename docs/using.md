@@ -1510,6 +1510,13 @@ to another agent at work: only picking one does. An agent whose pane ended stays
 switcher, marked ended, and the tab names it: "The pane of <agent> disconnected". Until it connects,
 input waits and resizes do not reach the previous terminal.
 
+While the record's Machine is out of reach, the record says so with that Machine and the
+time it was last current ("Not current: vm-mk is out of reach; showing what it last said,
+as of 14:05"), and the pane's bar says **Out of reach · last drawn, as of 14:05**. When
+the Machine comes back, a pane its loss ended reattaches to the same agent by itself; a
+frame the lost pane sends late is dropped. Records and evidence on other Machines stay
+usable throughout.
+
 **No pane** means the host found no live core terminal for that agent. Pick another
 live agent, or resume the Run if it needs to start again. Collie opens no old Herdr
 client or controller as a fallback.
