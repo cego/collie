@@ -1,0 +1,24 @@
+name: Desktop Rust cache
+description: Set up Mr Boxington and route Cargo commands through it
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mr-boxington-action@00e19edad7cad5629639829cac4076ef979148eb # v1.7.5
+      with:
+        # Release artifacts build from source without restoring shared compiler outputs.
+        backend: ${{ github.ref_type == 'tag' && 'local' || 'github' }}
+        version: "1.32.0"
+        working-directory: desktop
+        cache-key-suffix: ${{ github.job }}
+    # The bundle and Rune tests launch Cargo from Bun and inherit this PATH.
+    - shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        mbx setup
+        case "$RUNNER_OS" in
+          Linux) shim_dir="${XDG_DATA_HOME:-$HOME/.local/share}/mbx/bin" ;;
+          macOS) shim_dir="$HOME/Library/Application Support/mbx/bin" ;;
+        esac
+        test -x "$shim_dir/cargo"
+        printf '%s\n' "$shim_dir" >> "$GITHUB_PATH"
+        printf '%s\n' 'MBX_TARGET_VIEWS=0' >> "$GITHUB_ENV"

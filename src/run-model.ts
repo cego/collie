@@ -101,6 +101,8 @@ export interface ModelLink {
   readonly disabled: () => void;
 }
 
+export const STRAYS_KEPT = 1024;
+
 export const makeRunModel = Effect.fn("RunModel.make")(function* (
   dir: string,
   installation: string,
@@ -128,11 +130,30 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   };
   const keys = new Map<string, ReturnType<typeof keysOf>>();
   const factual = new Map<string, number>();
+  // WARNING: a Run not held keeps its finishes and revision until STRAYS_KEPT Runs moved after it, so a Live Run leaving moves no History record.
+  const strays = new Map<string, Map<string, number>>();
+  const stray = (run: string) => {
+    const steps = strays.get(run) ?? new Map<string, number>();
+    strays.delete(run);
+    strays.set(run, steps);
+    if (strays.size > STRAYS_KEPT) {
+      const [oldest] = strays.keys();
+      strays.delete(oldest!);
+      if (!holds(oldest!)) {
+        revisions.delete(oldest!);
+        factual.delete(oldest!);
+      }
+    }
+    return steps;
+  };
   let moved = { all: true, names: new Set<string>() };
   const touch = (run: string, facts = false, into: Set<string> = moved.names) => {
     into.add(named.run(run));
     const at = next();
     revisions.set(run, at);
+    if (!holds(run)) {
+      stray(run);
+    }
     if (facts) {
       factual.set(run, at);
     }
@@ -176,6 +197,9 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   };
   const heard = (run: string, at: number, facts: boolean) => {
     moved.names.add(named.run(run));
+    if (!holds(run)) {
+      stray(run);
+    }
     if (at > (revisions.get(run) ?? 0)) {
       revisions.set(run, at);
     }
@@ -595,15 +619,18 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
 
   const finishes = new Map<string, number>();
   // WARNING: a first finish seen moves its Run, since a write lands before its revision is heard; a record showing the Step unfinished is then older than the finish.
+  // WARNING: kept for a Run not held too: a record can show a finish before either model holds its Run, and a finish first seen later would make that record stale.
   const finishedAt = (run: string, step: string, seq?: number) => {
     const key = `${run}\0${step}`;
-    const was = finishes.get(key);
+    const was = finishes.get(key) ?? strays.get(run)?.get(step);
     if (was !== undefined) {
       return was;
     }
     const at = seq ?? touch(run);
     if (holds(run)) {
       finishes.set(key, at);
+    } else {
+      stray(run).set(step, at);
     }
     return at;
   };
@@ -622,7 +649,8 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       : undefined;
     return held;
   };
-  const unfinished = (run: string, step: string) => finishes.delete(`${run}\0${step}`);
+  const unfinished = (run: string, step: string) =>
+    finishes.delete(`${run}\0${step}`) || (strays.get(run)?.delete(step) ?? false);
 
   return {
     epoch,
