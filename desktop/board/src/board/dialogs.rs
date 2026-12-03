@@ -592,7 +592,13 @@ fn scrolled(body: El) -> El {
 
 /// One question as a questionnaire: its options or its words, Submit, the status, and
 /// the steering entry.
-fn form(app: &App, k: &Kit, installation: &str, machine: &str, question: &Question) -> El {
+pub(crate) fn form(
+    app: &App,
+    k: &Kit,
+    installation: &str,
+    machine: &str,
+    question: &Question,
+) -> El {
     let asked = app.questionnaire_of(installation, question);
     let view = asked.view();
     let step = {

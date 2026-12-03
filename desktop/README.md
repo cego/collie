@@ -346,7 +346,13 @@ Other areas call `collie_desktop_protocol::log::event(area, what, reason, ids)`.
 ### An open Run's record
 
 Pressing a card, or `App::go_to_pane`, opens the Run's record and streams `runDetail` until Back;
-a later record that leaves a part out keeps the last one, as Desktop's does. Large items (a
+a later record that leaves a part out keeps the last one, as Desktop's does. A card opens it
+through its Task (`Record::task`), which adds the **Overview** tab first
+(`board/src/record/overview.rs`): the Task's spec and Activity read once from `taskContext`,
+its open decisions held in a `Sitting` and answered with the board's own questionnaire form,
+its agents, its Runs and the header's Run selector and breadcrumb. A queued Task's record has
+no Run and reads no `runDetail`. Another Run opened inside the Task pushes the record left on
+`Records::trail`, which Back pops before it leaves for the board. Large items (a
 plan file, a report, a shot, each file's patch) are read from `runFile`, paged as Desktop's view
 does. `board/src/flow/` ports `flow-actions.ts` and `flow-inspector.ts`: the next move, lane and
 step actions, notes, questions and proposals are sent through `act` under a request id, and a

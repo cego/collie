@@ -2634,8 +2634,7 @@ fn a_queued_task_opens_its_instruction_and_takes_a_workflow_and_checkout_for_its
         )],
     );
     settle(&harness, &mut runtime);
-    // The card's name opens its own view: there is no Run record for it to open.
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     settle(&harness, &mut runtime);
     redraw(&mut runtime);
     let instruction = node(&runtime, "queued-instruction").expect("the instruction it was given");
@@ -2660,6 +2659,14 @@ fn a_queued_task_opens_its_instruction_and_takes_a_workflow_and_checkout_for_its
         node(&runtime, "queued-start").is_none(),
         "the dialog is done"
     );
+}
+
+/// Opens a queued Task's start dialog from its Overview, off any record open before.
+fn start_queued(runtime: &mut Runtime<App>, card: &str) {
+    runtime.state.back();
+    redraw(runtime);
+    press(runtime, &format!("{card}-name"));
+    press(runtime, "overview-start-run");
 }
 
 fn startables(workflows: Vec<(&str, &str, Vec<&str>)>) -> Value {
@@ -2707,7 +2714,7 @@ fn a_queued_task_starts_its_first_run_on_the_inputs_its_workflow_asks_for() {
     };
     let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), vec![queued()])]);
     settle(&harness, &mut runtime);
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     settle(&harness, &mut runtime);
     press(&mut runtime, "queued-workflow-plan");
     redraw(&mut runtime);
@@ -2728,7 +2735,7 @@ fn a_queued_task_starts_its_first_run_on_the_inputs_its_workflow_asks_for() {
         json!({"workspace": "projects-root", "goal": said})
     );
 
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     settle(&harness, &mut runtime);
     press(&mut runtime, "queued-workflow-implement");
     redraw(&mut runtime);
@@ -2773,7 +2780,7 @@ fn a_workflow_list_read_for_one_queued_task_never_fills_another() {
         ],
     );
     settle(&harness, &mut runtime);
-    press(&mut runtime, "card-t-pc-name");
+    start_queued(&mut runtime, "card-t-pc");
     redraw(&mut runtime);
     assert!(
         node(&runtime, "queued-reading").is_some(),
@@ -2781,7 +2788,7 @@ fn a_workflow_list_read_for_one_queued_task_never_fills_another() {
     );
     runtime.state.board.dialog = None;
     redraw(&mut runtime);
-    press(&mut runtime, "card-t-vm-name");
+    start_queued(&mut runtime, "card-t-vm");
     redraw(&mut runtime);
     assert!(harness.fake.answer(
         "workflows",
@@ -2830,7 +2837,7 @@ fn changing_a_queued_tasks_checkout_unarms_the_workflow_and_inputs_chosen_for_th
         )],
     );
     settle(&harness, &mut runtime);
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     settle(&harness, &mut runtime);
     press(&mut runtime, "queued-workflow-plan");
     redraw(&mut runtime);
@@ -2890,7 +2897,7 @@ fn a_queued_task_lists_the_workflows_its_checkout_has_not_the_machines_own() {
         )],
     );
     settle(&harness, &mut runtime);
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     settle(&harness, &mut runtime);
     let asked = harness.fake.asked_of("workflows");
     assert_eq!(
@@ -2937,7 +2944,7 @@ fn a_workflow_list_read_before_a_queued_task_was_reopened_never_fills_the_new_on
         )],
     );
     settle(&harness, &mut runtime);
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     redraw(&mut runtime);
     assert!(
         node(&runtime, "queued-reading").is_some(),
@@ -2945,7 +2952,7 @@ fn a_workflow_list_read_before_a_queued_task_was_reopened_never_fills_the_new_on
     );
     runtime.state.board.dialog = None;
     redraw(&mut runtime);
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     redraw(&mut runtime);
     assert!(
         harness
@@ -3014,7 +3021,7 @@ fn a_queued_task_form_keeps_start_inside_a_narrow_window_however_many_workflows_
     );
     runtime.frame(0.0);
     runtime.frame(0.016);
-    press(&mut runtime, "card-t-queued-name");
+    start_queued(&mut runtime, "card-t-queued");
     settle(&harness, &mut runtime);
     press(&mut runtime, "queued-workflow-w-0");
     settle(&harness, &mut runtime);
