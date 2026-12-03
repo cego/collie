@@ -1708,7 +1708,17 @@ const hostBoard = (dir: string) =>
     const cards: KeptCards | undefined =
       model === undefined
         ? undefined
-        : { revision: model.inputsAt, content: model.content, kept: new Map() };
+        : {
+            revision: model.inputsAt,
+            content: model.content,
+            kept: new Map(),
+            runs: {
+              run: model.factsOf,
+              children: (id) => model.indexes().byParent.get(id) ?? [],
+              requested: (id) => model.indexes().byRequester.get(id) ?? [],
+              tasked: (task) => model.indexes().byTask.get(task) ?? [],
+            },
+          };
     // WARNING: the previous host's cards stand until the first pass, unconfirmed until it finds their sources unmoved.
     const rows = cards === undefined ? [] : yield* CardRows.use((rows) => rows.all);
     const seeded = new Map<string, TaskView>();

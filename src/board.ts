@@ -1078,7 +1078,7 @@ const ledgerOf = Effect.fn("Board.ledgerOf")(function* (
   cardOf: ReadonlyMap<string, string>,
   machine: string,
   paired: ReadonlySet<string>,
-  runs: ReadonlyMap<string, RunFacts>,
+  runs: RunsById,
 ) {
   const lines = yield* readDispositions(run.dir).pipe(Effect.orElseSucceed(() => []));
   const carried = yield* mrIdOf(run);
@@ -1213,9 +1213,22 @@ export interface KeptCards {
   checking?: string;
   readonly kept: Map<string, KeptCard>;
   offers?: Map<string, { readonly key: string; readonly offers: ReadonlyArray<OfferView> }>;
-  members?: ReadonlyMap<string, ReadonlyArray<string>>;
-  cardOfRun?: ReadonlyMap<string, string>;
+  members?: Map<string, ReadonlyArray<string>>;
+  cardOfRun?: Map<string, string>;
+  byName?: Map<string, Set<string>>;
+  namesOf?: Map<string, ReadonlyArray<string>>;
+  // WARNING: given, a build routes the names that moved to their cards and reads only those cards' Runs.
+  readonly runs?: RunLookup;
 }
+
+export interface RunLookup {
+  readonly run: (id: string) => RunFacts | undefined;
+  readonly children: (id: string) => Iterable<string>;
+  readonly requested: (id: string) => Iterable<string>;
+  readonly tasked: (task: string) => Iterable<string>;
+}
+
+type RunsById = Pick<ReadonlyMap<string, RunFacts>, "get" | "has">;
 
 export const earliestDue = (cards: KeptCards) => {
   let earliest = Infinity;
@@ -1254,7 +1267,13 @@ const unmovedBy = (
   const cards = opts.cards;
   const moved = opts.only === undefined ? opts.moved : undefined;
   if (cards === undefined || moved === undefined) {
-    return (_card: KeptCard, _runs: ReadonlyArray<RunFacts>) => false;
+    const everything: MovedNow = {
+      everything: true,
+      names: new Set(),
+      roots: [],
+      unmoved: () => false,
+    };
+    return everything;
   }
   const names = new Set(moved.names);
   const flagged = new Map<string, string>();
@@ -1290,63 +1309,147 @@ const unmovedBy = (
   }
   cards.flagged = flagged;
   cards.steady = now.steady;
-  return (card: KeptCard, runs: ReadonlyArray<RunFacts>) =>
-    !everything &&
-    card.unconfirmed !== true &&
-    card.reads !== undefined &&
-    !Arr.some(card.reads, (name) => names.has(name)) &&
-    !Arr.some(
-      runs,
-      (run) =>
-        names.has(named.run(run.id)) ||
-        names.has(named.cwd(run.cwd)) ||
-        names.has(named.branch(branchKey(run.cwd, run.branch))) ||
-        Arr.some(roots, (root) => within(run.cwd, root)),
-    );
+  const returned: MovedNow = {
+    everything,
+    names,
+    roots,
+    unmoved: (card, runs) =>
+      !everything &&
+      card.unconfirmed !== true &&
+      card.reads !== undefined &&
+      !Arr.some(card.reads, (name) => names.has(name)) &&
+      !Arr.some(
+        runs,
+        (run) =>
+          Arr.some(namesOfRun(run), (name) => names.has(name)) ||
+          Arr.some(roots, (root) => within(run.cwd, root)),
+      ),
+  };
+  return returned;
 };
 
-const standingCards = (
-  opts: BoardOptions,
-  all: ReadonlyArray<RunFacts>,
-  runsById: ReadonlyMap<string, RunFacts>,
-  stands: (id: string, everyRun: ReadonlyArray<RunFacts>) => boolean,
+interface MovedNow {
+  readonly everything: boolean;
+  readonly names: ReadonlySet<string>;
+  readonly roots: ReadonlyArray<string>;
+  readonly unmoved: (card: KeptCard, runs: ReadonlyArray<RunFacts>) => boolean;
+}
+
+const namesOfRun = (run: RunFacts) => [
+  named.run(run.id),
+  named.cwd(run.cwd),
+  named.branch(branchKey(run.cwd, run.branch)),
+];
+
+const routeCards = (
+  cards: KeptCards | undefined,
+  moved: MovedNow,
+  stands: (id: string, card: KeptCard) => boolean,
 ) => {
-  const standing = new Set<string>();
-  const cards = opts.only === undefined ? opts.cards : undefined;
-  if (cards?.members === undefined || cards.cardOfRun === undefined || opts.moved === undefined) {
-    return standing;
+  if (
+    cards?.runs === undefined ||
+    cards.members === undefined ||
+    cards.cardOfRun === undefined ||
+    cards.byName === undefined ||
+    moved.everything
+  ) {
+    return undefined;
   }
-  const cardOfRun = cards.cardOfRun;
   const touched = new Set<string>();
-  const regrouped = (run: RunFacts) => {
-    touched.add(run.task ?? run.id);
-    touched.add(cardOfRun.get(run.parent ?? "") ?? "");
-  };
-  for (const name of opts.moved.names) {
+  for (const [id, card] of cards.kept) {
+    if (card.unconfirmed === true) {
+      return undefined;
+    }
+    if (!stands(id, card)) {
+      touched.add(id);
+    }
+  }
+  for (const name of moved.names) {
+    for (const id of cards.byName.get(name) ?? []) {
+      touched.add(id);
+    }
+    if (Str.startsWith("task:")(name)) {
+      touched.add(Str.slice("task:".length)(name));
+    }
     if (Str.startsWith("run:")(name)) {
-      const id = Str.slice("run:".length)(name);
-      touched.add(cardOfRun.get(id) ?? "");
-      const run = runsById.get(id);
+      const run = cards.runs.run(Str.slice("run:".length)(name));
       if (run !== undefined) {
-        regrouped(run);
+        touched.add(run.task ?? run.id);
+        touched.add(cards.cardOfRun.get(run.parent ?? "") ?? "");
       }
     }
   }
-  for (const run of all) {
-    if (!cardOfRun.has(run.id)) {
-      regrouped(run);
+  if (moved.roots.length > 0) {
+    for (const [name, ids] of cards.byName) {
+      const cwd = Str.slice("cwd:".length)(name);
+      if (Str.startsWith("cwd:")(name) && Arr.some(moved.roots, (root) => within(cwd, root))) {
+        for (const id of ids) {
+          touched.add(id);
+        }
+      }
     }
   }
-  for (const [id, members] of cards.members) {
-    const everyRun = Arr.flatMap(members, (run) => {
-      const found = runsById.get(run);
-      return found === undefined ? [] : [found];
-    });
-    if (!touched.has(id) && everyRun.length === members.length && stands(id, everyRun)) {
-      standing.add(id);
+  touched.delete("");
+  return touched;
+};
+
+const runsOfCards = (
+  cards: KeptCards,
+  lookup: RunLookup,
+  touched: ReadonlySet<string>,
+  names: ReadonlySet<string>,
+) => {
+  const ids = new Set<string>();
+  for (const id of touched) {
+    for (const run of [...(cards.members?.get(id) ?? []), ...lookup.tasked(id)]) {
+      ids.add(run);
     }
   }
-  return standing;
+  for (const name of names) {
+    if (Str.startsWith("run:")(name)) {
+      ids.add(Str.slice("run:".length)(name));
+    }
+  }
+  return Arr.flatMap([...ids], (id) => {
+    const run = lookup.run(id);
+    return run === undefined ? [] : [run];
+  });
+};
+
+const withRelations = (runs: ReadonlyArray<RunFacts>, lookup: RunLookup) => {
+  const ids = new Set(Arr.map(runs, (run) => run.id));
+  const related = [...runs];
+  for (const run of runs) {
+    for (const id of [...lookup.children(run.id), ...lookup.requested(run.id)]) {
+      const found = ids.has(id) ? undefined : lookup.run(id);
+      if (found !== undefined) {
+        ids.add(id);
+        related.push(found);
+      }
+    }
+  }
+  return related;
+};
+
+const indexCard = (cards: KeptCards, id: string, names: ReadonlyArray<string>) => {
+  const byName = (cards.byName ??= new Map());
+  const namesOf = (cards.namesOf ??= new Map());
+  for (const name of namesOf.get(id) ?? []) {
+    byName.get(name)?.delete(id);
+  }
+  if (names.length === 0) {
+    namesOf.delete(id);
+    return;
+  }
+  namesOf.set(id, names);
+  for (const name of names) {
+    const ids = byName.get(name);
+    if (ids === undefined) {
+      byName.set(name, new Set([id]));
+    } else {
+      ids.add(id);
+    }
+  }
 };
 
 const cardKey = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
@@ -1355,7 +1458,7 @@ const digestOf = flow(cardKey, (key) => Bun.hash(key).toString(36));
 // WARNING: Herd-wide on purpose: one board per Herd, and a workspace is a filter over it.
 export const buildBoard = Effect.fn("Board.build")(
   function* (opts: BoardOptions) {
-    const runs = newestFirst(opts.runs ?? (yield* listRuns(opts.env, { _tag: "live" })));
+    const runs = opts.runs ?? (yield* listRuns(opts.env, { _tag: "live" }));
     const records = yield* RunRecords;
     return yield* drawBoard({ ...opts, runs }, records).pipe(withSyncedBranches);
   },
@@ -1395,7 +1498,14 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const now = opts.now ?? wall;
   const quietMs = opts.quietMs ?? DEFAULT_QUIET_MS;
   const machine = opts.env.machine ?? machineName();
-  const all = newestFirst(opts.runs ?? (yield* listRuns(opts.env, { _tag: "live" })));
+  const listing = opts.runs ?? (yield* listRuns(opts.env, { _tag: "live" }));
+  const lookup = opts.only === undefined ? opts.cards?.runs : undefined;
+  const listed =
+    lookup === undefined ? new Map(Arr.map(listing, (run) => [run.id, run])) : undefined;
+  const runsById: RunsById = listed ?? {
+    get: (id) => lookup!.run(id),
+    has: (id) => lookup!.run(id) !== undefined,
+  };
   const tasks = new Map(Arr.map(opts.tasks ?? (yield* listTasks), (task) => [task.id, task]));
   const archive = yield* CardRows.use((rows) => rows.archive);
   const archived = (id: string) =>
@@ -1413,24 +1523,25 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const watching = opts.watching === undefined ? new Set<string>() : yield* opts.watching;
   const since = yield* seenSince(stateDir);
   const live = new Map(Arr.map(opts.alive ?? [], (agent) => [agent.name, agent]));
-  const settledIds = new Set(Arr.flatMap(all, (run) => (ended(run) ? [run.id] : [])));
+  const settled = (id: string) => {
+    const run = runsById.get(id);
+    return run !== undefined && ended(run);
+  };
   const records = Arr.filter(
     yield* runningChecks,
     (record) =>
-      opts.collecting === undefined ||
-      !settledIds.has(record.run) ||
-      opts.collecting.has(record.id),
+      opts.collecting === undefined || !settled(record.run) || opts.collecting.has(record.id),
   );
   const markers = yield* markersOf(
     records,
     (run, marker) =>
       opts.collecting === undefined ||
-      !settledIds.has(run) ||
+      !settled(run) ||
       marker.pass === "ci" ||
       Arr.some(records, (record) => record.run === run && marksCheck(marker, record)),
   );
   const checked = new Set(Arr.map(records, (record) => record.run));
-  const unmoved = unmovedBy(opts, {
+  const moved = unmovedBy(opts, {
     markers,
     checked,
     watching,
@@ -1444,30 +1555,30 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         Effect.orElseSucceed(() => []),
       ));
 
-  const runsById = new Map(Arr.map(all, (run) => [run.id, run]));
-  const standing = standingCards(opts, all, runsById, (id, everyRun) => {
-    const card = opts.cards!.kept.get(id);
-    return (
-      card !== undefined &&
+  const keptCards = opts.only === undefined ? opts.cards : undefined;
+  const touched = routeCards(
+    keptCards,
+    moved,
+    (id, card) =>
       !archived(id) &&
       now < card.due &&
       (archive.get(id)?.revived ?? 0) === card.revived &&
-      unmoved(card, everyRun)
-    );
-  });
-  const rest =
-    standing.size === 0
-      ? all
-      : Arr.filter(all, (run) => !standing.has(opts.cards!.cardOfRun?.get(run.id) ?? ""));
-  const present = new Map(Arr.map(rest, (run) => [run.id, run.task]));
+      card.reads !== undefined,
+  );
+  const standing = (id: string) =>
+    touched !== undefined && !touched.has(id) && keptCards!.kept.has(id);
+  const all = newestFirst(
+    touched === undefined ? listing : runsOfCards(keptCards!, lookup!, touched, moved.names),
+  );
+  const present = new Map(Arr.map(all, (run) => [run.id, run.task]));
   const repoRunsOf = new Map<string, Array<RunFacts>>();
-  for (const run of rest) {
+  for (const run of all) {
     if (run.repo !== null && run.parent !== null && present.get(run.parent) === run.task) {
       repoRunsOf.set(run.parent, [...(repoRunsOf.get(run.parent) ?? []), run]);
     }
   }
   const groups = new Map<string, Array<RunFacts>>();
-  for (const run of rest) {
+  for (const run of all) {
     if (run.parent !== null && repoRunsOf.get(run.parent)?.includes(run)) {
       continue;
     }
@@ -1498,7 +1609,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         Arr.every(everyRun, (run, at) => members[at] === run.id) &&
         now < card.due &&
         (archive.get(id)?.revived ?? 0) === card.revived &&
-        unmoved(card, everyRun)
+        moved.unmoved(card, everyRun)
         ? [id]
         : [];
     }),
@@ -1506,7 +1617,10 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   const deriving = Arr.filter(unarchived, ({ id }) => !stands.has(id));
   const derivingRuns = Arr.flatMap(deriving, ({ everyRun }) => Arr.map(everyRun, (run) => run.id));
 
-  const flowInputs = yield* flowInputsFor(opts.env, all);
+  const flowInputs = yield* flowInputsFor(
+    opts.env,
+    touched === undefined ? all : withRelations(all, lookup!),
+  );
   const synced = yield* SyncedBranches;
   const leaders = Arr.map(deriving, ({ leader }) => leader);
   const launches = yield* launchesAhead(
@@ -1844,7 +1958,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           Arr.some(working, (run) => run.id === agent.run);
         const at = Math.max(...Arr.map(working, (run) => touched.get(run.id) ?? 0));
         const checkOf = markers.has(leader.id) ? leader : (checking[0] ?? leader);
-        const check = yield* runningCheck(checkOf, all, markers, now);
+        const check = yield* runningCheck(checkOf, listing, markers, now);
         const heldMessages =
           check === null
             ? 0
@@ -2035,7 +2149,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                     one.id,
                     one.mr,
                     one.owner,
-                    yield* runningCheck(one.owner, all, markers, now),
+                    yield* runningCheck(one.owner, listing, markers, now),
                     one.settlement.by === null && (one.state === null || one.state === "open"),
                   )),
                 };
@@ -2162,7 +2276,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         for (const run of runs) {
           checksOf.set(
             run.id,
-            run === checkOf ? check : yield* runningCheck(run, all, markers, now),
+            run === checkOf ? check : yield* runningCheck(run, listing, markers, now),
           );
         }
         const flow = yield* taskFlowFor(
@@ -2435,45 +2549,83 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
     Effect.provideService(Deliveries, deliveries),
     Effect.provideService(RunRecords, readAhead(whole, derivingRuns)),
   );
-  if (opts.only === undefined && opts.cards !== undefined) {
-    for (const id of opts.cards.kept.keys()) {
-      if ((!groups.has(id) && !standing.has(id)) || archived(id)) {
-        opts.cards.kept.delete(id);
+  if (keptCards !== undefined) {
+    const members: Map<string, ReadonlyArray<string>> = touched === undefined
+      ? new Map()
+      : keptCards.members!;
+    const cardOfRun: Map<string, string> = touched === undefined ? new Map() : keptCards.cardOfRun!;
+    const redrawn = new Set([...(touched ?? keptCards.kept.keys()), ...groups.keys()]);
+    for (const id of redrawn) {
+      if (!groups.has(id) || archived(id)) {
+        keptCards.kept.delete(id);
       }
+      for (const run of members.get(id) ?? []) {
+        if (cardOfRun.get(run) === id) {
+          cardOfRun.delete(run);
+        }
+      }
+      members.delete(id);
     }
-    const members = new Map(
-      Arr.flatMap([...standing], (id) => [[id, opts.cards!.members!.get(id)!] as const]),
-    );
     for (const { id, everyRun } of unarchived) {
       members.set(
         id,
         Arr.map(everyRun, (run) => run.id),
       );
+      for (const run of everyRun) {
+        cardOfRun.set(run.id, id);
+      }
     }
-    opts.cards.members = members;
-    opts.cards.cardOfRun = new Map(
-      Arr.flatMap([...members], ([id, runs]) => Arr.map(runs, (run) => [run, id] as const)),
-    );
-    for (const id of opts.cards.offers?.keys() ?? []) {
+    keptCards.members = members;
+    keptCards.cardOfRun = cardOfRun;
+    if (touched === undefined) {
+      keptCards.byName = new Map();
+      keptCards.namesOf = new Map();
+    }
+    for (const id of touched === undefined ? members.keys() : redrawn) {
+      const card = keptCards.kept.get(id);
+      indexCard(
+        keptCards,
+        id,
+        card === undefined
+          ? []
+          : [
+              ...(card.reads ?? []),
+              ...Arr.flatMap(members.get(id) ?? [], (run) => {
+                const found = runsById.get(run);
+                return found === undefined ? [] : namesOfRun(found);
+              }),
+            ],
+      );
+    }
+    const gone =
+      touched === undefined
+        ? (keptCards.offers?.keys() ?? [])
+        : Arr.flatMap([...moved.names], (name) =>
+            Str.startsWith("run:")(name) ? [Str.slice("run:".length)(name)] : [],
+          );
+    for (const id of gone) {
       if (!runsById.has(id)) {
-        opts.cards.offers!.delete(id);
+        keptCards.offers?.delete(id);
       }
     }
   }
+  const standingViews =
+    touched === undefined
+      ? []
+      : Arr.flatMap([...keptCards!.kept], ([id, card]) =>
+          touched.has(id) || groups.has(id) || card.view === null ? [] : [card.view],
+        );
   return sortBoard([
     ...(opts.only === undefined
       ? Arr.map(
           Arr.filter(
             [...tasks.values()],
-            (task) => isQueued(task) && !groups.has(task.id) && !standing.has(task.id),
+            (task) => isQueued(task) && !groups.has(task.id) && !standing(task.id),
           ),
           (task) => queuedView(task, now),
         )
       : []),
-    ...Arr.filter(
-      [...views, ...Arr.map([...standing], (id) => opts.cards!.kept.get(id)?.view ?? null)],
-      (view) => view !== null,
-    ),
+    ...Arr.filter([...views, ...standingViews], (view) => view !== null),
   ]);
 });
 

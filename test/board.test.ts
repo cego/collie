@@ -4604,6 +4604,52 @@ test("a running check's card counts again when another Run starts a check, thoug
     }),
   ));
 
+test("one Task's write neither reads the listing nor looks up another Task's Runs", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const runs = [
+        yield* madeRun(dir, { id: "r-moved", task: "t-moved" }),
+        yield* madeRun(dir, { id: "r-still", task: "t-still" }),
+        yield* madeRun(dir, { id: "r-also", task: "t-also" }),
+      ];
+      const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
+      const asked = new Set<string>();
+      const cards: KeptCards = {
+        revision: () => 1,
+        kept: new Map(),
+        runs: {
+          run: (id) => {
+            asked.add(id);
+            return byId.get(id);
+          },
+          children: () => [],
+          requested: () => [],
+          tasked: (task) => Arr.flatMap(runs, (run) => (run.task === task ? [run.id] : [])),
+        },
+      };
+      yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
+      asked.clear();
+      let read = 0;
+      const listing = new Proxy(runs, {
+        get: (target, key) => {
+          if (Number.isInteger(Number(String(key)))) {
+            read++;
+          }
+          // WARNING: a Proxy is asked for any key, and this one hands each on as the array has it.
+          return target[key as keyof typeof target];
+        },
+      });
+      const views = yield* board(env, listing, {
+        cards,
+        moved: { all: false, names: new Set(["run:r-moved"]) },
+      });
+      expect(read).toBe(0);
+      expect([...asked].sort()).toEqual(["r-moved"]);
+      expect(Arr.map(views, (view) => view.id).sort()).toEqual(["t-also", "t-moved", "t-still"]);
+    }),
+  ));
+
 test("a Verification recorded before passes were still reads, as a plain check", () =>
   runEffect(
     Effect.gen(function* () {

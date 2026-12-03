@@ -612,6 +612,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     plansOf,
     planned,
     indexes: () => indexes,
+    factsOf: (run: string) => last.get(run),
     changed: Stream.fromPubSub(changes),
   };
 });

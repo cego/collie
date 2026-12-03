@@ -2163,9 +2163,10 @@ its time.
   one: the Runs and Tasks the model's writers name, a merge request the forge syncer wrote, a
   branch the git syncer read, a checkout's Connection reading and a module directory's
   revision (`FactWrites` in `src/store-writes.ts`), and the check markers and watches it
-  reads itself. The moved names are routed to the cards that hold them before any Runs are
-  grouped, so a card none of whose names moved stands as kept, neither regrouped nor its inputs
-  read. Its Runs starting or ending a check names every Run with a running check, whose cards
+  reads itself. The moved names are routed through an index of the names each card reads to
+  the cards that hold them, and only those cards' Runs are looked up by id in the Run model and
+  grouped: the listing is not read, and a card none of whose names moved, or whose time to change
+  has not come, stands as kept, neither regrouped nor its inputs read. Its Runs starting or ending a check names every Run with a running check, whose cards
   count the others; a module revision moves only the cards whose Runs work under that project, and a
   user or shipped one moves every card. Clearing one engine address moves only that Run. A
   build derives a card that does not stand, counted as a derivation whether or not its key
