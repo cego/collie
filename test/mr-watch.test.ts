@@ -164,8 +164,12 @@ test("a Run waits on its merge request with no agent, and resumes once on a new 
               forcePush: false,
             },
           });
-          expect(reads(forge, "7")).toBeGreaterThan(0);
-          expect(reads(forge, "7")).toBe(reads(forge, "8"));
+          // WARNING: a round reads and judges !7 first, so the Run can complete before that round reads !8.
+          const [seven] = yield* until(
+            () => Effect.sync(() => [reads(forge, "7"), reads(forge, "8")] as const),
+            ([seven, eight]) => seven === eight,
+          );
+          expect(seven).toBeGreaterThan(0);
           expect(yield* agentStarts).toEqual([]);
           expect(
             yield* until(
