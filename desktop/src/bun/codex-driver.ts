@@ -905,6 +905,7 @@ export const codexDriver: (
         return Arr.join(
           Arr.filter(
             [
+              context.focus() ?? "",
               placement === undefined ? "" : placementContext(placement),
               standingDirectionContext(context.flock.standingDirection()) ?? "",
               noticed === undefined ? "" : noticedContext(noticed),

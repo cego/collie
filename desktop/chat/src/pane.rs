@@ -59,7 +59,7 @@ fn log<S: Host>(chat: &Chat, k: &Kit) -> El {
     let scroller = col()
         .key("chat-log")
         .role("log")
-        .label("Flock chat")
+        .label(title(chat))
         .gap(18.0)
         .px(16.0)
         .pt(12.0)
@@ -120,6 +120,15 @@ fn log<S: Host>(chat: &Chat, k: &Kit) -> El {
         .children(jump)
 }
 
+/// The chat's name: the Flock's, or its Project's.
+pub fn title(chat: &Chat) -> String {
+    match (&chat.scope, &chat.scope_name) {
+        (None, _) => "Flock chat".into(),
+        (Some(_), Some(name)) => format!("{name} chat"),
+        (Some(scope), None) => format!("{} chat", scope.id),
+    }
+}
+
 fn header<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
     let busy = chat.transcript.running || chat.desktop_speaking;
     let proactive = chat.proactive.unwrap_or(true);
@@ -175,7 +184,7 @@ fn header<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
         .pl(16.0)
         .pr(8.0)
         .child(
-            text("Flock chat")
+            text(title(chat))
                 .role("heading")
                 .level(2)
                 .font(k.ty.ui_medium)
@@ -184,8 +193,13 @@ fn header<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
         .children(busy.then(|| Spinner::new().size(12.0).build(k).ml(8.0)))
         .child(el().grow(1.0));
     // The conversation's own controls are in its window while it is popped out.
-    let here = (!elsewhere(chat)).then(|| [fresh, bell, earlier_menu::<S>(chat, k, layer)]);
-    head.children(here.into_iter().flatten()).children(pops)
+    let here = (!elsewhere(chat)).then(|| {
+        // Desktop speaks first only in the Flock's own chat.
+        let bell = chat.scope.is_none().then_some(bell);
+        [Some(fresh), bell, Some(earlier_menu::<S>(chat, k, layer))]
+    });
+    head.children(here.into_iter().flatten().flatten())
+        .children(pops)
 }
 
 /// What the pane beside the board shows while the chat is in its own window.

@@ -19,7 +19,7 @@ import type { Declaration, TaskView } from "../src/board-model";
 import type { JsonObject } from "../src/schema";
 import { callFileTool } from "../desktop/src/bun/file-tools";
 import type { ToolContent } from "../desktop/src/bun/file-tools";
-import { callFlockTool } from "../desktop/src/bun/flock-tools";
+import { callFlockTool, projectFocus } from "../desktop/src/bun/flock-tools";
 import type { ChatDoor, ChatMachine, Reached } from "../desktop/src/bun/flock-tools";
 import type { ChatBoard, DesktopSettings } from "../desktop/src/shared/flock";
 import {
@@ -2529,5 +2529,57 @@ test("collie_helle says what Helle answered when it refuses, and how to give Des
       expect(missing.said).toContain("/helle token");
       expect(missing.calls).toEqual([]);
       expect((yield* askHelle("token-abc", { claim: "nope" })).said).toContain("answered 404");
+    }),
+  ));
+
+const PAYMENTS = { installation: "i-vm-mk", id: "payments" };
+
+const projectFlock = (asked: Array<Asked>) => ({
+  ...flockOf(asked),
+  scope: PAYMENTS,
+  projectName: () => "Payments",
+  machines: () => [
+    machine("mk-pc", [task({ id: "t-a", run: "r-1", runs: ["r-1"] })], asked),
+    {
+      ...machine(
+        "vm-mk",
+        [
+          task({ id: "t-b", run: "r-2", runs: ["r-2"], name: "Fix refunds", projectId: PAYMENTS }),
+          task({ id: "t-c", run: "r-3", runs: ["r-3"], name: "Tune CI" }),
+        ],
+        asked,
+      ),
+      installation: "i-vm-mk",
+    },
+  ],
+});
+
+test("a Project's chat lists its Project's Tasks first and the rest of the Flock after, and acts anywhere", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = projectFlock(asked);
+      const herd = yield* callFlockTool(flock, "collie_herd", {}).pipe(
+        Effect.provide(platformLayer),
+      );
+      const [here = "", elsewhere = ""] = Str.split(herd, "# Elsewhere in the Flock");
+      expect(here).toContain("# This Project's Tasks");
+      expect(here).toContain("run vm-mk:r-2: Fix refunds");
+      expect(here).not.toContain("r-3");
+      expect(elsewhere).toContain("run vm-mk:r-3: Tune CI");
+      expect(elsewhere).toContain("run mk-pc:r-1");
+
+      expect(
+        yield* callFlockTool(flock, "collie_do", { actions: [{ kind: "stop", run: "r-3" }] }).pipe(
+          Effect.provide(platformLayer),
+        ),
+      ).toBe("stop: applied");
+
+      const focus = (yield* projectFocus(flock)) ?? "";
+      expect(focus).toContain('Project "Payments" (id payments, kept on vm-mk)');
+      expect(focus).toContain('create_task with project "payments" on vm-mk, in any repository');
+      expect(focus).toContain("vm-mk:r-2");
+      expect(focus).not.toContain("r-3");
+      expect(yield* projectFocus(flockOf([]))).toBeUndefined();
     }),
   ));

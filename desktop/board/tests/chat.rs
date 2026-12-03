@@ -261,13 +261,13 @@ fn an_empty_conversation_says_what_the_chat_is_for() {
 #[test]
 fn the_conversation_is_read_again_when_it_changes_once_no_reply_streams() {
     let mut window = Window::reading(conversation());
-    window.push("conversationChanges", json!("changed"));
+    window.push("conversationChanges", json!(""));
     assert_eq!(window.asked("transcript").len(), 2);
     window.answer("transcript", json!([]));
 
     window.type_in("hello");
     window.tap("send");
-    window.push("conversationChanges", json!("changed"));
+    window.push("conversationChanges", json!(""));
     assert_eq!(
         window.asked("transcript").len(),
         2,
@@ -1309,7 +1309,7 @@ fn p2_a_conversation_changed_under_a_stopped_reply_is_read_again() {
     let mut window = Window::reading(conversation());
     window.type_in("hello");
     window.tap("send");
-    window.push("conversationChanges", json!("changed"));
+    window.push("conversationChanges", json!(""));
     assert_eq!(
         window.asked("transcript").len(),
         1,
@@ -1455,4 +1455,41 @@ fn ctrl_backspace_and_ctrl_delete_in_the_composer_take_one_word() {
     window.key(Key::Delete, ctrl());
     // Off macOS a word forward runs past its spaces, as Chromium's Ctrl+Delete does.
     assert_eq!(window.rt.state.chat.composer.text, "two ");
+}
+
+#[test]
+fn a_projects_chat_opens_with_its_board_and_the_flocks_comes_back_as_it_was_left() {
+    let payments = || collie_desktop_board::board::model::Scope {
+        installation: "inst-pc".into(),
+        id: "project-payments".into(),
+    };
+    let mut window = Window::reading(conversation());
+    window.type_in("half a thought");
+    window
+        .rt
+        .update(move |board, tx| board.open_scope(Some(payments()), tx));
+    window.frame();
+    let read = window.asked("transcript");
+    assert_eq!(read.len(), 2, "{read:?}");
+    assert_eq!(
+        read[1],
+        json!({ "scope": { "installation": "inst-pc", "id": "project-payments" } })
+    );
+    window.answer(
+        "transcript",
+        json!([{ "id": "p1", "role": "user", "parts": [{ "type": "text", "content": "Refunds?" }] }]),
+    );
+    assert!(window.said("message-p1").contains("Refunds?"));
+    assert!(!window.has("message-u1"), "{:?}", window.keys());
+    window
+        .rt
+        .update(|board, _| assert_eq!(board.chat.composer.text, ""));
+
+    window.rt.update(|board, tx| board.open_scope(None, tx));
+    window.frame();
+    assert!(window.said("message-u1").contains("What needs me?"));
+    assert!(!window.has("message-p1"));
+    window
+        .rt
+        .update(|board, _| assert_eq!(board.chat.composer.text, "half a thought"));
 }

@@ -161,6 +161,7 @@ const withCodex = <A, E>(
         },
         ask: () => Promise.resolve(answers),
         noticed: () => "A Run ended",
+        focus: () => 'This is the chat of the Project "Payments".',
         placement: () => ({ rule: "Here", machines: [] }),
       };
       const endpoint = yield* loopbackTools(context);
@@ -316,6 +317,7 @@ test("Codex runs in Desktop's directory unasked and unsandboxed, with Collie's p
       expect(image).toEqual({ type: "image", url: "data:image/png;base64,c2hvdA==" });
       expect(note?.text).toContain("Here");
       expect(note?.text).toContain("A Run ended");
+      expect(note?.text).toContain('Project "Payments"');
       expect(rest).toEqual([]);
     }),
   ));

@@ -42,6 +42,7 @@ import {
 import { FlockArtefacts } from "../../../src/artefact-search";
 import type { FlockSearch } from "../../../src/artefact-search";
 import type { Staged } from "../shared/attachments";
+import type { ChatScope } from "../shared/chat-view";
 import { runsAsOffered } from "../shared/chat-choices";
 import type { ChatChoices, Resolved } from "../shared/chat-choices";
 import { QUEUE_KIND, queueRefusal, queueUnsupported, unreadBecause } from "../shared/flock";
@@ -88,6 +89,7 @@ export type ChatDoor = ReturnType<typeof chatDoor>;
 
 export interface ChatMachine {
   readonly name: string;
+  readonly installation?: string;
   readonly board: ChatBoard;
   readonly door?: ChatDoor;
   readonly local?: boolean;
@@ -104,6 +106,9 @@ export interface Reached {
 export interface FlockChat {
   readonly machines: () => ReadonlyArray<ChatMachine>;
   readonly conversation: string;
+  // WARNING: a Project's chat reaches all a Flock chat does; the Project only focuses it.
+  readonly scope?: ChatScope;
+  readonly projectName?: () => string | undefined;
   readonly said: () => string | undefined;
   readonly attachments: () => ReadonlyArray<Staged> | undefined;
   readonly actionsLog?: ActionsLog;
@@ -562,18 +567,68 @@ const endedAs = (error: { readonly _tag: string; readonly message: string }) => 
   note: reasonOf(error),
 });
 
-const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
-  const known = yield* boards(flock);
-  const on = (machine: ChatMachine, run: string) => `${machine.name}:${run}`;
-  const prefixed = Arr.flatMap(known, ({ machine, board }) =>
+const inProject = (scope: ChatScope, task: TaskView) =>
+  task.projectId?.installation === scope.installation && task.projectId.id === scope.id;
+
+const herdOf = (known: Boards) =>
+  Arr.flatMap(known, ({ machine, board }) =>
     Arr.map(board?.tasks ?? [], (task) => ({
       ...task,
-      run: on(machine, task.run),
+      run: `${machine.name}:${task.run}`,
     })),
   );
+
+// WARNING: a Project's chat lists its Project's Tasks first; the rest of the Flock follows.
+const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
+  const known = yield* boards(flock);
+  const now = yield* Clock.currentTimeMillis;
+  const prefixed = herdOf(known);
   const lost = Arr.flatMap(known, ({ unread }) => (unread === null ? [] : [`- (${unread})`]));
-  return Arr.join([herdLines(prefixed, yield* Clock.currentTimeMillis), ...lost], "\n");
+  const scope = flock.scope;
+  if (scope === undefined) {
+    return Arr.join([herdLines(prefixed, now), ...lost], "\n");
+  }
+  const here = Arr.filter(prefixed, (task) => inProject(scope, task));
+  const elsewhere = Arr.filter(prefixed, (task) => !inProject(scope, task));
+  return Arr.join(
+    [
+      `# This Project's Tasks\n\n${herdLines(here, now)}`,
+      `# Elsewhere in the Flock\n\n${herdLines(elsewhere, now)}`,
+      ...lost,
+    ],
+    "\n\n",
+  );
 });
+
+export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (flock: FlockChat) {
+  const scope = flock.scope;
+  if (scope === undefined) {
+    return undefined;
+  }
+  const known = yield* boards(flock);
+  const here = Arr.filter(herdOf(known), (task) => inProject(scope, task));
+  const owner = Arr.findFirst(known, ({ machine }) => machine.installation === scope.installation);
+  return projectContext({
+    name: flock.projectName?.() ?? scope.id,
+    id: scope.id,
+    machine: Option.getOrUndefined(Option.map(owner, ({ machine }) => machine.name)),
+    herd: herdLines(here, yield* Clock.currentTimeMillis),
+  });
+});
+
+export const projectContext = (project: {
+  readonly name: string;
+  readonly id: string;
+  readonly machine: string | undefined;
+  readonly herd: string;
+}) =>
+  `This is the chat of the Project "${project.name}" (id ${project.id}${
+    project.machine === undefined ? "" : `, kept on ${project.machine}`
+  }). A Project is the Tasks filed in it, across repositories and Machines; it has no folder. ` +
+  `Unless the human names something else, they mean this Project's Tasks. Everything else in the Flock is still in reach. ` +
+  `A new Task for this Project is a create_task with project "${project.id}"${
+    project.machine === undefined ? "" : ` on ${project.machine}`
+  }, in any repository.\n\nIts Tasks now:\n${project.herd}`;
 
 const onRun = Effect.fn("FlockTools.onRun")(function* (
   flock: FlockChat,
