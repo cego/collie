@@ -9,6 +9,8 @@ export interface PlanAnchor {
   readonly _tag: "Plan";
   readonly file: string;
   readonly quote: string;
+  // WARNING: set only for another Run's plan, such as a source Run's opened from Task Evidence.
+  readonly run?: string;
 }
 
 export interface DiffAnchor {
@@ -18,6 +20,7 @@ export interface DiffAnchor {
   readonly first: number;
   readonly last: number;
   readonly lines: ReadonlyArray<string>;
+  readonly of?: { readonly mr: string; readonly head: string };
 }
 
 export type Anchor = PlanAnchor | DiffAnchor;
@@ -42,8 +45,16 @@ export const clearSent = (drafts: ReadonlyArray<Draft>, sent: ReadonlyArray<Draf
     (draft) => !Arr.some(sent, (one) => one.id === draft.id && one.text === draft.text),
   );
 
-export const planAnchor = (file: string, selected: string) =>
-  Str.trim(selected) === "" ? null : { _tag: "Plan", file, quote: selected };
+export const planAnchor = (file: string, selected: string, run?: string) => {
+  if (Str.trim(selected) === "") {
+    return null;
+  }
+  const anchor: PlanAnchor =
+    run === undefined
+      ? { _tag: "Plan", file, quote: selected }
+      : { _tag: "Plan", file, quote: selected, run };
+  return anchor;
+};
 
 const hunkAt = (file: FileDiffMetadata, line: number, side: SelectionSide) =>
   Option.getOrUndefined(
@@ -107,10 +118,13 @@ export const quoteOf = (anchor: Anchor) =>
 
 export const locationOf = (anchor: Anchor) => {
   if (anchor._tag === "Plan") {
-    return `the plan's \`${anchor.file}\``;
+    return anchor.run === undefined
+      ? `the plan's \`${anchor.file}\``
+      : `\`${anchor.file}\` in the plan of Run ${anchor.run}`;
   }
   const lines = anchor.first === anchor.last ? `${anchor.first}` : `${anchor.first}-${anchor.last}`;
-  return `\`${anchor.path}:${lines}\`${anchor.side === "deletions" ? " (as it was)" : ""}`;
+  const change = anchor.of === undefined ? "" : ` in ${anchor.of.mr} at ${anchor.of.head}`;
+  return `\`${anchor.path}:${lines}\`${anchor.side === "deletions" ? " (as it was)" : ""}${change}`;
 };
 
 export const counted = (drafts: ReadonlyArray<Draft>) =>
@@ -127,7 +141,8 @@ export const compose = (drafts: ReadonlyArray<Draft>) => {
     `${count} from the human in Desktop. Each names where it is, quotes what it is about, then says what they want.`,
     ...items,
   ];
-  if (Arr.some(drafts, (draft) => draft.anchor._tag === "Plan")) {
+  // WARNING: another Run's plan is quoted as context; the recipient revises only its own.
+  if (Arr.some(drafts, (draft) => draft.anchor._tag === "Plan" && draft.anchor.run === undefined)) {
     message.push(
       "Revise the plan and tickets where these comments call for changes. Preserve the Run's scope and constraints. Leave its next-choice menu unanswered.",
     );

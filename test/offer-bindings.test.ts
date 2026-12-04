@@ -122,6 +122,7 @@ test("an offer refuses a value for what it binds or for an internal input, and s
           [{ ship: "release" }, "ship", "act-1"],
           [{ merge_only: true }, "merge_only", "act-2"],
           [{ together: [MR] }, "together", "act-3"],
+          [{ head: "abc123" }, "head", "act-4"],
         ] as const) {
           const refused = yield* client
             .invoke({ runId, offer: "merge", input, request })
@@ -129,6 +130,29 @@ test("an offer refuses a value for what it binds or for an internal input, and s
           expect("reason" in refused ? refused.reason : String(refused)).toContain(`"${named}"`);
         }
         expect((yield* client.runs({ _tag: "live" }).pipe(Effect.orDie)).length).toBe(1);
+        yield* stopHost(world.state);
+      }),
+    [],
+  ));
+
+test("Release takes the head the human reviewed by the invoke's own field, and starts with it bound", () =>
+  proves(
+    "collie-offer-head-",
+    (world) =>
+      Effect.gen(function* () {
+        const project = yield* projectOf(world);
+        const client = yield* connect(world.state).pipe(Effect.orDie);
+        const runId = yield* finished(client, project).pipe(Effect.orDie);
+
+        const started = yield* client
+          .invoke({ runId, offer: "release", input: {}, head: "abc123", request: "act-1" })
+          .pipe(Effect.orDie);
+        const done = yield* until(
+          () => client.run({ runId: started.runId }).pipe(Effect.orDie),
+          (view) => view?.status.status === "complete",
+        );
+        const value = done?.status.status === "complete" ? done.status.value : null;
+        expect(yield* startedWith(value)).toEqual({ mr: MR, ship: "release", head: "abc123" });
         yield* stopHost(world.state);
       }),
     [],

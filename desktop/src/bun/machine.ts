@@ -1714,6 +1714,7 @@ export const act = (
             runId: action.runId,
             offer: action.offer,
             input: action.input,
+            head: action.head,
             request,
           })
           .pipe(

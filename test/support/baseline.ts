@@ -3528,6 +3528,7 @@ scenario(
         expect(release.metadata?.hints).toMatchObject({
           merge_only: "internal",
           together: "internal",
+          head: "internal",
         });
       }).pipe(Effect.orDie),
     ),
@@ -10384,6 +10385,64 @@ const goGiven: (
           );
           yield* bin.restore();
           expect(outcomeText(status)).toBe(`${mr} was left open`);
+        }),
+      ),
+  );
+
+  scenario(
+    "release: a human's Release at the head it reviewed merges at that head without asking again",
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, head, merged } = yield* releasable("gitlab");
+          claimed.length = 0;
+          const runId = "r-release-at-head";
+          yield* rig.queueOutputs([PACKAGED, TAGGED]);
+          const status = yield* driven(
+            {
+              entry: shipped("release"),
+              runId,
+              input: { mr: target, head },
+              host: Layer.provide(goGiven({ started: "board" }), releaseHost()),
+            },
+            (run) => ended(run.status),
+          );
+          const model = yield* forge.model();
+          yield* bin.restore();
+          expect(outcomeText(status)).toBe(`${mr} merged at ${merged}, released as v1.2.0`);
+          expect(Arr.map(model.merges ?? [], (one) => one.sha)).toEqual([head]);
+          expect(yield* questions(runId)).toEqual([]);
+        }),
+      ),
+  );
+
+  scenario(
+    "release: a human's Release at a head a push has since moved is refused before anything is asked, claimed or merged",
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, head, changed } = yield* releasable("gitlab");
+          claimed.length = 0;
+          const runId = "r-release-at-old-head";
+          const moved = yield* pushedBySomebody(head);
+          yield* changed({ head: moved });
+          const status = yield* driven(
+            {
+              entry: shipped("release"),
+              runId,
+              input: { mr: target, head },
+              host: Layer.provide(goGiven({ started: "board" }), releaseHost()),
+            },
+            (run) => ended(run.status),
+          );
+          const model = yield* forge.model();
+          yield* bin.restore();
+          expect(outcomeText(status)).toBe(
+            `${mr} is at ${pipe(moved, Str.slice(0, 8))} now, not at ${pipe(head, Str.slice(0, 8))} as reviewed, so nothing was released`,
+          );
+          expect(model.merges ?? []).toEqual([]);
+          expect(claimed).toEqual([]);
+          expect(yield* questions(runId)).toEqual([]);
         }),
       ),
   );

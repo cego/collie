@@ -307,6 +307,7 @@ export const DesktopAction = Schema.Union([
     runId: Schema.String,
     offer: Schema.String,
     input: Schema.Record(Schema.String, Schema.Json),
+    head: Schema.optionalKey(Schema.String),
   }),
   // WARNING: a Project is named on the Machine the action reaches, which owns it.
   Schema.TaggedStruct("ProjectCreate", { name: Schema.String }),

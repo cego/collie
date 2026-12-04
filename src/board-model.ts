@@ -2037,6 +2037,7 @@ export const FrontDoorRpcs = RpcGroup.make(
       input: Schema.Record(Schema.String, Schema.Json),
       request: Schema.String,
       attachments: Schema.optional(Attachments),
+      head: Schema.optional(Schema.String),
     },
     success: Started,
     error: Schema.Union([HostRefused, RequestConflict]),
