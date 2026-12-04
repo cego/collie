@@ -1343,6 +1343,10 @@ test.skipIf(process.platform !== "linux")(
     ),
 );
 
+// WARNING: two pipes give a late reader no order, so a line on the other stream waits until this one reached the log.
+const untilLogged = (line: string, log: string) =>
+  `n=0; until grep -sqx ${line} ${log} || [ $n -ge 1000 ]; do n=$((n + 1)); sleep 0.01; done`;
+
 const collected = (
   {
     root,
@@ -1435,7 +1439,7 @@ test.skipIf(process.platform !== "linux")(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const script = `tr '\\0' ' ' </proc/$PPID/cmdline >"$0/parent"
-i=0; while [ $i -lt 8 ]; do if [ $((i % 2)) -eq 0 ]; then echo $i; else echo $i >&2; fi; i=$((i + 1)); sleep 0.01; done
+i=0; while [ $i -lt 8 ]; do if [ $((i % 2)) -eq 0 ]; then echo $i; else echo $i >&2; fi; ${untilLogged("$i", '"$1"')}; i=$((i + 1)); done
 setsid sh -c 'sleep 0.5; echo late' &`;
         const through = (one: Effect.Success<typeof world>) =>
           Effect.gen(function* () {
@@ -1443,7 +1447,7 @@ setsid sh -c 'sleep 0.5; echo late' &`;
             const kept = yield* collected(one, script, {
               cwd: one.notes,
               log,
-              argv: [one.notes],
+              argv: [one.notes, log],
             });
             return { log: yield* fs.readFileString(log), tail: kept.tail };
           });
@@ -1575,7 +1579,7 @@ const storedOutput = (mode: "slow" | "unwritable", baseline = false) =>
       ...check,
       name: "stored",
       executable: "sh",
-      argv: ["-c", "echo first; sleep 0.05; echo second >&2"],
+      argv: ["-c", `echo first; ${untilLogged("first", '"$0"')}; echo second >&2`, log],
       cwd: root,
       log,
       ...(baseline && {
