@@ -17,6 +17,8 @@ const REQUEST_MS = 15_000;
 export class LinearError extends Data.TaggedError("LinearError")<{
   readonly message: string;
   readonly fix: string;
+  // WARNING: true only when Linear said no, so nothing it was asked to make was made.
+  readonly refused?: boolean;
 }> {}
 
 export interface LinearCredentials {
@@ -70,8 +72,8 @@ const ask = Effect.fn("Linear.ask")(function* <S extends Schema.Top>(
   schema: S,
 ) {
   const hidden = (text: string) => redact(pipe(text, Str.replaceAll(creds.key, "<linear key>")));
-  const failed = (message: string, fix: string) =>
-    new LinearError({ message: hidden(message), fix: hidden(fix) });
+  const failed = (message: string, fix: string, refused = false) =>
+    new LinearError({ message: hidden(message), fix: hidden(fix), refused });
   const reach = `check that ${creds.url} is reachable`;
   const response = yield* HttpClient.execute(
     HttpClientRequest.post(creds.url).pipe(
@@ -102,18 +104,21 @@ const ask = Effect.fn("Linear.ask")(function* <S extends Schema.Top>(
     return yield* failed(
       `Linear refused ${operation}: its rate limit is reached`,
       wait === undefined ? "try again later" : `try again after ${wait} seconds`,
+      true,
     );
   }
   if (response.status === 401 || codes.has("AUTHENTICATION_ERROR")) {
     return yield* failed(
       `Linear did not accept the API key in ${creds.file}`,
       `replace LINEAR_API_KEY in ${creds.file} with a current personal API key`,
+      true,
     );
   }
   if (response.status === 403 || codes.has("FORBIDDEN")) {
     return yield* failed(
       `the API key in ${creds.file} may not read what ${operation} asked: ${said}`,
       "use a key whose Linear user can see that project",
+      true,
     );
   }
   if (response.status < 200 || response.status >= 300 || Option.isNone(envelope)) {
@@ -395,6 +400,81 @@ export const createLinearIssue = Effect.fn("Linear.createIssue")(function* (
     });
   }
   return publishedOf(made.issueCreate.issue);
+});
+
+const ProgressComment = Schema.Struct({
+  id: Schema.String,
+  url: Schema.String,
+  issue: Schema.NullOr(Schema.Struct({ id: Schema.String })),
+});
+const commentOf = (comment: typeof ProgressComment.Type) => ({
+  ...comment,
+  issue: comment.issue?.id ?? null,
+});
+
+const PROGRESS_COMMENT = `query ProgressComment($id: ID!) {
+  organization { id name }
+  viewer { id }
+  comments(first: 2, filter: { id: { eq: $id } }) {
+    nodes { id url issue { id } }
+  }
+}`;
+
+// WARNING: the workspace and user come back with the comment, so a swapped key is seen before anything is written.
+export const readBackComment = Effect.fn("Linear.readBackComment")(function* (
+  creds: LinearCredentials,
+  id: string,
+) {
+  const found = yield* ask(
+    creds,
+    "ProgressComment",
+    PROGRESS_COMMENT,
+    { id },
+    Schema.Struct({
+      organization: Schema.Struct({ id: Schema.String, name: Schema.String }),
+      viewer: Schema.Struct({ id: Schema.String }),
+      comments: Schema.Struct({ nodes: Schema.Array(ProgressComment) }),
+    }),
+  );
+  const [comment] = found.comments.nodes;
+  return {
+    workspace: found.organization.id,
+    workspace_name: found.organization.name,
+    viewer: found.viewer.id,
+    comment: comment === undefined ? null : commentOf(comment),
+  };
+});
+
+const PROGRESS_CREATE = `mutation ProgressCreate($id: String!, $issueId: String!, $body: String!) {
+  commentCreate(input: { id: $id, issueId: $issueId, body: $body }) {
+    success
+    comment { id url issue { id } }
+  }
+}`;
+
+export const createLinearComment = Effect.fn("Linear.createComment")(function* (
+  creds: LinearCredentials,
+  asked: { readonly id: string; readonly issue: string; readonly body: string },
+) {
+  const made = yield* ask(
+    creds,
+    "ProgressCreate",
+    PROGRESS_CREATE,
+    { id: asked.id, issueId: asked.issue, body: asked.body },
+    Schema.Struct({
+      commentCreate: Schema.Struct({
+        success: Schema.Boolean,
+        comment: Schema.NullOr(ProgressComment),
+      }),
+    }),
+  );
+  if (!made.commentCreate.success || made.commentCreate.comment === null) {
+    return yield* new LinearError({
+      message: "Linear did not say the comment was created",
+      fix: "ask again; the comment is read back by its id before anything is created again",
+    });
+  }
+  return commentOf(made.commentCreate.comment);
 });
 
 const BACKLOG = `query Backlog($project: String!, $first: Int!, $after: String) {

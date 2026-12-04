@@ -7,15 +7,19 @@ import { withNotice } from "./redact";
 import { Effect, Option, Result, Schema } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import {
+  createLinearComment,
   createLinearIssue,
   linearCredentials,
+  readBackComment,
   readBackIssue,
   resolveLinearIssue,
   resolveLinearProject,
   resolveLinearTeam,
 } from "./linear";
 import { LinearIndex } from "./linear-index";
-import type { LinearAdmission } from "./linear-index";
+import type { LinearAdmission, LinearProgress } from "./linear-index";
+import { leaksIn, refusal } from "./public-text";
+import { latest, readDispositions } from "./disposition";
 import { hostname } from "node:os";
 import type { PlatformError } from "effect/PlatformError";
 import { reason } from "./naming";
@@ -124,6 +128,11 @@ import { fingerprint } from "./verify";
 import { findRun } from "./runs";
 
 // WARNING: covers dialling the peer too, whose own identity check waits up to five seconds.
+const PROGRESS_KINDS = new Map<string, "decision" | "blocker">([
+  ["decision", "decision"],
+  ["resolution", "decision"],
+  ["challenge", "blocker"],
+]);
 const PEER_ASK = "8 seconds";
 
 const takesFields = Schema.decodeUnknownOption(
@@ -1022,6 +1031,215 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
               note: `Task ${task.id} is published as ${issue.identifier} (${issue.url})`,
               receipt: owner,
             };
+          }),
+        ),
+      );
+      return answer.state === "applied" ? { ...answer, task: action.task } : failed(answer.note);
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
+  // WARNING: only what a reader of the issue acts on goes out; correspondence and drafts stay on the Task.
+  type Sourced = Result.Result<
+    { readonly kind: LinearProgress["kind"]; readonly key: string },
+    string
+  >;
+  const notSource = (why: string) => {
+    const out: Sourced = Result.fail(why);
+    return out;
+  };
+  const sourced = (kind: LinearProgress["kind"], key: string) => {
+    const out: Sourced = Result.succeed({ kind, key });
+    return out;
+  };
+  const progressKey = (event: string) =>
+    Str.startsWith("run-")(event) ? `${event}:merged` : event;
+  const progressSource = (env: PluginEnv, task: string, event: string) =>
+    Effect.gen(function* () {
+      const posts = yield* TaskContext.use((context) => context.posts(task, 10_000, null));
+      if (Str.startsWith("run-")(event)) {
+        if (!Arr.some(posts, (post) => post.id === `run:${event}`)) {
+          return notSource(
+            `Run ${event} is not Task ${task}'s, so it says nothing of its delivery`,
+          );
+        }
+        const merged = latest(
+          yield* readDispositions(runDir(env.stateDir, event)).pipe(Effect.orElseSucceed(() => [])),
+        );
+        return merged !== null && merged.kind === "merged"
+          ? sourced("delivered", progressKey(event))
+          : notSource(
+              `Run ${event} has no merge recorded, so its delivery is not verified; record it with \`run disposition --as merged\` first`,
+            );
+      }
+      const post = Option.getOrUndefined(Arr.findFirst(posts, (one) => one.id === event));
+      if (post === undefined) {
+        return notSource(`no post ${event} on Task ${task}`);
+      }
+      const kind = PROGRESS_KINDS.get(post.kind);
+      if (kind === undefined) {
+        return notSource(
+          `${event} is a ${post.kind} post, which is correspondence on the Task and never goes to Linear; only decisions, blockers and verified deliveries do`,
+        );
+      }
+      const resolved = Arr.some(
+        posts,
+        (one) => one.kind === "resolution" && new Set(one.about).has(event),
+      );
+      return kind === "blocker" && resolved
+        ? notSource(
+            `${event} is already resolved, so it blocks nothing; send its resolution instead`,
+          )
+        : sourced(kind, event);
+    });
+  const ProgressAnswer = Schema.Struct({
+    state: Schema.Literals(["applied", "failed"]),
+    note: Schema.String,
+  });
+  const shown = (progress: LinearProgress) =>
+    `${progress.identifier} shows this ${progress.kind === "delivered" ? "delivery" : progress.kind} (${progress.linked?.url ?? ""})`;
+  // WARNING: the journal before Linear, and a read-back by the comment id before every create, so an event is one comment.
+  registerExecutor("linear_progress", (action, by, env) =>
+    Effect.gen(function* () {
+      const here = (yield* hostInstallation(env.stateDir)) ?? "";
+      const refused = (note: string) => ({ state: "failed" as const, note });
+      const answer = yield* once(
+        env.stateDir,
+        {
+          operation: "linear_progress",
+          request: by.requestId,
+          ...by,
+          asked: { task: action.task, event: action.event, text: action.text },
+          result: ProgressAnswer,
+          // WARNING: an update not yet on the issue is no answer, so the same request carries on when asked again.
+          settles: (kept) => kept.state === "applied",
+        },
+        withTaskLock(
+          action.task,
+          Effect.gen(function* () {
+            const task = yield* readTask(action.task);
+            if (task === null) {
+              return refused(`no Task ${action.task} here`);
+            }
+            const link = task.linear;
+            if (link === undefined) {
+              return refused(
+                `Task ${task.id} is linked to no Linear issue, so nothing was sent; publish it or take its issue in first`,
+              );
+            }
+            const leaks = leaksIn(action.text);
+            if (leaks.length > 0) {
+              return refused(refusal(leaks));
+            }
+            const index = yield* LinearIndex;
+            const kept = yield* index.progress(link.issue, progressKey(action.event));
+            if (kept !== null && kept.text !== action.text) {
+              return refused(
+                `${action.event} already goes to ${link.identifier} in other words, and one event is one update; ask again with the words it was first given`,
+              );
+            }
+            // WARNING: a replay of an update already on the issue answers as it did, whatever became of its source since.
+            if (kept !== null && kept.state === "linked") {
+              return { state: "applied" as const, note: shown(kept) };
+            }
+            const source = yield* progressSource(env, task.id, action.event);
+            if (Result.isFailure(source)) {
+              return refused(source.failure);
+            }
+            const { kind, key } = source.success;
+            const journal =
+              kept ??
+              (yield* index.note({
+                task: task.id,
+                workspace: link.workspace,
+                issue: link.issue,
+                identifier: link.identifier,
+                event: key,
+                kind,
+                text: action.text,
+                comment: yield* (yield* SecureRandom.SecureRandom).uuidV4(),
+                intent: `${here}:${by.requestId}`,
+                viewer: null,
+                state: "failed",
+                attempted: false,
+                failure: null,
+                linked: null,
+                at: yield* nowIso,
+              }));
+            const stopped = (
+              from: LinearProgress,
+              state: "failed" | "pending",
+              failure: { readonly message: string; readonly fix: string },
+            ) =>
+              Effect.as(
+                index.note({
+                  ...from,
+                  state,
+                  failure: { message: failure.message, fix: failure.fix },
+                }),
+                refused(
+                  state === "pending"
+                    ? `pending: ${failure.message}; whether ${link.identifier} has this update is not known yet, and asking again reads it back by its id before anything is sent. Fix: ${failure.fix}`
+                    : `${failure.message}; nothing was sent to ${link.identifier}. Fix: ${failure.fix}`,
+                ),
+              );
+            const unknown = journal.attempted ? "pending" : "failed";
+            const creds = yield* linearCredentials(env).pipe(Effect.result);
+            if (Result.isFailure(creds)) {
+              return yield* stopped(journal, unknown, creds.failure);
+            }
+            const back = yield* readBackComment(creds.success, journal.comment).pipe(Effect.result);
+            if (Result.isFailure(back)) {
+              return yield* stopped(journal, unknown, back.failure);
+            }
+            const seen = back.success;
+            if (seen.workspace !== link.workspace) {
+              return yield* stopped(journal, unknown, {
+                message: `the API key on this Machine is for Linear workspace "${seen.workspace_name}", not the one ${link.identifier} is in`,
+                fix: "put back a key for the issue's workspace",
+              });
+            }
+            if (journal.viewer !== null && seen.viewer !== journal.viewer) {
+              return yield* stopped(journal, unknown, {
+                message:
+                  "the API key on this Machine is for another Linear user than the one this update started with",
+                fix: "put back the key it started with",
+              });
+            }
+            const sending = { ...journal, viewer: seen.viewer };
+            const made =
+              seen.comment === null
+                ? yield* index
+                    .note({ ...sending, attempted: true, state: "pending", failure: null })
+                    .pipe(
+                      Effect.andThen(
+                        createLinearComment(creds.success, {
+                          id: journal.comment,
+                          issue: link.issue,
+                          body: journal.text,
+                        }),
+                      ),
+                      Effect.result,
+                    )
+                : Result.succeed(seen.comment);
+            if (Result.isFailure(made)) {
+              // WARNING: a refusal after a read-back that found nothing proves Linear holds nothing for this event.
+              return made.failure.refused === true
+                ? yield* stopped({ ...sending, attempted: false }, "failed", made.failure)
+                : yield* stopped({ ...sending, attempted: true }, "pending", made.failure);
+            }
+            if (made.success.issue !== link.issue) {
+              return yield* stopped({ ...sending, attempted: true }, "pending", {
+                message: `Linear has a comment under the id kept for ${action.event}, but not on ${link.identifier}`,
+                fix: "look at that comment in Linear; nothing more is sent for this event until it is on the issue",
+              });
+            }
+            const linked = yield* index.note({
+              ...sending,
+              attempted: true,
+              state: "linked",
+              failure: null,
+              linked: { url: made.success.url, at: yield* nowIso },
+            });
+            return { state: "applied" as const, note: shown(linked) };
           }),
         ),
       );

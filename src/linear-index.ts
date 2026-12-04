@@ -48,6 +48,31 @@ export const LinearPublication = Schema.Struct({
 });
 export type LinearPublication = typeof LinearPublication.Type;
 
+// WARNING: one row per issue and event, written before Linear is asked, so a replayed event reuses its comment id.
+export const LinearProgress = Schema.Struct({
+  task: Schema.String,
+  workspace: Schema.String,
+  issue: Schema.String,
+  identifier: Schema.String,
+  event: Schema.String,
+  kind: Schema.Literals(["decision", "blocker", "delivered"]),
+  text: Schema.String,
+  comment: Schema.String,
+  intent: Schema.String,
+  viewer: Schema.NullOr(Schema.String),
+  // WARNING: failed means Linear provably has nothing; pending means a create went out and its outcome is not known.
+  state: Schema.Literals(["failed", "pending", "linked"]),
+  attempted: Schema.Boolean,
+  failure: Schema.NullOr(Schema.Struct({ message: Schema.String, fix: Schema.String })),
+  linked: Schema.NullOr(Schema.Struct({ url: Schema.String, at: Schema.String })),
+  at: Schema.String,
+});
+export type LinearProgress = typeof LinearProgress.Type;
+
+const ProgressJson = Schema.fromJsonString(LinearProgress);
+const encodeProgress = flow(Schema.encodeResult(ProgressJson), Result.getOrThrow);
+const decodeProgress = Schema.decodeOption(ProgressJson);
+
 const PublicationJson = Schema.fromJsonString(LinearPublication);
 const encodePublication = flow(Schema.encodeResult(PublicationJson), Result.getOrThrow);
 const decodePublication = Schema.decodeOption(PublicationJson);
@@ -58,6 +83,8 @@ export interface LinearIndexApi {
   readonly admit: (asked: LinearAdmission) => Effect.Effect<LinearReceipt>;
   readonly publication: (task: string) => Effect.Effect<LinearPublication | null>;
   readonly publish: (publication: LinearPublication) => Effect.Effect<LinearPublication>;
+  readonly progress: (issue: string, event: string) => Effect.Effect<LinearProgress | null>;
+  readonly note: (progress: LinearProgress) => Effect.Effect<LinearProgress>;
 }
 
 export class LinearIndex extends Context.Service<LinearIndex, LinearIndexApi>()(
@@ -141,6 +168,30 @@ export const linearIndexLayer = Layer.effect(LinearIndex)(
           VALUES (${publication.task}, ${publication.issue}, ${encodePublication(publication)})
           ON CONFLICT (task) DO UPDATE SET record = excluded.record
         `.pipe(Effect.as(publication), Effect.orDie),
+      progress: (issue, event) =>
+        sql<{ readonly record: string }>`
+          SELECT record FROM collie_linear_progress WHERE issue = ${issue} AND event = ${event}
+        `.pipe(
+          Effect.orDie,
+          Effect.flatMap((rows) => {
+            const [row] = rows;
+            if (row === undefined) {
+              return Effect.succeed(null);
+            }
+            // WARNING: an unreadable row is never taken as none, or the event would get a second comment id.
+            return Option.match(decodeProgress(row.record), {
+              onNone: () =>
+                Effect.die(new Error(`unreadable Linear progress ${event} on ${issue}`)),
+              onSome: Effect.succeed,
+            });
+          }),
+        ),
+      note: (progress) =>
+        sql`
+          INSERT INTO collie_linear_progress (issue, event, comment, record)
+          VALUES (${progress.issue}, ${progress.event}, ${progress.comment}, ${encodeProgress(progress)})
+          ON CONFLICT (issue, event) DO UPDATE SET record = excluded.record
+        `.pipe(Effect.as(progress), Effect.orDie),
     } satisfies LinearIndexApi;
   }),
 );

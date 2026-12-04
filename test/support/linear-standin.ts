@@ -16,6 +16,13 @@ export interface StandInIssue {
   readonly description?: string;
 }
 
+export interface StandInComment {
+  readonly id: string;
+  readonly issue: string;
+  readonly body: string;
+  readonly url: string;
+}
+
 export interface StandInTeam {
   readonly id: string;
   readonly key: string;
@@ -40,6 +47,7 @@ export interface LinearStandIn {
   readonly projects: Array<StandInProject>;
   readonly teams: Array<StandInTeam>;
   readonly issues: Array<StandInIssue>;
+  readonly comments: Array<StandInComment>;
   readonly faults: Array<StandInFault>;
   readonly seen: Array<{
     readonly operation: string;
@@ -64,6 +72,8 @@ const Asked = Schema.Struct({
     title: Schema.optionalKey(Schema.String),
     description: Schema.optionalKey(Schema.String),
     projectId: Schema.optionalKey(Schema.NullOr(Schema.String)),
+    issueId: Schema.optionalKey(Schema.String),
+    body: Schema.optionalKey(Schema.String),
   }),
 });
 const decodeAsked = Schema.decodeUnknownPromise(Asked);
@@ -109,6 +119,7 @@ export const standIn = () => {
       issue(projects[0]!, 53, "canceled"),
       issue(projects[1]!, 60, "started"),
     ],
+    comments: [],
     faults: [],
     seen: [],
   };
@@ -123,6 +134,8 @@ const errors = (
 ) => Response.json({ errors: [{ message, extensions: { code } }] }, { status, headers });
 
 const OPEN = 'type: { nin: ["completed", "canceled"] }';
+const CREATES = new Set(["PublishIssue", "ProgressCreate"]);
+const commentOf = (one: StandInComment) => ({ id: one.id, url: one.url, issue: { id: one.issue } });
 
 // WARNING: answers by operation name, as Linear would for the queries Collie sends; anything else is refused loudly.
 export const answerLinear = (linear: LinearStandIn) => (request: Request) =>
@@ -140,7 +153,7 @@ const answer = (linear: LinearStandIn, request: Request, body: typeof Asked.Type
   }
   // WARNING: a lost reply waits for the create it drops, so the reads before it are answered.
   const fault =
-    linear.faults[0] === "lost" && operation !== "PublishIssue" ? undefined : linear.faults.shift();
+    linear.faults[0] === "lost" && !CREATES.has(operation) ? undefined : linear.faults.shift();
   if (fault === "rate") {
     return errors(429, "Rate limit exceeded", "RATELIMITED", { "Retry-After": "30" });
   }
@@ -241,6 +254,40 @@ const answer = (linear: LinearStandIn, request: Request, body: typeof Asked.Type
         },
       },
     });
+  }
+  if (operation === "ProgressComment") {
+    return Response.json({
+      data: {
+        organization: { id: linear.organization.id, name: linear.organization.name },
+        viewer: { id: linear.viewer.id },
+        comments: {
+          nodes: Arr.map(
+            Arr.filter(linear.comments, (one) => one.id === variables.id),
+            commentOf,
+          ),
+        },
+      },
+    });
+  }
+  if (operation === "ProgressCreate") {
+    const issue = Arr.findFirst(linear.issues, (one) => one.id === variables.issueId);
+    if (issue._tag === "None") {
+      return errors(400, "Entity not found: Issue", "INVALID_INPUT");
+    }
+    if (Arr.some(linear.comments, (one) => one.id === variables.id)) {
+      return errors(400, "A comment with this id already exists", "INVALID_INPUT");
+    }
+    const made = {
+      id: variables.id ?? "",
+      issue: issue.value.id,
+      body: variables.body ?? "",
+      url: `${issue.value.url}#comment-${variables.id ?? ""}`,
+    };
+    linear.comments.push(made);
+    if (fault === "lost") {
+      return new Response("upstream reset", { status: 500 });
+    }
+    return Response.json({ data: { commentCreate: { success: true, comment: commentOf(made) } } });
   }
   if (operation === "Backlog") {
     const project = Arr.findFirst(linear.projects, (one) => one.id === variables.project);
