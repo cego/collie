@@ -2384,6 +2384,14 @@ what it read and its earlier messages stay in its own chat. A Manager answers an
 nothing. The Flock chat acts on the answers with its own tools. Only the Flock chat asks;
 a Project's or a Task's chat is refused.
 
+A Project chat's Manager acts on its own only on the Tasks in its Project now. The Project
+chat names its Project with each request it sends a Machine. When the Manager acts without
+your words, as in a turn the Flock chat asked of it, the Machine checks each Task the action
+names, directly, through a filing, or through one of the Task's Runs. A Task moved to another
+Project, or never in this one, is refused with "not in this Project", and nothing is done. What
+you say in a Project chat carries your own authority, so the Manager can still act anywhere you
+ask it to.
+
 It reaches files as you could, and asks first for none of it. On this computer it has
 Claude Code's own Read, Glob, Grep, Write, Edit and Bash, naming files by absolute path: its
 working directory is Desktop's state directory, where Claude Code keeps the transcript. On

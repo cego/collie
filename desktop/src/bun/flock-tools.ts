@@ -527,6 +527,9 @@ const turnVoice = (flock: FlockChat) => {
     frontDoor: "chat",
     conversation: flock.conversation,
   };
+  if (flock.scope !== undefined && flock.scope.kind === undefined) {
+    voice = { ...voice, project: { installation: flock.scope.installation, id: flock.scope.id } };
+  }
   if (said !== undefined) {
     voice = { ...voice, said };
   }
