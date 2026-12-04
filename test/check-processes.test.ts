@@ -50,7 +50,8 @@ import { recordsAt } from "./support/records";
 const held = new URL("./fixtures/checks/held.sh", import.meta.url).pathname;
 const leaves = new URL("./fixtures/checks/leaves.sh", import.meta.url).pathname;
 const refuses = new URL("./fixtures/checks/refuses.sh", import.meta.url).pathname;
-const installation = "check-processes-test-installation";
+// WARNING: one per test process, or a host's sweep here ends another process's checks.
+const installation = `check-processes-test-installation-${process.pid}`;
 
 const worldWith = (
   options: Partial<Omit<Parameters<typeof hostCheckProcesses>[0], "dir" | "installation">> = {},
