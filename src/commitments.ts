@@ -137,7 +137,13 @@ const relevance = (commitment: Commitment, about: string) => {
   return (named ? 100 : 0) + shared;
 };
 
-const lineOf = (commitment: Commitment, now: number, posts: ReadonlyArray<TaskPost>) => {
+const lineOf = (
+  commitment: Commitment,
+  now: number,
+  posts: ReadonlyArray<TaskPost>,
+  elsewhere: ReadonlyMap<string, string>,
+) => {
+  const filed = commitment.closed === null ? elsewhere.get(commitment.task ?? "") : undefined;
   const facts = [
     commitment.task === null ? null : `task ${commitment.task}`,
     commitment.source === null ? null : `from ${commitment.source}`,
@@ -164,6 +170,9 @@ const lineOf = (commitment: Commitment, now: number, posts: ReadonlyArray<TaskPo
           `  reply ${reply.at} ${reply.by}${reply.post === undefined ? "" : ` (${reply.post})`}: ${reply.text}`,
       ),
       ...followUpLines(followUpsOf(commitment, posts)),
+      ...(filed === undefined
+        ? []
+        : [`  its Task is filed in Project ${filed} now; read what reached it there`]),
     ],
     "\n",
   );
@@ -191,6 +200,8 @@ export interface HandoverAsked {
   readonly limit?: number | undefined;
   // WARNING: only the Tasks this host keeps; another Machine's Task is read there.
   readonly posts?: ReadonlyArray<TaskPost> | undefined;
+  // WARNING: Task id to the Project it is filed in now, for open commitments whose Task left this one.
+  readonly elsewhere?: ReadonlyMap<string, string> | undefined;
 }
 
 export const handoverText = (all: ReadonlyArray<Commitment>, asked: HandoverAsked) => {
@@ -224,5 +235,12 @@ export const handoverText = (all: ReadonlyArray<Commitment>, asked: HandoverAske
       : about === undefined
         ? `- (${left} more) complete: false, next: ${shown.at(-1)?.seq ?? 0}; give it as "after"`
         : `- (${left} more not shown; collie_handover lists them all)`;
-  return Arr.join([head, ...Arr.map(shown, (one) => lineOf(one, asked.now, posts)), tail], "\n");
+  return Arr.join(
+    [
+      head,
+      ...Arr.map(shown, (one) => lineOf(one, asked.now, posts, asked.elsewhere ?? new Map())),
+      tail,
+    ],
+    "\n",
+  );
 };

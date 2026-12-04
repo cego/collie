@@ -17,7 +17,7 @@ import type { PluginEnv } from "./env";
 import { choiceLines, newRequestId, runFacts } from "./operations";
 import { recordsReadLayer } from "./records";
 import { backlogText, linearBacklog, linearCredentials } from "./linear";
-import { readProject } from "./project";
+import { hostInstallation, readProject } from "./project";
 import { commitmentsOf, handoverText } from "./commitments";
 import { TaskContext } from "./task-context";
 import { taskChangesText } from "./task-changes";
@@ -65,7 +65,7 @@ import { modelsLines } from "./catalogue-model";
 import { connectionsLines } from "./connection-model";
 import { peersOf } from "./peers";
 import { cleanupLines } from "./cleanup";
-import { isOpen } from "./task";
+import { isOpen, readTask, sameProject } from "./task";
 import { guidanceListing, guidanceText, pendingFor } from "./proposals";
 import { statusLine } from "./disposition";
 import { ASKED_KINDS, Flow } from "./board-model";
@@ -362,15 +362,31 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
                       one.closed === null && one.task !== null ? [one.task] : [],
                     ),
                   );
-                  const posts = yield* Effect.forEach([...tasks], (task) =>
-                    TaskContext.use((context) => context.posts(task, 50, null)),
+                  const here = {
+                    installation: (yield* hostInstallation(env.stateDir)) ?? "",
+                    id: project,
+                  };
+                  // WARNING: a Task filed in another Project is read there, so this scope never shows its records.
+                  const elsewhere = new Map(
+                    Arr.flatMap(yield* Effect.forEach([...tasks], readTask), (kept) =>
+                      kept === null ||
+                      kept.project === undefined ||
+                      kept.project === null ||
+                      sameProject(kept.project, here)
+                        ? []
+                        : [[kept.id, kept.project.id] as const],
+                    ),
                   );
-                  return { all, posts: Arr.flatten(posts) };
+                  const posts = yield* Effect.forEach(
+                    Arr.filter([...tasks], (task) => !elsewhere.has(task)),
+                    (task) => TaskContext.use((context) => context.posts(task, 50, null)),
+                  );
+                  return { all, posts: Arr.flatten(posts), elsewhere };
                 });
-                const { all, posts } = yield* read.pipe(
+                const { all, posts, elsewhere } = yield* read.pipe(
                   Effect.provide(recordsReadLayer(env.stateDir)),
                 );
-                return handoverText(all, { ...asked, now, posts });
+                return handoverText(all, { ...asked, now, posts, elsewhere });
               }),
             ),
       ),
