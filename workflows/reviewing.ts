@@ -351,6 +351,7 @@ export const reviewPass = (ask: ReviewAsk) =>
       const alone: SynthesisReport = yield* agentWork({
         operation: only.operation,
         agent: only.agent,
+        closesWhenAccepted: true,
         role: "reviewer",
         seat: only.seat,
         instructions: REVIEW,
@@ -365,6 +366,7 @@ export const reviewPass = (ask: ReviewAsk) =>
         agentWork({
           operation,
           agent,
+          closesWhenAccepted: true,
           role: "reviewer",
           seat,
           instructions: REVIEW,
@@ -378,6 +380,7 @@ export const reviewPass = (ask: ReviewAsk) =>
       agentWork({
         operation: synthesis,
         agent: ask.reviewers === undefined ? undefined : `${ask.reviewers}synthesize`,
+        closesWhenAccepted: true,
         role: "reviewer",
         instructions: SYNTHESIZE,
         input: {

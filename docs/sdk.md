@@ -1556,7 +1556,9 @@ a list of _work_ needs.
   own Output. Give an item a new `agent` with `takesOver: { agent, why }` and the agent
   before it is ended and found Quiet first, and the new one's first delivery is the
   host's **Hand-over** ([`CONTEXT.md`](../CONTEXT.md)). The shipped `implement` does that
-  for each Slice after the first.
+  for each Slice after the first. A named agent is kept for later work; give one that has
+  none `closesWhenAccepted: true`, as each review round's fresh reviewer has, and it ends
+  once its Output is accepted and its Run starts another agent, unless a person typed into it.
 
 ```ts
 const tickets = yield * orderedTicketsOf(asked.plan);

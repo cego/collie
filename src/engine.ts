@@ -2073,6 +2073,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly takesOver?: { readonly agent: string; readonly why: string };
     /** An Output that does not decode goes back to its agent until the problem stops changing. */
     readonly repairs?: "until-no-progress";
+    /**
+     * A named agent with no later work, such as a review round's fresh reviewer, is ended once
+     * its Output is accepted and its Run starts another agent, as an unnamed one is.
+     */
+    readonly closesWhenAccepted?: boolean;
   }
 
   /** What an agent may say beside its Output for whoever takes its work over. */

@@ -4344,6 +4344,31 @@ scenario(
           ["01-first.review-1", agentName(runId, "01-first.r1.review-1", null, 1)],
           ["01-first.review-2-1", agentName(runId, "01-first.r2.review-1", null, 1)],
         ]);
+        const launches = yield* launchesAt(dir, runId);
+        const terminalOf = (agent: string) =>
+          Option.getOrUndefined(Arr.findLast(launches, (one) => one.agent === agent))?.terminalId;
+        const reviewer = terminalOf(agentName(runId, "01-first.r1.review-1", null, 1));
+        const deliverer = terminalOf(agentName(runId, "deliver", null, 1));
+        expect(reviewer).toBeDefined();
+        expect(deliverer).toBeDefined();
+        const calls = yield* rig.calls();
+        const killedAt = (terminal: string | undefined) =>
+          Arr.findFirstIndex(
+            calls,
+            (call) => call.cmd === "terminal.kill" && call.params?.terminal === terminal,
+          );
+        const roundTwo = Arr.findFirstIndex(
+          calls,
+          (call) =>
+            call.cmd === "terminal.send" &&
+            isString(call.params?.text) &&
+            pipe(call.params.text, Str.includes("01-first.round-2.")),
+        );
+        // WARNING: round 2's builder is the live Slice agent, so its step reaching it is when it goes on.
+        expect(Option.getOrElse(killedAt(reviewer), () => Infinity)).toBeLessThan(
+          Option.getOrElse(roundTwo, () => -1),
+        );
+        expect(Option.isNone(killedAt(deliverer))).toBe(true);
       }),
     ),
 );
