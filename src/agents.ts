@@ -616,6 +616,8 @@ interface Doing<Output extends OutputContract> {
   // WARNING: set only where `agent` has not yet run in this Run; the agent it names is ended and found Quiet first.
   readonly takesOver?: { readonly agent: string; readonly why: string };
   readonly repairs?: "until-no-progress";
+  // WARNING: a named agent with no later work, such as a round's fresh reviewer, closes like an unnamed one.
+  readonly closesWhenAccepted?: boolean;
 }
 
 // WARNING: suspending inside the Activity leaves it unrecorded, so a resume asks the forge again; once it has said no, a replay does not.
@@ -1469,7 +1471,7 @@ export const agentWork: <
     }
     // WARNING: an agent named after its operation has no later work once its part is accepted.
     const closeIfDone = (on: Launched) =>
-      given.agent === undefined
+      given.agent === undefined || given.closesWhenAccepted === true
         ? Activity.make({ name: `${work.operation}.accepted`, execute: agents.accepted(on) })
         : Effect.void;
     const first = isString(collected) ? collected : null;

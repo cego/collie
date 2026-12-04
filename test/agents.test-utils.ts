@@ -207,7 +207,7 @@ export const register = (share: number) => {
 
   // WARNING: two parts, so the first agent's part is accepted while its Run goes on.
   const twoParts = enveloped({ name: "agent-two-parts", input: {}, success: Verdict });
-  const twoPartsBody = (first?: string) =>
+  const twoPartsBody = (first?: string, oneShot = false) =>
     twoParts.toLayer((payload) =>
       Effect.gen(function* () {
         const ask = {
@@ -216,7 +216,9 @@ export const register = (share: number) => {
           instructions: "Review it.",
           output: Verdict,
         };
-        yield* agentWork(first === undefined ? ask : { ...ask, agent: first });
+        yield* agentWork(
+          first === undefined ? ask : { ...ask, agent: first, closesWhenAccepted: oneShot },
+        );
         return yield* agentWork({
           operation: "summary",
           cwd: rig.projectDir,
@@ -225,10 +227,10 @@ export const register = (share: number) => {
         });
       }).pipe(asRun(payload, "agent-two-parts")),
     );
-  const startedTwo = (first?: string) =>
+  const startedTwo = (first?: string, oneShot = false) =>
     twoParts
       .execute({ runId: "r1", input: {} })
-      .pipe(Effect.result, Effect.provide(twoPartsBody(first)));
+      .pipe(Effect.result, Effect.provide(twoPartsBody(first, oneShot)));
 
   const stepped = enveloped({
     name: "agent-work-stepped",
@@ -701,6 +703,20 @@ export const register = (share: number) => {
         const result = yield* session(startedTwo("keeper"));
         expect(result._tag).toBe("Success");
         expect(yield* killedTerminals).toEqual([]);
+      }),
+    ));
+
+  test("an agent the workflow names for one part only closes once that part is accepted and its Run goes on", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([DONE, DONE]);
+        const result = yield* session(startedTwo("one-part", true));
+        expect(result._tag).toBe("Success");
+        const named = agentName("r1", "one-part", null, 1);
+        expect(yield* killedTerminals).toEqual([yield* launchedTerminal(named)]);
+        expect(yield* read(`${dir}/agents/r1/agents.log`)).toContain(
+          `${named} ended: its part was accepted`,
+        );
       }),
     ));
 

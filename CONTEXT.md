@@ -785,6 +785,7 @@ A live Run's agents are not closed idle (ADR-draft-a-finished-runs-idle-agent-is
 An agent named after its Operation closes once its Output is accepted and its Run starts
 another agent, unless a person typed into it. A Run's last agent is left to the idle close,
 and an agent a Workflow names keeps its conversation until its Run ends.
+A Workflow-named agent with no later work, such as each review round's fresh reviewer, closes as an Operation's own does.
 
 **Renovate Run** — One execution of the `renovate` Workflow: one repository, from claiming
 it in Helle to checking it off in Linear. Its Worktree is detached and roams — it holds no
