@@ -1258,6 +1258,35 @@ fn changes_that_could_not_be_read_are_retried_alone() {
 }
 
 #[test]
+fn changes_a_disconnected_machine_could_not_read_are_said_as_unread_never_as_none() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    harness.fake.answer(
+        "taskChanges",
+        Ok(json!({"task": "t1", "unreadable": "vm-mk is not connected",
+            "changes": [], "unresolved": [], "reviews": []})),
+    );
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "overview-changes/overview-changes-retry").is_some());
+    assert!(
+        node(&runtime, "overview-changes/overview-changes-none").is_none(),
+        "an unread Machine is not said to have no merge request"
+    );
+    press(&mut runtime, "overview-changes-retry");
+    harness.fake.answer(
+        "taskChanges",
+        Ok(json!({"task": "t1", "unreadable": null,
+            "changes": [], "unresolved": [], "reviews": []})),
+    );
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "overview-changes/overview-changes-none").is_some());
+}
+
+#[test]
 fn a_cards_menu_opens_its_tasks_own_chat_beside_the_task_as_a_fresh_agent() {
     let harness = Harness::new();
     let (task, _) = refunds();

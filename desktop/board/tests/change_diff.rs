@@ -316,9 +316,18 @@ fn the_branch_patch_and_each_head_of_the_change_keep_their_own_viewed_files_and_
     runtime.frame_at(650.0);
     assert_eq!(
         harness.fake.asked_of("changeDiff").len(),
-        1,
-        "the change is kept, not read again"
+        2,
+        "the kept change is read again before it is shown"
     );
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(
+            HEAD,
+            vec![changed("src/a.rs", "change")],
+            Value::Null,
+        )),
+    );
+    settle(&mut runtime, &harness, 660.0);
     let again = label_of(&runtime, "tree-file-src/a.rs");
     assert!(
         again.contains("viewed") && again.contains("1 drafts"),
@@ -338,7 +347,7 @@ fn the_branch_patch_and_each_head_of_the_change_keep_their_own_viewed_files_and_
     runtime.update(|app, _| app.show_tab("mr"));
     runtime.frame_at(750.0);
     press(&mut runtime, "mr-diff", 800.0);
-    assert_eq!(harness.fake.asked_of("changeDiff")[1]["head"], json!(NEXT));
+    assert_eq!(harness.fake.asked_of("changeDiff")[2]["head"], json!(NEXT));
     harness.fake.answer(
         "changeDiff",
         Ok(change(
@@ -365,6 +374,124 @@ fn the_branch_patch_and_each_head_of_the_change_keep_their_own_viewed_files_and_
     );
     label_of(&runtime, "tree-file-src/c.rs");
     assert!(runtime.state.diff.as_ref().unwrap().source.is_none());
+}
+
+#[test]
+fn a_kept_change_is_asked_again_before_it_is_shown_again_and_shows_no_patch_until_answered() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on(&harness, "mr", HEAD);
+    press(&mut runtime, "mr-diff", 200.0);
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(
+            HEAD,
+            vec![changed("src/a.rs", "change")],
+            Value::Null,
+        )),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    comment(&mut runtime, "on the change");
+    runtime.update(|app, _| app.toggle_viewed("src/a.rs"));
+    runtime.frame_at(350.0);
+
+    runtime.update(|app, _| app.show_diff_source(false));
+    runtime.update(|app, _| app.show_diff_source(true));
+    runtime.frame_at(400.0);
+    assert_eq!(
+        harness.fake.asked_of("changeDiff").len(),
+        2,
+        "a kept change is read again, as the Machine's login of now"
+    );
+    assert_eq!(harness.fake.asked_of("changeDiff")[1]["head"], json!(HEAD));
+    let tab = runtime.state.diff.as_ref().unwrap();
+    assert!(
+        tab.state.files().is_empty(),
+        "the kept patch is not shown before the host answers"
+    );
+    assert!(said(&runtime, "Reading !7 at 1a2b3c4…"));
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(
+            HEAD,
+            vec![changed("src/a.rs", "change")],
+            Value::Null,
+        )),
+    );
+    settle(&mut runtime, &harness, 500.0);
+    let row = label_of(&runtime, "tree-file-src/a.rs");
+    assert!(
+        row.contains("viewed") && row.contains("1 drafts"),
+        "its ticks and drafts are kept: {row}"
+    );
+    assert_eq!(drawn_notes(&runtime).len(), 1);
+
+    runtime.update(|app, _| app.show_tab("mr"));
+    runtime.frame_at(550.0);
+    press(&mut runtime, "mr-diff", 600.0);
+    assert_eq!(harness.fake.asked_of("changeDiff").len(), 3);
+    harness.fake.answer(
+        "changeDiff",
+        Ok(json!({"_tag": "Unavailable",
+            "reason": "You cannot read gitlab.example.com/mk/project as tester"})),
+    );
+    settle(&mut runtime, &harness, 700.0);
+    assert!(said(
+        &runtime,
+        "You cannot read gitlab.example.com/mk/project as tester"
+    ));
+    let tab = runtime.state.diff.as_ref().unwrap();
+    assert!(
+        tab.state.files().is_empty(),
+        "an Unavailable answer drops the kept patch"
+    );
+    assert!(tab.patches.is_empty());
+}
+
+#[test]
+fn an_answer_to_an_earlier_ask_of_the_same_change_is_not_shown() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on(&harness, "mr", HEAD);
+    press(&mut runtime, "mr-diff", 200.0);
+    runtime.update(|app, _| app.show_tab("mr"));
+    runtime.frame_at(250.0);
+    press(&mut runtime, "mr-diff", 300.0);
+    assert_eq!(harness.fake.asked_of("changeDiff").len(), 2);
+
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(
+            HEAD,
+            vec![changed("src/a.rs", "stale")],
+            Value::Null,
+        )),
+    );
+    settle(&mut runtime, &harness, 400.0);
+    let tab = runtime.state.diff.as_ref().unwrap();
+    assert!(
+        tab.state.files().is_empty(),
+        "the earlier answer is dropped"
+    );
+    assert!(said(&runtime, "Reading !7 at 1a2b3c4…"));
+
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(
+            HEAD,
+            vec![changed("src/a.rs", "fresh")],
+            Value::Null,
+        )),
+    );
+    settle(&mut runtime, &harness, 500.0);
+    let tab = runtime.state.diff.as_ref().unwrap();
+    let lines: Vec<&str> = tab.state.files()[0].hunks[0]
+        .lines
+        .iter()
+        .map(|l| l.text.as_str())
+        .collect();
+    assert!(
+        lines.contains(&"fresh") && !lines.contains(&"stale"),
+        "{lines:?}"
+    );
 }
 
 const OLD: &str = "0f0e0d0c0b0a09080706050403020100ffeeddcc";

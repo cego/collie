@@ -997,7 +997,7 @@ fn changes(app: &App, record: &Record, k: &Kit) -> Option<El> {
             "summary",
         )
     }));
-    if rows.is_empty() {
+    if rows.is_empty() && read.unreadable.is_none() {
         rows.push(
             quiet("No merge request is recorded for this Task.", k).key("overview-changes-none"),
         );
