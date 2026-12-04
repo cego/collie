@@ -3,7 +3,18 @@ import { afterAll, expect, test } from "bun:test";
 import { http } from "msw";
 import { setupServer } from "msw/node";
 import { Effect } from "effect";
-import { backlogText, linearBacklog, linearViewer, resolveLinearProject } from "../src/linear";
+import {
+  backlogText,
+  createLinearComment,
+  createLinearIssue,
+  linearBacklog,
+  linearViewer,
+  readBackComment,
+  readBackIssue,
+  resolveLinearIssue,
+  resolveLinearProject,
+  resolveLinearTeam,
+} from "../src/linear";
 import { answerLinear, standIn } from "./support/linear-standin";
 import { runEffect } from "./support/effect";
 
@@ -120,5 +131,115 @@ test("a link resolves in the key's own workspace, and a key moved to another wor
       const moved = yield* Effect.flip(linearBacklog(creds, link));
       expect(moved.message).toContain('"Other"');
       expect(moved.message).toContain('"CEGO"');
+    }),
+  ));
+
+test("an issue resolves by identifier, URL or id in the key's own workspace, and a URL from another workspace is refused", () =>
+  runEffect(
+    Effect.gen(function* () {
+      linear = standIn();
+      const creds = credsOf(linear.key);
+      const seven = {
+        workspace: "org-cego",
+        workspace_name: "CEGO",
+        id: "issue-3f2a1b9c8d7e-7",
+        identifier: "PAY-7",
+        title: "Payments work 7",
+        url: "https://linear.app/cego/issue/PAY-7",
+      };
+      expect(yield* resolveLinearIssue(creds, "pay-7")).toEqual(seven);
+      expect(
+        yield* resolveLinearIssue(creds, "https://linear.app/cego/issue/PAY-7/payments-work-7"),
+      ).toEqual(seven);
+      expect(yield* resolveLinearIssue(creds, "issue-3f2a1b9c8d7e-7")).toEqual(seven);
+      const elsewhere = yield* Effect.flip(
+        resolveLinearIssue(creds, "https://linear.app/elsewhere/issue/PAY-7"),
+      );
+      expect(elsewhere.message).toContain('is in Linear workspace "elsewhere"');
+      const missing = yield* Effect.flip(resolveLinearIssue(creds, "PAY-999"));
+      expect(missing.message).toContain('no Linear issue "PAY-999" in CEGO');
+    }),
+  ));
+
+test("a publication creates the issue with the id Collie chose and reads it back by that id, and Linear refuses a second create with it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      linear = standIn();
+      const creds = credsOf(linear.key);
+      const team = yield* resolveLinearTeam(creds, "pay");
+      expect(team).toEqual({
+        workspace: "org-cego",
+        workspace_name: "CEGO",
+        viewer: "user-mk",
+        id: "team-pay",
+        key: "PAY",
+        name: "Payments",
+      });
+      const unknown = yield* Effect.flip(resolveLinearTeam(creds, "NOPE"));
+      expect(unknown.message).toContain('no Linear team "NOPE" in CEGO');
+      const id = "0b9e8c55-0000-4000-8000-0000000000aa";
+      expect(yield* readBackIssue(creds, id)).toEqual({ workspace: "org-cego", issue: null });
+      const asked = {
+        id,
+        team: "team-pay",
+        title: "Refund by bank transfer",
+        description: "Say when a duplicate arrives",
+        project: linear.projects[0]!.id,
+      };
+      const made = yield* createLinearIssue(creds, asked);
+      expect(made).toEqual({
+        id,
+        identifier: "PAY-61",
+        url: "https://linear.app/cego/issue/PAY-61",
+        team: "team-pay",
+      });
+      expect(yield* readBackIssue(creds, id)).toEqual({ workspace: "org-cego", issue: made });
+      expect(yield* Effect.flip(createLinearIssue(creds, asked))).toMatchObject({
+        message: expect.stringContaining("already exists"),
+      });
+      expect(Arr.filter(linear.issues, (one) => one.id === id).length).toBe(1);
+      expect(Arr.findFirst(linear.issues, (one) => one.id === id)).toMatchObject({
+        value: { project: linear.projects[0]!.id, description: "Say when a duplicate arrives" },
+      });
+
+      linear.faults.push("lost");
+      const lost = yield* Effect.flip(createLinearIssue(creds, { ...asked, id: `${id}b` }));
+      expect(lost.message).toContain("500");
+      expect((yield* readBackIssue(creds, `${id}b`)).issue?.identifier).toBe("PAY-62");
+    }),
+  ));
+
+test("a progress comment is created with the id Collie chose and read back by that id with the key's workspace and user, and Linear refuses it twice", () =>
+  runEffect(
+    Effect.gen(function* () {
+      linear = standIn();
+      const creds = credsOf(linear.key);
+      const id = "5c1d2e3f-0000-4000-8000-0000000000cc";
+      const issue = "issue-3f2a1b9c8d7e-1";
+      expect(yield* readBackComment(creds, id)).toEqual({
+        workspace: "org-cego",
+        workspace_name: "CEGO",
+        viewer: "user-mk",
+        comment: null,
+      });
+      const asked = { id, issue, body: "Refunds keep their receipts for 90 days." };
+      const made = yield* createLinearComment(creds, asked);
+      expect(made).toEqual({ id, url: `https://linear.app/cego/issue/PAY-1#comment-${id}`, issue });
+      expect((yield* readBackComment(creds, id)).comment).toEqual(made);
+      expect(yield* Effect.flip(createLinearComment(creds, asked))).toMatchObject({
+        message: expect.stringContaining("already exists"),
+      });
+      expect(Arr.filter(linear.comments, (one) => one.id === id).length).toBe(1);
+
+      linear.faults.push("lost");
+      const lost = yield* Effect.flip(createLinearComment(creds, { ...asked, id: `${id}b` }));
+      expect(lost.message).toContain("500");
+      expect(lost.refused).toBe(false);
+      expect((yield* readBackComment(creds, `${id}b`)).comment?.issue).toBe(issue);
+
+      linear.faults.push("rate");
+      const limited = yield* Effect.flip(createLinearComment(creds, { ...asked, id: `${id}c` }));
+      expect(limited.refused).toBe(true);
+      expect((yield* readBackComment(creds, `${id}c`)).comment).toBeNull();
     }),
   ));

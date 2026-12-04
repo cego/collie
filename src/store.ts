@@ -721,6 +721,54 @@ const migrations = (imports: {
       END
     `;
   }),
+  "41_linear_intake": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_linear_claims (
+        workspace TEXT NOT NULL,
+        installation TEXT NOT NULL,
+        claimed_at TEXT NOT NULL,
+        PRIMARY KEY (workspace, installation)
+      ) WITHOUT ROWID
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_linear_intake (
+        workspace TEXT NOT NULL,
+        issue TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        installation TEXT NOT NULL,
+        task TEXT NOT NULL,
+        intent TEXT NOT NULL UNIQUE,
+        identifier TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (workspace, issue, seq)
+      ) WITHOUT ROWID
+    `;
+  }),
+  // WARNING: a Task is published once, and its issue id is fixed before Linear is asked.
+  "42_linear_publish": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_linear_publications (
+        task TEXT PRIMARY KEY,
+        issue TEXT NOT NULL UNIQUE,
+        record TEXT NOT NULL
+      ) WITHOUT ROWID
+    `;
+  }),
+  // WARNING: one comment per issue and event, its id fixed before Linear is asked.
+  "43_linear_progress": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_linear_progress (
+        issue TEXT NOT NULL,
+        event TEXT NOT NULL,
+        comment TEXT NOT NULL UNIQUE,
+        record TEXT NOT NULL,
+        PRIMARY KEY (issue, event)
+      ) WITHOUT ROWID
+    `;
+  }),
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`

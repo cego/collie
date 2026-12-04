@@ -15,6 +15,7 @@ use rune_kit::diff::{
 };
 use rune_kit::{Button, ButtonVariant, Checkbox, Kit, SegmentedControl, TextInput};
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum TreeNode {
@@ -315,6 +316,8 @@ pub struct DiffTab {
     pub recorded: Option<Recorded>,
     /// The finding's lines are chosen and wait to be scrolled to once laid out.
     pub land: bool,
+    /// The newest ask of the host for this change; an answer to an earlier one is dropped.
+    pub asked: u64,
 }
 
 /// A press held on a line of the diff's code, and the lines it has been dragged over.
@@ -355,6 +358,7 @@ impl DiffTab {
             said: None,
             recorded: None,
             land: false,
+            asked: 0,
         }
     }
 
@@ -365,6 +369,21 @@ impl DiffTab {
             source: Some(change),
             built: false,
             ..DiffTab::new(Vec::new())
+        }
+    }
+
+    /// A kept change asked again, its patch let go until the host answers; how it was
+    /// browsed is kept, while its ticks and drafts live on the record.
+    fn asking_again(kept: DiffTab) -> DiffTab {
+        let Some(change) = kept.source.clone() else {
+            return kept;
+        };
+        DiffTab {
+            choices: kept.choices,
+            closed: kept.closed,
+            filter: kept.filter,
+            left_at: kept.left_at,
+            ..DiffTab::asking(change)
         }
     }
 
@@ -993,11 +1012,6 @@ impl App {
             return;
         };
         record.chosen = Some("diff".into());
-        let (installation, run, serial) = (
-            record.installation.clone(),
-            record.run.clone(),
-            record.serial,
-        );
         if self.diff.as_ref().is_some_and(|tab| tab.source.is_some()) {
             self.close_diff_comment();
         }
@@ -1016,14 +1030,29 @@ impl App {
             tab.state.set_selection(None);
         }
         self.kept_diff = branch;
-        if let Some(mut tab) = same {
-            tab.recorded = None;
-            tab.land = false;
-            self.diff = Some(tab);
-            self.diff_drafts_changed();
+        self.diff = Some(match same {
+            Some(kept) => DiffTab::asking_again(kept),
+            None => DiffTab::asking(change),
+        });
+        self.ask_change_diff();
+    }
+
+    /// Asks the host for the shown change's diff, rechecking its login, as the newest ask.
+    fn ask_change_diff(&mut self) {
+        static ASKED: AtomicU64 = AtomicU64::new(0);
+        let (Some(record), Some(tab)) = (&self.record.open, &mut self.diff) else {
             return;
-        }
-        self.diff = Some(DiffTab::asking(change.clone()));
+        };
+        let Some(change) = tab.source.clone() else {
+            return;
+        };
+        let asked = ASKED.fetch_add(1, Ordering::Relaxed) + 1;
+        tab.asked = asked;
+        let (installation, run, serial) = (
+            record.installation.clone(),
+            record.run.clone(),
+            record.serial,
+        );
         let Some(core) = self.core.clone() else {
             return;
         };
@@ -1042,26 +1071,27 @@ impl App {
                 }) {
                     return;
                 }
-                app.change_read(&change, read.map_err(|e| e.to_string()));
+                app.change_read(&change, asked, read.map_err(|e| e.to_string()));
             },
         );
     }
 
     /// A change's diff came, or why it could not: drawn on its tab, wherever that is now.
-    fn change_read(&mut self, asked: &Change, read: Result<ChangeDiffSuccess, String>) {
-        let shown = self
-            .diff
-            .as_ref()
-            .is_some_and(|tab| tab.source.as_ref() == Some(asked) && !tab.built);
+    fn change_read(
+        &mut self,
+        asked: &Change,
+        number: u64,
+        read: Result<ChangeDiffSuccess, String>,
+    ) {
+        let waiting =
+            |tab: &DiffTab| tab.source.as_ref() == Some(asked) && tab.asked == number && !tab.built;
+        let shown = self.diff.as_ref().is_some_and(waiting);
         let slot = if shown {
             &mut self.diff
         } else {
             &mut self.kept_diff
         };
-        let Some(tab) = slot
-            .as_mut()
-            .filter(|tab| tab.source.as_ref() == Some(asked) && !tab.built)
-        else {
+        let Some(tab) = slot.as_mut().filter(|tab| waiting(tab)) else {
             return;
         };
         tab.built = true;
@@ -1159,7 +1189,8 @@ impl App {
         self.kept_diff = self.diff.take();
         self.diff = kept;
         if change {
-            self.diff_drafts_changed();
+            self.diff = self.diff.take().map(DiffTab::asking_again);
+            self.ask_change_diff();
             return;
         }
         self.read_diff();

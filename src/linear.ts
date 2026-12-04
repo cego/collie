@@ -17,6 +17,8 @@ const REQUEST_MS = 15_000;
 export class LinearError extends Data.TaggedError("LinearError")<{
   readonly message: string;
   readonly fix: string;
+  // WARNING: true only when Linear said no, so nothing it was asked to make was made.
+  readonly refused?: boolean;
 }> {}
 
 export interface LinearCredentials {
@@ -70,8 +72,8 @@ const ask = Effect.fn("Linear.ask")(function* <S extends Schema.Top>(
   schema: S,
 ) {
   const hidden = (text: string) => redact(pipe(text, Str.replaceAll(creds.key, "<linear key>")));
-  const failed = (message: string, fix: string) =>
-    new LinearError({ message: hidden(message), fix: hidden(fix) });
+  const failed = (message: string, fix: string, refused = false) =>
+    new LinearError({ message: hidden(message), fix: hidden(fix), refused });
   const reach = `check that ${creds.url} is reachable`;
   const response = yield* HttpClient.execute(
     HttpClientRequest.post(creds.url).pipe(
@@ -102,18 +104,21 @@ const ask = Effect.fn("Linear.ask")(function* <S extends Schema.Top>(
     return yield* failed(
       `Linear refused ${operation}: its rate limit is reached`,
       wait === undefined ? "try again later" : `try again after ${wait} seconds`,
+      true,
     );
   }
   if (response.status === 401 || codes.has("AUTHENTICATION_ERROR")) {
     return yield* failed(
       `Linear did not accept the API key in ${creds.file}`,
       `replace LINEAR_API_KEY in ${creds.file} with a current personal API key`,
+      true,
     );
   }
   if (response.status === 403 || codes.has("FORBIDDEN")) {
     return yield* failed(
       `the API key in ${creds.file} may not read what ${operation} asked: ${said}`,
       "use a key whose Linear user can see that project",
+      true,
     );
   }
   if (response.status < 200 || response.status >= 300 || Option.isNone(envelope)) {
@@ -211,6 +216,265 @@ export const resolveLinearProject = Effect.fn("Linear.resolveProject")(function*
     name: project.name,
     url: project.url,
   } satisfies LinearLink;
+});
+
+// WARNING: an issue URL's workspace is checked against the key's; an identifier is its team key and number.
+const issueRefOf = (typed: string) => {
+  const text = Str.trim(typed);
+  const url = /^(?:https?:\/\/)?linear\.app\/([^/?#\s]+)\/issue\/([^/?#\s]+)/i.exec(text);
+  const ref = url === null ? text : url[2]!;
+  const named = /^([a-z][a-z0-9]*)-(\d+)$/i.exec(ref);
+  return {
+    workspace: url === null ? null : url[1]!,
+    id: named === null ? ref : "",
+    team: named === null ? "" : Str.toUpperCase(named[1]!),
+    number: named === null ? 0 : Number(named[2]),
+  };
+};
+
+const ISSUE_INTAKE = `query IssueIntake($id: ID!, $team: String!, $number: Float!) {
+  organization { id name urlKey }
+  issues(first: 2, filter: { or: [{ id: { eq: $id } }, { team: { key: { eq: $team } }, number: { eq: $number } }] }) {
+    nodes { id identifier title url }
+  }
+}`;
+
+export const resolveLinearIssue = Effect.fn("Linear.resolveIssue")(function* (
+  creds: LinearCredentials,
+  typed: string,
+) {
+  const { workspace, id, team, number } = issueRefOf(typed);
+  const found = yield* ask(
+    creds,
+    "IssueIntake",
+    ISSUE_INTAKE,
+    { id, team, number },
+    Schema.Struct({
+      organization: Organization,
+      issues: Schema.Struct({
+        nodes: Schema.Array(
+          Schema.Struct({
+            id: Schema.String,
+            identifier: Schema.String,
+            title: Schema.String,
+            url: Schema.String,
+          }),
+        ),
+      }),
+    }),
+  );
+  const org = found.organization;
+  if (workspace !== null && Str.toLowerCase(workspace) !== Str.toLowerCase(org.urlKey)) {
+    return yield* new LinearError({
+      message: `${typed} is in Linear workspace "${workspace}", but the API key on this Machine is for "${org.urlKey}"`,
+      fix: `take in an issue from ${org.name}, or give this Machine a key for "${workspace}"`,
+    });
+  }
+  const [issue] = found.issues.nodes;
+  if (issue === undefined || found.issues.nodes.length > 1) {
+    return yield* new LinearError({
+      message: `no Linear issue "${typed}" in ${org.name}`,
+      fix: "give the issue's identifier, such as PAY-12, its URL from Linear, or its id",
+    });
+  }
+  return { workspace: org.id, workspace_name: org.name, ...issue };
+});
+
+const PUBLISH_TEAM = `query PublishTeam($id: String!, $key: String!) {
+  organization { id name urlKey }
+  viewer { id }
+  teams(first: 2, filter: { or: [{ id: { eq: $id } }, { key: { eq: $key } }] }) {
+    nodes { id key name }
+  }
+}`;
+
+// WARNING: the viewer is part of the identity, so a publication started with one key is never finished with another.
+export const resolveLinearTeam = Effect.fn("Linear.resolveTeam")(function* (
+  creds: LinearCredentials,
+  typed: string,
+) {
+  const ref = Str.trim(typed);
+  const found = yield* ask(
+    creds,
+    "PublishTeam",
+    PUBLISH_TEAM,
+    { id: ref, key: Str.toUpperCase(ref) },
+    Schema.Struct({
+      organization: Organization,
+      viewer: Schema.Struct({ id: Schema.String }),
+      teams: Schema.Struct({
+        nodes: Schema.Array(
+          Schema.Struct({ id: Schema.String, key: Schema.String, name: Schema.String }),
+        ),
+      }),
+    }),
+  );
+  const [team] = found.teams.nodes;
+  if (team === undefined || found.teams.nodes.length > 1) {
+    return yield* new LinearError({
+      message: `no Linear team "${typed}" in ${found.organization.name}`,
+      fix: "give the team's key, such as PAY, or its id",
+    });
+  }
+  return {
+    workspace: found.organization.id,
+    workspace_name: found.organization.name,
+    viewer: found.viewer.id,
+    ...team,
+  };
+});
+
+const Published = Schema.Struct({
+  id: Schema.String,
+  identifier: Schema.String,
+  url: Schema.String,
+  team: Schema.Struct({ id: Schema.String }),
+});
+const publishedOf = (issue: typeof Published.Type) => ({ ...issue, team: issue.team.id });
+
+const PUBLISHED_ISSUE = `query PublishedIssue($id: ID!) {
+  organization { id }
+  issues(first: 2, filter: { id: { eq: $id } }) {
+    nodes { id identifier url team { id } }
+  }
+}`;
+
+// WARNING: an outcome is proven by the id Collie chose, never by matching a title.
+export const readBackIssue = Effect.fn("Linear.readBackIssue")(function* (
+  creds: LinearCredentials,
+  id: string,
+) {
+  const found = yield* ask(
+    creds,
+    "PublishedIssue",
+    PUBLISHED_ISSUE,
+    { id },
+    Schema.Struct({
+      organization: Schema.Struct({ id: Schema.String }),
+      issues: Schema.Struct({ nodes: Schema.Array(Published) }),
+    }),
+  );
+  const [issue] = found.issues.nodes;
+  return {
+    workspace: found.organization.id,
+    issue: issue === undefined ? null : publishedOf(issue),
+  };
+});
+
+const PUBLISH_ISSUE = `mutation PublishIssue($id: String!, $teamId: String!, $title: String!, $description: String!, $projectId: String) {
+  issueCreate(input: { id: $id, teamId: $teamId, title: $title, description: $description, projectId: $projectId }) {
+    success
+    issue { id identifier url team { id } }
+  }
+}`;
+
+export const createLinearIssue = Effect.fn("Linear.createIssue")(function* (
+  creds: LinearCredentials,
+  asked: {
+    readonly id: string;
+    readonly team: string;
+    readonly title: string;
+    readonly description: string;
+    readonly project: string | null;
+  },
+) {
+  const made = yield* ask(
+    creds,
+    "PublishIssue",
+    PUBLISH_ISSUE,
+    {
+      id: asked.id,
+      teamId: asked.team,
+      title: asked.title,
+      description: asked.description,
+      projectId: asked.project,
+    },
+    Schema.Struct({
+      issueCreate: Schema.Struct({ success: Schema.Boolean, issue: Schema.NullOr(Published) }),
+    }),
+  );
+  if (!made.issueCreate.success || made.issueCreate.issue === null) {
+    return yield* new LinearError({
+      message: "Linear did not say the issue was created",
+      fix: "ask again; the issue is read back by its id before anything is created again",
+    });
+  }
+  return publishedOf(made.issueCreate.issue);
+});
+
+const ProgressComment = Schema.Struct({
+  id: Schema.String,
+  url: Schema.String,
+  issue: Schema.NullOr(Schema.Struct({ id: Schema.String })),
+});
+const commentOf = (comment: typeof ProgressComment.Type) => ({
+  ...comment,
+  issue: comment.issue?.id ?? null,
+});
+
+const PROGRESS_COMMENT = `query ProgressComment($id: ID!) {
+  organization { id name }
+  viewer { id }
+  comments(first: 2, filter: { id: { eq: $id } }) {
+    nodes { id url issue { id } }
+  }
+}`;
+
+// WARNING: the workspace and user come back with the comment, so a swapped key is seen before anything is written.
+export const readBackComment = Effect.fn("Linear.readBackComment")(function* (
+  creds: LinearCredentials,
+  id: string,
+) {
+  const found = yield* ask(
+    creds,
+    "ProgressComment",
+    PROGRESS_COMMENT,
+    { id },
+    Schema.Struct({
+      organization: Schema.Struct({ id: Schema.String, name: Schema.String }),
+      viewer: Schema.Struct({ id: Schema.String }),
+      comments: Schema.Struct({ nodes: Schema.Array(ProgressComment) }),
+    }),
+  );
+  const [comment] = found.comments.nodes;
+  return {
+    workspace: found.organization.id,
+    workspace_name: found.organization.name,
+    viewer: found.viewer.id,
+    comment: comment === undefined ? null : commentOf(comment),
+  };
+});
+
+const PROGRESS_CREATE = `mutation ProgressCreate($id: String!, $issueId: String!, $body: String!) {
+  commentCreate(input: { id: $id, issueId: $issueId, body: $body }) {
+    success
+    comment { id url issue { id } }
+  }
+}`;
+
+export const createLinearComment = Effect.fn("Linear.createComment")(function* (
+  creds: LinearCredentials,
+  asked: { readonly id: string; readonly issue: string; readonly body: string },
+) {
+  const made = yield* ask(
+    creds,
+    "ProgressCreate",
+    PROGRESS_CREATE,
+    { id: asked.id, issueId: asked.issue, body: asked.body },
+    Schema.Struct({
+      commentCreate: Schema.Struct({
+        success: Schema.Boolean,
+        comment: Schema.NullOr(ProgressComment),
+      }),
+    }),
+  );
+  if (!made.commentCreate.success || made.commentCreate.comment === null) {
+    return yield* new LinearError({
+      message: "Linear did not say the comment was created",
+      fix: "ask again; the comment is read back by its id before anything is created again",
+    });
+  }
+  return commentOf(made.commentCreate.comment);
 });
 
 const BACKLOG = `query Backlog($project: String!, $first: Int!, $after: String) {

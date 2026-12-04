@@ -839,6 +839,9 @@ test("Collie's own run carries the expectation it was approved with", () =>
     }),
   ));
 
+const untilLogged = (line: string) =>
+  `n=0; until grep -sqx ${line} "$0" || [ $n -ge 1000 ]; do n=$((n + 1)); sleep 0.01; done`;
+
 test("both streams go to the log as they arrive, readable while the command runs", () =>
   inRepository(
     Effect.gen(function* () {
@@ -852,7 +855,12 @@ test("both streams go to the log as they arrive, readable while the command runs
           run: "r1",
           name: "unit",
           executable: "sh",
-          argv: ["-c", "echo one; sleep 0.2; echo two >&2; sleep 0.2; echo three; sleep 1"],
+          // WARNING: two pipes give a late reader no order, so each line waits until the last reached the log.
+          argv: [
+            "-c",
+            `echo one; ${untilLogged("one")}; echo two >&2; ${untilLogged("two")}; echo three; sleep 1`,
+            log,
+          ],
           cwd: repo,
           by: "collie",
           log,

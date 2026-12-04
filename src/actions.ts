@@ -103,6 +103,35 @@ export const ActionSchema = Schema.Union([
   }),
   Schema.Struct({ kind: Schema.Literal("project_unlink_linear"), project: Schema.String }),
   Schema.Struct({
+    kind: Schema.Literal("linear_intake"),
+    issue: Schema.String.annotate({
+      description: "The Linear issue's identifier (PAY-12), URL or id, in this Machine's workspace",
+    }),
+    project: Schema.optionalKey(Schema.String),
+    // WARNING: a second Task for an issue already taken in is only ever asked for explicitly.
+    distinct: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("linear_publish"),
+    task: Schema.String,
+    team: Schema.String.annotate({
+      description: "The Linear team's key (PAY) or id, in the workspace of this Machine's key",
+    }),
+    // WARNING: what Linear shows is public, so the caller may word it apart from the Task's own words.
+    title: Schema.optionalKey(Schema.String),
+    description: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("linear_progress"),
+    task: Schema.String,
+    event: Schema.String.annotate({
+      description:
+        "What backs the update: the id of a decision, resolution or challenge post on the Task, or a Run of the Task whose merge is recorded",
+    }),
+    // WARNING: the caller words it for Linear's readers; the Task's own words may hold private context.
+    text: Schema.String.annotate({ description: "The public words the linked issue shows" }),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("task_file"),
     filings: Schema.Array(
       Schema.Struct({

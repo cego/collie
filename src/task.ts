@@ -32,6 +32,15 @@ export const TaskSchema = Schema.Struct({
   membership_seq: Schema.optionalKey(Schema.Finite),
   followed_at: Schema.optionalKey(Schema.String),
   followed_by: Schema.optionalKey(Schema.String),
+  // WARNING: the Linear issue it was taken in for; relinking its Project never touches it.
+  linear: Schema.optionalKey(
+    Schema.Struct({
+      workspace: Schema.String,
+      issue: Schema.String,
+      identifier: Schema.String,
+      url: Schema.String,
+    }),
+  ),
 });
 export type TaskRecord = Schema.Schema.Type<typeof TaskSchema>;
 

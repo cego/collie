@@ -32,6 +32,8 @@ import type { Commitments } from "./commitments";
 import { artefactsLayer } from "./artefacts";
 import type { Artefacts } from "./artefacts";
 import { runRecordsLayer } from "./run-records";
+import { linearIndexLayer } from "./linear-index";
+import type { LinearIndex } from "./linear-index";
 import type { RunRecords } from "./run-records";
 
 export type Records =
@@ -49,7 +51,8 @@ export type Records =
   | MergeRequests
   | ModuleRevisions
   | Branches
-  | ConnectionRows;
+  | ConnectionRows
+  | LinearIndex;
 
 // WARNING: fresh, or a nested provide would reuse the outer connection.
 export const recordsLayer = Layer.fresh(
@@ -69,6 +72,7 @@ export const recordsLayer = Layer.fresh(
     moduleRevisionsLayer,
     branchesLayer,
     connectionRowsLayer,
+    linearIndexLayer,
   ),
 );
 

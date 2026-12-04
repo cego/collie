@@ -338,6 +338,7 @@ import {
   ProjectSchema,
   PROJECTS,
 } from "./project";
+import { LinearAdmission, LinearClaim, LinearIndex, LinearReceipt } from "./linear-index";
 import { epochMs, nowIso } from "./time";
 import { appendLog } from "./oversight";
 import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
@@ -628,6 +629,15 @@ export const HostRpcs = RpcGroup.make(
   Rpc.make("overridden", { success: Schema.Array(Schema.String) }),
   Rpc.make("tasks", { success: Schema.Array(TaskSchema) }),
   Rpc.make("projects", { success: Schema.Array(ProjectSchema) }),
+  Rpc.make("linearClaim", {
+    payload: { workspace: Schema.String },
+    success: Schema.NullOr(LinearClaim),
+  }),
+  Rpc.make("linearAdmit", {
+    payload: LinearAdmission.fields,
+    success: LinearReceipt,
+    error: HostRefused,
+  }),
   Rpc.make("proposals", {
     payload: { herd: Schema.String },
     success: Schema.Array(ProposalLineSchema),
@@ -1265,6 +1275,20 @@ const handlers = (
         overridden: () => Effect.map(overriddenRuns, (runs) => [...runs]),
         tasks: () => listTasks,
         projects: () => listProjects,
+        linearClaim: ({ workspace }) => LinearIndex.use((index) => index.authority(workspace)),
+        // WARNING: only the Machine that decides for a workspace admits, so a peer that knows less is told who does.
+        linearAdmit: (asked) =>
+          LinearIndex.use((index) =>
+            Effect.flatMap(index.authority(asked.workspace), (decides) =>
+              decides !== null && decides.installation !== installation
+                ? Effect.fail(
+                    new HostRefused({
+                      reason: `pending: ${decides.installation} decides for this Linear workspace`,
+                    }),
+                  )
+                : index.admit(asked),
+            ),
+          ),
         registered: () => everyRegistered,
         launches: ({ run }) => readLaunches(run),
         proposals: ({ herd }) => readProposals(herd),
@@ -1576,6 +1600,9 @@ const ACTED_KINDS = new Set<string>([
   "project_restore",
   "project_link_linear",
   "project_unlink_linear",
+  "linear_intake",
+  "linear_publish",
+  "linear_progress",
   "task_file",
   "task_follow",
   "task_unfollow",

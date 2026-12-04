@@ -24,6 +24,7 @@ import type { Action, ActionKind } from "./actions";
 import { ActionSchema } from "./actions";
 import { nowIso, epochMs } from "./time";
 import { isArchived, listProjects } from "./project";
+import type { ProjectRef } from "./project";
 
 export const EXPIRES_AFTER_MS = 30 * 60 * 1000;
 
@@ -237,14 +238,18 @@ export interface Voice {
   readonly conversation?: string;
   readonly said?: string;
   readonly attachments?: ReadonlyArray<string>;
+  readonly project?: ProjectRef;
 }
 
 export type Asker = Omit<Actor, "requestId">;
 
-export function voiceOf({ conversation, said, attachments }: Voice) {
+export function voiceOf({ conversation, said, attachments, project }: Voice) {
   let voice: Voice = {};
   if (conversation !== undefined) {
     voice = { ...voice, conversation };
+  }
+  if (project !== undefined) {
+    voice = { ...voice, project };
   }
   if (said !== undefined) {
     voice = { ...voice, said };
@@ -778,6 +783,9 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "project_restore",
   "project_link_linear",
   "project_unlink_linear",
+  "linear_intake",
+  "linear_publish",
+  "linear_progress",
   "task_file",
   "task_follow",
   "task_unfollow",

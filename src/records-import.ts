@@ -413,7 +413,7 @@ const PROJECTION_TABLES = [
 ];
 
 // WARNING: later migrations hold rows no older build reads; a rollback keeps them, and the next upgrade finds them again.
-export const LAST_KNOWN_MIGRATION_ID = 40;
+export const LAST_KNOWN_MIGRATION_ID = 43;
 
 // WARNING: refused while a later migration is recorded, since a re-upgrade runs only migrations after the latest.
 export const rollbackRunRecords = Effect.fn("RecordsImport.rollback")(function* (stateDir: string) {

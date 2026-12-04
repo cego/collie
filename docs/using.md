@@ -1236,6 +1236,43 @@ still for the linked workspace, so a key for another workspace is refused rather
 A refused key, a missing permission, Linear's rate limit and an answer with errors each say
 what to do, and an answer with errors is never used in part.
 
+`collie task intake --issue PAY-12 --project <id>`, or `linear_intake` in chat, takes an issue
+into Collie. The issue can be given as its identifier, its URL or its id. An issue taken in
+once opens the Task it already has, even when that Task has no Run yet and even when another
+Machine keeps it; the answer names the Machine and the Task. An issue never taken in is
+queued as a new Task with no Run, linked to the issue. `--distinct` asks for a separate Task
+on purpose, and the issue's first Task stays the one it opens.
+
+One Machine decides for each Linear workspace: the first one whose key linked a Project in it.
+Paired Machines ask it, so two Machines that select one issue at the same moment open one Task.
+When that Machine cannot be reached, intake answers pending and queues nothing. Ask again once
+it is back.
+
+`collie task publish --task <id> --team PAY`, or `linear_publish` in chat, publishes a Task
+as a new issue in that team and links the Task to it. `--title` and `--description` give the
+public words, and the Task's label and instruction are the default. A Task in a linked Project
+also goes into that Linear project. A Task is published once. Before Linear is asked, Collie
+writes down the issue id it chose and reserves it for the Task at the Machine that decides for
+the workspace. So a reply that is lost, or a restart, never makes a second issue: asking again
+reads the issue back by that id and links it. While that is unsettled the answer is pending,
+and another Machine that selects the new issue opens the original Task. Asking with another
+team, or with a key for another workspace or user, is refused, and nothing is sent.
+
+`collie task progress --task <id> --event <id> --text "…"`, or `linear_progress` in chat, puts
+one update on a linked Task's issue as a comment. Three kinds of event can go out:
+
+- a decision or resolution posted on the Task;
+- a challenge that is still open, which goes out as a blocker;
+- a Run of the Task whose merge is recorded, which goes out as a delivery.
+
+Comments, answers, plan drafts and every other post stay on the Task. `--text` gives the public
+words, and words that name Collie or its process are refused. Each event goes out once. Asking
+again, with any request id, answers with the comment already on the issue. Asking with other
+words is refused. Before Linear is asked, Collie writes down the comment id it chose. A missing
+key, a refusal or a rate limit says what to fix, and the event can be asked for again. When the
+reply to a create is lost, the answer is pending. Asking again reads the comment back by its id,
+so a pending update never becomes two comments.
+
 With a key, **Connections** reads Linear as that key's user and workspace. Without one, it
 reads the Linear MCP server that agents use, as before.
 
@@ -2335,6 +2372,25 @@ start (`collie_workspaces`),
 are answered by the Machine's own host exactly as its Home's chat would answer them, headed
 with the Machine's name. A Machine whose Collie is too old to answer is named with "upgrade
 Collie on <machine>", and the others still answer.
+
+The Flock chat can ask Project Managers a question with `collie_ask_managers`, naming each
+Project as `<machine>:<project>`. The question is a turn in that Project's own chat, so the
+question and the Manager's work stay in the Manager's conversation. All the Managers are asked
+at once. A Manager that is busy answers when its turn ends. The Flock chat waits up to 10
+minutes for each one. A Manager that has not answered by then is listed as not answered yet,
+with its conversation, and keeps working: its reply appears in its Project chat. The Flock chat
+hears only the Manager's final reply, listed under its Project and conversation. The tools the Manager used,
+what it read and its earlier messages stay in its own chat. A Manager answers and changes
+nothing. The Flock chat acts on the answers with its own tools. Only the Flock chat asks;
+a Project's or a Task's chat is refused.
+
+A Project chat's Manager acts on its own only on the Tasks in its Project now. The Project
+chat names its Project with each request it sends a Machine. When the Manager acts without
+your words, as in a turn the Flock chat asked of it, the Machine checks each Task the action
+names, directly, through a filing, or through one of the Task's Runs. A Task moved to another
+Project, or never in this one, is refused with "not in this Project", and nothing is done. What
+you say in a Project chat carries your own authority, so the Manager can still act anywhere you
+ask it to.
 
 It reaches files as you could, and asks first for none of it. On this computer it has
 Claude Code's own Read, Glob, Grep, Write, Edit and Bash, naming files by absolute path: its
