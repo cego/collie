@@ -5529,7 +5529,13 @@ export const hostLayer: (options: {
                 );
           return (
             why === null
-              ? put(PARKED, null)
+              ? Effect.gen(function* () {
+                  if ((yield* runRecords.control(PARKED, runId)) == null) {
+                    return;
+                  }
+                  yield* put(PARKED, null);
+                  yield* store.announce;
+                })
               : Effect.gen(function* () {
                   const before = Option.fromNullishOr(yield* runRecords.control(PARKED, runId));
                   const causeBefore = parkCauseOf(yield* runRecords.control(PARK_CAUSE, runId));
