@@ -486,17 +486,23 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
             ),
       setControl: (control, run, data, key = "", moves = run) =>
         (data === null
-          ? sql`DELETE FROM collie_controls WHERE control = ${control} AND run = ${run} AND key = ${key}`
+          ? sql`DELETE FROM collie_controls WHERE control = ${control} AND run = ${run} AND key = ${key} RETURNING 1`
           : sql`
               INSERT INTO collie_controls (control, run, key, data) VALUES (${control}, ${run}, ${key}, ${data})
               ON CONFLICT (control, run, key) DO UPDATE SET data = excluded.data
+              WHERE collie_controls.data IS NOT excluded.data
+              RETURNING 1
             `
         ).pipe(
-          Effect.andThen(touched(moves)),
+          Effect.tap((rows) => (rows.length === 0 ? Effect.void : touched(moves))),
           sql.withTransaction,
-          Effect.andThen(moved(moves)),
-          Effect.andThen(
-            run === moves ? Effect.void : reactivity.invalidate({ [RUN_MOVED]: [run] }),
+          Effect.flatMap((rows) =>
+            rows.length === 0
+              ? Effect.void
+              : Effect.andThen(
+                  moved(moves),
+                  run === moves ? Effect.void : reactivity.invalidate({ [RUN_MOVED]: [run] }),
+                ),
           ),
           Effect.orDie,
         ),

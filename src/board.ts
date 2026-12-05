@@ -58,7 +58,7 @@ import { runningChecks } from "./check-processes";
 import { waitLine } from "./memory-wait";
 import { runWaits } from "./run-waits";
 import { awaitingLine } from "./awaiting";
-import { MERGE_POLL_MS, mrOf, mrsOfRun, readForge, readMrStates } from "./merges";
+import { MERGE_POLL_MS, mrOf, mrsOfRun, readBoardMergeFacts } from "./merges";
 import { filed, NOTHING_TO_LAND, settlementOf, standingOf } from "./standing";
 import type { Recorded } from "./standing";
 import { offersOf } from "./lifecycle";
@@ -1598,14 +1598,18 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
   };
   const tasks = new Map(Arr.map(opts.tasks ?? (yield* listTasks), (task) => [task.id, task]));
   const proposals = opts.proposals ?? (yield* everyProposal);
-  const mrStates = opts.mrStates ?? (yield* readMrStates(stateDir));
+  const mergeFacts =
+    opts.mrStates === undefined || opts.forge === undefined
+      ? yield* readBoardMergeFacts(stateDir)
+      : { states: opts.mrStates, forge: opts.forge };
+  const mrStates = opts.mrStates ?? mergeFacts.states;
   const paired = new Set(
     Arr.map(
       yield* peersOf(stateDir).pipe(Effect.orElseSucceed(() => [])),
       (peer) => peer.installation,
     ),
   );
-  const forge = opts.forge ?? (yield* readForge(stateDir));
+  const forge = opts.forge ?? mergeFacts.forge;
   const watching = opts.watching === undefined ? new Set<string>() : yield* opts.watching;
   const since = yield* seenSince(stateDir);
   const live = new Map(Arr.map(opts.alive ?? [], (agent) => [agent.name, agent]));

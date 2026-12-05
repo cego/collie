@@ -5535,7 +5535,13 @@ export const hostLayer: (options: {
                 );
           return (
             why === null
-              ? put(PARKED, null)
+              ? Effect.gen(function* () {
+                  if ((yield* runRecords.control(PARKED, runId)) == null) {
+                    return;
+                  }
+                  yield* put(PARKED, null);
+                  yield* store.announce;
+                })
               : Effect.gen(function* () {
                   const before = Option.fromNullishOr(yield* runRecords.control(PARKED, runId));
                   const causeBefore = parkCauseOf(yield* runRecords.control(PARK_CAUSE, runId));
@@ -5574,8 +5580,6 @@ export const hostLayer: (options: {
                     return;
                   }
                   if (Option.getOrNull(before) === why && causeBefore === cause) {
-                    yield* put(PARK_CAUSE, cause);
-                    yield* put(PARKED, why);
                     return;
                   }
                   // WARNING: decided before the park shows; a resume arriving mid-call would be lost.
@@ -5595,6 +5599,7 @@ export const hostLayer: (options: {
                   }
                   yield* put(PARK_CAUSE, cause);
                   yield* put(PARKED, why);
+                  yield* store.announce;
                   yield* under(
                     Effect.gen(function* () {
                       yield* appendMetric(evidenceDir(dir, runId), {
@@ -5639,7 +5644,7 @@ export const hostLayer: (options: {
                     { key: `parked:${cause}` },
                   );
                 })
-          ).pipe(Effect.andThen(store.announce));
+          ).pipe(Effect.withSpan("Engine.parked"));
         },
         asking: (runId, question, asker) =>
           store
