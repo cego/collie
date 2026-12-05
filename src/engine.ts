@@ -5587,6 +5587,7 @@ export const hostLayer: (options: {
                   }
                   yield* put(PARK_CAUSE, cause);
                   yield* put(PARKED, why);
+                  yield* store.announce;
                   yield* under(
                     Effect.gen(function* () {
                       yield* appendMetric(evidenceDir(dir, runId), {
