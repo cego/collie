@@ -155,6 +155,7 @@ pub struct Record {
     pub expanded: Vec<String>,
     /// The detail a card's face leaves out: its reports and Check tail.
     pub card: Option<CardDetailSuccess>,
+    pub card_asked: bool,
     /// The Task the record was opened through, which gives it an Overview; a queued Task's
     /// record has no Run.
     pub task: Option<String>,
@@ -200,6 +201,7 @@ impl Record {
             at_active: false,
             expanded: Vec::new(),
             card: None,
+            card_asked: false,
             task: None,
             context: None,
             sitting: None,
@@ -379,6 +381,7 @@ impl App {
             task,
             Kept {
                 selected: None,
+                report_only: false,
                 ..left.kept.clone()
             },
         );
@@ -537,9 +540,12 @@ impl App {
         else {
             return;
         };
-        let (Some(core), Some(record)) = (self.core.clone(), self.record.open.as_ref()) else {
+        let (Some(core), Some(record)) = (self.core.clone(), self.record.open.as_mut()) else {
             return;
         };
+        if std::mem::replace(&mut record.card_asked, true) {
+            return;
+        }
         let serial = record.serial;
         core.request(
             "cardDetail",
@@ -768,6 +774,7 @@ impl App {
             "plan" => self.read_plan_file(),
             "evidence" => self.read_shots(),
             "artefacts" => self.read_artefacts(false),
+            "facts" => self.read_card_detail(),
             _ => {}
         }
     }

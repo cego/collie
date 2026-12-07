@@ -457,6 +457,54 @@ fn a_faces_report_with_its_address_opens_there_without_asking_for_the_cards_deta
     assert_eq!(record.artefacts.selected, Some(("a-report".to_string(), 3)));
 }
 
+fn opened_at_its_own_report(harness: &Harness<App>) -> Runtime<App> {
+    let mut face = faced_ready();
+    face["address"] = json!({"installation":"i-pc", "run":"r-parent", "id":"a-report", "revision":3, "step":"heal"});
+    let mut runtime = faced(harness, face);
+    let mut at = 100.0;
+    tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
+    runtime
+}
+
+#[test]
+fn facts_of_a_record_opened_at_its_report_read_the_cards_detail_once_shown() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened_at_its_own_report(&harness);
+    assert!(harness.fake.asked_of("cardDetail").is_empty());
+    runtime.update(|app, _| app.show_tab("facts"));
+    settle(&harness, &mut runtime);
+    let mut earlier = ready();
+    earlier["title"] = json!("Earlier diagnosis");
+    earlier["summary"] = json!("Restarted the socket once.");
+    harness.fake.answer(
+        "cardDetail",
+        Ok(card_detail(
+            json!([earlier, ready()]),
+            json!({"name":"lint", "pass":"gate", "round":null, "revision":"abc", "base":null, "log":"/runs/lint.log", "lastLines":["12 pass", "1 fail: seeds"]}),
+        )),
+    );
+    shown_facts(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("cardDetail"),
+        [json!({"installation":"i-pc", "task":"t-parent"})]
+    );
+    assert!(said(&runtime, "Restarted the socket once."));
+    assert!(said(&runtime, "12 pass\n1 fail: seeds"));
+}
+
+#[test]
+fn another_run_of_the_task_reached_from_a_report_shows_all_its_artefacts() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened_at_its_own_report(&harness);
+    runtime.update(|app, _| {
+        app.show_overview();
+        app.open_in_task("r-other".into(), "artefacts");
+    });
+    let record = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(record.run, "r-other");
+    assert!(!record.artefacts.report_only);
+}
+
 #[test]
 fn opening_a_faced_cards_record_reads_its_detail_and_shows_what_its_face_leaves_out() {
     let harness = Harness::<App>::new();
