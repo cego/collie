@@ -4519,7 +4519,8 @@ Collie sets the work slice's `CPUWeight=20` once per host, with
 `systemctl --user set-property --runtime`: when the Machine is saturated the host gets five
 times the CPU of all its work together, and the work still has every core the host leaves.
 The chats are yours and are not placed in it. Collie finds the user manager by running
-`systemd-run --user --scope true`; where that fails, or on macOS, nothing is placed and
+`systemd-run --user --scope --expand-environment=no true`, and passes that flag to every
+scope so a `$` in a command reaches it as written; where that fails, or on macOS, nothing is placed and
 everything runs at normal weight. `collie doctor`'s `work slice` check names the slice and
 its weight, or says the work runs at normal weight and why. Collie sets no memory or IO
 limit: those are yours to set on `collie-work.slice`, as

@@ -1,3 +1,4 @@
+import * as Arr from "effect/Array";
 import { Config, Context, Effect, Layer } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { shell, whatItSaid } from "./mr";
@@ -27,7 +28,8 @@ export const WorkSlice = Context.Reference<WorkSliceApi>("collie/WorkSlice", {
   defaultValue: () => unplaced("this process did not look for a systemd user manager"),
 });
 
-const PROBE = ["--user", "--scope", "true"];
+// WARNING: newer systemd-run expands $VAR and $$ in a scope's command by default.
+const PROBE = ["--user", "--scope", "--expand-environment=no", "true"];
 
 export const makeWorkSlice = Effect.fn("WorkSlice.make")(function* (
   platform: NodeJS.Platform = process.platform,
@@ -50,7 +52,7 @@ export const makeWorkSlice = Effect.fn("WorkSlice.make")(function* (
             ? { placed: true }
             : {
                 placed: false,
-                why: `\`systemd-run --user --scope true\` failed: ${whatItSaid(ran) || `exit ${ran.code}`}`,
+                why: `\`systemd-run ${Arr.join(PROBE, " ")}\` failed: ${whatItSaid(ran) || `exit ${ran.code}`}`,
               },
         );
   const placement = yield* Effect.cached(probed);
@@ -77,7 +79,16 @@ export const makeWorkSlice = Effect.fn("WorkSlice.make")(function* (
     (slice: string, placed: Effect.Effect<Placement>) => (argv: ReadonlyArray<string>) =>
       Effect.map(placed, (where) => {
         const placedArgv: ReadonlyArray<string> = where.placed
-          ? [systemdRun, "--user", "--scope", "--quiet", `--slice=${slice}`, "--", ...argv]
+          ? [
+              systemdRun,
+              "--user",
+              "--scope",
+              "--quiet",
+              "--expand-environment=no",
+              `--slice=${slice}`,
+              "--",
+              ...argv,
+            ]
           : argv;
         return placedArgv;
       });

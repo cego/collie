@@ -17,12 +17,21 @@ import { THREAD_VARIABLES, threadEnv } from "../src/cores";
 import { spawnHost } from "../src/host";
 import { WorkSlice, makeWorkSlice } from "../src/work-slice";
 
-const IN_HOST_SLICE = ["systemd-run", "--user", "--scope", "--quiet", "--slice=collie.slice", "--"];
+const IN_HOST_SLICE = [
+  "systemd-run",
+  "--user",
+  "--scope",
+  "--quiet",
+  "--expand-environment=no",
+  "--slice=collie.slice",
+  "--",
+];
 const IN_WORK_SLICE = [
   "systemd-run",
   "--user",
   "--scope",
   "--quiet",
+  "--expand-environment=no",
   "--slice=collie-work.slice",
   "--",
 ];
@@ -59,6 +68,17 @@ const ended = (code: number, stderr: string) =>
 const said = (word: string | Redacted.Redacted<string>) =>
   Redacted.isRedacted(word) ? Redacted.value(word) : word;
 
+// WARNING: as systemd-run 258's --scope does by default, and 255's does not.
+const expandedBySystemd =
+  (env: Readonly<Record<string, string | Redacted.Redacted<string> | undefined>>) =>
+  (word: string) =>
+    // oxlint-disable-next-line effecttsgo/prefer-effect-string -- This replacement depends on each match; Effect String accepts only string replacements.
+    word.replaceAll(/\$(\$|\{(\w+)\}|(\w+))/g, (_, all: string, braced?: string, bare?: string) => {
+      const name = braced ?? bare;
+      const value = name === undefined ? undefined : env[name];
+      return all === "$" ? "$" : value === undefined ? "" : said(value);
+    });
+
 // WARNING: systemd here is recorded, not real: a wrapped command runs without its scope.
 const recording = (probe: "succeeds" | "fails") =>
   Effect.gen(function* () {
@@ -89,7 +109,10 @@ const recording = (probe: "succeeds" | "fails") =>
             : ended(1, "Failed to connect to bus: No medium found"),
         );
       }
-      return real.spawn(ChildProcess.make(inner[0] ?? "", inner.slice(1), command.options));
+      const expanded = Arr.contains(argv, "--expand-environment=no")
+        ? inner
+        : Arr.map(inner, expandedBySystemd(command.options.env ?? {}));
+      return real.spawn(ChildProcess.make(expanded[0] ?? "", expanded.slice(1), command.options));
     });
     return { spawner, recorded };
   });
@@ -275,7 +298,11 @@ for (const [platform, probe] of [
             Arr.map(seen.recorded, (one) => one.argv),
             (argv) => argv[0] === "systemd-run" || argv[0] === "systemctl",
           ),
-        ).toEqual(platform === "linux" ? [["systemd-run", "--user", "--scope", "true"]] : []);
+        ).toEqual(
+          platform === "linux"
+            ? [["systemd-run", "--user", "--scope", "--expand-environment=no", "true"]]
+            : [],
+        );
         expect(seen.host[0]).toBe("/bin/sh");
         expect(seen.launched).toBe("Success");
         expect(seen.agentArgv[0]).toBe("codex");
