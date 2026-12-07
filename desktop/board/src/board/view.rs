@@ -1004,7 +1004,13 @@ fn card(
                 collie_desktop_chat::chat::pick(app, tx);
             })
         } else {
-            item.on_select(move |app: &mut App| app.do_action(&key, &action))
+            let trigger = format!("{id}-menu");
+            item.on_select(move |app: &mut App| {
+                app.do_action(&key, &action);
+                if action == CardAction::GoToTab {
+                    app.opened_from_board(trigger.clone());
+                }
+            })
         });
     }
     // Picking a card asks no host, so it is offered on a saved board too.
@@ -1191,6 +1197,22 @@ fn card(
             );
         }
         card = card.child(list);
+    }
+
+    // Its Linear issue, once Linear confirmed it was made or taken in.
+    if let Some(linear) = &task.linear {
+        let url = linear.url.clone();
+        card = card.child(
+            row().key("linear").w_full().ml(-10.0).child(
+                fitting_button(
+                    k,
+                    format!("{} in Linear", linear.identifier),
+                    ButtonVariant::GhostMuted,
+                    move |app| app.open_link(url.clone()),
+                )
+                .key(format!("{id}-linear")),
+            ),
+        );
     }
 
     // Its Flow strip, which opens its record.
@@ -1440,6 +1462,7 @@ fn card(
         cards::primary_action(task).and_then(|a| label_of(&a, true).map(|l| (a, l)))
     {
         let key = key.clone();
+        let control = format!("{id}-primary");
         let mut button = small_button(label, ButtonVariant::Neutral).disabled(
             !live || matches!(&action, CardAction::Offer(offer) if offer.unavailable.is_some()),
         );
@@ -1452,6 +1475,7 @@ fn card(
                     app.do_action(&key, &action);
                     // WARNING: this button leaves with the board, and Rune would hand its focus to the chat.
                     if action == CardAction::GoToTab {
+                        app.opened_from_board(control.clone());
                         tx.blur();
                     }
                 })

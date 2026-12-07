@@ -4514,6 +4514,7 @@ export const hostLayer: (options: {
                 runId: asked.runId,
                 what: `${recorded.pass}: ${spec.name}`,
                 checkout: asked.cwd,
+                reserve: "disk-intensive",
                 stopped: set(STOP, asked.runId),
                 untilStopped: untilSet(asked.runId, STOP).pipe(Effect.asVoid),
               });
@@ -7273,6 +7274,7 @@ export const hostLayer: (options: {
               const outcome = yield* check({ runId, name, cwd: at.cwd }, { pass: "finish" }).pipe(
                 Effect.map((one) => `${one.result} (exit ${one.exit})`),
                 Effect.catch((cause) => Effect.succeed(`refused — ${cause.reason}`)),
+                // oxlint-disable-next-line collie/no-host-clock -- bounds each granted check once; the list is finite
                 Effect.timeoutOption(Duration.minutes(10)),
               );
               yield* under(

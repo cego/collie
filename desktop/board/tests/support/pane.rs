@@ -16,19 +16,32 @@ pub type Change = Box<dyn FnOnce(&mut App) + Send>;
 pub type Queued = Arc<Mutex<Vec<Change>>>;
 /// What reached the pane: each `terminal.input`'s text, in order.
 pub type Typed = Arc<Mutex<Vec<String>>>;
+/// How many times a pane was given back: each `Interrupt` of its stream.
+pub type Released = Arc<Mutex<usize>>;
 
 /// A core whose `terminal` stream opens the pane and draws `BRACKETED`, and which keeps the
 /// text of every `terminalSend` input.
 pub fn pane_core() -> (Client, Typed) {
+    let (client, typed, _) = pane_core_released();
+    (client, typed)
+}
+
+/// `pane_core`, counting each pane given back.
+pub fn pane_core_released() -> (Client, Typed, Released) {
     let (shell_reads, core_writes) = std::io::pipe().unwrap();
     let (core_reads, shell_writes) = std::io::pipe().unwrap();
     let typed: Typed = Arc::default();
     let types = typed.clone();
+    let released: Released = Arc::default();
+    let gives = released.clone();
     std::thread::spawn(move || {
         let mut out = core_writes;
         for line in BufReader::new(core_reads).lines() {
             let Ok(line) = line else { return };
             let frame: Value = serde_json::from_str(&line).unwrap();
+            if frame["_tag"] == "Interrupt" {
+                *gives.lock().unwrap() += 1;
+            }
             match frame["tag"].as_str() {
                 Some("terminal") => {
                     use base64::Engine;
@@ -57,6 +70,7 @@ pub fn pane_core() -> (Client, Typed) {
     (
         Client::new(BufReader::new(shell_reads), shell_writes).unwrap(),
         typed,
+        released,
     )
 }
 

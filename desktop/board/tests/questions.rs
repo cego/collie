@@ -267,3 +267,94 @@ fn escape_closes_the_form_sending_nothing() {
     assert!(!shown(&runtime, "flow-form"), "{:?}", keys(&runtime));
     assert!(sent(&harness).is_empty());
 }
+
+fn has_focus(node: &Value) -> bool {
+    node["states"]
+        .as_array()
+        .is_some_and(|states| states.iter().any(|s| s == "focused"))
+}
+
+/// The key, else the name, of the control that has focus.
+fn focused(runtime: &Runtime<App>) -> Option<String> {
+    within(&runtime.accessibility_json())
+        .into_iter()
+        .find(|n| has_focus(n))
+        .map(|n| {
+            n["key"]
+                .as_str()
+                .or(n["name"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        })
+}
+
+/// 05e: at 320 points of record content the answer form keeps every control inside the record,
+/// its words for the agent keep room to type, and Tab reaches each control in turn.
+#[test]
+fn at_320_points_the_answer_form_keeps_its_controls_inside_the_record_and_on_the_keyboard() {
+    let harness = Harness::<App>::new();
+    let mut runtime = asking(
+        &harness,
+        &[(
+            "q-1",
+            "Which way should the ledger migration go?",
+            json!([
+                {"id": "left", "title": "Migrate the ledger table in place under a lock",
+                    "detail": "Stops writes for about a minute.", "recommended": true},
+                {"id": "right", "title": "Right"},
+            ]),
+        )],
+    );
+    runtime.state.nav.chat.set_open(false);
+    runtime.set_viewport((592.0, 900.0), 1.0);
+    runtime.invalidate();
+    // The record lays itself out for the width it had the frame before.
+    runtime.frame_at(1000.0);
+    runtime.frame_at(1100.0);
+    let elements = runtime.elements();
+    let record = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("record"))
+        .unwrap()
+        .rect;
+    let (left, right) = (record[0] + 20.0, record[0] + record[2] - 20.0);
+    assert_eq!(right - left, 320.0);
+    let out: Vec<_> = elements
+        .iter()
+        .filter(|e| !e.exiting && e.path.contains("/flow-form"))
+        .filter(|e| e.rect[0] < left - 0.5 || e.rect[0] + e.rect[2] > right + 0.5)
+        .map(|e| (e.key.clone(), e.text.clone(), e.rect))
+        .collect();
+    assert!(out.is_empty(), "past the record's content: {out:#?}");
+    let field = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("form-steer-text"))
+        .unwrap()
+        .rect;
+    assert!(
+        field[2] >= 160.0,
+        "the words for the agent are squeezed to {field:?}"
+    );
+
+    let mut stops = Vec::new();
+    let mut at = 1200.0;
+    for _ in 0..20 {
+        key(&mut runtime, Key::Tab, at);
+        at += 100.0;
+        let steering = within(&runtime.accessibility_json())
+            .into_iter()
+            .find(|n| n["key"] == "form-steer-text")
+            .is_some_and(|n| within(n).into_iter().any(has_focus));
+        stops.extend(if steering {
+            Some("form-steer-text".to_string())
+        } else {
+            focused(&runtime)
+        });
+    }
+    for control in ["option-left", "form-cancel", "form-steer-text"] {
+        assert!(
+            stops.iter().any(|s| s == control),
+            "Tab never reached {control}: {stops:?}"
+        );
+    }
+}

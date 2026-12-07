@@ -431,6 +431,37 @@ export const SaidPart = Schema.Struct({
   since: Schema.optionalKey(Schema.Finite),
 });
 export type SaidPart = typeof SaidPart.Type;
+export type Said = ReadonlyArray<SaidPart>;
+export type Text = string | Said;
+
+export const said = (literals: TemplateStringsArray, ...values: ReadonlyArray<Text>) => {
+  const parts: Array<SaidPart> = [];
+  const add = (part: SaidPart) => {
+    const last = parts.at(-1);
+    const slot = part.ago !== undefined || part.since !== undefined;
+    if (!slot && part.text === "") {
+      return;
+    }
+    if (!slot && last !== undefined && last.ago === undefined && last.since === undefined) {
+      parts[parts.length - 1] = { text: last.text + part.text };
+      return;
+    }
+    parts.push(part);
+  };
+  for (const [at, literal] of literals.entries()) {
+    add({ text: literal });
+    const value = values[at];
+    if (Predicate.isString(value)) {
+      add({ text: value });
+    } else if (value !== undefined) {
+      for (const part of value) {
+        add(part);
+      }
+    }
+  }
+  const returned: Said = parts;
+  return returned;
+};
 
 export const ReportFace = Schema.Struct({
   summary: Schema.String,
@@ -439,6 +470,7 @@ export const ReportFace = Schema.Struct({
   state: NarrativeReport.fields.state,
   reason: Schema.NullOr(Schema.String),
   title: Schema.optionalKey(Schema.String),
+  address: NarrativeReport.fields.address,
   retries: Schema.optionalKey(Schema.Struct({ installation: Schema.String, run: Schema.String })),
 });
 export type ReportFace = typeof ReportFace.Type;
@@ -502,6 +534,8 @@ export const TaskView = Schema.Struct({
   following: Schema.optionalKey(Schema.Boolean),
   // WARNING: absent where the Task has no spec or Activity yet, or its host is older.
   contextSeq: Schema.optionalKey(Schema.Finite),
+  // WARNING: only a confirmed link; a publication still pending shows none.
+  linear: Schema.optionalKey(Schema.Struct({ identifier: Schema.String, url: Schema.String })),
 });
 export type TaskView = typeof TaskView.Type;
 
@@ -531,6 +565,11 @@ export const ProjectView = Schema.Struct({
   tasks: Schema.Finite,
   // WARNING: Tasks that need the operator, counted once each however many Runs or questions they carry.
   needs: Schema.Finite,
+  linear: Schema.optionalKey(
+    Schema.Struct({ name: Schema.String, url: Schema.String }).annotate({
+      identifier: "ProjectLinear",
+    }),
+  ),
 });
 export type ProjectView = typeof ProjectView.Type;
 
@@ -3011,6 +3050,7 @@ export interface ProjectFacts {
   readonly name: string;
   readonly starred?: boolean;
   readonly archived?: boolean;
+  readonly linear?: { readonly name: string; readonly url: string } | undefined;
 }
 // WARNING: counted per Task, so two questions on one Task add one to Needs you.
 export function projectViews(options: {
@@ -3030,7 +3070,7 @@ export function projectViews(options: {
   }
   return Arr.map(options.projects, (project) => {
     const counted = tally.get(project.id) ?? { tasks: 0, needs: 0 };
-    return {
+    const view: ProjectView = {
       installation: options.installation,
       id: project.id,
       name: project.name,
@@ -3038,7 +3078,10 @@ export function projectViews(options: {
       archived: project.archived === true,
       tasks: counted.tasks,
       needs: counted.needs,
-    } satisfies ProjectView;
+    };
+    return project.linear === undefined
+      ? view
+      : { ...view, linear: { name: project.linear.name, url: project.linear.url } };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

@@ -10,9 +10,10 @@ import { stringifyJson } from "./json";
 const ROWS = 0;
 const DERIVATIONS = 1;
 const WAKEUPS = 2;
-const FILES = 3;
-const COMMANDS = 4;
-const FACTS = 5;
+const CARDS = 3;
+const FILES = 4;
+const COMMANDS = 5;
+const FACTS = 6;
 export const MOVED_FACTS = ["delivery", "agent", "notice", "decision"] as const;
 export type MovedFact = (typeof MOVED_FACTS)[number];
 const SLOTS = FACTS + MOVED_FACTS.length;
@@ -90,6 +91,13 @@ const instrument = () => {
     setInterval: (...[fire, ms, ...rest]: Parameters<typeof interval>) =>
       interval(clocked(fire, ms), ms, ...rest),
   });
+  return () => {
+    Object.assign(Database.prototype, { query, prepare });
+    Object.assign(globalThis, { setTimeout: timeout, setInterval: interval });
+    counts = undefined;
+    countsPath = undefined;
+    cards.clear();
+  };
 };
 
 const { setTimeout: uncountedTimeout, clearTimeout: uncountedClear } = globalThis;
@@ -132,16 +140,23 @@ export const adoptCosts = (path: string | undefined) => {
   if (path !== undefined && counts === undefined) {
     counts = mapped(path);
     countsPath = path;
-    instrument();
+    return instrument();
   }
+  return undefined;
 };
 
 export const keepCosts = (path: string) => {
   if (!existsSync(path)) {
     writeFileSync(path, new Uint8Array(BYTES));
   }
-  adoptCosts(path);
+  return adoptCosts(path);
 };
+
+export const costsTaken = (path: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => keepCosts(path)),
+    (restore) => Effect.sync(() => restore?.()),
+  );
 
 export const rowsReadSoFar = () => Number(counts?.[ROWS] ?? 0n);
 
@@ -149,6 +164,7 @@ const countsOf = (read: BigInt64Array) => ({
   rows_read: Number(read[ROWS]),
   derivations: Number(read[DERIVATIONS]),
   wakeups: Number(read[WAKEUPS]),
+  cards_derived: Number(read[CARDS]),
   files_read: Number(read[FILES]),
   commands_spawned: Number(read[COMMANDS]),
   moved_facts: {
@@ -185,7 +201,16 @@ export const buildTimes = ({ at, builds: all }: Dump, windowMs: number) =>
     began < at && ended > at - windowMs ? [Math.min(ended, at) - began] : [],
   );
 
-export const derived = () => add(DERIVATIONS, 1);
+const cards = new Set<string>();
+
+// WARNING: how often a card is derived moves with how a workload's builds fall; which cards are derived does not.
+export const derived = (task: string) => {
+  add(DERIVATIONS, 1);
+  if (counts !== undefined && !cards.has(task)) {
+    cards.add(task);
+    add(CARDS, 1);
+  }
+};
 
 // oxlint-disable-next-line no-restricted-globals -- builds are timed on one clock with the dump that reads them.
 export const monotonicMs = () => performance.timeOrigin + performance.now();

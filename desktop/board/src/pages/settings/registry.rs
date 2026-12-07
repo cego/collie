@@ -362,7 +362,7 @@ pub fn settings() -> Vec<Setting> {
             words(
                 "Runs",
                 "Hold new work below free memory",
-                "While available memory is under this percent of the Machine's total, or memory pressure is high, a new agent, Check pass or collie verify waits. 0 never holds, and turns the pressure rule off too.",
+                "While available memory is under this percent of the Machine's total, a new agent, Check pass or collie verify waits. Memory pressure alone never holds work. 0 never holds.",
             )
             .unit("percent"),
         ),

@@ -9,8 +9,9 @@ import type { Runner } from "./mr";
 
 export const DF_ENV = "COLLIE_DF";
 
-const LOW_SHARE = 0.1;
-const LOW_BYTES = 5 * 1024 ** 3;
+const GiB = 1024 ** 3;
+const RESERVES = { minimum: 5 * GiB, "disk-intensive": 10 * GiB } as const;
+export type DiskReserve = keyof typeof RESERVES;
 
 export interface Mount {
   readonly mount: string;
@@ -54,7 +55,7 @@ export const readDisk = Effect.fn("Disk.read")(function* (
   return [...mounts.values()];
 });
 
-export const lowOn = (one: Mount) => one.free < LOW_BYTES || one.free < one.size * LOW_SHARE;
+export const lowOn = (reserve: DiskReserve) => (one: Mount) => one.free < RESERVES[reserve];
 
 export const diskSaid = (one: Mount) =>
   `${one.mount} has ${humanBytes(one.free)} free (${Math.floor((one.free / one.size) * 100)}%)`;

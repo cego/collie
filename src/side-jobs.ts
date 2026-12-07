@@ -1,17 +1,7 @@
 import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
-import {
-  Clock,
-  Config,
-  Data,
-  Duration,
-  Effect,
-  FileSystem,
-  Schedule,
-  Semaphore,
-  Stream,
-} from "effect";
+import { Clock, Config, Data, Duration, Effect, FileSystem, Semaphore, Stream } from "effect";
 import type { Path } from "effect";
 import type { TaskView, MrState, Reopened } from "./board-model";
 import { readyRuns } from "./board";
@@ -55,6 +45,7 @@ import { syncer } from "./costs";
 import { everyOnForge } from "./syncers/forge";
 import { BACKSTOP_EVERY, everyOnGit, gitBackstop } from "./syncers/git";
 import { everyOnModules } from "./syncers/modules";
+import { keepingOnCore } from "./syncers/core";
 
 const escalatedDrift = Effect.fn("SideJobs.escalatedDrift")(function* (
   runs: ReadonlyArray<RunFacts>,
@@ -256,27 +247,17 @@ export const sweepEvery = <E, R>(
     waitFirst: true,
   });
 
-export const keepAgainAfter = (failures: number) =>
-  Math.min(1000 * 2 ** Math.max(failures - 1, 0), 5 * 60_000);
-
 class NotKept extends Data.TaggedError("NotKept") {}
 
-// WARNING: a refused start is retried after keepAgainAfter, not at once: core reports it removed, so that loops forever.
+// WARNING: a refused start is retried with a backoff, not at once: core reports it removed, so that loops forever.
 export const keepTerminals = (env: PluginEnv, herdr: Herdr) =>
-  Stream.runForEach(herdr.terminalsEnded(), () => {
-    let failures = 0;
-    return keepRound(env, herdr).pipe(
+  Stream.runForEach(herdr.terminalsEnded(), () =>
+    keepRound(env, herdr).pipe(
       Effect.flatMap((kept) => (kept ? Effect.void : Effect.fail(new NotKept()))),
-      Effect.retry(
-        Schedule.forever.pipe(
-          Schedule.modifyDelay(() =>
-            Effect.sync(() => Duration.millis(keepAgainAfter(++failures))),
-          ),
-        ),
-      ),
+      keepingOnCore,
       Effect.ignore,
-    );
-  });
+    ),
+  );
 
 const keepRound = (env: PluginEnv, herdr: Herdr) =>
   Effect.gen(function* () {

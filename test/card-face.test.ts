@@ -28,7 +28,12 @@ const report = (revision: number, summary: string) =>
 const checking = (narratives: ReadonlyArray<NarrativeReport>) =>
   task({
     narratives: [
-      { ...report(1, "Planned the seeder."), key: "plan", title: "Plan" },
+      {
+        ...report(1, "Planned the seeder."),
+        key: "plan",
+        title: "Plan",
+        address: { installation: "i1", run: "r1", id: "report-plan", revision: 1, step: "plan" },
+      },
       ...narratives,
     ],
     check: {
@@ -51,7 +56,7 @@ test("a card's encoded face holds no report or Check tail", () => {
     seq: 1,
     task: faceOf(checking([report(1, "Seeded the catalogue.")])),
   });
-  expect(wire).not.toContain("report-1");
+  expect(wire).not.toContain("report-plan");
   expect(wire).not.toContain("/runs/r1/lint.log");
   expect(wire).not.toContain("Planned the seeder.");
   expect(wire).toContain("Seeded the catalogue.");
@@ -74,7 +79,7 @@ test("the detail holds the Check tail and every report the face leaves out", () 
         lastLines: TAIL,
       });
       expect(Arr.map(detail.narratives, (one) => one.address?.id)).toEqual([
-        "report-1",
+        "report-plan",
         "report-1",
       ]);
     }),
@@ -84,7 +89,9 @@ test("a changed report moves the detail's revision, not the face's", () =>
   runEffect(
     Effect.gen(function* () {
       const before = checking([report(1, "Seeded the catalogue.")]);
-      const after = checking([report(2, "Seeded the catalogue.")]);
+      const after = checking([
+        { ...report(1, "Seeded the catalogue."), observedAt: "2026-09-16T12:05:00.000Z" },
+      ]);
       expect(faceOf(after)).toEqual(faceOf(before));
       expect((yield* detailOf(after, tails)).revision).not.toBe(
         (yield* detailOf(before, tails)).revision,
@@ -98,7 +105,7 @@ test("a report change the face does not show leaves its encoded face as it was",
   const before = checking([report(1, "Seeded the catalogue.")]);
   const after = checking([
     {
-      ...report(2, "Seeded the catalogue."),
+      ...report(1, "Seeded the catalogue."),
       key: "seed",
       reason: "Kept only while a report is not ready.",
       origin: { installation: "i2", run: "r2", step: "seed" },
@@ -116,6 +123,16 @@ test("a report's blocker, readiness and title move the face that shows them", ()
   expect(face({ ...ready, state: "failed", reason: "The seeder exited 1." })).not.toEqual(
     face(ready),
   );
+});
+
+test("a face of two ready reports alike opens the newest one", () => {
+  const newest = {
+    ...report(2, "Seeded the catalogue."),
+    address: { installation: "i1", run: "r1", id: "report-2", revision: 2, step: "build" },
+  };
+  expect(
+    faceOf(checking([report(1, "Seeded the catalogue."), newest])).latestReport?.address,
+  ).toEqual({ installation: "i1", run: "r1", id: "report-2", revision: 2, step: "build" });
 });
 
 test("a changed report the face shows moves the face", () => {

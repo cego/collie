@@ -52,7 +52,7 @@ import type { CheckCommand, Verification } from "./verify";
 import { approvedFor, approvedIn } from "./verify-spec";
 import { readIntent } from "./intent";
 import { findingsIn, isBlocking, openFindingsIn } from "./output";
-import { checkFace, checkSentence, marksCheck, markersOf } from "./checks";
+import { checkFace, checkSaid, marksCheck, markersOf } from "./checks";
 import { turnsLong } from "./flow-timing";
 import { runningChecks } from "./check-processes";
 import { waitLine } from "./memory-wait";
@@ -96,6 +96,7 @@ import {
   readyToRelease,
   ENDED_AGENT,
   LANDED_STATES,
+  said,
   saidAt,
   sortBoard,
 } from "./board-model";
@@ -109,9 +110,11 @@ import type {
   Proposal,
   ReadyToRelease,
   Reopened,
+  Said,
   StepState,
   TaskState,
   TaskView,
+  Text,
 } from "./board-model";
 
 export interface PendingChoice {
@@ -237,12 +240,12 @@ export interface Sentence {
   decision: Decision | null;
   step: { id: string; round: { at: number; of: number | null } | null } | null;
   verb: string | null;
-  checking: string | null;
+  checking: Text | null;
   memory?: string | null;
   awaiting?: string | null;
   reopened: Pick<Reopened, "agent" | "told"> | null;
-  silent: string | null;
-  abandoned: string | null;
+  silent: Text | null;
+  abandoned: Text | null;
   planReady: boolean;
   mrState: MrState | null;
   wave: {
@@ -256,7 +259,7 @@ export interface Sentence {
   failure: { name: string; times: number } | null;
   note: string | null;
   resumed: string | null;
-  disposition: { kind: string; ref: string; ago: string; by: string } | null;
+  disposition: { kind: string; ref: string; ago: Text; by: string } | null;
   mr: string | null;
   mrs?: ReadonlyArray<SaidMr> | undefined;
   summary: string | null;
@@ -266,7 +269,7 @@ export interface Sentence {
   agent: string | null;
   answered?: {
     readonly forge: string;
-    readonly ago: string | null;
+    readonly ago: Text | null;
     readonly failed: boolean;
   } | null;
   stalled: string | null;
@@ -481,11 +484,9 @@ function doneSentence(
       if (disposition.by === "gitlab" || disposition.by === "github") {
         return (disposition.ref === "" ? "Merged." : `Merged as ${disposition.ref}.`) + deployed;
       }
-      return (
-        (disposition.ref === ""
-          ? `Merged ${disposition.ago}.`
-          : `Merged as ${disposition.ref} ${disposition.ago}.`) + deployed
-      );
+      return disposition.ref === ""
+        ? said`Merged ${disposition.ago}.${deployed}`
+        : said`Merged as ${disposition.ref} ${disposition.ago}.${deployed}`;
     }
     case "abandoned":
       return "Abandoned.";
@@ -522,19 +523,23 @@ function workingSentence(facts: Sentence) {
   }
   if (facts.wave !== null) {
     const wave = waveSentence(facts.wave);
-    return facts.silent === null ? wave : `${wave} Silent for ${facts.silent}.`;
+    return facts.silent === null ? wave : said`${wave} Silent for ${facts.silent}.`;
   }
   const doing = `${verbOf(facts)}${roundOf(facts.step)}`;
-  return facts.silent === null ? `${doing}.` : `${doing}, but silent for ${facts.silent}.`;
+  return facts.silent === null ? `${doing}.` : said`${doing}, but silent for ${facts.silent}.`;
 }
 
 export function sentenceFor(facts: Sentence) {
+  return said`${sentenceOf(facts)}`;
+}
+
+function sentenceOf(facts: Sentence) {
   if (
     (facts.state === "failed" || facts.state === "stopped" || facts.state === "abandoned") &&
     facts.disposition === null &&
     facts.mr !== null
   ) {
-    return `${facts.state === "failed" ? failedSentence(facts) : facts.state === "stopped" ? "Stopped by you." : "Its Driver died."} ${doneSentence(null, facts.mr, facts.mrState, false, facts.checks, facts.agent, facts.summary, facts.readiness ?? null, facts.answered, facts.forge)}${answeredLine(facts.answered)}`;
+    return said`${facts.state === "failed" ? failedSentence(facts) : facts.state === "stopped" ? "Stopped by you." : "Its Driver died."} ${doneSentence(null, facts.mr, facts.mrState, false, facts.checks, facts.agent, facts.summary, facts.readiness ?? null, facts.answered, facts.forge)}${answeredLine(facts.answered)}`;
   }
   if (facts.decision !== null) {
     return decisionSentence(facts.decision);
@@ -544,7 +549,7 @@ export function sentenceFor(facts: Sentence) {
   }
   switch (facts.state) {
     case "done":
-      return `${
+      return said`${
         facts.mrs !== undefined && facts.mrs.length > 1
           ? severalSentence(facts.mrs, facts.answered != null)
           : doneSentence(
@@ -566,7 +571,7 @@ export function sentenceFor(facts: Sentence) {
       return alsoBecame("Stopped by you.", facts.disposition);
     case "abandoned":
       return alsoBecame(
-        `Its Driver died ${facts.abandoned ?? "a while ago"}${facts.note === null ? "" : `: ${facts.note}`}.`,
+        said`Its Driver died ${facts.abandoned ?? "a while ago"}${facts.note === null ? "" : `: ${facts.note}`}.`,
         facts.disposition,
       );
     case "blocked":
@@ -584,12 +589,12 @@ function answeredLine(answered: Sentence["answered"]) {
     return ` ${answered.forge} could not be read; it has not answered yet.`;
   }
   return answered.failed
-    ? ` ${answered.forge} could not be read; it last answered ${answered.ago}.`
-    : ` ${answered.forge} last answered ${answered.ago}.`;
+    ? said` ${answered.forge} could not be read; it last answered ${answered.ago}.`
+    : said` ${answered.forge} last answered ${answered.ago}.`;
 }
 
-function alsoBecame(sentence: string, disposition: Sentence["disposition"]) {
-  return disposition === null ? sentence : `${sentence} ${doneSentence(disposition)}`;
+function alsoBecame(sentence: Text, disposition: Sentence["disposition"]) {
+  return disposition === null ? sentence : said`${sentence} ${doneSentence(disposition)}`;
 }
 
 export function heldLine(until: string | null) {
@@ -728,6 +733,14 @@ function basename(path: string) {
   return Str.split(pipe(path, Str.replace(/\/+$/, "")), "/").at(-1) ?? path;
 }
 
+const linearOf = (view: TaskView, task: TaskRecord) => {
+  const linked: TaskView =
+    task.linear === undefined
+      ? view
+      : { ...view, linear: { identifier: task.linear.identifier, url: task.linear.url } };
+  return linked;
+};
+
 const queuedNames = (task: TaskRecord) => {
   const clean = withoutPaths(Str.trim(task.label));
   const at = Option.getOrElse(pipe(clean, Str.indexOf(" | ")), () => -1);
@@ -778,7 +791,8 @@ const queuedView = (
   const dated: TaskView = Number.isNaN(created) ? view : { ...view, started: created };
   const followed: TaskView = isFollowing(task) ? { ...dated, following: true } : dated;
   const marked: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
-  return task.herd ? { ...marked, herd: task.herd } : marked;
+  const herded: TaskView = task.herd ? { ...marked, herd: task.herd } : marked;
+  return linearOf(herded, task);
 };
 
 const BUILDER_ROLE = "implementer";
@@ -1737,7 +1751,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         if (stands.has(id)) {
           return opts.cards!.kept.get(id)!.view;
         }
-        derived();
+        derived(id);
         const missingCheckouts = new Map<string, boolean>();
         for (const run of everyRun) {
           missingCheckouts.set(
@@ -2084,13 +2098,14 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           Arr.some(agents, (agent) => ownsAgent(agent) && agent.status === "working");
         const going = !ended(leader);
         const silentFor = going && !busy && at > 0 ? now - at : 0;
-        const timed: Array<{ readonly ago: number } | { readonly since: number }> = [];
-        const timeOf = (time: { readonly ago: number } | { readonly since: number }) =>
-          `\u{E000}${timed.push(time) - 1}\u{E000}`;
-        const checkSaid = (running: NonNullable<typeof check>) =>
+        const timeOf = (time: { readonly ago: number } | { readonly since: number }) => {
+          const slot: Said = [{ ...time, text: "" }];
+          return slot;
+        };
+        const checkSaidOf = (running: NonNullable<typeof check>) =>
           running.elapsedMs === null
             ? running.sentence
-            : checkSentence(running, timeOf({ since: now - running.elapsedMs }));
+            : checkSaid(running, timeOf({ since: now - running.elapsedMs }));
         const silent =
           silentFor > quietMs && spanned(silentFor) !== "" ? timeOf({ since: at }) : null;
         const operation = (yield* lastOrdered(leader.id))?.stem ?? null;
@@ -2432,7 +2447,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           },
           flowInputs,
         );
-        const said =
+        const sentenceState =
           state === "stopped" &&
           disposition?.kind === "merged" &&
           (yield* lastStopBy(leader)) === "host"
@@ -2494,7 +2509,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                     }))
                   : undefined,
                 mrState,
-                state: said,
+                state: sentenceState,
                 checks,
                 forge: forgeSaid,
                 readiness,
@@ -2515,8 +2530,8 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                   check === null
                     ? null
                     : heldMessages === 0
-                      ? checkSaid(check)
-                      : `${checkSaid(check)} ${heldMessages === 1 ? "A message is" : `${heldMessages} messages are`} held behind it.`,
+                      ? checkSaidOf(check)
+                      : said`${checkSaidOf(check)} ${heldMessages === 1 ? "A message is" : `${heldMessages} messages are`} held behind it.`,
                 memory: memory === null ? null : waitLine(memory),
                 awaiting: awaiting === null ? null : awaitingLine(awaiting),
                 reopened: state === "active" ? toldNow : null,
@@ -2538,18 +2553,20 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
                         by: spoken.by,
                       },
               });
-        const marked = `${saidNow}${
+        const marked = said`${saidNow}${
           missingCheckout
             ? " This work has no checkout; a follow-up recreates it from the pushed branch."
             : ""
         }`;
-        const parts = Arr.flatMap(Str.split(marked, /\u{E000}(\d+)\u{E000}/u), (piece, index) => {
-          if (index % 2 === 0) {
-            return piece === "" ? [] : [{ text: piece }];
-          }
-          const time = timed[Number(piece)]!;
-          return [{ ...time, text: saidAt([{ ...time, text: "" }], now) }];
-        });
+        const timed = Arr.some(
+          marked,
+          (part) => part.ago !== undefined || part.since !== undefined,
+        );
+        const parts = Arr.map(marked, (part) =>
+          part.ago === undefined && part.since === undefined
+            ? part
+            : { ...part, text: saidAt([part], now) },
+        );
         const bare: TaskView = {
           narratives: Arr.flatMap([...runs].reverse(), (run) => run.narratives ?? []),
           id,
@@ -2595,12 +2612,13 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
           projectId: membership === null ? null : membership.project,
           membershipSeq: membership?.seq ?? 0,
         };
-        const withSaid: TaskView = timed.length === 0 ? bare : { ...bare, said: parts };
+        const withSaid: TaskView = timed ? { ...bare, said: parts } : bare;
         const withStart: TaskView = first > 0 ? { ...withSaid, started: first } : withSaid;
         const followed: TaskView =
           task !== null && isFollowing(task) ? { ...withStart, following: true } : withStart;
         const withContext: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
-        const view: TaskView = mrs.length === 0 ? withContext : { ...withContext, mrs, offers };
+        const linked = task === null ? withContext : linearOf(withContext, task);
+        const view: TaskView = mrs.length === 0 ? linked : { ...linked, mrs, offers };
         opts.flows?.set(
           id,
           flowActions(

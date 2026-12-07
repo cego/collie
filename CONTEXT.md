@@ -90,9 +90,11 @@ start as it does an agent's, and no count of Runs, agents or checks is capped
 (ADR-draft-new-work-waits-while-its-machine-is-short-of-memory).
 
 **Short of disk** — A Machine where a filesystem holding the state directory or a Run's
-checkout has under a tenth of its size or under 5 GiB free, as `collie doctor` reads it.
-The starts **Short of memory** holds wait for it the same way, and so does a compaction
-Collie is about to ask a reused agent for
+checkout has fewer free bytes than the start that is asking keeps in reserve: 5 GiB for an
+agent's launch or a compaction, 10 GiB for a **Check pass**, a `collie verify` command or a
+measurement. Only free bytes count, never their share of the filesystem. The starts
+**Short of memory** holds wait for it the same way, and so does a compaction Collie is about
+to ask a reused agent for; `collie doctor` warns below 10 GiB
 (ADR-draft-new-work-waits-while-its-machine-is-short-of-memory).
 
 **Installation** — What a Machine runs Collie from, which `identity` calls `root`. A
@@ -275,10 +277,12 @@ is required. Questions about a Herd are Native chat's, and about the whole Flock
 
 **Review comment** — A human's words about a quoted span of a Run's plan, or a line
 range of one file in its diff, written where Desktop's record shows it. A draft held by
-Desktop until it is sent, never a Collie record. Sent together, a Run's comments are one
-**Delivery**, word for word, to one of that Run's live agents: not a Steer, because no
-model reads them first, and not a merge request note (ADR-0051). Not a finding, which is
-an agent's.
+Desktop until it is sent, never a Collie record. Sent together, a Task's private comments
+are one **Delivery**, word for word, to one live agent of the Run they are sent from: not a
+Steer, because no model reads them first (ADR-0051). On a merge request's lines, the human
+can post one as a forge thread instead, or post one on the Task's Activity
+(ADR-draft-a-review-comment-goes-where-the-human-sends-it). Not a finding, which is an
+agent's.
 
 **Proposal** — A durable, hash-bound set of actions. Explicit requests execute through
 this record immediately. Unsolicited background suggestions remain pending.

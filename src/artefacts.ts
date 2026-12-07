@@ -854,7 +854,11 @@ const make = Effect.gen(function* () {
     const match = Arr.join(
       [
         "facets : all",
-        ...(query === "" ? [] : [`words : "${Str.replaceAll('"', '""')(query)}" *`]),
+        ...(query === ""
+          ? []
+          : [
+              `{title description url source export_source} : "${Str.replaceAll('"', '""')(query)}" *`,
+            ]),
         ...(asked.run === undefined ? [] : [facet("r", asked.run)]),
         ...(asked.kind === undefined ? [] : [facet("k", asked.kind)]),
         ...(asked.role === undefined ? [] : [facet("o", asked.role)]),
@@ -869,7 +873,7 @@ const make = Effect.gen(function* () {
       after === undefined
         ? sql`1`
         : asked.written !== true
-          ? sql`(collie_artefact_words.rowid < ${detected} * ${SLOTS_PER_MS} OR (${ms} = ${detected} AND (collie_artefact_slots.run, collie_artefact_slots.id) > (${after.run}, ${after.id})))`
+          ? sql`collie_artefact_words.rowid < ${(detected + 1) * SLOTS_PER_MS} AND (collie_artefact_words.rowid < ${detected} * ${SLOTS_PER_MS} OR (${ms} = ${detected} AND (collie_artefact_slots.run, collie_artefact_slots.id) > (${after.run}, ${after.id})))`
           : sql`collie_artefact_words.rowid < coalesce((SELECT slot FROM collie_artefact_slots WHERE run = ${after.run} AND id = ${after.id} AND slot / ${SLOTS_PER_MS} = ${detected}), (${detected} + 1) * ${SLOTS_PER_MS})`;
     const hits = sql`collie_artefact_words JOIN collie_artefact_slots ON collie_artefact_slots.slot = collie_artefact_words.rowid WHERE collie_artefact_words MATCH ${match} AND ${older}`;
     const rows = yield* (
