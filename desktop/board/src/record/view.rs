@@ -1806,6 +1806,7 @@ fn board_question(
                 .gap(8.0)
                 .center_y()
                 .w_full()
+                .flex_wrap()
                 .child(
                     TextInput::new(&one.steer)
                         .width(None)
@@ -1817,7 +1818,8 @@ fn board_question(
                         .build(k)
                         .key("form-steer-text")
                         .grow(1.0)
-                        .min_w(0.0),
+                        // WARNING: below this its send button wraps under it, leaving room to type.
+                        .min_w(200.0),
                 )
                 .child(
                     Button::new(if again {
@@ -2396,7 +2398,7 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
                         .selection()
                         .map(|s| s.text().to_string())
                         .unwrap_or_default();
-                    app.choose_plan_span(plan_anchor(&at, &selected));
+                    app.choose_plan_span(plan_anchor(&at, &selected, None));
                 })
         }
     };
@@ -2591,7 +2593,20 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
     });
     let choices = app.delivery_choices();
     let picked = app.delivery_choice();
-    let to = (choices.len() > 1).then(|| {
+    let to = if choices.len() <= 1 {
+        let label = picked
+            .as_ref()
+            .map_or_else(|| "the agent at work".to_string(), |c| c.label.clone());
+        col().gap(4.0).child(heading("Send to", k)).child(
+            text(label.clone())
+                .key("deliver-to")
+                .label(format!("Send to {label}"))
+                .font(k.ty.text_small)
+                .color(k.c.text_base)
+                .wrap()
+                .w_full(),
+        )
+    } else {
         col().gap(4.0).child(heading("Send to", k)).child(
             row()
                 .key("deliver-to")
@@ -2619,7 +2634,7 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
                         .checked(chosen)
                 })),
         )
-    });
+    };
     let count = drafts.len();
     let send = Button::new(if count == 1 {
         "Send 1 comment".to_string()
@@ -2652,7 +2667,7 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
                 })
                 .children(rows),
         )
-        .children(to)
+        .child(to)
         .child(send)
 }
 

@@ -1004,7 +1004,13 @@ fn card(
                 collie_desktop_chat::chat::pick(app, tx);
             })
         } else {
-            item.on_select(move |app: &mut App| app.do_action(&key, &action))
+            let trigger = format!("{id}-menu");
+            item.on_select(move |app: &mut App| {
+                app.do_action(&key, &action);
+                if action == CardAction::GoToTab {
+                    app.opened_from_board(trigger.clone());
+                }
+            })
         });
     }
     // Picking a card asks no host, so it is offered on a saved board too.
@@ -1456,6 +1462,7 @@ fn card(
         cards::primary_action(task).and_then(|a| label_of(&a, true).map(|l| (a, l)))
     {
         let key = key.clone();
+        let control = format!("{id}-primary");
         let mut button = small_button(label, ButtonVariant::Neutral).disabled(
             !live || matches!(&action, CardAction::Offer(offer) if offer.unavailable.is_some()),
         );
@@ -1468,6 +1475,7 @@ fn card(
                     app.do_action(&key, &action);
                     // WARNING: this button leaves with the board, and Rune would hand its focus to the chat.
                     if action == CardAction::GoToTab {
+                        app.opened_from_board(control.clone());
                         tx.blur();
                     }
                 })
