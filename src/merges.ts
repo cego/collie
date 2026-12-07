@@ -470,7 +470,7 @@ export const settleMerges = Effect.fn("Merges.settle")(function* <R>(opts: {
       }
     }
   }
-  // WARNING: a nudge waits for the card that shows its merge request, but not past a visible card's own sync.
+  // WARNING: a nudge expires after a visible card's own sync, bounding how long an unmatched publish wakes rounds on unrelated card writes.
   for (const [url, since] of opts.nudged ?? []) {
     if (since + MERGE_SYNC_MS <= opts.now) {
       opts.nudged?.delete(url);
