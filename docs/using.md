@@ -3463,6 +3463,7 @@ the claims ([`stage`](workflows.md#stage)).
   "quiet_ms": 600000,
   "idle_close_ms": 3600000,
   "memory_hold": 10,
+  "check_concurrency": "auto",
   "board_quiet_ms": 300000,
   "run_model": true,
   "compact_at_tokens": 150000,
@@ -3570,6 +3571,10 @@ A message you type into a Claude agent restarts its idle time.
 
 `memory_hold` ("Hold new work below free memory") is the percent of this Machine's total
 memory under which it is [Short of memory](#short-of-memory). 10 by default; 0 means never.
+
+`check_concurrency` ("Checks at once") is how many Checks this Machine runs at once:
+`auto`, the default, or a whole number of at least 1. It is this Machine's own and is not
+shared with the Flock. See [Waiting for a Check slot](#waiting-for-a-check-slot).
 
 `board_quiet_ms` is how long a running run's directories — its own, its agents' and its
 evidence — may go unchanged, with no agent of it working and no check running, before its card
@@ -4482,6 +4487,47 @@ and the card reads
 `Short of disk on vm-mk, waiting for space: / has 2.0 GiB free (2%).`; the Run's log says
 `waited 15s for disk`. Free space with `collie cleanup --apply` or by removing what fills
 the disk, and the work starts at the next read.
+
+## Waiting for a Check slot
+
+A host runs at most its **Check cap** of Checks at once: Check passes the gate runs and
+`collie verify` commands, from any door
+([ADR-draft-agents-and-checks-share-the-machines-cores-below-their-host](adr/draft-agents-and-checks-share-the-machines-cores-below-their-host.md)).
+The cap is the Machine's `check_concurrency`; `auto` is one Check per 3 **Effective
+cores**, rounded up, at least 1: 8 on 24 cores. Effective cores are the CPUs the host's
+affinity allows (`Cpus_allowed_list` in `/proc/self/status`), lowered to the lowest cgroup
+v2 `cpu.max` quota of its cgroup and every one above it, so a 4-CPU quota on a 64-core
+host counts as 4. Off Linux they are the runtime's available parallelism.
+
+A Check over the cap waits after memory and disk are read, as a memory wait does: its card
+reads `Waiting for a Check slot on vm-mk: 8 running.`, as do the record, `collie run show`
+and `collie_run`; the Run's log says what waited and for how long; `collie verify` prints
+the line before it runs the command; and the waiting agent's Output budget does not run. It
+starts when a Check ends, or at the next read 15 seconds on. Only Checks wait: at the cap,
+Runs still start and agents still launch. Nothing waits for load or CPU pressure.
+
+Every Run agent and every Check starts with a **Thread budget**: `GOMAXPROCS`,
+`RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS` set to
+max(2, floor(effective cores / cap)), 3 on 24 cores at `auto`. Collie's value replaces one
+the host inherited and one a role's `agent_profile` env sets. The chats are yours and are
+started without it.
+
+On Linux with a systemd user manager, the host moves itself into a scope of its own in
+`collie.slice` as it starts, however it was started, including `collie host --dir` in a
+terminal, at systemd's default weight; every Run agent's pane command and every Check, a
+supervised one through its supervisor, runs in a scope of its own in the **Work slice**,
+`collie-work.slice`, inside it. Collie sets the work slice's `CPUWeight=20` once per host,
+with `systemctl --user set-property --runtime`: when the Machine is saturated the host gets
+five times the CPU of all its work together, and the work still has every core the host
+leaves. The chats are yours and are not placed in it. Collie finds the user manager by
+running `systemd-run --user --scope true`. On systemd 254 and later, as `systemd-run --version`
+reports it or when it reports none, it passes `--expand-environment=no` to the probe and every scope so a `$` in a command reaches it as written; older
+systemd has no such flag and never expands. Where the probe fails, the weight cannot be
+set, or on macOS, the work is not placed and runs at normal weight. `collie doctor`'s
+`work slice` check names the slice and its weight, or says the work runs at normal weight
+and why. Collie sets no memory or IO
+limit: those are yours to set on `collie-work.slice`, as
+`systemctl --user set-property collie-work.slice MemoryHigh=48G`.
 
 To free memory, stop a Run you can spare, whose waits end with it and which then launches
 and runs nothing. Finished Runs' retained agents also need an explicit Stop. You can

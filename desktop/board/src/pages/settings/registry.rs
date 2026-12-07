@@ -367,6 +367,17 @@ pub fn settings() -> Vec<Setting> {
             .unit("percent"),
         ),
         of(
+            "check_concurrency",
+            Text,
+            "auto",
+            words(
+                "Runs",
+                "Checks at once",
+                "How many Check passes and collie verify commands this Machine runs at once; another waits for a slot. auto is one per 3 of the cores Collie may use, rounded up. Each agent and Check sizes its thread pools to its share. This Machine only.",
+            )
+            .machine(),
+        ),
+        of(
             "recovery.resume",
             Boolean,
             "true",

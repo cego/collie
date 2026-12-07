@@ -22,10 +22,12 @@ import { systemError } from "effect/PlatformError";
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { Scope } from "effect";
+import { CurrentCheckSlot, slotFreed } from "./check-slot";
+import { WorkSlice } from "./work-slice";
 import { KEPT_BYTES, SUPERVISE, checkFiles } from "./check-supervisor";
-import { boundProcesses, groupOf, startedOf, stillRunning } from "./processes";
+import { boundProcesses, groupMembers, groupOf, startedOf, stillRunning } from "./processes";
 import { StepPlace } from "./steps";
-import { RUNNING_CHECK, RunRecords } from "./run-records";
+import { FINISHED_CHECK, RUNNING_CHECK, RunRecords } from "./run-records";
 import type { RunRecordsApi } from "./run-records";
 import { epochMs, nowIso } from "./time";
 import { FailedTestSchema, IsolatedSchema, VerificationSchema } from "./verify-model";
@@ -193,7 +195,12 @@ const removeRecord = (
   const { id } = record;
   const outputs = outputsOf(stateDir, id);
   return Effect.andThen(
-    records.setControl(RUNNING_CHECK, "", null, id, record.run),
+    records
+      .setControl(RUNNING_CHECK, "", null, id, record.run)
+      .pipe(
+        Effect.andThen(records.setControl(FINISHED_CHECK, "", null, id, record.run)),
+        Effect.andThen(slotFreed(stateDir)),
+      ),
     Effect.forEach(
       [finishingPath(stateDir, id), outputs.stdout, outputs.stderr, outputs.pid, outputs.exit],
       (path) => fs.remove(path, { force: true }).pipe(Effect.ignore),
@@ -220,9 +227,12 @@ const readFinishing = (fs: FileSystem.FileSystem, stateDir: string, id: string) 
     .readFileString(finishingPath(stateDir, id))
     .pipe(Effect.map((text) => Option.getOrNull(decodeFinishing(text))));
 
-export const runningChecks = RunRecords.use((records) => records.everyControl(RUNNING_CHECK)).pipe(
-  Effect.map((rows) => Arr.getSomes(Arr.map(rows, (row) => decodeRecord(row.data)))),
-);
+const checksIn = (control: string) =>
+  RunRecords.use((records) => records.everyControl(control)).pipe(
+    Effect.map((rows) => Arr.getSomes(Arr.map(rows, (row) => decodeRecord(row.data)))),
+  );
+export const runningChecks = checksIn(RUNNING_CHECK);
+const finishedChecks = checksIn(FINISHED_CHECK);
 
 const spawnCheck = (command: CheckCommand, env?: Readonly<Record<string, string>>) =>
   Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
@@ -567,6 +577,7 @@ interface Ending {
 interface Collecting extends Ending {
   readonly record: CheckRecord;
   readonly supervised: boolean;
+  readonly takenOver: boolean;
   handed: boolean;
 }
 
@@ -588,10 +599,14 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
   readonly sweep: boolean;
   readonly supervisor?: ReadonlyArray<string>;
   readonly handedOver?: HandedOver;
+  readonly threads?: Effect.Effect<Readonly<Record<string, string>>>;
 }) {
   const { dir, installation, kill = processKill, supervisor } = options;
+  const threads = options.threads ?? Effect.succeed({});
+  const slice = yield* WorkSlice;
   const fs = yield* FileSystem.FileSystem;
   const records = yield* RunRecords;
+  const scope = yield* Effect.scope;
   // WARNING: only these services, so a check's spawn and finalizer stay in its caller's Scope.
   const services = Context.make(FileSystem.FileSystem, fs).pipe(
     Context.add(
@@ -622,11 +637,33 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
         ? Effect.void
         : endCheck(entry.record, installation, kill).pipe(
             // WARNING: where /proc cannot be read the record is the only proof, so it stays until the check is gone.
-            Effect.flatMap((gone) => (gone ? forget(entry.record) : Effect.void)),
+            Effect.flatMap((gone) =>
+              entry.takenOver
+                ? Effect.flatMap(wholeGroupGone(entry.record), (whole) =>
+                    whole
+                      ? forget(entry.record)
+                      : untilProcesses(wholeGroupGone(entry.record), Boolean, "250 millis").pipe(
+                          Effect.andThen(removeRecord(fs, records, dir, entry.record)),
+                          Effect.ignore,
+                          Effect.forkIn(scope),
+                          Effect.asVoid,
+                        ),
+                  )
+                : gone
+                  ? forget(entry.record)
+                  : Effect.void,
+            ),
             Effect.ensuring(untrack(entry.record.id)),
             Effect.ignore,
           ),
     ).pipe(Effect.provideContext(services));
+
+  // WARNING: reads the group by its id even after its leader is gone, so an unmarked member still holds the slot.
+  const wholeGroupGone = (record: CheckRecord) =>
+    Effect.gen(function* () {
+      const proved = yield* provedOf(record, installation);
+      return isGone(proved) && (yield* groupMembers(record.leader.group)).length === 0;
+    }).pipe(Effect.provideContext(services));
 
   const exitOf = (record: CheckRecord) =>
     Effect.gen(function* () {
@@ -812,6 +849,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
       }
       const began = yield* nowIso;
       const id = yield* newId(check.run, began);
+      const slot = yield* CurrentCheckSlot;
       ours.add(id);
       yield* Effect.addFinalizer(() => Effect.sync(() => ours.delete(id)));
       yield* clearOf(check.run, say);
@@ -851,6 +889,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
               ended: stopping,
               settled: false,
               supervised,
+              takenOver: false,
               handed: false,
             };
             collecting.set(id, entry);
@@ -864,6 +903,9 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
             yield* signalAll([id], killing ? "SIGKILL" : "SIGTERM");
           }
           yield* records.setControl(RUNNING_CHECK, "", encodeCheckRecord(record), id, record.run);
+          if (slot !== null && slot.recorded === null) {
+            slot.recorded = id;
+          }
           return { handle, entry };
         }),
       );
@@ -886,11 +928,18 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
       const taken = Arr.findFirst([...unclaimed.values()], ({ finishing }) =>
         sameCheck(finishing, check, command),
       );
+      const slot = yield* CurrentCheckSlot;
       if (Option.isSome(taken)) {
         const running = yield* claim(taken.value.entry.record.id);
         if (running !== null) {
+          if (slot?.admit != null) {
+            yield* slot.admit(true);
+          }
           return running;
         }
+      }
+      if (slot?.admit != null && !(yield* slot.admit(false))) {
+        return endedCheck;
       }
       return yield* runAnew(check, command, say);
     });
@@ -909,10 +958,17 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
                   command: { ...command, argv: [...command.argv], spec: command.spec },
                 }),
           ),
-          Effect.andThen(
+          Effect.andThen(threads),
+          Effect.flatMap((budget) =>
             supervisor === undefined
-              ? spawnCheck(command, markers)
-              : spawnSupervised(supervisor, dir, id, command, markers),
+              ? Effect.flatMap(
+                  slice.work([command.executable, ...command.argv]),
+                  ([executable = command.executable, ...argv]) =>
+                    spawnCheck({ ...command, executable, argv }, { ...budget, ...markers }),
+                )
+              : Effect.flatMap(slice.work(supervisor), (placed) =>
+                  spawnSupervised(placed, dir, id, command, { ...budget, ...markers }),
+                ),
           ),
           Effect.provideContext(services),
         ),
@@ -1078,9 +1134,19 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
       return true;
     });
 
+  const keepFinished = (record: CheckRecord) =>
+    records.setControl(FINISHED_CHECK, "", encodeCheckRecord(record), record.id, record.run);
+
   const takeOver = (handed: HandedOver) =>
     Effect.gen(function* () {
-      for (const record of yield* runningChecks.pipe(Effect.provideService(RunRecords, records))) {
+      const rows = yield* runningChecks.pipe(Effect.provideService(RunRecords, records));
+      // WARNING: a Check that finished unclaimed has no running row, so it is handed on by its finished row alone.
+      const finished = Arr.filter(
+        yield* finishedChecks.pipe(Effect.provideService(RunRecords, records)),
+        (one) => !Arr.some(rows, (row) => row.id === one.id),
+      );
+      for (const record of [...rows, ...finished]) {
+        const hasRow = Arr.some(rows, (row) => row.id === record.id);
         if (
           !handed.checks.includes(record.id) ||
           record.host.pid !== handed.host.pid ||
@@ -1096,19 +1162,24 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           continue;
         }
         const taken: CheckRecord = { ...record, host };
-        yield* records.setControl(
-          RUNNING_CHECK,
-          "",
-          encodeCheckRecord(taken),
-          record.id,
-          record.run,
-        );
+        if (hasRow) {
+          yield* records.setControl(
+            RUNNING_CHECK,
+            "",
+            encodeCheckRecord(taken),
+            record.id,
+            record.run,
+          );
+        } else {
+          yield* keepFinished(taken);
+        }
         const entry: Collecting = {
           check: checkOfRecord(record),
           record: taken,
           ended: false,
           settled: false,
           supervised: true,
+          takenOver: true,
           handed: false,
         };
         ours.add(record.id);
@@ -1119,6 +1190,35 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
             Effect.orElseSucceed(() => null),
           ),
         });
+        const stillOurs = () => unclaimed.has(record.id) && !entry.handed;
+        // WARNING: an ended Check holds no slot, so its running row becomes a finished one even when no replay claims it.
+        if (hasRow) {
+          yield* exitOf(taken).pipe(
+            Effect.ignore,
+            Effect.andThen(untilProcesses(wholeGroupGone(taken), Boolean, "250 millis")),
+            Effect.andThen(
+              Effect.suspend(() =>
+                stillOurs()
+                  ? keepFinished(taken).pipe(
+                      Effect.andThen(
+                        records.setControl(RUNNING_CHECK, "", null, record.id, record.run),
+                      ),
+                      Effect.andThen(slotFreed(dir)),
+                      Effect.andThen(
+                        Effect.suspend(() =>
+                          unclaimed.has(record.id)
+                            ? Effect.void
+                            : records.setControl(FINISHED_CHECK, "", null, record.id, record.run),
+                        ),
+                      ),
+                    )
+                  : Effect.void,
+              ),
+            ),
+            Effect.ignore,
+            Effect.forkIn(scope),
+          );
+        }
         yield* Effect.logInfo(
           `took over check ${record.name} of ${record.run} from host ${handed.host.pid}`,
         );

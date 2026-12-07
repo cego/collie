@@ -1091,6 +1091,83 @@ for (const by of ["agent", "collie"] as const) {
   );
 }
 
+for (const [refusing, refuses] of [
+  ["", false],
+  [" though its check outputs can no longer be written", true],
+] as const) {
+  test.skipIf(process.platform !== "linux")(
+    `a check handed over twice, which finished unclaimed under its second host${refusing}, is replayed from its result without running again and holds no slot`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const { root, state, notes } = yield* world;
+          const evidence = `${root}/evidence`;
+          const asked = { ...check, executable: held, argv: [notes], cwd: notes };
+          let refused = false;
+          const refusing_: FileSystem.FileSystem = {
+            ...fs,
+            rename: (from, to) =>
+              Effect.suspend(() =>
+                refused && pipe_(to, Str.includes("/check-output/"))
+                  ? Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "Unknown",
+                        module: "FileSystem",
+                        method: "rename",
+                        pathOrDescriptor: to,
+                      }),
+                    )
+                  : fs.rename(from, to),
+              ),
+          };
+          const host = (handedOver?: Parameters<typeof hostCheckProcesses>[0]["handedOver"]) =>
+            hostCheckProcesses({
+              dir: state,
+              installation,
+              sweep: false,
+              supervisor: [process.execPath, new URL("../src/main.ts", import.meta.url).pathname],
+              ...(handedOver !== undefined && { handedOver }),
+            }).pipe(Effect.provideService(FileSystem.FileSystem, refusing_));
+          const first = yield* host();
+          const collecting = yield* Effect.forkScoped(
+            collect(evidence, asked).pipe(Effect.provideService(CheckProcesses, first)),
+          );
+          const ones = yield* startedIn(notes);
+          const [record] = yield* until(
+            () => runningChecks,
+            (rows) => rows.length === 1,
+          );
+          const handed = { host: record!.host, checks: yield* first.handOver };
+          yield* Fiber.interrupt(collecting);
+          const second = yield* host(handed);
+          refused = refuses;
+          yield* fs.writeFileString(`${notes}/release`, "");
+          yield* until(() => noneRunning(ones), Boolean);
+          yield* until(
+            () => recorded,
+            (ids) => ids.length === 0,
+          );
+
+          const third = yield* host({ host: record!.host, checks: yield* second.handOver });
+          expect(yield* recorded).toEqual([]);
+          const verification = yield* collect(evidence, asked).pipe(
+            Effect.provideService(CheckProcesses, third),
+          );
+
+          expect(verification.result).toBe("pass");
+          expect(Str.trim(yield* fs.readFileString(`${notes}/starts`))).toBe(String(ones[0]!.pid));
+          expect(yield* recorded).toEqual([]);
+          expect(
+            Arr.filter(yield* fs.readDirectory(`${state}/check-output`), (name) =>
+              pipe_(name, Str.startsWith(record!.id)),
+            ),
+          ).toEqual([]);
+        }),
+      ),
+  );
+}
+
 test("a check whose end is refused keeps its record, so it is still found as left", () =>
   runEffect(
     Effect.gen(function* () {

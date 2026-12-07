@@ -396,6 +396,26 @@ the wait, which reads it again as memory frees: a stop during the wait, or as it
 ends it with nothing started.
 The chats' agents start elsewhere, and never wait.
 
+A Check pass and `collie verify` also pass `checkSlot`, the scope that holds a slot under
+the Check cap (`src/cores.ts`) until the Check ends. Once memory and disk are free, the wait
+counts the running-Checks registry's rows and each slot this host holds whose Check has no
+row yet, and takes a slot in the same step, so Checks admitted together never pass the cap.
+`CurrentCheckSlot` (`src/check-slot.ts`) links a slot to the row its Check writes, so the
+two are counted once. A gate replayed after a handover waits for nothing before
+`CheckProcesses.run`: claiming the Check it was handed, whose row already holds a slot, needs
+none, and only when the claim fails (the command or checkout changed) does `run` wait for one
+before starting the Check anew. Its `verifying` marker is published only once it is claimed
+or admitted, so it is not shown as running while it queues. A handed-over Check nothing claims
+has its `running-check` row replaced by a `finished-check` row in `host.db` when it exits, since
+an ended Check holds no slot and only `running-check` rows are counted, so a further handover
+still hands it on and the next host's replay claims its result instead of running it again.
+A claim removes both rows. A slot's
+release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
+control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
+the cap and the Thread budget; `launch` in `src/agents.ts` and `hostCheckProcesses`' `threads`
+put the budget in the environment of every Run agent and Check. `COLLIE_CGROUP` names the
+cgroup v2 mount read for `cpu.max`, as `COLLIE_PROC` names `/proc`.
+
 The same wait holds for disk: `waitForMemory` also reads `src/disk.ts`, the `df -Pk` reading
 `collie doctor`'s `disk` check uses, for the state directory and the `checkout` its caller
 names, and holds while free bytes are under the `reserve` its caller must state: `minimum`

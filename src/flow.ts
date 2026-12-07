@@ -895,7 +895,7 @@ export interface WaitFacts {
   readonly blocked: boolean;
   readonly parked: { readonly reason: string | null } | null;
   readonly heldBy: string | null;
-  readonly memory: boolean;
+  readonly memory: "memory" | "check slot" | null;
   readonly usage: UsageWait | null;
   readonly check: {
     readonly name: string;
@@ -931,11 +931,14 @@ export function laneWaitOf(facts: WaitFacts) {
     };
     return returned;
   }
-  if (facts.memory) {
+  if (facts.memory !== null) {
     const returned: LaneWait | null = {
       wait: "memory",
       needsYou: false,
-      said: `${facts.machine} is short of memory`,
+      said:
+        facts.memory === "check slot"
+          ? `Waiting for a Check slot on ${facts.machine}`
+          : `${facts.machine} is short of memory`,
     };
     return returned;
   }

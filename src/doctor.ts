@@ -29,6 +29,7 @@ import { anyRuns, cleanupListing, hostRegistered, machineList, machineShell } fr
 import type { Door } from "./lifecycle";
 import { peersOf } from "./peers";
 import { herdOfHost } from "./host";
+import { HOST_SLICE, WORK_SLICE, WORK_WEIGHT, WorkSlice } from "./work-slice";
 import { tmpdir } from "node:os";
 import { machineMemory, memorySaid } from "./memory";
 import type { Memory } from "./memory";
@@ -425,6 +426,7 @@ export const doctor = Effect.fn("Doctor.doctor")(function* (
     { name: "disk", ...(yield* diskSpace(env, run)) },
     { name: "memory", ...(yield* memoryCheck(env, run)) },
     { name: "checks", ...(yield* leftoverChecks(env)) },
+    { name: "work slice", ...(yield* workSlice) },
   );
 
   const herd = yield* herdOfHost(env.stateDir);
@@ -526,6 +528,18 @@ const memoryCheck = Effect.fn("Doctor.memoryCheck")(function* (
         : null;
   return memoryOutcome(memory, short, closing);
 });
+
+const workSlice = Effect.map(
+  Effect.gen(function* () {
+    return yield* (yield* WorkSlice).placement;
+  }),
+  (where) =>
+    where.placed
+      ? passed(
+          `agents and Checks run in ${WORK_SLICE} at CPUWeight=${WORK_WEIGHT}, below the host's scope in ${HOST_SLICE}`,
+        )
+      : noted(`agents and Checks run at normal weight: ${where.why}`, ""),
+);
 
 const leftoverChecks = Effect.fn("Doctor.leftoverChecks")(function* (env: PluginEnv) {
   const listing = (yield* anyRuns(env)) ? yield* cleanupListing(env, "cli") : null;

@@ -24,6 +24,7 @@ import {
   RELAUNCH,
   RUN_RECORDS_MIGRATION_ID,
   RUNNING_CHECK,
+  FINISHED_CHECK,
   TEXT_JOURNALS,
   keepStepTimes,
   trimStepTimes,
@@ -367,14 +368,19 @@ const legacyControls = Effect.fn("RecordsImport.legacyControls")(function* (stat
       }
     }
   }
-  for (const check of yield* list(`${stateDir}/running-checks`)) {
-    if (Str.endsWith(".json")(check)) {
-      found.push({
-        control: RUNNING_CHECK,
-        run: "",
-        key: Str.slice(0, -".json".length)(check),
-        file: `${stateDir}/running-checks/${check}`,
-      });
+  for (const [control, at] of [
+    [RUNNING_CHECK, "running-checks"],
+    [FINISHED_CHECK, "finished-checks"],
+  ] as const) {
+    for (const check of yield* list(`${stateDir}/${at}`)) {
+      if (Str.endsWith(".json")(check)) {
+        found.push({
+          control,
+          run: "",
+          key: Str.slice(0, -".json".length)(check),
+          file: `${stateDir}/${at}/${check}`,
+        });
+      }
     }
   }
   return found;
@@ -390,7 +396,9 @@ const controlPath = (
       ? `${stateDir}/relaunch/${row.run}/${row.key}.json`
       : row.control === RUNNING_CHECK
         ? `${stateDir}/running-checks/${row.key}.json`
-        : `${stateDir}/${row.control}.${row.run}`;
+        : row.control === FINISHED_CHECK
+          ? `${stateDir}/finished-checks/${row.key}.json`
+          : `${stateDir}/${row.control}.${row.run}`;
 
 const legacyPath = (stateDir: string, run: string, name: string) => {
   const area = Arr.findFirst(AREAS, (one) => localName(one, name) !== null);

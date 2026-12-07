@@ -29,8 +29,12 @@ const started = Config.String("COLLIE_TEST_STARTS").pipe(
 );
 
 // WARNING: Run `program`, not `app`: only its handler turns a parse failure into exit 2.
-const cliProgram = Effect.promise(() => import("./collie")).pipe(
-  Effect.flatMap(({ program }) => program),
+const cliProgram = Effect.promise(() =>
+  Promise.all([import("./collie"), import("./work-slice")]),
+).pipe(
+  Effect.flatMap(([{ program }, { workSliceLayer }]) =>
+    program.pipe(Effect.provide(workSliceLayer())),
+  ),
 );
 
 const chosen = args[0] === "herdr" && args[1] === "compaction" ? compactionProgram : cliProgram;

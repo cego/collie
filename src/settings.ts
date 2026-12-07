@@ -37,6 +37,7 @@ export interface Defaults {
   idleCloseMs: number;
   runModel: boolean;
   memoryHold: number;
+  checkConcurrency: number | "auto";
   // WARNING: read as written, never coerced: a fallback would silently compact an agent meant to be left alone.
   compactAtTokens: number;
   claudeAutoCompactWindow: number | string;
@@ -61,6 +62,7 @@ export const FALLBACK_DEFAULTS: Defaults = {
   idleCloseMs: 60 * 60 * 1000,
   runModel: true,
   memoryHold: 10,
+  checkConcurrency: "auto",
   compactAtTokens: COMPACT_AT_TOKENS,
   claudeAutoCompactWindow: AUTO_COMPACT_WINDOW,
   models: {},
@@ -278,6 +280,13 @@ export const SETTINGS: ReadonlyArray<Setting> = [
       "While available memory is under this percent of the Machine's total, a new agent, Check pass or collie verify waits. Memory pressure alone never holds work. 0 never holds.",
     unit: "percent",
   }),
+  of("check_concurrency", "text", "auto", {
+    group: "Runs",
+    label: "Checks at once",
+    description:
+      "How many Check passes and collie verify commands this Machine runs at once; another waits for a slot. auto is one per 3 of the cores Collie may use, rounded up. Each agent and Check sizes its thread pools to its share. This Machine only.",
+    machine: true,
+  }),
   of("recovery.resume", "boolean", "true", {
     group: "Runs",
     label: "Resume cleared parks",
@@ -457,6 +466,14 @@ export function parseSetting(key: string, typed: string) {
       if (key === "claude_auto_compact_window") {
         const window = autoCompactWindowOf(typed);
         return "refused" in window ? window : { value: window.window };
+      }
+      if (key === "check_concurrency") {
+        return said === "auto" ||
+          (/^\d+$/.test(said) && Number(said) >= 1 && Number.isSafeInteger(Number(said)))
+          ? { value: said === "auto" ? said : Number(said) }
+          : {
+              refused: `check_concurrency has to be auto or a whole number of at least 1, not "${typed}"`,
+            };
       }
       if (key === "standing_direction" && said.length > STANDING_DIRECTION_MOST) {
         return {

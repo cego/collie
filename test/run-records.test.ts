@@ -417,6 +417,7 @@ test("a Run's controls are imported once from the state directory's files and wr
         "awaited.run-a/run-a.1": "",
         "relaunch/run-a/build.json": '{"agent":"build"}',
         "running-checks/c1.json": '{"id":"c1","run":"run-a"}',
+        "finished-checks/c2.json": '{"id":"c2","run":"run-a"}',
       });
       const imported = yield* records(
         Effect.gen(function* () {
@@ -429,6 +430,7 @@ test("a Run's controls are imported once from the state directory's files and wr
             awaited: yield* one.controlsOf("awaited", "run-a"),
             relaunch: yield* one.control("relaunch", "run-a", "build"),
             checks: yield* one.everyControl("running-check"),
+            finished: yield* one.everyControl("finished-check"),
           };
           yield* one.setControl("hold", "run-a", null);
           yield* one.setControl("usage", "run-b", '{"until":"later"}');
@@ -446,6 +448,7 @@ test("a Run's controls are imported once from the state directory's files and wr
         awaited: [{ key: "run-a.1", data: "" }],
         relaunch: '{"agent":"build"}',
         checks: [{ run: "", key: "c1", data: '{"id":"c1","run":"run-a"}' }],
+        finished: [{ run: "", key: "c2", data: '{"id":"c2","run":"run-a"}' }],
       });
 
       expect(yield* rollbackAt(stateDir)).toBe("rolled-back");
@@ -460,6 +463,7 @@ test("a Run's controls are imported once from the state directory's files and wr
         awaited: yield* read("awaited.run-a/run-a.1"),
         relaunch: yield* read("relaunch/run-a/build.json"),
         check: yield* read("running-checks/c1.json"),
+        finished: yield* read("finished-checks/c2.json"),
       }).toEqual({
         stop: "",
         hold: null,
@@ -469,6 +473,7 @@ test("a Run's controls are imported once from the state directory's files and wr
         awaited: "",
         relaunch: '{"agent":"build"}',
         check: '{"id":"c1","run":"run-a"}',
+        finished: '{"id":"c2","run":"run-a"}',
       });
     }),
   ));
