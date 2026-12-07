@@ -2276,12 +2276,7 @@ impl App {
         let Some(record) = &self.record.open else {
             return;
         };
-        let drafts = self
-            .record
-            .drafts
-            .get(&record.key())
-            .cloned()
-            .unwrap_or_default();
+        let drafts = self.record.notes_of(&record.key());
         if let Some(tab) = &mut self.diff {
             tab.annotate(&drafts);
         }
