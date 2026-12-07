@@ -390,6 +390,14 @@ test("the host's cleanup removes the git checkouts in a settled Run's directory 
           const nested = `${holder}/nested`;
           yield* git(repo, "clone", "-q", repo, holder);
           yield* git(repo, "worktree", "add", "-q", "-b", "nested", nested);
+          const base = `${done.dir}/trial/base`;
+          const baseTree = `${done.dir}/trial/base.tree`;
+          const held = `${baseTree}/held`;
+          const heldTree = `${running.dir}/trial/held.tree`;
+          yield* git(repo, "clone", "-q", repo, base);
+          yield* git(base, "worktree", "add", "-q", "-b", "base", baseTree);
+          yield* git(repo, "clone", "-q", repo, held);
+          yield* git(held, "worktree", "add", "-q", "-b", "held", heldTree);
           yield* written(`${done.dir}/handoffs/note.md`, "kept", 0);
           yield* written(`${done.dir}/log.txt`, "kept", 0);
 
@@ -412,6 +420,8 @@ test("the host's cleanup removes the git checkouts in a settled Run's directory 
             oddly,
             outer,
             inner,
+            base,
+            held,
             `${done.dir}/log.txt`,
             `${done.dir}/handoffs/note.md`,
           ]) {
@@ -420,6 +430,8 @@ test("the host's cleanup removes the git checkouts in a settled Run's directory 
           expect((yield* git(borrowed, "rev-parse", "HEAD")).exitCode).toBe(0);
           expect((yield* git(odd, "rev-parse", "HEAD")).exitCode).toBe(0);
           expect((yield* git(outside, "rev-parse", "HEAD")).exitCode).toBe(0);
+          expect((yield* git(baseTree, "rev-parse", "HEAD")).exitCode).toBe(0);
+          expect((yield* git(heldTree, "rev-parse", "HEAD")).exitCode).toBe(0);
           expect(
             (yield* git(rig.root, "--git-dir", spacedDir, "worktree", "list", "--porcelain"))
               .stdout,

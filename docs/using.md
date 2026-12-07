@@ -4368,8 +4368,8 @@ every ten minutes, whether or not a pane is open. A sweep removes:
 - **Git checkouts in a settled Run's directory**: every clone or worktree an agent made
   under it, once the Run has ended and core lists none of its agents. A worktree is removed
   through git, even a locked one, so its repository forgets it. A clone, or a checkout
-  whose git directory lives elsewhere, is kept while a worktree of it outside the Run is
-  still on disk. A checkout nested in another goes first, and one kept keeps every checkout
+  whose git directory lives elsewhere, is kept while any worktree of it is still on disk:
+  one outside the Run, or one inside it that the sweep keeps. A checkout nested in another goes first, and one kept keeps every checkout
   around it. The Run's log, handoffs and other records stay.
 - **Check processes** no host is collecting, proved by their record or by the marker they run
   with: ended with SIGTERM, then SIGKILL if that leaves them running. A check the host is

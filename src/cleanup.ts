@@ -1431,7 +1431,12 @@ export const runCheckoutsSweeper: (opts: {
       const common = yield* gitPathOf(target, "--git-common-dir");
       return dir === null || common === null ? null : { linked: dir !== common, common };
     });
-  const usedOutside = (run: RunFacts, target: string) =>
+  const usedBy = (
+    run: RunFacts,
+    target: string,
+    removing: ReadonlySet<string>,
+    pending: ReadonlySet<string>,
+  ) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const dirs = yield* gitDirsOf(target);
@@ -1440,9 +1445,10 @@ export const runCheckoutsSweeper: (opts: {
       }
       const listed = yield* shell("git", ["worktree", "list", "--porcelain", "-z"], target);
       if (listed.code !== 0) {
-        return "git could not list its checkouts";
+        return { keep: "git could not list its checkouts" };
       }
-      const linked = Arr.drop(
+      const left: Array<string> = [];
+      for (const path of Arr.drop(
         Arr.map(
           Arr.filter(Str.split(listed.stdout, "\0"), (line) =>
             pipe(line, Str.startsWith("worktree ")),
@@ -1450,32 +1456,46 @@ export const runCheckoutsSweeper: (opts: {
           (line) => pipe(line, Str.slice("worktree ".length)),
         ),
         1,
-      );
-      for (const path of linked) {
+      )) {
         if (
-          !pipe(path, Str.startsWith(`${run.dir}/`)) &&
+          !removing.has(path) &&
           (yield* fs.exists(path).pipe(Effect.orElseSucceed(() => true)))
         ) {
-          return `a checkout of it outside ${run.id} still uses it (${path})`;
+          left.push(path);
         }
       }
-      return null;
+      const outside = Arr.findFirst(left, (path) => !pipe(path, Str.startsWith(`${run.dir}/`)));
+      if (Option.isSome(outside)) {
+        return { keep: `a checkout of it outside ${run.id} still uses it (${outside.value})` };
+      }
+      if (Arr.some(left, (path) => pending.has(path))) {
+        return { wait: true as const };
+      }
+      return left[0] === undefined ? null : { keep: `a worktree of it is kept (${left[0]})` };
     });
-  const verdictOf = (run: RunFacts, target: string, live: ReadonlySet<string> | null) =>
+  const verdictOf = (
+    run: RunFacts,
+    target: string,
+    live: ReadonlySet<string> | null,
+    removing: ReadonlySet<string>,
+    pending: ReadonlySet<string>,
+  ) =>
     Effect.gen(function* () {
       if (live === null) {
         return { keep: "could not ask core what is live" };
       }
       const launches = yield* readLaunches(run.id).pipe(Effect.orElseSucceed(() => []));
-      const used = yield* usedOutside(run, target);
-      const returned: { keep: string } | { remove: string } = Arr.some(
-        launches,
-        (one) => one.terminalId !== undefined && live.has(one.terminalId),
-      )
-        ? { keep: `an agent of ${run.id} is still open` }
-        : used !== null
-          ? { keep: used }
-          : { remove: `${run.id} has ended and none of its agents is open` };
+      if (Arr.some(launches, (one) => one.terminalId !== undefined && live.has(one.terminalId))) {
+        return { keep: `an agent of ${run.id} is still open` };
+      }
+      const returned: { keep: string } | { remove: string } | { wait: true } = (yield* usedBy(
+        run,
+        target,
+        removing,
+        pending,
+      )) ?? {
+        remove: `${run.id} has ended and none of its agents is open`,
+      };
       return returned;
     });
   return {
@@ -1485,22 +1505,35 @@ export const runCheckoutsSweeper: (opts: {
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
       for (const run of ended) {
-        const checkouts = yield* checkoutsIn(run.dir);
-        if (checkouts.length === 0) {
-          continue;
-        }
-        for (const target of checkouts) {
-          const inside = Arr.findFirst(keep, (one) =>
-            pipe(one.target, Str.startsWith(`${target}/`)),
-          );
-          const verdict = Option.isSome(inside)
-            ? { keep: `a checkout inside it is kept (${inside.value.target})` }
-            : yield* verdictOf(run, target, live);
-          if ("keep" in verdict) {
-            keep.push({ kind, target, reason: verdict.keep });
-          } else {
-            remove.push({ kind, target, bytes: 0, reason: verdict.remove });
+        const pending = new Set(yield* checkoutsIn(run.dir));
+        const removing = new Set<string>();
+        let decided = true;
+        while (pending.size > 0 && decided) {
+          decided = false;
+          for (const target of pending) {
+            const within = (path: string) => pipe(path, Str.startsWith(`${target}/`));
+            if (Arr.some([...pending], within)) {
+              continue;
+            }
+            const inside = Arr.findFirst(keep, (one) => within(one.target));
+            const verdict = Option.isSome(inside)
+              ? { keep: `a checkout inside it is kept (${inside.value.target})` }
+              : yield* verdictOf(run, target, live, removing, pending);
+            if ("wait" in verdict) {
+              continue;
+            }
+            pending.delete(target);
+            decided = true;
+            if ("keep" in verdict) {
+              keep.push({ kind, target, reason: verdict.keep });
+            } else {
+              removing.add(target);
+              remove.push({ kind, target, bytes: 0, reason: verdict.remove });
+            }
           }
+        }
+        for (const target of pending) {
+          keep.push({ kind, target, reason: "its checkouts wait on each other" });
         }
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
@@ -1525,7 +1558,8 @@ export const runCheckoutsSweeper: (opts: {
         if (nested.length > 0) {
           return { kept: `a checkout inside it is still there (${nested[0]})` };
         }
-        const verdict = yield* verdictOf(run, item.target, yield* open);
+        const judged = yield* verdictOf(run, item.target, yield* open, new Set(), new Set());
+        const verdict = "wait" in judged ? { keep: "a worktree of it is still there" } : judged;
         const dirs = yield* gitDirsOf(item.target);
         if ("keep" in verdict || dirs === null || !dirs.linked) {
           return yield* removeIf(item.target, Effect.succeed(verdict));
