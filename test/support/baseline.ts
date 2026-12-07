@@ -7451,9 +7451,12 @@ scenario(
           stillDescribing(forge, cited, "the first wording"),
           {
             ...namesake,
-            sh: namesake.sh.replace(
-              "git push",
-              "printf x > 'the merge request description' && git add -A && git commit -qm namesake && git push",
+            sh: pipe(
+              namesake.sh,
+              Str.replace(
+                "git push",
+                "printf x > 'the merge request description' && git add -A && git commit -qm namesake && git push",
+              ),
             ),
           },
         ]);
