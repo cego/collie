@@ -8035,9 +8035,13 @@ scenario(
     ),
 );
 
-for (const [named, assessed] of [
-  ["names nothing it deploys", { applications: [], stage_jobs: { merge_request: [], tag: [] } }],
-  ["reports neither applications nor stage jobs", {}],
+for (const [named, id, assessed] of [
+  [
+    "names nothing it deploys",
+    "empty",
+    { applications: [], stage_jobs: { merge_request: [], tag: [] } },
+  ],
+  ["reports neither applications nor stage jobs", "unreported", {}],
 ] as const) {
   scenario(`renovate fails an application whose Assess ${named}, before any claim or batch`, () =>
     runEffect(
@@ -8045,7 +8049,7 @@ for (const [named, assessed] of [
         const bin = yield* renovatable();
         claimed.length = 0;
         claimedFor.length = 0;
-        const runId = `r-ren-no-target-${Object.keys(assessed).length}`;
+        const runId = `r-ren-no-target-${id}`;
         yield* rig.queueOutputs([
           TRACKED,
           {
