@@ -7759,7 +7759,7 @@ for (const name of ["gitlab", "github"] as const) {
           const runId = `r-ren-${name}`;
           yield* rig.queueOutputs([
             TRACKED,
-            { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+            APP_BUMPS,
             { verdict: "clean", branch: "deps/batch" },
             { verdict: "clean", verified: false },
           ]);
@@ -7818,7 +7818,7 @@ for (const name of ["gitlab", "github"] as const) {
 }
 
 scenario(
-  "renovate takes over a claim already the operator's own only on their say, and No is recommended",
+  "renovate takes over a claim already the operator's own only on their say, No is recommended, and No asks whether to go on without it",
   () =>
     runEffect(
       Effect.gen(function* () {
@@ -7832,10 +7832,7 @@ scenario(
         yield* exec(["git", "remote", "set-url", "origin", RENOVATING.gitlab.origin], {
           cwd: rig.projectDir,
         });
-        yield* rig.queueOutputs([
-          TRACKED,
-          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
-        ]);
+        yield* rig.queueOutputs([TRACKED, APP_BUMPS]);
         const adopting: HostOverride = Layer.effect(Host)(
           Effect.gen(function* () {
             const host = yield* Host;
@@ -7861,14 +7858,15 @@ scenario(
                 shortfall: null,
               });
               yield* run.answer("adopt-claim", "no");
+              const unclaimed = yield* goAsked(run.asked, "claim.unclaimed");
+              expect(unclaimed.prompt).toContain("the claim was not taken over");
+              yield* run.answer("claim.unclaimed", "Finish");
               return yield* ended(run.status);
             }),
         );
         yield* bin.restore();
         expect(status).toMatchObject({ status: "failed" });
-        expect(status.status === "failed" ? status.reason : "").toContain(
-          "the claim was not taken over",
-        );
+        expect(outcomeText(status)).toContain("nothing was batched, staged or merged");
       }),
     ),
 );
@@ -7925,13 +7923,156 @@ scenario(
     ),
 );
 
+scenario(
+  "renovate claims every application and stage job its Assess names, and lands under that claim",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const bin = yield* renovatable();
+        claimed.length = 0;
+        claimedFor.length = 0;
+        const runId = "r-ren-deploys";
+        yield* rig.queueOutputs([...APPLICATION, RELEASED, RECORDED]);
+        const result = yield* ran({
+          entry: shipped("renovate"),
+          runId,
+          input: {},
+          host: helleSaying(() => ({ held: { slugs: ["app", "project"] } })),
+        });
+        yield* bin.restore();
+        expect(said(result)).toBe("REN-1: renovated 1.2.0; production carries it");
+        expect(claimedFor).toEqual([
+          { applications: ["app"], jobs: ["deploy-stage-review", "deploy-stage"] },
+        ]);
+        expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+      }),
+    ),
+);
+
+scenario(
+  "renovate goes on to batch and stage holding no claim only on the human's say, and its log says why",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const bin = yield* renovatable();
+        claimed.length = 0;
+        const runId = "r-ren-without";
+        yield* rig.queueOutputs([
+          TRACKED,
+          APP_BUMPS,
+          { verdict: "clean", mr_url: "https://gitlab.example.com/x!99", branch: "deps/batch" },
+          { verdict: "clean", verified: false },
+        ]);
+        const why = "helle has 2 projects matching app: app, app-legacy";
+        const status = yield* driven(
+          {
+            entry: shipped("renovate"),
+            runId,
+            input: {},
+            host: helleSaying(() => ({ held: { unresolved: why } })),
+          },
+          (run) =>
+            Effect.gen(function* () {
+              yield* goAsked(run.asked, "claim.unclaimed");
+              yield* run.answer("claim.unclaimed", "Renovate without a Helle claim");
+              return yield* ended(run.status);
+            }),
+        );
+        yield* bin.restore();
+        expect(outcomeText(status)).toContain("stage was not verified");
+        expect(yield* prompts()).toHaveLength(4);
+        expect(claimed).toEqual([`release ${runId}`]);
+        expect(
+          occurrences(
+            yield* runLog(runId),
+            `renovated without a Helle claim on the human's say: ${why}`,
+          ),
+        ).toBe(1);
+      }),
+    ),
+);
+
+scenario(
+  "renovate whose Helle claim is none goes on to batch without asking, holding no claim",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const bin = yield* renovatable();
+        claimed.length = 0;
+        const runId = "r-ren-none";
+        yield* rig.queueOutputs([
+          TRACKED,
+          APP_BUMPS,
+          { verdict: "clean", mr_url: "https://gitlab.example.com/x!99", branch: "deps/batch" },
+          { verdict: "clean", verified: false },
+        ]);
+        const why = "no Helle project for app, its applications or its deploy jobs";
+        const [status, decisions] = yield* driven(
+          {
+            entry: shipped("renovate"),
+            runId,
+            input: {},
+            host: helleSaying(() => ({ held: { none: why } })),
+          },
+          (run) =>
+            Effect.all([
+              ended(run.status),
+              Effect.map(
+                run.asked,
+                Arr.map((row) => row.decision),
+              ),
+            ]),
+        );
+        yield* bin.restore();
+        expect(outcomeText(status)).toContain("stage was not verified");
+        expect(decisions).toEqual([]);
+        expect(yield* prompts()).toHaveLength(4);
+        expect(claimed).toEqual([]);
+        expect(occurrences(yield* runLog(runId), `no Helle claim to take: ${why}`)).toBe(1);
+      }),
+    ),
+);
+
+scenario(
+  "renovate fails an application whose Assess names nothing it deploys, before any claim or batch",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const bin = yield* renovatable();
+        claimed.length = 0;
+        claimedFor.length = 0;
+        const runId = "r-ren-no-target";
+        yield* rig.queueOutputs([
+          TRACKED,
+          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+        ]);
+        const result = yield* ran({
+          entry: shipped("renovate"),
+          runId,
+          input: {},
+          host: helleSaying(() => ({ held: { slugs: ["project"] } })),
+        });
+        yield* bin.restore();
+        expect(reasonOf(result)).toContain("names no application and no stage deploy job");
+        expect(claimedFor).toEqual([]);
+        expect(claimed).toEqual([]);
+        expect(yield* prompts()).toHaveLength(2);
+      }),
+    ),
+);
+
 scenario("a fork's landing reads its forge, and gets the GitHub content on a GitHub checkout", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const fork = `${rig.root}/fork-on`;
       yield* fs.makeDirectory(fork, { recursive: true });
-      for (const name of ["renovate.workflow.ts", "renovate.gitlab.md", "renovate.github.md"]) {
+      for (const name of [
+        "renovate.workflow.ts",
+        "renovate.gitlab.md",
+        "renovate.github.md",
+        "staging.ts",
+      ]) {
         yield* fs.copyFile(`${ROOT}workflows/${name}`, `${fork}/${name}`);
       }
       yield* fs.copyFile(`${fixtures}/landing-on.workflow.ts`, `${fork}/landing-on.workflow.ts`);
@@ -8058,7 +8199,7 @@ scenario(
         claimed.length = 0;
         yield* rig.queueOutputs([
           TRACKED,
-          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+          APP_BUMPS,
           { verdict: "clean", mr_url: "https://gitlab.example.com/x!99", branch: "deps/batch" },
           { verdict: "clean", verified: true, verified_by: "e2e-stage" },
           { verdict: "clean", approved_by: ["a-teammate"], head_sha: "abc" },
@@ -8095,7 +8236,7 @@ scenario(
         claimed.length = 0;
         yield* rig.queueOutputs([
           TRACKED,
-          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+          APP_BUMPS,
           { verdict: "clean", mr_url: "https://gitlab.example.com/x!99" },
           { verdict: "findings", verified: false, findings: [] },
         ]);
@@ -8122,7 +8263,7 @@ scenario("a batch nobody approved merges nothing, and gives the claim back", () 
       claimed.length = 0;
       yield* rig.queueOutputs([
         TRACKED,
-        { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+        APP_BUMPS,
         { verdict: "clean", mr_url: "https://gitlab.example.com/x!99" },
         { verdict: "clean", verified: true, verified_by: "e2e-stage" },
         { verdict: "clean", approved_by: [] },
@@ -8196,7 +8337,7 @@ scenario("Flow: renovate merges its second MR as Slice 2 of 2 on the same agent"
 
 const APPLICATION: ReadonlyArray<Schema.Json> = [
   TRACKED,
-  { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+  APP_BUMPS,
   { verdict: "clean", mr_url: "https://gitlab.example.com/x!99", branch: "deps/batch" },
   { verdict: "clean", verified: true, verified_by: "e2e-stage" },
   { verdict: "clean", approved_by: ["a-teammate"], head_sha: "abc" },
@@ -8653,7 +8794,7 @@ scenario(
         );
         expect(yield* parkedWhy("r-unclaimed")).toBe("");
         expect(yield* runLog("r-unclaimed")).toContain(
-          "no Helle project for app — carrying on without one",
+          "no Helle claim to take: no Helle project for app",
         );
       }),
     ),
@@ -8665,7 +8806,12 @@ scenario("a fork changes what lands and keeps everything that decides whether it
       const fs = yield* FileSystem.FileSystem;
       const fork = `${rig.root}/fork`;
       yield* fs.makeDirectory(fork, { recursive: true });
-      for (const name of ["renovate.workflow.ts", "renovate.gitlab.md", "renovate.github.md"]) {
+      for (const name of [
+        "renovate.workflow.ts",
+        "renovate.gitlab.md",
+        "renovate.github.md",
+        "staging.ts",
+      ]) {
         yield* fs.copyFile(`${ROOT}workflows/${name}`, `${fork}/${name}`);
       }
       yield* fs.copyFile(`${fixtures}/landing.workflow.ts`, `${fork}/landing.workflow.ts`);

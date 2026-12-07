@@ -548,9 +548,18 @@ branch it merges. Your own checkout is never touched or switched. See
 checklist unchecked. Where several issues match, it takes the one whose title names the
 current month or cycle, else the one with the earliest due date, else the newest, and says
 which and why on that issue and as `picked_because` in its Output. It then assesses the whole batch of Renovate merge requests, read only,
-and decides whether the repository is a package or an application. Once it has said there is
-something to land it blocks — at no token cost — until it holds the repository in
-Helle; a repository that is already up to date takes nobody's turn.
+and decides whether the repository is a package or an application, and, for an application,
+which applications it deploys and which jobs deploy them to stage. An application whose Assess
+names neither an application nor a stage deploy job fails there, holding no claim and with
+nothing batched, staged or merged. Once it has said there is something to land it blocks — at
+no token cost — until it holds the Helle project of every application and stage deploy job
+Assess named; a package claims the repository's own project, and a repository that is
+already up to date takes nobody's turn. Where Helle needs no project for any of them, the run
+says so and goes on without asking. Where a claim cannot be resolved — a name Helle has no
+project for, or one that matches two — it asks, before anything is batched, staged or merged,
+with the reason: **Try again** (recommended) claims again, **Renovate without a Helle claim**
+goes on holding none and records why, and **Finish** fails the run with nothing merged,
+holding nothing, so **Renovate again** is offered.
 For an application it then gathers every update into one batch branch and merge request,
 deploys the batch to stage and proves it there — rolling stage back to the latest stable
 release, reading the logs `renovate.logs` names, fixing the batch and redeploying, on its

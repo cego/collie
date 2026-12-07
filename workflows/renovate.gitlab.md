@@ -53,6 +53,16 @@ Decide first whether this repository is a package or an application: read its
 `production` environment make it an application; a publish job on tags and no deploy makes
 it a package. Say which in your Output, with the evidence.
 
+For an application, also name from its CI configuration, in `stage_jobs`, the jobs that
+deploy to stage: those a merge request's pipeline runs (`merge_request`), and those a tag's
+pipeline runs (`tag`). Either list may be empty.
+
+Name in `applications` every application this repository deploys, by the name its deploy jobs
+give it: `spilnu` for `stage:spilnu` and `prod:spilnu`. A repository that deploys several,
+such as a monorepo, names each one it deploys. Collie claims each one's Helle project before
+anything is batched or staged, and asks the human where one cannot be resolved. An application
+that names neither an application nor a stage job here is not renovated at all.
+
 List every open merge request authored by Renovate Bot on this project with `glab`, and
 assess the whole batch **before merging any of them**. For each one: what it bumps, from
 what to what, what its release notes actually say, and whether landing it needs code or
@@ -110,9 +120,10 @@ why and what you recommend.
 
 ## stage
 
-This Run now holds the repository in Helle — Collie claimed it and waited for the turn
-before this step started — or the repository has no Helle project. Either way the shared
-things are yours until the Run ends: stage, the default branch, the tag.
+This Run now holds every Helle project its applications and stage jobs need — Collie
+claimed them and waited for the turn before this step started — or Helle needed none, or the
+human said to go on without one. Either way the shared things are yours until the Run ends:
+stage, the default branch, the tag.
 
 Prove the batch branch deploys to stage without issue:
 

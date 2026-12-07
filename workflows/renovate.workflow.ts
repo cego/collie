@@ -6,11 +6,11 @@ import {
   Run,
   WorkflowError,
   agentWork,
-  ask,
   contentOf,
   defineWorkflow,
   forecast,
   step,
+  stepFailed,
 } from "collie";
 import { Effect, Schema } from "effect";
 import * as Activity from "effect/workflow/Activity";
@@ -19,6 +19,7 @@ import { WorkflowInstance } from "effect/workflow/WorkflowEngine";
 import type { WorkflowEngine } from "effect/workflow/WorkflowEngine";
 import onGitlab from "./renovate.gitlab.md" with { type: "text" };
 import onGithub from "./renovate.github.md" with { type: "text" };
+import { Assessed as Staging, claiming } from "./staging.ts";
 
 const text = Schema.String;
 
@@ -88,7 +89,15 @@ const Assessed = Schema.Struct({
   kind_evidence: Schema.optionalKey(Schema.String).annotate({
     description: "what said it is a package or an application",
   }),
+  stage_jobs: Staging.fields.stage_jobs,
+  applications: Staging.fields.applications,
 });
+
+const UNCLAIMED = {
+  again: "Try again",
+  without: "Renovate without a Helle claim",
+  finish: "Finish",
+} as const;
 
 const Batched = Schema.Struct({
   ...verdict,
@@ -419,6 +428,22 @@ export const renovation = (landing: Landing = shippedLanding) =>
           tracked,
           assessed,
         };
+        const deploys = {
+          applications: assessed.is_package ? [] : (assessed.applications ?? []),
+          jobs: assessed.is_package
+            ? []
+            : [...(assessed.stage_jobs?.merge_request ?? []), ...(assessed.stage_jobs?.tag ?? [])],
+        };
+        if (
+          !assessed.is_package &&
+          !assessed.up_to_date &&
+          deploys.applications.length === 0 &&
+          deploys.jobs.length === 0
+        ) {
+          return yield* new WorkflowError({
+            reason: `${tracked.issue}: an application whose Assess names no application and no stage deploy job, so no Helle claim is taken and nothing is batched, staged or merged${assessed.kind_evidence ? `: ${assessed.kind_evidence}` : ""}`,
+          });
+        }
         if (!assessed.is_package && !assessed.up_to_date) {
           yield* forecast([
             trackStep,
@@ -443,31 +468,36 @@ export const renovation = (landing: Landing = shippedLanding) =>
 
         // WARNING: the first thing that touches anything shared; the claim is held until the Run is settled.
         const held = yield* claimStep(
-          host.claim({
+          claiming({
             runId,
             cwd,
-            adopting: ask({
-              name: "adopt-claim",
-              prompt: "You already hold or are queued for this project's claim. Take it over?",
-              options: [
-                "yes",
-                {
-                  id: "no",
-                  detail: "Leaves the other holder's work untouched.",
-                  recommended: true,
-                },
-              ],
-            }).pipe(Effect.map((answer) => answer === "yes")),
-            say: (line) => host.record(runId, line),
-          }),
+            deploys,
+            park: (reason) =>
+              Effect.gen(function* () {
+                const why = `${reason}. Repair it, then resume ${runId}.`;
+                yield* host.record(runId, why);
+                yield* stepFailed(why);
+                yield* host.parked(runId, why, "step-failed");
+                return yield* Workflow.suspend(yield* WorkflowInstance);
+              }),
+            words: {
+              adopt:
+                "You already hold or are queued for a claim this renovation needs. Take it over?",
+              unclaimed: (why) =>
+                `${here.url || "This repository"} cannot hold the Helle claims its renovation needs: ${why}. Nothing is batched, staged or merged without them. ${UNCLAIMED.again} claims them again; ${UNCLAIMED.without} goes on holding none; ${UNCLAIMED.finish} stops here, with nothing merged.`,
+              again: UNCLAIMED.again,
+              without: UNCLAIMED.without,
+              finish: UNCLAIMED.finish,
+              went: (why) => `renovated without a Helle claim on the human's say: ${why}`,
+            },
+          })("claim"),
         );
-        if (!("slugs" in held)) {
-          yield* host.record(
-            runId,
-            `◦ ${"none" in held ? held.none : held.unresolved} — carrying on without one`,
-          );
+        if (held === null) {
+          return yield* new WorkflowError({
+            reason: `${tracked.issue}: stopped without its Helle claims, so nothing was batched, staged or merged`,
+          });
         }
-        const claim = "slugs" in held && held.slugs.length > 0 ? Arr.join(held.slugs, ", ") : null;
+        const claim = held.slugs.length > 0 ? Arr.join(held.slugs, ", ") : null;
         // WARNING: given back once work is finished, not before; holding it across a consultation stops a half-finished deploy.
         const finished = (outcome: string) =>
           (claim === null ? Effect.void : host.release(runId)).pipe(Effect.as(outcome));
