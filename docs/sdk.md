@@ -741,8 +741,7 @@ const place = yield * host.place((yield * Run).id);
 // place.features  — what its workflow does, fixed when it started: `review_delta` where its
 //                   follow-up review rounds are given a delta, `before_review` where its
 //                   marked checks run before review, `slices` where it is built in
-//                   Slices, `renovate_claims` where a renovation claims what Assess names
-//                   and asks when it cannot; absent on a Run started earlier
+//                   Slices; absent on a Run started earlier
 ```
 
 `place.cwd` is decided before your body runs. A workflow that

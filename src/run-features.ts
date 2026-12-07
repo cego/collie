@@ -9,7 +9,6 @@ export const RunFeatures = Schema.Struct({
   review_delta: Schema.optionalKey(Schema.Boolean),
   before_review: Schema.optionalKey(Schema.Boolean),
   slices: Schema.optionalKey(Schema.Boolean),
-  renovate_claims: Schema.optionalKey(Schema.Boolean),
 });
 export type RunFeatures = typeof RunFeatures.Type;
 
@@ -18,7 +17,6 @@ const FeaturesJson = Schema.fromJsonString(RunFeatures);
 export const CURRENT_FEATURES: RunFeatures = {
   review_delta: true,
   before_review: true,
-  renovate_claims: true,
 };
 
 export const recordFeatures = Effect.fn("RunFeatures.record")(function* (

@@ -73,7 +73,8 @@ import { controlDir } from "../../src/compaction";
 import { COMPACTION_PORTS, recordClaudeEvent } from "../../src/compactors";
 import { Children, Host, Run, WorkflowError, evidenceGapsOf } from "../../src/sdk";
 import type { ActionFacts, ChildAsk, Claimed, Issue } from "../../src/sdk";
-import { readStepLines } from "../../src/steps";
+import { appendStepLine, readStepLines } from "../../src/steps";
+import { pauseBefore } from "../../src/step-steering";
 import { stringifyJson } from "../../src/json";
 import { measuresOf } from "../../src/outcomes";
 import { redact } from "../../src/redact";
@@ -376,9 +377,7 @@ const featuresOnce = (runId: string, slices: boolean) =>
 const loaded = (entry: string, runId: string) =>
   loadEntry(entry).pipe(
     Effect.tap((described) =>
-      described.metadata?.slices === true || described.id === idOf("renovate")
-        ? featuresOnce(runId, described.metadata?.slices === true)
-        : Effect.void,
+      described.metadata?.slices === true ? featuresOnce(runId, true) : Effect.void,
     ),
     Effect.map((described) => described.make(`${described.id}@${runId}`)),
     Effect.tap(() => Effect.sync(() => modules.set(runId, entry))),
@@ -7873,57 +7872,73 @@ scenario(
     ),
 );
 
-scenario(
-  "renovate asks before any batch when an application's Helle claim cannot be resolved, and Finish merges nothing",
-  () =>
-    runEffect(
-      Effect.gen(function* () {
-        const bin = yield* renovatable();
-        claimed.length = 0;
-        const runId = "r-ren-unresolved";
-        yield* rig.queueOutputs([TRACKED, APP_BUMPS]);
-        const why = "no Helle project in group's group for the application app";
-        const status = yield* driven(
-          {
-            entry: shipped("renovate"),
-            runId,
-            input: {},
-            host: helleSaying(() => ({ held: { unresolved: why } })),
-          },
-          (run) =>
-            Effect.gen(function* () {
-              yield* until(
-                () => Effect.all([run.asked, prompts(), run.status]),
-                ([rows, launched, got]) =>
-                  launched.length > 2 ||
-                  got.status === "failed" ||
-                  got.status === "complete" ||
-                  Arr.some(rows, (row) => row.decision === "claim.unclaimed"),
-              );
-              expect(yield* prompts()).toHaveLength(2);
-              const unclaimed = yield* goAsked(run.asked, "claim.unclaimed");
-              expect(unclaimed.prompt).toContain(why);
-              expect(optionsOf([unclaimed], "claim.unclaimed")).toEqual([
-                "Try again",
-                "Renovate without a Helle claim",
-                "Finish",
-              ]);
-              expect(recommendedOf([unclaimed], "claim.unclaimed")).toEqual({
-                recommended: "Try again",
-                shortfall: null,
-              });
-              yield* run.answer("claim.unclaimed", "Finish");
-              return yield* ended(run.status);
-            }),
-        );
-        yield* bin.restore();
-        expect(status.status).toBe("failed");
-        expect(outcomeText(status)).toContain("nothing was batched, staged or merged");
-        expect(yield* prompts()).toHaveLength(2);
-        expect(claimed).toEqual([`release ${runId}`]);
-      }),
-    ),
-);
+const EARLIER_FEATURES = `{"review_delta":true,"before_review":true}`;
+
+for (const admitted of ["current", "before upgrade"] as const) {
+  scenario(
+    `renovate asks before any batch when an application's Helle claim cannot be resolved, and Finish merges nothing${admitted === "before upgrade" ? " after an upgrade" : ""}`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const bin = yield* renovatable();
+          claimed.length = 0;
+          const runId = "r-ren-unresolved";
+          const entry = shipped("renovate");
+          yield* rig.queueOutputs([TRACKED, APP_BUMPS]);
+          if (admitted === "before upgrade") {
+            yield* putFact(runId, FEATURES_FILE, EARLIER_FEATURES);
+            yield* pauseBefore(runDir(dir, runId), "assess", "operator", true);
+            expect(yield* stalled({ entry, runId, input: {} })).toBe("suspended");
+            expect(yield* prompts()).toHaveLength(1);
+            yield* clearControl(HOLD, runId);
+          }
+          const why = "no Helle project in group's group for the application app";
+          const status = yield* driven(
+            {
+              entry,
+              runId,
+              input: {},
+              host: helleSaying(() => ({ held: { unresolved: why } })),
+              restarted: admitted === "before upgrade",
+            },
+            (run) =>
+              Effect.gen(function* () {
+                if (admitted === "before upgrade") {
+                  yield* run.resume;
+                }
+                yield* until(
+                  () => Effect.all([run.asked, prompts(), run.status]),
+                  ([rows, launched, got]) =>
+                    launched.length > 2 ||
+                    got.status === "failed" ||
+                    got.status === "complete" ||
+                    Arr.some(rows, (row) => row.decision === "claim.unclaimed"),
+                );
+                expect(yield* prompts()).toHaveLength(2);
+                const unclaimed = yield* goAsked(run.asked, "claim.unclaimed");
+                expect(unclaimed.prompt).toContain(why);
+                expect(optionsOf([unclaimed], "claim.unclaimed")).toEqual([
+                  "Try again",
+                  "Renovate without a Helle claim",
+                  "Finish",
+                ]);
+                expect(recommendedOf([unclaimed], "claim.unclaimed")).toEqual({
+                  recommended: "Try again",
+                  shortfall: null,
+                });
+                yield* run.answer("claim.unclaimed", "Finish");
+                return yield* ended(run.status);
+              }),
+          );
+          yield* bin.restore();
+          expect(status.status).toBe("failed");
+          expect(outcomeText(status)).toContain("nothing was batched, staged or merged");
+          expect(yield* prompts()).toHaveLength(2);
+          expect(claimed).toEqual([`release ${runId}`]);
+        }),
+      ),
+  );
+}
 
 scenario(
   "renovate claims every application and stage job its Assess names, and lands under that claim",
@@ -8050,6 +8065,9 @@ for (const [named, id, assessed] of [
         claimed.length = 0;
         claimedFor.length = 0;
         const runId = `r-ren-no-target-${id}`;
+        if (id === "unreported") {
+          yield* putFact(runId, FEATURES_FILE, EARLIER_FEATURES);
+        }
         yield* rig.queueOutputs([
           TRACKED,
           {
@@ -8059,6 +8077,8 @@ for (const [named, id, assessed] of [
             merge_requests: BUMPS,
             ...assessed,
           },
+          { verdict: "clean", mr_url: "https://gitlab.example.com/x!99", branch: "deps/batch" },
+          { verdict: "clean", verified: false },
         ]);
         const result = yield* ran({
           entry: shipped("renovate"),
@@ -8076,8 +8096,12 @@ for (const [named, id, assessed] of [
   );
 }
 
-const EARLIER_FEATURES = `{"review_delta":true,"before_review":true}`;
 const { applications: _applications, stage_jobs: _stageJobs, ...EARLIER_BUMPS } = APP_BUMPS;
+const earlierClaimCompleted = (runId: string) =>
+  Effect.gen(function* () {
+    yield* putFact(runId, FEATURES_FILE, EARLIER_FEATURES);
+    yield* appendStepLine(runDir(dir, runId), { kind: "leave", key: "claim", at: yield* nowIso });
+  });
 
 scenario(
   "a renovation started before Claim asked, holding its claim, resumes past it without asking",
@@ -8090,7 +8114,7 @@ scenario(
         claimed.length = 0;
         const runId = "r-ren-pre-claims";
         const entry = shipped("renovate");
-        yield* putFact(runId, FEATURES_FILE, EARLIER_FEATURES);
+        yield* earlierClaimCompleted(runId);
         yield* rig.queueOutputs([
           TRACKED,
           EARLIER_BUMPS,
@@ -8121,7 +8145,7 @@ scenario(
         claimed.length = 0;
         const runId = "r-ren-pre-unresolved";
         const why = "no Helle project in group's group for the application app";
-        yield* putFact(runId, FEATURES_FILE, EARLIER_FEATURES);
+        yield* earlierClaimCompleted(runId);
         yield* rig.queueOutputs([
           TRACKED,
           EARLIER_BUMPS,
@@ -8177,7 +8201,7 @@ scenario(
             });
           }),
         );
-        yield* putFact(runId, FEATURES_FILE, EARLIER_FEATURES);
+        yield* earlierClaimCompleted(runId);
         yield* rig.queueOutputs([
           TRACKED,
           EARLIER_BUMPS,
@@ -8229,7 +8253,7 @@ scenario(
         const bin = yield* renovatable();
         const runId = "r-ren-pre-adopt";
         yield* putFact(runId, FEATURES_FILE, EARLIER_FEATURES);
-        yield* rig.queueOutputs([TRACKED, EARLIER_BUMPS]);
+        yield* rig.queueOutputs([TRACKED, APP_BUMPS]);
         const status = yield* driven(
           {
             entry: shipped("renovate"),
@@ -8242,12 +8266,22 @@ scenario(
               const adopt = yield* goAsked(run.asked, "adopt-claim");
               expect(optionsOf([adopt], "adopt-claim")).toEqual(["yes", "no"]);
               yield* run.answer("adopt-claim", "no");
+              yield* until(
+                () => Effect.all([run.asked, run.status]),
+                ([rows, current]) =>
+                  current.status === "failed" ||
+                  Arr.some(rows, (row) => row.decision === "claim.unclaimed"),
+              );
+              expect(Arr.map(yield* run.asked, (row) => row.decision)).toContain("claim.unclaimed");
+              const unclaimed = yield* goAsked(run.asked, "claim.unclaimed");
+              expect(unclaimed.prompt).toContain("was already yours and was not taken over");
+              yield* run.answer("claim.unclaimed", "Finish");
               return yield* ended(run.status);
             }),
         );
         yield* bin.restore();
         expect(status).toMatchObject({ status: "failed" });
-        expect(outcomeText(status)).toContain("was already yours and was not taken over");
+        expect(outcomeText(status)).toContain("nothing was batched, staged or merged");
         expect(yield* prompts()).toHaveLength(2);
       }),
     ),
@@ -8264,6 +8298,7 @@ scenario("a fork's landing reads its forge, and gets the GitHub content on a Git
         "renovate.gitlab.md",
         "renovate.github.md",
         "staging.ts",
+        "step-history.ts",
       ]) {
         yield* fs.copyFile(`${ROOT}workflows/${name}`, `${fork}/${name}`);
       }
@@ -8839,7 +8874,7 @@ scenario(
         yield* bin.restore();
         expect(said(result)).toBe("REN-1: renovated 1.2.0; production carries it");
         expect(yield* prompts()).toHaveLength(8);
-        expect(claimed.at(-1)).toBe(`release ${runId}`);
+        expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
       }),
     ),
 );
@@ -9011,6 +9046,7 @@ scenario("a fork changes what lands and keeps everything that decides whether it
         "renovate.gitlab.md",
         "renovate.github.md",
         "staging.ts",
+        "step-history.ts",
       ]) {
         yield* fs.copyFile(`${ROOT}workflows/${name}`, `${fork}/${name}`);
       }

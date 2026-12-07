@@ -367,6 +367,7 @@ import type { Launched } from "./launches";
 import { steerTarget } from "./steer-target";
 import { CurrentStep, appendStepLine, readStepLines } from "./steps";
 import type { StepNote } from "./steps";
+import { HasLeftStep } from "../workflows/step-history";
 import { classifyGivenSet, classifyGivenTarget, classifyWorkSource, defaultBase } from "./inputs";
 import type { PlatformServices } from "./platform";
 import { markRefused, updateApproved, approvedFrom, approvedIn, PROJECT_FILE } from "./verify-spec";
@@ -574,7 +575,6 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly review_delta?: boolean;
       readonly before_review?: boolean;
       readonly slices?: boolean;
-      readonly renovate_claims?: boolean;
     };
     /** What a Claude agent's auto mode is told this Run authorises: the branch it made, and who started it. */
     readonly authority: {
@@ -5673,11 +5673,6 @@ export const hostLayer: (options: {
             );
             return yield* askedQuestions(rows, audit);
           }),
-        left: (runId) =>
-          readStepLines(runDir(dir, runId)).pipe(
-            Effect.map(Arr.flatMap((line) => (line.kind === "leave" ? [line.key] : []))),
-            Effect.provideService(RunRecords, runRecords),
-          ),
         close: (runId, decision, value) =>
           store
             .settle({ run: runId, decision, value, request: `${runId}-${decision}-closed` })
@@ -7353,6 +7348,12 @@ export const hostLayer: (options: {
           }),
         ).pipe(Effect.orElseSucceed(() => missed));
       return Context.make(Host, host).pipe(
+        Context.add(HasLeftStep, (runId, key) =>
+          readStepLines(runDir(dir, runId)).pipe(
+            Effect.map(Arr.some((line) => line.kind === "leave" && line.key === key)),
+            Effect.provideService(RunRecords, runRecords),
+          ),
+        ),
         Context.add(Notifier, Notifier.of({ notify })),
         Context.add(Oversight, oversight),
         Context.add(Reliance, Reliance.of({ relied, recorded })),

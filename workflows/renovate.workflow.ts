@@ -10,7 +10,6 @@ import {
   defineWorkflow,
   forecast,
   step,
-  ask,
   stepFailed,
 } from "collie";
 import { Effect, Schema } from "effect";
@@ -21,6 +20,7 @@ import type { WorkflowEngine } from "effect/workflow/WorkflowEngine";
 import onGitlab from "./renovate.gitlab.md" with { type: "text" };
 import onGithub from "./renovate.github.md" with { type: "text" };
 import { Assessed as Staging, claiming } from "./staging.ts";
+import { HasLeftStep } from "./step-history.ts";
 
 const text = Schema.String;
 
@@ -103,30 +103,16 @@ const UNCLAIMED = {
 const earlierClaim = (runId: string, cwd: string) =>
   Effect.gen(function* () {
     const host = yield* Host;
-    // WARNING: past Claim it journaled no claim, so on resume it takes over nothing it would ask for.
-    const past = Arr.contains(yield* host.left(runId), "claim");
+    // WARNING: an earlier Claim journaled no result, so replay takes over nothing it would ask for.
     let declined = false;
     const held = yield* host
       .claim({
         runId,
         cwd,
-        adopting: past
-          ? Effect.sync(() => {
-              declined = true;
-              return false;
-            })
-          : ask({
-              name: "adopt-claim",
-              prompt: "You already hold or are queued for this project's claim. Take it over?",
-              options: [
-                "yes",
-                {
-                  id: "no",
-                  detail: "Leaves the other holder's work untouched.",
-                  recommended: true,
-                },
-              ],
-            }).pipe(Effect.map((answer) => answer === "yes")),
+        adopting: Effect.sync(() => {
+          declined = true;
+          return false;
+        }),
         say: (line) => host.record(runId, line),
       })
       .pipe(
@@ -479,10 +465,16 @@ export const renovation = (landing: Landing = shippedLanding) =>
             ? []
             : [...(assessed.stage_jobs?.merge_request ?? []), ...(assessed.stage_jobs?.tag ?? [])],
         };
-        // WARNING: a Run started before Claim asked journaled no claim, so it claims and carries on as it did then.
-        const asks = place.features?.renovate_claims === true;
+        // WARNING: record the decision before Claim so replay cannot mistake a new Claim for an earlier one.
+        const earlier =
+          !assessed.up_to_date &&
+          (yield* Activity.make({
+            name: "claim.earlier",
+            success: Schema.Boolean,
+            execute: (yield* HasLeftStep)(runId, claimStep.id),
+          }));
         if (
-          asks &&
+          !earlier &&
           !assessed.is_package &&
           !assessed.up_to_date &&
           deploys.applications.length === 0 &&
@@ -516,8 +508,9 @@ export const renovation = (landing: Landing = shippedLanding) =>
 
         // WARNING: the first thing that touches anything shared; the claim is held until the Run is settled.
         const held = yield* claimStep(
-          asks
-            ? claiming({
+          earlier
+            ? earlierClaim(runId, cwd)
+            : claiming({
                 runId,
                 cwd,
                 deploys,
@@ -539,8 +532,7 @@ export const renovation = (landing: Landing = shippedLanding) =>
                   finish: UNCLAIMED.finish,
                   went: (why) => `renovated without a Helle claim on the human's say: ${why}`,
                 },
-              })("claim")
-            : earlierClaim(runId, cwd),
+              })("claim"),
         );
         if (held === null) {
           return yield* new WorkflowError({
