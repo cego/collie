@@ -24,7 +24,7 @@ import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { Scope } from "effect";
 import { CurrentCheckSlot, slotFreed } from "./check-slot";
 import { KEPT_BYTES, SUPERVISE, checkFiles } from "./check-supervisor";
-import { boundProcesses, groupOf, startedOf, stillRunning } from "./processes";
+import { boundProcesses, groupMembers, groupOf, startedOf, stillRunning } from "./processes";
 import { StepPlace } from "./steps";
 import { RUNNING_CHECK, RunRecords } from "./run-records";
 import type { RunRecordsApi } from "./run-records";
@@ -632,6 +632,13 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           ),
     ).pipe(Effect.provideContext(services));
 
+  // WARNING: reads the group by its id even after its leader is gone, so an unmarked member still holds the slot.
+  const wholeGroupGone = (record: CheckRecord) =>
+    Effect.gen(function* () {
+      const proved = yield* provedOf(record, installation);
+      return isGone(proved) && (yield* groupMembers(record.leader.group)).length === 0;
+    }).pipe(Effect.provideContext(services));
+
   const exitOf = (record: CheckRecord) =>
     Effect.gen(function* () {
       for (;;) {
@@ -1138,13 +1145,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
         // WARNING: an ended Check holds no slot, so its row goes even when no replay claims it.
         yield* exitOf(taken).pipe(
           Effect.ignore,
-          Effect.andThen(
-            untilProcesses(
-              provedOf(taken, installation).pipe(Effect.map(isGone)),
-              Boolean,
-              "250 millis",
-            ),
-          ),
+          Effect.andThen(untilProcesses(wholeGroupGone(taken), Boolean, "250 millis")),
           Effect.andThen(
             Effect.suspend(() =>
               unclaimed.has(record.id)
