@@ -8162,26 +8162,53 @@ scenario(
         const bin = yield* renovatable();
         const runId = "r-ren-pre-resumed";
         const entry = shipped("renovate");
-        const why = "helle has 2 projects matching app: app, app-legacy";
-        let entries = 0;
-        const host = helleSaying(() =>
-          entries === 1
-            ? { held: { unresolved: why } }
-            : { adopts: true, held: { slugs: ["project"] } },
+        claimedFor.length = 0;
+        const unresolved: HostOverride = Layer.effect(Host)(
+          Effect.gen(function* () {
+            const host = yield* Host;
+            return Host.of({
+              ...host,
+              claim: () =>
+                Effect.sync(() => claimedFor.push({ applications: [], jobs: [] })).pipe(
+                  Effect.andThen(Effect.sleep("1 second")),
+                  Effect.as({ unresolved: "helle has 2 projects matching app: app, app-legacy" }),
+                ),
+            });
+          }),
         );
         yield* putFact(runId, FEATURES_FILE, EARLIER_FEATURES);
-        yield* rig.queueOutputs([TRACKED, EARLIER_BUMPS, APPLICATION[2]!]);
-        entries = 1;
-        yield* running({ entry, runId, input: {}, host }, () =>
-          until(prompts, (launched) => launched.length > 3),
+        yield* rig.queueOutputs([
+          TRACKED,
+          EARLIER_BUMPS,
+          ...APPLICATION.slice(2),
+          RELEASED,
+          RECORDED,
+        ]);
+        yield* running({ entry, runId, input: {}, host: unresolved }, (status) =>
+          Effect.gen(function* () {
+            yield* until(
+              () => Effect.succeed(claimedFor.length),
+              (claims) => claims > 0,
+            );
+            yield* setControl(HOLD, runId);
+            return yield* until(
+              () => status,
+              (got) => got === "suspended",
+            );
+          }),
         );
+        expect(yield* prompts()).toHaveLength(2);
 
-        entries = 2;
-        yield* rig.queueOutputs([...APPLICATION.slice(3), RELEASED, RECORDED]);
-        const result = yield* resumed({ entry, runId, input: {}, host });
+        yield* clearControl(HOLD, runId);
+        const result = yield* resumed({
+          entry,
+          runId,
+          input: {},
+          host: helleSaying(() => ({ adopts: true, held: { slugs: ["project"] } })),
+        }).pipe(Effect.timeoutOption("15 seconds"));
         yield* bin.restore();
-        expect(said(result)).toContain("REN-1: renovated 1.2.0");
-        expect(yield* questions(runId)).toEqual([]);
+        expect(Arr.map(yield* questions(runId), (row) => row.decision)).toEqual([]);
+        expect(said(Option.getOrThrow(result))).toContain("REN-1: renovated 1.2.0");
         expect(
           occurrences(
             yield* runLog(runId),
