@@ -8163,6 +8163,7 @@ scenario(
         const runId = "r-ren-pre-resumed";
         const entry = shipped("renovate");
         claimedFor.length = 0;
+        const holdWritten = yield* Deferred.make<void>();
         const unresolved: HostOverride = Layer.effect(Host)(
           Effect.gen(function* () {
             const host = yield* Host;
@@ -8170,7 +8171,7 @@ scenario(
               ...host,
               claim: () =>
                 Effect.sync(() => claimedFor.push({ applications: [], jobs: [] })).pipe(
-                  Effect.andThen(Effect.sleep("1 second")),
+                  Effect.andThen(Deferred.await(holdWritten)),
                   Effect.as({ unresolved: "helle has 2 projects matching app: app, app-legacy" }),
                 ),
             });
@@ -8191,6 +8192,7 @@ scenario(
               (claims) => claims > 0,
             );
             yield* setControl(HOLD, runId);
+            yield* Deferred.succeed(holdWritten, undefined);
             return yield* until(
               () => status,
               (got) => got === "suspended",
@@ -8215,6 +8217,38 @@ scenario(
             "the Helle claim on project was already yours and was not taken over — carrying on without one",
           ),
         ).toBe(1);
+      }),
+    ),
+);
+
+scenario(
+  "a renovation started before Claim asked still asks before taking over a claim when it first reaches Claim",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const bin = yield* renovatable();
+        const runId = "r-ren-pre-adopt";
+        yield* putFact(runId, FEATURES_FILE, EARLIER_FEATURES);
+        yield* rig.queueOutputs([TRACKED, EARLIER_BUMPS]);
+        const status = yield* driven(
+          {
+            entry: shipped("renovate"),
+            runId,
+            input: {},
+            host: helleSaying(() => ({ adopts: true, held: { slugs: ["project"] } })),
+          },
+          (run) =>
+            Effect.gen(function* () {
+              const adopt = yield* goAsked(run.asked, "adopt-claim");
+              expect(optionsOf([adopt], "adopt-claim")).toEqual(["yes", "no"]);
+              yield* run.answer("adopt-claim", "no");
+              return yield* ended(run.status);
+            }),
+        );
+        yield* bin.restore();
+        expect(status).toMatchObject({ status: "failed" });
+        expect(outcomeText(status)).toContain("was already yours and was not taken over");
+        expect(yield* prompts()).toHaveLength(2);
       }),
     ),
 );
