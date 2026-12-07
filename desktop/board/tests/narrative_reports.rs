@@ -444,14 +444,14 @@ fn shown_facts(harness: &Harness<App>, runtime: &mut Runtime<App>) {
 fn a_faces_report_with_its_address_opens_there_without_asking_for_the_cards_detail() {
     let harness = Harness::<App>::new();
     let mut face = faced_ready();
-    face["address"] = json!({"installation":"i-vm", "run":"r-helper", "id":"a-report", "revision":3, "step":"heal"});
+    face["address"] = json!({"installation":"i-pc", "run":"r-parent", "id":"a-report", "revision":3, "step":"heal"});
     let mut runtime = faced(&harness, face);
     let mut at = 100.0;
     tap_label(&mut runtime, "Open report: Socket diagnosis", &mut at);
     assert!(harness.fake.asked_of("cardDetail").is_empty());
     assert_eq!(
         harness.fake.asked_of("runDetail"),
-        [json!({"installation":"i-vm", "runId":"r-helper"})]
+        [json!({"installation":"i-pc", "runId":"r-parent"})]
     );
     let record = runtime.state.record.open.as_ref().unwrap();
     assert_eq!(record.artefacts.selected, Some(("a-report".to_string(), 3)));

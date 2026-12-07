@@ -1,5 +1,6 @@
 use crate::App;
 use crate::calls::CallError;
+use crate::record::Kept;
 use collie_desktop_protocol::generated::{
     Address, ArtefactCollection, ArtefactsPayload, CardDetailSuccess, LatestReport, Narrative,
     NarrativeState, Task,
@@ -221,16 +222,22 @@ impl App {
             .find(|one| one.machine.installation == address.installation)
             .map(|one| one.machine.name.clone())
             .unwrap_or_else(|| address.installation.clone());
-        self.open_record(
+        self.record.trail.clear();
+        self.nav.returns_to = None;
+        self.open_record_in(
             address.installation,
             address.run,
             machine,
+            None,
             Some("artefacts"),
+            Kept {
+                selected: Some((address.id, address.revision)),
+                report_only: true,
+                ..Kept::default()
+            },
         );
         if let Some(record) = &mut self.record.open {
-            record.artefacts.report_only = true;
             record.artefacts.expected_report = Some(expected);
-            record.artefacts.selected = Some((address.id, address.revision));
         }
     }
 }

@@ -274,6 +274,7 @@ pub struct Kept {
     pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
     /// The artefact chosen, by id and revision.
     pub selected: Option<(String, i64)>,
+    pub report_only: bool,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -369,6 +370,7 @@ impl App {
                 earlier: record.live.earlier.clone(),
                 changes: record.changes.clone(),
                 selected: record.artefacts.selected.clone(),
+                report_only: record.artefacts.report_only,
             },
         };
         let said = (
@@ -502,6 +504,7 @@ impl App {
         record.live.earlier = kept.earlier;
         record.changes = kept.changes;
         record.artefacts.selected = kept.selected;
+        record.artefacts.report_only = kept.report_only;
         self.record.open = Some(record);
         self.record.notice = None;
         self.overview_opened();
@@ -520,7 +523,9 @@ impl App {
             );
             self.stop_record = Some(stop);
         }
-        self.read_card_detail();
+        if !kept.report_only {
+            self.read_card_detail();
+        }
         self.tab_opened();
     }
 
