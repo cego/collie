@@ -9,7 +9,6 @@ import {
   Duration,
   Effect,
   Option,
-  Order,
   Queue,
   Schedule,
   Stream,
@@ -172,12 +171,12 @@ const rosterOf = (snapshot: HcSnapshot) =>
 
 const statesOf = (agents: ReadonlyArray<AgentInfo>) =>
   Arr.join(
-    Arr.sort(
-      Arr.map(agents, (agent) => `${agent.paneId} ${agent.name} ${agent.status}`),
-      Order.String,
-    ),
+    Arr.map(agents, (agent) => `${agent.paneId} ${agent.name} ${agent.status} ${agent.cwd}`),
     "\n",
   );
+
+export const sameRoster = (before: ReadonlyArray<AgentInfo>, after: ReadonlyArray<AgentInfo>) =>
+  statesOf(before) === statesOf(after);
 
 const resubscribeAfter = (failures: number) =>
   failures === 0 ? 0 : Math.min(100 * 2 ** (failures - 1), 30_000);
@@ -303,7 +302,7 @@ export class Herdr {
       PlatformServices
     > = this.told().pipe(
       Stream.map(({ view }) => rosterOf(view)),
-      Stream.changesWith((before, after) => statesOf(before) === statesOf(after)),
+      Stream.changesWith(sameRoster),
     );
     return returned;
   }

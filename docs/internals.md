@@ -2075,8 +2075,8 @@ its time.
   real `git`, `ps` and `sleep`, the `sh` shims and stubs, and the fake `ssh` and the
   master it keeps. Core uses a persistent socket rather than an executable per request.
   A board build reuses the agent listing until a core event invalidates it, and a core
-  event that leaves every agent's pane id, name and status as they were builds nothing: a change
-  of any of them rebuilds, and a change of only an agent's cwd or the roster's order does not. A Run's record uses the board's listing; `run show` requests a fresh
+  event that leaves the roster as it was builds nothing: a change of an agent's pane id, name,
+  status or cwd rebuilds, and so does a change in the roster's order. A Run's record uses the board's listing; `run show` requests a fresh
   listing, which also becomes the board's. Historical measurements below predate the
   core-only migration.
   The board's one timer fires at the earliest `due` among its kept cards, the next time
