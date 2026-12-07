@@ -7248,6 +7248,13 @@ scenario(
       Effect.gen(function* () {
         const runId = "r-slices-description-replace";
         const { bin, forge } = yield* onSlices(runId);
+        yield* exec(["git", "remote", "set-url", "upstream", DELIVERY.gitlab.origin], {
+          cwd: rig.projectDir,
+        });
+        yield* forge.set({
+          ...(yield* forge.model()),
+          mrs: [{ project: PROJECT.gitlab, iid: "31", state: "open", sourceBranch: "feature" }],
+        });
         const plan = yield* planOf(ONE_SLICE);
         yield* rig.queueOutputs([
           slicedAs("made the first"),
@@ -7262,11 +7269,17 @@ scenario(
         yield* bin.restore();
 
         expect(said(result)).toBe(SLICES_MR);
-        expect(pipe(yield* asked(runId, "mr"), Str.replaceAll(/\s+/g, " "))).toMatch(
-          new RegExp(
-            `collie run publish ${runId}( --onto \\S+)? --title "<title>" --file <file> --replace-description --request-id <request>`,
+        const opening = yield* asked(runId, "mr");
+        expect(opening).toContain(`This branch's open merge request: ${SLICES_MR}`);
+        expect(
+          Option.getOrNull(pipe(opening, Str.match(/^collie run publish .+ --file .+$/gm))),
+        ).toEqual([
+          expect.stringMatching(
+            new RegExp(
+              `^collie run publish ${runId}( --onto \\S+)? --title "<title>" --file <file> --replace-description --request-id <request>$`,
+            ),
           ),
-        );
+        ]);
       }),
     ),
 );

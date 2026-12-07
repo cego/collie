@@ -112,7 +112,7 @@ const prompts = {
     built: text,
     evidence: text,
     unsettled: text,
-    carried: text,
+    publishing: text,
     mr: Schema.Struct({
       forge: text,
       noun: text,
@@ -120,7 +120,6 @@ const prompts = {
       template: text,
       issues: text,
       existing: text,
-      publish: text,
     }),
     target_repo: text,
   }),
@@ -930,6 +929,7 @@ const deliverSlices = <R, RS, ES>(ask: {
                   `${publish} --title "<title>" --file <file> --replace-description --request-id <request>`,
                 ),
               )}\n\n${formatFindings(ask.carried)}`;
+        const noun = ready.noun ?? "merge request";
         const doing = {
           agent: DELIVERER,
           role: "implementer",
@@ -973,15 +973,20 @@ const deliverSlices = <R, RS, ES>(ask: {
               Arr.map([...ask.assumed, ...(yield* afterMerge)], (one) => `- ${one}`),
               "\n",
             ),
-            carried,
+            publishing:
+              carried ||
+              pipe(
+                sectionOf("deliver.publish", told),
+                Str.replaceAll("{{noun}}", noun),
+                Str.replaceAll("{{publish}}", publish),
+              ),
             mr: {
               forge: ready.forge ?? "GitLab",
-              noun: ready.noun ?? "merge request",
+              noun,
               assignee: ready.assignee,
               template: ready.template,
               issues: linear.state === "ok" ? Arr.join(ready.issues, ", ") : "",
               existing: ready.existing ?? "",
-              publish,
             },
             target_repo: ready.repository ? `--repo ${ready.repository}` : "",
           },
