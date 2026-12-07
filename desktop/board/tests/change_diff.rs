@@ -1153,3 +1153,250 @@ fn a_finding_whose_revision_cannot_be_read_says_where_it_was_recorded_and_never_
     );
     assert!(runtime.state.record.open.as_ref().unwrap().source.is_none());
 }
+
+fn tree_nodes(node: &Value) -> Vec<&Value> {
+    let mut found = vec![node];
+    for child in node["children"].as_array().into_iter().flatten() {
+        found.extend(tree_nodes(child));
+    }
+    found
+}
+
+fn a11y_keyed(runtime: &Runtime<App>, key: &str) -> Value {
+    let tree = runtime.accessibility_json();
+    tree_nodes(&tree)
+        .into_iter()
+        .find(|node| node["key"] == key)
+        .unwrap_or_else(|| panic!("no {key} in {tree:#}"))
+        .clone()
+}
+
+fn focused(runtime: &Runtime<App>) -> Option<String> {
+    let tree = runtime.accessibility_json();
+    tree_nodes(&tree)
+        .into_iter()
+        .find(|node| {
+            node["states"]
+                .as_array()
+                .is_some_and(|states| states.iter().any(|s| s == "focused"))
+        })
+        .and_then(|node| node["key"].as_str().map(String::from))
+}
+
+/// How many live regions a screen reader hears `words` from: a region's own text counts once,
+/// however many of its children say it.
+fn announced(runtime: &Runtime<App>, words: &str) -> usize {
+    fn live(node: &Value) -> bool {
+        node["role"] == "status"
+            || node["role"] == "alert"
+            || node["states"].as_array().is_some_and(|s| {
+                s.iter()
+                    .any(|s| s.as_str().is_some_and(|s| s.starts_with("live-")))
+            })
+    }
+    fn says(node: &Value, words: &str) -> bool {
+        node["name"].as_str().is_some_and(|n| n.contains(words))
+            || node["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|c| says(c, words))
+    }
+    fn count(node: &Value, words: &str) -> usize {
+        if live(node) {
+            return usize::from(says(node, words));
+        }
+        node["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| count(c, words))
+            .sum()
+    }
+    count(&runtime.accessibility_json(), words)
+}
+
+fn settled_frames(runtime: &mut Runtime<App>) {
+    runtime.settle_all();
+    for at in 1..8 {
+        runtime.frame(f64::from(at) * 0.1);
+    }
+}
+
+#[test]
+fn before_sending_each_send_control_says_where_the_words_go_and_to_whom() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "t1",
+                HEAD,
+                "old",
+                2,
+                2,
+                vec![note("ana", "Why drop old?")],
+            )],
+        )),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    writing(&mut runtime, To::Thread, Side::Old, 2, "Keep this line");
+    runtime.frame_at(350.0);
+    let send = a11y_keyed(&runtime, "add-comment");
+    assert_eq!(send["name"], "Post thread");
+    assert_eq!(
+        send["description"],
+        "It is posted as a thread on !7 as your forge login."
+    );
+    runtime.update(|app, _| app.comment_to(To::Private));
+    runtime.frame_at(380.0);
+    assert_eq!(
+        a11y_keyed(&runtime, "add-comment")["description"],
+        "It is kept as a private draft for the agent you send your review to."
+    );
+    runtime.update(|app, _| app.close_diff_comment());
+    press(&mut runtime, "reply-t1", 400.0);
+    runtime.update(|app, _| {
+        app.diff.as_mut().unwrap().replying.as_mut().unwrap().1.text = "It was dead code.".into()
+    });
+    runtime.frame_at(480.0);
+    let reply = a11y_keyed(&runtime, "send-reply-t1");
+    assert_eq!(reply["name"], "Reply");
+    assert_eq!(
+        reply["description"],
+        "It is posted on ana's thread on !7 as your forge login."
+    );
+}
+
+#[test]
+fn a_resolve_or_reply_result_is_announced_once_and_focus_returns_to_its_thread() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "t1",
+                HEAD,
+                "old",
+                2,
+                2,
+                vec![note("ana", "Why drop old?")],
+            )],
+        )),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    press(&mut runtime, "resolve-t1", 400.0);
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteRefused", "reason": "GitLab refused it: 403", "transient": false})),
+    );
+    settle(&mut runtime, &harness, 500.0);
+    settled_frames(&mut runtime);
+    assert_eq!(
+        announced(&runtime, "Not resolved: GitLab refused it: 403"),
+        1
+    );
+    assert_eq!(focused(&runtime).as_deref(), Some("thread-t1"));
+
+    press(&mut runtime, "reply-t1", 600.0);
+    runtime.update(|app, _| {
+        app.diff.as_mut().unwrap().replying.as_mut().unwrap().1.text = "It was dead code.".into()
+    });
+    press(&mut runtime, "send-reply-t1", 700.0);
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteUnknown", "reason": "GitLab did not answer"})),
+    );
+    settle(&mut runtime, &harness, 800.0);
+    settled_frames(&mut runtime);
+    assert_eq!(announced(&runtime, "May have landed"), 1);
+    assert_eq!(focused(&runtime).as_deref(), Some("thread-t1"));
+
+    press(&mut runtime, "resolve-t1", 900.0);
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "Written", "thread": "t1", "reconciled": true})),
+    );
+    settle(&mut runtime, &harness, 1000.0);
+    let mut resolved = on_line("t1", HEAD, "old", 2, 2, vec![note("ana", "Why drop old?")]);
+    resolved["resolved"] = json!(true);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![resolved])));
+    settle(&mut runtime, &harness, 1100.0);
+    settled_frames(&mut runtime);
+    assert!(runtime.find("resolve-t1").is_none());
+    assert_eq!(announced(&runtime, "Resolved ana's thread."), 1);
+    assert_eq!(focused(&runtime).as_deref(), Some("thread-t1"));
+}
+
+#[test]
+fn a_new_thread_hands_focus_to_itself_once_written_and_to_its_retry_when_not() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![])));
+    settle(&mut runtime, &harness, 300.0);
+    writing(&mut runtime, To::Thread, Side::Old, 2, "Keep this line");
+    press(&mut runtime, "add-comment", 400.0);
+    let key = harness.fake.asked_of("changeThreadWrite")[0]["write"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteRefused", "reason": "GitLab refused it: 403", "transient": false})),
+    );
+    settle(&mut runtime, &harness, 500.0);
+    settled_frames(&mut runtime);
+    assert_eq!(announced(&runtime, "Not posted: GitLab refused it: 403"), 1);
+    assert_eq!(focused(&runtime), Some(format!("post-{key}")));
+    press(&mut runtime, &format!("post-again-{key}"), 600.0);
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "Written", "thread": "t9", "reconciled": true})),
+    );
+    settle(&mut runtime, &harness, 700.0);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "t9",
+                HEAD,
+                "old",
+                2,
+                2,
+                vec![note("mk", "Keep this line")],
+            )],
+        )),
+    );
+    settle(&mut runtime, &harness, 800.0);
+    settled_frames(&mut runtime);
+    assert_eq!(focused(&runtime).as_deref(), Some("thread-t9"));
+}
+
+#[test]
+fn a_release_that_fails_is_announced_once_and_focus_returns_to_the_change() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_shown(&harness);
+    press(&mut runtime, "diff-ship-release", 400.0);
+    harness.fake.answer("offers", Ok(ship_offers()));
+    settle(&mut runtime, &harness, 500.0);
+    press(&mut runtime, "offer-start", 600.0);
+    harness.fake.answer(
+        "act",
+        Err(collie_desktop_board::calls::CallError(
+            "Collie on mk-pc is busy".into(),
+        )),
+    );
+    settle(&mut runtime, &harness, 700.0);
+    settled_frames(&mut runtime);
+    assert_eq!(announced(&runtime, "Collie on mk-pc is busy"), 1);
+    assert_eq!(focused(&runtime).as_deref(), Some("diff-ship-release"));
+}
