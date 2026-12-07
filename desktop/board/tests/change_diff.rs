@@ -1436,6 +1436,20 @@ fn a_source_runs_plan_draft_and_a_changes_draft_go_as_one_private_delivery_kept_
         "They go privately, as one message, to the agent at work on Run r1."
     );
 
+    let kept_by = |runtime: &Runtime<App>, run: &str| {
+        runtime
+            .state
+            .record
+            .drafts
+            .get(&("inst-build".to_string(), run.to_string()))
+            .map_or(0, Vec::len)
+    };
+    assert_eq!(
+        (kept_by(&runtime, "r1"), kept_by(&runtime, "r2")),
+        (1, 1),
+        "each Run keeps the draft it made"
+    );
+
     press(&mut runtime, "send-review", 500.0);
     let sent = harness.fake.asked_of("act")[0]["action"].clone();
     assert_eq!(sent["_tag"], "Deliver");
@@ -1464,12 +1478,9 @@ fn a_source_runs_plan_draft_and_a_changes_draft_go_as_one_private_delivery_kept_
     harness.fake.answer("act", Ok(json!("Delivered")));
     settle(&mut runtime, &harness, 800.0);
     assert!(runtime.find("send-review").is_none(), "applied, both go");
-    assert!(
-        runtime
-            .state
-            .record
-            .drafts
-            .values()
-            .all(|drafts| drafts.is_empty())
+    assert_eq!(
+        (kept_by(&runtime, "r1"), kept_by(&runtime, "r2")),
+        (0, 0),
+        "applied, both Runs' drafts go"
     );
 }
