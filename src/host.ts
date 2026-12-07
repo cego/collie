@@ -156,7 +156,7 @@ import { ChangedIntent } from "./intent-model";
 import { donePasses, lastLinesOf, markersOf, runningCheck, followLog } from "./checks";
 import { detailOf, faceOf, fullOf } from "./card-face";
 import { startCheckout } from "./agent-start";
-import { configuredAgents } from "./agents";
+import { Agents, configuredAgents } from "./agents";
 import { Collecting } from "./collecting";
 import { CurrentCheckSlot } from "./check-slot";
 import type { CheckSlot } from "./check-slot";
@@ -3518,6 +3518,28 @@ export const frontDoorHandlers = (
                       }),
                     ),
               ),
+            ),
+          ).pipe(Effect.provideContext(hosted)),
+        endAgent: ({ runId, agent, request }, { client }) =>
+          once(
+            runDir(dir, runId),
+            {
+              operation: "end_agent",
+              request,
+              ...whoOf(client),
+              asked: { agent },
+              result: Schema.Struct({ ended: Schema.Boolean }),
+            },
+            Effect.andThen(
+              known(runId),
+              Effect.flatMap(Agents, (agents) => agents.endOne(runId, agent)),
+            ).pipe(
+              Effect.mapError((failure) =>
+                failure._tag === "AgentKept"
+                  ? new HostRefused({ reason: failure.reason })
+                  : failure,
+              ),
+              Effect.map((ended) => ({ ended })),
             ),
           ).pipe(Effect.provideContext(hosted)),
         resume: ({ runId, request }, { client }) =>

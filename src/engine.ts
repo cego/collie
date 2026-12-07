@@ -3165,7 +3165,7 @@ const registrationOf: (definition: WorkflowDefinition, name: string) => Registra
       Effect.provideService(WorkflowHints, definition.hints ?? {}),
       Effect.onExit((exit) =>
         Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
-          ? Effect.void
+          ? suspended(run.id)
           : ended(run.id, exitStatus(exit, definition.id, workflow.successSchema, error)),
       ),
     );
@@ -3183,6 +3183,16 @@ const registrationOf: (definition: WorkflowDefinition, name: string) => Registra
 };
 
 const RECOVERY_PARENT = "recovery-parent";
+
+// WARNING: every wait, park and question suspends here; an interrupt that is no suspension is a host going down.
+const suspended = (runId: string) =>
+  Effect.gen(function* () {
+    const instance = yield* Effect.serviceOption(WorkflowEngine.WorkflowInstance);
+    const agents = yield* Effect.serviceOption(Agents);
+    if (Option.isSome(instance) && instance.value.suspended && Option.isSome(agents)) {
+      yield* agents.value.closeAccepted(runId, true);
+    }
+  });
 
 const TERMINAL = "terminal.json";
 

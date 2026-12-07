@@ -109,7 +109,8 @@ or `suspended` Run, such as:
 
 Such an agent ends with its Run, as it does today. Since D9 of the Slice ADR, an agent named
 after its Operation is closed once its Output is accepted and its Run starts another agent,
-unless a person typed into it. A Workflow-named agent its Workflow marks `closesWhenAccepted`, such as each review round's fresh reviewer, closes the same way; on 2026-12-04, 24 such reviewers of three waiting Runs held 5.35 GB. That is not an idle close. run-4f8e87ed's dropped ticket 09 would
+suspends, parks or waits on a person, unless a person typed into it or it is the agent the
+Run's steer reaches. A Workflow-named agent its Workflow marks `closesWhenAccepted`, such as each review round's fresh reviewer, closes the same way; on 2026-12-04, 24 such reviewers of three waiting Runs held 5.35 GB. That is not an idle close. run-4f8e87ed's dropped ticket 09 would
 close one, with a successor and a hand-over. It stays dropped until a live Run's agents are
 seen holding memory.
 

@@ -805,7 +805,8 @@ ends a Run's agents. Recovery of a lost core terminal resumes its recorded harne
 A closed agent stays closed: a steer to it is refused, and the Run's Follow-up is offered.
 A live Run's agents are not closed idle (ADR-draft-a-finished-runs-idle-agent-is-closed).
 An agent named after its Operation closes once its Output is accepted and its Run starts
-another agent, unless a person typed into it. A Run's last agent is left to the idle close,
+another agent, or suspends, parks or waits on a person, unless a person typed into it.
+The agent a steer with no target reaches is kept while its Run waits. A Run's last agent is left to the idle close,
 and an agent a Workflow names keeps its conversation until its Run ends.
 A Workflow-named agent with no later work, such as each review round's fresh reviewer, closes as an Operation's own does.
 
