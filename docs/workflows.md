@@ -610,6 +610,19 @@ review on the batch's current head by someone other than this Run's own `gh` log
 Renovate pull request is merged only at the head that was reviewed
 (`--match-head-commit`), and a package's release is a GitHub release.
 
+**A blocked stage** is one stopped before it tests anything — an empty stage secret, a
+deploy job that cannot start — which no fix on the batch branch clears. The stage agent
+reports it as `blocked` and never asks you itself; the run then asks `stage-blocked` (`stage-blocked-2` and on for a
+stage blocked again), naming the blocker and the batch merge request, with two answers. **stage-again**,
+recommended, runs the stage step again once you have fixed the blocker; approval and merge
+still wait for a proven stage, and a stage blocked again asks again. **leave** fails the
+run naming the blocker, with nothing merged, the batch merge request left open and the
+claim kept, so **Recover the retained claim** is offered. Proving on the default branch
+instead is never offered: it would merge before stage is proven, where the default
+branch's pipeline may start production deploys on its own, and renovate has no gate for
+that — the `release` workflow's **Merge, tag and stage** is that path. A batch step that named no merge request, or one whose forge URL, as a browser opens it, does not read back as the same merge request with its host and project, gives
+the question no batch to name, so a blocked stage then fails the run at once, naming the blocker and that no merge request was named.
+
 **It asks you** at the points where asking is the work: a breaking or substantial
 migration, an update that cannot be merged safely, a bounded retry that made no progress,
 a failing tag pipeline job other than a production deploy. The Helle claim is held through
