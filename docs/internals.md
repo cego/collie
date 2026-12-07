@@ -106,7 +106,8 @@ the board's or a record's `runDetail`, is meant to stay open, so only its first 
 one that took over 2 s is logged as `the runDetail stream took 4900 ms to send its first value`,
 or `the door's runDetail stream took …` for a record the door's thread sent. Lines are written as
 they are logged, those logged while a write is in flight together in the next, so a host
-killed outright can lose only the lines of the write it was making. Past 1 MiB the file starts
+killed outright loses the lines not yet written: those of the write it was making and any
+logged since. Past 1 MiB the file starts
 again and the previous one is kept as `host.log.1`. Look there first when a host stops
 answering. What a host started by a client writes to its stdout and stderr, a stack trace
 the log never saw among it, is in `host.out`: the client starts it through `/bin/sh`, which
