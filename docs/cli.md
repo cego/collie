@@ -3390,8 +3390,11 @@ wait is judged by the version and installation rules like any other, a newer bui
 `90s` or `5m`, at most 10 minutes) and prints its `--top` functions (20 by default) by self
 time, each with its share of the samples and its location, after the process's and the main
 thread's CPU over the window and the path of the `.cpuprofile` it kept under the state
-directory's `profiles/`. `data` under `--json` is `{ "path", "windowMs", "cpu": { "processMs",
-"mainThreadMs" }, "functions": [{ "name", "location", "selfMs", "share" }] }`. A window over 10
+directory's `profiles/`. Then it prints the `--top` SQL statements by the time they took to
+run, each with its calls and the rows it returned: a sampled stack ends in the run loop, so this
+names the reads the functions above were doing. `data` under `--json` is `{ "path",
+"windowMs", "cpu": { "processMs", "mainThreadMs" }, "functions": [{ "name", "location",
+"selfMs", "share" }], "statements": [{ "sql", "calls", "rows", "ms" }] }`. A window over 10
 minutes, or a `--for` that is not a duration, is `invalid_input`; a second profile asked for while
 one runs is `invalid_state`. Neither refusal stops the profile running. See
 [Tracing the host](internals.md#tracing-the-host) for when to use it.

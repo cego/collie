@@ -2060,7 +2060,7 @@ const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 const percentOf = (part: number, whole: number) =>
   `${whole === 0 ? 0 : Math.round((part / whole) * 100)}%`;
 
-const profileSaid = ({ path, windowMs, cpu, functions }: HostProfile) =>
+const profileSaid = ({ path, windowMs, cpu, functions, statements }: HostProfile) =>
   Arr.join("\n")([
     `Profiled the host for ${seconds(windowMs)}: the process used ${seconds(cpu.processMs)} of CPU (${percentOf(cpu.processMs, windowMs)} of a core), its main thread ${seconds(cpu.mainThreadMs)} (${percentOf(cpu.mainThreadMs, windowMs)}).`,
     `Kept at ${path}.`,
@@ -2068,6 +2068,12 @@ const profileSaid = ({ path, windowMs, cpu, functions }: HostProfile) =>
       functions,
       (one) =>
         `  ${Str.padStart(9, " ")(one.selfMs.toFixed(1))} ms  ${Str.padStart(5, " ")((one.share * 100).toFixed(1))}%  ${one.name}${one.location === null ? "" : `  ${one.location}`}`,
+    ),
+    ...(statements.length === 0 ? [] : ["SQL statements by time (ms, calls, rows):"]),
+    ...Arr.map(
+      statements,
+      (one) =>
+        `  ${Str.padStart(9, " ")(one.ms.toFixed(1))} ms  ${Str.padStart(7, " ")(String(one.calls))}  ${Str.padStart(9, " ")(String(one.rows))}  ${Str.replaceAll(/\s+/g, " ")(one.sql)}`,
     ),
   ]);
 

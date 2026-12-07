@@ -1,4 +1,6 @@
 import { Session } from "node:inspector";
+import { Database } from "bun:sqlite";
+import type { Statement } from "bun:sqlite";
 import { Effect, FileSystem, Option, Schema, Semaphore } from "effect";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
@@ -34,11 +36,20 @@ export const RankedFunction = Schema.Struct({
 });
 export type RankedFunction = typeof RankedFunction.Type;
 
+export const RankedStatement = Schema.Struct({
+  sql: Schema.String,
+  calls: Schema.Finite,
+  rows: Schema.Finite,
+  ms: Schema.Finite,
+});
+export type RankedStatement = typeof RankedStatement.Type;
+
 export const HostProfile = Schema.Struct({
   path: Schema.String,
   windowMs: Schema.Finite,
   cpu: Schema.Struct({ processMs: Schema.Finite, mainThreadMs: Schema.Finite }),
   functions: Schema.Array(RankedFunction),
+  statements: Schema.Array(RankedStatement),
 });
 export type HostProfile = typeof HostProfile.Type;
 
@@ -88,6 +99,91 @@ export const rankProfile = (profile: CpuProfile, top: number) => {
   return ranked;
 };
 
+interface Tally {
+  calls: number;
+  rows: number;
+  ms: number;
+}
+let tallies: Map<string, Tally> | undefined;
+const timed = new WeakSet<Statement>();
+
+const tallied = (sql: string, began: number, rows: number) => {
+  if (tallies !== undefined) {
+    const tally = tallies.get(sql) ?? { calls: 0, rows: 0, ms: 0 };
+    tally.calls += 1;
+    tally.rows += rows;
+    tally.ms += monotonicMs() - began;
+    tallies.set(sql, tally);
+  }
+};
+
+// WARNING: a Statement's readers are its own fields, and a sampled stack ends in Effect's run loop, so each statement is timed by its text as a Database hands it out.
+const timing = (sql: string, statement: Statement) => {
+  if (!timed.has(statement)) {
+    timed.add(statement);
+    const all = statement.all.bind(statement);
+    const values = statement.values.bind(statement);
+    const get = statement.get.bind(statement);
+    Object.assign(statement, {
+      all: (...args: Parameters<typeof all>) => {
+        const began = monotonicMs();
+        const read = all(...args);
+        tallied(sql, began, read.length);
+        return read;
+      },
+      values: (...args: Parameters<typeof values>) => {
+        const began = monotonicMs();
+        const read = values(...args);
+        tallied(sql, began, read.length);
+        return read;
+      },
+      get: (...args: Parameters<typeof get>) => {
+        const began = monotonicMs();
+        const read = get(...args);
+        tallied(sql, began, read === null ? 0 : 1);
+        return read;
+      },
+    });
+  }
+  return statement;
+};
+
+const statementsTimed = Effect.acquireRelease(
+  Effect.sync(() => {
+    // oxlint-disable-next-line typescript/unbound-method -- each is applied to its own Database below.
+    const { query, prepare } = Database.prototype;
+    Object.assign(Database.prototype, {
+      query(this: Database, ...args: Parameters<typeof query>) {
+        return timing(args[0], query.apply(this, args));
+      },
+      prepare(this: Database, ...args: Parameters<typeof prepare>) {
+        return timing(args[0], prepare.apply(this, args));
+      },
+    });
+    const kept = new Map<string, Tally>();
+    tallies = kept;
+    return { kept, restore: { query, prepare } };
+  }),
+  ({ restore }) =>
+    Effect.sync(() => {
+      Object.assign(Database.prototype, restore);
+      tallies = undefined;
+    }),
+);
+
+export const rankStatements = (kept: ReadonlyMap<string, Tally>, top: number) => {
+  const ranked: ReadonlyArray<RankedStatement> = Arr.map(
+    Arr.take(
+      Arr.sort([...kept], (a: readonly [string, Tally], b: readonly [string, Tally]) =>
+        a[1].ms > b[1].ms ? -1 : a[1].ms < b[1].ms ? 1 : 0,
+      ),
+      top,
+    ),
+    ([sql, tally]) => ({ sql, ...tally }),
+  );
+  return ranked;
+};
+
 const posting = (session: Session, method: string, params: { readonly interval?: number } = {}) =>
   Effect.callback<unknown>((resume) => {
     session.post(method, params, (error, result) =>
@@ -114,6 +210,7 @@ const sampleHost = Effect.fn("Host.profile")(function* (
   yield* posting(session, "Profiler.enable");
   yield* posting(session, "Profiler.setSamplingInterval", { interval: SAMPLE_US });
   yield* posting(session, "Profiler.start");
+  const { kept } = yield* statementsTimed;
   const began = { at: monotonicMs(), cpu: process.cpuUsage(), thread: process.threadCpuUsage() };
   yield* window;
   const { profile } = yield* Schema.decodeUnknownEffect(Stopped)(
@@ -135,6 +232,7 @@ const sampleHost = Effect.fn("Host.profile")(function* (
       mainThreadMs: (threadUsed.user + threadUsed.system) / 1000,
     },
     functions: rankProfile(ranked, top),
+    statements: rankStatements(kept, top),
   };
   return answered;
 }, Effect.scoped);
