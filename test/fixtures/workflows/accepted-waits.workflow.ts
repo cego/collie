@@ -1,7 +1,8 @@
-// A reviewer's part is accepted, then the Run waits or parks without launching anyone.
+// Reviewers' parts are accepted, then the Run waits on a person or parks.
 
 import { Host, Run, agentWork, ask, defineWorkflow } from "collie";
 import { Effect, Schema } from "effect";
+import * as Arr from "effect/Array";
 import * as Workflow from "effect/workflow/Workflow";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 
@@ -10,8 +11,13 @@ const Verdict = Schema.Struct({ verdict: Schema.String });
 export default defineWorkflow({
   id: "accepted-waits",
   title: "Build, review, then wait",
-  description: "Reviews once, then waits on a person or parks.",
-  input: Schema.Struct({ work: Schema.String, build: Schema.Boolean, park: Schema.Boolean }),
+  description: "Reviews, then waits on a person or parks.",
+  input: Schema.Struct({
+    work: Schema.String,
+    build: Schema.Boolean,
+    reviewers: Schema.Number,
+    next: Schema.Literals(["ask", "park"]),
+  }),
   hints: { work: "goal" },
   output: Schema.String,
   run: ({ input }) =>
@@ -25,13 +31,18 @@ export default defineWorkflow({
           output: Verdict,
         });
       }
-      yield* agentWork({
-        operation: "review",
-        role: "reviewer",
-        instructions: "Review it.",
-        output: Verdict,
-      });
-      if (input.park) {
+      yield* Effect.forEach(
+        Arr.range(1, input.reviewers),
+        (n) =>
+          agentWork({
+            operation: n === 1 ? "review" : `review-${n}`,
+            role: "reviewer",
+            instructions: "Review it.",
+            output: Verdict,
+          }),
+        { concurrency: "unbounded" },
+      );
+      if (input.next === "park") {
         const host = yield* Host;
         const { id } = yield* Run;
         yield* host.parked(id, "waiting on a pane");
