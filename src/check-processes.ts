@@ -185,6 +185,7 @@ const checkOutputDir = (stateDir: string) => `${stateDir}/check-output`;
 const outputsOf = (stateDir: string, id: string) => checkFiles(checkOutputDir(stateDir), id);
 
 const finishingPath = (stateDir: string, id: string) => `${checkOutputDir(stateDir)}/${id}.json`;
+const takenPath = (stateDir: string, id: string) => `${checkOutputDir(stateDir)}/${id}.taken.json`;
 
 const removeRecord = (
   fs: FileSystem.FileSystem,
@@ -199,7 +200,14 @@ const removeRecord = (
       .setControl(RUNNING_CHECK, "", null, id, record.run)
       .pipe(Effect.andThen(slotFreed(stateDir))),
     Effect.forEach(
-      [finishingPath(stateDir, id), outputs.stdout, outputs.stderr, outputs.pid, outputs.exit],
+      [
+        finishingPath(stateDir, id),
+        takenPath(stateDir, id),
+        outputs.stdout,
+        outputs.stderr,
+        outputs.pid,
+        outputs.exit,
+      ],
       (path) => fs.remove(path, { force: true }).pipe(Effect.ignore),
       { discard: true },
     ),
@@ -1130,7 +1138,18 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
 
   const takeOver = (handed: HandedOver) =>
     Effect.gen(function* () {
-      for (const record of yield* runningChecks.pipe(Effect.provideService(RunRecords, records))) {
+      const rows = yield* runningChecks.pipe(Effect.provideService(RunRecords, records));
+      // WARNING: a Check that finished unclaimed has no row, so it is handed on by its taken record alone.
+      const finished = yield* Effect.forEach(
+        Arr.filter(handed.checks, (id) => !Arr.some(rows, (row) => row.id === id)),
+        (id) =>
+          fs.readFileString(takenPath(dir, id)).pipe(
+            Effect.map((text) => Option.toArray(decodeRecord(text))),
+            Effect.orElseSucceed(() => []),
+          ),
+      ).pipe(Effect.map((ones) => ones.flat()));
+      for (const record of [...rows, ...finished]) {
+        const hasRow = Arr.some(rows, (row) => row.id === record.id);
         if (
           !handed.checks.includes(record.id) ||
           record.host.pid !== handed.host.pid ||
@@ -1146,13 +1165,18 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           continue;
         }
         const taken: CheckRecord = { ...record, host };
-        yield* records.setControl(
-          RUNNING_CHECK,
-          "",
-          encodeCheckRecord(taken),
-          record.id,
-          record.run,
+        yield* writeWhole(fs, takenPath(dir, record.id), encodeCheckRecord(taken)).pipe(
+          Effect.ignore,
         );
+        if (hasRow) {
+          yield* records.setControl(
+            RUNNING_CHECK,
+            "",
+            encodeCheckRecord(taken),
+            record.id,
+            record.run,
+          );
+        }
         const entry: Collecting = {
           check: checkOfRecord(record),
           record: taken,
@@ -1171,21 +1195,23 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           ),
         });
         // WARNING: an ended Check holds no slot, so its row goes even when no replay claims it.
-        yield* exitOf(taken).pipe(
-          Effect.ignore,
-          Effect.andThen(untilProcesses(wholeGroupGone(taken), Boolean, "250 millis")),
-          Effect.andThen(
-            Effect.suspend(() =>
-              unclaimed.has(record.id)
-                ? records
-                    .setControl(RUNNING_CHECK, "", null, record.id, record.run)
-                    .pipe(Effect.andThen(slotFreed(dir)))
-                : Effect.void,
+        if (hasRow) {
+          yield* exitOf(taken).pipe(
+            Effect.ignore,
+            Effect.andThen(untilProcesses(wholeGroupGone(taken), Boolean, "250 millis")),
+            Effect.andThen(
+              Effect.suspend(() =>
+                unclaimed.has(record.id)
+                  ? records
+                      .setControl(RUNNING_CHECK, "", null, record.id, record.run)
+                      .pipe(Effect.andThen(slotFreed(dir)))
+                  : Effect.void,
+              ),
             ),
-          ),
-          Effect.ignore,
-          Effect.forkIn(scope),
-        );
+            Effect.ignore,
+            Effect.forkIn(scope),
+          );
+        }
         yield* Effect.logInfo(
           `took over check ${record.name} of ${record.run} from host ${handed.host.pid}`,
         );

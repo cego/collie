@@ -447,6 +447,7 @@ const handedOverCheck = (
         child === "none"
           ? ""
           : `${env}sh -c 'echo $$ >"$1/child"; while [ ! -f "$1/gone" ]; do sleep 0.05; done' sh "$1" >/dev/null 2>&1 &`,
+        'echo ran >>"$1/ran"',
         'while [ ! -f "$1/release" ]; do sleep 0.05; done',
         "",
       ]),
@@ -507,6 +508,7 @@ const handedOverCheck = (
       (wait) => wait !== null,
     );
     return {
+      host,
       record: record!,
       second,
       waiter,
@@ -630,6 +632,34 @@ test.skipIf(process.platform !== "linux")(
         expect(waiter.pollUnsafe()).toBeDefined();
         expect(yield* Fiber.join(waiter)).toBe("waited");
         expect(yield* runningChecks).toEqual([]);
+      }).pipe(Effect.scoped),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a handed-over Check that finished under its second host before a replay claimed it is claimed after a second handover without running again, holding no slot",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { host, record, second, waiter, read, release } = yield* handedOverCheck("none");
+        yield* release;
+        yield* read;
+        expect(yield* Fiber.join(waiter)).toBe("waited");
+
+        const third = yield* host({ host: record.host, checks: yield* second.handOver });
+        expect(yield* runningChecks).toEqual([]);
+        const exit = yield* Effect.scoped(
+          third
+            .claim(record.id)
+            .pipe(
+              Effect.flatMap((running) =>
+                running === null ? Effect.die("not taken over") : running.exit,
+              ),
+            ),
+        );
+        expect(exit).toBe(0);
+        expect(yield* fs.readFileString(`${rig.root}/notes/ran`)).toBe("ran\n");
       }).pipe(Effect.scoped),
     ),
 );
