@@ -2129,7 +2129,8 @@ its time.
   `bench/board-reads/first.ts` times host start to first Snapshot on a snapshot copy.
 - **A card is its face** (`src/card-face.ts`). The `faces` stream sends each card as
   its face shows it: `latestReport` holds only what the card draws of its latest report
-  (summary, blocker, next action, readiness, a title where it opens, where a retry reads),
+  (summary, blocker, next action, readiness, the title and address of a ready report,
+  where a retry reads),
   in place of `narratives`, and a running Check comes without its log path or last lines.
   The rest is read when a client opens it: `cardDetail` answers a Task's reports and its
   Check's log and tail with a revision of them, and `Unchanged` when asked with the
@@ -2138,8 +2139,9 @@ its time.
   it, so asking first does not hold a client's first board until the engine serves. All three are additive
   under ADR-0038 D5 and leave `PROTOCOL` as it is: `identity` says `faces: true`, and
   Desktop then follows `faces` and reads `cardDetail` as it opens a card's record (its
-  Facts list the reports and Check tail), as Open report resolves the report its face
-  showed to an address, and each time an open Check dialog's check moves.
+  Facts list the reports and Check tail), and each time an open Check dialog's check moves.
+  Open report opens the address the face carries; only a face from a host before that
+  address resolves its report through `cardDetail`.
   `board` still sends a previous-version client every card whole; a publication
   prepares its cards (the whole form reads each Check's tail) only while a reader
   follows it, so a host with no such client reads no tail.

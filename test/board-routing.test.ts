@@ -8,7 +8,7 @@ import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
 import { BoardMessage } from "../src/board-model";
 import type { TaskView } from "../src/board-model";
-import { countsIn, keepCosts } from "../src/costs";
+import { costsTaken, countsIn } from "../src/costs";
 import { Rig } from "./support/recorder";
 import { runEffect as runLive } from "./support/effect";
 import { installFakeSkills } from "./support/defs";
@@ -37,8 +37,7 @@ afterEach(() => runLive(rig.close()));
 
 const derivations = Effect.suspend(() => {
   const path = `${rig.root}/costs`;
-  keepCosts(path);
-  return Effect.succeed(countsIn(path));
+  return Effect.map(costsTaken(path), () => countsIn(path));
 });
 
 // WARNING: settled once three seconds pass with no card derived.

@@ -439,6 +439,7 @@ export const ReportFace = Schema.Struct({
   state: NarrativeReport.fields.state,
   reason: Schema.NullOr(Schema.String),
   title: Schema.optionalKey(Schema.String),
+  address: NarrativeReport.fields.address,
   retries: Schema.optionalKey(Schema.Struct({ installation: Schema.String, run: Schema.String })),
 });
 export type ReportFace = typeof ReportFace.Type;

@@ -8,7 +8,7 @@ import { BRIDGE_READY, FrontDoorRpcs, IdentityRpc, PROTOCOL } from "../../src/bo
 
 const served = new Set(["identity", "board", "faces", "toasts"]);
 const Rpcs = FrontDoorRpcs.omit(
-  // WARNING: every other tag of the group, whatever it holds today.
+  // WARNING: omit's parameter is a tuple of the group's tags; the cast admits any list of them.
   ...(Arr.filter([...FrontDoorRpcs.requests.keys()], (tag) => !served.has(tag)) as ["refresh"]),
 ).add(IdentityRpc);
 

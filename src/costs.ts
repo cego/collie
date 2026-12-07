@@ -83,6 +83,12 @@ const instrument = () => {
     setInterval: (...[fire, ms, ...rest]: Parameters<typeof interval>) =>
       interval(clocked(fire, ms), ms, ...rest),
   });
+  return () => {
+    Object.assign(Database.prototype, { query, prepare });
+    Object.assign(globalThis, { setTimeout: timeout, setInterval: interval });
+    counts = undefined;
+    countsPath = undefined;
+  };
 };
 
 const { setTimeout: uncountedTimeout, clearTimeout: uncountedClear } = globalThis;
@@ -120,16 +126,23 @@ export const adoptCosts = (path: string | undefined) => {
   if (path !== undefined && counts === undefined) {
     counts = mapped(path);
     countsPath = path;
-    instrument();
+    return instrument();
   }
+  return undefined;
 };
 
 export const keepCosts = (path: string) => {
   if (!existsSync(path)) {
     writeFileSync(path, new Uint8Array(3 * BigInt64Array.BYTES_PER_ELEMENT));
   }
-  adoptCosts(path);
+  return adoptCosts(path);
 };
+
+export const costsTaken = (path: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => keepCosts(path)),
+    (restore) => Effect.sync(() => restore?.()),
+  );
 
 export const rowsReadSoFar = () => Number(counts?.[ROWS] ?? 0n);
 

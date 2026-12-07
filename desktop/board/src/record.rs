@@ -524,7 +524,6 @@ impl App {
         self.tab_opened();
     }
 
-    /// Reads the open record's card detail where its card is a face; a previous-version host's card carries it.
     fn read_card_detail(&mut self) {
         let Some(task) = self
             .task_of_record()

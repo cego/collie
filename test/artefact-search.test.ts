@@ -17,7 +17,7 @@ import * as PlatformError from "effect/PlatformError";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { SqlClient } from "effect/sql";
-import { countsIn, keepCosts } from "../src/costs";
+import { costsTaken, countsIn } from "../src/costs";
 import { epochMs } from "../src/time";
 import { Store, migrate } from "../src/store";
 import { stopHost } from "./support/host";
@@ -659,7 +659,7 @@ test("a search reads the rows of its matches and none of the other Runs' materia
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      keepCosts(`${rig.root}/costs.counts`);
+      yield* costsTaken(`${rig.root}/costs.counts`);
       const counts = countsIn(`${rig.root}/costs.counts`);
       const built = yield* Layer.build(recordsAt(rig.stateDir));
       const catalogue = Context.get(built, Artefacts);
