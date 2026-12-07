@@ -10,7 +10,6 @@ const LOOPS = new Set([
   "WhileStatement",
   "DoWhileStatement",
 ]);
-const OPEN_LOOPS = new Set(["ForStatement", "WhileStatement", "DoWhileStatement"]);
 const EFFECT_LOOPS = new Set([
   "Effect.forever",
   "Effect.repeat",
@@ -109,13 +108,17 @@ function loopOf(node: ESTree.Node, loops: ReadonlySet<string> = LOOPS): ESTree.N
 const isNode = (value: unknown): value is ESTree.Node =>
   typeof value === "object" && value !== null && "type" in value && typeof value.type === "string";
 
-function identifiers(node: ESTree.Node): ReadonlyArray<ESTree.Node> {
-  if (node.type === "Identifier") return [node];
-  return Object.entries(node).flatMap(([key, value]) =>
-    key === "parent"
-      ? []
-      : (Array.isArray(value) ? value : [value]).filter(isNode).flatMap(identifiers),
-  );
+function nodes(node: ESTree.Node): ReadonlyArray<ESTree.Node> {
+  return [
+    node,
+    ...Object.entries(node).flatMap(([key, value]) =>
+      key === "parent" ||
+      (key === "property" && node.type === "MemberExpression" && !node.computed) ||
+      (key === "key" && node.type === "Property" && !node.computed)
+        ? []
+        : (Array.isArray(value) ? value : [value]).filter(isNode).flatMap(nodes),
+    ),
+  ];
 }
 
 export const noHostClockRule = defineRule({
@@ -148,24 +151,38 @@ export const noHostClockRule = defineRule({
       }
       return value;
     };
-    const writtenIn = (name: ESTree.Node, loop: ESTree.Node) => {
-      if (name.type !== "Identifier") return false;
-      let scope: ReturnType<typeof context.sourceCode.getScope> | null =
-        context.sourceCode.getScope(name);
-      while (scope !== null && !scope.set.has(name.name)) scope = scope.upper;
-      return (
-        scope?.set
-          .get(name.name)
-          ?.references.some(
+    const within = (node: ESTree.Node, loop: ESTree.Node) =>
+      node.range[0] >= loop.range[0] && node.range[1] <= loop.range[1];
+    const countsDown = (
+      duration: ESTree.Node,
+      loop: ESTree.Node,
+      seen: Set<ESTree.Node> = new Set(),
+    ): boolean =>
+      nodes(duration).some((part) => {
+        const read = memberName(part);
+        if (read === "Date.now" || read?.startsWith("Clock.") === true) return true;
+        if (part.type !== "Identifier" || seen.has(part)) return false;
+        seen.add(part);
+        let scope: ReturnType<typeof context.sourceCode.getScope> | null =
+          context.sourceCode.getScope(part);
+        while (scope !== null && !scope.set.has(part.name)) scope = scope.upper;
+        const variable = scope?.set.get(part.name);
+        if (variable === undefined) return false;
+        if (
+          variable.references.some(
             (reference) =>
-              reference.isWrite() &&
-              reference.identifier.range[0] >= loop.range[0] &&
-              reference.identifier.range[1] <= loop.range[1],
-          ) === true
-      );
-    };
-    const countsDown = (duration: ESTree.Node, loop: ESTree.Node) =>
-      identifiers(duration).some((name) => writtenIn(name, loop));
+              reference.isWrite() && !reference.init && within(reference.identifier, loop),
+          )
+        ) {
+          return true;
+        }
+        const declarator = variable.defs[0]?.node;
+        return (
+          declarator?.type === "VariableDeclarator" &&
+          declarator.init != null &&
+          countsDown(declarator.init, loop, seen)
+        );
+      });
     return {
       CallExpression(node) {
         if (node.callee.type === "Identifier" && node.callee.name === "setInterval") {
@@ -188,7 +205,7 @@ export const noHostClockRule = defineRule({
         } else if (name === "Effect.sleep" && loopOf(node) !== null) {
           report(node, "A sleep in a loop");
         } else if (name === "Effect.timeoutOption" && given !== undefined) {
-          const loop = loopOf(node, OPEN_LOOPS);
+          const loop = loopOf(node);
           if (loop !== null && !countsDown(given, loop)) {
             report(node, "A timeout in a loop");
           }

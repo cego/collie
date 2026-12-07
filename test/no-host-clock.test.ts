@@ -106,6 +106,35 @@ export const waits = (queue: Queue.Queue<number>, seconds: number) =>
     }
   });
 `,
+  "local.ts": `import { Duration, Effect, Queue } from "effect";
+export const waits = (queue: Queue.Queue<number>, seconds: number) =>
+  Effect.gen(function* () {
+    for (;;) {
+      const period = Duration.seconds(seconds);
+      yield* Queue.take(queue).pipe(Effect.timeoutOption(period));
+    }
+  });
+`,
+  "each.ts": `import { Effect, Queue } from "effect";
+export const waits = (queue: Queue.Queue<number>, names: Iterable<string>) =>
+  Effect.gen(function* () {
+    for (const _ of names) {
+      yield* Queue.take(queue).pipe(Effect.timeoutOption("5 seconds"));
+    }
+  });
+`,
+  "deadline.ts": `import { Clock, Effect, Queue } from "effect";
+export const waits = (queue: Queue.Queue<number>, deadline: number) =>
+  Effect.gen(function* () {
+    let spent = 0;
+    for (;;) {
+      const left = deadline - (yield* Clock.currentTimeMillis);
+      yield* Queue.take(queue).pipe(Effect.timeoutOption(left));
+      yield* Queue.take(queue).pipe(Effect.timeoutOption(deadline - spent));
+      spent += 1;
+    }
+  });
+`,
   "ticked.ts": `import { Schedule, Stream } from "effect";
 export const ticks = Stream.retry(Stream.tick("1 second"), Schedule.recurs(1));
 `,
@@ -150,6 +179,8 @@ test("a sleeping whileLoop, a delayed retry or repeat and a timeout in a loop fa
           "src/cron.ts: Stream.repeat with a delayed Schedule",
           "src/duration.ts: Effect.retry with a delayed Schedule",
           "src/duration.ts: Stream.repeat with a delayed Schedule",
+          "src/each.ts: A timeout in a loop",
+          "src/local.ts: A timeout in a loop",
           "src/named.ts: Effect.retry with a delayed Schedule",
           "src/polled.ts: A timeout in a loop",
           "src/retry.ts: Effect.retry with a delayed Schedule",
