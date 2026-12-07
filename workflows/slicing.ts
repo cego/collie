@@ -409,7 +409,7 @@ const deliveryStop = (rounds: ReadonlyArray<DeliveryRound>) => {
       Arr.map(over, (round) => ({
         head: round.head,
         failures: Arr.map(Arr.filter(round.failures, keep), ({ key, files, forge }) => ({
-          key: scoped && forge === true ? `${key} on ${THE_DESCRIPTION}` : key,
+          key: scoped && forge === true ? `description:${key}` : key,
           files,
         })),
         changedSinceLast: changed(round),
@@ -417,21 +417,26 @@ const deliveryStop = (rounds: ReadonlyArray<DeliveryRound>) => {
     );
   const told = (round: DeliveryRound) => (round.redescribed ? [THE_DESCRIPTION] : []);
   const last = rounds.slice(-2);
-  return (
-    judged(
-      last,
-      (one) => one.forge !== true,
-      false,
-      (round) => round.changed,
-    ) ??
-    judged(last, (one) => one.forge === true, false, told) ??
-    judged(
-      rounds,
-      () => true,
-      true,
-      (round) => [...round.changed, ...told(round)],
-    )
+  const repeated = Arr.filter(
+    [
+      judged(
+        last,
+        (one) => one.forge !== true,
+        false,
+        (round) => round.changed,
+      ),
+      judged(last, (one) => one.forge === true, false, told),
+    ],
+    (why) => why !== null,
   );
+  return repeated.length > 0
+    ? Arr.join(repeated, "; ")
+    : judged(
+        rounds,
+        () => true,
+        true,
+        (round) => [...round.changed, ...told(round)],
+      );
 };
 
 const suspended = (runId: string, why: string, cause: "forge-unavailable" | "ci-job-absent") =>
