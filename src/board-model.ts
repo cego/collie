@@ -1714,6 +1714,11 @@ export const FrontDoorRpcs = RpcGroup.make(
     success: Schema.Boolean,
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
+  Rpc.make("endAgent", {
+    payload: { runId: Schema.String, agent: Schema.String, request: Schema.String },
+    success: Schema.Struct({ ended: Schema.Boolean }),
+    error: Schema.Union([HostRefused, RequestConflict]),
+  }),
   Rpc.make("publish", {
     payload: {
       runId: Schema.String,

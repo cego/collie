@@ -42,6 +42,7 @@ import {
   anyRuns,
   controlRun,
   withdrawNoteRun,
+  endAgentRun,
   disposeRun,
   seeRun,
   invokeOffer,
@@ -1667,6 +1668,28 @@ const runStop = Command.make("stop", mutationFlags, ({ runId, requestId }) =>
   ),
 );
 
+const runEndAgent = Command.make(
+  "end-agent",
+  {
+    runId: runIdArg,
+    agent: Argument.String("agent").pipe(
+      Argument.withDescription("The agent's name, as `run show` lists it"),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ runId, agent, requestId }) =>
+    runMutationCommand(
+      { operation: "run-end-agent", run: runId, args: { runId, agent } },
+      requestId,
+      (env, request) =>
+        Effect.flatMap(cliDoor(env), (door) => endAgentRun(env, { runId, agent, request, door })),
+    ),
+).pipe(
+  Command.withDescription(
+    "End one agent of a Run that no longer waits on it, so nothing starts it again",
+  ),
+);
+
 const holdTaskFlag = Flag.String("task").pipe(
   Flag.withDescription("Hold every unfinished Run of this Task, by its id, instead of one Run"),
   Flag.optional,
@@ -3030,6 +3053,7 @@ export const run = Command.make("run").pipe(
     runShow,
     runWait,
     runStop,
+    runEndAgent,
     runResume,
     runAnswer,
     runHold,
