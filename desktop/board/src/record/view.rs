@@ -1322,7 +1322,7 @@ fn inspector_view(app: &App, record: &Record, width: f32, k: &Kit) -> Option<El>
     )
 }
 
-fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
+pub(super) fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
     let form = record.form.as_ref()?;
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
@@ -1381,7 +1381,17 @@ fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
         Form::Answer { questions, .. } => {
             answer_form(app, record, questions, app.question_shown()?, cancel, k)
         }
-        Form::Offer { offer, fields, .. } => offer_form(offer.as_ref(), fields, cancel, k),
+        Form::Offer {
+            offer,
+            fields,
+            change,
+            ..
+        } => {
+            let at = change
+                .as_ref()
+                .map(|change| (change, super::act::moved_from(record, change)));
+            offer_form(offer.as_ref(), fields, at, cancel, k)
+        }
         Form::Proposal { proposal, .. } => col().gap(8.0).child(markdown(&proposal.text, k)).child(
             row()
                 .gap(8.0)
@@ -1428,9 +1438,33 @@ fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
 fn offer_form(
     offer: Option<&collie_desktop_protocol::generated::OffersSuccessItem>,
     fields: &[crate::board::offer_form::OfferEntry],
+    at: Option<(&super::review::Change, Option<String>)>,
     cancel: El,
     k: &Kit,
 ) -> El {
+    let moved = at.as_ref().is_some_and(|(_, now)| now.is_some());
+    let at = at.map(|(change, now)| {
+        let said = match &now {
+            Some(now) => format!(
+                "{} is at {} now, not at {} as reviewed. Read the change again first.",
+                change.label,
+                now.get(..7).unwrap_or(now),
+                change.head.get(..7).unwrap_or(&change.head)
+            ),
+            None => format!("For {}, the head shown here.", change.said()),
+        };
+        text(said)
+            .key("offer-head")
+            .role("status")
+            .font(k.ty.text_xsmall)
+            .color(if now.is_some() {
+                k.c.warning.fg
+            } else {
+                k.c.text_muted
+            })
+            .wrap()
+            .w_full()
+    });
     let Some(offer) = offer else {
         return col()
             .gap(12.0)
@@ -1462,6 +1496,7 @@ fn offer_form(
                 .wrap()
                 .w_full()
         }))
+        .children(at)
         .children(offer.confirm.clone().map(|confirm| {
             text(confirm)
                 .key("offer-confirm")
@@ -1483,7 +1518,7 @@ fn offer_form(
                 .child(
                     Button::new(offer.title.clone())
                         .variant(ButtonVariant::Submit)
-                        .disabled(offer.unavailable.is_some())
+                        .disabled(offer.unavailable.is_some() || moved)
                         .on_press(|app: &mut App| app.make_offer_in_record())
                         .build(k)
                         .key("offer-start"),

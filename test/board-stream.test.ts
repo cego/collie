@@ -20,6 +20,7 @@ import {
   SubscriptionRef,
 } from "effect";
 import type { Duration } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import { BoardMessage, PaneAt, PROTOCOL, TaskView, recordIn, sectionOf } from "../src/board-model";
 import type { Flow, BoardSnapshot, ProjectView } from "../src/board-model";
 import { buildBoard } from "../src/board";
@@ -27,12 +28,22 @@ import { boardMessages, shareBoard } from "../src/board-stream";
 import { recordDisposition } from "../src/disposition";
 import { readEnv } from "../src/env";
 import { readLogTail } from "../src/run-log";
-import { BUILD, connect, frontDoor, socketOf, timingFirstValues } from "../src/host";
+import {
+  BUILD,
+  boardTableWrites,
+  connect,
+  frontDoor,
+  socketOf,
+  timingFirstValues,
+} from "../src/host";
 import { Foreground, makeForeground, servedNow } from "../src/foreground";
 import { makeRunModel } from "../src/run-model";
 import { foundationLayer } from "../src/engine";
 import { Store } from "../src/store";
+import { MERGE_REQUESTS, MergeRequests } from "../src/merge-requests";
+import { RUN_RECORDS, RunRecords } from "../src/run-records";
 import { writeTask } from "../src/task";
+import { epochMs, isoAt } from "../src/time";
 import { TestClock } from "effect/testing";
 import { fastForward, runEffect } from "./support/effect";
 import { stopHost, until } from "./support/host";
@@ -691,6 +702,112 @@ test("the benchmark log records a board build below the slow-build threshold", (
         ),
       );
     }),
+  ));
+
+test("re-publishing equal forge and control facts does not build the board", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const state = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      yield* Effect.gen(function* () {
+        const forge = yield* MergeRequests;
+        const records = yield* RunRecords;
+        const at = epochMs("2026-12-03T10:00:00Z");
+        yield* TestClock.setTime(at);
+        const answer = (ms: number, draft = false) => {
+          const read = isoAt(ms);
+          return forge.merge(
+            new Map([
+              [
+                "gitlab.example/bench/project!7",
+                {
+                  state: "open",
+                  head: "head",
+                  checks: { state: "passed" },
+                  draft,
+                  read,
+                  asked: read,
+                },
+              ],
+            ]),
+          );
+        };
+        yield* answer(at);
+        yield* records.setControl("parked", "run-a", "Forge unavailable");
+        const reactivity = yield* Reactivity.Reactivity;
+        let written = 0;
+        yield* Effect.acquireRelease(
+          Effect.sync(() =>
+            reactivity.registerUnsafe([MERGE_REQUESTS, RUN_RECORDS], () => {
+              written++;
+            }),
+          ),
+          (remove) => Effect.sync(remove),
+        );
+        const subscribed = yield* Deferred.make<void>();
+        let builds = 0;
+        const { boards } = yield* shareBoard({
+          build: Effect.sync(() => ++builds),
+          changed: boardTableWrites.pipe(
+            Stream.tap(() => Deferred.succeed(subscribed, undefined)),
+            Stream.drop(1),
+          ),
+          written: () => written,
+        });
+        yield* Deferred.await(subscribed);
+        const since = Stream.runHead(boards);
+        yield* since;
+        const first = builds;
+
+        yield* TestClock.adjust("1 second");
+        yield* answer(at + 1000);
+        yield* since;
+        expect(builds - first).toBe(0);
+
+        yield* records.setControl("parked", "run-a", "Forge unavailable");
+        yield* records.setControl("parked", "run-b", null);
+        yield* since;
+        expect(builds - first).toBe(0);
+
+        yield* TestClock.adjust("2 seconds");
+        yield* answer(at + 3000, true);
+        yield* since;
+        expect(builds - first).toBe(1);
+        yield* records.setControl("parked", "run-a", null);
+        yield* since;
+        expect(builds - first).toBe(2);
+
+        const store = yield* Store;
+        yield* store
+          .admit({
+            request: "merge-disposition",
+            run: "run-a",
+            workflow: "quiet",
+            project: state,
+            input: {},
+            provenance: {},
+            options: {},
+            generation: "quiet-1",
+            execution: "execution-a",
+            task: null,
+            parent: null,
+          })
+          .pipe(Effect.orDie);
+        yield* TestClock.adjust("1 second");
+        yield* recordDisposition(`${state}/runs/run-a`, {
+          kind: "merged",
+          at: isoAt(at + 4000),
+          by: "operator",
+          ref: "gitlab.example/bench/project!7",
+          note: null,
+        });
+        yield* since;
+        const merged = builds;
+        yield* TestClock.adjust("1 second");
+        yield* answer(at + 5000, true);
+        yield* since;
+        expect(builds - merged).toBe(1);
+      }).pipe(Effect.provide(recordsAt(state)));
+    }).pipe(Effect.provide(TestClock.layer())),
   ));
 
 test("a read after verify waits for fresh board facts without holding the build's slices", () =>

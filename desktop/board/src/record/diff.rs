@@ -1053,6 +1053,7 @@ impl App {
             record.run.clone(),
             record.serial,
         );
+        self.read_ships();
         let Some(core) = self.core.clone() else {
             return;
         };
@@ -1504,6 +1505,29 @@ pub fn view(app: &App, k: &Kit) -> El {
                         .wrap()
                 }))
         });
+    let ships = tab
+        .source
+        .as_ref()
+        .filter(|_| tab.built && !tab.base.is_empty())
+        .into_iter()
+        .flat_map(|change| {
+            record.ships.iter().map(move |offer| {
+                let id = offer.id.clone();
+                Button::new(offer.title.clone())
+                    .variant(ButtonVariant::Outline)
+                    .disabled(offer.unavailable.is_some())
+                    .on_press(move |app: &mut App| app.ship_change(id.clone()))
+                    .build(k)
+                    .key(format!("diff-ship-{}", offer.id))
+                    .label(format!("{} {}", offer.title, change.said()))
+            })
+        });
+    let form = match &record.form {
+        Some(super::Form::Offer {
+            change: Some(_), ..
+        }) => super::view::form_view(app, record, k),
+        _ => None,
+    };
     let toolbar = row()
         .key("diff-toolbar")
         .gap(12.0)
@@ -1512,6 +1536,7 @@ pub fn view(app: &App, k: &Kit) -> El {
         .w_full()
         .children(source)
         .children(said)
+        .children(ships)
         .child(
             text(viewed_count(&ticks, &tab.files, &tab.base))
                 .key("diff-viewed")
@@ -1681,6 +1706,7 @@ pub fn view(app: &App, k: &Kit) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .min_h(0.0)
+                .children(form)
                 .child(toolbar)
                 .children(recorded)
                 .child(landed(
