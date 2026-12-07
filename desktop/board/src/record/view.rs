@@ -2396,7 +2396,7 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
                         .selection()
                         .map(|s| s.text().to_string())
                         .unwrap_or_default();
-                    app.choose_plan_span(plan_anchor(&at, &selected));
+                    app.choose_plan_span(plan_anchor(&at, &selected, None));
                 })
         }
     };
