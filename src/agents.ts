@@ -168,6 +168,7 @@ import type {
   Preferences,
 } from "./harness";
 import { Herdr, herdrFailureReason, isSettled, RUN_LABEL, HerdrError } from "./herdr";
+import { WorkSlice } from "./work-slice";
 import type { AgentInfo, AgentStatus } from "./herdr";
 import { promptAsync } from "./opencode";
 import { isSuperseded, isUnanswered } from "./store";
@@ -236,6 +237,7 @@ import { ClaudeSubagents, readSubagents, subagentSettings, subagentVersion } fro
 import { Collecting, collectingLayer } from "./collecting";
 import type { CollectingApi } from "./collecting";
 import { holdsBudgetOf, waitForMemory } from "./memory-wait";
+import { machineShare, threadEnv } from "./cores";
 import {
   appendLine,
   causalKey,
@@ -2815,6 +2817,7 @@ const makeAgents: (
       });
     }
     const profileEnv = yield* envValues(profile.env ?? {}, host.env.home);
+    const threads = threadEnv((yield* machineShare(host.env)).budget);
     const launchEnv: Record<string, string> = {};
     if (adapter.id === "claude") {
       launchEnv.HOME = host.env.home;
@@ -2994,20 +2997,21 @@ const makeAgents: (
         const terminal = yield* host.herdr
           .agentLaunch({
             name: agent,
-            argv: [
+            argv: yield* (yield* WorkSlice).work([
               ...unsetClaudeDir,
               adapter.kind,
               ...(opened?.lead ?? []),
               ...args,
               ...(prompt === null ? [] : ["--prompt", prompt]),
               ...(opened === null || settingsArgs.includes("--session") ? [] : opened.tail),
-            ],
+            ]),
             cwd: ask.cwd,
             env: {
               ...serverEnv,
               ...adapter.env,
               ...mcp.env,
               ...launchEnv,
+              ...threads,
               ...owner,
             },
             labels,

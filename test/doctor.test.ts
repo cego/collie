@@ -3,7 +3,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { DateTime, Effect, FileSystem, Option, Schema, flow, Result } from "effect";
+import { ConfigProvider, DateTime, Effect, FileSystem, Option, Schema, flow, Result } from "effect";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import { installBaseline } from "./support/engine";
@@ -12,6 +12,7 @@ import { bodySections, layers, loadDefinitions } from "../src/definitions";
 import { skillsIn } from "../src/template";
 import { FakeBin } from "./support/bin";
 import { doctor, memoryOutcome } from "../src/doctor";
+import { WorkSlice, makeWorkSlice } from "../src/work-slice";
 import { withLock } from "../src/lock";
 import { claudeSettingsPath, installStatusLine } from "../src/statusline";
 import { hostname } from "node:os";
@@ -214,6 +215,7 @@ test("a healthy machine passes every check and says so", () =>
         "disk",
         "memory",
         "checks",
+        "work slice",
         "glab",
         "gitlab token",
         "git push",
@@ -1238,5 +1240,44 @@ test("a host started with no Herd is a warning, saying its judgements will be sk
           });
         }),
       );
+    }),
+  ));
+
+const sliced = (platform: NodeJS.Platform) =>
+  Effect.gen(function* () {
+    const slice = yield* makeWorkSlice(platform).pipe(
+      Effect.provide(
+        ConfigProvider.layer(
+          ConfigProvider.fromUnknown({ COLLIE_SYSTEMD_RUN: `${rig.root}/bin/systemd-run` }),
+        ),
+      ),
+    );
+    return check(yield* report().pipe(Effect.provideService(WorkSlice, slice)), "work slice");
+  });
+
+test("doctor names the work slice and its weight where systemd-run places work, and says why the work runs at normal weight where it does not", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* healthy();
+      yield* bin.add("systemd-run", "exit 0");
+      yield* bin.add("systemctl", "exit 0");
+      const placed = yield* sliced("linux");
+      expect(placed.ok).toBe(true);
+      expect(placed.detail).toContain("collie-work.slice");
+      expect(placed.detail).toContain("CPUWeight=20");
+
+      yield* bin.add("systemctl", 'echo "Access denied" >&2; exit 1');
+      const unweighed = yield* sliced("linux");
+      expect(unweighed.detail).toContain("normal weight");
+      expect(unweighed.detail).toContain("Access denied");
+
+      yield* bin.add("systemd-run", 'echo "Failed to connect to bus: No medium found" >&2; exit 1');
+      const failed = yield* sliced("linux");
+      expect(failed.detail).toContain("normal weight");
+      expect(failed.detail).toContain("Failed to connect to bus: No medium found");
+
+      const mac = yield* sliced("darwin");
+      expect(mac.detail).toContain("normal weight");
+      expect(mac.detail).toContain("macOS");
     }),
   ));

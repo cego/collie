@@ -21,6 +21,7 @@ import {
   Deferred,
   Duration,
   Effect,
+  Exit,
   Fiber,
   FileSystem,
   Layer,
@@ -28,10 +29,12 @@ import {
   Ref,
   Schedule,
   Schema,
+  Scope,
   flow,
   Result,
 } from "effect";
 import { MovedFacts, movedFactsLayer } from "../src/store-writes";
+import { writeConfigValue } from "../src/config";
 import { TestClock } from "effect/testing";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import { Rig } from "./support/recorder";
@@ -11343,6 +11346,53 @@ export const register = (share: number) => {
             expect(yield* Fiber.join(verify)).toBe("waited");
             yield* fs.writeFileString(outputPath("r1"), `{"verdict":"clean","note":"verified"}`);
             herdr.written = true;
+            return yield* Fiber.join(fiber);
+          }),
+          { herdr, collectMs: 400 },
+        );
+        expect(result._tag === "Success" && result.success.note).toBe("verified");
+      }),
+    ));
+
+  test("a verify an idle agent asked for, waiting for a Check slot past its budget, keeps its Run from parking", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* rig.queueOutputs([null, null]);
+        yield* writeConfigValue(rig.userDir, "check_concurrency", 1);
+        const herdr = new BusyUntilWritten("working");
+        const result = yield* session(
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(started("r1"));
+            yield* work.execute({ runId: "r2", input: { skip: false } }, { discard: true });
+            yield* until(prompted("Your task for this step", 2));
+            const slotFor = (runId: string, scope: Scope.Scope, asker: string | null) =>
+              waitForMemory({
+                env: rig.pluginEnv(),
+                stateDir: dir,
+                runId,
+                what: 'collie verify "unit"',
+                reserve: "disk-intensive",
+                asker,
+                checkSlot: { scope, slot: { recorded: null, admit: null } },
+                untilStopped: Effect.never,
+              }).pipe(overHost(() => dir));
+            const running = yield* Scope.make();
+            expect(yield* slotFor("r0", running, null)).toBe("free");
+            const waiting = yield* Scope.make();
+            const verify = yield* Effect.forkChild(slotFor("r1", waiting, agentFor("r1")));
+            yield* until(holdsBudgetOf("r1", agentFor("r1")).pipe(overHost(() => dir)));
+            herdr.written = true;
+            yield* until(parked("r2"));
+            yield* spend(5000);
+            expect(yield* parked("r1")).toBe(false);
+
+            herdr.written = false;
+            yield* Scope.close(running, Exit.void);
+            expect(yield* Fiber.join(verify)).toBe("waited");
+            yield* fs.writeFileString(outputPath("r1"), `{"verdict":"clean","note":"verified"}`);
+            herdr.written = true;
+            yield* Scope.close(waiting, Exit.void);
             return yield* Fiber.join(fiber);
           }),
           { herdr, collectMs: 400 },

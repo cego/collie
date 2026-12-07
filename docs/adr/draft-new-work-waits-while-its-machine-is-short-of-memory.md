@@ -127,7 +127,9 @@ volumes: a reviewer's launch waited 34 hours with 27.6 GiB free on a 290 GiB vol
   freed, for example a stack or another user's work. The card says so, and Collie cannot
   free it.
 - CPU is not read. The suite already sizes its workers to the idle cores (#135), and CPU
-  contention slows work without taking the Machine down.
+  contention slows work without taking the Machine down. Amended by
+  [ADR-draft-agents-and-checks-share-the-machines-cores-below-their-host](draft-agents-and-checks-share-the-machines-cores-below-their-host.md):
+  Checks are capped by count and wait for a slot as they wait for memory here.
 - No work moves to another Machine. Placement is unchanged
   ([ADR-0033](0033-a-run-started-from-the-home-is-placed-not-asked.md)).
 - Model usage is still recorded and never enforced

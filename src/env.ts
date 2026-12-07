@@ -127,6 +127,7 @@ const environmentKeys = [
   "CLAUDE_CONFIG_DIR",
   "COLLIE_HELLE_URL",
   "COLLIE_PROC",
+  "COLLIE_CGROUP",
   "COLLIE_DF",
   "COLLIE_ROOT",
   "COLLIE_DIR",

@@ -1,0 +1,54 @@
+# Agents and checks share the Machine's cores below their host
+
+**Status: proposed** by the follow-up to cego/collie#583 (run-94f31e7e). The model is kitman's
+(kitman-sh/kitman, `docs/operations/runner.md`, "Priority and the Runner's slice" and "Thread
+budget").
+
+**Amends:** [ADR-draft-new-work-waits-while-its-machine-is-short-of-memory](draft-new-work-waits-while-its-machine-is-short-of-memory.md):
+its consequence "CPU is not read" becomes D1 to D5 below, and a Check waits for a slot the way D2
+and D5 there have it wait for memory.
+
+## What was true before
+
+On vm-mk on 2026-12-07, 20 live Runs drove a 24-core Machine to load 47 to 73. The host's main
+thread was then at 73 % and its answers took seconds: it shared every core with the agents and
+checks it had started, at the same weight. Each check sized its thread pools to all 24 cores, and
+nothing bounded how many checks ran at once.
+
+## Decision
+
+**D1. A Machine's effective cores** are those its host's CPU affinity allows
+(`Cpus_allowed_list` in `/proc/self/status`), lowered to the lowest cgroup v2 `cpu.max` quota of
+the host's cgroup and every cgroup above it. Elsewhere they are the runtime's available
+parallelism.
+
+**D2. Checks are capped.** A host runs at most `check_concurrency` Checks at once: Check passes
+and `collie verify` commands, from any door. `check_concurrency` is a setting of the Machine's own,
+`auto` by default, which is one Check per 3 effective cores, rounded up, at least 1 (8 on
+vm-mk). At the cap, the host still starts Runs and launches agents. A new Check waits for a slot,
+seen as a memory wait is seen: the card's sentence names the Machine and how many Checks run, and an
+agent's Output budget does not run while its `verify` waits.
+
+**D3. A thread budget.** Every agent Collie launches for a Run and every Check it runs starts with
+`GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS` set to
+max(2, floor(effective cores / check cap)), 3 on vm-mk. Collie's value replaces one the host's
+environment carries.
+
+**D4. A lighter slice for the work.** On Linux with a systemd user manager, the host runs in a
+scope of its own in `collie.slice`, at systemd's default weight. Agents and Checks run in
+`collie-work.slice`, inside `collie.slice` beside the host, at `CPUWeight=20`: when the Machine is
+saturated the host gets five times the CPU all its work gets together, and the work still has every
+core the host does not want. Each agent and each Check runs in a scope of its own in that slice. With
+no systemd user manager, or on macOS, everything runs at normal weight and `collie doctor` says so
+and why. The chats are the human's and are not placed in the work slice.
+
+**D5. No load-average admission.** Nothing waits for load or CPU pressure. CPU is shared by D2 to
+D4; memory and disk are still waited for.
+
+## Consequences
+
+- A saturated Machine slows the agents and checks, not the host's answers.
+- A suite that sizes its workers from `VITEST_MAX_WORKERS` runs with fewer threads under Collie than
+  when the human runs it by hand. Collie's own `tools/test.ts` keeps its per-Machine test budget.
+- Limits on memory or IO stay the Machine owner's to set on `collie-work.slice`; Collie sets only its
+  weight.

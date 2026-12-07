@@ -313,6 +313,12 @@ export const loadDefaults = Effect.fn("Config.loadDefaults")(function* (userDir:
     // WARNING: only an explicit false turns it off; keep the !== false test.
     runModel: raw.run_model !== false,
     memoryHold: isNumber(raw.memory_hold) ? raw.memory_hold : FALLBACK_DEFAULTS.memoryHold,
+    checkConcurrency:
+      isNumber(raw.check_concurrency) &&
+      Number.isSafeInteger(raw.check_concurrency) &&
+      raw.check_concurrency >= 1
+        ? raw.check_concurrency
+        : FALLBACK_DEFAULTS.checkConcurrency,
     compactAtTokens: isNumber(raw.compact_at_tokens)
       ? raw.compact_at_tokens
       : FALLBACK_DEFAULTS.compactAtTokens,

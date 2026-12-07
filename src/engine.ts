@@ -120,6 +120,8 @@ import { handoffsDir } from "./handoffs";
 import { encodeSubagents, readSubagents } from "./subagents";
 import type { UsageReading } from "./usage-model";
 import { currentEnv } from "./env";
+import { CurrentCheckSlot } from "./check-slot";
+import type { CheckSlot } from "./check-slot";
 import { waitForMemory } from "./memory-wait";
 import { measure, readMeasurements } from "./measurement";
 import { baseTreesDir } from "./base-tree";
@@ -4486,9 +4488,11 @@ export const hostLayer: (options: {
           }
           return record;
         });
-      const check = (asked: Parameters<Sdk.HostApi["verify"]>[0], recorded: CheckPass) =>
-        under(
+      const check = (asked: Parameters<Sdk.HostApi["verify"]>[0], recorded: CheckPass) => {
+        const slot: CheckSlot = { recorded: null, admit: null };
+        return under(
           Effect.gen(function* () {
+            const scope = yield* Effect.scope;
             const approved = yield* approvedOf(dir, asked.runId);
             const spec = Option.getOrUndefined(
               Arr.findFirst(approved, (entry) => entry.name === asked.name),
@@ -4520,8 +4524,19 @@ export const hostLayer: (options: {
               }
             }
             const env = yield* currentEnv.pipe(Effect.option);
+            const { CheckProcesses } = yield* Effect.promise(() => import("./check-processes"));
+            // WARNING: a replay that claims the Check handed over to it needs no slot; `run` admits it only when it cannot (D5).
+            const handedOver = Arr.some(
+              yield* (yield* CheckProcesses).takenOver,
+              (one) =>
+                one.run === asked.runId &&
+                one.name === spec.name &&
+                one.pass === recorded.pass &&
+                one.round === recorded.round,
+            );
+            let deferred: Effect.Effect<boolean> | null = null;
             if (Option.isSome(env)) {
-              const memory = yield* waitForMemory({
+              const admission = waitForMemory({
                 env: { ...env.value, userDir: options.userDir ?? env.value.userDir },
                 stateDir: dir,
                 runId: asked.runId,
@@ -4530,7 +4545,15 @@ export const hostLayer: (options: {
                 reserve: "disk-intensive",
                 stopped: set(STOP, asked.runId),
                 untilStopped: untilSet(asked.runId, STOP).pipe(Effect.asVoid),
+                checkSlot: { scope, slot },
               });
+              if (handedOver) {
+                deferred = admission.pipe(
+                  Effect.map((memory) => memory !== "stopped"),
+                  Effect.provideContext(yield* Effect.context<Effect.Services<typeof admission>>()),
+                );
+              }
+              const memory = handedOver ? "free" : yield* admission;
               if (memory === "stopped") {
                 return yield* new WorkflowError({
                   reason: `${spec.name} did not run: the Run was stopped while it waited for memory`,
@@ -4560,20 +4583,36 @@ export const hostLayer: (options: {
                 }
                 const started = yield* nowIso;
                 const log = `${journal}/checks/${pipe(started, Str.replaceAll(/[:.]/g, "-"))}-${pipe(spec.name, Str.replaceAll(/[^\w.-]/g, "_"))}.log`;
-                yield* marker.set(
-                  encodeVerifying({
-                    name: spec.name,
-                    executable: rerun === undefined ? spec.executable : "bun",
-                    argv: rerun === undefined ? spec.argv : rerunArgv(rerun),
-                    pass: recorded.pass,
-                    round: recorded.round ?? null,
-                    revision: head.code === 0 ? Str.trim(head.stdout) : "",
-                    base,
-                    started,
-                    checkout: asked.cwd,
-                    log,
-                  }),
-                );
+                const publish = (at: string) =>
+                  marker.set(
+                    encodeVerifying({
+                      name: spec.name,
+                      executable: rerun === undefined ? spec.executable : "bun",
+                      argv: rerun === undefined ? spec.argv : rerunArgv(rerun),
+                      pass: recorded.pass,
+                      round: recorded.round ?? null,
+                      revision: head.code === 0 ? Str.trim(head.stdout) : "",
+                      base,
+                      started: at,
+                      checkout: asked.cwd,
+                      log,
+                    }),
+                  );
+                if (deferred === null) {
+                  yield* publish(started);
+                } else {
+                  const admission = deferred;
+                  const services =
+                    yield* Effect.context<Effect.Services<ReturnType<typeof publish>>>();
+                  // WARNING: the marker says the Check runs, so a deferred one publishes it only once claimed or admitted.
+                  slot.admit = (claimed) =>
+                    (claimed ? Effect.succeed(true) : admission).pipe(
+                      Effect.tap((admitted) =>
+                        admitted ? nowIso.pipe(Effect.flatMap(publish)) : Effect.void,
+                      ),
+                      Effect.provideContext(services),
+                    );
+                }
                 return yield* (
                   rerun === undefined
                     ? runApproved(
@@ -4624,8 +4663,9 @@ export const hostLayer: (options: {
             return yield* new WorkflowError({
               reason: `${spec.name} did not finish: the Run was stopped while it ran`,
             });
-          }),
+          }).pipe(Effect.scoped, Effect.provideService(CurrentCheckSlot, slot)),
         );
+      };
       const placing = options.placing
         ? Effect.succeed(options.placing)
         : currentEnv.pipe(

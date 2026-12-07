@@ -70,6 +70,7 @@ export const NOTIFIED = "notified";
 export const AWAITED = "awaited";
 export const RELAUNCH = "relaunch";
 export const RUNNING_CHECK = "running-check";
+export const FINISHED_CHECK = "finished-check";
 
 export const addressOf = (dir: string) => {
   const run = runOfDir(dir);

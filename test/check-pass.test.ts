@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { Path } from "effect";
-import { ConfigProvider, Effect, Exit, FileSystem } from "effect";
+import { ConfigProvider, Effect, Exit, Fiber, FileSystem, Layer } from "effect";
+import * as Str from "effect/String";
 import type { ChildProcessSpawner } from "effect/process";
 import { Host } from "../src/sdk";
 import { evidenceDir, foundationLayer, runDir, STOP } from "../src/engine";
 import { Store } from "../src/store";
-import { appendVerification, collect, readVerifications } from "../src/verify";
+import { appendVerification, collect, readVerifications, verifyingOf } from "../src/verify";
 import { updateApproved } from "../src/verify-spec";
 import { memoryWaitOf, waitLine } from "../src/memory-wait";
 import { exec } from "./support/command";
@@ -15,6 +16,10 @@ import { recordsAt, runFacts } from "./support/records";
 import { baseTreesDir } from "../src/base-tree";
 import { measurementTreesSweeper, sweep } from "../src/cleanup";
 import { RunRecords } from "../src/run-records";
+import { CheckProcesses, hostCheckProcesses, runningChecks } from "../src/check-processes";
+import type { HandedOver } from "../src/check-processes";
+import { writeConfigValue } from "../src/config";
+import { until } from "./support/host";
 
 let rig: Rig;
 let dir: string;
@@ -318,4 +323,114 @@ test("the gate relies on an agent's isolated pass on its unmoved start tree, and
       );
       expect(yield* fs.exists(checkout!)).toBe(false);
     }),
+  ));
+
+test("at the Check cap, a replayed gate claims the Check its host took over rather than waiting for a slot", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const release = `${rig.root}/release`;
+      const held = `${rig.root}/held`;
+      yield* fs
+        .writeFileString(held, `#!/bin/sh\nwhile [ ! -f ${release} ]; do sleep 0.05; done\n`)
+        .pipe(Effect.orDie);
+      yield* fs.chmod(held, 0o755).pipe(Effect.orDie);
+      yield* updateApproved(evidenceDir(dir, runId), () => [
+        { name: "unit", executable: held, argv: [], cwd: "." },
+      ]).pipe(Effect.provide(recordsAt(dir)));
+      yield* writeConfigValue(rig.userDir, "check_concurrency", 1).pipe(Effect.orDie);
+      const records = yield* Layer.build(recordsAt(dir));
+      const host = (handedOver?: HandedOver) =>
+        hostCheckProcesses({
+          dir,
+          installation: "test-install",
+          sweep: false,
+          supervisor: [process.execPath, new URL("../src/main.ts", import.meta.url).pathname],
+          ...(handedOver !== undefined && { handedOver }),
+        }).pipe(Effect.provideContext(records));
+      const first = yield* host();
+      const before = yield* Effect.forkChild(
+        gateOnRig(Effect.void).pipe(Effect.provideService(CheckProcesses, first)),
+      );
+      const [running] = yield* until(
+        () => runningChecks.pipe(Effect.provide(recordsAt(dir))),
+        (rows) => rows.length === 1,
+      );
+      const handed = { host: running!.host, checks: yield* first.handOver };
+      yield* Fiber.interrupt(before);
+      const second = yield* host(handed);
+      expect(yield* second.takenOver).toHaveLength(1);
+
+      const replay = yield* Effect.forkChild(
+        gateOnRig(Effect.void).pipe(Effect.provideService(CheckProcesses, second)),
+      );
+      yield* fs.writeFileString(release, "").pipe(Effect.orDie);
+      const got = yield* Fiber.join(replay).pipe(Effect.timeout("20 seconds"), Effect.orDie);
+      expect(got.ran.result).toBe("pass");
+      expect(yield* journal()).toHaveLength(1);
+      const log = yield* fs
+        .readFileString(`${dir}/agents/${runId}/agents.log`)
+        .pipe(Effect.orElseSucceed(() => ""));
+      expect(log).not.toContain("waiting for a Check slot");
+    }).pipe(Effect.scoped),
+  ));
+
+test("at the Check cap, a replay whose Check no longer matches the one handed over waits for a slot", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const release = `${rig.root}/release`;
+      const held = `${rig.root}/held`;
+      yield* fs
+        .writeFileString(held, `#!/bin/sh\nwhile [ ! -f ${release} ]; do sleep 0.05; done\n`)
+        .pipe(Effect.orDie);
+      yield* fs.chmod(held, 0o755).pipe(Effect.orDie);
+      yield* Effect.addFinalizer(() => fs.writeFileString(release, "").pipe(Effect.ignore));
+      yield* updateApproved(evidenceDir(dir, runId), () => [
+        { name: "unit", executable: held, argv: [], cwd: "." },
+      ]).pipe(Effect.provide(recordsAt(dir)));
+      yield* writeConfigValue(rig.userDir, "check_concurrency", 1).pipe(Effect.orDie);
+      const records = yield* Layer.build(recordsAt(dir));
+      const host = (handedOver?: HandedOver) =>
+        hostCheckProcesses({
+          dir,
+          installation: "test-install",
+          sweep: false,
+          supervisor: [process.execPath, new URL("../src/main.ts", import.meta.url).pathname],
+          ...(handedOver !== undefined && { handedOver }),
+        }).pipe(Effect.provideContext(records));
+      const first = yield* host();
+      const before = yield* Effect.forkChild(
+        gateOnRig(Effect.void).pipe(Effect.provideService(CheckProcesses, first)),
+      );
+      const [running] = yield* until(
+        () => runningChecks.pipe(Effect.provide(recordsAt(dir))),
+        (rows) => rows.length === 1,
+      );
+      const handed = { host: running!.host, checks: yield* first.handOver };
+      yield* Fiber.interrupt(before);
+      const second = yield* host(handed);
+      yield* updateApproved(evidenceDir(dir, runId), () => [
+        { name: "unit", executable: "/bin/true", argv: [], cwd: "." },
+      ]).pipe(Effect.provide(recordsAt(dir)));
+
+      const replay = yield* Effect.forkChild(
+        gateOnRig(Effect.void).pipe(Effect.provideService(CheckProcesses, second)),
+      );
+      yield* until(
+        () =>
+          fs
+            .readFileString(`${dir}/agents/${runId}/agents.log`)
+            .pipe(Effect.orElseSucceed(() => "")),
+        Str.includes("waiting for a Check slot"),
+      );
+      expect(yield* journal()).toHaveLength(0);
+      expect(yield* second.takenOver).toHaveLength(1);
+      expect(yield* verifyingOf(runId).pipe(Effect.provideContext(records))).toBeNull();
+
+      yield* fs.writeFileString(release, "").pipe(Effect.orDie);
+      const got = yield* Fiber.join(replay).pipe(Effect.timeout("30 seconds"), Effect.orDie);
+      expect(got.ran.result).toBe("pass");
+      expect(yield* journal()).toHaveLength(1);
+    }).pipe(Effect.scoped),
   ));
