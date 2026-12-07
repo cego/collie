@@ -4476,7 +4476,7 @@ export const hostLayer: (options: {
           return record;
         });
       const check = (asked: Parameters<Sdk.HostApi["verify"]>[0], recorded: CheckPass) => {
-        const slot: CheckSlot = { recorded: null };
+        const slot: CheckSlot = { recorded: null, admit: null };
         return under(
           Effect.gen(function* () {
             const scope = yield* Effect.scope;
@@ -4512,7 +4512,7 @@ export const hostLayer: (options: {
             }
             const env = yield* currentEnv.pipe(Effect.option);
             const { CheckProcesses } = yield* Effect.promise(() => import("./check-processes"));
-            // WARNING: a replay claims the Check handed over to it, which already holds a slot (D5).
+            // WARNING: a replay that claims the Check handed over to it needs no slot; `run` admits it only when it cannot (D5).
             const handedOver = Arr.some(
               yield* (yield* CheckProcesses).takenOver,
               (one) =>
@@ -4522,7 +4522,7 @@ export const hostLayer: (options: {
                 one.round === recorded.round,
             );
             if (Option.isSome(env)) {
-              const memory = yield* waitForMemory({
+              const admission = waitForMemory({
                 env: { ...env.value, userDir: options.userDir ?? env.value.userDir },
                 stateDir: dir,
                 runId: asked.runId,
@@ -4530,8 +4530,15 @@ export const hostLayer: (options: {
                 checkout: asked.cwd,
                 stopped: set(STOP, asked.runId),
                 untilStopped: untilSet(asked.runId, STOP).pipe(Effect.asVoid),
-                ...(!handedOver && { checkSlot: { scope, slot } }),
+                checkSlot: { scope, slot },
               });
+              if (handedOver) {
+                slot.admit = admission.pipe(
+                  Effect.map((memory) => memory !== "stopped"),
+                  Effect.provideContext(yield* Effect.context<Effect.Services<typeof admission>>()),
+                );
+              }
+              const memory = handedOver ? "free" : yield* admission;
               if (memory === "stopped") {
                 return yield* new WorkflowError({
                   reason: `${spec.name} did not run: the Run was stopped while it waited for memory`,

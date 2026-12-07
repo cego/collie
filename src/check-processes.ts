@@ -897,6 +897,10 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           return running;
         }
       }
+      const slot = yield* CurrentCheckSlot;
+      if (slot?.admit != null && !(yield* slot.admit)) {
+        return endedCheck;
+      }
       return yield* runAnew(check, command, say);
     });
 

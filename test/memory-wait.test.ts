@@ -246,7 +246,7 @@ const endedCheck = (id: string) =>
 const forSlot = (
   scope: Scope.Scope,
   asker: string | null = null,
-  slot: CheckSlot = { recorded: null },
+  slot: CheckSlot = { recorded: null, admit: null },
 ) =>
   waitForMemory({
     env: rig.pluginEnv(),
@@ -325,7 +325,7 @@ test("a Check kept across a handover and one just admitted fill the cap together
       Effect.gen(function* () {
         yield* writeConfigValue(rig.userDir, "check_concurrency", 2);
         yield* runningCheck("kept");
-        const admitted: CheckSlot = { recorded: null };
+        const admitted: CheckSlot = { recorded: null, admit: null };
         const scopes = [yield* Scope.make(), yield* Scope.make()];
         expect(yield* forSlot(scopes[0]!, null, admitted)).toBe("free");
         const fiber = yield* Effect.forkChild(forSlot(scopes[1]!));

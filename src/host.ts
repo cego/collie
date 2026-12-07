@@ -4252,7 +4252,7 @@ export const frontDoorHandlers = (
                     const untilStopped = untilControlSet(runId, STOP).pipe(
                       Effect.provideService(RunRecords, runRecords),
                     );
-                    const slot: CheckSlot = { recorded: null };
+                    const slot: CheckSlot = { recorded: null, admit: null };
                     const memory = yield* waitForMemory({
                       env,
                       stateDir: env.stateDir,

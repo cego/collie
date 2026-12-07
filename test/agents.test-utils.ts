@@ -11326,7 +11326,7 @@ export const register = (share: number) => {
                 runId,
                 what: 'collie verify "unit"',
                 asker,
-                checkSlot: { scope, slot: { recorded: null } },
+                checkSlot: { scope, slot: { recorded: null, admit: null } },
                 untilStopped: Effect.never,
               }).pipe(overHost(() => dir));
             const running = yield* Scope.make();
