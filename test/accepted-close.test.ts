@@ -78,6 +78,8 @@ const hosting = <A, E, F = never>(
 
 // WARNING: holds every pane kill until released, so an end cannot finish before the test lets it.
 class KillsHeld extends Herdr {
+  readonly asked = Deferred.makeUnsafe<void>();
+
   constructor(
     env: PluginEnv,
     readonly held: Deferred.Deferred<void>,
@@ -86,7 +88,10 @@ class KillsHeld extends Herdr {
   }
 
   override terminalKill(address: string) {
-    return Effect.andThen(Deferred.await(this.held), super.terminalKill(address));
+    return Deferred.succeed(this.asked, undefined).pipe(
+      Effect.andThen(Deferred.await(this.held)),
+      Effect.andThen(super.terminalKill(address)),
+    );
   }
 }
 
@@ -126,7 +131,7 @@ const agentOf = (runId: string, operation: string) =>
       Option.getOrThrow(Arr.findLast(launches, (one) => one.operation === operation)).agent,
   );
 
-type Next = "ask" | "park" | "hold";
+type Next = "ask" | "park" | "hold" | "again";
 
 const begun = (on: Host, request: string, build: boolean, next: Next, reviewers = 1) =>
   on.started(`${fixtures}/accepted-waits.workflow.ts`, request, {
@@ -213,6 +218,51 @@ test("a Run with several accepted agents reads as suspended before any of them h
         expect(names).toContain(builder);
       }),
     { herdr: new KillsHeld(rig.pluginEnv({ COLLIE_ROOT: ROOT }), kills) },
+  );
+});
+
+test("an end left over from a wait goes first, so the agent its Run launches once answered stays", () => {
+  const kills = Deferred.makeUnsafe<void>();
+  const herdr = new KillsHeld(rig.pluginEnv({ COLLIE_ROOT: ROOT }), kills);
+  const launchOf = (runId: string, operation: string) =>
+    Effect.map(readLaunches(runId), (launches) =>
+      Option.getOrThrow(Arr.findLast(launches, (one) => one.operation === operation)),
+    );
+  return hosting(
+    [BUILT, CLEAN, CLEAN],
+    (on) =>
+      Effect.gen(function* () {
+        const door = yield* on.door;
+        const { runId } = yield* begun(on, "again", true, "again");
+        yield* suspended(on, runId);
+        const first = yield* launchOf(runId, "review");
+        yield* Deferred.await(herdr.asked);
+        const sent = Effect.map(
+          Effect.suspend(() => rig.cmds()),
+          (cmds) => Arr.filter(cmds, (cmd) => cmd === "terminal.send").length,
+        );
+        const before = yield* sent;
+        yield* door.answer({ runId, decision: "next", value: "Carry on", request: "again-next" });
+        // WARNING: without its turn the Run gives the work to the agent the end is still closing.
+        yield* until(
+          () => Effect.all([logOf(runId), sent]),
+          ([log, now]) => Str.includes("still under way; waiting for it")(log) || now > before,
+        );
+        yield* Deferred.succeed(kills, undefined);
+        yield* until(
+          () => logOf(runId),
+          Str.includes(`${first.agent} ended: its part was accepted`),
+        );
+        yield* until(
+          () => on.status(runId),
+          (view) => view?.status.status === "complete",
+        );
+        const again = yield* launchOf(runId, "re-review");
+        expect(again.agent).toBe(first.agent);
+        expect(again.terminalId).not.toBe(first.terminalId);
+        expect(yield* alive).toContain(first.agent);
+      }),
+    { herdr },
   );
 });
 

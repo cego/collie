@@ -1,4 +1,4 @@
-// Reviewers' parts are accepted, then the Run waits, parks, or holds on without launching anyone.
+// Reviewers' parts are accepted, then the Run waits, parks, or holds on without launching anyone; again reviews once more after the answer.
 
 import { Host, Run, agentWork, ask, defineWorkflow } from "collie";
 import { Effect, Schema } from "effect";
@@ -16,7 +16,7 @@ export default defineWorkflow({
     work: Schema.String,
     build: Schema.Boolean,
     reviewers: Schema.Number,
-    next: Schema.Literals(["ask", "park", "hold"]),
+    next: Schema.Literals(["ask", "park", "hold", "again"]),
   }),
   hints: { work: "goal" },
   output: Schema.String,
@@ -51,6 +51,20 @@ export default defineWorkflow({
         yield* host.parked(id, "waiting on a pane");
         return yield* Workflow.suspend(yield* WorkflowEngine.WorkflowInstance);
       }
-      return yield* ask({ name: "next", prompt: "What next?", options: ["Finish", "Carry on"] });
+      const answer = yield* ask({
+        name: "next",
+        prompt: "What next?",
+        options: ["Finish", "Carry on"],
+      });
+      if (input.next === "again") {
+        yield* agentWork({
+          operation: "re-review",
+          agent: "review",
+          role: "reviewer",
+          instructions: "Review it again.",
+          output: Verdict,
+        });
+      }
+      return answer;
     }),
 });

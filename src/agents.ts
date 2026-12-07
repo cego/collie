@@ -2098,7 +2098,7 @@ export const agentsLayer: (
 
 type Under = <A, E>(effect: Effect.Effect<A, E, AgentServices>) => Effect.Effect<A, E>;
 
-const keyedGate = () => {
+const keyedGate = (waits: (key: string) => Effect.Effect<void> = () => Effect.void) => {
   const gates = new Map<string, { gate: Semaphore.Semaphore; users: number }>();
   return (key: string) =>
     <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -2112,7 +2112,11 @@ const keyedGate = () => {
           entry.users++;
           return entry;
         }),
-        (entry) => entry.gate.withPermits(1)(effect),
+        (entry) =>
+          Effect.andThen(
+            entry.users > 1 ? waits(key) : Effect.void,
+            entry.gate.withPermits(1)(effect),
+          ),
         (entry) =>
           Effect.sync(() => {
             if (--entry.users === 0) {
@@ -2133,8 +2137,6 @@ const makeAgents: (
   // WARNING: an admitted recovery finishes before its quota incident is published; after that none may restart the spent agent.
   const withRecoveryGate = keyedGate();
   const withQuestionPass = keyedGate();
-  // WARNING: one end at a time per Run, or a close left over from a wait ends what the Run launched since.
-  const withRunEnds = keyedGate();
   const usageWaitPath = (launched: Pick<AgentAsk, "runId" | "operation" | "sequence">) =>
     `${dirFor(launched.runId)}/${stemOf(launched)}.usage-wait`;
   const usageWaiting = (launched: Launched, incident: RanOut | null) =>
@@ -2251,6 +2253,10 @@ const makeAgents: (
       reason: `${what}. Nothing here says the agent did no work. Its work is in ${promptFile(ask)}; \`collie run resume ${ask.runId}\` takes up the agent or starts it, then hands that to it.`,
     });
   const log = (runId: string, line: string) => append(`${dirFor(runId)}/agents.log`, line);
+  // WARNING: one end at a time per Run, or a close left over from a wait ends what the Run launched since.
+  const withRunEnds = keyedGate((runId) =>
+    under(log(runId, "an end of this Run's agents is still under way; waiting for it")),
+  );
 
   const skills = (names: ReadonlyArray<string>) => installedSkills(host.env, names);
   const personaOf = (role: string) => personaText(host.env, role);
