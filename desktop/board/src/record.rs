@@ -134,6 +134,8 @@ pub struct Record {
     pub picked: Option<String>,
     /// The tab and control that opened Terminal, which Back returns to and focuses.
     pub launched: Option<(String, String)>,
+    /// The card's control that opened the record from the board, which Back to the board focuses.
+    pub from_board: Option<String>,
     /// The inspector part chosen on Flow.
     pub part: Option<flow::inspector::Part>,
     /// The span selected in a plan file, which the composer comments on.
@@ -193,6 +195,7 @@ impl Record {
             source: None,
             picked: None,
             launched: None,
+            from_board: None,
             part: None,
             anchor: None,
             comment: TextEdit::default(),
@@ -451,7 +454,11 @@ impl App {
             return;
         }
         let Some(left) = self.record.trail.pop() else {
+            let control = self.record.open.as_mut().and_then(|r| r.from_board.take());
             self.back();
+            if let Some(control) = control {
+                tx.focus_when_shown(control, true);
+            }
             return;
         };
         self.open_record_in(
@@ -474,6 +481,13 @@ impl App {
         self.open_card(key);
         self.record.open_on = None;
         self.show_active_step();
+    }
+
+    /// Back to the board focuses `control`, the card's control that opened the record shown.
+    pub fn opened_from_board(&mut self, control: String) {
+        if let Some(record) = &mut self.record.open {
+            record.from_board = Some(control);
+        }
     }
 
     /// Opens a card's record on its Terminal, or shows that tab if the record is open.
