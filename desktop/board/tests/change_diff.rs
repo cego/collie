@@ -1400,3 +1400,76 @@ fn a_release_that_fails_is_announced_once_and_focus_returns_to_the_change() {
     assert_eq!(announced(&runtime, "Collie on mk-pc is busy"), 1);
     assert_eq!(focused(&runtime).as_deref(), Some("diff-ship-release"));
 }
+
+#[test]
+fn a_source_runs_plan_draft_and_a_changes_draft_go_as_one_private_delivery_kept_until_applied() {
+    use collie_desktop_board::record::review::plan_anchor;
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![])));
+    settle(&mut runtime, &harness, 300.0);
+    runtime.update(|app, _| app.record.open.as_mut().unwrap().task = Some("t1".into()));
+    comment(&mut runtime, "This should be the 404 the ticket asks for.");
+
+    runtime.update(|app, _| app.open_in_task("r2".into(), "plan"));
+    runtime.update(|app, _| {
+        app.choose_plan_span(plan_anchor(
+            "issues/03-api.md",
+            "Return 404 for a missing post",
+            None,
+        ));
+        app.record.open.as_mut().unwrap().comment.text = "Is this still the contract?".into();
+        app.add_plan_comment();
+    });
+    runtime.update(|app, tx| app.go_back(tx));
+    harness
+        .fake
+        .push("runDetail", Ok(detail(HEAD, &["src/a.rs"])));
+    settle(&mut runtime, &harness, 400.0);
+    assert_eq!(runtime.state.record.open.as_ref().unwrap().run, "r1");
+    assert!(said(&runtime, "On issues/03-api.md, in the plan of Run r2"));
+    assert!(label_of(&runtime, "send-review").contains("Send 2 comments"));
+    assert_eq!(
+        label_of(&runtime, "review-goes"),
+        "They go privately, as one message, to the agent at work on Run r1."
+    );
+
+    press(&mut runtime, "send-review", 500.0);
+    let sent = harness.fake.asked_of("act")[0]["action"].clone();
+    assert_eq!(sent["_tag"], "Deliver");
+    assert_eq!(sent["runId"], "r1");
+    let text = sent["text"].as_str().unwrap();
+    assert!(
+        text.contains("`issues/03-api.md` in the plan of Run r2")
+            && text.contains(&format!("`src/a.rs:2` in {URL} at {HEAD}"))
+            && text.contains("Is this still the contract?")
+            && text.contains("This should be the 404 the ticket asks for.")
+            && !text.contains("Revise the plan"),
+        "{text}"
+    );
+    harness.fake.answer(
+        "act",
+        Err(collie_desktop_board::calls::CallError(
+            "The agent has ended; pick another.".into(),
+        )),
+    );
+    settle(&mut runtime, &harness, 600.0);
+    assert!(
+        label_of(&runtime, "send-review").contains("Send 2 comments"),
+        "a delivery that failed keeps both drafts"
+    );
+    press(&mut runtime, "notice-again", 700.0);
+    harness.fake.answer("act", Ok(json!("Delivered")));
+    settle(&mut runtime, &harness, 800.0);
+    assert!(runtime.find("send-review").is_none(), "applied, both go");
+    assert!(
+        runtime
+            .state
+            .record
+            .drafts
+            .values()
+            .all(|drafts| drafts.is_empty())
+    );
+}

@@ -35,10 +35,7 @@ pub enum After {
     #[default]
     Nothing,
     /// The review comment drafts it carried go, those edited since staying.
-    ClearDrafts {
-        run: (String, String),
-        sent: Vec<super::review::Draft>,
-    },
+    ClearDrafts { sent: Vec<super::review::Draft> },
     /// Another action, sent as a gesture of its own.
     Then(Box<(ActPayloadAction, After)>),
     /// The Task post composer empties, unless its words changed since.
@@ -128,9 +125,11 @@ impl App {
     fn after(&mut self, installation: String, after: After) {
         match after {
             After::Nothing => {}
-            After::ClearDrafts { run, sent } => {
-                let drafts = self.record.drafts.entry(run).or_default();
-                *drafts = super::review::clear_sent(drafts, &sent);
+            After::ClearDrafts { sent } => {
+                // The Task's other Runs keep some of what was sent.
+                for drafts in self.record.drafts.values_mut() {
+                    *drafts = super::review::clear_sent(drafts, &sent);
+                }
             }
             After::Posted(said) => {
                 if let Some(record) = &mut self.record.open
@@ -692,10 +691,7 @@ impl App {
             actions::deliver(&record.run, None, agent, to, &text),
             revision.as_ref(),
         );
-        let after = After::ClearDrafts {
-            run: record.key(),
-            sent: drafts,
-        };
+        let after = After::ClearDrafts { sent: drafts };
         self.act_in_record(record.installation.clone(), write, after);
     }
 
