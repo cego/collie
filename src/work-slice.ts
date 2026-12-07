@@ -1,9 +1,6 @@
 import * as Arr from "effect/Array";
-import * as Option from "effect/Option";
-import * as Str from "effect/String";
-import { Config, Context, Effect, FileSystem, Layer, Ref } from "effect";
+import { Config, Context, Effect, Layer } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
-import { PROC_ENV } from "./memory";
 import { shell, whatItSaid } from "./mr";
 
 export const HOST_SLICE = "collie.slice";
@@ -18,14 +15,12 @@ export type Placement =
 export interface WorkSliceApi {
   readonly placement: Effect.Effect<Placement>;
   readonly enter: (pid: number) => Effect.Effect<void>;
-  readonly hostOutside: (pid: number) => Effect.Effect<Option.Option<string>>;
   readonly work: (argv: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>;
 }
 
 const unplaced: (why: string) => WorkSliceApi = (why) => ({
   placement: Effect.succeed({ placed: false, why }),
   enter: () => Effect.void,
-  hostOutside: () => Effect.succeedNone,
   work: Effect.succeed,
 });
 
@@ -45,12 +40,10 @@ export const makeWorkSlice = Effect.fn("WorkSlice.make")(function* (
   platform: NodeJS.Platform = process.platform,
 ) {
   const services = yield* Effect.context<ChildProcessSpawner.ChildProcessSpawner>();
-  const fs = yield* FileSystem.FileSystem;
   const systemdRun = yield* Config.String(SYSTEMD_RUN_ENV).pipe(
     Config.withDefault("systemd-run"),
     Effect.orDie,
   );
-  const proc = yield* Config.String(PROC_ENV).pipe(Config.withDefault("/proc"), Effect.orDie);
   const run = (cmd: string, args: ReadonlyArray<string>) =>
     shell(cmd, [...args], "/").pipe(Effect.provideContext(services));
   const failed = (command: string, ran: { readonly code: number }, said: string) =>
@@ -91,18 +84,6 @@ export const makeWorkSlice = Effect.fn("WorkSlice.make")(function* (
   const weighed = yield* Effect.cached(
     Effect.filterOrElse(scopes, unplacedScopes, (found) => weigh(found.flags)),
   );
-  const hostOutside = (pid: number) => {
-    const path = `${proc}/${pid}/cgroup`;
-    return fs.readFileString(path).pipe(
-      Effect.map((cgroup) =>
-        Str.endsWith(`/${HOST_SLICE}/collie-host-${pid}.scope`)(Str.trim(cgroup))
-          ? Option.none()
-          : Option.some(`it runs in ${Str.trim(cgroup)}`),
-      ),
-      Effect.orElseSucceed(() => Option.some(`${path} could not be read`)),
-    );
-  };
-  const entered = yield* Ref.make(Option.none<{ readonly pid: number; readonly said: string }>());
   const enter = (pid: number) =>
     Effect.flatMap(scopes, (found) =>
       !found.placed
@@ -127,43 +108,21 @@ export const makeWorkSlice = Effect.fn("WorkSlice.make")(function* (
             HOST_SLICE,
             "0",
           ]).pipe(
-            Effect.tap((ran) =>
+            Effect.flatMap((ran) =>
               ran.code === 0
                 ? Effect.void
                 : Effect.logWarning(`the host stays outside ${HOST_SLICE}: ${whatItSaid(ran)}`),
             ),
-            Effect.flatMap((ran) =>
-              Ref.set(entered, Option.some({ pid, said: ran.code === 0 ? "" : whatItSaid(ran) })),
-            ),
           ),
     );
-  // WARNING: busctl may reach another bus than systemd-run, so only the host's cgroup shows it moved.
-  const current = Effect.flatMap(weighed, (found) =>
-    Effect.flatMap(Ref.get(entered), (host) =>
-      !found.placed || Option.isNone(host)
-        ? Effect.succeed(found)
-        : Effect.map(hostOutside(host.value.pid), (cgroup) => {
-            const now: Scopes = Option.isSome(cgroup)
-              ? {
-                  placed: false,
-                  why: `the host, pid ${host.value.pid}, is not in its own scope in ${HOST_SLICE}: ${cgroup.value}${
-                    host.value.said === "" ? "" : `: busctl said ${host.value.said}`
-                  }`,
-                }
-              : found;
-            return now;
-          }),
-    ),
-  );
   const returned: WorkSliceApi = {
-    placement: Effect.map(current, (found) => {
+    placement: Effect.map(weighed, (found) => {
       const placement: Placement = found.placed ? { placed: true } : found;
       return placement;
     }),
     enter,
-    hostOutside,
     work: (argv) =>
-      Effect.map(current, (found) => {
+      Effect.map(weighed, (found) => {
         const placedArgv: ReadonlyArray<string> = found.placed
           ? [
               systemdRun,

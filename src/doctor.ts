@@ -28,7 +28,7 @@ import { collieCache } from "./cleanup";
 import { anyRuns, cleanupListing, hostRegistered, machineList, machineShell } from "./lifecycle";
 import type { Door } from "./lifecycle";
 import { peersOf } from "./peers";
-import { herdOfHost, ownerOf } from "./host";
+import { herdOfHost } from "./host";
 import { HOST_SLICE, WORK_SLICE, WORK_WEIGHT, WorkSlice } from "./work-slice";
 import { tmpdir } from "node:os";
 import { machineMemory, memorySaid } from "./memory";
@@ -426,7 +426,7 @@ export const doctor = Effect.fn("Doctor.doctor")(function* (
     { name: "disk", ...(yield* diskSpace(env, run)) },
     { name: "memory", ...(yield* memoryCheck(env, run)) },
     { name: "checks", ...(yield* leftoverChecks(env)) },
-    { name: "work slice", ...(yield* workSlice(env)) },
+    { name: "work slice", ...(yield* workSlice) },
   );
 
   const herd = yield* herdOfHost(env.stateDir);
@@ -529,23 +529,17 @@ const memoryCheck = Effect.fn("Doctor.memoryCheck")(function* (
   return memoryOutcome(memory, short, closing);
 });
 
-const workSlice = Effect.fn("Doctor.workSlice")(function* (env: PluginEnv) {
-  const slice = yield* WorkSlice;
-  const where = yield* slice.placement;
-  const owner = yield* ownerOf(env.stateDir);
-  const outside =
-    where.placed && owner !== null ? yield* slice.hostOutside(owner.pid) : Option.none<string>();
-  return !where.placed
-    ? noted(`agents and Checks run at normal weight: ${where.why}`, "")
-    : Option.isSome(outside)
-      ? noted(
-          `agents and Checks run at normal weight: the host, pid ${owner?.pid}, is not in its own scope in ${HOST_SLICE}: ${outside.value}`,
-          "collie host restart",
-        )
-      : passed(
+const workSlice = Effect.map(
+  Effect.gen(function* () {
+    return yield* (yield* WorkSlice).placement;
+  }),
+  (where) =>
+    where.placed
+      ? passed(
           `agents and Checks run in ${WORK_SLICE} at CPUWeight=${WORK_WEIGHT}, below the host's scope in ${HOST_SLICE}`,
-        );
-});
+        )
+      : noted(`agents and Checks run at normal weight: ${where.why}`, ""),
+);
 
 const leftoverChecks = Effect.fn("Doctor.leftoverChecks")(function* (env: PluginEnv) {
   const listing = (yield* anyRuns(env)) ? yield* cleanupListing(env, "cli") : null;

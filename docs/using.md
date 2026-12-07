@@ -4519,12 +4519,11 @@ supervised one through its supervisor, runs in a scope of its own in the **Work 
 `collie-work.slice`, inside it. Collie sets the work slice's `CPUWeight=20` once per host,
 with `systemctl --user set-property --runtime`: when the Machine is saturated the host gets
 five times the CPU of all its work together, and the work still has every core the host
-leaves. The chats are yours and are not placed in it. Collie reads `systemd-run --version`
-and finds the user manager by running `systemd-run --user --scope true`, adding
-`--expand-environment=no` on systemd 254 and later, here and on every scope, so a `$` in a
-command reaches it as written; older systemd has no such flag and never expands. Where that
-probe fails, the weight cannot be set, the host's own cgroup cannot be read or is not its
-`collie-host-<pid>.scope` in `collie.slice`, or on macOS, the work is not placed and runs at normal weight. `collie doctor`'s
+leaves. The chats are yours and are not placed in it. Collie finds the user manager by
+running `systemd-run --user --scope true`. On systemd 254 and later, as `systemd-run --version`
+reports it or when it reports none, it passes `--expand-environment=no` to the probe and every scope so a `$` in a command reaches it as written; older
+systemd has no such flag and never expands. Where the probe fails, the weight cannot be
+set, or on macOS, the work is not placed and runs at normal weight. `collie doctor`'s
 `work slice` check names the slice and its weight, or says the work runs at normal weight
 and why. Collie sets no memory or IO
 limit: those are yours to set on `collie-work.slice`, as
