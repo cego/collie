@@ -7653,6 +7653,32 @@ const helleAnswers: (claim: "held" | "none", production: "deployed" | "read") =>
   );
 const withoutHelle = helleAnswers("held", "deployed");
 const holdingClaim = helleAnswers("held", "read");
+const helleSaying: (helle: () => HelleSays) => HostOverride = (helle) =>
+  Layer.effect(Host)(
+    Effect.gen(function* () {
+      const host = yield* Host;
+      return Host.of({
+        ...host,
+        claim: (options) =>
+          Effect.gen(function* () {
+            claimedFor.push(options.deploys ?? { applications: [], jobs: [] });
+            const says = helle();
+            if (says.adopts === true && !(yield* options.adopting)) {
+              return yield* new WorkflowError({
+                reason: "the Helle claim on project was already yours and was not taken over",
+              });
+            }
+            if ("slugs" in says.held && says.held.slugs.length > 0) {
+              claimed.push(`claim ${options.runId}`);
+            }
+            return says.held;
+          }),
+        release: (runId) => Effect.sync(() => (claimed.push(`release ${runId}`), [])),
+        defaultHead: () => Effect.succeed(pipe("0", Str.repeat(40))),
+        awaitProduction: () => Effect.succeed(true),
+      });
+    }),
+  );
 
 const renovatable = () =>
   Effect.gen(function* () {
@@ -7681,6 +7707,14 @@ const TRACKED = {
   created_issue: false,
 };
 const BUMPS = [{ iid: 12, title: "Update effect", bumps: "effect 3 -> 4", risk: "routine" }];
+const APP_BUMPS = {
+  verdict: "clean",
+  up_to_date: false,
+  is_package: false,
+  merge_requests: BUMPS,
+  applications: ["app"],
+  stage_jobs: { merge_request: ["deploy-stage-review"], tag: ["deploy-stage"] },
+};
 const MERGED = {
   verdict: "clean",
   findings: [],
@@ -7835,6 +7869,58 @@ scenario(
         expect(status.status === "failed" ? status.reason : "").toContain(
           "the claim was not taken over",
         );
+      }),
+    ),
+);
+
+scenario(
+  "renovate asks before any batch when an application's Helle claim cannot be resolved, and Finish merges nothing",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const bin = yield* renovatable();
+        claimed.length = 0;
+        const runId = "r-ren-unresolved";
+        yield* rig.queueOutputs([TRACKED, APP_BUMPS]);
+        const why = "no Helle project in group's group for the application app";
+        const status = yield* driven(
+          {
+            entry: shipped("renovate"),
+            runId,
+            input: {},
+            host: helleSaying(() => ({ held: { unresolved: why } })),
+          },
+          (run) =>
+            Effect.gen(function* () {
+              yield* until(
+                () => Effect.all([run.asked, prompts(), run.status]),
+                ([rows, launched, got]) =>
+                  launched.length > 2 ||
+                  got.status === "failed" ||
+                  got.status === "complete" ||
+                  Arr.some(rows, (row) => row.decision === "claim.unclaimed"),
+              );
+              expect(yield* prompts()).toHaveLength(2);
+              const unclaimed = yield* goAsked(run.asked, "claim.unclaimed");
+              expect(unclaimed.prompt).toContain(why);
+              expect(optionsOf([unclaimed], "claim.unclaimed")).toEqual([
+                "Try again",
+                "Renovate without a Helle claim",
+                "Finish",
+              ]);
+              expect(recommendedOf([unclaimed], "claim.unclaimed")).toEqual({
+                recommended: "Try again",
+                shortfall: null,
+              });
+              yield* run.answer("claim.unclaimed", "Finish");
+              return yield* ended(run.status);
+            }),
+        );
+        yield* bin.restore();
+        expect(status.status).toBe("failed");
+        expect(outcomeText(status)).toContain("nothing was batched, staged or merged");
+        expect(yield* prompts()).toHaveLength(2);
+        expect(claimed).toEqual([`release ${runId}`]);
       }),
     ),
 );
