@@ -966,12 +966,7 @@ test("a legacy-order continuation page bounds every words scan at its cursor's m
       });
       const endOfCursorMs = (epochMs(first.detectedAt) + 1) * SLOTS_PER_MS;
       expect(ceilings.length).toBeGreaterThanOrEqual(2);
-      expect(
-        Arr.filter(
-          ceilings,
-          (values) => values.length === 0 || !Arr.every(values, (value) => value <= endOfCursorMs),
-        ),
-      ).toEqual([]);
+      expect(ceilings).toEqual(Arr.map(ceilings, () => [endOfCursorMs]));
 
       for (const n of Arr.range(0, 39)) {
         yield* register(`newer-${n}`);
