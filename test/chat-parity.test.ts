@@ -795,6 +795,7 @@ test("the card, collie_run and collie_herd say the same of a Run waiting for mem
           stateDir,
           runId: run.id,
           what: "r-memory-build's launch",
+          reserve: "minimum",
           untilStopped: Effect.never,
         }),
       );

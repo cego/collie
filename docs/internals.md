@@ -376,8 +376,13 @@ ends it with nothing started.
 The chats' agents start elsewhere, and never wait.
 
 The same wait holds for disk: `waitForMemory` also reads `src/disk.ts`, the `df -Pk` reading
-and threshold `collie doctor`'s `disk` check uses (under a tenth or under 5 GiB free), for
-the state directory and the `checkout` its caller names. Memory short is said first; disk
+`collie doctor`'s `disk` check uses, for the state directory and the `checkout` its caller
+names, and holds while free bytes are under the `reserve` its caller must state: `minimum`
+(5 GiB) for a launch and a compaction, `disk-intensive` (10 GiB) for a Check pass,
+`collie verify` and a measurement. A filesystem's share of its size is never read. Doctor
+warns at the disk-intensive reserve, so it agrees with the wait on the filesystems both read;
+its other mounts (cache, worktrees, temporary directory) hold no start. Memory short is said
+first; disk
 short writes the same `memory-wait` control with a `Short of disk` sentence, so every door
 reads it the one way. A compaction waits too, through the `room` its `CompactionDeps` is
 given by a reused agent's boundary in `src/agents.ts`, before the attempt is recorded and

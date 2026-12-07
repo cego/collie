@@ -4514,6 +4514,7 @@ export const hostLayer: (options: {
                 runId: asked.runId,
                 what: `${recorded.pass}: ${spec.name}`,
                 checkout: asked.cwd,
+                reserve: "disk-intensive",
                 stopped: set(STOP, asked.runId),
                 untilStopped: untilSet(asked.runId, STOP).pipe(Effect.asVoid),
               });

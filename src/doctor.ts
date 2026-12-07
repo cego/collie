@@ -473,7 +473,7 @@ const diskSpace = Effect.fn("Doctor.diskSpace")(function* (
   if (mounts.length === 0) {
     return noted("could not read how much space is free", "df -h");
   }
-  const low = Arr.filter(mounts, lowOn);
+  const low = Arr.filter(mounts, lowOn("disk-intensive"));
   if (low.length === 0) {
     return passed(Arr.join(Arr.map(mounts, diskSaid), "; "));
   }
