@@ -611,6 +611,164 @@ fn a_change_the_forge_could_not_show_offers_no_release() {
     assert!(runtime.find("diff-ship-release").is_none());
 }
 
+fn note(author: &str, body: &str) -> Value {
+    json!({"id": format!("n-{author}"), "author": author, "at": "2026-12-01T10:00:00Z",
+        "body": body, "key": null})
+}
+
+fn threads(can_start: bool, threads: Vec<Value>) -> Value {
+    json!({"_tag": "ChangeThreads", "canStart": can_start, "threads": threads})
+}
+
+fn on_line(id: &str, revision: &str, side: &str, line: i64, end: i64, notes: Vec<Value>) -> Value {
+    json!({"id": id, "revision": revision, "path": "src/a.rs", "oldPath": "src/a.rs",
+        "side": side, "line": line, "end": end, "resolvable": true, "resolved": false,
+        "canReply": true, "canResolve": true, "notes": notes})
+}
+
+/// The change read at `HEAD`, its threads still to be answered.
+fn change_open(harness: &Harness<App>) -> Runtime<App> {
+    let mut runtime = on(harness, "mr", HEAD);
+    press(&mut runtime, "mr-diff", 200.0);
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(HEAD, vec![changed("src/a.rs", "new")], Value::Null)),
+    );
+    harness.fake.answer("offers", Ok(json!([])));
+    runtime
+}
+
+fn threads_placed(runtime: &Runtime<App>) -> Vec<(String, usize, LineRef)> {
+    let tab = runtime.state.diff.as_ref().unwrap();
+    tab.state
+        .annotations()
+        .iter()
+        .filter(|a| a.id.starts_with("thread:"))
+        .map(|a| (a.id.clone(), a.file, a.at))
+        .collect()
+}
+
+#[test]
+fn a_changes_threads_are_read_with_it_and_drawn_on_their_lines_or_said_where_they_are() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    assert_eq!(
+        harness.fake.asked_of("changeThreads"),
+        [json!({"installation": "inst-build", "runId": "r1", "mr": URL})]
+    );
+    let mut read_only = on_line(
+        "t1",
+        HEAD,
+        "old",
+        2,
+        2,
+        vec![note("ana", "Why drop old?"), note("mk", "It was dead.")],
+    );
+    read_only["canReply"] = json!(false);
+    read_only["canResolve"] = json!(false);
+    let mut earlier = on_line("t2", OLD, "new", 2, 3, vec![note("bo", "Typo here")]);
+    earlier["resolved"] = json!(true);
+    let general = json!({"id": "t3", "revision": null, "path": null, "oldPath": null,
+        "side": null, "line": null, "end": null, "resolvable": false, "resolved": false,
+        "canReply": true, "canResolve": false, "notes": [note("cy", "Looks good")]});
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(false, vec![read_only, earlier, general])),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    let at = {
+        let tab = runtime.state.diff.as_ref().unwrap();
+        tab.state.file_index("src/a.rs").unwrap()
+    };
+    assert_eq!(
+        threads_placed(&runtime),
+        [("thread:t1".to_string(), at, LineRef::new(Side::Old, 2))],
+        "only a thread on the head shown is placed on its lines"
+    );
+    let first = label_of(&runtime, "thread-t1");
+    assert!(
+        first.contains("ana") && first.contains("unresolved"),
+        "{first}"
+    );
+    assert!(said(&runtime, "Why drop old?") && said(&runtime, "It was dead."));
+    assert!(said(
+        &runtime,
+        "You can read this thread, not reply to it or resolve it."
+    ));
+    assert!(said(
+        &runtime,
+        "src/a.rs lines 2–3 at 0f0e0d0, not the head shown"
+    ));
+    assert!(label_of(&runtime, "thread-t2").contains("resolved"));
+    assert!(said(&runtime, "Typo here"));
+    assert!(said(&runtime, "On the change") && said(&runtime, "Looks good"));
+    assert!(said(
+        &runtime,
+        "You can read this change's threads, not start one."
+    ));
+}
+
+#[test]
+fn threads_that_could_not_be_read_are_said_unread_never_as_none() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(json!({"_tag": "Unavailable", "reason": "vm-mk is not connected"})),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    assert!(said(
+        &runtime,
+        "The change's threads could not be read: vm-mk is not connected"
+    ));
+    assert!(threads_placed(&runtime).is_empty());
+}
+
+#[test]
+fn an_answer_to_an_earlier_read_of_the_threads_is_not_shown() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    runtime.update(|app, _| app.show_diff_source(false));
+    runtime.update(|app, _| app.show_diff_source(true));
+    runtime.frame_at(300.0);
+    assert_eq!(harness.fake.asked_of("changeThreads").len(), 2);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "stale",
+                HEAD,
+                "new",
+                2,
+                2,
+                vec![note("ana", "stale")],
+            )],
+        )),
+    );
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(HEAD, vec![changed("src/a.rs", "new")], Value::Null)),
+    );
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "fresh",
+                HEAD,
+                "new",
+                2,
+                2,
+                vec![note("ana", "fresh")],
+            )],
+        )),
+    );
+    settle(&mut runtime, &harness, 400.0);
+    let ids: Vec<String> = threads_placed(&runtime).into_iter().map(|t| t.0).collect();
+    assert_eq!(ids, ["thread:fresh"]);
+}
+
 const OLD: &str = "0f0e0d0c0b0a09080706050403020100ffeeddcc";
 
 /// The record open on Review, its one finding recorded on the old side at `OLD`, its merge
