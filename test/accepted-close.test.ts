@@ -126,7 +126,7 @@ const agentOf = (runId: string, operation: string) =>
       Option.getOrThrow(Arr.findLast(launches, (one) => one.operation === operation)).agent,
   );
 
-type Next = "ask" | "park";
+type Next = "ask" | "park" | "hold";
 
 const begun = (on: Host, request: string, build: boolean, next: Next, reviewers = 1) =>
   on.started(`${fixtures}/accepted-waits.workflow.ts`, request, {
@@ -215,6 +215,29 @@ test("a Run with several accepted agents reads as suspended before any of them h
     { herdr: new KillsHeld(rig.pluginEnv({ COLLIE_ROOT: ROOT }), kills) },
   );
 });
+
+test("a host going down closes no accepted agent of its Run still at work", () =>
+  hosting(
+    [BUILT, CLEAN],
+    (on) =>
+      Effect.gen(function* () {
+        const { runId } = yield* begun(on, "down", true, "hold");
+        const reviewer = yield* agentOf(runId, "review");
+        yield* until(
+          () => RunRecords.use((records) => records.fact(runId, `accepted/${reviewer}`)),
+          (fact) => fact !== null,
+        );
+        return { runId, reviewer };
+      }),
+    {
+      after: ({ runId, reviewer }) =>
+        Effect.gen(function* () {
+          expect(yield* alive).toContain(reviewer);
+          expect(yield* logOf(runId)).not.toContain(`${reviewer} ended`);
+          expect(yield* killed).toBe(0);
+        }),
+    },
+  ));
 
 test("end-agent ends one agent of a waiting Run and clears its relaunch, refusing a stranger and one with a step going out", () =>
   hosting([BUILT, CLEAN], (on) =>

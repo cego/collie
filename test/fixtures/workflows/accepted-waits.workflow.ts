@@ -1,4 +1,4 @@
-// Reviewers' parts are accepted, then the Run waits on a person or parks.
+// Reviewers' parts are accepted, then the Run waits, parks, or holds on without launching anyone.
 
 import { Host, Run, agentWork, ask, defineWorkflow } from "collie";
 import { Effect, Schema } from "effect";
@@ -11,12 +11,12 @@ const Verdict = Schema.Struct({ verdict: Schema.String });
 export default defineWorkflow({
   id: "accepted-waits",
   title: "Build, review, then wait",
-  description: "Reviews, then waits on a person or parks.",
+  description: "Reviews, then waits on a person, parks, or holds on.",
   input: Schema.Struct({
     work: Schema.String,
     build: Schema.Boolean,
     reviewers: Schema.Number,
-    next: Schema.Literals(["ask", "park"]),
+    next: Schema.Literals(["ask", "park", "hold"]),
   }),
   hints: { work: "goal" },
   output: Schema.String,
@@ -42,6 +42,9 @@ export default defineWorkflow({
           }),
         { concurrency: "unbounded" },
       );
+      if (input.next === "hold") {
+        return yield* Effect.never;
+      }
       if (input.next === "park") {
         const host = yield* Host;
         const { id } = yield* Run;
