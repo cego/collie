@@ -4446,9 +4446,13 @@ share of the filesystem. An agent's launch, and a compaction Collie is about to 
 agent for, write little and keep 5 GiB; a Check pass, a `collie verify` command and a
 measurement run builds and suites and keep 10 GiB. So with 7 GiB free agents still launch
 while checks wait, and a full disk cannot eat the record that a compaction finished.
-`collie doctor` warns below 10 GiB, so on the state directory's and the checkout's
-filesystems its warning matches the first start that would wait; a warning on another
-filesystem it reads holds no start. A compaction waits for disk alone: it adds no memory. The wait reads again every 15 seconds and the card reads
+`collie doctor` warns below 10 GiB, so on a filesystem both read its warning matches the
+first start that would wait. Doctor reads the state directory, the cache, Collie's worktrees
+and the temporary directory; a start reads the state directory and its own checkout. So a
+warning on the cache or temporary directory alone holds no start, and a checkout outside
+Collie's worktrees, on a filesystem doctor does not read, can hold one while doctor passes.
+A compaction waits for disk alone: it adds no memory. The wait reads again every 15 seconds
+and the card reads
 `Short of disk on vm-mk, waiting for space: / has 2.0 GiB free (2%).`; the Run's log says
 `waited 15s for disk`. Free space with `collie cleanup --apply` or by removing what fills
 the disk, and the work starts at the next read.
