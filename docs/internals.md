@@ -2464,11 +2464,14 @@ JSON object:
 - `board_mismatches`: the live cards whose section, Unseen mark or merge request differ from
   the seeded world, on the board after seeding and at the workload's end.
 
-A workload step that failed or took more than 90 s is printed and exits 1.
+A workload step that failed or took more than 90 s is printed and exits 1, as is a sample that
+counted no Moved fact or timed no board build, Git sync round, fresh board or `verify` value:
+missing evidence is never a cost of zero.
 
 `gate.ts` takes one sample at 5 and one at 20 and fails when a per-fact count at 20 is above
 5's by more than 10 % plus a floor (1 file, 0.25 commands, 20 rows and 0.5 derivations per
-fact), or when either sample has a board mismatch. The timings are reported, not judged. A
+fact, compared unrounded), or when either sample counted no Moved fact or has a board mismatch.
+The timings are reported, not judged. A
 sample that cannot be taken exits 2, and its last line is `{ small, large, failures }`.
 `--report` prints the same judgement and exits 0 whatever it found: today's host fails the
 strict gate, so it is how the bench is read until the passes it measures have moved.

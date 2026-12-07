@@ -43,8 +43,7 @@ const cpuMs = (pid: number) => {
   return ((Number(fields[11]) + Number(fields[12])) * 1000) / ticksPerSecond;
 };
 const nearest = (samples: ReadonlyArray<number>, q: number) =>
-  [...samples].sort((a, b) => a - b)[Math.max(0, Math.ceil(q * samples.length) - 1)] ?? 0;
-const hundredths = (n: number) => Math.round(n * 100) / 100;
+  [...samples].sort((a, b) => a - b)[Math.max(0, Math.ceil(q * samples.length) - 1)] ?? Number.NaN;
 const hostPid = () => {
   const found = [
     ...readFileSync(`${world.state}/host.log`, "utf8").matchAll(/host started, pid (\d+)/g),
@@ -252,7 +251,9 @@ const sample = Effect.gen(function* () {
           ),
           Stream.runCollect,
         );
-      verifyFirst.push(first ?? 0);
+      if (first !== undefined) {
+        verifyFirst.push(first);
+      }
       const ended = events.find((event) => event._tag === "Result");
       return ended?.verification.result === "pass"
         ? yield* Effect.void
@@ -317,7 +318,18 @@ const sample = Effect.gen(function* () {
     0,
     (sum, kind) => sum + after.moved_facts[kind] - before.moved_facts[kind],
   );
-  const per = (n: number) => (facts === 0 ? 0 : hundredths(n / facts));
+  const per = (n: number) => n / facts;
+  for (const [series, timed] of [
+    ["moved fact", facts > 0 ? [facts] : []],
+    ["board build", builds],
+    ["Git sync round", syncs],
+    ["board's first frame", facesFirst],
+    ["verify's first value", verifyFirst],
+  ] as const) {
+    if (timed.length === 0) {
+      errors.push(`no ${series} was observed`);
+    }
+  }
   yield* say(
     `moved facts: ${stringifyJson({ before: before.moved_facts, after: after.moved_facts })}`,
   );

@@ -53,6 +53,27 @@ test("each gated count is judged on its own floor", () =>
     "derivations_per_fact grows with live Runs: 1.9 at 20 against 1.2 at 5, more than 1.82",
   ]));
 
+test("a cost just past its limit fails, however close", () =>
+  expect(
+    judged(at(5, { derivations_per_fact: 1.25 }), at(20, { derivations_per_fact: 1.876 })),
+  ).toEqual([
+    "derivations_per_fact grows with live Runs: 1.876 at 20 against 1.25 at 5, more than 1.875",
+  ]));
+
+test("a sample in which no moved fact was counted fails, whatever its costs", () =>
+  expect(
+    judged(
+      at(5),
+      at(20, {
+        moved_facts: 0,
+        files_read_per_fact: 0,
+        commands_per_fact: 0,
+        rows_per_fact: 0,
+        derivations_per_fact: 0,
+      }),
+    ),
+  ).toEqual(["no moved fact was counted at 20 live"]));
+
 test("a timing that grows is reported, not judged", () =>
   expect(
     judged(at(5), at(20, { host_cpu_ms_per_live_run: 9000, board_build_p90_ms: 9000 })),

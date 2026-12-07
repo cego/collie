@@ -35,17 +35,20 @@ export const FLOORS: Record<(typeof GATED)[number], number> = {
   rows_per_fact: 20,
   derivations_per_fact: 0.5,
 };
-const hundredths = (n: number) => Math.round(n * 100) / 100;
+const shown = (n: number) => Math.round(n * 1000) / 1000;
 
 export const judged = (small: Sample, large: Sample) => [
   ...Arr.flatMap(GATED, (metric) => {
-    const allowed = hundredths(small[metric] * (1 + MARGIN) + FLOORS[metric]);
+    const allowed = small[metric] * (1 + MARGIN) + FLOORS[metric];
     return large[metric] > allowed
       ? [
-          `${metric} grows with live Runs: ${large[metric]} at ${large.live} against ${small[metric]} at ${small.live}, more than ${allowed}`,
+          `${metric} grows with live Runs: ${shown(large[metric])} at ${large.live} against ${shown(small[metric])} at ${small.live}, more than ${shown(allowed)}`,
         ]
       : [];
   }),
+  ...Arr.flatMap([small, large], (one) =>
+    one.moved_facts > 0 ? [] : [`no moved fact was counted at ${one.live} live`],
+  ),
   ...Arr.flatMap([small, large], (one) =>
     one.board_mismatches === 0
       ? []
