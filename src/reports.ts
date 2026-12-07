@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Effect, FileSystem, Layer, Option, Queue, Scope, Stream } from "effect";
+import { Effect, Fiber, FileSystem, Layer, Option, Queue, Scope, Stream } from "effect";
 import type { PluginEnv } from "./env";
 import { Registry, owesReport } from "./engine";
 import type { CrashPoint, RunView } from "./engine";
@@ -30,6 +30,7 @@ export const reportsLayer = (opts: {
   live: (installation: string) => Effect.Effect<boolean>;
   moved: Stream.Stream<void>;
   coreMoved: Stream.Stream<void>;
+  closeAgain?: (failures: number) => Effect.Effect<void>;
 }) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -42,6 +43,13 @@ export const reportsLayer = (opts: {
       const write = store.reported;
       const failedClosures = new Set<string>();
       const closeFailures = new Map<string, number>();
+      const closeTimers = new Map<string, Fiber.Fiber<unknown>>();
+      const dropTimer = (run: string) =>
+        Effect.suspend(() => {
+          const timer = closeTimers.get(run);
+          closeTimers.delete(run);
+          return timer === undefined ? Effect.void : Fiber.interrupt(timer);
+        });
       const retried = yield* Queue.unbounded<void>();
       const scope = yield* Scope.Scope;
 
@@ -147,19 +155,21 @@ export const reportsLayer = (opts: {
           }
           if (view.closes === "reported" && !report.closed) {
             const closed = yield* close(view);
+            yield* dropTimer(view.runId);
             if (closed.done) {
               closeFailures.delete(view.runId);
             } else {
               failedClosures.add(view.runId);
               const failures = (closeFailures.get(view.runId) ?? 0) + 1;
               closeFailures.set(view.runId, failures);
-              yield* Effect.forkIn(
-                closeAgainAfter(failures).pipe(
+              const timer = yield* Effect.forkIn(
+                (opts.closeAgain ?? closeAgainAfter)(failures).pipe(
                   Effect.andThen(Effect.sync(() => failedClosures.delete(view.runId))),
                   Effect.andThen(Queue.offer(retried, undefined)),
                 ),
                 scope,
               );
+              closeTimers.set(view.runId, timer);
             }
             yield* write(view.runId, { ...report, closed: closed.done, closure: closed.note });
           }
