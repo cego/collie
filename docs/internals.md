@@ -1047,19 +1047,23 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   rather than posted is recorded with `repair` (`in-reply`, or `by-delivery` for a Codex
   call whose repair goes as a Delivery), so the call after it is posted whatever it holds.
 - **Questions reach the host** by a [Moved fact](../CONTEXT.md), and the host tends only
-  what it names (`questionsLayer` in `src/host.ts`): a delivery queued or a decision closed
-  names its Run, which covers every agent the Run launched; an agent's turn, start, end or
-  changed status, and a `wrote` notice from a harness hook, name the agent, which covers its
-  Runs' delivery queues. One tend reads those agents' `questions.jsonl` and external
+  what it names (`questionsLayer` in `src/host.ts`): a delivery queued, a decision closed
+  or a Collie Check on the Run's checkout ending names its Run, which covers every agent the
+  Run launched; an agent's turn, start, end or changed status, and a `wrote` notice from a
+  harness hook, name the agent, which covers its Runs' delivery queues. When core's event
+  stream is subscribed again, each agent whose status differs from before it dropped is
+  named too, though not counted as a Moved fact. The decisions and human deliveries a tend
+  reads are selected for the named Runs only, so another Run's history adds nothing to it. One tend reads those agents' `questions.jsonl` and external
   submits, opens their questions, sets aside one a message typed in the pane has
   overtaken, and sends those Runs' queued deliveries. A board change names nothing and tends
   nothing. The hook that records a question, and the one that records a prompt typed into
   the pane, send `wrote` naming the agent's control directory. A hook that cannot reach the
   host still writes its file and exits 0; the host's start pass tends every Run once, so a
   question asked while no host listened opens at the next start. A superseding steer's
-  grace ends on a timer of the layer's own, which names the Runs it graced. A step waiting
+  grace ends on a timer of the layer's own, which names every Run graced to that moment. A step waiting
   on its agent still looks at its questions on the harness clock, but `questions.jsonl` is
-  only appended to, so it is read again only once its size or mtime has changed.
+  only appended to, so it is read again only once its size or mtime has changed; a read
+  that fails is not kept, so the next look reads it again.
 - **Stop** at the Run's end is `terminal.kill`.
 - **Resume.** What each agent was started with, less its credentials and its Run's
   authority, is kept as the Run's relaunch control in `host.db`, one per agent, until it is

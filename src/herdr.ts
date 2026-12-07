@@ -289,7 +289,7 @@ export class Herdr {
     return returned;
   }
 
-  agentRoster(onAgentMoved?: (agent: string) => void) {
+  agentRoster(onAgentMoved?: (agent: string, resynced: boolean) => void) {
     const returned: Stream.Stream<
       ReadonlyArray<AgentInfo>,
       never,
@@ -312,7 +312,14 @@ export class Herdr {
             (now.has(at) || statuses?.has(at)) &&
             (note.params.type !== "status" || now.get(at) !== statuses?.get(at))
           ) {
-            onAgentMoved(named.get(at) ?? names.get(at) ?? at);
+            onAgentMoved(named.get(at) ?? names.get(at) ?? at, false);
+          }
+          if ((note === null || note.method === "missed") && statuses !== undefined) {
+            for (const pane of new Set([...now.keys(), ...statuses.keys()])) {
+              if (now.get(pane) !== statuses.get(pane)) {
+                onAgentMoved(named.get(pane) ?? names.get(pane) ?? pane, true);
+              }
+            }
           }
           statuses = now;
           names = named;

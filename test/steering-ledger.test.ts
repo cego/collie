@@ -222,7 +222,7 @@ test("a human's words herdr took are found once, at the first line saying so", (
       );
       yield* appendLine(delivery({ id: "d2", state: "submitted" }));
       yield* appendLine(delivery({ id: "d3", state: "failed", human }));
-      expect(Arr.map(yield* humanSubmits, (one) => [one.id, one.state])).toEqual([
+      expect(Arr.map(yield* humanSubmits(), (one) => [one.id, one.state])).toEqual([
         ["d1", "submitted"],
       ]);
     }).pipe(Effect.provide(recordsAt(stateDir))),

@@ -736,13 +736,16 @@ export const questionsSince = Effect.fn("Compactors.questionsSince")(function* (
   }
   const stamp = `${info.value.size}:${Option.getOrUndefined(info.value.mtime)?.getTime()}`;
   const kept = questionsRead.get(file);
-  const calls =
-    kept?.stamp === stamp
-      ? kept.calls
-      : Arr.flatMap(
-          Str.split(yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => "")), "\n"),
-          (line) => Option.toArray(decodeAskedCall(line)),
-        );
+  if (kept?.stamp === stamp) {
+    return Arr.filter(kept.calls, (call) => call.at >= since);
+  }
+  const text = yield* fs.readFileString(file).pipe(Effect.option);
+  if (Option.isNone(text)) {
+    return [];
+  }
+  const calls = Arr.flatMap(Str.split(text.value, "\n"), (line) =>
+    Option.toArray(decodeAskedCall(line)),
+  );
   questionsRead.set(file, { stamp, calls });
   return Arr.filter(calls, (call) => call.at >= since);
 });

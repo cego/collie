@@ -69,7 +69,7 @@ import {
   summaryOf,
 } from "./run-list";
 import { hostDatabase } from "./records";
-import { MovedFacts, StoreWrites, movedFactsLayer, named } from "./store-writes";
+import { MovedFacts, StoreWrites, movedFactsLayer, named, tellAtGrace } from "./store-writes";
 import type { Moved } from "./store-writes";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
@@ -2203,8 +2203,10 @@ export const sharedBoardLayer = (dir: string) =>
       const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
       const { listing, rosterTold, due, ...board } = yield* hostBoard(dir);
       const roster = yield* board.herdr
-        .agentRoster((agent) => {
-          factMoved("agent");
+        .agentRoster((agent, resynced) => {
+          if (!resynced) {
+            factMoved("agent");
+          }
           facts?.tell({ runs: [], agents: [agent] });
         })
         .pipe(
@@ -2501,23 +2503,9 @@ export const questionsLayer = Layer.effectDiscard(
     const facts = yield* MovedFacts;
     const registry = yield* Registry;
     const hosted = yield* Effect.context<HostServices>();
-    const timers = new Set<number>();
+    const atGrace = tellAtGrace(facts);
     const tend = (moved: Tending) =>
-      Effect.flatMap(registry.tendQuestions(moved).pipe(Effect.provideContext(hosted)), (graced) =>
-        Number.isFinite(graced.at) && !timers.has(graced.at)
-          ? Effect.sync(() => timers.add(graced.at)).pipe(
-              Effect.andThen(Clock.currentTimeMillis),
-              Effect.flatMap((now) => Effect.sleep(Math.max(0, graced.at - now))),
-              Effect.andThen(
-                Effect.sync(() => {
-                  timers.delete(graced.at);
-                  facts.tell({ runs: graced.runs, agents: [] });
-                }),
-              ),
-              Effect.forkScoped,
-            )
-          : Effect.void,
-      );
+      Effect.flatMap(registry.tendQuestions(moved).pipe(Effect.provideContext(hosted)), atGrace);
     yield* Effect.forkScoped(
       Effect.andThen(tend("every"), Effect.forever(Effect.flatMap(facts.taken, tend))),
     );

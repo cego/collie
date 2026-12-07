@@ -284,7 +284,7 @@ import { SELF, argumentsWithout, inputsFor, offersFrom } from "./offers";
 import type { Declared, Offer } from "./offers";
 import { isOutcome, REQUESTABLE } from "./outcome";
 import { Foreground } from "./foreground";
-import { StoreWrites } from "./store-writes";
+import { MovedFacts, StoreWrites } from "./store-writes";
 import type { Named } from "./store-writes";
 import {
   Store,
@@ -4234,6 +4234,7 @@ export const hostLayer: (options: {
       const services = yield* Effect.context<Collecting>();
       const bun = yield* Effect.context<PlatformServices | Records>();
       const runRecords = yield* RunRecords;
+      const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
       const mergeRequestOf = (runId: string) =>
         recordedMergeRequest(runId).pipe(Effect.provideService(RunRecords, runRecords));
       const under = <A, E>(effect: Effect.Effect<A, E, Collecting>) =>
@@ -4605,7 +4606,14 @@ export const hostLayer: (options: {
                 : verified(null)
               ).pipe(Effect.asSome),
               untilStopped(asked.runId).pipe(Effect.as(Option.none<Verification>())),
-            ).pipe(Effect.ensuring(marker.set(null)));
+            ).pipe(
+              Effect.ensuring(
+                Effect.andThen(
+                  marker.set(null),
+                  Effect.sync(() => facts?.tell({ runs: [asked.runId], agents: [] })),
+                ),
+              ),
+            );
             if (Option.isSome(ran)) {
               return ran.value;
             }
@@ -10530,14 +10538,13 @@ const makeRegistry: (
 
   // WARNING: a message typed into a Claude pane is recorded external by its hook, and may already be delivered.
   const missedMessages = Effect.fn("Engine.missedMessages")(function* (scope?: TendScope) {
-    const runs = Arr.filter(
-      Arr.dedupe(Arr.map(yield* store.supersedable, (row) => row.run)),
-      (run) => scope === undefined || scope.runs.has(run),
+    const runs = Arr.dedupe(
+      Arr.map(yield* store.supersedable(scope && [...scope.runs]), (row) => row.run),
     );
     if (runs.length === 0) {
       return;
     }
-    const delivered = yield* humanSubmits;
+    const delivered = yield* humanSubmits(runs);
     const askedOf = yield* store.askedOf(runs);
     const launchesOfRuns = yield* launchesOf(runs);
     for (const runId of runs) {
@@ -10580,15 +10587,14 @@ const makeRegistry: (
   });
   const graceMs = options?.supersedeGraceMs ?? SUPERSEDE_GRACE_MS;
 
-  const scopeOf = Effect.fn("Engine.scopeOf")(function* (
-    moved: Named,
-    live: ReadonlyArray<string>,
-  ) {
+  const scopeOf = Effect.fn("Engine.scopeOf")(function* (moved: Named) {
     const ofAgents = yield* launchesOfAgents(moved.agents);
     const ofRuns = yield* launchesOf(moved.runs);
-    const runs = new Set([...moved.runs, ...Arr.map(ofAgents, (one) => one.runId)]);
+    const live = yield* store.liveOf(
+      Arr.dedupe([...moved.runs, ...Arr.map(ofAgents, (one) => one.runId)]),
+    );
     const returned: TendScope = {
-      runs: new Set(Arr.filter(live, (run) => runs.has(run))),
+      runs: new Set(Arr.map(live, (row) => row.run)),
       agents: new Set([
         ...moved.agents,
         ...Arr.flatMap([...ofRuns.values()], (launches) => Arr.map(launches, (one) => one.agent)),
@@ -10621,10 +10627,7 @@ const makeRegistry: (
     let graceEnds = Infinity;
     const graced = new Set<string>();
     const agents = yield* Agents;
-    const setAside = Arr.filter(
-      yield* store.setAside,
-      (row) => scope === undefined || scope.runs.has(row.run),
-    );
+    const setAside = yield* store.setAside(scope && [...scope.runs]);
     const setAsideRuns = Arr.dedupe(Arr.map(setAside, (row) => row.run));
     const askedOf = yield* store.askedOf(setAsideRuns);
     const launchesOfRuns = yield* launchesOf(setAsideRuns);
@@ -12200,10 +12203,9 @@ const makeRegistry: (
       Effect.gen(function* () {
         const host = yield* Host;
         const services = yield* Effect.context<HostServices>();
-        const live = Arr.map(yield* store.runs, (row) => row.run);
-        const scope = moved === "every" ? undefined : yield* scopeOf(moved, live);
+        const scope = moved === "every" ? undefined : yield* scopeOf(moved);
         yield* (yield* Agents).tendQuestions(
-          scope === undefined ? live : [...scope.runs],
+          scope === undefined ? Arr.map(yield* store.runs, (row) => row.run) : [...scope.runs],
           (runId) => ({
             ask: (question, asker) => host.asking(runId, question, asker),
             asked: host.asked(runId),
