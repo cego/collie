@@ -10,11 +10,22 @@ const LOOPS = new Set([
   "WhileStatement",
   "DoWhileStatement",
 ]);
+const OPEN_LOOPS = new Set(["ForStatement", "WhileStatement", "DoWhileStatement"]);
 const EFFECT_LOOPS = new Set([
   "Effect.forever",
   "Effect.repeat",
   "Effect.loop",
   "Effect.whileLoop",
+]);
+const DRIVERS = new Set(["Effect.repeat", "Effect.retry", "Stream.repeat", "Stream.retry"]);
+const DELAYS = new Set([
+  "Schedule.spaced",
+  "Schedule.fixed",
+  "Schedule.exponential",
+  "Schedule.fibonacci",
+  "Schedule.windowed",
+  "Schedule.addDelay",
+  "Schedule.modifyDelay",
 ]);
 const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
 
@@ -34,16 +45,45 @@ function hasSchedule(argument: ESTree.Node): boolean {
   );
 }
 
-function inRepeat(node: ESTree.Node): boolean {
+function inDriver(node: ESTree.Node): boolean {
   for (let at = node.parent; at != null && !FUNCTIONS.has(at.type); at = at.parent) {
-    if (at.type === "CallExpression" && memberName(at.callee) === "Effect.repeat") return true;
+    if (at.type === "CallExpression" && DRIVERS.has(memberName(at.callee) ?? "")) return true;
   }
   return false;
 }
 
-function inLoop(node: ESTree.Node): boolean {
+function delayed(node: ESTree.Node): boolean {
+  if (node.type === "CallExpression") {
+    if (DELAYS.has(memberName(node.callee) ?? "")) return true;
+    return [node.callee, ...node.arguments].some(delayed);
+  }
+  if (node.type === "MemberExpression") return delayed(node.object);
+  if (node.type === "ObjectExpression") {
+    return node.properties.some(
+      (property) => property.type === "Property" && delayed(property.value),
+    );
+  }
+  return false;
+}
+
+function fixedDuration(node: ESTree.Node): boolean {
+  if (node.type === "Literal") return true;
+  return (
+    node.type === "CallExpression" &&
+    memberName(node.callee)?.startsWith("Duration.") === true &&
+    node.arguments.every((argument) => argument.type === "Literal")
+  );
+}
+
+function loopArgument(fn: ESTree.Node): boolean {
+  const object = fn.parent?.type === "Property" ? fn.parent.parent : null;
+  const call = object?.type === "ObjectExpression" ? object.parent : null;
+  return call?.type === "CallExpression" && EFFECT_LOOPS.has(memberName(call.callee) ?? "");
+}
+
+function inLoop(node: ESTree.Node, loops: ReadonlySet<string> = LOOPS): boolean {
   for (let at = node.parent; at != null; at = at.parent) {
-    if (LOOPS.has(at.type)) return true;
+    if (loops.has(at.type)) return true;
     if (at.type === "CallExpression") {
       if (EFFECT_LOOPS.has(memberName(at.callee) ?? "")) return true;
       if (
@@ -57,18 +97,19 @@ function inLoop(node: ESTree.Node): boolean {
       )
         return true;
     }
-    if (FUNCTIONS.has(at.type) && !(at.type === "FunctionExpression" && at.generator)) return false;
+    if (FUNCTIONS.has(at.type) && !(at.type === "FunctionExpression" && at.generator)) {
+      return loopArgument(at);
+    }
   }
   return false;
 }
 
-/** A clock in the host wakes an idle host; only a syncer of an outside world that cannot tell the host keeps one. */
 export const noHostClockRule = defineRule({
   meta: {
     type: "problem",
     docs: {
       description:
-        "Disallow clocks (Schedule.spaced, Schedule.fixed, Stream.tick, setInterval, Effect.repeat with a schedule, a sleep in a loop) in host code outside its syncer modules.",
+        "Disallow clocks (Schedule.spaced, Schedule.fixed, Stream.tick, setInterval, Effect.repeat with a schedule, a retry or repeat on a delayed Schedule, a sleep or timeout in a loop) in host code outside its syncer modules.",
     },
     messages: {
       clock:
@@ -86,15 +127,26 @@ export const noHostClockRule = defineRule({
         }
         const name = memberName(node.callee);
         if (name === null) return;
-        if (CLOCKS.has(name) && !inRepeat(node)) {
+        const given = node.arguments.at(-1);
+        if (CLOCKS.has(name) && !inDriver(node)) {
           report(node, name);
         } else if (name === "Effect.repeat") {
-          const given = node.arguments.at(-1);
           if (given !== undefined && given.type !== "SpreadElement" && hasSchedule(given)) {
             report(node, "Effect.repeat with a schedule");
           }
+        } else if (DRIVERS.has(name)) {
+          if (given !== undefined && delayed(given)) {
+            report(node, `${name} with a delayed Schedule`);
+          }
         } else if (name === "Effect.sleep" && inLoop(node)) {
           report(node, "A sleep in a loop");
+        } else if (
+          name === "Effect.timeoutOption" &&
+          given !== undefined &&
+          fixedDuration(given) &&
+          inLoop(node, OPEN_LOOPS)
+        ) {
+          report(node, "A timeout in a loop");
         }
       },
     };

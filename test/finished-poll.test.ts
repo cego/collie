@@ -435,7 +435,7 @@ test("the reports sweep builds a view only for the Run an agent started, and nev
     ),
   ));
 
-test("a report closure waits for core to move after a failed attempt", () =>
+test("a report closure that failed on a transient error is retried in time, with no roster change", () =>
   runEffect(
     hosted(
       Effect.gen(function* () {
@@ -458,8 +458,6 @@ test("a report closure waits for core to move after a failed attempt", () =>
         core.refuse("terminal.list", "unavailable", "core cannot list agents yet");
         const store = yield* Store;
         const registry = yield* Registry;
-        const moving = yield* Queue.unbounded<void>();
-        const writes = yield* Queue.unbounded<void>();
         yield* write(socketOf(dir()), "");
         yield* Layer.build(
           reportsLayer({
@@ -468,8 +466,8 @@ test("a report closure waits for core to move after a failed attempt", () =>
             stamp: "test",
             linked: yield* Queue.unbounded<Peer>(),
             live: () => Effect.succeed(false),
-            moved: Stream.merge(store.watching(Effect.void), Stream.fromQueue(writes)),
-            coreMoved: Stream.fromQueue(moving),
+            moved: store.watching(Effect.void),
+            coreMoved: Stream.never,
           }),
         );
         const failed = yield* until(
@@ -477,20 +475,12 @@ test("a report closure waits for core to move after a failed attempt", () =>
           (view) => pipe_(view?.report?.closure ?? "", Str.includes("core cannot say")),
         );
         expect(failed?.report?.closed).toBe(false);
-        const other = yield* started(yield* loaded("reported"), "another", {});
-        yield* settled(other.runId, "complete");
-        yield* Queue.offer(writes, undefined);
-        yield* until(
-          () => registry.view(other.runId),
-          (view) => view?.report?.closed === true,
-        );
-        expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.list")).toHaveLength(1);
         core.restore("terminal.list");
-        yield* Queue.offer(moving, undefined);
-        yield* until(
+        const closed = yield* until(
           () => registry.view(runId),
           (view) => view?.report?.closed === true,
         );
+        expect(closed?.report?.closure).toBe("The Run's agents are closed.");
       }),
     ),
   ));

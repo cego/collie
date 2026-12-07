@@ -11,13 +11,13 @@ import {
   Option,
   Order,
   Queue,
-  Schedule,
   Stream,
 } from "effect";
 import type { PluginEnv } from "./env";
 import { reason } from "./naming";
 import type { HerdrMachine } from "./peers-model";
 import { viaTarget } from "./ssh-argv";
+import { resubscribingToCore } from "./syncers/core";
 import { applyNote, connect as connectCore, coreSocket, snapshotOf } from "./hc";
 import type { HcError, HcMachine, HcMethod, HcNote, HcSnapshot, HcTerminal } from "./hc";
 
@@ -179,9 +179,6 @@ const statesOf = (agents: ReadonlyArray<AgentInfo>) =>
     "\n",
   );
 
-const resubscribeAfter = (failures: number) =>
-  failures === 0 ? 0 : Math.min(100 * 2 ** (failures - 1), 30_000);
-
 const watching = new Map<string, Deferred.Deferred<{ current: HcSnapshot }, HerdrError>>();
 
 const watched = (socket: string) =>
@@ -270,16 +267,14 @@ export class Herdr {
         );
       }),
     );
-    return subscribed.pipe(
-      Stream.catch(() => {
-        failures += 1;
-        return Stream.empty;
-      }),
-      Stream.repeat(
-        Schedule.forever.pipe(
-          Schedule.modifyDelay(() => Effect.sync(() => resubscribeAfter(failures))),
-        ),
+    return resubscribingToCore(
+      subscribed.pipe(
+        Stream.catch(() => {
+          failures += 1;
+          return Stream.empty;
+        }),
       ),
+      () => failures,
     );
   }
 

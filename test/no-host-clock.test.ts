@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Path } from "effect";
+import { Effect, FileSystem, Order, Path } from "effect";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
@@ -75,6 +75,52 @@ setInterval(() => {}, 1000);
 test("a command, which runs in the caller and not the host, may keep a clock", () =>
   runEffect(
     Effect.map(lint({ "src/commands/run.ts": spaced }), (found) => expect(found).toEqual([])),
+  ));
+
+const timedRetries = {
+  "while.ts": `import { Effect } from "effect";
+export const loop = Effect.whileLoop({ while: () => true, body: () => Effect.sleep("1 second"), step: () => {} });
+`,
+  "retry.ts": `import { Effect, Schedule } from "effect";
+export const again = Effect.fail("no").pipe(Effect.retry(Schedule.exponential("1 second")));
+`,
+  "stream.ts": `import { Duration, Effect, Schedule, Stream } from "effect";
+export const tells = Stream.succeed(1).pipe(
+  Stream.repeat(Schedule.forever.pipe(Schedule.modifyDelay(() => Effect.succeed(Duration.seconds(1))))),
+);
+`,
+  "timeout.ts": `import { Effect, Queue } from "effect";
+export const waits = (queue: Queue.Queue<number>) =>
+  Effect.gen(function* () {
+    yield* Queue.take(queue).pipe(Effect.timeoutOption("5 seconds"));
+  }).pipe(Effect.forever);
+`,
+};
+
+test("a sleeping whileLoop, a delayed retry or repeat and a timeout in a loop fail lint in a host module, not in a syncer", () =>
+  runEffect(
+    Effect.map(
+      lint(
+        Rec.fromEntries(
+          Arr.flatMap(Rec.toEntries(timedRetries), ([name, text]) => [
+            [`src/${name}`, text],
+            [`src/syncers/${name}`, text],
+          ]),
+        ),
+      ),
+      (found) =>
+        expect(
+          Arr.sort(
+            Arr.map(found, (one) => `${one.file}: ${one.what}`),
+            Order.String,
+          ),
+        ).toEqual([
+          "src/retry.ts: Effect.retry with a delayed Schedule",
+          "src/stream.ts: Stream.repeat with a delayed Schedule",
+          "src/timeout.ts: A timeout in a loop",
+          "src/while.ts: A sleep in a loop",
+        ]),
+    ),
   ));
 
 test("Effect loops cannot repeat a sleep in a host module", () =>
