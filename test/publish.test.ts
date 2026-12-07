@@ -158,3 +158,94 @@ test.each(["github", "gitlab"] as const)(
       ["plain.workflow.ts"],
     ),
 );
+
+test.each(["github", "gitlab"] as const)(
+  "%s publishing with --replace-description replaces the open request's description",
+  (forge) =>
+    proves(
+      "collie-replace-",
+      (world) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const git = (args: Array<string>) => exec(["git", ...args], { cwd: world.project });
+          for (const args of [
+            ["init", "-b", "main"],
+            ["config", "user.name", "Tester"],
+            ["config", "user.email", "test@example.com"],
+            ["commit", "--allow-empty", "-m", "Initial"],
+            ["update-ref", "refs/remotes/origin/main", "HEAD"],
+            ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+            ["checkout", "-b", "fix/cache"],
+            ["remote", "add", "origin", `https://${PROJECT[forge]}.git`],
+            ["commit", "--allow-empty", "-m", "Keep cached results"],
+          ]) {
+            expect((yield* git(args)).exitCode).toBe(0);
+          }
+          const bin = yield* Effect.acquireRelease(FakeBin.make(`${world.home}/bin`), (bin) =>
+            bin.restore(),
+          );
+          const real = Bun.which("git")!;
+          yield* bin.add(
+            "git",
+            `if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'; exit 0; fi\nexec '${real}' "$@"`,
+          );
+          const fake = yield* forgeOnPath(bin, forge, {
+            installed: true,
+            loggedIn: [FORGE_HOST[forge], "gitlab.cego.dk"],
+            login: "mk",
+            mrs: [],
+          });
+          const api = yield* serveForges(fake);
+          const started = yield* collie(world, ["run", "start", "plain", "--input", "note=cache"], {
+            COLLIE_FORGE_API: api,
+            PATH: Bun.env.PATH!,
+          });
+          const { runId } = yield* Schema.decodeUnknownEffect(Started)(started.envelope.data);
+          const file = `${world.home}/description.md`;
+          const replace = (request: string, ...more: Array<string>) =>
+            collie(world, [
+              "run",
+              "publish",
+              runId,
+              "--title",
+              "Keep cached results",
+              "--file",
+              file,
+              "--replace-description",
+              ...more,
+              "--request-id",
+              request,
+            ]);
+          const descriptions = Effect.map(fake.model(), (model) =>
+            Arr.map(model.mrs, (mr) => mr.body),
+          );
+          yield* fs.writeFileString(file, "Retain results across reconnects.");
+          expect((yield* replace("opened")).envelope.ok).toBe(true);
+          expect(yield* descriptions).toEqual([
+            `Retain results across reconnects.\n\n<!-- collie:${runId} -->`,
+          ]);
+          const pushes = yield* fs.readFileString(`${world.home}/pushes`);
+          const pushOnly = yield* replace("push-only", "--push-only");
+          expect(pushOnly.envelope.error?.message).toContain(
+            "--replace-description cannot be used with --push-only",
+          );
+          expect(yield* fs.readFileString(`${world.home}/pushes`)).toBe(pushes);
+          yield* fs.writeFileString(file, "Also retain results for this Run.");
+          const refused = yield* replace("leak");
+          expect(refused.envelope.error?.message).toContain("description: ");
+          expect(refused.envelope.error?.message).toContain("this Run");
+          expect(yield* descriptions).toEqual([
+            `Retain results across reconnects.\n\n<!-- collie:${runId} -->`,
+          ]);
+          yield* fs.writeFileString(file, "Also retain results after a timeout.");
+          expect((yield* replace("replaced")).envelope).toMatchObject({ ok: true });
+          const model = yield* fake.model();
+          expect(Arr.map(model.mrs, (mr) => mr.body)).toEqual([
+            `Also retain results after a timeout.\n\n<!-- collie:${runId} -->`,
+          ]);
+          expect(Arr.flatten(Rec.values(model.notes ?? {}))).toEqual([]);
+          expect(Arr.flatten(Rec.values(model.replies ?? {}))).toEqual([]);
+        }),
+      ["plain.workflow.ts"],
+    ),
+);

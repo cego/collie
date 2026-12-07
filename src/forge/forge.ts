@@ -346,6 +346,12 @@ export interface Forge {
     cwd: string,
     run: Runner<R>,
   ) => Effect.Effect<Posted, never, R | ForgeHttp>;
+  readonly replaceDescription: <R>(
+    ref: MrRef,
+    body: string,
+    cwd: string,
+    run: Runner<R>,
+  ) => Effect.Effect<Posted, never, R | ForgeHttp>;
   // WARNING: a retry reconciles an uncertain write with the forge before approving again.
   readonly approve: <R>(
     ref: MrRef,

@@ -2077,6 +2077,26 @@ export const gitlab: Forge = {
         cwd,
       );
     }),
+  replaceDescription: (ref, description, cwd) =>
+    Effect.gen(function* () {
+      const reached = projectRest(ref, cwd);
+      if (!reached.ok) {
+        return { ok: false, message: reached.reason };
+      }
+      const replaced = yield* request(
+        reached.login,
+        cwd,
+        "PUT",
+        `${reached.project}/merge_requests/${ref.iid}`,
+        { description },
+      );
+      return replaced.ok
+        ? { ok: true, message: `replaced the description of ${whereOf(ref)}` }
+        : {
+            ok: false,
+            message: `could not replace the description of ${whereOf(ref)}: ${replaced.reason}`,
+          };
+    }),
   reviewRequests: (host, login, cwd) => reviewRequests(host, login, cwd),
   mine: (named, cwd, run) =>
     Effect.gen(function* () {

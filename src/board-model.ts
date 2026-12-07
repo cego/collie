@@ -1681,6 +1681,7 @@ export const FrontDoorRpcs = RpcGroup.make(
       onto: Schema.optional(Schema.String),
       pushOnly: Schema.optional(Schema.Boolean),
       skipCi: Schema.optional(Schema.Boolean),
+      replaceDescription: Schema.optional(Schema.Boolean),
       head: Schema.optional(Schema.String),
       branch: Schema.optional(Schema.String),
       request: Schema.String,

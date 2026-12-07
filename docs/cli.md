@@ -23,6 +23,11 @@ retry with a new request id. Collie's own repository keeps its internal vocabula
 
 When the branch already has an open merge request, the file becomes a note and `--title`
 is optional. The host adds a hidden marker and records the returned URL on the Run.
+Add `--replace-description` to replace that merge request's whole description with the
+file, marker appended, instead of posting a note. The file is checked as the
+`description`, and a refusal leaves the forge's description as it was. On a branch with no
+open merge request the flag changes nothing: the file opens it as its description.
+`--replace-description` is refused with `--push-only`.
 Repeating a successful request id returns its result without publishing again.
 `--json` returns `mr_url` and `pushed`. Auto-merge must be off before publishing.
 

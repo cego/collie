@@ -991,6 +991,8 @@ export interface HostApi {
     readonly onto?: string | undefined;
     readonly pushOnly?: boolean | undefined;
     readonly skipCi?: boolean | undefined;
+    /** Replace an open merge request's description with the file instead of posting it as a note. */
+    readonly replaceDescription?: boolean | undefined;
     /** The commit to push, where not the checkout's HEAD when it pushes. */
     readonly head?: string | undefined;
     /** The branch `head` was read on; a checkout since moved to another is refused. */

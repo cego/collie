@@ -3437,7 +3437,7 @@ export const frontDoorHandlers = (
             ),
           ),
         publish: (
-          { runId, title, file, onto, pushOnly, skipCi, head, branch, request },
+          { runId, title, file, onto, pushOnly, skipCi, replaceDescription, head, branch, request },
           { client },
         ) =>
           Effect.gen(function* () {
@@ -3469,6 +3469,7 @@ export const frontDoorHandlers = (
                   onto: onto ?? null,
                   pushOnly: pushOnly ?? false,
                   skipCi: skipCi ?? false,
+                  replaceDescription: replaceDescription ?? false,
                   head: pin.head,
                   branch: pin.branch,
                 },
@@ -3483,6 +3484,7 @@ export const frontDoorHandlers = (
                     onto,
                     pushOnly,
                     skipCi,
+                    replaceDescription,
                     head: pin.head,
                     branch: pin.branch,
                   })

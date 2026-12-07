@@ -369,6 +369,7 @@ interface Answer {
     readonly thread: string | null;
     readonly body: string;
   };
+  readonly described?: { readonly mr: FakeMr; readonly body: string };
   readonly enqueued?: { readonly mr: FakeMr; readonly head: string };
   readonly dequeued?: FakeMr;
   readonly failedMerge?: FakeMr;
@@ -1502,6 +1503,11 @@ function glabOnMr(model: ForgeModel, mr: FakeMr, rest: string, args: ReadonlyArr
     const returned: Answer = json(glabMrJson(mr));
     return returned;
   }
+  if (rest === "" && method === "PUT") {
+    const body = field(args, "description") ?? "";
+    const returned: Answer = { ...json(glabMrJson({ ...mr, body })), described: { mr, body } };
+    return returned;
+  }
   if (rest === "approval_state") {
     const returned: Answer =
       model.free === true
@@ -2028,6 +2034,14 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
         (one) => one.project === `github.com/${pullOnly[1]}` && one.iid === pullOnly[2],
       ),
     );
+    if (pull !== undefined && flag(args, "-X") === "PATCH") {
+      const body = field(args, "body") ?? "";
+      const returned: Answer = {
+        ...json({ number: Number(pull.iid), body }),
+        described: { mr: pull, body },
+      };
+      return returned;
+    }
     const returned: Answer =
       pull === undefined
         ? no()
@@ -2695,6 +2709,10 @@ export function answer(
         one === mr ? { ...one, comments: [...(one.comments ?? []), comment] } : one,
       ),
     };
+  }
+  if (said.described !== undefined) {
+    const { mr, body } = said.described;
+    after = { ...after, mrs: Arr.map(after.mrs, (one) => (one === mr ? { ...one, body } : one)) };
   }
   if (said.enqueued !== undefined) {
     const { mr, head } = said.enqueued;
