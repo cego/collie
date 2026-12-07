@@ -725,8 +725,10 @@ fn machines_page(harness: &Harness<App>) -> Runtime<App> {
     );
     harness.fake.push(
         "credentials",
-        Ok(json!({ "gitlab": { "expires": null }, "helle": true,
-        "host": "gitlab.example.com", "tokenPage": "https://gitlab.example.com/new" })),
+        Ok(
+            json!({ "gitlab": { "expires": null }, "helle": true, "linear": false,
+        "host": "gitlab.example.com", "tokenPage": "https://gitlab.example.com/new" }),
+        ),
     );
     let mut runtime = runtime(app);
     settle(harness, &mut runtime);

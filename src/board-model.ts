@@ -12,7 +12,7 @@ import * as Str from "effect/String";
 import { flow, pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
-import { Effect, Option, Result, Schema, SchemaGetter } from "effect";
+import { Effect, Option, Predicate, Result, Schema, SchemaGetter } from "effect";
 import * as Base64Url from "effect/encoding/Base64Url";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -503,6 +503,8 @@ export const TaskView = Schema.Struct({
   following: Schema.optionalKey(Schema.Boolean),
   // WARNING: absent where the Task has no spec or Activity yet, or its host is older.
   contextSeq: Schema.optionalKey(Schema.Finite),
+  // WARNING: only a confirmed link; a publication still pending shows none.
+  linear: Schema.optionalKey(Schema.Struct({ identifier: Schema.String, url: Schema.String })),
 });
 export type TaskView = typeof TaskView.Type;
 
@@ -532,6 +534,11 @@ export const ProjectView = Schema.Struct({
   tasks: Schema.Finite,
   // WARNING: Tasks that need the operator, counted once each however many Runs or questions they carry.
   needs: Schema.Finite,
+  linear: Schema.optionalKey(
+    Schema.Struct({ name: Schema.String, url: Schema.String }).annotate({
+      identifier: "ProjectLinear",
+    }),
+  ),
 });
 export type ProjectView = typeof ProjectView.Type;
 
@@ -2127,6 +2134,7 @@ export function forgeOfRef(ref: MrRef) {
 const MR_TARGET = /^mr:(?:([^\s,]*)([!#]))?(\d+)$/;
 const MR_URL =
   /^(?:https?:\/\/)?(?:(github\.com\/[^/\s]+\/[^/\s]+)\/pull|([^/\s]+\/.+?)\/-\/merge_requests)\/(\d+)(?:[/?#]|$)/i;
+const MR_SHORT = /^([\w.-]+\/[\w.-]+)#(\d+)$/;
 
 export function readMrRef(text: string, typedIn?: { readonly project: string | null }) {
   const said = Str.trim(text);
@@ -2143,7 +2151,7 @@ export function readMrRef(text: string, typedIn?: { readonly project: string | n
   if (url) {
     return url;
   }
-  const short = /^([\w.-]+\/[\w.-]+)#(\d+)$/.exec(said);
+  const short = MR_SHORT.exec(said);
   if (short) {
     return { project: `github.com/${short[1]}`, iid: short[2]! };
   }
@@ -2759,8 +2767,29 @@ export function mrRefOf(mr: string | null) {
   return mr === null ? null : readMrRef(mr);
 }
 
-export function mrUrlOf(ref: MrRef) {
-  return mrWords(ref).url;
+export function mrUrlOf(ref: MrRef | string) {
+  if (!Predicate.isString(ref)) {
+    return mrWords(ref).url;
+  }
+  let said = Str.trim(ref);
+  const authority = MR_SHORT.test(said) ? null : /^(mr:|https?:\/\/)?([^/]+)(?=\/)/i.exec(said);
+  if (authority !== null) {
+    const [start, prefix = "", host = ""] = authority;
+    if (/[\\@?#\s]/.test(host)) {
+      return null;
+    }
+    const web = URL.parse(`https://${host}`);
+    if (web === null) {
+      return null;
+    }
+    said = `${prefix}${web.host}${pipe(said, Str.slice(start.length))}`;
+  }
+  const named = readMrRef(said);
+  const opened = named === null ? null : URL.parse(mrWords(named).url ?? "");
+  const id = mrId(said);
+  return opened !== null && id !== null && mrId(`${opened.origin}${opened.pathname}`) === id
+    ? opened.href
+    : null;
 }
 
 type DispositionKind = "merged" | "abandoned" | "superseded";
@@ -2988,6 +3017,7 @@ export interface ProjectFacts {
   readonly name: string;
   readonly starred?: boolean;
   readonly archived?: boolean;
+  readonly linear?: { readonly name: string; readonly url: string } | undefined;
 }
 // WARNING: counted per Task, so two questions on one Task add one to Needs you.
 export function projectViews(options: {
@@ -3007,7 +3037,7 @@ export function projectViews(options: {
   }
   return Arr.map(options.projects, (project) => {
     const counted = tally.get(project.id) ?? { tasks: 0, needs: 0 };
-    return {
+    const view: ProjectView = {
       installation: options.installation,
       id: project.id,
       name: project.name,
@@ -3015,7 +3045,10 @@ export function projectViews(options: {
       archived: project.archived === true,
       tasks: counted.tasks,
       needs: counted.needs,
-    } satisfies ProjectView;
+    };
+    return project.linear === undefined
+      ? view
+      : { ...view, linear: { name: project.linear.name, url: project.linear.url } };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

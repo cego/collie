@@ -2568,6 +2568,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               what: `${launched.agent}'s compaction`,
               checkout: cwd,
               memory: false,
+              reserve: "minimum",
               stopped: stoppedRun(launched.runId),
               untilStopped: under(untilControlSet(launched.runId, STOP)),
             }),
@@ -3136,6 +3137,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               runId: ask.runId,
               what: `${agent}'s launch`,
               checkout: ask.cwd,
+              reserve: "minimum",
               stopped: stoppedRun(ask.runId),
               untilStopped: under(untilControlSet(ask.runId, STOP)),
             });

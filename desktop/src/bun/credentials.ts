@@ -28,10 +28,11 @@ import { CHILD_CWD, childEnv, which } from "./login-env";
 import { ranWith, shOn, tracked } from "./onboarding";
 import { redact } from "../../../src/redact";
 import { decodeGrant, slackUserLines } from "./slack-user";
+import { linearViewer } from "../../../src/linear";
 
 export const GITLAB = `https://${GITLAB_HOST}`;
 
-export type KeyringEntry = "gitlab-token" | "helle-token" | "slack-user-grant";
+export type KeyringEntry = "gitlab-token" | "helle-token" | "slack-user-grant" | "linear-key";
 
 export interface Keyring {
   readonly lookup: (key: KeyringEntry) => Effect.Effect<string | null, string>;
@@ -208,6 +209,17 @@ export const helleOwner = (base: string, token: string) =>
     Effect.provide(FetchHttpClient.layer),
   );
 
+// WARNING: Linear says no to a bad key as it does to a rate limit, so only its own words name the key.
+export const linearOwner = (url: string, key: string) =>
+  linearViewer({ url, key, file: "Desktop" }).pipe(
+    Effect.map(({ viewer, organization }) => `${viewer.name} in ${organization.name}`),
+    Effect.mapError((failed) =>
+      pipe_(failed.message, Str.includes("did not accept"))
+        ? "Linear refused that key; make a new personal API key under Linear's Settings, Security & access"
+        : failed.message,
+    ),
+  );
+
 const GIVE_LIMIT = "15 seconds";
 
 const onEvery = (routes: ReadonlyArray<ShellRoute>, script: string, stdin: string, token: string) =>
@@ -255,6 +267,14 @@ export const giveHelle = (routes: ReadonlyArray<ShellRoute>, url: string, token:
     'umask 077 && mkdir -p "$HOME/.config/helle" && cat > "$HOME/.config/helle/env.new" && mv "$HOME/.config/helle/env.new" "$HOME/.config/helle/env"',
     `HELLE_API_URL=${url}\nHELLE_API_TOKEN=${token}\n`,
     token,
+  );
+
+export const giveLinear = (routes: ReadonlyArray<ShellRoute>, url: string, key: string) =>
+  onEvery(
+    routes,
+    'umask 077 && mkdir -p "$HOME/.config/linear" && cat > "$HOME/.config/linear/env.new" && mv "$HOME/.config/linear/env.new" "$HOME/.config/linear/env"',
+    `LINEAR_API_URL=${url}\nLINEAR_API_KEY=${key}\n`,
+    key,
   );
 
 const COLLIE_CONFIG = '"${XDG_CONFIG_HOME:-$HOME/.config}/collie"';

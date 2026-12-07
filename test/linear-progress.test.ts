@@ -1,7 +1,8 @@
 import * as Arr from "effect/Array";
+import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema } from "effect";
+import { Effect, FileSystem, Schema, Stream } from "effect";
 import { frontDoor, socketOf } from "../src/host";
 import { openHost, stopHost } from "./support/host";
 import { answerLinear, standIn } from "./support/linear-standin";
@@ -99,6 +100,9 @@ test("delivery, blocker and decision events each reach the linked issue once, th
         const limited = yield* progress(decision, said, "p-dec-rate");
         expect(limited.envelope.error?.message).toContain("try again after 30 seconds");
         expect(creates()).toBe(0);
+        expect((yield* door.taskContext({ task }))?.linear?.progress).toMatchObject([
+          { event: decision, state: "failed", url: null, fix: "try again after 30 seconds" },
+        ]);
 
         // WARNING: from here one request id, so a pending answer must carry on rather than replay.
         linear.faults.push("lost");
@@ -203,6 +207,52 @@ test("delivery, blocker and decision events each reach the linked issue once, th
         ]);
         expect(creates()).toBe(3);
         expect(Arr.filter(linear.seen, (one) => one.authorization !== linear.key)).toEqual([]);
+
+        const reopened = yield* frontDoor(socketOf(world.state));
+        const board = Option.getOrUndefined(yield* Stream.runHead(reopened.board()));
+        const snapshot = board?._tag === "Snapshot" ? board : undefined;
+        const card = Arr.findFirst(snapshot?.tasks ?? [], (one) => one.id === task);
+        expect(Option.getOrUndefined(card)?.linear).toEqual({
+          identifier: "PAY-1",
+          url: "https://linear.app/cego/issue/PAY-1",
+        });
+        const project = Arr.findFirst(snapshot?.projects ?? [], (one) => one.id === payments);
+        expect(Option.getOrUndefined(project)?.linear).toEqual({
+          name: "Payments v2",
+          url: PAYMENTS,
+        });
+        const context = yield* reopened.taskContext({ task });
+        expect(context?.linear).toMatchObject({ identifier: "PAY-1", unreadable: 0 });
+        expect(
+          Arr.map(context?.linear?.progress ?? [], ({ event, kind, state, text, fix }) => ({
+            event,
+            kind,
+            state,
+            text,
+            fix,
+          })),
+        ).toEqual([
+          { event: decision, kind: "decision", state: "linked", text: said, fix: null },
+          {
+            event: blocker,
+            kind: "blocker",
+            state: "linked",
+            text: "Waiting on finance to confirm 90 days.",
+            fix: null,
+          },
+          {
+            event: `${runId}:merged`,
+            kind: "delivered",
+            state: "linked",
+            text: shipped,
+            fix: null,
+          },
+        ]);
+        expect(
+          Arr.every(context?.linear?.progress ?? [], (one) =>
+            Str.startsWith("https://linear.app/cego/issue/PAY-1#comment-")(one.url ?? ""),
+          ),
+        ).toBe(true);
       }),
     ["plain.workflow.ts"],
   );

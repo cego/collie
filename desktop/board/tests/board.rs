@@ -449,7 +449,7 @@ fn a_gitlab_token_due_within_two_weeks_is_said_and_renew_opens_settings() {
     assert_eq!(harness.fake.asked_of("credentials").len(), 1);
     let held = |expires: &str| {
         Ok(
-            json!({"gitlab": {"expires": expires}, "helle": false, "host": "gitlab.com",
+            json!({"gitlab": {"expires": expires}, "helle": false, "linear": false, "host": "gitlab.com",
             "tokenPage": "https://gitlab.com/-/user_settings/personal_access_tokens"}),
         )
     };
@@ -2458,6 +2458,58 @@ fn a_project_is_starred_and_archived_from_its_own_toolbar() {
         [
             ("ProjectStar".to_string(), "project-payments".to_string()),
             ("ProjectArchive".to_string(), "project-payments".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn a_linked_project_and_a_task_with_a_confirmed_issue_open_linear_from_the_flock_and_the_project() {
+    let harness = Harness::new();
+    let mut payments = project("project-payments", "Payments", false, false);
+    payments["linear"] = json!({"name": "Payments v2",
+        "url": "https://linear.app/cego/project/payments-v2-1a2b"});
+    let issue = "https://linear.app/cego/issue/PAY-1/refunds";
+    let items = vec![snapshot_with(
+        &pc(),
+        vec![
+            in_payments(
+                task(
+                    "t-1",
+                    "Refunds",
+                    "active",
+                    json!({"linear": {"identifier": "PAY-1", "url": issue}}),
+                ),
+                false,
+            ),
+            in_payments(task("t-2", "Payouts", "active", json!({})), false),
+        ],
+        vec![payments],
+    )];
+    let mut runtime = runtime_of(&harness, items);
+    assert!(
+        runtime.find("project-linear").is_none(),
+        "the Flock has no one link"
+    );
+    assert!(
+        runtime.find("card-t-2-linear").is_none(),
+        "no issue, no link"
+    );
+    press(&mut runtime, "card-t-1-linear");
+    press(&mut runtime, "project-inst-pc-project-payments");
+    press(&mut runtime, "card-t-1-linear");
+    press(&mut runtime, "project-linear");
+    let opened: Vec<Value> = harness
+        .fake
+        .asked_of("openLink")
+        .into_iter()
+        .map(|asked| asked["url"].clone())
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            json!(issue),
+            json!(issue),
+            json!("https://linear.app/cego/project/payments-v2-1a2b"),
         ]
     );
 }

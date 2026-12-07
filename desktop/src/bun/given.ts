@@ -12,6 +12,7 @@ const ENTRY = {
   gitlab: "gitlab-token",
   helle: "helle-token",
   slack: "slack-user-grant",
+  linear: "linear-key",
 } satisfies Record<Credential, KeyringEntry>;
 
 const Fingerprints = Schema.Record(Schema.String, Schema.String);
@@ -182,11 +183,14 @@ export const givenCredentials = Effect.fn("Given.open")(function* (options: {
       Effect.forEach(
         Arr.flatMap(CREDENTIALS, (credential) => {
           const text = texts[credential];
-          const set = Arr.some(
-            steps,
-            ({ step, status }) =>
-              step === credential && (status === "done" || status === "in_place"),
-          );
+          // WARNING: onboarding's step named linear sets up the MCP; it never writes the key.
+          const set =
+            credential !== "linear" &&
+            Arr.some(
+              steps,
+              ({ step, status }) =>
+                step === credential && (status === "done" || status === "in_place"),
+            );
           return text === undefined || !set ? [] : [[credential, text] as const];
         }),
         ([credential, text]) => recorded(machine, credential, text, null),

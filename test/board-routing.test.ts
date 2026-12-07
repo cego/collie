@@ -150,6 +150,7 @@ test("one agent's turn ending derives that Task's card alone, and a quiet host d
           (cards) => Arr.every(cards, (card) => card?.agents[0]?.status === "working"),
         );
         const quiet = yield* settled(count);
+        expect(count().cards_derived).toBeGreaterThanOrEqual(2);
         yield* Effect.sleep("2 minutes");
         expect(count().derivations).toBe(quiet);
 

@@ -789,7 +789,7 @@ fn opened() -> (Harness<App>, Runtime<App>) {
     harness.fake.push("settings", Ok(json!({})));
     harness.fake.push(
         "credentials",
-        Ok(json!({ "gitlab": null, "helle": false, "host": "gitlab.example.com", "tokenPage": "https://gitlab.example.com/new" })),
+        Ok(json!({ "gitlab": null, "helle": false, "linear": false, "host": "gitlab.example.com", "tokenPage": "https://gitlab.example.com/new" })),
     );
     harness.fake.push(
         "updates",
@@ -1075,6 +1075,40 @@ fn helles_token_is_saved_only_once_helle_says_whose_it_is() {
         harness.fake.asked_of("saveHelle"),
         [json!({ "token": "hl-1" })]
     );
+}
+
+#[test]
+fn a_linear_key_is_saved_only_once_linear_says_whose_it_is() {
+    let (harness, mut runtime) = opened();
+    tap(&mut runtime, "details-linear", 1000.0);
+    assert_eq!(
+        said(&runtime, "linear-kept").as_deref(),
+        Some("No Linear key kept yet")
+    );
+    tap(&mut runtime, "linear-token", 1200.0);
+    type_text(&mut runtime, "lin_api_1", 1300.0);
+    assert!(!collie_desktop_board::pages::settings::token_accepted(
+        &runtime.state.pages.settings,
+        collie_desktop_board::pages::settings::Which::Linear
+    ));
+    assert_eq!(
+        harness.fake.asked_of("checkLinear").last(),
+        Some(&json!({ "key": "lin_api_1" }))
+    );
+    harness
+        .fake
+        .answer("checkLinear", Ok(json!("Mads in CEGO")));
+    settle(&harness, &mut runtime, 1500.0);
+    assert_eq!(
+        said(&runtime, "linear-check").as_deref(),
+        Some("Belongs to Mads in CEGO")
+    );
+    tap(&mut runtime, "save-linear", 1700.0);
+    assert_eq!(
+        harness.fake.asked_of("saveLinear"),
+        [json!({ "key": "lin_api_1" })]
+    );
+    assert!(harness.fake.asked_of("saveHelle").is_empty());
 }
 
 #[test]

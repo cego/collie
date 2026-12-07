@@ -1322,7 +1322,7 @@ fn inspector_view(app: &App, record: &Record, width: f32, k: &Kit) -> Option<El>
     )
 }
 
-fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
+pub(super) fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
     let form = record.form.as_ref()?;
     let cancel = Button::new("Cancel")
         .variant(ButtonVariant::Ghost)
@@ -1381,7 +1381,17 @@ fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
         Form::Answer { questions, .. } => {
             answer_form(app, record, questions, app.question_shown()?, cancel, k)
         }
-        Form::Offer { offer, fields, .. } => offer_form(offer.as_ref(), fields, cancel, k),
+        Form::Offer {
+            offer,
+            fields,
+            change,
+            ..
+        } => {
+            let at = change
+                .as_ref()
+                .map(|change| (change, super::act::moved_from(record, change)));
+            offer_form(offer.as_ref(), fields, at, cancel, k)
+        }
         Form::Proposal { proposal, .. } => col().gap(8.0).child(markdown(&proposal.text, k)).child(
             row()
                 .gap(8.0)
@@ -1428,9 +1438,33 @@ fn form_view(app: &App, record: &Record, k: &Kit) -> Option<El> {
 fn offer_form(
     offer: Option<&collie_desktop_protocol::generated::OffersSuccessItem>,
     fields: &[crate::board::offer_form::OfferEntry],
+    at: Option<(&super::review::Change, Option<String>)>,
     cancel: El,
     k: &Kit,
 ) -> El {
+    let moved = at.as_ref().is_some_and(|(_, now)| now.is_some());
+    let at = at.map(|(change, now)| {
+        let said = match &now {
+            Some(now) => format!(
+                "{} is at {} now, not at {} as reviewed. Read the change again first.",
+                change.label,
+                now.get(..7).unwrap_or(now),
+                change.head.get(..7).unwrap_or(&change.head)
+            ),
+            None => format!("For {}, the head shown here.", change.said()),
+        };
+        text(said)
+            .key("offer-head")
+            .role("status")
+            .font(k.ty.text_xsmall)
+            .color(if now.is_some() {
+                k.c.warning.fg
+            } else {
+                k.c.text_muted
+            })
+            .wrap()
+            .w_full()
+    });
     let Some(offer) = offer else {
         return col()
             .gap(12.0)
@@ -1462,6 +1496,7 @@ fn offer_form(
                 .wrap()
                 .w_full()
         }))
+        .children(at)
         .children(offer.confirm.clone().map(|confirm| {
             text(confirm)
                 .key("offer-confirm")
@@ -1483,7 +1518,7 @@ fn offer_form(
                 .child(
                     Button::new(offer.title.clone())
                         .variant(ButtonVariant::Submit)
-                        .disabled(offer.unavailable.is_some())
+                        .disabled(offer.unavailable.is_some() || moved)
                         .on_press(|app: &mut App| app.make_offer_in_record())
                         .build(k)
                         .key("offer-start"),
@@ -2241,12 +2276,7 @@ impl App {
         let Some(record) = &self.record.open else {
             return;
         };
-        let drafts = self
-            .record
-            .drafts
-            .get(&record.key())
-            .cloned()
-            .unwrap_or_default();
+        let drafts = self.record.notes_of(&record.key());
         if let Some(tab) = &mut self.diff {
             tab.annotate(&drafts);
         }
@@ -3192,9 +3222,9 @@ fn pane_link(app: &App) -> Link {
         .map_or(Link::Connecting, |tab| tab.link())
 }
 
-/// The bar's pieces after its lead: where the pane is, what became of files given to it, and
-/// how far it got.
-fn pane_facts(app: &App, link: &Link, k: &Kit) -> Vec<El> {
+/// The bar's pieces after its lead: where the pane is and what became of files given to it,
+/// then how far it got.
+fn pane_facts(app: &App, link: &Link, k: &Kit) -> (Vec<El>, Vec<El>) {
     let away = (!app.record_live()).then(|| {
         let machine = app.record.open.as_ref().map_or("", |r| r.machine.as_str());
         let pane = app
@@ -3247,13 +3277,10 @@ fn pane_facts(app: &App, link: &Link, k: &Kit) -> Vec<El> {
             .shrink()
             .min_w(0.0)
     });
-    place
-        .into_iter()
-        .chain(files_said)
-        .chain([rune::spacer()])
-        .chain(away)
-        .chain([status])
-        .collect()
+    (
+        place.into_iter().chain(files_said).collect(),
+        away.into_iter().chain([status]).collect(),
+    )
 }
 
 /// Why the pane is not live, naming whose it is, with Reconnect; none while it connects or is
@@ -3336,6 +3363,9 @@ fn pane_grid(app: &App, link: &Link, k: &Kit) -> Vec<El> {
     grid.into_iter().chain(over).collect()
 }
 
+/// A record narrower than this, padding included, gives the pane's place a line under its bar.
+const NARROW_RECORD: f32 = 520.0;
+
 fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
     let agents = app
         .task_of_record()
@@ -3382,6 +3412,14 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
     });
     let one = (tabs.len() == 1).then(|| agent_one(&tabs[0], k));
     let link = pane_link(app);
+    let (said, state) = pane_facts(app, &link, k);
+    // WARNING: a narrow record gives where input goes a line of its own, a row of the pane, so it is never cut away.
+    let narrow = record.width > 0.0 && record.width < NARROW_RECORD;
+    let (inline, under) = if narrow {
+        (Vec::new(), said)
+    } else {
+        (said, Vec::new())
+    };
     let bar = row()
         .key("terminal-bar")
         .gap(12.0)
@@ -3390,7 +3428,16 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
         .h(32.0)
         .children(switcher)
         .children(one)
-        .children(pane_facts(app, &link, k));
+        .children(inline)
+        .child(rune::spacer())
+        .children(state);
+    let place = (!under.is_empty()).then(|| {
+        row()
+            .key("terminal-place")
+            .gap(12.0)
+            .w_full()
+            .children(under)
+    });
     col()
         .key("terminal-tab")
         .grow(1.0)
@@ -3400,6 +3447,7 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
         .instant_changes()
         .transition(Transition::none())
         .child(bar)
+        .children(place)
         .children(pane_ended(
             &link,
             record,
@@ -3430,9 +3478,10 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
     let link = pane_link(app);
     let open = Button::new("Open in Terminal tab")
         .variant(ButtonVariant::Ghost)
-        .on_press(|app: &mut App| app.show_tab("terminal"))
+        .on_press(|app: &mut App| app.open_terminal_from("inspector-terminal"))
         .build(k)
         .key("inspector-terminal");
+    let (said, state) = pane_facts(app, &link, k);
     let bar = row()
         .key("terminal-bar")
         .gap(12.0)
@@ -3440,7 +3489,9 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .w_full()
         .h(32.0)
         .children(one)
-        .children(pane_facts(app, &link, k))
+        .children(said)
+        .child(rune::spacer())
+        .children(state)
         .child(open);
     col()
         .key("step-terminal")
@@ -3504,7 +3555,7 @@ fn step_finished(node: &NodeRun, k: &Kit) -> El {
                 .variant(ButtonVariant::Ghost)
                 .on_press(move |app: &mut App| {
                     app.pick_agent(agent.clone());
-                    app.show_tab("terminal");
+                    app.open_terminal_from("inspector-terminal");
                 })
                 .build(k)
                 .key("inspector-terminal")

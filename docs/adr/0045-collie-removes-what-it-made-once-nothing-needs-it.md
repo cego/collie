@@ -161,7 +161,9 @@ back as Waiting on you.
 
 **D7. Low disk is something `collie doctor` reports.** It warns when the filesystem
 holding the state directory, the cache, the worktrees or the temporary directory has less
-than 10% or 5 GiB free, and says what `collie cleanup` would free.
+than 10% or 5 GiB free, and says what `collie cleanup` would free. Amended by
+[ADR-draft-new-work-waits-while-its-machine-is-short-of-memory](draft-new-work-waits-while-its-machine-is-short-of-memory.md)
+D8: it warns below 10 GiB free, whatever the filesystem's size.
 
 ## Consequences
 

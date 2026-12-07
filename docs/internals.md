@@ -215,9 +215,10 @@ any of them is recovered; any other generation is registered when a Run is first
 or read by itself (its view, or its record and the Runs the record draws), so a parent resumed
 in the swap still reads a child of any generation. A listing or scan of History (`run list`, the
 board's sweeps, the merge watch) loads no module: a Run whose generation is not registered shows
-its recorded status, and its strategies are the hints `collie_generations` kept when the
-generation was last registered. The upgrade that indexes every Run's merge requests runs after
-start-up; it reads an unregistered generation's Runs the same way, except that a generation
+its recorded status, and its strategies are the first hints `collie_generations` stored for the
+generation, since a later write fills only an empty value: from its first registration, which
+stores an empty set for a module that declares none, or from the upgrade below. The upgrade that
+indexes every Run's merge requests runs after start-up; it reads an unregistered generation's Runs the same way, except that a generation
 registered before hints were kept learns them once from its module's file, without registering
 it. Only when that file no longer loads does it fall back to the one Input whose whole value
 names a merge request, and to none when several do. A History Run is read by id when something touches it,
@@ -375,8 +376,13 @@ ends it with nothing started.
 The chats' agents start elsewhere, and never wait.
 
 The same wait holds for disk: `waitForMemory` also reads `src/disk.ts`, the `df -Pk` reading
-and threshold `collie doctor`'s `disk` check uses (under a tenth or under 5 GiB free), for
-the state directory and the `checkout` its caller names. Memory short is said first; disk
+`collie doctor`'s `disk` check uses, for the state directory and the `checkout` its caller
+names, and holds while free bytes are under the `reserve` its caller must state: `minimum`
+(5 GiB) for a launch and a compaction, `disk-intensive` (10 GiB) for a Check pass,
+`collie verify` and a measurement. A filesystem's share of its size is never read. Doctor
+warns at the disk-intensive reserve, so it agrees with the wait on the filesystems both read;
+its other mounts (cache, worktrees, temporary directory) hold no start. Memory short is said
+first; disk
 short writes the same `memory-wait` control with a `Short of disk` sentence, so every door
 reads it the one way. A compaction waits too, through the `room` its `CompactionDeps` is
 given by a reused agent's boundary in `src/agents.ts`, before the attempt is recorded and
@@ -2327,6 +2333,7 @@ every 10 s, a question asked at 15 s and answered once the asked Run is waiting 
 `host_cpu_ms` and `idle_cpu_ms` (the host's utime and stime over the workload and the quiet),
 `build_p99_ms` (whole-board builds that ended during the workload and the quiet, and those still
 running at its end at the time they had taken), `first_board_ms` (spawn to first Snapshot), `rows_read`, `derivations`,
+`cards_derived` (the distinct Tasks the host derived a card for since it started),
 `rss_kb`, `wakeups` (timer firings with a delay during the quiet, except the syncers' own:
 each clock under `src/syncers/`, and peers) and `board_mismatches`, the cards the
 bench seeded and played that the host's board disagrees with once it has filled and in a
@@ -2357,9 +2364,12 @@ times 1,000's and its memory nearly twice.
 #### The History-size gate
 
 `bun bench/history-size/gate.ts` runs `prepare.ts`, then one sample at 1,000 and one at 10,000.
-It exits 1 when a cost grows with History: `host_cpu_ms`, `rows_read`, `derivations` or
+It exits 1 when a cost grows with History: `host_cpu_ms`, `rows_read`, `cards_derived` or
 `first_board_ms` at 10,000 above 1,000's by more than 10 % plus a floor (1,500 ms, 200 rows, 20
-derivations and 150 ms). The floor keeps a small number's noise from counting as growth. It also
+cards and 150 ms). The floor keeps a small number's noise from counting as growth. `derivations`
+is reported but not judged: the same cards are derived again more or less often as the workload's
+moves coalesce into builds, so one CI run read 119 and 154 at the two sizes, and 126 and 116 in
+its `--plant` samples, whose planted read derives nothing. It also
 exits 1 when either sample has a board mismatch or a wake-up in the quiet. A sample that cannot be
 taken exits 2. Its last line is `{ small, large, failures }`.
 

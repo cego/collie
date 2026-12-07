@@ -483,6 +483,10 @@ impl Tab {
     }
 
     pub fn key(&mut self, key: &KeyEvent) -> Keyed {
+        // WARNING: F6 moves to the next region, as on every desktop; the pane passes it so the keyboard can leave.
+        if key.key == rune::Key::Function(6) {
+            return Keyed::Passed;
+        }
         let pressed = crate::input::Key {
             key: match &key.key {
                 rune::Key::Text(text) => text.clone(),
