@@ -397,28 +397,38 @@ interface DeliveryRound {
   readonly changed: ReadonlyArray<string>;
   readonly redescribed: boolean;
 }
-// WARNING: Git paths and the description are judged apart, so neither counts as progress on the other's failures.
+// WARNING: Git paths and the description are judged apart, over the last two rounds so a round limit waits for both.
 const deliveryStop = (rounds: ReadonlyArray<DeliveryRound>) => {
   const judged = (
+    over: ReadonlyArray<DeliveryRound>,
     keep: (one: Failed) => boolean,
+    scoped: boolean,
     changed: (round: DeliveryRound) => ReadonlyArray<string>,
   ) =>
     noProgress(
-      Arr.map(rounds, (round) => ({
+      Arr.map(over, (round) => ({
         head: round.head,
-        failures: Arr.map(Arr.filter(round.failures, keep), ({ key, files }) => ({ key, files })),
+        failures: Arr.map(Arr.filter(round.failures, keep), ({ key, files, forge }) => ({
+          key: scoped && forge === true ? `${key} on ${THE_DESCRIPTION}` : key,
+          files,
+        })),
         changedSinceLast: changed(round),
       })),
     );
   const told = (round: DeliveryRound) => (round.redescribed ? [THE_DESCRIPTION] : []);
+  const last = rounds.slice(-2);
   return (
     judged(
+      last,
       (one) => one.forge !== true,
+      false,
       (round) => round.changed,
     ) ??
-    judged((one) => one.forge === true, told) ??
+    judged(last, (one) => one.forge === true, false, told) ??
     judged(
+      rounds,
       () => true,
+      true,
       (round) => [...round.changed, ...told(round)],
     )
   );
