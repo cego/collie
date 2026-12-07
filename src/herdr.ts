@@ -306,23 +306,26 @@ export class Herdr {
     return returned;
   }
 
-  agentRoster(onAgentMoved: () => void = () => {}) {
+  agentRoster(onAgentMoved?: () => void) {
     const returned: Stream.Stream<
       ReadonlyArray<AgentInfo>,
       never,
       PlatformServices
     > = Stream.suspend(() => {
-      let statuses = new Map<string, AgentInfo["status"]>();
+      let statuses: ReadonlyMap<string, AgentInfo["status"]> | undefined;
       return this.told().pipe(
         Stream.map(({ view, note }) => {
           const roster = rosterOf(view);
+          if (onAgentMoved === undefined) {
+            return roster;
+          }
           const now = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.status] as const));
           const at = note?.method === "event" ? (note.params.terminal ?? "") : "";
           if (
             note?.method === "event" &&
             AGENT_EVENTS.has(note.params.type) &&
-            (now.has(at) || statuses.has(at)) &&
-            (note.params.type !== "status" || now.get(at) !== statuses.get(at))
+            (now.has(at) || statuses?.has(at)) &&
+            (note.params.type !== "status" || now.get(at) !== statuses?.get(at))
           ) {
             onAgentMoved();
           }

@@ -2226,7 +2226,7 @@ export const sharedBoardLayer = (dir: string) =>
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const { listing, rosterTold, due, ...board } = yield* hostBoard(dir);
       const roster = yield* board.herdr
-        .agentRoster(() => factMoved("agent"))
+        .agentRoster(costsPath() === undefined ? undefined : () => factMoved("agent"))
         .pipe(
           Stream.provideContext(board.bun),
           Stream.mapEffect(rosterTold),

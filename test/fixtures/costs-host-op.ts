@@ -19,6 +19,10 @@ await Effect.runPromise(
     yield* fs.copy(`${dir}/tree`, `${dir}/tree-copy`);
     yield* fs.copy(`${dir}/tree-link`, `${dir}/tree-link-copy`);
     yield* fs.copyFile(`${dir}/one-link.txt`, `${dir}/one-link-copy.txt`);
+    yield* fs.copy(`${dir}/two.txt`, `${dir}/copied.txt`);
+    yield* fs.copy(`${dir}/one.txt`, `${dir}/dangling`);
+    yield* fs.copy(`${dir}/tree`, `${dir}/partly-copied`);
+    yield* fs.copy(`${dir}/tree`, `${dir}/tree-copy`, { overwrite: true });
     yield* keepQueued(`${dir}/run`, {
       runId: "run-1",
       request: "request-1",

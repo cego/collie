@@ -53,33 +53,39 @@ const counted =
   (...args: Args) =>
     Effect.andThen(Effect.sync(fileRead), read(...args));
 
-const filesUnder = (
+const copyReads = (
   fs: FileSystem.FileSystem,
-  path: string,
-): Effect.Effect<number, PlatformError.PlatformError> =>
-  Effect.flatMap(fs.readDirectoryEntries(path), (entries) =>
+  from: string,
+  to: string,
+  type: FileSystem.File.Type,
+  overwrite: boolean,
+): Effect.Effect<number, PlatformError.PlatformError> => {
+  if (type === "File") {
+    return overwrite
+      ? Effect.succeed(1)
+      : fs.lstat(to).pipe(
+          Effect.as(0),
+          Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(1)),
+        );
+  }
+  if (type !== "Directory") {
+    return Effect.succeed(0);
+  }
+  return Effect.flatMap(fs.readDirectoryEntries(from), (entries) =>
     Effect.reduce(
       entries,
       () => 0,
-      (files, entry) =>
-        entry.type === "Directory"
-          ? Effect.map(filesUnder(fs, `${path}/${entry.name}`), (under) => files + under)
-          : Effect.succeed(entry.type === "File" ? files + 1 : files),
+      (files, { name, type }) =>
+        Effect.map(
+          copyReads(fs, `${from}/${name}`, `${to}/${name}`, type, overwrite),
+          (under) => files + under,
+        ),
     ),
   );
+};
 
-const copiedFrom = (fs: FileSystem.FileSystem, from: string, recursive: boolean) =>
-  costsPath() === undefined
-    ? Effect.void
-    : (recursive ? fs.lstat(from) : fs.stat(from)).pipe(
-        Effect.flatMap((info) =>
-          recursive && info.type === "Directory"
-            ? filesUnder(fs, from)
-            : Effect.succeed(info.type === "File" ? 1 : 0),
-        ),
-        Effect.map(fileRead),
-        Effect.ignore,
-      );
+const countCopyReads = (reads: () => Effect.Effect<number, PlatformError.PlatformError>) =>
+  costsPath() === undefined ? Effect.void : reads().pipe(Effect.map(fileRead), Effect.ignore);
 
 // WARNING: wrap the file system before any host component captures it.
 export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
@@ -104,9 +110,23 @@ export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
   const physical = FileSystem.make({
     access: operation(fs, fs.access),
     copy: (from, to, options) =>
-      waitingForIO(Effect.andThen(copiedFrom(fs, from, true), fs.copy(from, to, options))),
+      waitingForIO(
+        Effect.andThen(
+          countCopyReads(() =>
+            Effect.flatMap(fs.lstat(from), ({ type }) =>
+              copyReads(fs, from, to, type, options?.overwrite ?? false),
+            ),
+          ),
+          fs.copy(from, to, options),
+        ),
+      ),
     copyFile: (from, to) =>
-      waitingForIO(Effect.andThen(copiedFrom(fs, from, false), fs.copyFile(from, to))),
+      waitingForIO(
+        Effect.andThen(
+          countCopyReads(() => Effect.map(fs.stat(from), ({ type }) => (type === "File" ? 1 : 0))),
+          fs.copyFile(from, to),
+        ),
+      ),
     chmod: operation(fs, fs.chmod),
     chown: operation(fs, fs.chown),
     link: operation(fs, fs.link),

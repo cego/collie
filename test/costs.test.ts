@@ -23,7 +23,7 @@ const counted = (mode: "syncer" | "plain" | "failed-build") =>
     return { path, child };
   });
 
-test("counts include whole reads, handles, streams, copy sources and a queued delivery", () =>
+test("counts include whole reads, handles, streams, copied file contents and a queued delivery", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -34,6 +34,9 @@ test("counts include whole reads, handles, streams, copy sources and a queued de
       }
       yield* fs.symlink(`${dir}/tree`, `${dir}/tree-link`);
       yield* fs.symlink(`${dir}/one.txt`, `${dir}/one-link.txt`);
+      yield* fs.symlink(`${dir}/absent`, `${dir}/dangling`);
+      yield* fs.makeDirectory(`${dir}/partly-copied/deeper`, { recursive: true });
+      yield* fs.writeFileString(`${dir}/partly-copied/deeper/b.txt`, "kept");
       const { exitCode, stderr } = yield* exec(
         [process.execPath, `${root}test/fixtures/costs-host-op.ts`, dir],
         {
@@ -43,8 +46,12 @@ test("counts include whole reads, handles, streams, copy sources and a queued de
       expect(exitCode, stderr).toBe(0);
       expect(yield* fs.readLink(`${dir}/tree-link-copy`)).toBe(`${dir}/tree`);
       expect(yield* fs.readFileString(`${dir}/one-link-copy.txt`)).toBe("one");
+      expect(yield* fs.readFileString(`${dir}/copied.txt`)).toBe("one");
+      expect(yield* fs.readLink(`${dir}/dangling`)).toBe(`${dir}/absent`);
+      expect(yield* fs.readFileString(`${dir}/partly-copied/a.txt`)).toBe("tree/a");
+      expect(yield* fs.readFileString(`${dir}/partly-copied/deeper/b.txt`)).toBe("kept");
       const { files_read, moved_facts } = countsIn(`${dir}/costs.counts`)();
-      expect(files_read).toBe(7);
+      expect(files_read).toBe(10);
       expect(moved_facts).toEqual({ delivery: 1, agent: 0, notice: 0, decision: 0 });
     }),
   ));
