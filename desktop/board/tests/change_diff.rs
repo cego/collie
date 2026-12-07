@@ -4,6 +4,7 @@
 
 mod support;
 use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::record::diff::To;
 use collie_desktop_board::record::review::{Anchor, compose};
 use collie_desktop_board::{App, view};
 use collie_desktop_terminal::view::Tab;
@@ -611,6 +612,442 @@ fn a_change_the_forge_could_not_show_offers_no_release() {
     assert!(runtime.find("diff-ship-release").is_none());
 }
 
+fn note(author: &str, body: &str) -> Value {
+    json!({"id": format!("n-{author}"), "author": author, "at": "2026-12-01T10:00:00Z",
+        "body": body, "key": null})
+}
+
+fn threads(can_start: bool, threads: Vec<Value>) -> Value {
+    json!({"_tag": "ChangeThreads", "canStart": can_start, "threads": threads})
+}
+
+fn on_line(id: &str, revision: &str, side: &str, line: i64, end: i64, notes: Vec<Value>) -> Value {
+    json!({"id": id, "revision": revision, "path": "src/a.rs", "oldPath": "src/a.rs",
+        "side": side, "line": line, "end": end, "resolvable": true, "resolved": false,
+        "canReply": true, "canResolve": true, "notes": notes})
+}
+
+/// The change read at `HEAD`, its threads still to be answered.
+fn change_open(harness: &Harness<App>) -> Runtime<App> {
+    let mut runtime = on(harness, "mr", HEAD);
+    press(&mut runtime, "mr-diff", 200.0);
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(HEAD, vec![changed("src/a.rs", "new")], Value::Null)),
+    );
+    harness.fake.answer("offers", Ok(json!([])));
+    runtime
+}
+
+fn threads_placed(runtime: &Runtime<App>) -> Vec<(String, usize, LineRef)> {
+    let tab = runtime.state.diff.as_ref().unwrap();
+    tab.state
+        .annotations()
+        .iter()
+        .filter(|a| a.id.starts_with("thread:"))
+        .map(|a| (a.id.clone(), a.file, a.at))
+        .collect()
+}
+
+#[test]
+fn a_changes_threads_are_read_with_it_and_drawn_on_their_lines_or_said_where_they_are() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    assert_eq!(
+        harness.fake.asked_of("changeThreads"),
+        [json!({"installation": "inst-build", "runId": "r1", "mr": URL})]
+    );
+    let mut read_only = on_line(
+        "t1",
+        HEAD,
+        "old",
+        2,
+        2,
+        vec![note("ana", "Why drop old?"), note("mk", "It was dead.")],
+    );
+    read_only["canReply"] = json!(false);
+    read_only["canResolve"] = json!(false);
+    let mut earlier = on_line("t2", OLD, "new", 2, 3, vec![note("bo", "Typo here")]);
+    earlier["resolved"] = json!(true);
+    let general = json!({"id": "t3", "revision": null, "path": null, "oldPath": null,
+        "side": null, "line": null, "end": null, "resolvable": false, "resolved": false,
+        "canReply": true, "canResolve": false, "notes": [note("cy", "Looks good")]});
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(false, vec![read_only, earlier, general])),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    let at = {
+        let tab = runtime.state.diff.as_ref().unwrap();
+        tab.state.file_index("src/a.rs").unwrap()
+    };
+    assert_eq!(
+        threads_placed(&runtime),
+        [("thread:t1".to_string(), at, LineRef::new(Side::Old, 2))],
+        "only a thread on the head shown is placed on its lines"
+    );
+    let first = label_of(&runtime, "thread-t1");
+    assert!(
+        first.contains("ana") && first.contains("unresolved"),
+        "{first}"
+    );
+    assert!(said(&runtime, "Why drop old?") && said(&runtime, "It was dead."));
+    assert!(said(
+        &runtime,
+        "You can read this thread, not reply to it or resolve it."
+    ));
+    assert!(said(
+        &runtime,
+        "src/a.rs lines 2–3 at 0f0e0d0, not the head shown"
+    ));
+    assert!(label_of(&runtime, "thread-t2").contains("resolved"));
+    assert!(said(&runtime, "Typo here"));
+    assert!(said(&runtime, "On the change") && said(&runtime, "Looks good"));
+    assert!(said(
+        &runtime,
+        "You can read this change's threads, not start one."
+    ));
+}
+
+#[test]
+fn threads_that_could_not_be_read_are_said_unread_never_as_none() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(json!({"_tag": "Unavailable", "reason": "vm-mk is not connected"})),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    assert!(said(
+        &runtime,
+        "The change's threads could not be read: vm-mk is not connected"
+    ));
+    assert!(threads_placed(&runtime).is_empty());
+}
+
+#[test]
+fn an_answer_to_an_earlier_read_of_the_threads_is_not_shown() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    runtime.update(|app, _| app.show_diff_source(false));
+    runtime.update(|app, _| app.show_diff_source(true));
+    runtime.frame_at(300.0);
+    assert_eq!(harness.fake.asked_of("changeThreads").len(), 2);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "stale",
+                HEAD,
+                "new",
+                2,
+                2,
+                vec![note("ana", "stale")],
+            )],
+        )),
+    );
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(HEAD, vec![changed("src/a.rs", "new")], Value::Null)),
+    );
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "fresh",
+                HEAD,
+                "new",
+                2,
+                2,
+                vec![note("ana", "fresh")],
+            )],
+        )),
+    );
+    settle(&mut runtime, &harness, 400.0);
+    let ids: Vec<String> = threads_placed(&runtime).into_iter().map(|t| t.0).collect();
+    assert_eq!(ids, ["thread:fresh"]);
+}
+
+/// Lines of the shown change chosen, and words typed for `to`.
+fn writing(runtime: &mut Runtime<App>, to: To, side: Side, line: u32, words: &str) {
+    runtime.update(|app, _| {
+        let at = LineRef::new(side, line);
+        app.choose_diff_lines(Some(LineRange {
+            file: 0,
+            start: at,
+            end: at,
+        }));
+        app.comment_to(to);
+        app.diff.as_mut().unwrap().comment.text = words.into();
+    });
+}
+
+#[test]
+fn a_thread_is_posted_on_the_lines_chosen_with_its_key_kept_until_the_forge_has_it() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![])));
+    settle(&mut runtime, &harness, 300.0);
+    writing(&mut runtime, To::Thread, Side::Old, 2, "Keep this line");
+    runtime.frame_at(350.0);
+    let composer = label_of(&runtime, "diff-composer");
+    assert!(
+        composer.contains("a thread on !7 as your forge login"),
+        "{composer}"
+    );
+    press(&mut runtime, "add-comment", 400.0);
+    let first = harness.fake.asked_of("changeThreadWrite")[0].clone();
+    let key = first["write"]["key"].as_str().unwrap().to_string();
+    assert!(!key.is_empty());
+    assert_eq!(
+        first,
+        json!({"installation": "inst-build", "runId": "r1", "mr": URL, "write": {
+            "_tag": "StartThread", "key": key, "base": "b0", "start": "s0", "head": HEAD,
+            "path": "src/a.rs", "oldPath": "src/a.rs",
+            "from": {"old": 2, "new": 2, "side": "old"}, "to": {"old": 2, "new": 2, "side": "old"},
+            "body": "Keep this line"}})
+    );
+    assert!(
+        drafts(&runtime).is_empty(),
+        "a thread is not a private draft"
+    );
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteRefused", "reason": "GitLab refused it: 403", "transient": false})),
+    );
+    settle(&mut runtime, &harness, 500.0);
+    assert!(said(&runtime, "Not posted: GitLab refused it: 403"));
+    assert!(
+        said(&runtime, "Keep this line"),
+        "the words stay until the forge has them"
+    );
+    press(&mut runtime, &format!("post-again-{key}"), 600.0);
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteUnknown", "reason": "GitLab did not answer"})),
+    );
+    settle(&mut runtime, &harness, 700.0);
+    assert!(said(
+        &runtime,
+        "May have landed; Collie checks before sending again."
+    ));
+    press(&mut runtime, &format!("post-again-{key}"), 800.0);
+    let writes = harness.fake.asked_of("changeThreadWrite");
+    assert_eq!(writes.len(), 3);
+    assert!(
+        writes.iter().all(|w| w["write"]["key"] == json!(key)),
+        "every try carries the key made with the draft"
+    );
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "Written", "thread": "t9", "reconciled": true})),
+    );
+    settle(&mut runtime, &harness, 900.0);
+    assert!(!said(&runtime, "Keep this line"));
+    assert_eq!(
+        harness.fake.asked_of("changeThreads").len(),
+        2,
+        "the threads are read again once it is written"
+    );
+}
+
+#[test]
+fn a_comment_posted_to_the_task_says_where_it_is_and_carries_no_private_draft() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![])));
+    settle(&mut runtime, &harness, 300.0);
+    runtime.update(|app, _| app.record.open.as_mut().unwrap().task = Some("t1".into()));
+    comment(&mut runtime, "private words");
+    writing(&mut runtime, To::Task, Side::New, 2, "Shared words");
+    runtime.frame_at(350.0);
+    assert!(label_of(&runtime, "diff-composer").contains("the Task's Activity"));
+    press(&mut runtime, "add-comment", 400.0);
+    let posted = harness.fake.asked_of("act")[0]["action"].clone();
+    assert_eq!(posted["_tag"], "TaskPost");
+    assert_eq!(posted["task"], "t1");
+    let text = posted["text"].as_str().unwrap();
+    assert!(
+        text.contains("On src/a.rs, line 2, in !7 at 1a2b3c4")
+            && text.contains("> new")
+            && text.ends_with("Shared words"),
+        "{text}"
+    );
+    assert!(!text.contains("private words"));
+    assert_eq!(drafts(&runtime).len(), 1, "the private draft stays");
+    assert!(harness.fake.asked_of("changeThreadWrite").is_empty());
+}
+
+#[test]
+fn a_destination_the_login_or_record_cannot_take_is_not_offered() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(false, vec![])));
+    settle(&mut runtime, &harness, 300.0);
+    assert_eq!(runtime.state.comment_destinations(), [To::Private]);
+    writing(&mut runtime, To::Thread, Side::New, 2, "words");
+    press(&mut runtime, "add-comment", 400.0);
+    assert!(harness.fake.asked_of("changeThreadWrite").is_empty());
+    assert_eq!(drafts(&runtime).len(), 1, "it is kept as a private draft");
+}
+
+#[test]
+fn a_reply_goes_to_its_thread_with_its_key_kept_until_the_forge_has_it() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "t1",
+                HEAD,
+                "old",
+                2,
+                2,
+                vec![note("ana", "Why drop old?")],
+            )],
+        )),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    assert_eq!(label_of(&runtime, "reply-t1"), "Reply to ana's thread");
+    press(&mut runtime, "reply-t1", 400.0);
+    runtime.update(|app, _| {
+        app.diff.as_mut().unwrap().replying.as_mut().unwrap().1.text = "It was dead code.".into()
+    });
+    press(&mut runtime, "send-reply-t1", 500.0);
+    let first = harness.fake.asked_of("changeThreadWrite")[0].clone();
+    let key = first["write"]["key"].as_str().unwrap().to_string();
+    assert_eq!(
+        first,
+        json!({"installation": "inst-build", "runId": "r1", "mr": URL, "write": {
+            "_tag": "ReplyThread", "key": key, "thread": "t1", "body": "It was dead code."}})
+    );
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteUnknown", "reason": "GitLab did not answer"})),
+    );
+    settle(&mut runtime, &harness, 600.0);
+    assert!(said(
+        &runtime,
+        "May have landed; Collie checks before sending again."
+    ));
+    assert!(said(&runtime, "It was dead code."));
+    press(&mut runtime, &format!("post-again-{key}"), 700.0);
+    assert_eq!(
+        harness.fake.asked_of("changeThreadWrite")[1]["write"]["key"],
+        json!(key)
+    );
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "Written", "thread": "t1", "reconciled": true})),
+    );
+    settle(&mut runtime, &harness, 800.0);
+    assert!(!said(&runtime, "May have landed"));
+    assert_eq!(harness.fake.asked_of("changeThreads").len(), 2);
+}
+
+#[test]
+fn a_thread_is_resolved_and_reopened_and_each_result_is_said_once() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "t1",
+                HEAD,
+                "old",
+                2,
+                2,
+                vec![note("ana", "Why drop old?")],
+            )],
+        )),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    press(&mut runtime, "resolve-t1", 400.0);
+    assert_eq!(
+        harness.fake.asked_of("changeThreadWrite")[0]["write"],
+        json!({"_tag": "ResolveThread", "thread": "t1", "resolved": true})
+    );
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteRefused", "reason": "GitLab refused it: 403", "transient": false})),
+    );
+    settle(&mut runtime, &harness, 500.0);
+    assert!(said(&runtime, "Not resolved: GitLab refused it: 403"));
+    press(&mut runtime, "resolve-t1", 600.0);
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "Written", "thread": "t1", "reconciled": false})),
+    );
+    settle(&mut runtime, &harness, 700.0);
+    assert!(said(&runtime, "Resolved ana's thread."));
+    assert_eq!(harness.fake.asked_of("changeThreads").len(), 2);
+    let mut resolved = on_line("t1", HEAD, "old", 2, 2, vec![note("ana", "Why drop old?")]);
+    resolved["resolved"] = json!(true);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![resolved])));
+    settle(&mut runtime, &harness, 800.0);
+    assert!(runtime.find("resolve-t1").is_none());
+    press(&mut runtime, "reopen-t1", 900.0);
+    assert_eq!(
+        harness.fake.asked_of("changeThreadWrite")[2]["write"],
+        json!({"_tag": "ResolveThread", "thread": "t1", "resolved": false})
+    );
+}
+
+#[test]
+fn a_thread_the_login_may_only_read_offers_no_reply_or_resolve() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    let mut read_only = on_line("t1", HEAD, "old", 2, 2, vec![note("ana", "Why drop old?")]);
+    read_only["canReply"] = json!(false);
+    read_only["canResolve"] = json!(false);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![read_only])));
+    settle(&mut runtime, &harness, 300.0);
+    assert!(said(&runtime, "Why drop old?"));
+    assert!(runtime.find("reply-t1").is_none() && runtime.find("resolve-t1").is_none());
+}
+
+#[test]
+fn a_thread_on_lines_not_in_the_changes_patch_says_why_and_keeps_the_words() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![])));
+    settle(&mut runtime, &harness, 300.0);
+    writing(&mut runtime, To::Thread, Side::Old, 2, "About this");
+    runtime.update(|app, _| {
+        if let Some(Anchor::Diff { first, last, .. }) = &mut app.diff.as_mut().unwrap().writing {
+            (*first, *last) = (9, 9);
+        }
+    });
+    press(&mut runtime, "add-comment", 400.0);
+    assert!(harness.fake.asked_of("changeThreadWrite").is_empty());
+    assert!(said(
+        &runtime,
+        "is not in !7's patch, so the forge cannot place a thread on it"
+    ));
+    assert_eq!(
+        runtime.state.diff.as_ref().unwrap().comment.text,
+        "About this"
+    );
+}
+
 const OLD: &str = "0f0e0d0c0b0a09080706050403020100ffeeddcc";
 
 /// The record open on Review, its one finding recorded on the old side at `OLD`, its merge
@@ -715,4 +1152,251 @@ fn a_finding_whose_revision_cannot_be_read_says_where_it_was_recorded_and_never_
         "the file as it is now is never read in its place"
     );
     assert!(runtime.state.record.open.as_ref().unwrap().source.is_none());
+}
+
+fn tree_nodes(node: &Value) -> Vec<&Value> {
+    let mut found = vec![node];
+    for child in node["children"].as_array().into_iter().flatten() {
+        found.extend(tree_nodes(child));
+    }
+    found
+}
+
+fn a11y_keyed(runtime: &Runtime<App>, key: &str) -> Value {
+    let tree = runtime.accessibility_json();
+    tree_nodes(&tree)
+        .into_iter()
+        .find(|node| node["key"] == key)
+        .unwrap_or_else(|| panic!("no {key} in {tree:#}"))
+        .clone()
+}
+
+fn focused(runtime: &Runtime<App>) -> Option<String> {
+    let tree = runtime.accessibility_json();
+    tree_nodes(&tree)
+        .into_iter()
+        .find(|node| {
+            node["states"]
+                .as_array()
+                .is_some_and(|states| states.iter().any(|s| s == "focused"))
+        })
+        .and_then(|node| node["key"].as_str().map(String::from))
+}
+
+/// How many live regions a screen reader hears `words` from: a region's own text counts once,
+/// however many of its children say it.
+fn announced(runtime: &Runtime<App>, words: &str) -> usize {
+    fn live(node: &Value) -> bool {
+        node["role"] == "status"
+            || node["role"] == "alert"
+            || node["states"].as_array().is_some_and(|s| {
+                s.iter()
+                    .any(|s| s.as_str().is_some_and(|s| s.starts_with("live-")))
+            })
+    }
+    fn says(node: &Value, words: &str) -> bool {
+        node["name"].as_str().is_some_and(|n| n.contains(words))
+            || node["children"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|c| says(c, words))
+    }
+    fn count(node: &Value, words: &str) -> usize {
+        if live(node) {
+            return usize::from(says(node, words));
+        }
+        node["children"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|c| count(c, words))
+            .sum()
+    }
+    count(&runtime.accessibility_json(), words)
+}
+
+fn settled_frames(runtime: &mut Runtime<App>) {
+    runtime.settle_all();
+    for at in 1..8 {
+        runtime.frame(f64::from(at) * 0.1);
+    }
+}
+
+#[test]
+fn before_sending_each_send_control_says_where_the_words_go_and_to_whom() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "t1",
+                HEAD,
+                "old",
+                2,
+                2,
+                vec![note("ana", "Why drop old?")],
+            )],
+        )),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    writing(&mut runtime, To::Thread, Side::Old, 2, "Keep this line");
+    runtime.frame_at(350.0);
+    let send = a11y_keyed(&runtime, "add-comment");
+    assert_eq!(send["name"], "Post thread");
+    assert_eq!(
+        send["description"],
+        "It is posted as a thread on !7 as your forge login."
+    );
+    runtime.update(|app, _| app.comment_to(To::Private));
+    runtime.frame_at(380.0);
+    assert_eq!(
+        a11y_keyed(&runtime, "add-comment")["description"],
+        "It is kept as a private draft for the agent you send your review to."
+    );
+    runtime.update(|app, _| app.close_diff_comment());
+    press(&mut runtime, "reply-t1", 400.0);
+    runtime.update(|app, _| {
+        app.diff.as_mut().unwrap().replying.as_mut().unwrap().1.text = "It was dead code.".into()
+    });
+    runtime.frame_at(480.0);
+    let reply = a11y_keyed(&runtime, "send-reply-t1");
+    assert_eq!(reply["name"], "Reply");
+    assert_eq!(
+        reply["description"],
+        "It is posted on ana's thread on !7 as your forge login."
+    );
+}
+
+#[test]
+fn a_resolve_or_reply_result_is_announced_once_and_focus_returns_to_its_thread() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "t1",
+                HEAD,
+                "old",
+                2,
+                2,
+                vec![note("ana", "Why drop old?")],
+            )],
+        )),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    press(&mut runtime, "resolve-t1", 400.0);
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteRefused", "reason": "GitLab refused it: 403", "transient": false})),
+    );
+    settle(&mut runtime, &harness, 500.0);
+    settled_frames(&mut runtime);
+    assert_eq!(
+        announced(&runtime, "Not resolved: GitLab refused it: 403"),
+        1
+    );
+    assert_eq!(focused(&runtime).as_deref(), Some("thread-t1"));
+
+    press(&mut runtime, "reply-t1", 600.0);
+    runtime.update(|app, _| {
+        app.diff.as_mut().unwrap().replying.as_mut().unwrap().1.text = "It was dead code.".into()
+    });
+    press(&mut runtime, "send-reply-t1", 700.0);
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteUnknown", "reason": "GitLab did not answer"})),
+    );
+    settle(&mut runtime, &harness, 800.0);
+    settled_frames(&mut runtime);
+    assert_eq!(announced(&runtime, "May have landed"), 1);
+    assert_eq!(focused(&runtime).as_deref(), Some("thread-t1"));
+
+    press(&mut runtime, "resolve-t1", 900.0);
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "Written", "thread": "t1", "reconciled": true})),
+    );
+    settle(&mut runtime, &harness, 1000.0);
+    let mut resolved = on_line("t1", HEAD, "old", 2, 2, vec![note("ana", "Why drop old?")]);
+    resolved["resolved"] = json!(true);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![resolved])));
+    settle(&mut runtime, &harness, 1100.0);
+    settled_frames(&mut runtime);
+    assert!(runtime.find("resolve-t1").is_none());
+    assert_eq!(announced(&runtime, "Resolved ana's thread."), 1);
+    assert_eq!(focused(&runtime).as_deref(), Some("thread-t1"));
+}
+
+#[test]
+fn a_new_thread_hands_focus_to_itself_once_written_and_to_its_retry_when_not() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![])));
+    settle(&mut runtime, &harness, 300.0);
+    writing(&mut runtime, To::Thread, Side::Old, 2, "Keep this line");
+    press(&mut runtime, "add-comment", 400.0);
+    let key = harness.fake.asked_of("changeThreadWrite")[0]["write"]["key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteRefused", "reason": "GitLab refused it: 403", "transient": false})),
+    );
+    settle(&mut runtime, &harness, 500.0);
+    settled_frames(&mut runtime);
+    assert_eq!(announced(&runtime, "Not posted: GitLab refused it: 403"), 1);
+    assert_eq!(focused(&runtime), Some(format!("post-{key}")));
+    press(&mut runtime, &format!("post-again-{key}"), 600.0);
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "Written", "thread": "t9", "reconciled": true})),
+    );
+    settle(&mut runtime, &harness, 700.0);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "t9",
+                HEAD,
+                "old",
+                2,
+                2,
+                vec![note("mk", "Keep this line")],
+            )],
+        )),
+    );
+    settle(&mut runtime, &harness, 800.0);
+    settled_frames(&mut runtime);
+    assert_eq!(focused(&runtime).as_deref(), Some("thread-t9"));
+}
+
+#[test]
+fn a_release_that_fails_is_announced_once_and_focus_returns_to_the_change() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_shown(&harness);
+    press(&mut runtime, "diff-ship-release", 400.0);
+    harness.fake.answer("offers", Ok(ship_offers()));
+    settle(&mut runtime, &harness, 500.0);
+    press(&mut runtime, "offer-start", 600.0);
+    harness.fake.answer(
+        "act",
+        Err(collie_desktop_board::calls::CallError(
+            "Collie on mk-pc is busy".into(),
+        )),
+    );
+    settle(&mut runtime, &harness, 700.0);
+    settled_frames(&mut runtime);
+    assert_eq!(announced(&runtime, "Collie on mk-pc is busy"), 1);
+    assert_eq!(focused(&runtime).as_deref(), Some("diff-ship-release"));
 }

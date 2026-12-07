@@ -1057,6 +1057,17 @@ fn token_field(page: &Settings, k: &Kit, which: Which) -> El {
             "Helle token".to_string(),
             "Save",
         ),
+        Which::Linear => (
+            &page.linear,
+            "linear",
+            "Linear key",
+            "Linear personal API key".to_string(),
+            if page.credentials.as_ref().is_some_and(|c| c.linear) {
+                "Replace"
+            } else {
+                "Save"
+            },
+        ),
     };
     let revealed = token.revealed;
     let reveal = IconButton::new(if revealed {
@@ -1070,10 +1081,7 @@ fn token_field(page: &Settings, k: &Kit, which: Which) -> El {
         format!("Show the {key}")
     })
     .on_press(move |app: &mut App| {
-        let t = match which {
-            Which::Gitlab => &mut app.pages.settings.gitlab,
-            Which::Helle => &mut app.pages.settings.helle,
-        };
+        let t = super::token_of(&mut app.pages.settings, which);
         t.revealed = !t.revealed;
     })
     .build(k)
@@ -1085,15 +1093,8 @@ fn token_field(page: &Settings, k: &Kit, which: Which) -> El {
         .placeholder(placeholder)
         .width(None)
         .trailing(reveal)
-        .on_edit(move |app: &mut App| match which {
-            Which::Gitlab => &mut app.pages.settings.gitlab.edit,
-            Which::Helle => &mut app.pages.settings.helle.edit,
-        })
-        .on_change(move |app: &mut App, _: &mut Tx| {
-            if which == Which::Helle {
-                super::check_helle(app)
-            }
-        })
+        .on_edit(move |app: &mut App| &mut super::token_of(&mut app.pages.settings, which).edit)
+        .on_change(move |app: &mut App, _: &mut Tx| super::check_token(app, which))
         .on_submit(move |app: &mut App, _: &mut Tx| {
             if super::token_accepted(&app.pages.settings, which) {
                 super::save_token(app, which)
@@ -1118,6 +1119,17 @@ fn token_field(page: &Settings, k: &Kit, which: Which) -> El {
                 said_line(
                     k,
                     "helle-check".into(),
+                    &said.clone().map(|owner| format!("Belongs to {owner}")),
+                )
+            }),
+        Which::Linear => page
+            .linear_check
+            .as_ref()
+            .filter(|(t, _)| t == page.linear.edit.text.trim())
+            .map(|(_, said)| {
+                said_line(
+                    k,
+                    "linear-check".into(),
                     &said.clone().map(|owner| format!("Belongs to {owner}")),
                 )
             }),
@@ -1318,6 +1330,29 @@ fn helle_details(k: &Kit, page: &Settings) -> Vec<El> {
         Field::new()
             .label("Token")
             .control(token_field(page, k, Which::Helle))
+            .build(k),
+    ]
+}
+
+fn linear_details(k: &Kit, page: &Settings) -> Vec<El> {
+    let kept = if page.credentials.as_ref().is_some_and(|c| c.linear) {
+        "Desktop keeps a Linear key and gives it to every Machine"
+    } else {
+        "No Linear key kept yet"
+    };
+    vec![
+        muted(
+            k,
+            "Setup adds the Linear MCP and opens its browser login. A remembered team belongs to that Machine; renovate asks through Linear when it needs one.",
+        ),
+        muted(
+            k,
+            "A Project's Linear link, intake, publishing and progress go through each Machine's own key. Paste a personal API key once; Desktop gives it to every Machine's credentials file, readable by its owner alone.",
+        ),
+        muted(k, kept).key("linear-kept"),
+        Field::new()
+            .label("Key")
+            .control(token_field(page, k, Which::Linear))
             .build(k),
     ]
 }
@@ -1717,10 +1752,7 @@ fn connections_view(app: &App, page: &Settings, k: &Kit, layer: &mut Vec<El>) ->
             k,
             "gh keeps the login on each Machine. If gh is missing, install it there, then try again. After finishing the browser login, refresh Connections.",
         )),
-        Id::Linear => details.push(muted(
-            k,
-            "Setup adds the Linear MCP and opens its browser login. A remembered team belongs to that Machine; renovate asks through Linear when it needs one.",
-        )),
+        Id::Linear => details.extend(linear_details(k, page)),
         Id::Slack => {}
     }
     out = out.child(

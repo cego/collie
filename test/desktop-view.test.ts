@@ -123,6 +123,8 @@ const served = (main: Channel<ToView, ToMain>) =>
         saveGitlabHost: () => Effect.die("not asked"),
         saveHelle: () => Effect.die("not asked"),
         checkHelle: () => Effect.die("not asked"),
+        saveLinear: () => Effect.die("not asked"),
+        checkLinear: () => Effect.die("not asked"),
         openSlack: () => Effect.die("not asked"),
         copyText: () => Effect.die("not asked"),
         claudeLogin: () => Effect.die("not asked"),

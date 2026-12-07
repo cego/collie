@@ -60,6 +60,7 @@ test("Use glab's login reads the source host and token, saves it, and hands it o
               Effect.map((result) => result[0]!.failed),
             ),
           helle: () => Effect.succeed(null),
+          linear: () => Effect.succeed(null),
           slack: () => Effect.succeed(null),
         },
       });
@@ -150,6 +151,7 @@ test("Use glab's login from the laptop reaches a VM whose glab defaults to gitla
           gitlab: (route, token) =>
             giveToken([route], GITLAB_HOST, token).pipe(Effect.map((each) => each[0]!.failed)),
           helle: () => Effect.succeed(null),
+          linear: () => Effect.succeed(null),
           slack: () => Effect.succeed(null),
         },
       });

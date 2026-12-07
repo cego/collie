@@ -51,7 +51,7 @@ pub struct InSync {
 #[derive(Debug, Clone, PartialEq)]
 pub struct DesktopHolds {
     pub version: String,
-    /// `gitlab`, `helle`, `slack`.
+    /// `gitlab`, `helle`, `slack`, `linear`.
     pub credentials: Vec<&'static str>,
 }
 
@@ -59,6 +59,7 @@ fn lacks(credential: &str) -> (&'static str, &'static str) {
     match credential {
         "gitlab" => ("the GitLab token", "GitLab token"),
         "helle" => ("Helle's token", "Helle token"),
+        "linear" => ("the Linear key", "Linear key"),
         _ => ("your Slack sign-in", "Slack sign-in"),
     }
 }

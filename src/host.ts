@@ -1778,6 +1778,7 @@ const hostBoard = (dir: string) =>
             name: one.name,
             starred: isStarred(one),
             archived: isArchived(one),
+            linear: one.linear,
           })),
           views,
         });

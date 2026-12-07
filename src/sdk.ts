@@ -108,6 +108,7 @@ export { subscriptionOf, usedFor, type UsageReading } from "./usage-model";
 export {
   forgeOfRef,
   mrLabel,
+  mrId,
   mrSet,
   mrUrlOf,
   parseMrTarget,
