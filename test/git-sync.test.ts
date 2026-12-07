@@ -1,10 +1,11 @@
 import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
-import { Deferred, Effect, Fiber, Queue, Stream } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Queue, Stream } from "effect";
 import { TestClock } from "effect/testing";
-import { Branches, branchKey } from "../src/branches";
+import { Branches, branchKey, gitBranches } from "../src/branches";
 import type { BranchReader, BranchRun } from "../src/branches";
 import { gitSync } from "../src/side-jobs";
+import { shell } from "../src/mr";
 import { runEffect } from "./support/effect";
 
 const runsOf = (count: number) =>
@@ -143,5 +144,33 @@ test("a round reads at most 4 branches at once, and reads every due branch", () 
       expect(Arr.map(runs, (run) => rows.has(branchKey(run.cwd, run.branch)))).toEqual(
         Arr.makeBy(10, () => true),
       );
+    }),
+  ));
+
+test("a linked worktree's fingerprint moves on a commit to its branch and on a staged file, and on nothing else", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const root = yield* fs.makeTempDirectoryScoped({ prefix: "collie-git-fingerprint-" });
+      const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+        shell("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], cwd).pipe(
+          Effect.tap((ran) => Effect.sync(() => expect(ran.code).toBe(0))),
+        );
+      yield* git(root, "init", "-q", "-b", "main");
+      yield* git(root, "commit", "-q", "--allow-empty", "-m", "one");
+      const tree = `${root}/tree`;
+      yield* git(root, "worktree", "add", "-q", "-b", "feature", tree);
+      const run = { cwd: tree, dir: `${root}/run`, branch: "feature", state: "running" };
+      const { fingerprint } = gitBranches();
+      const first = yield* fingerprint(run);
+      expect(first).not.toBeNull();
+      yield* git(root, "commit", "-q", "--allow-empty", "-m", "on main");
+      expect(yield* fingerprint(run)).toBe(first);
+      yield* git(tree, "commit", "-q", "--allow-empty", "-m", "two");
+      const committed = yield* fingerprint(run);
+      expect(committed).not.toBe(first);
+      yield* fs.writeFileString(`${tree}/file`, "x");
+      yield* git(tree, "add", "file");
+      expect(yield* fingerprint(run)).not.toBe(committed);
     }),
   ));
