@@ -385,7 +385,7 @@ const indexArtefactWords = (columns: ReadonlyArray<readonly [string, (data: stri
     );
   });
 
-const migrations = (imports: {
+export const migrations = (imports: {
   readonly ledgers: Effect.Effect<void, ImportError, SqlClient.SqlClient>;
   readonly tasks: Effect.Effect<void, ImportError, SqlClient.SqlClient>;
   readonly registers: Effect.Effect<void, ImportError, SqlClient.SqlClient>;

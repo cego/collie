@@ -19,9 +19,14 @@ import * as Str from "effect/String";
 import { SqlClient, Statement } from "effect/sql";
 import { countsIn, keepCosts } from "../src/costs";
 import { epochMs } from "../src/time";
-import { Store, migrate } from "../src/store";
+import { Store, migrate, migrations } from "../src/store";
 import { StoreWrites } from "../src/store-writes";
-import { Artefacts } from "../src/artefacts";
+import { Artefacts, artefactsLayer } from "../src/artefacts";
+import { SLOTS_PER_MS } from "../src/artefact-model";
+import { hostDatabase } from "../src/records";
+import * as SqliteMigrator from "@effect/sql-sqlite-bun/SqliteMigrator";
+import * as Migrator from "effect/sql/Migrator";
+import * as Rec from "effect/Record";
 import type { ArtefactMatches, ArtefactSearch } from "../src/artefact-model";
 import { Away, runOwner, searchFlock } from "../src/artefact-search";
 import type { SearchSource } from "../src/artefact-search";
@@ -930,13 +935,43 @@ test("a legacy-order continuation page bounds every words scan at its cursor's m
       expect(before).toEqual([ordered[1]!.title]);
 
       const [text, params] = statements[0]!;
-      const plan = yield* sql.unsafe<{ detail: string }>(`EXPLAIN QUERY PLAN ${text}`, params);
-      const scans = Arr.flatMap(plan, ({ detail }) => {
-        const scanned = /SCAN collie_artefact_words VIRTUAL TABLE INDEX \d+:(\S*)/.exec(detail);
-        return scanned === null ? [] : [scanned[1]!];
+      const program = yield* sql.unsafe<{
+        opcode: string;
+        p1: number;
+        p2: number;
+        p3: number;
+        p4: unknown;
+      }>(`EXPLAIN ${text}`, params);
+      const valuesIn = (register: number): ReadonlyArray<unknown> =>
+        Arr.flatMap(program, (op) =>
+          op.p2 !== register
+            ? []
+            : op.opcode === "Variable"
+              ? [params[op.p1 - 1]]
+              : op.opcode === "Integer"
+                ? [op.p1]
+                : op.opcode === "Int64"
+                  ? [op.p4]
+                  : op.opcode === "SCopy" || op.opcode === "Copy"
+                    ? valuesIn(op.p1)
+                    : [],
+        );
+      const ceilings = Arr.flatMap(program, (op) => {
+        if (op.opcode !== "VFilter") {
+          return [];
+        }
+        const constraints = Arr.filter(Str.split("")(String(op.p4)), (c) => !/\d/.test(c));
+        const at = constraints.indexOf("<");
+        return [at === -1 ? [] : Arr.map(valuesIn(op.p3 + 2 + at), Number)];
       });
-      expect(scans.length).toBeGreaterThanOrEqual(2);
-      expect(Arr.filter(scans, (index) => !Str.includes("<")(index))).toEqual([]);
+      const endOfCursorMs = (epochMs(first.detectedAt) + 1) * SLOTS_PER_MS;
+      expect(ceilings.length).toBeGreaterThanOrEqual(2);
+      expect(
+        Arr.filter(
+          ceilings,
+          (values) => values.length === 0 || !Arr.every(values, (value) => value <= endOfCursorMs),
+        ),
+      ).toEqual([]);
 
       for (const n of Arr.range(0, 39)) {
         yield* register(`newer-${n}`);
@@ -981,34 +1016,48 @@ test("a phrase matches inside one field and never across two", () =>
     }),
   ));
 
-test("an upgraded store keeps a phrase inside one field and still finds a single word", () =>
+test("a store written before per-field search keeps a phrase inside one field once reopened", () =>
   runEffect(
     Effect.gen(function* () {
-      const built = yield* Layer.build(recordsAt(rig.stateDir));
-      const catalogue = Context.get(built, Artefacts);
-      const sql = Context.get(built, SqlClient.SqlClient);
       const run = yield* madeRun(rig.stateDir, { id: "r-upgraded" });
-      yield* catalogue.register(
-        run,
-        "inst",
-        {
-          url: "https://example.com/release",
-          title: "Release",
-          description: "notes",
-        },
-        "split",
-        actor,
+      const none = Effect.void;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const database = yield* Layer.build(Layer.orDie(hostDatabase(rig.stateDir)));
+          yield* SqliteMigrator.run({
+            loader: Migrator.fromRecord(
+              Rec.filter(
+                migrations({
+                  ledgers: none,
+                  tasks: none,
+                  registers: none,
+                  proposals: none,
+                  launches: none,
+                  reports: none,
+                  runRecords: none,
+                  mrStates: none,
+                }),
+                (_, id) => Number.parseInt(id, 10) <= 43,
+              ),
+            ),
+            table: "collie_migrations",
+          }).pipe(Effect.orDie, Effect.provideContext(database));
+          const written = yield* Layer.build(artefactsLayer).pipe(Effect.provideContext(database));
+          yield* Context.get(written, Artefacts).register(
+            run,
+            "inst",
+            {
+              url: "https://example.com/release",
+              title: "Release",
+              description: "notes",
+            },
+            "split",
+            actor,
+          );
+        }),
       );
-      yield* sql`DELETE FROM collie_migrations WHERE migration_id > 43`;
-      for (const trigger of ["insert", "update", "delete"]) {
-        yield* sql.unsafe(`DROP TRIGGER collie_artefact_words_${trigger}`);
-      }
-      yield* sql`DROP TABLE collie_artefact_words`;
-      yield* sql`CREATE VIRTUAL TABLE collie_artefact_words USING fts5(words, facets)`;
-      yield* sql`INSERT INTO collie_artefact_words (rowid, words, facets) SELECT slot, 'Release notes https://example.com/release', 'all' FROM collie_artefact_slots`;
 
-      yield* migrate(undefined).pipe(Effect.provideService(SqlClient.SqlClient, sql));
-
+      const catalogue = Context.get(yield* Layer.build(recordsAt(rig.stateDir)), Artefacts);
       const titles = (query: string) =>
         catalogue
           .search({ query })
