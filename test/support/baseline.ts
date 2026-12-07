@@ -7406,6 +7406,111 @@ scenario(
     ),
 );
 
+scenario(
+  "slice path: a pipeline red twice is parked no-progress though the deliverer only replaced the description",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-red-redescribed";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const worded = (body: string) =>
+          deliveredAs(forge, "failed", SLICES_OPENED, "", "yes", { name: "gitlab", mr: { body } });
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          worded("the first wording"),
+          worded("the second wording"),
+        ]);
+        const why = yield* parkedOn({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(why).toContain("delivery: pipeline failed again at");
+        expect(yield* parkedCause(runId)).toBe("no-progress");
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a committed file named like the description is not a description edit, so the same description finding twice parks no-progress",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description-namesake";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const cited = `${plan}/issues/01-first.md`;
+        const namesake = stillDescribing(forge, cited, "the first wording");
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          stillDescribing(forge, cited, "the first wording"),
+          {
+            ...namesake,
+            sh: namesake.sh.replace(
+              "git push",
+              "printf x > 'the merge request description' && git add -A && git commit -qm namesake && git push",
+            ),
+          },
+        ]);
+        const why = yield* parkedOn({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(why).toContain(`delivery: finding:${DESCRIPTION_GAP} failed again at`);
+        expect(yield* parkedCause(runId)).toBe("no-progress");
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a description read after one the forge refused is not compared with the reading before it",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description-gap-in-reads";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const cited = `${plan}/issues/01-first.md`;
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          deliveredAs(
+            forge,
+            "passed",
+            {
+              ...SLICES_OPENED,
+              verdict: "findings",
+              findings: [{ severity: "major", title: "another gap", file: cited, line: 1 }],
+            },
+            "",
+            "yes",
+            { name: "gitlab", mr: { body: "the first wording" } },
+          ),
+          stillDescribing(forge, cited, "the second wording", { refusesDescription: true }),
+          stillDescribing(forge, cited, "the second wording"),
+        ]);
+        const why = yield* parkedOn({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(why).toContain(`delivery: finding:${DESCRIPTION_GAP} failed again at`);
+        expect(yield* wasAsked(runId, "mr.round-3")).toBe(true);
+        expect(yield* parkedCause(runId)).toBe("no-progress");
+      }),
+    ),
+);
+
 scenario("a brief that links its Linear issue is built from the whole brief, not the issue", () =>
   runEffect(
     Effect.gen(function* () {
