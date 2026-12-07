@@ -156,6 +156,8 @@ test("GitLab and GitHub Connections keep an absent login optional and identify t
   runEffect(
     Effect.gen(function* () {
       yield* healthy();
+      // WARNING: shadows this Machine's own gh, whose login is not the test's to read.
+      yield* bin.add("gh", `echo "You are not logged into any GitHub hosts." >&2; exit 1`);
       yield* bin.add(
         "glab",
         `case "$*" in
