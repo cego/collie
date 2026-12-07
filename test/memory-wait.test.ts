@@ -430,7 +430,10 @@ test("a Check kept across a handover and one just admitted fill the cap together
     ),
   ));
 
-const handedOverCheck = (child: "carrying its marker" | "without its marker" | "none") =>
+const handedOverCheck = (
+  child: "carrying its marker" | "without its marker" | "none",
+  kill?: Parameters<typeof hostCheckProcesses>[0]["kill"],
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const notes = `${rig.root}/notes`;
@@ -463,6 +466,7 @@ const handedOverCheck = (child: "carrying its marker" | "without its marker" | "
         sweep: false,
         supervisor: [process.execPath, new URL("../src/main.ts", import.meta.url).pathname],
         ...(handedOver !== undefined && { handedOver }),
+        ...(kill !== undefined && { kill }),
       });
     const first = yield* host();
     const before = yield* Effect.forkChild(
@@ -591,3 +595,41 @@ for (const child of ["without its marker", "none"] as const) {
       ),
   );
 }
+
+test.skipIf(process.platform !== "linux")(
+  "a claimed handed-over Check whose marked child outlives its ending frees its slot on the first read after that child is gone",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { record, second, waiter, reads, read, release, childGone } = yield* handedOverCheck(
+          "carrying its marker",
+          () => undefined,
+        );
+        const collected = yield* Effect.forkChild(
+          Effect.scoped(
+            second
+              .claim(record.id)
+              .pipe(
+                Effect.flatMap((running) =>
+                  running === null ? Effect.die("not taken over") : running.exit,
+                ),
+              ),
+          ).pipe(Effect.provideContext(reads)),
+        );
+        yield* release;
+        for (let reads = 0; reads < 20 && collected.pollUnsafe() === undefined; reads++) {
+          yield* read;
+        }
+        expect(yield* Fiber.join(collected)).toBe(0);
+        yield* read;
+        expect(waiter.pollUnsafe()).toBeUndefined();
+        expect(Arr.map(yield* runningChecks, (one) => one.id)).toEqual([record.id]);
+
+        yield* childGone;
+        yield* read;
+        expect(waiter.pollUnsafe()).toBeDefined();
+        expect(yield* Fiber.join(waiter)).toBe("waited");
+        expect(yield* runningChecks).toEqual([]);
+      }).pipe(Effect.scoped),
+    ),
+);

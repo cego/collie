@@ -630,20 +630,20 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
         : endCheck(entry.record, installation, kill).pipe(
             // WARNING: where /proc cannot be read the record is the only proof, so it stays until the check is gone.
             Effect.flatMap((gone) =>
-              !gone
-                ? Effect.void
-                : entry.takenOver
-                  ? Effect.flatMap(wholeGroupGone(entry.record), (whole) =>
-                      whole
-                        ? forget(entry.record)
-                        : untilProcesses(wholeGroupGone(entry.record), Boolean, "250 millis").pipe(
-                            Effect.andThen(removeRecord(fs, records, dir, entry.record)),
-                            Effect.ignore,
-                            Effect.forkIn(scope),
-                            Effect.asVoid,
-                          ),
-                    )
-                  : forget(entry.record),
+              entry.takenOver
+                ? Effect.flatMap(wholeGroupGone(entry.record), (whole) =>
+                    whole
+                      ? forget(entry.record)
+                      : untilProcesses(wholeGroupGone(entry.record), Boolean, "250 millis").pipe(
+                          Effect.andThen(removeRecord(fs, records, dir, entry.record)),
+                          Effect.ignore,
+                          Effect.forkIn(scope),
+                          Effect.asVoid,
+                        ),
+                  )
+                : gone
+                  ? forget(entry.record)
+                  : Effect.void,
             ),
             Effect.ensuring(untrack(entry.record.id)),
             Effect.ignore,
