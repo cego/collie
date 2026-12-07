@@ -2331,6 +2331,26 @@ Run has no live agent to tell". Desktop never edits the plan: the
 agent does, and the Plan tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
 
+A comment box names where its words go before you send them. **Private draft** is the
+default and works as above. On a merge request's diff, **Thread** posts the words as a
+thread on those lines, as the Machine's forge login, once the merge request's threads were
+read and that login may start one. Lines the merge request's patch doesn't have can't take
+a thread, and the box says so and keeps your words. A thread that the forge refused, or
+whose answer was lost, stays under its lines saying why, with **Post again** and
+**Discard**. Post again sends it under the same key, so the forge gets it once. Each thread
+shows **Reply**, and **Resolve** or **Reopen**, only where your login may use them, and says
+each result once. Where the record has a Task, **Task post** posts the words on the Task's
+Activity with the lines they are about. It never carries your private drafts.
+
+On a Task, your private drafts go together from whichever of its Runs you send them. Plan
+drafts on a source Run you opened from Task Evidence, and drafts on a merge request's
+lines, are listed and sent with the open Run's own drafts. A plan draft from another Run is
+named "in the plan of Run" with that Run, and only the recipient's own plan is asked to be
+revised. A draft on a Run's own branch patch stays with that Run. Before you send, the list
+names the agent and the Run the message goes to. The drafts are cleared from every Run
+only once the host takes the message. If it fails, they all stay, and you can pick another
+recipient.
+
 Every link you press in Desktop opens in your default browser, as `xdg-settings get
 default-web-browser` names it, where you are already signed in. Chrome, Chromium, Brave,
 Edge and Vivaldi are started with `--app=<url>`, so the page gets a window of its own;
