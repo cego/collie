@@ -1284,8 +1284,12 @@ test("doctor names the work slice and its weight where systemd-run places work, 
           const outside = yield* sliced("linux");
           expect(outside.detail).toContain("normal weight");
           expect(outside.detail).toContain(
-            `the host, pid ${process.pid}, runs outside collie.slice`,
+            `the host, pid ${process.pid}, is not in its own scope in collie.slice`,
           );
+          yield* hostIn(
+            `0::/user.slice/user@1000.service/collie.slice/collie-work.slice/run-1.scope\n`,
+          );
+          expect((yield* sliced("linux")).detail).toContain("normal weight");
           yield* hostIn(
             `0::/user.slice/user@1000.service/collie.slice/collie-host-${process.pid}.scope\n`,
           );

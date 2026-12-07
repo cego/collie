@@ -539,7 +539,7 @@ const workSlice = Effect.fn("Doctor.workSlice")(function* (env: PluginEnv) {
     ? noted(`agents and Checks run at normal weight: ${where.why}`, "")
     : Option.isSome(outside)
       ? noted(
-          `agents and Checks run at normal weight: the host, pid ${owner?.pid}, runs outside ${HOST_SLICE} in ${outside.value}`,
+          `agents and Checks run at normal weight: the host, pid ${owner?.pid}, is not in its own scope in ${HOST_SLICE}: ${outside.value}`,
           "collie host restart",
         )
       : passed(

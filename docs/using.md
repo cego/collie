@@ -4523,8 +4523,8 @@ leaves. The chats are yours and are not placed in it. Collie reads `systemd-run 
 and finds the user manager by running `systemd-run --user --scope true`, adding
 `--expand-environment=no` on systemd 254 and later, here and on every scope, so a `$` in a
 command reaches it as written; older systemd has no such flag and never expands. Where that
-probe fails, the weight cannot be set, the host's own cgroup shows it outside
-`collie.slice`, or on macOS, the work is not placed and runs at normal weight. `collie doctor`'s
+probe fails, the weight cannot be set, the host's own cgroup cannot be read or is not its
+`collie-host-<pid>.scope` in `collie.slice`, or on macOS, the work is not placed and runs at normal weight. `collie doctor`'s
 `work slice` check names the slice and its weight, or says the work runs at normal weight
 and why. Collie sets no memory or IO
 limit: those are yours to set on `collie-work.slice`, as

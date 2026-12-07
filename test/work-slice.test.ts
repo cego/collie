@@ -105,7 +105,11 @@ const expandedBySystemd =
     });
 
 type Systemd = "258" | "252" | "258 without a user manager";
-type Mover = "moves" | "cannot reach the manager";
+type Mover =
+  | "moves"
+  | "moves it into collie-work.slice"
+  | "cannot reach the manager"
+  | "fails and its cgroup cannot be read";
 
 // WARNING: systemd here is recorded, not real: a wrapped command runs without its scope, and the host is moved only in the proc directory.
 const recording = (systemd: Systemd, weight: "set" | "denied", mover: Mover, proc: string) =>
@@ -133,20 +137,25 @@ const recording = (systemd: Systemd, weight: "set" | "denied", mover: Mover, pro
       }
       if (command.command === "busctl") {
         const pid = argv[14] ?? "";
+        const movedTo = (cgroup: string) =>
+          fs
+            .makeDirectory(`${proc}/${pid}`, { recursive: true })
+            .pipe(
+              Effect.andThen(fs.writeFileString(`${proc}/${pid}/cgroup`, `0::${cgroup}\n`)),
+              Effect.orDie,
+              Effect.as(ended(0, "")),
+            );
         return mover === "moves"
-          ? fs
-              .makeDirectory(`${proc}/${pid}`, { recursive: true })
-              .pipe(
-                Effect.andThen(
-                  fs.writeFileString(
-                    `${proc}/${pid}/cgroup`,
-                    `0::/user.slice/user@1000.service/collie.slice/collie-host-${pid}.scope\n`,
-                  ),
-                ),
-                Effect.orDie,
-                Effect.as(ended(0, "")),
+          ? movedTo(`/user.slice/user@1000.service/collie.slice/collie-host-${pid}.scope`)
+          : mover === "moves it into collie-work.slice"
+            ? movedTo(
+                `/user.slice/user@1000.service/collie.slice/collie-work.slice/collie-host-${pid}.scope`,
               )
-          : Effect.succeed(ended(1, "Call failed: Connection refused"));
+            : mover === "fails and its cgroup cannot be read"
+              ? fs
+                  .remove(`${proc}/${pid}/cgroup`)
+                  .pipe(Effect.orDie, Effect.as(ended(1, "Call failed: Connection refused")))
+              : Effect.succeed(ended(1, "Call failed: Connection refused"));
       }
       if (command.command !== "systemd-run") {
         return real.spawn(command);
@@ -418,6 +427,24 @@ test("where the host cannot be moved into collie.slice, its work runs unplaced a
       }
     }),
   ));
+
+for (const [mover, why] of [
+  ["moves it into collie-work.slice", "collie-work.slice/collie-host-4242.scope"],
+  ["fails and its cgroup cannot be read", "/proc/4242/cgroup could not be read"],
+] as const) {
+  test(`where busctl ${mover}, the host is not in its own scope in collie.slice and its work runs unplaced`, () =>
+    runEffect(
+      Effect.gen(function* () {
+        const seen = yield* launchedEverything("linux", "258", "set", mover);
+        expect(seen.placement).toEqual({
+          placed: false,
+          why: expect.stringContaining(why),
+        });
+        expect(seen.agentArgv[0]).toBe("codex");
+        expect(seen.plain.argv[0]).toBe("/bin/sh");
+      }),
+    ));
+}
 
 test("a systemd 258 whose scope fails to start is never used without --expand-environment=no", () =>
   runEffect(

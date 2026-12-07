@@ -91,13 +91,17 @@ export const makeWorkSlice = Effect.fn("WorkSlice.make")(function* (
   const weighed = yield* Effect.cached(
     Effect.filterOrElse(scopes, unplacedScopes, (found) => weigh(found.flags)),
   );
-  const hostOutside = (pid: number) =>
-    fs.readFileString(`${proc}/${pid}/cgroup`).pipe(
+  const hostOutside = (pid: number) => {
+    const path = `${proc}/${pid}/cgroup`;
+    return fs.readFileString(path).pipe(
       Effect.map((cgroup) =>
-        Str.includes(`/${HOST_SLICE}/`)(cgroup) ? Option.none() : Option.some(Str.trim(cgroup)),
+        Str.endsWith(`/${HOST_SLICE}/collie-host-${pid}.scope`)(Str.trim(cgroup))
+          ? Option.none()
+          : Option.some(`it runs in ${Str.trim(cgroup)}`),
       ),
-      Effect.orElseSucceed(() => Option.none<string>()),
+      Effect.orElseSucceed(() => Option.some(`${path} could not be read`)),
     );
+  };
   const entered = yield* Ref.make(Option.none<{ readonly pid: number; readonly said: string }>());
   const enter = (pid: number) =>
     Effect.flatMap(scopes, (found) =>
@@ -142,7 +146,7 @@ export const makeWorkSlice = Effect.fn("WorkSlice.make")(function* (
             const now: Scopes = Option.isSome(cgroup)
               ? {
                   placed: false,
-                  why: `the host, pid ${host.value.pid}, runs outside ${HOST_SLICE} in ${cgroup.value}${
+                  why: `the host, pid ${host.value.pid}, is not in its own scope in ${HOST_SLICE}: ${cgroup.value}${
                     host.value.said === "" ? "" : `: busctl said ${host.value.said}`
                   }`,
                 }
