@@ -683,6 +683,7 @@ const provenBy = <R, RS, ES>(ask: {
         yield* carriedTo(runId, ask.carried, "the whole change", described);
         return {
           report,
+          carries: described.length > 0,
           handed: Arr.map(
             blocking,
             (finding, i) => ({ label: `R${r.at}-${i + 1}`, finding }) satisfies Handed,
@@ -782,7 +783,7 @@ const provenBy = <R, RS, ES>(ask: {
         judged = Rec.fromEntries(Arr.map(JUDGED, (key) => [key, review.report[key] === true]));
         handed = review.handed;
         failures = [...Arr.map(handed, (one) => handedBack(one)), ...review.unjudged];
-        said = review.report.summary;
+        said = review.carries ? "" : review.report.summary;
         // WARNING: findings handed back are confirmed fixed by the next review, never by the agent.
         reviewOwed = failures.length > 0;
         if (!reviewOwed) {
@@ -894,10 +895,6 @@ const deliverSlices = <R, RS, ES>(ask: {
         const linear = yield* connection("linear", "connection.mr-linear");
         const checks = yield* host.approved(runId);
         const input = { ...told, verify: renderApproved(checks) };
-        const carried =
-          ask.carried.length === 0
-            ? ""
-            : `${sectionOf("deliver.carried", told)}\n\n${formatFindings(ask.carried)}`;
         const place = ask.place;
         const afterMerge = Activity.make({
           name: "mr.after-merge",
@@ -923,6 +920,16 @@ const deliverSlices = <R, RS, ES>(ask: {
             ...(onto === null ? [] : ["--onto", onto]),
           ]),
         );
+        const carried =
+          ask.carried.length === 0
+            ? ""
+            : `${pipe(
+                sectionOf("deliver.carried", told),
+                Str.replaceAll(
+                  "{{replace}}",
+                  `${publish} --title "<title>" --file <file> --replace-description --request-id <request>`,
+                ),
+              )}\n\n${formatFindings(ask.carried)}`;
         const doing = {
           agent: DELIVERER,
           role: "implementer",
@@ -1364,7 +1371,7 @@ export const slicePath = (ask: {
               ({
                 key: `judged:${gap}`,
                 files: null,
-                said: `Its review did not find this Slice's outcome proved: ${gap}. It said: ${report.summary}`,
+                said: `Its review did not find this Slice's outcome proved: ${gap}.${described.length > 0 ? "" : ` It said: ${report.summary}`}`,
               }) satisfies Failed,
           ),
         };

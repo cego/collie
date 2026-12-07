@@ -80,7 +80,8 @@ and the file path:
 {{mr.publish}} --title "<title>" --file <file> --request-id <request>
 ```
 
-An existing {{mr.noun}} gets the note; no second one is opened. Report the returned URL
+An existing {{mr.noun}} gets the note, unless findings are carried to you below; no second
+one is opened. Report the returned URL
 as `mr_url`, and `pushed: true` after success.
 
 Fill the repository's template yourself before sending the description.
@@ -305,11 +306,19 @@ is open at the head you pushed.
 
 Reviews of this work raised these blocking findings about the merge request's description,
 which no commit changes, and carried them to you: no other step may update a merge request.
-Answer each in the description. Publish it with the publish command you were given; where
-this branch's merge request is already open, add `--replace-description` and write the file
-starting from the description it has now, so the whole description is replaced and no note
-is posted. Then read the description back from the forge, and report under `findings`, each
-with `forge: true`, every one it still does not answer.
+Answer each in the description.
+
+Where no merge request is open yet, answer them in the description you open it with. Where
+one is open, post no note: push your commits first, if any, with `--push-only`, then write
+the whole description to a file in `{{run.dir}}`, starting from the text it has now, and
+replace it with this command, which cannot be combined with `--push-only`:
+
+```
+{{replace}}
+```
+
+Then read the description back from the forge, and report under `findings`, each with
+`forge: true`, every one it still does not answer.
 
 ## plan.review
 
