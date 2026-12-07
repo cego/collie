@@ -805,3 +805,30 @@ fn at_320_points_the_pane_names_its_agent_and_place_and_back_returns_to_the_butt
     assert_eq!(*released.lock().unwrap(), 2, "each pane is given back once");
     assert_eq!(typed_after(&typed, 0), ["a"]);
 }
+
+/// 05e: Back from the pane a card's own Go to pane opened returns to the board with focus on the
+/// control that opened it, the card's button and its menu alike.
+#[test]
+fn back_from_a_pane_a_cards_go_to_pane_opened_focuses_the_control_that_opened_it() {
+    let harness = Harness::new();
+    let (mut runtime, queued, _, _) = live_board(&harness);
+    let mut at = 10.0;
+    tap(&mut runtime, "card-t1-primary", &mut at);
+    until(&mut runtime, &queued, pane_live);
+    tap(&mut runtime, "back", &mut at);
+    assert!(runtime.state.record.open.is_none(), "Back left the record");
+    assert_eq!(focused(&runtime).as_deref(), Some("card-t1-primary"));
+
+    tap(&mut runtime, "card-t1-menu", &mut at);
+    let tree = runtime.accessibility_json();
+    let item = nodes(&tree)
+        .into_iter()
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Go to pane")
+        .and_then(|n| n["key"].as_str().map(String::from))
+        .unwrap_or_else(|| panic!("no Go to pane in the menu: {tree:#}"));
+    tap(&mut runtime, &item, &mut at);
+    until(&mut runtime, &queued, pane_live);
+    tap(&mut runtime, "back", &mut at);
+    assert!(runtime.state.record.open.is_none(), "Back left the record");
+    assert_eq!(focused(&runtime).as_deref(), Some("card-t1-menu"));
+}
