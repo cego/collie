@@ -5673,6 +5673,11 @@ export const hostLayer: (options: {
             );
             return yield* askedQuestions(rows, audit);
           }),
+        left: (runId) =>
+          readStepLines(runDir(dir, runId)).pipe(
+            Effect.map(Arr.flatMap((line) => (line.kind === "leave" ? [line.key] : []))),
+            Effect.provideService(RunRecords, runRecords),
+          ),
         close: (runId, decision, value) =>
           store
             .settle({ run: runId, decision, value, request: `${runId}-${decision}-closed` })

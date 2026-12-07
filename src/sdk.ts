@@ -905,6 +905,8 @@ export interface HostApi {
   readonly asking: (runId: string, question: DecisionSpec, asker?: string) => Effect.Effect<void>;
   /** Every question this run has been asked, oldest first, with its answer once it has one. */
   readonly asked: (runId: string) => Effect.Effect<ReadonlyArray<AskedQuestion>>;
+  /** The key of each Step this run has left, oldest first. */
+  readonly left: (runId: string) => Effect.Effect<ReadonlyArray<string>>;
   /** Answers an open question with `value` as Collie, waking nothing that waits on it. */
   readonly close: (runId: string, decision: string, value: string) => Effect.Effect<void>;
   /**
