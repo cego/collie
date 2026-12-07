@@ -701,7 +701,6 @@ export const migrations = (imports: {
     );
     yield* indexArtefactWords([["words", artefactWords]]);
   }),
-  // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "36_generation_hints": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_generations)`;
@@ -793,6 +792,7 @@ export const migrations = (imports: {
       ]),
     );
   }),
+  // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`

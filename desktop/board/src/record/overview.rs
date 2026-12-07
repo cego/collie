@@ -430,13 +430,14 @@ impl App {
 
     /// Opens `agent`'s pane, whichever of the Task's Runs it works for.
     pub fn reach_agent(&mut self, agent: String) {
+        let control = format!("overview-agent-{agent}");
         if let Some(record) = &mut self.record.open {
             record.picked = Some(agent);
         }
         if self.record_tab() == "terminal" {
             self.reconnect();
         } else {
-            self.show_tab("terminal");
+            self.open_terminal_from(&control);
         }
     }
 
@@ -1199,9 +1200,19 @@ fn evidence_row(app: &App, one: &TaskRun, item: &Artefact, k: &Kit) -> El {
         item.revision,
         key.clone(),
     );
+    let shown = said.clone();
     Button::new(said)
         .variant(ButtonVariant::Ghost)
         .control_size(ControlSize::Small)
+        .label_with(move |font, ink| {
+            text(shown.clone())
+                .font(font)
+                .color(ink)
+                .truncate()
+                .help_when_truncated(shown)
+                .min_w(0.0)
+                .shrink()
+        })
         .on_press(move |app: &mut App| {
             app.open_evidence(
                 installation.clone(),

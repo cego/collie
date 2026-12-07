@@ -560,6 +560,12 @@ test.each([
     undefined,
     "github.com/cego/collie#300",
   ],
+  [
+    "a GitLab URL with the default HTTPS port, as claims recorded it",
+    "https://gitlab.cego.dk:443/spilnu/app/-/merge_requests/42",
+    undefined,
+    "gitlab.cego.dk:443/spilnu/app!42",
+  ],
   ["an mr: target", "mr:gitlab.cego.dk/SPILNU/app!42", undefined, `${SPILNU}!42`],
   ["GitHub's owner/repo#n", "Cego/Collie#300", undefined, "github.com/cego/collie#300"],
   ["a typed !n", "!42", { project: "gitlab.cego.dk/Spilnu/App" }, `${SPILNU}!42`],

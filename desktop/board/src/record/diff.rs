@@ -4,14 +4,19 @@
 
 use super::review::{Anchor, Change, Draft, Recorded, add_draft, diff_anchor, lines_at};
 use crate::App;
+use collie_desktop_protocol::generated::{ActPayloadAction, TaskPost, TaskPostTag};
 use collie_desktop_protocol::generated::{
-    ChangeDiffFile, ChangeDiffFileStatus, ChangeDiffPayload, ChangeDiffSuccess, File, FileStatus,
+    ChangeDiffFile, ChangeDiffFileStatus, ChangeDiffPayload, ChangeDiffSuccess,
+    ChangeThreadWritePayload, ChangeThreadWriteSuccess, ChangeThreads, ChangeThreadsPayload,
+    ChangeThreadsSuccess, File, FileStatus, ReplyThread, ReplyThreadTag, ResolveThread,
+    ResolveThreadTag, StartThread, StartThreadFrom, StartThreadFromSide, StartThreadTag, Thread,
+    Write,
 };
 use rune::edit::TextEdit;
 use rune::{Drag, El, Phase, Picked, PointerEvent, Tx, col, icon, row, text};
 use rune_kit::diff::FileStatus as Drawn;
 use rune_kit::diff::{
-    Annotation, DiffMode, DiffState, DiffView, FileDiff, LineRange, LineRef, Side, parse,
+    Annotation, DiffMode, DiffState, DiffView, FileDiff, LineKind, LineRange, LineRef, Side, parse,
 };
 use rune_kit::{Button, ButtonVariant, Checkbox, Kit, SegmentedControl, TextInput};
 use std::collections::{HashMap, HashSet};
@@ -300,6 +305,10 @@ pub struct DiffTab {
     pub left_at: Option<String>,
     /// The lines the comment box is open on, drawn under the last of them.
     pub writing: Option<Anchor>,
+    /// Why the comment box could not send its words where it was told to.
+    pub comment_said: Option<String>,
+    /// The control a result hands the keyboard back to, once it is drawn.
+    pub refocus: Option<String>,
     /// The diff's window point less its own, as the pointer last moved over it.
     pub origin: (f32, f32),
     /// A press held on the diff's code.
@@ -318,6 +327,56 @@ pub struct DiffTab {
     pub land: bool,
     /// The newest ask of the host for this change; an answer to an earlier one is dropped.
     pub asked: u64,
+    /// The change's forge threads as last read with it, or why they could not be.
+    pub threads: Option<Result<ChangeThreads, String>>,
+    /// The commit the change's diff starts at, which a new thread names.
+    pub start: String,
+    /// Where the comment box sends its words.
+    pub to: To,
+    /// The thread a reply is being written to, and its words.
+    pub replying: Option<(String, TextEdit)>,
+}
+
+/// Where the diff's comment box sends its words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum To {
+    /// A private draft, delivered with the others to the agent chosen.
+    #[default]
+    Private,
+    /// A thread on the change, as the Machine's forge login.
+    Thread,
+    /// A post on the Task's Activity.
+    Task,
+}
+
+/// A thread written to a change's forge, kept with the key it was made with until written.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Posting {
+    pub key: String,
+    pub mr: String,
+    /// The lines a new thread is on; none for a reply, which is on its thread.
+    pub anchor: Option<Anchor>,
+    pub write: Write,
+    /// Why it is not written yet; none while it is sent.
+    pub said: Option<String>,
+}
+
+impl Posting {
+    pub fn body(&self) -> &str {
+        match &self.write {
+            Write::StartThread(start) => &start.body,
+            Write::ReplyThread(reply) => &reply.body,
+            Write::ResolveThread(_) => "",
+        }
+    }
+
+    /// The thread it replies to.
+    fn reply_to(&self) -> Option<&str> {
+        match &self.write {
+            Write::ReplyThread(reply) => Some(&reply.thread),
+            _ => None,
+        }
+    }
 }
 
 /// A press held on a line of the diff's code, and the lines it has been dragged over.
@@ -350,6 +409,8 @@ impl DiffTab {
             reading: HashSet::new(),
             left_at: None,
             writing: None,
+            comment_said: None,
+            refocus: None,
             origin: (0.0, 0.0),
             pressed: None,
             source: None,
@@ -359,6 +420,10 @@ impl DiffTab {
             recorded: None,
             land: false,
             asked: 0,
+            threads: None,
+            start: String::new(),
+            to: To::Private,
+            replying: None,
         }
     }
 
@@ -464,12 +529,94 @@ impl DiffTab {
             }
             Anchor::Plan { .. } => None,
         };
+        let threads = self.threads().iter().filter_map(|t| self.thread_at(t));
         let notes = drafts
             .iter()
             .filter_map(|draft| at(&draft.anchor, &draft.id))
+            .chain(threads)
             .chain(self.writing.as_ref().and_then(|a| at(a, WRITING)))
             .collect();
         self.state.set_annotations(notes);
+    }
+
+    /// The threads read for the change shown; none while unread.
+    pub fn threads(&self) -> &[Thread] {
+        match &self.threads {
+            Some(Ok(read)) => &read.threads,
+            _ => &[],
+        }
+    }
+
+    /// Where a thread sits on the lines shown: only one on the head shown, on a file drawn.
+    fn thread_at(&self, thread: &Thread) -> Option<Annotation> {
+        let head = &self.source.as_ref()?.head;
+        if thread.revision.as_ref() != Some(head) {
+            return None;
+        }
+        let file = self.state.file_index(thread.path.as_deref()?)?;
+        let side = match thread.side.as_ref()? {
+            collie_desktop_protocol::generated::Side::Old => Side::Old,
+            collie_desktop_protocol::generated::Side::New => Side::New,
+        };
+        let line = u32::try_from(thread.end.or(thread.line)?).ok()?;
+        Some(Annotation::new(
+            file,
+            LineRef::new(side, line),
+            format!("thread:{}", thread.id),
+        ))
+    }
+
+    /// A new thread on the lines of `anchor`, both ends counted as a unified diff counts them.
+    fn start_thread(&self, anchor: &Anchor, body: &str, key: &str) -> Option<StartThread> {
+        let Anchor::Diff {
+            path,
+            side,
+            first,
+            last,
+            of: Some(change),
+            ..
+        } = anchor
+        else {
+            return None;
+        };
+        let file = self.state.files().get(self.state.file_index(path)?)?;
+        let at = |n: u32| {
+            file.hunks.iter().find_map(|hunk| {
+                let (mut old, mut new) = (hunk.old_start, hunk.new_start);
+                for line in &hunk.lines {
+                    let here = StartThreadFrom {
+                        old: old.into(),
+                        new: new.into(),
+                        side: match line.kind {
+                            LineKind::Context => StartThreadFromSide::Both,
+                            LineKind::Added => StartThreadFromSide::New,
+                            LineKind::Removed => StartThreadFromSide::Old,
+                        },
+                    };
+                    if line.number(*side) == Some(n) {
+                        return Some(here);
+                    }
+                    match line.kind {
+                        LineKind::Context => (old, new) = (old + 1, new + 1),
+                        LineKind::Added => new += 1,
+                        LineKind::Removed => old += 1,
+                    }
+                }
+                None
+            })
+        };
+        Some(StartThread {
+            tag: StartThreadTag::StartThread,
+            key: key.into(),
+            base: self.base.clone(),
+            start: self.start.clone(),
+            head: change.head.clone(),
+            path: path.clone(),
+            old_path: file.old_path.clone().unwrap_or_else(|| path.clone()),
+            from: at(*first)?,
+            to: at(*last)?,
+            body: body.into(),
+        })
     }
 
     /// Closes each file not chosen open, and each whose patch is not read yet.
@@ -698,12 +845,7 @@ impl App {
         }
         tab.built = true;
         tab.apply_choices(&read);
-        let drafts = self
-            .record
-            .drafts
-            .get(&record.key())
-            .cloned()
-            .unwrap_or_default();
+        let drafts = self.record.notes_of(&record.key());
         tab.annotate(&drafts);
     }
 
@@ -738,12 +880,7 @@ impl App {
         let Some(record) = &self.record.open else {
             return;
         };
-        let drafts = self
-            .record
-            .drafts
-            .get(&record.key())
-            .cloned()
-            .unwrap_or_default();
+        let drafts = self.record.notes_of(&record.key());
         if let Some(tab) = &mut self.diff {
             tab.annotate(&drafts);
         }
@@ -754,6 +891,7 @@ impl App {
     pub fn choose_diff_lines(&mut self, range: Option<LineRange>) {
         let Some(tab) = &mut self.diff else { return };
         tab.state.set_selection(range);
+        tab.comment_said = None;
         match tab.anchor() {
             Some(anchor) => {
                 tab.writing = Some(anchor);
@@ -881,6 +1019,7 @@ impl App {
 
     /// Makes the comment written a draft about the lines selected.
     pub fn add_diff_comment(&mut self) {
+        let offered = self.comment_destinations();
         let (Some(record), Some(tab)) = (&self.record.open, &mut self.diff) else {
             return;
         };
@@ -893,18 +1032,324 @@ impl App {
         else {
             return;
         };
-        self.record.made += 1;
-        let draft = Draft {
-            id: format!("d{}", self.record.made),
-            anchor,
-            text: said,
+        let to = if offered.contains(&tab.to) {
+            tab.to
+        } else {
+            To::Private
         };
-        let drafts = self.record.drafts.entry(record.key()).or_default();
-        *drafts = add_draft(drafts, draft);
+        let run = record.key();
+        let posting = match to {
+            To::Thread => {
+                let key = super::act::new_request();
+                let Some(write) = tab.start_thread(&anchor, &said, &key) else {
+                    tab.comment_said = Some(not_in_patch(&anchor));
+                    return;
+                };
+                Some(Posting {
+                    key,
+                    mr: tab
+                        .source
+                        .as_ref()
+                        .map_or_else(String::new, |c| c.mr.clone()),
+                    anchor: Some(anchor.clone()),
+                    write: Write::StartThread(write),
+                    said: None,
+                })
+            }
+            _ => None,
+        };
         tab.comment = TextEdit::default();
         tab.writing = None;
         tab.state.set_selection(None);
+        match (to, posting) {
+            (To::Thread, Some(posting)) => {
+                let key = posting.key.clone();
+                self.record.posts.entry(run).or_default().push(posting);
+                self.post_thread(key);
+            }
+            (To::Task, _) => self.post_task(&anchor, &said),
+            _ => {
+                self.record.made += 1;
+                let draft = Draft {
+                    id: format!("d{}", self.record.made),
+                    anchor,
+                    text: said,
+                };
+                let drafts = self.record.drafts.entry(run).or_default();
+                *drafts = add_draft(drafts, draft);
+            }
+        }
         self.diff_drafts_changed();
+    }
+
+    /// Where the comment box can send its words: a private draft always; a thread where the
+    /// change's threads were read and the login may start one; a post where there is a Task.
+    pub fn comment_destinations(&self) -> Vec<To> {
+        let mut offered = vec![To::Private];
+        let Some(tab) = &self.diff else {
+            return offered;
+        };
+        if tab.source.is_some() && matches!(&tab.threads, Some(Ok(read)) if read.can_start) {
+            offered.push(To::Thread);
+        }
+        if self.record.open.as_ref().is_some_and(|r| r.task.is_some()) {
+            offered.push(To::Task);
+        }
+        offered
+    }
+
+    /// Chooses where the comment box sends its words, among those offered.
+    pub fn comment_to(&mut self, to: To) {
+        if !self.comment_destinations().contains(&to) {
+            return;
+        }
+        if let Some(tab) = &mut self.diff {
+            tab.to = to;
+            tab.comment_said = None;
+        }
+    }
+
+    /// Writes a kept thread to its change's forge under the key it was made with; it goes once
+    /// written, and stays saying why where the forge refused it or may not have taken it.
+    pub fn post_thread(&mut self, key: String) {
+        let (Some(core), Some(record)) = (self.core.clone(), &self.record.open) else {
+            return;
+        };
+        let run = record.key();
+        let Some(posting) = self
+            .record
+            .posts
+            .get_mut(&run)
+            .and_then(|posts| posts.iter_mut().find(|p| p.key == key))
+        else {
+            return;
+        };
+        posting.said = None;
+        let payload = ChangeThreadWritePayload {
+            installation: run.0.clone(),
+            run_id: run.1.clone(),
+            mr: posting.mr.clone(),
+            write: posting.write.clone(),
+        };
+        self.diff_drafts_changed();
+        core.request(
+            "changeThreadWrite",
+            payload,
+            move |app: &mut App,
+                  done: Result<ChangeThreadWriteSuccess, crate::calls::CallError>| {
+                let unknown = "May have landed; Collie checks before sending again.";
+                let written = match &done {
+                    Ok(ChangeThreadWriteSuccess::Written(w)) => Some(w.thread.clone()),
+                    _ => None,
+                };
+                let said = match done {
+                    Ok(ChangeThreadWriteSuccess::Written(_)) => None,
+                    Ok(ChangeThreadWriteSuccess::WriteRefused(no)) => {
+                        Some(format!("Not posted: {}", no.reason))
+                    }
+                    Ok(ChangeThreadWriteSuccess::WriteUnknown(maybe)) => {
+                        Some(format!("{unknown} {}", maybe.reason))
+                    }
+                    Err(why) => Some(format!("{unknown} {}", why.0)),
+                };
+                let Some(posts) = app.record.posts.get_mut(&run) else {
+                    return;
+                };
+                let reply = posts
+                    .iter()
+                    .find(|p| p.key == key)
+                    .and_then(|p| p.reply_to().map(String::from));
+                let refocus = match (reply, written) {
+                    (Some(thread), _) | (None, Some(Some(thread))) => {
+                        Some(format!("thread-{thread}"))
+                    }
+                    (None, Some(None)) => None,
+                    (None, None) => Some(format!("post-{key}")),
+                };
+                if let Some(tab) = &mut app.diff {
+                    tab.refocus = refocus;
+                }
+                match said {
+                    None => {
+                        posts.retain(|p| p.key != key);
+                        app.read_threads();
+                    }
+                    Some(said) => {
+                        if let Some(posting) = posts.iter_mut().find(|p| p.key == key) {
+                            posting.said = Some(said);
+                        }
+                    }
+                }
+                app.diff_drafts_changed();
+            },
+        );
+    }
+
+    /// The replies to a thread not written yet.
+    pub fn replies_to<'a>(&'a self, thread: &'a str) -> impl Iterator<Item = &'a Posting> + 'a {
+        self.record
+            .open
+            .as_ref()
+            .and_then(|record| self.record.posts.get(&record.key()))
+            .into_iter()
+            .flatten()
+            .filter(move |p| p.reply_to() == Some(thread))
+    }
+
+    /// Opens the reply box on a thread, closing any other.
+    pub fn open_reply(&mut self, thread: &str) {
+        if let Some(tab) = &mut self.diff {
+            let mut words = TextEdit::default();
+            words.focused = true;
+            tab.replying = Some((thread.into(), words));
+        }
+        self.diff_drafts_changed();
+    }
+
+    pub fn cancel_reply(&mut self) {
+        if let Some(tab) = &mut self.diff {
+            tab.replying = None;
+        }
+        self.diff_drafts_changed();
+    }
+
+    /// Keeps the reply under a new key and writes it to its thread.
+    pub fn send_reply(&mut self) {
+        let (Some(record), Some(tab)) = (&self.record.open, &mut self.diff) else {
+            return;
+        };
+        let Some((thread, words)) = tab.replying.take_if(|(_, w)| !w.text.trim().is_empty()) else {
+            return;
+        };
+        let key = super::act::new_request();
+        let posting = Posting {
+            key: key.clone(),
+            mr: tab
+                .source
+                .as_ref()
+                .map_or_else(String::new, |c| c.mr.clone()),
+            anchor: None,
+            write: Write::ReplyThread(ReplyThread {
+                tag: ReplyThreadTag::ReplyThread,
+                key: key.clone(),
+                thread,
+                body: words.text.trim().into(),
+            }),
+            said: None,
+        };
+        tab.refocus = posting.reply_to().map(|t| format!("thread-{t}"));
+        self.record
+            .posts
+            .entry(record.key())
+            .or_default()
+            .push(posting);
+        self.post_thread(key);
+    }
+
+    /// Resolves or reopens a thread, saying how it went once.
+    pub fn resolve_thread(&mut self, thread: &str, resolved: bool) {
+        let (Some(core), Some(record), Some(tab)) =
+            (self.core.clone(), &self.record.open, &self.diff)
+        else {
+            return;
+        };
+        let by = tab
+            .threads()
+            .iter()
+            .find(|t| t.id == thread)
+            .and_then(|t| t.notes.first())
+            .map_or_else(|| "the".to_string(), |n| format!("{}'s", n.author));
+        let run = record.key();
+        let payload = ChangeThreadWritePayload {
+            installation: run.0,
+            run_id: run.1,
+            mr: tab
+                .source
+                .as_ref()
+                .map_or_else(String::new, |c| c.mr.clone()),
+            write: Write::ResolveThread(ResolveThread {
+                tag: ResolveThreadTag::ResolveThread,
+                thread: thread.into(),
+                resolved,
+            }),
+        };
+        let thread = thread.to_string();
+        let (done, not) = match resolved {
+            true => ("Resolved", "Not resolved"),
+            false => ("Reopened", "Not reopened"),
+        };
+        self.record.notice = None;
+        core.request(
+            "changeThreadWrite",
+            payload,
+            move |app: &mut App,
+                  answer: Result<ChangeThreadWriteSuccess, crate::calls::CallError>| {
+                let again = format!(
+                    "May have been {}; Collie reads the threads again.",
+                    done.to_lowercase()
+                );
+                let (said, failed, reread) = match answer {
+                    Ok(ChangeThreadWriteSuccess::Written(_)) => {
+                        (format!("{done} {by} thread."), false, true)
+                    }
+                    Ok(ChangeThreadWriteSuccess::WriteRefused(no)) => {
+                        (format!("{not}: {}", no.reason), true, false)
+                    }
+                    Ok(ChangeThreadWriteSuccess::WriteUnknown(maybe)) => {
+                        (format!("{again} {}", maybe.reason), true, true)
+                    }
+                    Err(why) => (format!("{again} {}", why.0), true, true),
+                };
+                app.record.notice = Some(super::act::Notice {
+                    said,
+                    failed,
+                    again: None,
+                });
+                if let Some(tab) = &mut app.diff {
+                    tab.refocus = Some(format!("thread-{thread}"));
+                }
+                if reread {
+                    app.read_threads();
+                }
+            },
+        );
+    }
+
+    /// Lets go of a thread not written, its words with it.
+    pub fn discard_post(&mut self, key: &str) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        if let Some(posts) = self.record.posts.get_mut(&record.key()) {
+            posts.retain(|p| p.key != key);
+        }
+        self.diff_drafts_changed();
+    }
+
+    /// Posts the words on the Task's Activity, saying where on the change they are about.
+    fn post_task(&mut self, anchor: &Anchor, said: &str) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let (Some(task), Anchor::Diff { lines, .. }) = (record.task.clone(), anchor) else {
+            return;
+        };
+        let quote: Vec<String> = lines.iter().map(|line| format!("> {line}")).collect();
+        let text = format!(
+            "{}\n\n{}\n\n{said}",
+            super::view::anchor_said(anchor),
+            quote.join("\n")
+        );
+        let action = ActPayloadAction::TaskPost(TaskPost {
+            tag: TaskPostTag::TaskPost,
+            task,
+            text,
+        });
+        self.act_in_record(
+            record.installation.clone(),
+            action,
+            super::act::After::Nothing,
+        );
     }
 
     /// Ticks a file viewed, or unticks it.
@@ -1053,9 +1498,11 @@ impl App {
             record.run.clone(),
             record.serial,
         );
+        self.read_ships();
         let Some(core) = self.core.clone() else {
             return;
         };
+        self.read_threads();
         let payload = ChangeDiffPayload {
             installation: installation.clone(),
             run_id: run.clone(),
@@ -1072,6 +1519,51 @@ impl App {
                     return;
                 }
                 app.change_read(&change, asked, read.map_err(|e| e.to_string()));
+            },
+        );
+    }
+
+    /// Reads the shown change's forge threads, as part of its newest ask.
+    fn read_threads(&mut self) {
+        let (Some(core), Some(record), Some(tab)) =
+            (self.core.clone(), &self.record.open, &self.diff)
+        else {
+            return;
+        };
+        let Some(change) = &tab.source else {
+            return;
+        };
+        let (asked, serial) = (tab.asked, record.serial);
+        let (to, of) = (record.installation.clone(), record.run.clone());
+        let payload = ChangeThreadsPayload {
+            installation: to.clone(),
+            run_id: of.clone(),
+            mr: change.mr.clone(),
+        };
+        core.request(
+            "changeThreads",
+            payload,
+            move |app: &mut App, read: Result<ChangeThreadsSuccess, crate::calls::CallError>| {
+                if app
+                    .record
+                    .open
+                    .as_ref()
+                    .is_none_or(|r| r.serial != serial || r.run != of || r.installation != to)
+                {
+                    return;
+                }
+                let read = match read {
+                    Ok(ChangeThreadsSuccess::ChangeThreads(read)) => Ok(read),
+                    Ok(ChangeThreadsSuccess::Unavailable(none)) => Err(none.reason),
+                    Err(why) => Err(why.0),
+                };
+                let mine = |tab: &&mut DiffTab| tab.asked == asked;
+                if let Some(tab) = app.kept_diff.as_mut().filter(mine) {
+                    tab.threads = Some(read);
+                } else if let Some(tab) = app.diff.as_mut().filter(mine) {
+                    tab.threads = Some(read);
+                    app.diff_drafts_changed();
+                }
             },
         );
     }
@@ -1112,6 +1604,7 @@ impl App {
         });
         tab.said = diff.omitted;
         tab.base = diff.base;
+        tab.start = diff.start;
         let files: Vec<File> = diff.files.iter().map(file_of).collect();
         tab.files = files_of(&diff_tree(&files));
         tab.patches = diff
@@ -1504,6 +1997,63 @@ pub fn view(app: &App, k: &Kit) -> El {
                         .wrap()
                 }))
         });
+    let ships = tab
+        .source
+        .as_ref()
+        .filter(|_| tab.built && !tab.base.is_empty())
+        .into_iter()
+        .flat_map(|change| {
+            record.ships.iter().map(move |offer| {
+                let id = offer.id.clone();
+                Button::new(offer.title.clone())
+                    .variant(ButtonVariant::Outline)
+                    .disabled(offer.unavailable.is_some())
+                    .on_press(move |app: &mut App| app.ship_change(id.clone()))
+                    .build(k)
+                    .key(format!("diff-ship-{}", offer.id))
+                    .label(format!("{} {}", offer.title, change.said()))
+            })
+        });
+    let form = match &record.form {
+        Some(super::Form::Offer {
+            change: Some(_), ..
+        }) => super::view::form_view(app, record, k),
+        _ => None,
+    };
+    let threads_said = match &tab.threads {
+        Some(Err(why)) => Some((
+            format!("The change's threads could not be read: {why}"),
+            "diff-threads-unread",
+        )),
+        Some(Ok(read)) if !read.can_start => Some((
+            "You can read this change's threads, not start one.".to_string(),
+            "diff-threads-read-only",
+        )),
+        _ => None,
+    }
+    .map(|(said, key)| {
+        text(said)
+            .key(key)
+            .role("status")
+            .font(k.ty.text_xsmall)
+            .color(k.c.text_muted)
+    });
+    let head = tab.source.as_ref().map_or("", |c| c.head.as_str());
+    let elsewhere: Vec<El> = tab
+        .threads()
+        .iter()
+        .filter(|thread| tab.thread_at(thread).is_none())
+        .map(|thread| thread_view(app, thread, Some(thread_place(thread, head)), k))
+        .collect();
+    let elsewhere = (!elsewhere.is_empty()).then(|| {
+        col()
+            .key("diff-threads-elsewhere")
+            .role("group")
+            .label("Threads not on these lines")
+            .gap(8.0)
+            .w_full()
+            .children(elsewhere)
+    });
     let toolbar = row()
         .key("diff-toolbar")
         .gap(12.0)
@@ -1512,6 +2062,8 @@ pub fn view(app: &App, k: &Kit) -> El {
         .w_full()
         .children(source)
         .children(said)
+        .children(ships)
+        .children(threads_said)
         .child(
             text(viewed_count(&ticks, &tab.files, &tab.base))
                 .key("diff-viewed")
@@ -1649,6 +2201,22 @@ pub fn view(app: &App, k: &Kit) -> El {
         if note.id == WRITING {
             return composer(app, &kit);
         }
+        if let Some(key) = note.id.strip_prefix("post:") {
+            return app
+                .record
+                .open
+                .as_ref()
+                .and_then(|r| app.record.posts.get(&r.key()))
+                .and_then(|posts| posts.iter().find(|p| p.key == key))
+                .map_or_else(row, |posting| posting_view(posting, &kit));
+        }
+        if let Some(id) = note.id.strip_prefix("thread:") {
+            return app
+                .diff
+                .as_ref()
+                .and_then(|tab| tab.threads().iter().find(|t| t.id == id))
+                .map_or_else(row, |thread| thread_view(app, thread, None, &kit));
+        }
         let draft = app.record.open.as_ref().and_then(|r| {
             app.record
                 .drafts_of(r)
@@ -1668,8 +2236,16 @@ pub fn view(app: &App, k: &Kit) -> El {
         .annotation(note)
         .key("diff")
         .build(app, k);
-    row()
-        .key("diff-tab")
+    let root = match tab.refocus.clone() {
+        Some(key) => row().on_layout_tx(move |app: &mut App, _, tx| {
+            if let Some(tab) = &mut app.diff {
+                tab.refocus = None;
+            }
+            tx.focus_when_shown(key.clone(), true);
+        }),
+        None => row(),
+    };
+    root.key("diff-tab")
         .gap(12.0)
         .grow(1.0)
         .min_h(0.0)
@@ -1681,8 +2257,10 @@ pub fn view(app: &App, k: &Kit) -> El {
                 .grow(1.0)
                 .min_w(0.0)
                 .min_h(0.0)
+                .children(form)
                 .child(toolbar)
                 .children(recorded)
+                .children(elsewhere)
                 .child(landed(
                     tab.land,
                     col()
@@ -1695,6 +2273,259 @@ pub fn view(app: &App, k: &Kit) -> El {
                         .child(diff),
                 )),
         )
+}
+
+/// A thread being written to the change's forge: its words, and why it is not written yet.
+fn posting_view(posting: &Posting, k: &Kit) -> El {
+    let key = posting.key.clone();
+    let again = key.clone();
+    let said = posting.said.clone();
+    col()
+        .key(format!("post-{key}"))
+        .role("group")
+        .focusable(true)
+        .tab_index(-1)
+        .label(format!(
+            "{} for the forge, {}",
+            if posting.reply_to().is_some() {
+                "Reply"
+            } else {
+                "Thread"
+            },
+            said.as_deref().unwrap_or("posting")
+        ))
+        .gap(6.0)
+        .padding(10.0)
+        .w_full()
+        .radius(k.radius.md)
+        .fill(k.c.layer_02)
+        .border(1.0, k.c.border_base)
+        .child(
+            text(posting.body().to_string())
+                .font(k.ty.ui)
+                .color(k.c.text_base)
+                .selectable(true)
+                .wrap(),
+        )
+        .child(
+            text(said.clone().unwrap_or_else(|| "Posting…".into()))
+                .role("status")
+                .font(k.ty.text_xsmall)
+                .color(if said.is_some() {
+                    k.c.warning.fg
+                } else {
+                    k.c.text_muted
+                })
+                .wrap(),
+        )
+        .children(said.map(|_| {
+            row()
+                .gap(8.0)
+                .child(
+                    Button::new("Post again")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(move |app: &mut App| app.post_thread(again.clone()))
+                        .build(k)
+                        .key(format!("post-again-{key}")),
+                )
+                .child(
+                    Button::new("Discard")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(move |app: &mut App| app.discard_post(&key))
+                        .build(k)
+                        .key(format!("discard-post-{}", posting.key)),
+                )
+        }))
+}
+
+/// Where a thread not on the lines shown sits: its file and lines, and the head it is on.
+fn thread_place(thread: &Thread, head: &str) -> String {
+    let Some(path) = &thread.path else {
+        return "On the change".into();
+    };
+    let lines = match (thread.line, thread.end) {
+        (Some(a), Some(b)) if a != b => format!(" lines {a}–{b}"),
+        (Some(a), _) | (None, Some(a)) => format!(" line {a}"),
+        (None, None) => String::new(),
+    };
+    let at = match thread.revision.as_deref() {
+        Some(revision) if revision != head => format!(
+            " at {}, not the head shown",
+            revision.get(..7).unwrap_or(revision)
+        ),
+        Some(_) => String::new(),
+        None => " at a head not recorded".into(),
+    };
+    format!("{path}{lines}{at}")
+}
+
+/// A forge thread: who said what, whether it is resolved, and what the login cannot do on it.
+fn thread_view(app: &App, thread: &Thread, place: Option<String>, k: &Kit) -> El {
+    let by = thread.notes.first().map_or("no one", |n| n.author.as_str());
+    let state = match (thread.resolvable, thread.resolved) {
+        (_, true) => ", resolved",
+        (true, false) => ", unresolved",
+        (false, false) => "",
+    };
+    let barred = match (thread.can_reply, thread.can_resolve || !thread.resolvable) {
+        (false, false) => Some("You can read this thread, not reply to it or resolve it."),
+        (false, true) => Some("You can read this thread, not reply to it."),
+        (true, false) => Some("You can read this thread, not resolve it."),
+        (true, true) => None,
+    };
+    let faint = |said: String| {
+        text(said)
+            .font(k.ty.text_xsmall)
+            .color(k.c.text_muted)
+            .wrap()
+    };
+    col()
+        .key(format!("thread-{}", thread.id))
+        .role("group")
+        .focusable(true)
+        .tab_index(-1)
+        .label(format!(
+            "Thread by {by}{state}{}",
+            place.as_ref().map_or(String::new(), |p| format!(", {p}"))
+        ))
+        .gap(6.0)
+        .padding(10.0)
+        .w_full()
+        .radius(k.radius.md)
+        .fill(k.c.layer_02)
+        .border(1.0, k.c.border_base)
+        .children(place.map(faint))
+        .children(thread.notes.iter().map(|note| {
+            col()
+                .gap(2.0)
+                .child(
+                    text(note.author.clone())
+                        .font(k.ty.text_xsmall_medium)
+                        .color(k.c.text_strong),
+                )
+                .child(
+                    text(note.body.clone())
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .selectable(true)
+                        .wrap(),
+                )
+        }))
+        .children(thread.resolved.then(|| faint("Resolved".into())))
+        .children(barred.map(|said| faint(said.into())))
+        .children(
+            app.replies_to(&thread.id)
+                .map(|posting| posting_view(posting, k)),
+        )
+        .children(reply_box(app, thread, by, k))
+        .child(thread_acts(app, thread, by, k))
+}
+
+/// Reply, and Resolve or Reopen, as far as the login may.
+fn thread_acts(app: &App, thread: &Thread, by: &str, k: &Kit) -> El {
+    let id = thread.id.clone();
+    let replying = app
+        .diff
+        .as_ref()
+        .and_then(|tab| tab.replying.as_ref())
+        .is_some_and(|(to, _)| *to == id);
+    let reply = (thread.can_reply && !replying).then(|| {
+        let to = id.clone();
+        Button::new("Reply")
+            .variant(ButtonVariant::Outline)
+            .on_press(move |app: &mut App| app.open_reply(&to))
+            .build(k)
+            .key(format!("reply-{id}"))
+            .label(format!("Reply to {by}'s thread"))
+    });
+    let resolve = (thread.resolvable && thread.can_resolve).then(|| {
+        let (said, key, resolved) = match thread.resolved {
+            true => ("Reopen", "reopen", false),
+            false => ("Resolve", "resolve", true),
+        };
+        let to = id.clone();
+        Button::new(said)
+            .variant(ButtonVariant::Ghost)
+            .on_press(move |app: &mut App| app.resolve_thread(&to, resolved))
+            .build(k)
+            .key(format!("{key}-{id}"))
+            .label(format!("{said} {by}'s thread"))
+    });
+    row().gap(8.0).children(reply).children(resolve)
+}
+
+/// The words of a reply being written to this thread.
+fn reply_box(app: &App, thread: &Thread, by: &str, k: &Kit) -> Option<El> {
+    let (to, words) = app.diff.as_ref()?.replying.as_ref()?;
+    if *to != thread.id {
+        return None;
+    }
+    let id = &thread.id;
+    let label = app
+        .diff
+        .as_ref()
+        .and_then(|tab| tab.source.as_ref())
+        .map_or("the change", |c| c.label.as_str());
+    Some(
+        col()
+            .gap(8.0)
+            .child(
+                TextInput::new(words)
+                    .width(None)
+                    .placeholder("Say what you reply")
+                    .label(format!("Reply to {by}'s thread"))
+                    .on_edit(|app: &mut App| {
+                        &mut diff_tab_of(app)
+                            .replying
+                            .get_or_insert_with(Default::default)
+                            .1
+                    })
+                    .on_submit(|app: &mut App, _| app.send_reply())
+                    .build(k)
+                    .key(format!("reply-words-{id}"))
+                    .w_full(),
+            )
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(
+                        Button::new("Reply")
+                            .variant(ButtonVariant::Submit)
+                            .disabled(words.text.trim().is_empty())
+                            .on_press(App::send_reply)
+                            .build(k)
+                            .key(format!("send-reply-{id}"))
+                            .description(format!(
+                                "It is posted on {by}'s thread on {label} as your forge login."
+                            )),
+                    )
+                    .child(
+                        Button::new("Cancel")
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(App::cancel_reply)
+                            .build(k)
+                            .key(format!("cancel-reply-{id}")),
+                    ),
+            ),
+    )
+}
+
+/// Why a thread cannot go on these lines: the forge places a thread only on a line its patch has.
+fn not_in_patch(anchor: &Anchor) -> String {
+    let Anchor::Diff {
+        first, last, of, ..
+    } = anchor
+    else {
+        return "A thread goes on a change's lines; keep it as a private draft.".into();
+    };
+    let lines = match first == last {
+        true => format!("Line {first}"),
+        false => format!("Lines {first}–{last}"),
+    };
+    let label = of.as_ref().map_or("the change", |c| c.label.as_str());
+    format!(
+        "{lines} is not in {label}'s patch, so the forge cannot place a thread on it. Keep it as a private draft or post it to the Task."
+    )
 }
 
 /// The diff's body, scrolled to a finding's lines once laid out where one waits.
@@ -1713,10 +2544,56 @@ fn composer(app: &App, k: &Kit) -> El {
         return row();
     };
     let ready = !tab.comment.text.trim().is_empty();
+    let offered = app.comment_destinations();
+    let to = if offered.contains(&tab.to) {
+        tab.to
+    } else {
+        To::Private
+    };
+    let label = tab
+        .source
+        .as_ref()
+        .map_or("the change", |c| c.label.as_str());
+    let (goes, send) = match to {
+        To::Private => (
+            "kept as a private draft for the agent you send your review to".to_string(),
+            "Comment",
+        ),
+        To::Thread => (
+            format!("posted as a thread on {label} as your forge login"),
+            "Post thread",
+        ),
+        To::Task => (
+            "posted on the Task's Activity, which everyone on the Task reads".to_string(),
+            "Post to Task",
+        ),
+    };
+    let names: Vec<&str> = offered
+        .iter()
+        .map(|to| match to {
+            To::Private => "Private draft",
+            To::Thread => "Thread",
+            To::Task => "Task post",
+        })
+        .collect();
+    let picker = (offered.len() > 1).then(|| {
+        SegmentedControl::new(&names, offered.iter().position(|o| *o == to))
+            .label("Send to")
+            .on_pick(|app: &mut App, at, _| {
+                if let Some(to) = app.comment_destinations().get(at).copied() {
+                    app.comment_to(to);
+                }
+            })
+            .build(k)
+            .key("comment-to")
+    });
     col()
         .key("diff-composer")
         .role("group")
-        .label(super::view::anchor_said(anchor).replacen("On ", "Comment on ", 1))
+        .label(format!(
+            "{}, {goes}",
+            super::view::anchor_said(anchor).replacen("On ", "Comment on ", 1)
+        ))
         .gap(8.0)
         .padding(10.0)
         .w_full()
@@ -1728,6 +2605,21 @@ fn composer(app: &App, k: &Kit) -> El {
                 .font(k.ty.small)
                 .color(k.c.text_muted),
         )
+        .children(picker)
+        .child(
+            text(format!("It is {goes}."))
+                .key("comment-goes")
+                .font(k.ty.text_xsmall)
+                .color(k.c.text_muted),
+        )
+        .children(tab.comment_said.clone().map(|said| {
+            text(said)
+                .key("comment-said")
+                .role("status")
+                .font(k.ty.text_xsmall)
+                .color(k.c.warning.fg)
+                .wrap()
+        }))
         .child(
             TextInput::new(&tab.comment)
                 .width(None)
@@ -1744,12 +2636,13 @@ fn composer(app: &App, k: &Kit) -> El {
             row()
                 .gap(8.0)
                 .child(
-                    Button::new("Comment")
+                    Button::new(send)
                         .variant(ButtonVariant::Submit)
                         .disabled(!ready)
                         .on_press(App::add_diff_comment)
                         .build(k)
-                        .key("add-comment"),
+                        .key("add-comment")
+                        .description(format!("It is {goes}.")),
                 )
                 .child(
                     Button::new("Cancel")
