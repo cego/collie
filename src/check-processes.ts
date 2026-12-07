@@ -22,7 +22,7 @@ import { systemError } from "effect/PlatformError";
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { Scope } from "effect";
-import { CurrentCheckSlot } from "./check-slot";
+import { CurrentCheckSlot, slotFreed } from "./check-slot";
 import { KEPT_BYTES, SUPERVISE, checkFiles } from "./check-supervisor";
 import { boundProcesses, groupOf, startedOf, stillRunning } from "./processes";
 import { StepPlace } from "./steps";
@@ -593,6 +593,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
   const threads = options.threads ?? Effect.succeed({});
   const fs = yield* FileSystem.FileSystem;
   const records = yield* RunRecords;
+  const scope = yield* Effect.scope;
   // WARNING: only these services, so a check's spawn and finalizer stay in its caller's Scope.
   const services = Context.make(FileSystem.FileSystem, fs).pipe(
     Context.add(
@@ -891,14 +892,17 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
       const taken = Arr.findFirst([...unclaimed.values()], ({ finishing }) =>
         sameCheck(finishing, check, command),
       );
+      const slot = yield* CurrentCheckSlot;
       if (Option.isSome(taken)) {
         const running = yield* claim(taken.value.entry.record.id);
         if (running !== null) {
+          if (slot?.admit != null) {
+            yield* slot.admit(true);
+          }
           return running;
         }
       }
-      const slot = yield* CurrentCheckSlot;
-      if (slot?.admit != null && !(yield* slot.admit)) {
+      if (slot?.admit != null && !(yield* slot.admit(false))) {
         return endedCheck;
       }
       return yield* runAnew(check, command, say);
@@ -1109,6 +1113,21 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
             Effect.orElseSucceed(() => null),
           ),
         });
+        // WARNING: an ended Check holds no slot, so its row goes even when no replay claims it.
+        yield* exitOf(taken).pipe(
+          Effect.ignore,
+          Effect.andThen(
+            Effect.suspend(() =>
+              unclaimed.has(record.id)
+                ? records
+                    .setControl(RUNNING_CHECK, "", null, record.id, record.run)
+                    .pipe(Effect.andThen(slotFreed(dir)))
+                : Effect.void,
+            ),
+          ),
+          Effect.ignore,
+          Effect.forkIn(scope),
+        );
         yield* Effect.logInfo(
           `took over check ${record.name} of ${record.run} from host ${handed.host.pid}`,
         );

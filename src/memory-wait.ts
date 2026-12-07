@@ -7,13 +7,13 @@ import {
   Deferred,
   Duration,
   Effect,
-  Exit,
   FileSystem,
   Option,
   Random,
   Schema,
   Scope,
 } from "effect";
+import { slotFreed, slotsOf } from "./check-slot";
 import type { CheckSlot } from "./check-slot";
 import { machineShare } from "./cores";
 import type { PluginEnv } from "./env";
@@ -75,14 +75,6 @@ export const memoryWaitOf = (runId: string) =>
 export const holdsBudgetOf = (runId: string, agent: string) =>
   Effect.map(waitsOf(runId), (waits) => Arr.some(waits, (one) => one.asker === agent));
 
-// WARNING: counted in this process as well as in the registry, so Checks admitted together cannot pass the cap before either is recorded.
-const slots = new Map<string, { taken: Set<CheckSlot>; freed: Deferred.Deferred<void> }>();
-const slotsOf = (stateDir: string) => {
-  const found = slots.get(stateDir) ?? { taken: new Set(), freed: Deferred.makeUnsafe<void>() };
-  slots.set(stateDir, found);
-  return found;
-};
-
 const takeSlot = (env: PluginEnv, stateDir: string, asked: AskedSlot) =>
   Effect.gen(function* () {
     const { cap } = yield* machineShare(env);
@@ -103,11 +95,7 @@ const takeSlot = (env: PluginEnv, stateDir: string, asked: AskedSlot) =>
     own.taken.add(asked.slot);
     yield* Scope.addFinalizer(
       asked.scope,
-      Effect.sync(() => {
-        own.taken.delete(asked.slot);
-        Deferred.doneUnsafe(own.freed, Exit.void);
-        own.freed = Deferred.makeUnsafe<void>();
-      }),
+      Effect.sync(() => own.taken.delete(asked.slot)).pipe(Effect.andThen(slotFreed(stateDir))),
     );
     return null;
   });

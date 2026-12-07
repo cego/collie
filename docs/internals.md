@@ -382,7 +382,9 @@ row yet, and takes a slot in the same step, so Checks admitted together never pa
 two are counted once. A gate replayed after a handover waits for nothing before
 `CheckProcesses.run`: claiming the Check it was handed, whose row already holds a slot, needs
 none, and only when the claim fails (the command or checkout changed) does `run` wait for one
-before starting the Check anew. A slot's
+before starting the Check anew. Its `verifying` marker is published only once it is claimed
+or admitted, so it is not shown as running while it queues. A handed-over Check nothing claims
+loses its row when it exits, since an ended Check holds no slot. A slot's
 release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
 control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
 the cap and the Thread budget; `launch` in `src/agents.ts` and `hostCheckProcesses`' `threads`

@@ -4521,6 +4521,7 @@ export const hostLayer: (options: {
                 one.pass === recorded.pass &&
                 one.round === recorded.round,
             );
+            let deferred: Effect.Effect<boolean> | null = null;
             if (Option.isSome(env)) {
               const admission = waitForMemory({
                 env: { ...env.value, userDir: options.userDir ?? env.value.userDir },
@@ -4533,7 +4534,7 @@ export const hostLayer: (options: {
                 checkSlot: { scope, slot },
               });
               if (handedOver) {
-                slot.admit = admission.pipe(
+                deferred = admission.pipe(
                   Effect.map((memory) => memory !== "stopped"),
                   Effect.provideContext(yield* Effect.context<Effect.Services<typeof admission>>()),
                 );
@@ -4568,20 +4569,36 @@ export const hostLayer: (options: {
                 }
                 const started = yield* nowIso;
                 const log = `${journal}/checks/${pipe(started, Str.replaceAll(/[:.]/g, "-"))}-${pipe(spec.name, Str.replaceAll(/[^\w.-]/g, "_"))}.log`;
-                yield* marker.set(
-                  encodeVerifying({
-                    name: spec.name,
-                    executable: rerun === undefined ? spec.executable : "bun",
-                    argv: rerun === undefined ? spec.argv : rerunArgv(rerun),
-                    pass: recorded.pass,
-                    round: recorded.round ?? null,
-                    revision: head.code === 0 ? Str.trim(head.stdout) : "",
-                    base,
-                    started,
-                    checkout: asked.cwd,
-                    log,
-                  }),
-                );
+                const publish = (at: string) =>
+                  marker.set(
+                    encodeVerifying({
+                      name: spec.name,
+                      executable: rerun === undefined ? spec.executable : "bun",
+                      argv: rerun === undefined ? spec.argv : rerunArgv(rerun),
+                      pass: recorded.pass,
+                      round: recorded.round ?? null,
+                      revision: head.code === 0 ? Str.trim(head.stdout) : "",
+                      base,
+                      started: at,
+                      checkout: asked.cwd,
+                      log,
+                    }),
+                  );
+                if (deferred === null) {
+                  yield* publish(started);
+                } else {
+                  const admission = deferred;
+                  const services =
+                    yield* Effect.context<Effect.Services<ReturnType<typeof publish>>>();
+                  // WARNING: the marker says the Check runs, so a deferred one publishes it only once claimed or admitted.
+                  slot.admit = (claimed) =>
+                    (claimed ? Effect.succeed(true) : admission).pipe(
+                      Effect.tap((admitted) =>
+                        admitted ? nowIso.pipe(Effect.flatMap(publish)) : Effect.void,
+                      ),
+                      Effect.provideContext(services),
+                    );
+                }
                 return yield* (
                   rerun === undefined
                     ? runApproved(

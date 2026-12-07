@@ -6,7 +6,7 @@ import type { ChildProcessSpawner } from "effect/process";
 import { Host } from "../src/sdk";
 import { evidenceDir, foundationLayer, runDir, STOP } from "../src/engine";
 import { Store } from "../src/store";
-import { appendVerification, collect, readVerifications } from "../src/verify";
+import { appendVerification, collect, readVerifications, verifyingOf } from "../src/verify";
 import { updateApproved } from "../src/verify-spec";
 import { memoryWaitOf } from "../src/memory-wait";
 import { exec } from "./support/command";
@@ -385,7 +385,7 @@ test("at the Check cap, a replay whose Check no longer matches the one handed ov
         { name: "unit", executable: "/bin/true", argv: [], cwd: "." },
       ]).pipe(Effect.provide(recordsAt(dir)));
 
-      yield* Effect.forkChild(
+      const replay = yield* Effect.forkChild(
         gateOnRig(Effect.void).pipe(Effect.provideService(CheckProcesses, second)),
       );
       yield* until(
@@ -397,5 +397,11 @@ test("at the Check cap, a replay whose Check no longer matches the one handed ov
       );
       expect(yield* journal()).toHaveLength(0);
       expect(yield* second.takenOver).toHaveLength(1);
+      expect(yield* verifyingOf(runId).pipe(Effect.provideContext(records))).toBeNull();
+
+      yield* fs.writeFileString(release, "").pipe(Effect.orDie);
+      const got = yield* Fiber.join(replay).pipe(Effect.timeout("30 seconds"), Effect.orDie);
+      expect(got.ran.result).toBe("pass");
+      expect(yield* journal()).toHaveLength(1);
     }).pipe(Effect.scoped),
   ));
