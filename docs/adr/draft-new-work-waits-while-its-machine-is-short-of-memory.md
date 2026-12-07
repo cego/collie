@@ -134,7 +134,9 @@ volumes: a reviewer's launch waited 34 hours with 27.6 GiB free on a 290 GiB vol
 - A wait for memory costs a step none of its agent's Output budget, however long the
   Machine stays short (D7). A Run is parked for want of an Output only for time its agent
   spent idle with nothing held for it.
-- `collie doctor`'s `disk` check warns below 10 GiB free, where the first start would wait,
-  so its warning and the board agree. This amends
+- `collie doctor`'s `disk` check warns below 10 GiB free, the disk-intensive reserve, so on
+  the state directory's and a checkout's filesystems it warns exactly when some start would
+  wait. It also reads the cache, worktrees and temporary directory, which no start reads: a
+  warning on one of those alone holds nothing. This amends
   [ADR-0045](0045-collie-removes-what-it-made-once-nothing-needs-it.md) D7, which warned under
   10% or 5 GiB free.
