@@ -104,8 +104,9 @@ says that time and how long each kind took to judge, slowest first:
 `the cleanup listing took 4000 ms; gathering took 500 ms; judging took task 3000 ms, worktree 500 ms`. A stream, such as
 the board's or a record's `runDetail`, is meant to stay open, so only its first value is timed:
 one that took over 2 s is logged as `the runDetail stream took 4900 ms to send its first value`,
-or `the door's runDetail stream took …` for a record the door's thread sent. Lines are flushed
-every 100 ms, so a host killed outright can lose its last few. Past 1 MiB the file starts
+or `the door's runDetail stream took …` for a record the door's thread sent. Lines are written as
+they are logged, those logged while a write is in flight together in the next, so a host
+killed outright can lose only the lines of the write it was making. Past 1 MiB the file starts
 again and the previous one is kept as `host.log.1`. Look there first when a host stops
 answering. What a host started by a client writes to its stdout and stderr, a stack trace
 the log never saw among it, is in `host.out`: the client starts it through `/bin/sh`, which
@@ -2130,6 +2131,25 @@ its time.
   (`src/branches.ts`), `collie_module_revisions` and `collie_connections`. Each syncer is a
   side job (`src/side-jobs.ts`), with a 5-minute backstop for what changed outside Collie.
   `bench/board-reads/first.ts` times host start to first Snapshot on a snapshot copy.
+- **The host's clocks** ([ADR-draft-the-host-works-only-when-asked-or-told](adr/draft-the-host-works-only-when-asked-or-told.md)
+  D14). `collie/no-host-clock` fails lint on a clock in host code outside a syncer module:
+  `Schedule.spaced`, `Schedule.fixed`, `Stream.tick`, `setInterval`, `Effect.repeat` with a
+  schedule, `Effect.retry`, `Effect.repeat`, `Stream.repeat` or `Stream.retry` driven by a
+  delayed Schedule, a sleep in a loop or in an `Effect.whileLoop`'s body, and a fixed
+  `timeoutOption` in an open loop. The clocks the host keeps, each in the syncer of what it
+  waits on:
+  - core (`src/syncers/core.ts`): subscribing to core's events again, at once and then from
+    100 ms doubling to 30 s while core cannot be reached, and starting the Home's chat
+    terminal again after a refused start, from 1 s doubling to 5 minutes;
+  - peers (`src/peers.ts`, `src/syncers/peers.ts`): the silence check, every 5 s while a
+    control link is open, which ends a link heard from for none of 15 s; the 15 s beat; the
+    user directory's 5-minute backstop; and a report or notice owed to a linked peer, offered
+    again every 5 s until its host answers;
+  - reports (`src/syncers/reports.ts`): a reported Run's closure that failed, tried again from
+    1 s doubling to 5 minutes, or at once when core's roster moves;
+  - the forge, git, workflow modules, usage, outages, harnesses, processes and the host's
+    output, each under `src/syncers/`;
+  - the board's one timer, for the earliest card `due`.
 - **A card is its face** (`src/card-face.ts`). The `faces` stream sends each card as
   its face shows it: `latestReport` holds only what the card draws of its latest report
   (summary, blocker, next action, readiness, a title where it opens, where a retry reads),

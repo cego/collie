@@ -16,7 +16,6 @@ export const Sample = Schema.Struct({
 export type Sample = typeof Sample.Type;
 
 const GROWS = ["host_cpu_ms", "rows_read", "derivations", "first_board_ms"] as const;
-// WARNING: a margin is a share of the 1k reading plus a floor, so a small number's noise is not growth.
 export const MARGIN = 0.1;
 export const FLOORS: Record<(typeof GROWS)[number], number> = {
   host_cpu_ms: 1500,
