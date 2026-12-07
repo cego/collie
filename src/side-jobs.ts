@@ -36,8 +36,8 @@ import type { Sweeper } from "./cleanup";
 import { keepDiffs } from "./run-detail";
 import { Artefacts } from "./artefacts";
 import { ModuleRevisions } from "./module-revisions";
-import { Branches, branchKey, readBranch } from "./branches";
-import type { Branch, BranchRun } from "./branches";
+import { Branches, branchKey, gitBranches } from "./branches";
+import type { Branch, BranchReader, BranchRun } from "./branches";
 import { ConnectionRows } from "./connection-rows";
 import { connectionOnMachine } from "./connections";
 import { revisionOf } from "./engine";
@@ -174,12 +174,19 @@ interface SyncedBoard {
   readonly views: ReadonlyArray<TaskView>;
 }
 
+interface BranchBoard {
+  readonly runs: ReadonlyArray<BranchRun & { readonly id: string }>;
+  readonly views: ReadonlyArray<Pick<TaskView, "id" | "revision" | "runs">>;
+}
+
 export const gitSync = <E, R>(
-  boards: Stream.Stream<SyncedBoard, E, R>,
+  boards: Stream.Stream<BranchBoard, E, R>,
   recover: (runId: string) => Effect.Effect<void> = () => Effect.void,
+  reader: BranchReader = gitBranches(),
 ) => {
   const seen = new Map<string, string>();
-  let board: SyncedBoard = { runs: [], views: [] };
+  const readAt = new Map<string, string | null>();
+  let board: BranchBoard = { runs: [], views: [] };
   const round = (backstop: boolean) =>
     Effect.gen(function* () {
       const { runs, views } = board;
@@ -189,6 +196,7 @@ export const gitSync = <E, R>(
       const due = new Map<string, BranchRun>(
         Arr.map(yield* branches.wanted, (run) => [branchKey(run.cwd, run.branch), run]),
       );
+      const looked = new Map<string, BranchRun>();
       const moved = new Set<string>();
       for (const view of views) {
         const at =
@@ -204,17 +212,34 @@ export const gitSync = <E, R>(
           if (run === undefined) {
             continue;
           }
-          due.set(branchKey(run.cwd, run.branch), run);
+          (backstop ? due : looked).set(branchKey(run.cwd, run.branch), run);
           moved.add(run.id);
         }
       }
-      if (due.size === 0) {
+      if (due.size === 0 && looked.size === 0) {
         return;
       }
-      const read = new Map<string, Branch>();
-      for (const [key, run] of due) {
-        read.set(key, yield* readBranch(run));
+      const stamps = new Map<string, string | null>();
+      for (const [key, run] of looked) {
+        const stamp = yield* reader.fingerprint(run);
+        if (!due.has(key) && (stamp === null || readAt.get(key) !== stamp)) {
+          stamps.set(key, stamp);
+          due.set(key, run);
+        }
       }
+      const read = new Map<string, Branch>();
+      yield* Effect.forEach(
+        due,
+        ([key, run]) =>
+          Effect.gen(function* () {
+            const stamp = stamps.has(key)
+              ? (stamps.get(key) ?? null)
+              : yield* reader.fingerprint(run);
+            read.set(key, yield* reader.read(run));
+            readAt.set(key, stamp);
+          }),
+        { concurrency: 4, discard: true },
+      );
       yield* branches.put(read);
       for (const run of moved) {
         yield* recover(run);

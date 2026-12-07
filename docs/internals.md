@@ -2498,7 +2498,7 @@ JSON object:
   the workload, as the History-size bench times them.
 - `faces_first_ms`: the median of the fresh subscribers' waits for their first board.
 - `verify_first_ms`: the median of the `verify` streams' waits for their first value.
-- `git_sync_round_ms`: the 90th percentile of Git sync rounds that read a branch.
+- `git_sync_round_ms`: the 90th percentile of Git sync rounds that fingerprinted or read a branch.
 - `board_mismatches`: the live cards whose section, Unseen mark or merge request differ from
   the seeded world, on the board after seeding and at the workload's end.
 
