@@ -581,6 +581,7 @@ const KEPT_KINDS = new Set([
   "files",
   "claude.json.bak",
   "running-checks",
+  "finished-checks",
   "check-output",
 ]);
 const MARKER_KINDS = ["stop", "hold", "parked", "awaiting", "notified"];

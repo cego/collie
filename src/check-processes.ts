@@ -27,7 +27,7 @@ import { WorkSlice } from "./work-slice";
 import { KEPT_BYTES, SUPERVISE, checkFiles } from "./check-supervisor";
 import { boundProcesses, groupMembers, groupOf, startedOf, stillRunning } from "./processes";
 import { StepPlace } from "./steps";
-import { RUNNING_CHECK, RunRecords } from "./run-records";
+import { FINISHED_CHECK, RUNNING_CHECK, RunRecords } from "./run-records";
 import type { RunRecordsApi } from "./run-records";
 import { epochMs, nowIso } from "./time";
 import { FailedTestSchema, IsolatedSchema, VerificationSchema } from "./verify-model";
@@ -185,7 +185,6 @@ const checkOutputDir = (stateDir: string) => `${stateDir}/check-output`;
 const outputsOf = (stateDir: string, id: string) => checkFiles(checkOutputDir(stateDir), id);
 
 const finishingPath = (stateDir: string, id: string) => `${checkOutputDir(stateDir)}/${id}.json`;
-const takenPath = (stateDir: string, id: string) => `${checkOutputDir(stateDir)}/${id}.taken.json`;
 
 const removeRecord = (
   fs: FileSystem.FileSystem,
@@ -198,16 +197,12 @@ const removeRecord = (
   return Effect.andThen(
     records
       .setControl(RUNNING_CHECK, "", null, id, record.run)
-      .pipe(Effect.andThen(slotFreed(stateDir))),
+      .pipe(
+        Effect.andThen(records.setControl(FINISHED_CHECK, "", null, id, record.run)),
+        Effect.andThen(slotFreed(stateDir)),
+      ),
     Effect.forEach(
-      [
-        finishingPath(stateDir, id),
-        takenPath(stateDir, id),
-        outputs.stdout,
-        outputs.stderr,
-        outputs.pid,
-        outputs.exit,
-      ],
+      [finishingPath(stateDir, id), outputs.stdout, outputs.stderr, outputs.pid, outputs.exit],
       (path) => fs.remove(path, { force: true }).pipe(Effect.ignore),
       { discard: true },
     ),
@@ -232,9 +227,12 @@ const readFinishing = (fs: FileSystem.FileSystem, stateDir: string, id: string) 
     .readFileString(finishingPath(stateDir, id))
     .pipe(Effect.map((text) => Option.getOrNull(decodeFinishing(text))));
 
-export const runningChecks = RunRecords.use((records) => records.everyControl(RUNNING_CHECK)).pipe(
-  Effect.map((rows) => Arr.getSomes(Arr.map(rows, (row) => decodeRecord(row.data)))),
-);
+const checksIn = (control: string) =>
+  RunRecords.use((records) => records.everyControl(control)).pipe(
+    Effect.map((rows) => Arr.getSomes(Arr.map(rows, (row) => decodeRecord(row.data)))),
+  );
+export const runningChecks = checksIn(RUNNING_CHECK);
+const finishedChecks = checksIn(FINISHED_CHECK);
 
 const spawnCheck = (command: CheckCommand, env?: Readonly<Record<string, string>>) =>
   Effect.flatMap(ChildProcessSpawner.ChildProcessSpawner, (spawner) =>
@@ -1136,34 +1134,17 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
       return true;
     });
 
-  const writeTaken = (record: CheckRecord) =>
-    writeWhole(fs, takenPath(dir, record.id), encodeCheckRecord(record));
-  // WARNING: until its taken record is kept, a finished Check keeps its row, and with it a slot, so it is still handed on.
-  const keepTaken = (entry: Collecting) =>
-    retryOnProcesses(
-      writeTaken(entry.record).pipe(
-        Effect.tapError(() =>
-          Effect.logWarning(
-            `could not keep check ${entry.record.name} of ${entry.record.run} for a further handover: its row stays until it is kept`,
-          ),
-        ),
-      ),
-      "1 second",
-      { while: () => unclaimed.has(entry.record.id) && !entry.handed },
-    );
+  const keepFinished = (record: CheckRecord) =>
+    records.setControl(FINISHED_CHECK, "", encodeCheckRecord(record), record.id, record.run);
 
   const takeOver = (handed: HandedOver) =>
     Effect.gen(function* () {
       const rows = yield* runningChecks.pipe(Effect.provideService(RunRecords, records));
-      // WARNING: a Check that finished unclaimed has no row, so it is handed on by its taken record alone.
-      const finished = yield* Effect.forEach(
-        Arr.filter(handed.checks, (id) => !Arr.some(rows, (row) => row.id === id)),
-        (id) =>
-          fs.readFileString(takenPath(dir, id)).pipe(
-            Effect.map((text) => Option.toArray(decodeRecord(text))),
-            Effect.orElseSucceed(() => []),
-          ),
-      ).pipe(Effect.map((ones) => ones.flat()));
+      // WARNING: a Check that finished unclaimed has no running row, so it is handed on by its finished row alone.
+      const finished = Arr.filter(
+        yield* finishedChecks.pipe(Effect.provideService(RunRecords, records)),
+        (one) => !Arr.some(rows, (row) => row.id === one.id),
+      );
       for (const record of [...rows, ...finished]) {
         const hasRow = Arr.some(rows, (row) => row.id === record.id);
         if (
@@ -1181,14 +1162,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           continue;
         }
         const taken: CheckRecord = { ...record, host };
-        const kept =
-          !hasRow &&
-          (yield* writeTaken(taken).pipe(
-            Effect.retry({ times: 2 }),
-            Effect.as(true),
-            Effect.orElseSucceed(() => false),
-          ));
-        if (!kept) {
+        if (hasRow) {
           yield* records.setControl(
             RUNNING_CHECK,
             "",
@@ -1196,6 +1170,8 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
             record.id,
             record.run,
           );
+        } else {
+          yield* keepFinished(taken);
         }
         const entry: Collecting = {
           check: checkOfRecord(record),
@@ -1214,19 +1190,27 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
             Effect.orElseSucceed(() => null),
           ),
         });
-        // WARNING: an ended Check holds no slot, so its row goes even when no replay claims it.
-        if (!kept) {
+        const stillOurs = () => unclaimed.has(record.id) && !entry.handed;
+        // WARNING: an ended Check holds no slot, so its running row becomes a finished one even when no replay claims it.
+        if (hasRow) {
           yield* exitOf(taken).pipe(
             Effect.ignore,
             Effect.andThen(untilProcesses(wholeGroupGone(taken), Boolean, "250 millis")),
             Effect.andThen(
               Effect.suspend(() =>
-                unclaimed.has(record.id) && !entry.handed
-                  ? keepTaken(entry).pipe(
+                stillOurs()
+                  ? keepFinished(taken).pipe(
                       Effect.andThen(
                         records.setControl(RUNNING_CHECK, "", null, record.id, record.run),
                       ),
                       Effect.andThen(slotFreed(dir)),
+                      Effect.andThen(
+                        Effect.suspend(() =>
+                          unclaimed.has(record.id)
+                            ? Effect.void
+                            : records.setControl(FINISHED_CHECK, "", null, record.id, record.run),
+                        ),
+                      ),
                     )
                   : Effect.void,
               ),

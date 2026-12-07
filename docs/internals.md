@@ -406,11 +406,10 @@ two are counted once. A gate replayed after a handover waits for nothing before
 none, and only when the claim fails (the command or checkout changed) does `run` wait for one
 before starting the Check anew. Its `verifying` marker is published only once it is claimed
 or admitted, so it is not shown as running while it queues. A handed-over Check nothing claims
-loses its row when it exits, since an ended Check holds no slot, but keeps its taken record
-(`check-output/<id>.taken.json`) beside its outputs, so a further handover still hands it on
-and the next host's replay claims its result instead of running it again. Until its taken
-record is written, which the host retries each second, it keeps its row, and with it its slot,
-so a handover meanwhile still hands it on. A slot's
+has its `running-check` row replaced by a `finished-check` row in `host.db` when it exits, since
+an ended Check holds no slot and only `running-check` rows are counted, so a further handover
+still hands it on and the next host's replay claims its result instead of running it again.
+A claim removes both rows. A slot's
 release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
 control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
 the cap and the Thread budget; `launch` in `src/agents.ts` and `hostCheckProcesses`' `threads`
