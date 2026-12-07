@@ -78,6 +78,25 @@ test("a command, which runs in the caller and not the host, may keep a clock", (
   ));
 
 const timedRetries = {
+  "named.ts": `import { Effect, Schedule } from "effect";
+const backoff = Schedule.exponential("1 second");
+export const again = Effect.fail("no").pipe(Effect.retry(backoff));
+`,
+  "cron.ts": `import { Schedule, Stream } from "effect";
+export const minutely = Stream.succeed(1).pipe(Stream.repeat(Schedule.cron("* * * * *")));
+`,
+  "polled.ts": `import { Duration, Effect, Queue } from "effect";
+const poll = Duration.seconds(5);
+export const waits = (queue: Queue.Queue<number>) =>
+  Effect.gen(function* () {
+    for (;;) {
+      yield* Queue.take(queue).pipe(Effect.timeoutOption(poll));
+    }
+  });
+`,
+  "ticked.ts": `import { Schedule, Stream } from "effect";
+export const ticks = Stream.retry(Stream.tick("1 second"), Schedule.recurs(1));
+`,
   "while.ts": `import { Effect } from "effect";
 export const loop = Effect.whileLoop({ while: () => true, body: () => Effect.sleep("1 second"), step: () => {} });
 `,
@@ -115,8 +134,12 @@ test("a sleeping whileLoop, a delayed retry or repeat and a timeout in a loop fa
             Order.String,
           ),
         ).toEqual([
+          "src/cron.ts: Stream.repeat with a delayed Schedule",
+          "src/named.ts: Effect.retry with a delayed Schedule",
+          "src/polled.ts: A timeout in a loop",
           "src/retry.ts: Effect.retry with a delayed Schedule",
           "src/stream.ts: Stream.repeat with a delayed Schedule",
+          "src/ticked.ts: Stream.tick",
           "src/timeout.ts: A timeout in a loop",
           "src/while.ts: A sleep in a loop",
         ]),

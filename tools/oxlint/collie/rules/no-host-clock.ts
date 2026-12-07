@@ -26,6 +26,7 @@ const DELAYS = new Set([
   "Schedule.windowed",
   "Schedule.addDelay",
   "Schedule.modifyDelay",
+  "Schedule.cron",
 ]);
 const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
 
@@ -45,33 +46,43 @@ function hasSchedule(argument: ESTree.Node): boolean {
   );
 }
 
-function inDriver(node: ESTree.Node): boolean {
-  for (let at = node.parent; at != null && !FUNCTIONS.has(at.type); at = at.parent) {
-    if (at.type === "CallExpression" && DRIVERS.has(memberName(at.callee) ?? "")) return true;
+function inSchedule(node: ESTree.Node): boolean {
+  for (
+    let child: ESTree.Node = node, at = node.parent;
+    at != null && !FUNCTIONS.has(at.type);
+    child = at, at = at.parent
+  ) {
+    if (at.type === "CallExpression" && DRIVERS.has(memberName(at.callee) ?? "")) {
+      return at.arguments.at(-1) === child;
+    }
   }
   return false;
 }
 
-function delayed(node: ESTree.Node): boolean {
-  if (node.type === "CallExpression") {
-    if (DELAYS.has(memberName(node.callee) ?? "")) return true;
-    return [node.callee, ...node.arguments].some(delayed);
+type Resolve = (node: ESTree.Node) => ESTree.Node;
+
+function delayed(node: ESTree.Node, resolve: Resolve): boolean {
+  const value = resolve(node);
+  if (value.type === "CallExpression") {
+    if (DELAYS.has(memberName(value.callee) ?? "")) return true;
+    return [value.callee, ...value.arguments].some((one) => delayed(one, resolve));
   }
-  if (node.type === "MemberExpression") return delayed(node.object);
-  if (node.type === "ObjectExpression") {
-    return node.properties.some(
-      (property) => property.type === "Property" && delayed(property.value),
+  if (value.type === "MemberExpression") return delayed(value.object, resolve);
+  if (value.type === "ObjectExpression") {
+    return value.properties.some(
+      (property) => property.type === "Property" && delayed(property.value, resolve),
     );
   }
   return false;
 }
 
-function fixedDuration(node: ESTree.Node): boolean {
-  if (node.type === "Literal") return true;
+function fixedDuration(node: ESTree.Node, resolve: Resolve): boolean {
+  const value = resolve(node);
+  if (value.type === "Literal") return true;
   return (
-    node.type === "CallExpression" &&
-    memberName(node.callee)?.startsWith("Duration.") === true &&
-    node.arguments.every((argument) => argument.type === "Literal")
+    value.type === "CallExpression" &&
+    memberName(value.callee)?.startsWith("Duration.") === true &&
+    value.arguments.every((argument) => resolve(argument).type === "Literal")
   );
 }
 
@@ -119,6 +130,21 @@ export const noHostClockRule = defineRule({
   create(context) {
     const report = (node: ESTree.Node, what: string) =>
       context.report({ node, messageId: "clock", data: { what } });
+    const resolve: Resolve = (node) => {
+      const seen = new Set<ESTree.Node>();
+      let value = node;
+      while (value.type === "Identifier" && !seen.has(value)) {
+        seen.add(value);
+        const name = value.name;
+        let scope: ReturnType<typeof context.sourceCode.getScope> | null =
+          context.sourceCode.getScope(value);
+        while (scope !== null && !scope.set.has(name)) scope = scope.upper;
+        const declarator = scope?.set.get(name)?.defs[0]?.node;
+        if (declarator?.type !== "VariableDeclarator" || declarator.init == null) break;
+        value = declarator.init;
+      }
+      return value;
+    };
     return {
       CallExpression(node) {
         if (node.callee.type === "Identifier" && node.callee.name === "setInterval") {
@@ -128,14 +154,14 @@ export const noHostClockRule = defineRule({
         const name = memberName(node.callee);
         if (name === null) return;
         const given = node.arguments.at(-1);
-        if (CLOCKS.has(name) && !inDriver(node)) {
+        if (CLOCKS.has(name) && !inSchedule(node)) {
           report(node, name);
         } else if (name === "Effect.repeat") {
           if (given !== undefined && given.type !== "SpreadElement" && hasSchedule(given)) {
             report(node, "Effect.repeat with a schedule");
           }
         } else if (DRIVERS.has(name)) {
-          if (given !== undefined && delayed(given)) {
+          if (given !== undefined && delayed(given, resolve)) {
             report(node, `${name} with a delayed Schedule`);
           }
         } else if (name === "Effect.sleep" && inLoop(node)) {
@@ -143,7 +169,7 @@ export const noHostClockRule = defineRule({
         } else if (
           name === "Effect.timeoutOption" &&
           given !== undefined &&
-          fixedDuration(given) &&
+          fixedDuration(given, resolve) &&
           inLoop(node, OPEN_LOOPS)
         ) {
           report(node, "A timeout in a loop");
