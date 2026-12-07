@@ -10,7 +10,6 @@ import {
   defineWorkflow,
   forecast,
   step,
-  ask,
   stepFailed,
 } from "collie";
 import { Effect, Schema } from "effect";
@@ -103,19 +102,23 @@ const UNCLAIMED = {
 const earlierClaim = (runId: string, cwd: string) =>
   Effect.gen(function* () {
     const host = yield* Host;
-    const held = yield* host.claim({
-      runId,
-      cwd,
-      adopting: ask({
-        name: "adopt-claim",
-        prompt: "You already hold or are queued for this project's claim. Take it over?",
-        options: [
-          "yes",
-          { id: "no", detail: "Leaves the other holder's work untouched.", recommended: true },
-        ],
-      }).pipe(Effect.map((answer) => answer === "yes")),
-      say: (line) => host.record(runId, line),
-    });
+    let declined = false;
+    const held = yield* host
+      .claim({
+        runId,
+        cwd,
+        // WARNING: it journaled no claim and may be past Claim already, so it takes over nothing it would ask for.
+        adopting: Effect.sync(() => {
+          declined = true;
+          return false;
+        }),
+        say: (line) => host.record(runId, line),
+      })
+      .pipe(
+        Effect.catch((error) =>
+          declined ? Effect.succeed({ unresolved: error.reason }) : Effect.fail(error),
+        ),
+      );
     if ("slugs" in held) {
       return held;
     }
