@@ -9,6 +9,12 @@ import { stringifyJson } from "./json";
 const ROWS = 0;
 const DERIVATIONS = 1;
 const WAKEUPS = 2;
+const FILES = 3;
+const COMMANDS = 4;
+const FACTS = 5;
+export const MOVED_FACTS = ["delivery", "agent", "notice", "decision"] as const;
+export type MovedFact = (typeof MOVED_FACTS)[number];
+const SLOTS = FACTS + MOVED_FACTS.length;
 let counts: BigInt64Array | undefined;
 let countsPath: string | undefined;
 export interface Build {
@@ -111,7 +117,7 @@ export const syncerClock = Layer.effect(Clock.Clock)(
 
 const mapped = (path: string) => {
   const bytes = Bun.mmap(path);
-  return new BigInt64Array(bytes.buffer, bytes.byteOffset, 3);
+  return new BigInt64Array(bytes.buffer, bytes.byteOffset, SLOTS);
 };
 
 export const costsPath = () => countsPath;
@@ -126,21 +132,39 @@ export const adoptCosts = (path: string | undefined) => {
 
 export const keepCosts = (path: string) => {
   if (!existsSync(path)) {
-    writeFileSync(path, new Uint8Array(3 * BigInt64Array.BYTES_PER_ELEMENT));
+    writeFileSync(path, new Uint8Array(SLOTS * BigInt64Array.BYTES_PER_ELEMENT));
   }
   adoptCosts(path);
 };
 
 export const rowsReadSoFar = () => Number(counts?.[ROWS] ?? 0n);
 
+const countsOf = (read: BigInt64Array) => ({
+  rows_read: Number(read[ROWS]),
+  derivations: Number(read[DERIVATIONS]),
+  wakeups: Number(read[WAKEUPS]),
+  files_read: Number(read[FILES]),
+  commands_spawned: Number(read[COMMANDS]),
+  moved_facts: {
+    delivery: Number(read[FACTS]),
+    agent: Number(read[FACTS + 1]),
+    notice: Number(read[FACTS + 2]),
+    decision: Number(read[FACTS + 3]),
+  },
+});
+
 export const countsIn = (path: string) => {
   const read = mapped(path);
-  return () => ({
-    rows_read: Number(read[ROWS]),
-    derivations: Number(read[DERIVATIONS]),
-    wakeups: Number(read[WAKEUPS]),
-  });
+  return () => countsOf(read);
 };
+
+export const countsNow = () => (counts === undefined ? undefined : countsOf(counts));
+
+export const fileRead = () => add(FILES, 1);
+
+export const commandSpawned = () => add(COMMANDS, 1);
+
+export const factMoved = (kind: MovedFact) => add(FACTS + MOVED_FACTS.indexOf(kind), 1);
 
 export interface Dump {
   readonly at: number;

@@ -1,4 +1,5 @@
 import type { Launched } from "./launches";
+import type { HostProfile } from "./cpu-profile";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
@@ -2053,6 +2054,35 @@ export const restartHostAt: (dir: string) => Effect.Effect<OpResult, never, Clie
       return returned;
     }),
     Effect.catch((cause) => Effect.succeed(refusal(cause))),
+  );
+
+const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
+const percentOf = (part: number, whole: number) =>
+  `${whole === 0 ? 0 : Math.round((part / whole) * 100)}%`;
+
+const profileSaid = ({ path, windowMs, cpu, functions }: HostProfile) =>
+  Arr.join("\n")([
+    `Profiled the host for ${seconds(windowMs)}: the process used ${seconds(cpu.processMs)} of CPU (${percentOf(cpu.processMs, windowMs)} of a core), its main thread ${seconds(cpu.mainThreadMs)} (${percentOf(cpu.mainThreadMs, windowMs)}).`,
+    `Kept at ${path}.`,
+    ...Arr.map(
+      functions,
+      (one) =>
+        `  ${Str.padStart(9, " ")(one.selfMs.toFixed(1))} ms  ${Str.padStart(5, " ")((one.share * 100).toFixed(1))}%  ${one.name}${one.location === null ? "" : `  ${one.location}`}`,
+    ),
+  ]);
+
+export const profileHost = (
+  env: PluginEnv,
+  asked: { readonly forMs: number; readonly top: number },
+) =>
+  Effect.map(
+    asks(env, (client) => client.profile(asked)),
+    (answered) => {
+      const returned: OpResult = answered.ok
+        ? { ok: true, data: answered.value, human: profileSaid(answered.value) }
+        : answered;
+      return returned;
+    },
   );
 
 export const machineList = (env: PluginEnv) => asks(env, (client) => client.peers());

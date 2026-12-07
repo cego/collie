@@ -22,6 +22,44 @@ const counted = (mode: "syncer" | "plain" | "failed-build") =>
     return { path, child };
   });
 
+const hostOperation = (counting: boolean) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped();
+    for (const name of ["one", "two", "three"]) {
+      yield* fs.writeFileString(`${dir}/${name}.txt`, name);
+    }
+    const env = { ...process.env, COLLIE_COSTS_FILE: undefined };
+    const child = Bun.spawn(["bun", `${root}test/fixtures/costs-host-op.ts`, dir], {
+      stdin: "pipe",
+      stdout: "pipe",
+      env: counting ? { ...env, COLLIE_COSTS_FILE: `${dir}/costs` } : env,
+    });
+    yield* Effect.addFinalizer(() => Effect.sync(() => child.kill()));
+    const lines = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
+    expect((yield* Effect.promise(() => lines.read())).value).toBe("ready\n");
+    const before = counting ? countsIn(`${dir}/costs.counts`)() : null;
+    yield* Effect.sync(() => {
+      void child.stdin.write("go\n");
+      void child.stdin.end();
+    });
+    const said = (yield* Effect.promise(() => lines.read())).value;
+    return { before, after: counting ? countsIn(`${dir}/costs.counts`)() : null, said };
+  });
+
+test("a host operation counts the files it reads, the command it spawns and the fact it announces", () =>
+  runEffect(
+    Effect.map(hostOperation(true), ({ before, after }) => {
+      expect(after!.files_read - before!.files_read).toBe(3);
+      expect(after!.commands_spawned - before!.commands_spawned).toBe(1);
+      expect(after!.moved_facts.delivery - before!.moved_facts.delivery).toBe(1);
+      expect(after!.moved_facts.agent - before!.moved_facts.agent).toBe(0);
+    }),
+  ));
+
+test("without COLLIE_COSTS_FILE a host operation counts nothing", () =>
+  runEffect(Effect.map(hostOperation(false), ({ said }) => expect(said).toBe("null\n"))));
+
 const wakeupsWhileBlocked = (mode: "syncer" | "plain") =>
   Effect.map(counted(mode), ({ path }) => countsIn(`${path}.counts`)().wakeups);
 

@@ -16,6 +16,7 @@ import type { Forge, ProductionWaitRead } from "./forge/forge";
 import type { ForgeHttp } from "./forge/http";
 import type { MrReady, Posted } from "./sdk";
 import { waitingForIO } from "./foreground";
+import { commandSpawned } from "./costs";
 import type { ParkCause } from "./park-cause";
 
 export type RunnerEnv = Record<string, string | Redacted.Redacted<string>>;
@@ -218,6 +219,7 @@ export function shell(cmd: string, args: Array<string>, cwd: string, env?: Runne
         extendEnv: true,
       });
       const handle = yield* spawner.spawn(command);
+      commandSpawned();
       const text = (stream: typeof handle.stdout) =>
         stream.pipe(
           Stream.decodeText(),

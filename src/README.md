@@ -88,6 +88,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `host-files.ts`         | A Machine's files for a front door: read in parts, glob, grep, write and edit, never into its state                                   |
 | `uploads.ts`            | Files a front door sends this Machine, kept once by sha256, swept a week after last use                                               |
 | `host-log.ts`           | The host's own log file beside its state, bounded and rotated                                                                         |
+| `cpu-profile.ts`        | `collie host profile`: the host's CPU sampled for a window by the runtime's own profiler, kept, and its functions ranked by self time |
 | `run-detail.ts`         | One Run's diff against its merge base, items by reference, and a record's subscription                                                |
 | `run-waits.ts`          | One Run's Waits: its questions, pending proposals, blocked agent, park, hold, memory wait and awaiting                                |
 | `steps.ts`              | What a Step is as data, and the records the host keeps of a Run's work entering and leaving one                                       |

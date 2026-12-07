@@ -1,5 +1,6 @@
 // WARNING: a held pass waits no longer than the background work it ran since its last hold, so answers cannot starve it.
 import { Channel, Clock, Context, Effect, Fiber, FileSystem, Latch, Layer, Stream } from "effect";
+import { fileRead } from "./costs";
 
 export const PATIENCE = "250 millis";
 const PATIENCE_MS = 250;
@@ -42,6 +43,11 @@ export const waitingForIO: ForegroundApi["wait"] = (effect) =>
     lease !== null && live.has(lease) ? lease.io(effect) : effect,
   );
 
+const counted =
+  <Args extends Array<unknown>, A, E, R>(read: (...args: Args) => Effect.Effect<A, E, R>) =>
+  (...args: Args) =>
+    Effect.andThen(Effect.sync(fileRead), read(...args));
+
 // WARNING: wrap the file system before any host component captures it.
 export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
   const operation =
@@ -78,7 +84,7 @@ export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
     open: (...args) => waitingForIO(Effect.map(fs.open(...args), file)),
     readDirectory: operation(fs, fs.readDirectory),
     readDirectoryEntries: operation(fs, fs.readDirectoryEntries),
-    readFile: operation(fs, fs.readFile),
+    readFile: counted(operation(fs, fs.readFile)),
     readLink: operation(fs, fs.readLink),
     realPath: operation(fs, fs.realPath),
     remove: operation(fs, fs.remove),
@@ -101,7 +107,7 @@ export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
     ...physical,
     exists: operation(fs, fs.exists),
     glob: operation(fs, fs.glob),
-    readFileString: operation(fs, fs.readFileString),
+    readFileString: counted(operation(fs, fs.readFileString)),
     writeFileString: operation(fs, fs.writeFileString),
   };
 };
