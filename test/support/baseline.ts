@@ -8044,7 +8044,14 @@ scenario(
         const runId = "r-ren-no-target";
         yield* rig.queueOutputs([
           TRACKED,
-          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+          {
+            verdict: "clean",
+            up_to_date: false,
+            is_package: false,
+            merge_requests: BUMPS,
+            applications: [],
+            stage_jobs: { merge_request: [], tag: [] },
+          },
         ]);
         const result = yield* ran({
           entry: shipped("renovate"),

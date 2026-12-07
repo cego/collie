@@ -434,7 +434,10 @@ export const renovation = (landing: Landing = shippedLanding) =>
             ? []
             : [...(assessed.stage_jobs?.merge_request ?? []), ...(assessed.stage_jobs?.tag ?? [])],
         };
+        // WARNING: an Assess journaled before it named applications has neither field, and claims as it did then.
+        const named = assessed.applications !== undefined || assessed.stage_jobs !== undefined;
         if (
+          named &&
           !assessed.is_package &&
           !assessed.up_to_date &&
           deploys.applications.length === 0 &&
