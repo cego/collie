@@ -4440,10 +4440,13 @@ that waits for memory does not spend that agent's Output budget, as an open ques
 its does not; once the command starts, the budget runs again.
 
 A Machine is **Short of disk** while a filesystem holding the state directory or the Run's
-checkout has under a tenth of its size or under 5 GiB free: the reading and threshold of
-`collie doctor`'s `disk` check, with no setting of its own. The same three starts wait for
-it, as does a compaction Collie is about to ask a reused agent for, so a full disk cannot
-eat the record that a compaction finished. A compaction waits for disk alone: it adds no
+checkout has fewer free bytes than the start that asks keeps in reserve, read as
+`collie doctor`'s `disk` check reads it, with no setting. Only free bytes count, never their
+share of the filesystem. An agent's launch, and a compaction Collie is about to ask a reused
+agent for, write little and keep 5 GiB; a Check pass, a `collie verify` command and a
+measurement run builds and suites and keep 10 GiB. So with 7 GiB free agents still launch
+while checks wait, and a full disk cannot eat the record that a compaction finished.
+`collie doctor` warns below 10 GiB, where the first start would wait. A compaction waits for disk alone: it adds no
 memory. The wait reads again every 15 seconds and the card reads
 `Short of disk on vm-mk, waiting for space: / has 2.0 GiB free (2%).`; the Run's log says
 `waited 15s for disk`. Free space with `collie cleanup --apply` or by removing what fills

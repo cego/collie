@@ -3290,7 +3290,8 @@ explicitly to start agents on core. This check opens no old socket and runs no `
 executable.
 
 **Disk** covers each filesystem holding the state directory, `~/.cache/collie`, Collie's
-worktrees and the temporary directory, once each. One with less than 10% or 5 GiB free is a
+worktrees and the temporary directory, once each. One with less than 10 GiB free, where a
+[Check pass or `collie verify` would wait](using.md#short-of-memory), is a
 `!` warning naming it, with what [`collie cleanup`](#cleaning-up) would free where a host has
 served this state directory, and `collie cleanup --apply` as the fix. It never fails the run.
 
