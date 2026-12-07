@@ -11348,6 +11348,7 @@ export const register = (share: number) => {
                 stateDir: dir,
                 runId,
                 what: 'collie verify "unit"',
+                reserve: "disk-intensive",
                 asker,
                 checkSlot: { scope, slot: { recorded: null, admit: null } },
                 untilStopped: Effect.never,

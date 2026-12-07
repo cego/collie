@@ -331,6 +331,7 @@ const forSlot = (
     stateDir: rig.stateDir,
     runId: "r1",
     what: "verify",
+    reserve: "minimum",
     asker,
     checkSlot: { scope, slot },
     untilStopped: Effect.never,
@@ -357,6 +358,7 @@ test("a Check over check_concurrency waits for a slot, saying how many run, unti
             stateDir: rig.stateDir,
             runId: "r2",
             what: "an agent",
+            reserve: "minimum",
             untilStopped: Effect.never,
           }),
         ).toBe("free");
