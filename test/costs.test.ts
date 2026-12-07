@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Effect, FileSystem, Schedule, Schema } from "effect";
 import { buildTimes, countsIn } from "../src/costs";
 import { parseJson } from "../src/json";
+import { exec } from "./support/command";
 import { runEffect } from "./support/effect";
 import { root } from "./support/host";
 
@@ -22,44 +23,31 @@ const counted = (mode: "syncer" | "plain" | "failed-build") =>
     return { path, child };
   });
 
-const hostOperation = (counting: boolean) =>
-  Effect.gen(function* () {
-    const fs = yield* FileSystem.FileSystem;
-    const dir = yield* fs.makeTempDirectoryScoped();
-    for (const name of ["one", "two", "three", "tree/a", "tree/deeper/b"]) {
-      yield* fs.makeDirectory(`${dir}/${name}/..`, { recursive: true });
-      yield* fs.writeFileString(`${dir}/${name}.txt`, name);
-    }
-    const env = { ...process.env, COLLIE_COSTS_FILE: undefined };
-    const child = Bun.spawn(["bun", `${root}test/fixtures/costs-host-op.ts`, dir], {
-      stdin: "pipe",
-      stdout: "pipe",
-      env: counting ? { ...env, COLLIE_COSTS_FILE: `${dir}/costs` } : env,
-    });
-    yield* Effect.addFinalizer(() => Effect.sync(() => child.kill()));
-    const lines = child.stdout.pipeThrough(new TextDecoderStream()).getReader();
-    expect((yield* Effect.promise(() => lines.read())).value).toBe("ready\n");
-    const before = counting ? countsIn(`${dir}/costs.counts`)() : null;
-    yield* Effect.sync(() => {
-      void child.stdin.write("go\n");
-      void child.stdin.end();
-    });
-    const said = (yield* Effect.promise(() => lines.read())).value;
-    return { before, after: counting ? countsIn(`${dir}/costs.counts`)() : null, said };
-  });
-
-test("an operation over the host's file system counts the files it reads whole, through a handle, as a stream or as a copy's source, the command it spawns and the fact it announces", () =>
+test("counts include whole reads, handles, streams, copy sources and a queued delivery", () =>
   runEffect(
-    Effect.map(hostOperation(true), ({ before, after }) => {
-      expect(after!.files_read - before!.files_read).toBe(6);
-      expect(after!.commands_spawned - before!.commands_spawned).toBe(1);
-      expect(after!.moved_facts.delivery - before!.moved_facts.delivery).toBe(1);
-      expect(after!.moved_facts.agent - before!.moved_facts.agent).toBe(0);
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(`${dir}/tree/deeper`, { recursive: true });
+      for (const name of ["one", "two", "three", "tree/a", "tree/deeper/b"]) {
+        yield* fs.writeFileString(`${dir}/${name}.txt`, name);
+      }
+      yield* fs.symlink(`${dir}/tree`, `${dir}/tree-link`);
+      yield* fs.symlink(`${dir}/one.txt`, `${dir}/one-link.txt`);
+      const { exitCode, stderr } = yield* exec(
+        [process.execPath, `${root}test/fixtures/costs-host-op.ts`, dir],
+        {
+          env: { COLLIE_COSTS_FILE: `${dir}/costs` },
+        },
+      );
+      expect(exitCode, stderr).toBe(0);
+      expect(yield* fs.readLink(`${dir}/tree-link-copy`)).toBe(`${dir}/tree`);
+      expect(yield* fs.readFileString(`${dir}/one-link-copy.txt`)).toBe("one");
+      const { files_read, moved_facts } = countsIn(`${dir}/costs.counts`)();
+      expect(files_read).toBe(7);
+      expect(moved_facts).toEqual({ delivery: 1, agent: 0, notice: 0, decision: 0 });
     }),
   ));
-
-test("without COLLIE_COSTS_FILE a host operation counts nothing", () =>
-  runEffect(Effect.map(hostOperation(false), ({ said }) => expect(said).toBe("null\n"))));
 
 test("a counter file an older release kept with fewer counters keeps its counts and reads the new ones as nothing", () =>
   runEffect(

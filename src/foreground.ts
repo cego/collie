@@ -68,12 +68,14 @@ const filesUnder = (
     ),
   );
 
-const copiedFrom = (fs: FileSystem.FileSystem, from: string) =>
+const copiedFrom = (fs: FileSystem.FileSystem, from: string, recursive: boolean) =>
   costsPath() === undefined
     ? Effect.void
-    : fs.stat(from).pipe(
+    : (recursive ? fs.lstat(from) : fs.stat(from)).pipe(
         Effect.flatMap((info) =>
-          info.type === "Directory" ? filesUnder(fs, from) : Effect.succeed(1),
+          recursive && info.type === "Directory"
+            ? filesUnder(fs, from)
+            : Effect.succeed(info.type === "File" ? 1 : 0),
         ),
         Effect.map(fileRead),
         Effect.ignore,
@@ -102,9 +104,9 @@ export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
   const physical = FileSystem.make({
     access: operation(fs, fs.access),
     copy: (from, to, options) =>
-      waitingForIO(Effect.andThen(copiedFrom(fs, from), fs.copy(from, to, options))),
+      waitingForIO(Effect.andThen(copiedFrom(fs, from, true), fs.copy(from, to, options))),
     copyFile: (from, to) =>
-      waitingForIO(Effect.andThen(copiedFrom(fs, from), fs.copyFile(from, to))),
+      waitingForIO(Effect.andThen(copiedFrom(fs, from, false), fs.copyFile(from, to))),
     chmod: operation(fs, fs.chmod),
     chown: operation(fs, fs.chown),
     link: operation(fs, fs.link),
