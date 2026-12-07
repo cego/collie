@@ -8154,6 +8154,44 @@ scenario(
     ),
 );
 
+scenario(
+  "a renovation started before Claim asked, resumed past it without a claim, takes over none it would ask for",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const bin = yield* renovatable();
+        const runId = "r-ren-pre-resumed";
+        const entry = shipped("renovate");
+        const why = "helle has 2 projects matching app: app, app-legacy";
+        let entries = 0;
+        const host = helleSaying(() =>
+          entries === 1
+            ? { held: { unresolved: why } }
+            : { adopts: true, held: { slugs: ["project"] } },
+        );
+        yield* putFact(runId, FEATURES_FILE, EARLIER_FEATURES);
+        yield* rig.queueOutputs([TRACKED, EARLIER_BUMPS, APPLICATION[2]!]);
+        entries = 1;
+        yield* running({ entry, runId, input: {}, host }, () =>
+          until(prompts, (launched) => launched.length > 3),
+        );
+
+        entries = 2;
+        yield* rig.queueOutputs([...APPLICATION.slice(3), RELEASED, RECORDED]);
+        const result = yield* resumed({ entry, runId, input: {}, host });
+        yield* bin.restore();
+        expect(said(result)).toContain("REN-1: renovated 1.2.0");
+        expect(yield* questions(runId)).toEqual([]);
+        expect(
+          occurrences(
+            yield* runLog(runId),
+            "the Helle claim on project was already yours and was not taken over — carrying on without one",
+          ),
+        ).toBe(1);
+      }),
+    ),
+);
+
 scenario("a fork's landing reads its forge, and gets the GitHub content on a GitHub checkout", () =>
   runEffect(
     Effect.gen(function* () {
