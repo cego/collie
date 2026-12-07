@@ -167,6 +167,7 @@ import type {
   Preferences,
 } from "./harness";
 import { Herdr, herdrFailureReason, isSettled, RUN_LABEL, HerdrError } from "./herdr";
+import { WorkSlice } from "./work-slice";
 import type { AgentInfo, AgentStatus } from "./herdr";
 import { promptAsync } from "./opencode";
 import { isSuperseded, isUnanswered } from "./store";
@@ -2963,14 +2964,14 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         const terminal = yield* host.herdr
           .agentLaunch({
             name: agent,
-            argv: [
+            argv: yield* (yield* WorkSlice).work([
               ...unsetClaudeDir,
               adapter.kind,
               ...(opened?.lead ?? []),
               ...args,
               ...(prompt === null ? [] : ["--prompt", prompt]),
               ...(opened === null || settingsArgs.includes("--session") ? [] : opened.tail),
-            ],
+            ]),
             cwd: ask.cwd,
             env: {
               ...serverEnv,

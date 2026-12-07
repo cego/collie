@@ -109,6 +109,10 @@ _Avoid_: CPU admission.
 `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS`:
 max(2, floor(**Effective cores** / **Check cap**)).
 
+**Work slice** — `collie-work.slice`, the systemd slice inside the host's `collie.slice`
+where each Run agent and Check runs in a scope of its own, at `CPUWeight=20`. Chats are not
+in it; without a systemd user manager, or on macOS, nothing is.
+
 **Installation** — What a Machine runs Collie from, which `identity` calls `root`. A
 **release** is placed in the Collie directory's `release/` by the runner that carries it,
 and an upgrade replaces it whole without git. A **development checkout** is a clone of

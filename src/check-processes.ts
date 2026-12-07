@@ -23,6 +23,7 @@ import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { Scope } from "effect";
 import { CurrentCheckSlot, slotFreed } from "./check-slot";
+import { WorkSlice } from "./work-slice";
 import { KEPT_BYTES, SUPERVISE, checkFiles } from "./check-supervisor";
 import { boundProcesses, groupMembers, groupOf, startedOf, stillRunning } from "./processes";
 import { StepPlace } from "./steps";
@@ -596,6 +597,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
 }) {
   const { dir, installation, kill = processKill, supervisor } = options;
   const threads = options.threads ?? Effect.succeed({});
+  const slice = yield* WorkSlice;
   const fs = yield* FileSystem.FileSystem;
   const records = yield* RunRecords;
   const scope = yield* Effect.scope;
@@ -953,8 +955,14 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           Effect.andThen(threads),
           Effect.flatMap((budget) =>
             supervisor === undefined
-              ? spawnCheck(command, { ...budget, ...markers })
-              : spawnSupervised(supervisor, dir, id, command, { ...budget, ...markers }),
+              ? Effect.flatMap(
+                  slice.work([command.executable, ...command.argv]),
+                  ([executable = command.executable, ...argv]) =>
+                    spawnCheck({ ...command, executable, argv }, { ...budget, ...markers }),
+                )
+              : Effect.flatMap(slice.work(supervisor), (placed) =>
+                  spawnSupervised(placed, dir, id, command, { ...budget, ...markers }),
+                ),
           ),
           Effect.provideContext(services),
         ),

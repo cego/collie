@@ -4512,6 +4512,19 @@ max(2, floor(effective cores / cap)), 3 on 24 cores at `auto`. Collie's value re
 the host inherited and one a role's `agent_profile` env sets. The chats are yours and are
 started without it.
 
+On Linux with a systemd user manager, the host runs in a scope of its own in
+`collie.slice`, at systemd's default weight, and every Run agent's pane command and every
+Check runs in a scope of its own in the **Work slice**, `collie-work.slice`, inside it.
+Collie sets the work slice's `CPUWeight=20` once per host, with
+`systemctl --user set-property --runtime`: when the Machine is saturated the host gets five
+times the CPU of all its work together, and the work still has every core the host leaves.
+The chats are yours and are not placed in it. Collie finds the user manager by running
+`systemd-run --user --scope true`; where that fails, or on macOS, nothing is placed and
+everything runs at normal weight. `collie doctor`'s `work slice` check names the slice and
+its weight, or says the work runs at normal weight and why. Collie sets no memory or IO
+limit: those are yours to set on `collie-work.slice`, as
+`systemctl --user set-property collie-work.slice MemoryHigh=48G`.
+
 To free memory, stop a Run you can spare, whose waits end with it and which then launches
 and runs nothing. Finished Runs' retained agents also need an explicit Stop. You can
 also take down whatever else holds memory, such as a stack an agent left running in a

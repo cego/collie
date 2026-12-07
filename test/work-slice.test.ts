@@ -1,0 +1,286 @@
+import * as Arr from "effect/Array";
+import * as Option from "effect/Option";
+import * as Rec from "effect/Record";
+import { ConfigProvider, Effect, FileSystem, Layer, Redacted, Schema, Sink, Stream } from "effect";
+import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { expect, test } from "bun:test";
+import { runEffect } from "./support/effect";
+import { Rig } from "./support/recorder";
+import { FakeBin } from "./support/bin";
+import { recordsAt } from "./support/records";
+import { Herdr } from "../src/herdr";
+import { CHAT_TERMINAL, startChat } from "../src/chat";
+import { Agents, configuredAgents } from "../src/agents";
+import { foundationLayer } from "../src/engine";
+import { hostCheckProcesses } from "../src/check-processes";
+import { THREAD_VARIABLES, threadEnv } from "../src/cores";
+import { spawnHost } from "../src/host";
+import { WorkSlice, makeWorkSlice } from "../src/work-slice";
+
+const IN_HOST_SLICE = ["systemd-run", "--user", "--scope", "--quiet", "--slice=collie.slice", "--"];
+const IN_WORK_SLICE = [
+  "systemd-run",
+  "--user",
+  "--scope",
+  "--quiet",
+  "--slice=collie-work.slice",
+  "--",
+];
+const WEIGHED = [
+  "systemctl",
+  "--user",
+  "set-property",
+  "--runtime",
+  "collie-work.slice",
+  "CPUWeight=20",
+];
+
+interface Recorded {
+  readonly argv: ReadonlyArray<string>;
+  readonly env: Readonly<Record<string, string | undefined>>;
+}
+
+const ended = (code: number, stderr: string) =>
+  ChildProcessSpawner.makeHandle({
+    pid: ChildProcessSpawner.ProcessId(1),
+    stdout: Stream.empty,
+    stderr: Stream.make(new TextEncoder().encode(stderr)),
+    all: Stream.empty,
+    exitCode: Effect.succeed(ChildProcessSpawner.ExitCode(code)),
+    exitStatus: Effect.succeed({ _tag: "Exited", code: ChildProcessSpawner.ExitCode(code) }),
+    isRunning: Effect.succeed(false),
+    kill: () => Effect.void,
+    stdin: Sink.drain,
+    getInputFd: () => Sink.drain,
+    getOutputFd: () => Stream.empty,
+    unref: Effect.succeed(Effect.void),
+  });
+
+const said = (word: string | Redacted.Redacted<string>) =>
+  Redacted.isRedacted(word) ? Redacted.value(word) : word;
+
+// WARNING: systemd here is recorded, not real: a wrapped command runs without its scope.
+const recording = (probe: "succeeds" | "fails") =>
+  Effect.gen(function* () {
+    const real = yield* ChildProcessSpawner.ChildProcessSpawner;
+    const recorded: Array<Recorded> = [];
+    const spawner = ChildProcessSpawner.make((command) => {
+      if (command._tag !== "StandardCommand") {
+        return real.spawn(command);
+      }
+      const argv = [command.command, ...Arr.map(command.args, said)];
+      recorded.push({
+        argv,
+        env: Rec.map(command.options.env ?? {}, (value) =>
+          value === undefined ? value : said(value),
+        ),
+      });
+      if (command.command === "systemctl") {
+        return Effect.succeed(ended(0, ""));
+      }
+      if (command.command !== "systemd-run") {
+        return real.spawn(command);
+      }
+      const inner = argv.slice(argv.indexOf("--") + 1);
+      if (!Arr.contains(argv, "--")) {
+        return Effect.succeed(
+          probe === "succeeds"
+            ? ended(0, "")
+            : ended(1, "Failed to connect to bus: No medium found"),
+        );
+      }
+      return real.spawn(ChildProcess.make(inner[0] ?? "", inner.slice(1), command.options));
+    });
+    return { spawner, recorded };
+  });
+
+const StringArray = Schema.Array(Schema.String);
+const StringRecord = Schema.Record(Schema.String, Schema.String);
+
+const launchedEverything = (platform: NodeJS.Platform, probe: "succeeds" | "fails") =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const rig = yield* Rig.scoped();
+    yield* rig.startCore();
+    const dir = `${rig.root}/host`;
+    yield* fs.makeDirectory(dir, { recursive: true });
+    yield* fs.makeDirectory(rig.projectDir, { recursive: true });
+    const env = rig.pluginEnv();
+    yield* fs.makeDirectory(env.userDir, { recursive: true });
+    yield* fs.writeFileString(
+      `${env.userDir}/config.json`,
+      '{ "compact_at_tokens": 0, "trust": "never" }',
+    );
+    const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/bin`), (made) =>
+      made.restore(),
+    );
+    yield* bin.add("codex", "exit 1");
+    yield* bin.add("claude", "exit 0");
+    yield* rig.queueOutputs([null]);
+
+    const { spawner, recorded } = yield* recording(probe);
+    const slice = yield* makeWorkSlice(platform).pipe(
+      Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      Effect.provide(
+        ConfigProvider.layer(ConfigProvider.fromUnknown({ COLLIE_SYSTEMD_RUN: "systemd-run" })),
+      ),
+    );
+    const placed = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+      effect.pipe(
+        Effect.provideService(WorkSlice, slice),
+        Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
+      );
+    const configured = ConfigProvider.layer(
+      ConfigProvider.fromUnknown({ ...env.raw, COLLIE_HOST: "true" }),
+    );
+
+    yield* placed(Effect.scoped(spawnHost(`${rig.root}/state`, {}))).pipe(
+      Effect.provide(configured),
+    );
+
+    const launched = yield* placed(
+      Effect.gen(function* () {
+        yield* (yield* Agents).launch({
+          runId: "r-slice",
+          operation: "build",
+          role: "implementer",
+          workflow: "builds",
+          task: null,
+          agent: null,
+          cwd: rig.projectDir,
+          prompt: "Build it.",
+          output: `${dir}/output.json`,
+          skill: null,
+          harness: "codex",
+          model: null,
+          effort: null,
+          permissions: null,
+        });
+      }).pipe(
+        Effect.result,
+        Effect.provide(
+          Layer.unwrap(configuredAgents(dir, Effect.succeed([]))).pipe(
+            Layer.provideMerge(foundationLayer({ dir })),
+            Layer.provideMerge(configured),
+          ),
+        ),
+        Effect.scoped,
+        Effect.provide(recordsAt(dir)),
+      ),
+    );
+
+    const wrote = `${rig.root}/threads`;
+    const checkExit = yield* placed(
+      Effect.gen(function* () {
+        const checks = yield* hostCheckProcesses({
+          dir,
+          installation: `work-slice-test-${process.pid}`,
+          sweep: false,
+          threads: Effect.succeed(threadEnv(3)),
+        });
+        const running = yield* checks.run(
+          { run: "r0", name: "unit", by: "collie" },
+          {
+            executable: "/bin/sh",
+            argv: ["-c", 'printf %s "$GOMAXPROCS" >"$0"', wrote],
+            cwd: rig.root,
+          },
+        );
+        return yield* running.exit;
+      }).pipe(Effect.scoped, Effect.provide(recordsAt(dir))),
+    );
+
+    yield* placed(
+      startChat(
+        new Herdr(env),
+        env,
+        "herd-slice",
+        () => Effect.void,
+        ["/bin/collie"],
+        () => Effect.succeed(""),
+      ),
+    );
+
+    const runs = Arr.filter(yield* rig.calls(), (call) => call.cmd === "terminal.run");
+    const named = (chat: boolean) =>
+      Option.getOrUndefined(
+        Arr.findFirst(runs, (call) => (call.params?.name === CHAT_TERMINAL) === chat),
+      );
+    const agent = named(false);
+    return {
+      recorded,
+      launched: launched._tag,
+      host: Arr.findFirst(recorded, (one) => Arr.contains(one.argv, "--dir")).pipe(
+        Option.map((one) => one.argv),
+        Option.getOrElse(() => []),
+      ),
+      check: Option.getOrUndefined(Arr.findFirst(recorded, (one) => Arr.contains(one.argv, wrote))),
+      checkExit,
+      checkWrote: yield* fs.readFileString(wrote).pipe(Effect.orElseSucceed(() => "")),
+      agentArgv: yield* Schema.decodeUnknownEffect(StringArray)(agent?.params?.argv ?? []),
+      agentEnv: yield* Schema.decodeUnknownEffect(StringRecord)(agent?.params?.env ?? {}),
+      chatArgv: yield* Schema.decodeUnknownEffect(StringArray)(named(true)?.params?.argv ?? []),
+    };
+  }).pipe(Effect.scoped);
+
+test.skipIf(process.platform !== "linux")(
+  "where systemd-run works, the host runs in collie.slice and each agent and Check in its own scope in collie-work.slice, weighed 20 once, while a chat is not placed",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const seen = yield* launchedEverything("linux", "succeeds");
+        expect(seen.host.slice(0, IN_HOST_SLICE.length)).toEqual(IN_HOST_SLICE);
+        expect(seen.host[IN_HOST_SLICE.length]).toBe("/bin/sh");
+
+        expect(seen.launched).toBe("Success");
+        expect(seen.agentArgv.slice(0, IN_WORK_SLICE.length)).toEqual(IN_WORK_SLICE);
+        expect(seen.agentArgv[IN_WORK_SLICE.length]).toBe("codex");
+        for (const name of THREAD_VARIABLES) {
+          expect(seen.agentEnv[name]).toMatch(/^[0-9]+$/);
+        }
+
+        expect(seen.check?.argv).toEqual([
+          ...IN_WORK_SLICE,
+          "/bin/sh",
+          "-c",
+          'printf %s "$GOMAXPROCS" >"$0"',
+          expect.any(String),
+        ]);
+        for (const name of THREAD_VARIABLES) {
+          expect(seen.check?.env[name]).toBe("3");
+        }
+        expect([seen.checkExit, seen.checkWrote]).toEqual([0, "3"]);
+
+        expect(
+          Arr.map(
+            Arr.filter(seen.recorded, (one) => one.argv[0] === "systemctl"),
+            (one) => one.argv,
+          ),
+        ).toEqual([WEIGHED]);
+        expect(seen.chatArgv[0]).toBe("claude");
+      }),
+    ),
+);
+
+for (const [platform, probe] of [
+  ["linux", "fails"],
+  ["darwin", "succeeds"],
+] as const) {
+  test(`on ${platform} where the probe ${probe}, no command is placed in a scope and no weight is set, and agents and Checks still run`, () =>
+    runEffect(
+      Effect.gen(function* () {
+        const seen = yield* launchedEverything(platform, probe);
+        expect(
+          Arr.filter(
+            Arr.map(seen.recorded, (one) => one.argv),
+            (argv) => argv[0] === "systemd-run" || argv[0] === "systemctl",
+          ),
+        ).toEqual(platform === "linux" ? [["systemd-run", "--user", "--scope", "true"]] : []);
+        expect(seen.host[0]).toBe("/bin/sh");
+        expect(seen.launched).toBe("Success");
+        expect(seen.agentArgv[0]).toBe("codex");
+        expect(seen.check?.argv[0]).toBe("/bin/sh");
+        expect([seen.checkExit, seen.checkWrote]).toEqual([0, "3"]);
+      }),
+    ));
+}

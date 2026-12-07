@@ -142,6 +142,7 @@ import { removedNotice, scrub, scrubJson } from "./redact";
 import { readMetrics } from "./metrics";
 import { readCards } from "./cards";
 import { CheckProcesses, endAllWithin, hostCheckProcesses } from "./check-processes";
+import { WorkSlice } from "./work-slice";
 import type { CheckProcessesApi, Leftover, LeftoverEnd } from "./check-processes";
 import { readDrift } from "./drift";
 import {
@@ -6303,7 +6304,7 @@ const diagnose = Effect.fn("Host.diagnose")(function* (dir: string) {
 });
 
 // WARNING: Detached and unreferenced: the host must outlive whoever started it.
-const spawnHost = Effect.fn("Host.spawn")(function* (
+export const spawnHost = Effect.fn("Host.spawn")(function* (
   named: string,
   hostEnv: Readonly<Record<string, string>>,
 ) {
@@ -6317,42 +6318,40 @@ const spawnHost = Effect.fn("Host.spawn")(function* (
     // WARNING: Resolved before the host starts in it, so a relative path would name somewhere else.
     const dir = yield* fs.realPath(named);
     yield* rotateInPlace(outputOf(dir));
+    const [executable = "/bin/sh", ...argv] = yield* (yield* WorkSlice).host([
+      "/bin/sh",
+      "-c",
+      'out=$1; shift; exec "$@" >>"$out" 2>&1',
+      "sh",
+      outputOf(dir),
+      ...command,
+      "host",
+      "--dir",
+      dir,
+    ]);
     const handle = yield* spawner.spawn(
-      ChildProcess.make(
-        "/bin/sh",
-        [
-          "-c",
-          'out=$1; shift; exec "$@" >>"$out" 2>&1',
-          "sh",
-          outputOf(dir),
-          ...command,
-          "host",
-          "--dir",
-          dir,
-        ],
-        {
-          cwd: dir,
-          // WARNING: A client started by Desktop may carry its launcher's LD_PRELOAD.
-          env: withoutLauncher(
-            withoutHerdrOne(
-              withoutOwnMarks(
-                {
-                  ...process.env,
-                  ...hostEnv,
-                  COLLIE_ROOT: pluginRoot,
-                  COLLIE_USER_DIR: userDir,
-                },
-                [named, dir],
-              ),
+      ChildProcess.make(executable, argv, {
+        cwd: dir,
+        // WARNING: A client started by Desktop may carry its launcher's LD_PRELOAD.
+        env: withoutLauncher(
+          withoutHerdrOne(
+            withoutOwnMarks(
+              {
+                ...process.env,
+                ...hostEnv,
+                COLLIE_ROOT: pluginRoot,
+                COLLIE_USER_DIR: userDir,
+              },
+              [named, dir],
             ),
           ),
-          extendEnv: false,
-          detached: true,
-          stdin: "ignore",
-          stdout: "ignore",
-          stderr: "ignore",
-        },
-      ),
+        ),
+        extendEnv: false,
+        detached: true,
+        stdin: "ignore",
+        stdout: "ignore",
+        stderr: "ignore",
+      }),
     );
     // WARNING: Unreferenced before the caller's scope closes, or the spawner's finalizer kills the host.
     yield* Effect.asVoid(handle.unref);
