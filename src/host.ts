@@ -80,7 +80,7 @@ import { markFirst } from "./record-marks";
 import { doorThread, engineEnd, listDoor } from "./door";
 import type { EngineEnd, Listed, Opened, Unlisted } from "./door";
 import { costsPath, countCosts, factMoved, syncer } from "./costs";
-import { HostProfile, MAX_PROFILE_MS, sampleHost } from "./cpu-profile";
+import { HostProfile, profilerOf } from "./cpu-profile";
 import { SLOW_RPC_MS, firstValueTimed } from "./first-value";
 import { TurnScheduler } from "./turns";
 import {
@@ -1018,7 +1018,9 @@ const handlers = (
         model?.epoch ?? `${installation}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
       const sources = yield* recordSources({ panels: null });
       const recordingLinks = yield* Semaphore.make(1);
-      const profiling = yield* Semaphore.make(1);
+      const profile = yield* profilerOf(dir, (forMs) =>
+        Effect.flatMap(Foreground, ({ wait }) => wait(Effect.sleep(forMs))),
+      );
       const env = yield* currentEnv.pipe(Effect.orDie);
       const catalogue = (project: string) =>
         onSyncedRevisions(
@@ -1451,37 +1453,7 @@ const handlers = (
             : peers.forget(machine.installation);
         },
         peers: () => peers.list,
-        profile: ({ forMs, top }) =>
-          !(forMs > 0 && forMs <= MAX_PROFILE_MS) || top < 1
-            ? Effect.fail(
-                new HostRefused({
-                  reason: `${REFUSED_INPUT}: a profile lasts more than nothing and at most 10 minutes, and ranks at least one function`,
-                }),
-              )
-            : profiling
-                .withPermitsIfAvailable(1)(
-                  sampleHost(dir, forMs, top).pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new HostRefused({ reason: `could not keep the profile: ${cause.message}` }),
-                    ),
-                    Effect.provideContext(bun),
-                  ),
-                )
-                .pipe(
-                  Effect.flatMap(
-                    Option.match({
-                      onNone: () =>
-                        Effect.fail(
-                          new HostRefused({
-                            reason:
-                              "invalid_state: a profile of this host is already running; ask again once it ends",
-                          }),
-                        ),
-                      onSome: Effect.succeed,
-                    }),
-                  ),
-                ),
+        profile: (asked) => profile(asked).pipe(Effect.provideContext(bun)),
         wake: ({ machine }) => peers.wake(machine),
         unpair: ({ machine }) => peers.unpair(machine),
         agentRun: ({ agent }) =>
@@ -2253,12 +2225,13 @@ export const sharedBoardLayer = (dir: string) =>
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const { listing, rosterTold, due, ...board } = yield* hostBoard(dir);
-      const roster = yield* board.herdr.agentRoster().pipe(
-        Stream.provideContext(board.bun),
-        Stream.tap(() => Effect.sync(() => factMoved("agent"))),
-        Stream.mapEffect(rosterTold),
-        Stream.share({ capacity: 1, strategy: "sliding" }),
-      );
+      const roster = yield* board.herdr
+        .agentRoster(() => factMoved("agent"))
+        .pipe(
+          Stream.provideContext(board.bun),
+          Stream.mapEffect(rosterTold),
+          Stream.share({ capacity: 1, strategy: "sliding" }),
+        );
       // WARNING: nothing is watched; debounced apart from the due timer so a burst of writes cannot hold the board back.
       const writes = yield* Stream.mergeAll(
         [
@@ -5239,9 +5212,13 @@ export const frontDoorHandlers = (
             Effect.provideService(ForgeHttp, forgeHttp),
           ),
         toasts: () => Stream.fromPubSub(toasted),
-        wrote: ({ paths }) =>
+        wrote: ({ paths, fromHook }) =>
           Effect.andThen(
-            Effect.sync(() => factMoved("notice")),
+            Effect.sync(() => {
+              if (fromHook === true) {
+                factMoved("notice");
+              }
+            }),
             told(paths),
           ).pipe(Effect.provideContext(bun)),
         board: () => published.subscribe,

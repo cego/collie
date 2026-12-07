@@ -180,8 +180,10 @@ profile runs at a time: a second asked for while one runs is refused with `inval
 first runs on. The sampler waits out the window outside the front door's hold, so background passes
 run while it samples. The host keeps each profile at
 `<state-dir>/profiles/host-<time>.cpuprofile`, which DevTools and speedscope open, and does not
-remove it. A sample counts until the next one, as DevTools reads it, and the profile sees only the
-main thread's JavaScript: the door's thread and native work show only in the process's CPU.
+remove it. A sample counts until the next one, as DevTools reads it, but for no more than two
+sampling intervals (1 ms each): Bun records no idle samples, so a longer gap is time the main
+thread spent outside JavaScript and is charged to no function. The profile sees only the main
+thread's JavaScript: the door's thread and native work show only in the process's CPU.
 
 A host makes no spans unless `OTEL_EXPORTER_OTLP_ENDPOINT` is set, since making them was most
 of what an idle host allocated. When it is set, the host sends its spans and logs as OTLP/JSON
@@ -2351,9 +2353,11 @@ or a harness loss, exits 1. The host keeps those counters only under
 `COLLIE_COSTS_FILE`, in a file beside it that the bench maps and reads at each window's end
 however busy the host is, and writes its board builds' start and end times on `SIGUSR2`
 once the quiet is over (`src/costs.ts`). The same file counts the files the host reads through
-its file system service, the commands its shared command runner spawns, and each
-[Moved fact](../CONTEXT.md) by kind where it is announced: a delivery queued, a change in core's
-agent roster, a harness hook's `wrote` notice and a decision closed.
+its file system service (read whole, or opened for reading as a handle or a stream), the
+commands its shared command runner spawns, and each [Moved fact](../CONTEXT.md) by kind where it
+is announced: a delivery queued, each agent event core reports (a status, a turn, a start or an
+end, counted before the roster drops repeats), a `wrote` notice a harness hook sent, and a
+decision closed. A counter file an older release kept with fewer counters is grown in place.
 
 The baseline the host's next Changes are measured against, on vm-mk with 1.1.0's host
 architecture, 1 December 2026:

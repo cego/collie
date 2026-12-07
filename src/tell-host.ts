@@ -6,7 +6,7 @@ import { FrontDoorRpcs } from "./board-model";
 
 // WARNING: in a module of its own, so a hook helper does not load the host to say what it wrote.
 // WARNING: a host that is not running reads the paths when it starts, so a failure is no one's to handle.
-export const tellHost = (stateDir: string, paths: ReadonlyArray<string>) =>
+export const tellHost = (stateDir: string, paths: ReadonlyArray<string>, fromHook = false) =>
   Effect.gen(function* () {
     const context = yield* Layer.build(
       RpcClient.layerProtocolSocket().pipe(
@@ -15,5 +15,5 @@ export const tellHost = (stateDir: string, paths: ReadonlyArray<string>) =>
       ),
     );
     const door = yield* RpcClient.make(FrontDoorRpcs).pipe(Effect.provideContext(context));
-    yield* door.wrote({ paths });
+    yield* door.wrote({ paths, fromHook });
   }).pipe(Effect.scoped, Effect.timeout("2 seconds"), Effect.ignore);

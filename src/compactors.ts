@@ -889,7 +889,7 @@ export const recordClaudeEvent = Effect.fn("Compactors.recordClaudeEvent")(funct
     yield* fs.makeDirectory(dir, { recursive: true });
     yield* fs.writeFileString(path.join(dir, QUESTIONS), `${line}\n`, { flag: "a" });
     // WARNING: nothing watches the file, so the host must be told for the question to reach the Run.
-    yield* tellHost(path.dirname(path.dirname(dir)), [path.join(dir, QUESTIONS)]);
+    yield* tellHost(path.dirname(path.dirname(dir)), [path.join(dir, QUESTIONS)], true);
     return repairing ? deniedWith(questionRepair(questions)) : DENIED_QUESTION;
   }
   const transcript = payload.transcript_path;

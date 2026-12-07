@@ -47,7 +47,7 @@ const hostOperation = (counting: boolean) =>
     return { before, after: counting ? countsIn(`${dir}/costs.counts`)() : null, said };
   });
 
-test("a host operation counts the files it reads, the command it spawns and the fact it announces", () =>
+test("an operation over the host's file system counts the files it reads whole, through a handle or as a stream, the command it spawns and the fact it announces", () =>
   runEffect(
     Effect.map(hostOperation(true), ({ before, after }) => {
       expect(after!.files_read - before!.files_read).toBe(3);
@@ -59,6 +59,23 @@ test("a host operation counts the files it reads, the command it spawns and the 
 
 test("without COLLIE_COSTS_FILE a host operation counts nothing", () =>
   runEffect(Effect.map(hostOperation(false), ({ said }) => expect(said).toBe("null\n"))));
+
+test("a counter file an older release kept with fewer counters keeps its counts and reads the new ones as nothing", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = `${yield* fs.makeTempDirectoryScoped()}/costs.counts`;
+      yield* fs.writeFile(path, new Uint8Array(new BigInt64Array([5n, 6n, 7n]).buffer));
+      expect(countsIn(path)()).toEqual({
+        rows_read: 5,
+        derivations: 6,
+        wakeups: 7,
+        files_read: 0,
+        commands_spawned: 0,
+        moved_facts: { delivery: 0, agent: 0, notice: 0, decision: 0 },
+      });
+    }),
+  ));
 
 const wakeupsWhileBlocked = (mode: "syncer" | "plain") =>
   Effect.map(counted(mode), ({ path }) => countsIn(`${path}.counts`)().wakeups);

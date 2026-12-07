@@ -1,4 +1,4 @@
-import { Effect, FileSystem } from "effect";
+import { Effect, FileSystem, Stream } from "effect";
 import { countCosts, countsNow } from "../../src/costs";
 import { keepQueued } from "../../src/delivery-queue";
 import { foregroundFileSystem } from "../../src/foreground";
@@ -13,9 +13,12 @@ await Bun.stdin.stream().getReader().read();
 await Effect.runPromise(
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    for (const name of ["one", "two", "three"]) {
-      yield* fs.readFileString(`${dir}/${name}.txt`);
-    }
+    yield* fs.readFileString(`${dir}/one.txt`);
+    yield* Effect.scoped(
+      Effect.flatMap(fs.open(`${dir}/two.txt`, { flag: "r" }), (handle) => handle.readAlloc(3)),
+    );
+    yield* Stream.runDrain(fs.stream(`${dir}/three.txt`));
+    yield* Effect.scoped(fs.open(`${dir}/written.txt`, { flag: "w" }));
     yield* shell("true", [], dir!);
     yield* keepQueued(`${dir}/run`, {
       runId: "run-1",

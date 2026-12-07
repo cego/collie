@@ -167,6 +167,16 @@ const coreAgent: (terminal: HcTerminal) => AgentInfo = (terminal) => ({
   foregroundCwd: terminal.foreground?.cwd ?? null,
 });
 
+const AGENT_EVENTS = new Set([
+  "created",
+  "restarted",
+  "removed",
+  "status",
+  "turn",
+  "finished",
+  "lost",
+]);
+
 const rosterOf = (snapshot: HcSnapshot) =>
   Arr.map(Arr.filter([...snapshot.terminals.values()], isAgentTerminal), coreAgent);
 
@@ -296,12 +306,19 @@ export class Herdr {
     return returned;
   }
 
-  agentRoster() {
+  agentRoster(onAgentEvent: () => void = () => {}) {
     const returned: Stream.Stream<
       ReadonlyArray<AgentInfo>,
       never,
       PlatformServices
     > = this.told().pipe(
+      Stream.tap(({ note }) =>
+        Effect.sync(() => {
+          if (note?.method === "event" && AGENT_EVENTS.has(note.params.type)) {
+            onAgentEvent();
+          }
+        }),
+      ),
       Stream.map(({ view }) => rosterOf(view)),
       Stream.changesWith((before, after) => statesOf(before) === statesOf(after)),
     );

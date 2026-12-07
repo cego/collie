@@ -1,5 +1,5 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A signal handler writes its reading synchronously.
-import { existsSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import type { Statement } from "bun:sqlite";
 import { Clock, Config, Duration, Effect, Layer, Option } from "effect";
@@ -115,7 +115,12 @@ export const syncerClock = Layer.effect(Clock.Clock)(
   Clock.clockWith((clock) => Effect.succeed(counts === undefined ? clock : unclockedOf(clock))),
 );
 
+const BYTES = SLOTS * BigInt64Array.BYTES_PER_ELEMENT;
+
 const mapped = (path: string) => {
+  if (statSync(path).size < BYTES) {
+    truncateSync(path, BYTES);
+  }
   const bytes = Bun.mmap(path);
   return new BigInt64Array(bytes.buffer, bytes.byteOffset, SLOTS);
 };
@@ -132,7 +137,7 @@ export const adoptCosts = (path: string | undefined) => {
 
 export const keepCosts = (path: string) => {
   if (!existsSync(path)) {
-    writeFileSync(path, new Uint8Array(SLOTS * BigInt64Array.BYTES_PER_ELEMENT));
+    writeFileSync(path, new Uint8Array(BYTES));
   }
   adoptCosts(path);
 };

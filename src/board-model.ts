@@ -1617,7 +1617,9 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   CapabilitiesRpc,
   // WARNING: nothing watches these paths; a helper or CLI that wrote them must send this.
-  Rpc.make("wrote", { payload: { paths: Schema.Array(Schema.String) } }),
+  Rpc.make("wrote", {
+    payload: { paths: Schema.Array(Schema.String), fromHook: Schema.optionalKey(Schema.Boolean) },
+  }),
   // WARNING: a toast raised with nobody subscribed is dropped.
   Rpc.make("toasts", { success: Toasted, stream: true }),
   // WARNING: a channel that never declares is stamped cli, never a human.

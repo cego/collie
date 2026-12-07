@@ -1,5 +1,6 @@
 // WARNING: a held pass waits no longer than the background work it ran since its last hold, so answers cannot starve it.
 import { Channel, Clock, Context, Effect, Fiber, FileSystem, Latch, Layer, Stream } from "effect";
+import * as Str from "effect/String";
 import { fileRead } from "./costs";
 
 export const PATIENCE = "250 millis";
@@ -43,6 +44,9 @@ export const waitingForIO: ForegroundApi["wait"] = (effect) =>
     lease !== null && live.has(lease) ? lease.io(effect) : effect,
   );
 
+const readsFile = (flag: FileSystem.OpenFlag | undefined) =>
+  flag === undefined || Str.startsWith("r")(flag) || Str.includes("+")(flag);
+
 const counted =
   <Args extends Array<unknown>, A, E, R>(read: (...args: Args) => Effect.Effect<A, E, R>) =>
   (...args: Args) =>
@@ -81,7 +85,15 @@ export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
     makeTempDirectoryScoped: operation(fs, fs.makeTempDirectoryScoped),
     makeTempFile: operation(fs, fs.makeTempFile),
     makeTempFileScoped: operation(fs, fs.makeTempFileScoped),
-    open: (...args) => waitingForIO(Effect.map(fs.open(...args), file)),
+    open: (path, options) =>
+      waitingForIO(
+        Effect.map(fs.open(path, options), (handle) => {
+          if (readsFile(options?.flag)) {
+            fileRead();
+          }
+          return file(handle);
+        }),
+      ),
     readDirectory: operation(fs, fs.readDirectory),
     readDirectoryEntries: operation(fs, fs.readDirectoryEntries),
     readFile: counted(operation(fs, fs.readFile)),

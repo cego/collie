@@ -16,5 +16,5 @@ export default defineWorkflow({
   hints: { note: "goal" },
   output: Schema.String,
   run: () =>
-    Effect.forever(Effect.andThen(Effect.sync(spinForTheProfile), Effect.sleep("1 millis"))),
+    Effect.forever(Effect.andThen(Effect.sync(spinForTheProfile), Effect.sleep("50 millis"))),
 });

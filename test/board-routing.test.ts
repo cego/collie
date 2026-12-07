@@ -8,7 +8,7 @@ import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
 import { BoardMessage } from "../src/board-model";
 import type { TaskView } from "../src/board-model";
-import { countsIn, keepCosts } from "../src/costs";
+import { countsIn, countsNow, keepCosts } from "../src/costs";
 import { Rig } from "./support/recorder";
 import { runEffect as runLive } from "./support/effect";
 import { installFakeSkills } from "./support/defs";
@@ -275,6 +275,25 @@ test("a dropped event stream is subscribed again, and what moved while it was do
         yield* core.report(agent, "blocked");
         release();
         yield* until(statusOf, (status) => status === "blocked", 8);
+      }).pipe(Effect.orDie),
+    ),
+  ));
+
+test("every agent event core reports is a moved fact, a turn and a repeated status included", () =>
+  hosting((host, forge) =>
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        yield* derivations;
+        const count = () => countsNow()!;
+        const { core, agent, statusOf } = yield* workingAgent(host);
+        const before = count().moved_facts.agent;
+        yield* core.report(agent, "idle");
+        yield* until(statusOf, (status) => status === "idle");
+        yield* core.report(agent, "idle");
+        yield* core.report(agent, "blocked");
+        yield* until(statusOf, (status) => status === "blocked");
+        expect(count().moved_facts.agent - before).toBe(4);
       }).pipe(Effect.orDie),
     ),
   ));

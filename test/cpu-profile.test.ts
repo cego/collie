@@ -12,7 +12,7 @@ const frame = (functionName: string, url: string, lineNumber: number, columnNumb
 
 const profile = {
   startTime: 0,
-  endTime: 9000,
+  endTime: 11_000,
   nodes: [
     { id: 1, callFrame: frame("(root)", "", -1, -1), children: [2, 4] },
     { id: 2, callFrame: frame("main", "file:///app/main.ts", 0, 0), children: [3] },
@@ -21,10 +21,10 @@ const profile = {
     { id: 5, callFrame: frame("parse", "file:///app/parse.ts", 9, 2) },
   ],
   samples: [3, 2, 3, 5, 4, 3],
-  timeDeltas: [100, 2000, 1000, 500, 3000, 1500],
+  timeDeltas: [100, 2000, 1000, 500, 5000, 1500],
 };
 
-test("a profile's functions are ranked by the time from each of their samples to the next, recursion counted once", () => {
+test("a profile's functions are ranked by the time from each of their samples to the next, at most two sampling intervals, recursion counted once", () => {
   const ranked = rankProfile(profile, 10);
   expect(Arr.map(ranked, (one) => one.name)).toEqual(["parse", "(idle)", "main"]);
   expect(Arr.map(ranked, (one) => one.location)).toEqual([
@@ -32,12 +32,12 @@ test("a profile's functions are ranked by the time from each of their samples to
     null,
     "/app/main.ts:1:1",
   ]);
-  expect(ranked[0]!.selfMs).toBeCloseTo(6.4, 6);
+  expect(ranked[0]!.selfMs).toBeCloseTo(5.4, 6);
   expect(ranked[1]!.selfMs).toBeCloseTo(1.5, 6);
   expect(ranked[2]!.selfMs).toBeCloseTo(1.0, 6);
-  expect(ranked[0]!.share).toBeCloseTo(6.4 / 8.9, 6);
-  expect(ranked[1]!.share).toBeCloseTo(1.5 / 8.9, 6);
-  expect(ranked[2]!.share).toBeCloseTo(1.0 / 8.9, 6);
+  expect(ranked[0]!.share).toBeCloseTo(5.4 / 7.9, 6);
+  expect(ranked[1]!.share).toBeCloseTo(1.5 / 7.9, 6);
+  expect(ranked[2]!.share).toBeCloseTo(1.0 / 7.9, 6);
 });
 
 test("only the top functions asked for are answered", () => {

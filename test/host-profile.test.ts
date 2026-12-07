@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
-import { Effect, Fiber, FileSystem, Schema } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Schema } from "effect";
 import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { connect } from "../src/host";
 import { profileHost } from "../src/lifecycle";
-import { CpuProfile, HostProfile } from "../src/cpu-profile";
+import { CpuProfile, HostProfile, profilerOf } from "../src/cpu-profile";
+import { runEffect } from "./support/effect";
 import * as Str from "effect/String";
 import { until } from "./support/host";
 import { MODULES, hosted } from "./support/hosted";
@@ -36,27 +37,30 @@ const busyHost = <A, E>(
   );
 
 test("a second profile asked for while one runs is refused, as is one over 10 minutes, and neither stops the one running", () =>
-  busyHost(({ env }) =>
+  runEffect(
     Effect.gen(function* () {
-      const first = yield* Effect.forkChild(profileHost(env, { forMs: 4000, top: 3 }));
-      yield* Effect.sleep("1 second");
-      const second = yield* profileHost(env, { forMs: 1000, top: 3 });
-      const tooLong = yield* profileHost(env, { forMs: 600_001, top: 3 });
-      expect(second.ok ? null : second.error.code).toBe("invalid_state");
-      expect(tooLong.ok ? null : tooLong.error.code).toBe("invalid_input");
-      const answered = yield* Fiber.join(first);
-      if (!answered.ok) {
-        throw new Error(answered.error.message);
-      }
-      expect(
-        (yield* Schema.decodeUnknownEffect(HostProfile)(answered.data)).windowMs,
-      ).toBeGreaterThanOrEqual(4000);
+      const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const started = yield* Deferred.make<void>();
+      const ended = yield* Deferred.make<void>();
+      const profile = yield* profilerOf(dir, () =>
+        Effect.andThen(Deferred.succeed(started, undefined), Deferred.await(ended)),
+      );
+      const first = yield* Effect.forkChild(profile({ forMs: 4000, top: 3 }));
+      yield* Deferred.await(started);
+      const second = yield* Effect.flip(profile({ forMs: 1000, top: 3 }));
+      const tooLong = yield* Effect.flip(profile({ forMs: 600_001, top: 3 }));
+      expect(Str.startsWith("invalid_state:")(second.reason)).toBe(true);
+      expect(Str.startsWith("invalid_input:")(tooLong.reason)).toBe(true);
+      yield* Deferred.succeed(ended, undefined);
+      expect(Str.startsWith(`${dir}/profiles/`)((yield* Fiber.join(first)).path)).toBe(true);
     }),
   ));
 
 test("a profile of the host while it runs a busy function ranks that function first and keeps the profile", () =>
   busyHost(({ world, env }) =>
     Effect.gen(function* () {
+      const tooLong = yield* profileHost(env, { forMs: 600_001, top: 5 });
+      expect(tooLong.ok ? null : tooLong.error.code).toBe("invalid_input");
       const answered = yield* profileHost(env, { forMs: 2000, top: 5 });
       if (!answered.ok) {
         throw new Error(answered.error.message);
@@ -74,5 +78,6 @@ test("a profile of the host while it runs a busy function ranks that function fi
       expect(profile.cpu.mainThreadMs).toBeGreaterThan(100);
       expect(profile.cpu.mainThreadMs).toBeLessThanOrEqual(profile.windowMs);
       expect(profile.cpu.processMs).toBeGreaterThanOrEqual(profile.cpu.mainThreadMs);
+      expect(profile.functions[0]!.selfMs).toBeLessThanOrEqual(2 * profile.cpu.mainThreadMs);
     }),
   ));
