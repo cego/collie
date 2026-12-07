@@ -89,6 +89,8 @@ pub enum Form {
         /// None until the Run has said what it offers.
         offer: Option<collie_desktop_protocol::generated::OffersSuccessItem>,
         fields: Vec<crate::board::offer_form::OfferEntry>,
+        /// The change it is taken on, at the head its tab showed, for an offer that ships it.
+        change: Option<review::Change>,
     },
     /// A proposal waiting for a yes or a no.
     Proposal {
@@ -169,6 +171,8 @@ pub struct Record {
     pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
     /// The Review tab's finding the Diff tab was opened at, which Back returns to.
     pub from_finding: Option<usize>,
+    /// What the Run offers that ships its change, read with the change's diff.
+    pub ships: Vec<collie_desktop_protocol::generated::OffersSuccessItem>,
 }
 
 impl Record {
@@ -207,6 +211,7 @@ impl Record {
             live: overview::Live::default(),
             changes: None,
             from_finding: None,
+            ships: Vec::new(),
         }
     }
 

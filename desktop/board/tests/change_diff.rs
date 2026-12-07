@@ -493,6 +493,123 @@ fn an_answer_to_an_earlier_ask_of_the_same_change_is_not_shown() {
         "{lines:?}"
     );
 }
+fn ship_offers() -> Value {
+    json!([
+        {"id": "stage", "title": "Stage", "workflow": "stage", "arguments": null,
+            "kind": "follow-up", "primary": false, "unavailable": null},
+        {"id": "release", "title": "Release", "workflow": "release", "arguments": null,
+            "kind": "follow-up", "primary": true, "unavailable": null, "ships": "release",
+            "confirm": "Release waits until the merge request is approved, then asks for your go."}
+    ])
+}
+
+/// The change read at `HEAD` on its tab, with what the Run offers for it.
+fn change_shown(harness: &Harness<App>) -> Runtime<App> {
+    let mut runtime = on(harness, "mr", HEAD);
+    press(&mut runtime, "mr-diff", 200.0);
+    harness.fake.answer(
+        "changeDiff",
+        Ok(change(HEAD, vec![changed("src/a.rs", "new")], Value::Null)),
+    );
+    harness.fake.answer("offers", Ok(ship_offers()));
+    settle(&mut runtime, harness, 300.0);
+    runtime
+}
+
+#[test]
+fn a_change_is_released_from_its_tab_at_the_head_it_shows_and_a_repeat_is_the_same_request() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_shown(&harness);
+    assert_eq!(
+        harness.fake.asked_of("offers"),
+        [json!({"installation": "inst-build", "runId": "r1"})]
+    );
+    assert!(
+        runtime.find("diff-ship-stage").is_none(),
+        "an offer that does not ship the change is not drawn on it"
+    );
+    assert_eq!(
+        label_of(&runtime, "diff-ship-release"),
+        "Release !7 at 1a2b3c4"
+    );
+    press(&mut runtime, "diff-ship-release", 400.0);
+    assert_eq!(
+        harness.fake.asked_of("offers").len(),
+        2,
+        "the offer is read afresh before it is confirmed"
+    );
+    harness.fake.answer("offers", Ok(ship_offers()));
+    settle(&mut runtime, &harness, 500.0);
+    assert_eq!(
+        runtime.state.record_tab(),
+        "diff",
+        "it is confirmed on the change"
+    );
+    assert!(said(
+        &runtime,
+        "Release waits until the merge request is approved"
+    ));
+    assert!(said(&runtime, "For !7 at 1a2b3c4, the head shown here."));
+    assert!(
+        harness.fake.asked_of("act").is_empty(),
+        "nothing is started before its yes"
+    );
+    press(&mut runtime, "offer-start", 600.0);
+    let first = harness.fake.asked_of("act")[0].clone();
+    assert_eq!(first["action"]["_tag"], "Invoke");
+    assert_eq!(first["action"]["offer"], "release");
+    assert_eq!(first["action"]["runId"], "r1");
+    assert_eq!(first["action"]["head"], json!(HEAD));
+    harness.fake.answer("act", Ok(json!("Started release r2")));
+    settle(&mut runtime, &harness, 700.0);
+
+    press(&mut runtime, "diff-ship-release", 800.0);
+    harness.fake.answer("offers", Ok(ship_offers()));
+    settle(&mut runtime, &harness, 900.0);
+    press(&mut runtime, "offer-start", 1000.0);
+    let again = harness.fake.asked_of("act")[1].clone();
+    assert_eq!(again["action"]["head"], json!(HEAD));
+    assert_eq!(
+        again["request"], first["request"],
+        "a Release at the same head is the same request, so the host starts it once"
+    );
+}
+
+#[test]
+fn a_push_while_a_release_is_confirmed_says_the_change_moved_and_starts_nothing() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_shown(&harness);
+    press(&mut runtime, "diff-ship-release", 400.0);
+    harness.fake.answer("offers", Ok(ship_offers()));
+    settle(&mut runtime, &harness, 500.0);
+    harness
+        .fake
+        .push("runDetail", Ok(detail(NEXT, &["src/a.rs"])));
+    settle(&mut runtime, &harness, 600.0);
+    assert!(said(
+        &runtime,
+        "!7 is at 2b3c4d5 now, not at 1a2b3c4 as reviewed. Read the change again first."
+    ));
+    press(&mut runtime, "offer-start", 700.0);
+    assert!(
+        harness.fake.asked_of("act").is_empty(),
+        "a moved change is not released at the head no one read"
+    );
+}
+
+#[test]
+fn a_change_the_forge_could_not_show_offers_no_release() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on(&harness, "mr", HEAD);
+    press(&mut runtime, "mr-diff", 200.0);
+    harness.fake.answer(
+        "changeDiff",
+        Ok(json!({"_tag": "Unavailable", "reason": "GitLab keeps no version of it"})),
+    );
+    harness.fake.answer("offers", Ok(ship_offers()));
+    settle(&mut runtime, &harness, 300.0);
+    assert!(runtime.find("diff-ship-release").is_none());
+}
 
 const OLD: &str = "0f0e0d0c0b0a09080706050403020100ffeeddcc";
 

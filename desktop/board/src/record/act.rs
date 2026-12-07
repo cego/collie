@@ -243,13 +243,19 @@ impl App {
                 let machine = machine.unwrap_or_else(|| record.machine.clone());
                 self.open_record(installation, run, machine, None);
             }
-            Effect::Offer { run, offer } => self.open_offer(installation, run, offer),
+            Effect::Offer { run, offer } => self.open_offer(installation, run, offer, None),
         }
     }
 
     /// Asks the Run what it offers now, as the board's Start does: its module's decision at
     /// this moment, not the Step's; one that takes nothing is made at once.
-    fn open_offer(&mut self, installation: String, run: String, chosen: String) {
+    fn open_offer(
+        &mut self,
+        installation: String,
+        run: String,
+        chosen: String,
+        change: Option<super::review::Change>,
+    ) {
         let Some(core) = self.core.clone() else {
             return;
         };
@@ -263,6 +269,7 @@ impl App {
             chosen,
             offer: None,
             fields: Vec::new(),
+            change,
         });
         core.request(
             "offers",
@@ -315,6 +322,14 @@ impl App {
         let Some(record) = &mut self.record.open else {
             return;
         };
+        if let Some(Form::Offer {
+            change: Some(change),
+            ..
+        }) = &record.form
+            && moved_from(record, change).is_some()
+        {
+            return;
+        }
         let Some(Form::Offer {
             offer: Some(offer),
             fields,
@@ -333,25 +348,73 @@ impl App {
             installation,
             run,
             offer: Some(offer),
+            change,
             ..
         }) = record.form.take()
         else {
             return;
         };
+        let run = offer.run.clone().unwrap_or(run);
+        let head = change.map(|change| change.head);
+        let request = match &head {
+            Some(head) => format!("{run}:{}:{head}", offer.id),
+            None => new_request(),
+        };
         let sent = Sent {
             installation,
             action: ActPayloadAction::Invoke(Invoke {
                 tag: InvokeTag::Invoke,
-                run_id: offer.run.clone().unwrap_or(run),
+                run_id: run,
                 offer: offer.id.clone(),
                 input: InvokeInput {},
-                head: None,
+                head,
             }),
-            request: new_request(),
+            request,
             input: Some(input),
             after: After::Nothing,
         };
         self.act_again(sent);
+    }
+
+    /// Asks what the open Run offers that ships its change, for the change's tab to draw.
+    pub(super) fn read_ships(&mut self) {
+        let (Some(core), Some(record)) = (self.core.clone(), &self.record.open) else {
+            return;
+        };
+        let (installation, run, serial) = (
+            record.installation.clone(),
+            record.run.clone(),
+            record.serial,
+        );
+        let payload = serde_json::json!({"installation": installation, "runId": run});
+        core.request(
+            "offers",
+            payload,
+            move |app: &mut App, read: Result<Vec<OffersSuccessItem>, crate::calls::CallError>| {
+                let Some(record) = app.record.open.as_mut().filter(|r| {
+                    r.serial == serial && r.run == run && r.installation == installation
+                }) else {
+                    return;
+                };
+                record.ships = read
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter(|offer| offer.ships.is_some())
+                    .collect();
+            },
+        );
+    }
+
+    /// Takes an offer that ships the change shown, at the head its tab shows, once confirmed.
+    pub fn ship_change(&mut self, offer: String) {
+        let Some(change) = self.diff.as_ref().and_then(|tab| tab.source.clone()) else {
+            return;
+        };
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        let (installation, run) = (record.installation.clone(), record.run.clone());
+        self.open_offer(installation, run, offer, Some(change));
     }
 
     /// The board's question at `at` of the answer form, with its installation and Machine.
@@ -736,4 +799,20 @@ impl App {
             }
         }
     }
+}
+
+/// The change's head now, where the record reads it at another than the one shown.
+pub fn moved_from(record: &super::Record, change: &super::review::Change) -> Option<String> {
+    use collie_desktop_protocol::generated::DetailMr;
+    let detail = record.detail()?;
+    let panels = detail
+        .mr
+        .iter()
+        .chain(detail.mrs.iter().flatten().filter_map(|m| m.panel.as_ref()));
+    panels
+        .filter_map(|panel| match panel {
+            DetailMr::Details(mr) if mr.url == change.mr => Some(mr.head_sha.clone()),
+            _ => None,
+        })
+        .find(|now| !now.is_empty() && *now != change.head)
 }
