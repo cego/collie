@@ -86,7 +86,11 @@ const desktop = Effect.gen(function* () {
       return returned;
     },
   };
+  const probe = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+  const port = probe.port;
+  yield* Effect.promise(() => probe.stop(true));
   const session = yield* slackUserSession({
+    callbackPort: port,
     keyring,
     give: (text) => given.giveEvery(routes, "slack", text),
     retireBot: stored.forgetSlackBot,
@@ -106,6 +110,7 @@ const desktop = Effect.gen(function* () {
   const oauthCalls = () => Arr.filter(fake.calls, (call) => call.method === "oauth.v2.access");
   return {
     dir,
+    port,
     keyring,
     fake,
     session,
@@ -226,7 +231,7 @@ test("a sign-in keeps nothing and gives nothing unless Slack's answer is the hum
       expect(exchange!.parameters).toMatchObject({
         client_id: "2673706937.12461393591409",
         code: "the-code",
-        redirect_uri: "http://localhost:47328/slack/callback",
+        redirect_uri: `http://localhost:${app.port}/slack/callback`,
       });
       expect(pkceChallenge(exchange!.parameters.code_verifier!)).toBe(
         app.opened.at(-1)!.searchParams.get("code_challenge")!,
@@ -252,13 +257,30 @@ test("a sign-in refuses, naming the port, when its callback port is taken", () =
       const app = yield* desktop;
       const holder = Bun.serve({
         hostname: "127.0.0.1",
-        port: SLACK_CALLBACK_PORT,
+        port: app.port,
         fetch: () => new Response(""),
       });
       const failed = yield* app.session.signIn.pipe(Effect.flip);
       yield* Effect.promise(() => holder.stop(true));
-      expect(failed).toContain(`Port ${SLACK_CALLBACK_PORT} is in use`);
+      expect(failed).toContain(`Port ${app.port} is in use`);
       expect(app.opened).toEqual([]);
+    }),
+  ));
+
+test("a sign-in completes while another process holds the shared app's callback port", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const holder = Bun.serve({
+        hostname: "127.0.0.1",
+        port: SLACK_CALLBACK_PORT,
+        fetch: () => new Response(""),
+      });
+      yield* Effect.addFinalizer(() => Effect.promise(() => holder.stop(true)));
+      const app = yield* desktop;
+      expect((yield* app.session.signIn).given).toEqual([
+        { name: "vm", failed: null },
+        { name: "mini", failed: null },
+      ]);
     }),
   ));
 

@@ -18,10 +18,10 @@ import { slackApi, slackOAuth, missingSlackScopes } from "../../../src/slack";
 import type { SlackOAuthAnswer } from "../../../src/slack";
 import { redact } from "../../../src/redact";
 import {
+  slackRedirectUrl,
   SLACK_CLIENT_ID,
   SLACK_CALLBACK_PATH,
   SLACK_CALLBACK_PORT,
-  SLACK_REDIRECT_URL,
   SLACK_USER_SCOPES,
   SIGN_IN_TO_PICK,
 } from "../shared/slack";
@@ -55,11 +55,16 @@ export const pkceChallenge = (verifier: string) =>
   Base64Url.encode(new Bun.CryptoHasher("sha256").update(verifier).digest());
 const secret = () => Base64Url.encode(SecureRandom.randomBytesUnsafe(32));
 
-export const slackAuthorizeUrl = (clientId: string, state: string, challenge: string) =>
+export const slackAuthorizeUrl = (
+  clientId: string,
+  state: string,
+  challenge: string,
+  port = SLACK_CALLBACK_PORT,
+) =>
   `https://slack.com/oauth/v2/authorize?${new URLSearchParams({
     client_id: clientId,
     user_scope: Arr.join(SLACK_USER_SCOPES, ","),
-    redirect_uri: SLACK_REDIRECT_URL,
+    redirect_uri: slackRedirectUrl(port),
     state,
     code_challenge: challenge,
     code_challenge_method: "S256",
@@ -81,7 +86,12 @@ const userTokens = (answer: typeof SlackOAuthAnswer.Type) => {
     : null;
 };
 
-const listen = (state: string, open: (url: string) => Effect.Effect<void>, url: string) =>
+const listen = (
+  state: string,
+  open: (url: string) => Effect.Effect<void>,
+  url: string,
+  port: number,
+) =>
   Effect.gen(function* () {
     const arrived = yield* Deferred.make<URLSearchParams>();
     yield* Effect.acquireRelease(
@@ -90,7 +100,7 @@ const listen = (state: string, open: (url: string) => Effect.Effect<void>, url: 
           Bun.serve({
             // WARNING: a held port refuses here; browsers fall back to it for localhost.
             hostname: "127.0.0.1",
-            port: SLACK_CALLBACK_PORT,
+            port,
             fetch: (request) => {
               const at = new URL(request.url);
               if (at.pathname !== SLACK_CALLBACK_PATH) {
@@ -104,7 +114,7 @@ const listen = (state: string, open: (url: string) => Effect.Effect<void>, url: 
             },
           }),
         catch: () =>
-          `Port ${SLACK_CALLBACK_PORT} is in use, so Slack cannot answer; close what holds it and sign in again`,
+          `Port ${port} is in use, so Slack cannot answer; close what holds it and sign in again`,
       }),
       (server) => Effect.promise(() => server.stop()),
     );
@@ -135,7 +145,9 @@ export const slackUserSession = Effect.fnUntraced(function* (options: {
   readonly open: (url: string) => Effect.Effect<void>;
   readonly retireBot: Effect.Effect<unknown, string>;
   readonly client?: HttpClient.HttpClient;
+  readonly callbackPort?: number;
 }) {
+  const port = options.callbackPort ?? SLACK_CALLBACK_PORT;
   // WARNING: a refresh token works once, so renewals never overlap.
   const lock = Semaphore.makeUnsafe(1);
   let trouble: string | null = null;
@@ -175,10 +187,11 @@ export const slackUserSession = Effect.fnUntraced(function* (options: {
     const code = yield* listen(
       state,
       options.open,
-      slackAuthorizeUrl(id, state, pkceChallenge(verifier)),
+      slackAuthorizeUrl(id, state, pkceChallenge(verifier), port),
+      port,
     );
     const answer = yield* slackOAuth(
-      { client_id: id, code, code_verifier: verifier, redirect_uri: SLACK_REDIRECT_URL },
+      { client_id: id, code, code_verifier: verifier, redirect_uri: slackRedirectUrl(port) },
       options.client,
     );
     if (answer.access_token !== undefined) {
