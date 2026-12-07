@@ -1317,3 +1317,44 @@ fn a_cards_menu_opens_its_tasks_own_chat_beside_the_task_as_a_fresh_agent() {
         "a fresh agent"
     );
 }
+
+/// 05e: at 320 points of record content nothing on the Overview reaches past it, and each
+/// decision, agent and the composer still say whose they are and where they go.
+#[test]
+fn at_320_points_the_overview_keeps_every_control_inside_the_record_and_says_where_each_goes() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    overview_read(&harness, &mut runtime, refunds_runs());
+    runtime.state.nav.chat.set_open(false);
+    runtime.set_viewport((592.0, 4000.0), 1.0);
+    runtime.invalidate();
+    runtime.frame(2.0);
+    let elements = runtime.elements();
+    let record = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("record"))
+        .unwrap()
+        .rect;
+    let (left, right) = (record[0] + 20.0, record[0] + record[2] - 20.0);
+    assert_eq!(right - left, 320.0);
+    let out: Vec<_> = elements
+        .iter()
+        .filter(|e| !e.exiting && e.path.contains("/record/"))
+        .filter(|e| e.rect[0] < left - 0.5 || e.rect[0] + e.rect[2] > right + 0.5)
+        .map(|e| (e.key.clone(), e.text.clone(), e.rect))
+        .collect();
+    assert!(out.is_empty(), "past the record's content: {out:#?}");
+    assert_eq!(
+        name(&runtime, "decision-r-review-approve/decision-source"),
+        "review · r-review on mk-pc · asked by r-review-reviewer-r2"
+    );
+    assert_eq!(
+        name(&runtime, "overview-agent-r-review-reviewer-r2"),
+        "reviewer · working"
+    );
+    assert_eq!(
+        name(&runtime, "overview-post-to"),
+        "Posts to Handle duplicate refunds"
+    );
+}
