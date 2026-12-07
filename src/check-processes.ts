@@ -1063,7 +1063,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
       const finishing = yield* readFinishing(fs, dir, record.id).pipe(
         Effect.orElseSucceed(() => null),
       );
-      if (record.by !== "agent" || finishing === null) {
+      if (finishing === null) {
         return false;
       }
       const outputs = outputsOf(dir, record.id);

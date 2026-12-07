@@ -273,10 +273,11 @@ pid and start token, or has written its exit status. It takes the record as its 
 check, by its Run, name, pass and command, and gets the one taken over instead of starting
 another. An agent's check is finished by the host itself once it exits, and the agent's
 `collie verify`, whose stream broke with the old host, asks the new one for that
-Verification by the check's id (`verifyFollow`), whatever its build. An agent's check whose
-process is gone with no exit status written is taken over too, and finished at once as a
-failed Verification of stage `lost`, its stderr saying the process was lost while its host
-was away, so it is no longer shown running. Nothing else is taken
+Verification by the check's id (`verifyFollow`), whatever its build. A check, an agent's or
+a gate's, whose process is gone with no exit status written is taken over too, and finished
+as a failed Verification of stage `lost`, its stderr saying the process was lost while its
+host was away, so it is no longer shown running: an agent's at once, a gate's when its
+replayed step asks for it. Nothing else is taken
 over: a host of any other build, or one that finds no `host.handed-over`, ends them all. No check of a Run starts while one a previous host left of that Run is
 still running: one that survives SIGKILL is ended again a second later, and named again,
 until it is gone.
