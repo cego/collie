@@ -1,6 +1,7 @@
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
+import * as SqlClient from "effect/sql/SqlClient";
 import { connect } from "../src/host";
 import { LinearIndex } from "../src/linear-index";
 import { runEffect } from "./support/effect";
@@ -142,4 +143,40 @@ test("a host that knows an earlier claim than its own admits nothing and names t
         expect(admitted).toMatchObject({ task: "task-2", seq: 1, made: true });
       }),
     [],
+  ));
+
+test("a Task's journal on its issue is its own updates in the order they were made, with the unreadable ones counted", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const index = yield* LinearIndex;
+      const update = (task: string, event: string, at: string) => ({
+        task,
+        workspace: "org-cego",
+        issue: "issue-1",
+        identifier: "PAY-1",
+        event,
+        kind: "decision" as const,
+        text: `said by ${event}`,
+        comment: `comment-${event}`,
+        intent: `intent-${event}`,
+        viewer: null,
+        state: "linked" as const,
+        attempted: true,
+        failure: null,
+        linked: { url: `https://linear.app/cego/issue/PAY-1#comment-${event}`, at },
+        at,
+      });
+      yield* index.note(update("task-1", "later", "2026-12-07T10:00:00.000Z"));
+      yield* index.note(update("task-2", "theirs", "2026-12-07T09:30:00.000Z"));
+      yield* index.note(update("task-1", "earlier", "2026-12-07T09:00:00.000Z"));
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`
+        INSERT INTO collie_linear_progress (issue, event, comment, record)
+        VALUES ('issue-1', 'torn', 'comment-torn', '{"task":')
+      `;
+      const read = yield* index.journal("issue-1", "task-1");
+      expect(Arr.map(read.progress, (one) => one.event)).toEqual(["earlier", "later"]);
+      expect(read.unreadable).toBe(1);
+      expect((yield* index.journal("issue-2", "task-1")).progress).toEqual([]);
+    }).pipe(Effect.provide(recordsAt(stateDir))),
   ));

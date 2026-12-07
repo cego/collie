@@ -87,7 +87,7 @@ const registered = (agent: string, paneId: string, backend?: "core" | "legacy") 
     );
   });
 
-const freeSpace = (percent: number) => rig.disk(percent);
+const freeSpace = (freeGiB: number, sizeGiB?: number) => rig.disk(freeGiB, sizeGiB);
 
 const gitlab = (opts: { expires: string | null }) =>
   bin.add(
@@ -418,15 +418,28 @@ test("with nothing registered on Herdr 1, doctor reports none", () =>
     }),
   ));
 
-test("a filesystem Collie writes to with under a tenth free is a warning, with the fix", () =>
+test("a filesystem Collie writes to with under 10 GiB free, where a Check pass would wait, is a warning, with the fix", () =>
   runEffect(
     Effect.gen(function* () {
       yield* healthy();
-      yield* freeSpace(8);
+      yield* freeSpace(7);
 
       const disk = check(yield* report(), "disk");
       expect(disk).toMatchObject({ ok: true, warn: true, fix: "collie cleanup --apply" });
-      expect(disk.detail).toBe("/ has 8.0 GiB free (8%)");
+      expect(disk.detail).toBe("/ has 7.0 GiB free (7%)");
+    }),
+  ));
+
+test("a large volume with tens of GiB free passes the disk check, however small its share", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* healthy();
+      yield* freeSpace(27.6, 290);
+
+      const disk = check(yield* report(), "disk");
+      expect(disk).toMatchObject({ ok: true, fix: "" });
+      expect(disk.warn).toBeUndefined();
+      expect(disk.detail).toBe("/ has 27.6 GiB free (9%)");
     }),
   ));
 

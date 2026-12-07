@@ -1,5 +1,5 @@
 import { Effect, Schedule } from "effect";
-import { countCosts, keepCosts, syncer, timedBuild } from "../../src/costs";
+import { countCosts, derived, keepCosts, syncer, timedBuild } from "../../src/costs";
 
 const [path, mode] = Bun.argv.slice(2);
 if (mode === "failed-build") {
@@ -8,6 +8,13 @@ if (mode === "failed-build") {
   );
   process.stdout.write("counted\n");
   await Effect.runPromise(Effect.sleep("30 seconds"));
+} else if (mode === "derived") {
+  keepCosts(path!);
+  derived("t-1");
+  derived("t-1");
+  derived("t-2");
+  process.stdout.write("counted\n");
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
 } else {
   keepCosts(path!);
   await Effect.runPromise(

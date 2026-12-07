@@ -733,6 +733,14 @@ function basename(path: string) {
   return Str.split(pipe(path, Str.replace(/\/+$/, "")), "/").at(-1) ?? path;
 }
 
+const linearOf = (view: TaskView, task: TaskRecord) => {
+  const linked: TaskView =
+    task.linear === undefined
+      ? view
+      : { ...view, linear: { identifier: task.linear.identifier, url: task.linear.url } };
+  return linked;
+};
+
 const queuedNames = (task: TaskRecord) => {
   const clean = withoutPaths(Str.trim(task.label));
   const at = Option.getOrElse(pipe(clean, Str.indexOf(" | ")), () => -1);
@@ -783,7 +791,8 @@ const queuedView = (
   const dated: TaskView = Number.isNaN(created) ? view : { ...view, started: created };
   const followed: TaskView = isFollowing(task) ? { ...dated, following: true } : dated;
   const marked: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
-  return task.herd ? { ...marked, herd: task.herd } : marked;
+  const herded: TaskView = task.herd ? { ...marked, herd: task.herd } : marked;
+  return linearOf(herded, task);
 };
 
 const BUILDER_ROLE = "implementer";
@@ -1742,7 +1751,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         if (stands.has(id)) {
           return opts.cards!.kept.get(id)!.view;
         }
-        derived();
+        derived(id);
         const missingCheckouts = new Map<string, boolean>();
         for (const run of everyRun) {
           missingCheckouts.set(
@@ -2608,7 +2617,8 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         const followed: TaskView =
           task !== null && isFollowing(task) ? { ...withStart, following: true } : withStart;
         const withContext: TaskView = context > 0 ? { ...followed, contextSeq: context } : followed;
-        const view: TaskView = mrs.length === 0 ? withContext : { ...withContext, mrs, offers };
+        const linked = task === null ? withContext : linearOf(withContext, task);
+        const view: TaskView = mrs.length === 0 ? linked : { ...linked, mrs, offers };
         opts.flows?.set(
           id,
           flowActions(

@@ -84,6 +84,26 @@ export const TaskContextRead = Schema.Struct({
   activity: Schema.Struct({ posts: Schema.Array(PostView), older: Schema.Finite }),
   decisions: Schema.Array(Schema.String),
   unresolved: Schema.Array(Schema.String),
+  // WARNING: absent for a Task with no confirmed Linear issue, or from an older host.
+  linear: Schema.optionalKey(
+    Schema.Struct({
+      identifier: Schema.String,
+      url: Schema.String,
+      progress: Schema.Array(
+        Schema.Struct({
+          event: Schema.String,
+          kind: Schema.String,
+          state: Schema.Literals(["failed", "pending", "linked"]),
+          text: Schema.String,
+          at: Schema.String,
+          url: Schema.NullOr(Schema.String),
+          fix: Schema.NullOr(Schema.String),
+        }),
+      ).annotate({ identifier: "LinearProgress" }),
+      // WARNING: rows the journal holds but cannot read, counted so none goes missing unsaid.
+      unreadable: Schema.Finite,
+    }),
+  ),
 });
 export type TaskContextRead = typeof TaskContextRead.Type;
 

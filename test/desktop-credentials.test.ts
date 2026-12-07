@@ -18,9 +18,11 @@ import { onboardThrough, platformOf } from "../desktop/src/bun/onboarding";
 import {
   claudeLoginThrough,
   giveHelle,
+  giveLinear,
   giveToken,
   gitlabToken,
   helleOwner,
+  linearOwner,
   credentialsFile,
   secretsFor,
 } from "../desktop/src/bun/credentials";
@@ -29,6 +31,7 @@ import { fingerprint, givenCredentials } from "../desktop/src/bun/given";
 import type { Credential, MachineGiven, OnboardRun } from "../desktop/src/shared/flock";
 import { renewalDue } from "../src/gitlab-token";
 import { HELLE_URL } from "../src/helle-url";
+import { answerLinear, standIn } from "./support/linear-standin";
 
 const run = <A, E>(effect: Effect.Effect<A, E, PlatformServices | Scope.Scope>) =>
   Effect.runPromise(effect.pipe(Effect.scoped, Effect.provide(platformLayer)));
@@ -166,6 +169,25 @@ test("a Helle token is checked against Helle's /me, which says whose it is or re
       expect(yield* helleOwner("http://127.0.0.1:1", "h-1").pipe(Effect.flip)).toContain(
         "could not ask Helle",
       );
+    }),
+  ));
+
+test("a Linear key is checked against Linear's viewer, which says whose it is or refuses it", () =>
+  run(
+    Effect.gen(function* () {
+      const linear = standIn();
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() => Bun.serve({ port: 0, fetch: answerLinear(linear) })),
+        (one) => Effect.sync(() => void one.stop(true)),
+      );
+      const url = `http://127.0.0.1:${server.port}/graphql`;
+      expect(yield* linearOwner(url, linear.key)).toBe("Mads in CEGO");
+      expect(yield* linearOwner(url, "lin_api_bad").pipe(Effect.flip)).toBe(
+        "Linear refused that key; make a new personal API key under Linear's Settings, Security & access",
+      );
+      expect(
+        yield* linearOwner("http://127.0.0.1:1/graphql", linear.key).pipe(Effect.flip),
+      ).toContain("Linear could not be asked Viewer");
     }),
   ));
 
@@ -398,6 +420,26 @@ test("Helle's credentials are written on every Machine, readable by its owner al
     }),
   ));
 
+test("the Linear key is written on every Machine where Linear's tools read it, readable by its owner alone", () =>
+  run(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* scratch;
+      yield* fs.makeDirectory(`${dir}/home`);
+      const said = yield* giveLinear(
+        [machineIn(`${dir}/home`, dir)],
+        "https://api.linear.app/graphql",
+        "lin_api_1",
+      );
+      expect(said).toEqual([{ name: "pc", failed: null }]);
+      const file = `${dir}/home/.config/linear/env`;
+      expect(yield* fs.readFileString(file)).toBe(
+        "LINEAR_API_URL=https://api.linear.app/graphql\nLINEAR_API_KEY=lin_api_1\n",
+      );
+      expect(((yield* fs.stat(file)).mode & 0o777).toString(8)).toBe("600");
+    }),
+  ));
+
 const keyringOf: (held: Partial<Record<KeyringEntry, string>>) => Keyring = (held) => ({
   lookup: (key) => Effect.sync(() => held[key] ?? null),
   store: (key, _label, value) => Effect.sync(() => void (held[key] = value)),
@@ -426,6 +468,7 @@ const givenIn = (
         gitlab: giver("gitlab"),
         helle: giver("helle"),
         slack: giver("slack"),
+        linear: giver("linear"),
       },
       tell: (item) => Effect.sync(() => void told.push(item)),
       skipped: () => Effect.succeed(skipped),
@@ -559,5 +602,20 @@ test("a credential the Machine's onboarding skipped is neither given on connect 
       expect(yield* unskipped.given.giveLacking(vmRoute)).toEqual([
         { credential: "helle", failed: null },
       ]);
+    }),
+  ));
+
+test("onboarding's Linear step sets up Linear's tools and never counts as handing the Linear key", () =>
+  run(
+    Effect.gen(function* () {
+      const dir = yield* scratch;
+      const keyring = keyringOf({ "gitlab-token": "glpat-1", "linear-key": "lin_api_1" });
+      const { given, gave } = yield* givenIn(dir, keyring);
+      yield* given.handed(vmRoute.machine, yield* given.held, [
+        { step: "gitlab", title: "GitLab", status: "done" },
+        { step: "linear", title: "Linear", status: "done" },
+      ]);
+      expect(yield* given.giveLacking(vmRoute)).toEqual([{ credential: "linear", failed: null }]);
+      expect(gave).toEqual(["vm linear lin_api_1"]);
     }),
   ));

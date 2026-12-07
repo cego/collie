@@ -1778,6 +1778,7 @@ const hostBoard = (dir: string) =>
             name: one.name,
             starred: isStarred(one),
             archived: isArchived(one),
+            linear: one.linear,
           })),
           views,
         });
@@ -4236,6 +4237,7 @@ export const frontDoorHandlers = (
                       runId,
                       what: `collie verify "${name}"`,
                       checkout: where,
+                      reserve: "disk-intensive",
                       asker:
                         whoOf(client).origin === "agent" && from?.run === runId
                           ? (from.agent ?? null)

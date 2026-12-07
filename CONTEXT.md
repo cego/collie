@@ -90,9 +90,11 @@ start as it does an agent's, and no count of Runs, agents or checks is capped
 (ADR-draft-new-work-waits-while-its-machine-is-short-of-memory).
 
 **Short of disk** — A Machine where a filesystem holding the state directory or a Run's
-checkout has under a tenth of its size or under 5 GiB free, as `collie doctor` reads it.
-The starts **Short of memory** holds wait for it the same way, and so does a compaction
-Collie is about to ask a reused agent for
+checkout has fewer free bytes than the start that is asking keeps in reserve: 5 GiB for an
+agent's launch or a compaction, 10 GiB for a **Check pass**, a `collie verify` command or a
+measurement. Only free bytes count, never their share of the filesystem. The starts
+**Short of memory** holds wait for it the same way, and so does a compaction Collie is about
+to ask a reused agent for; `collie doctor` warns below 10 GiB
 (ADR-draft-new-work-waits-while-its-machine-is-short-of-memory).
 
 **Installation** — What a Machine runs Collie from, which `identity` calls `root`. A
