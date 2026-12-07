@@ -7448,6 +7448,7 @@ const DELIVERY = {
   gitlab: { origin: "git@gitlab.example.com:group/app.git", other: "gh" },
   github: { origin: "git@github.com:owner/repo.git", other: "glab" },
 } as const;
+const DIRECT_PUBLISH = /glab (?:mr (?:create|note)|api)|gh pr (?:create|comment)|git push/;
 
 const deliveringOn = (name: MrForge, mrs: ForgeModel["mrs"] = []) =>
   Effect.gen(function* () {
@@ -7523,8 +7524,11 @@ for (const name of ["gitlab", "github"] as const) {
         const prompt = yield* asked(runId, "mr");
         expect(prompt).toContain(`collie run publish ${runId}`);
         expect(prompt).toContain("- Assignee: `tester`");
-        expect(prompt).not.toMatch(/glab mr create|gh pr create/);
+        expect(prompt).not.toMatch(DIRECT_PUBLISH);
         expect(prompt).not.toMatch(new RegExp(`\\b${DELIVERY[name].other}\\b`));
+        expect(prompt).toContain("repository's own commands and results");
+        expect(prompt).toContain("**Open questions**");
+        expect(prompt).not.toContain("Not settled by the run");
         expect(yield* other.calls()).toEqual([]);
       }),
     ),
@@ -7548,7 +7552,7 @@ for (const name of ["gitlab", "github"] as const) {
         yield* bin.restore();
         const prompt = yield* asked(runId, "mr");
         expect(prompt).toContain(`collie run publish ${runId}`);
-        expect(prompt).not.toMatch(/glab api|gh pr comment/);
+        expect(prompt).not.toMatch(DIRECT_PUBLISH);
         expect(prompt).toContain(
           name === "gitlab"
             ? "https://gitlab.example.com/group/app/-/merge_requests/31"
