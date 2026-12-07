@@ -41,7 +41,8 @@ import type { BranchRun } from "./branches";
 import { firstValueTimed } from "./first-value";
 import { markFirst } from "./record-marks";
 import { RunModel, runModelLayer } from "./run-model";
-import type { ModelLink } from "./run-model";
+import type { ModelLink, RunModelApi } from "./run-model";
+import type { Moved } from "./store-writes";
 import type { RunFacts } from "./runs";
 
 export interface Listed {
@@ -164,6 +165,53 @@ export const listDoor = (
     }
   };
 };
+
+export const modelListing = <A, E, R>(
+  model: RunModelApi,
+  unlisted: Unlisted,
+  reads: {
+    readonly live: Effect.Effect<ReadonlyArray<RunFacts>, E, R>;
+    readonly named: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<RunFacts>, E, R>;
+  },
+  build: (facts: ReadonlyArray<RunFacts> | undefined, moved: Moved) => Effect.Effect<A, E, R>,
+) =>
+  Effect.gen(function* () {
+    // WARNING: taken before any fact it covers is read, so a write landing during the read moves the next build too.
+    const moved = model.takeMoved();
+    return yield* Effect.gen(function* () {
+      const facts = moved.all ? yield* reads.live : undefined;
+      // WARNING: Observed before the build, so each card's key holds the revisions as read; what it finds moved is this build's.
+      // WARNING: listed in the step that observes, so a listing running meanwhile cannot split the door's facts from its order.
+      if (facts === undefined) {
+        const named = Arr.flatMap([...moved.names], (name) =>
+          name.startsWith("run:") ? [name.slice("run:".length)] : [],
+        );
+        const read = yield* reads.named(named);
+        yield* model.observeNamed(named, read, moved.names).pipe(
+          Effect.map(() => {
+            const found = new Map(Arr.map(read, (run) => [run.id, run] as const));
+            for (const id of named) {
+              unlisted.runs.set(id, found.get(id) ?? null);
+            }
+            unlisted.order = model.liveOrder();
+          }),
+        );
+      } else {
+        yield* model.observe(facts, moved.names).pipe(
+          Effect.map(() => {
+            unlisted.full = facts;
+            unlisted.runs.clear();
+          }),
+        );
+      }
+      const built = yield* build(facts, moved);
+      return { facts, built };
+    }).pipe(
+      Effect.onExit((exit) =>
+        exit._tag === "Success" ? Effect.void : Effect.sync(() => model.putBack(moved)),
+      ),
+    );
+  });
 
 export type FromDoor =
   | { readonly _tag: "Listening" }

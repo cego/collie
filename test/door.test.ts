@@ -9,7 +9,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import { IdentityRpc, recordIn } from "../src/board-model";
 import type { OfferView, RunDetail } from "../src/board-model";
-import { door, listDoor, relatedOf } from "../src/door";
+import { door, listDoor, modelListing, relatedOf } from "../src/door";
 import type { FromDoor, ToDoor, Unlisted } from "../src/door";
 import { readEnv } from "../src/env";
 import type { AgentInfo } from "../src/herdr";
@@ -19,6 +19,7 @@ import { registerAgent } from "../src/registry";
 import type { RunFacts } from "../src/runs";
 import { appendStepLine } from "../src/steps";
 import type { StepLine } from "../src/steps";
+import { makeRunModel } from "../src/run-model";
 import { runEffect } from "./support/effect";
 import { madeRun, recordsAt, runFacts } from "./support/records";
 import { stringifyJson } from "../src/json";
@@ -572,3 +573,70 @@ test("a listing orders the Runs from the build that moved them, not from the mod
     { _tag: "Listed", runs: [{ fact: b, seq: null }], gone: [], order: ["a", "b"], offers: [] },
   ]);
 });
+
+test("a cleanup listing that drops a Run while a board build is held leaves the door the same Runs in its facts as in its order", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-door-listing-" });
+      const model = yield* makeRunModel(dir, "installation");
+      const a = runFacts({ id: "a", task: "t1", dir: `${dir}/runs/a` });
+      const b = runFacts({ id: "b", task: "t2", dir: `${dir}/runs/b` });
+      yield* model.observe([a, b]);
+      model.takeMoved();
+      const unlisted: Unlisted = {
+        roster: () => model.liveRuns(),
+        full: null,
+        order: [],
+        runs: new Map(),
+      };
+      const facts = new Set<string>();
+      let order: ReadonlyArray<string> = [];
+      const listings: Array<{ readonly facts: Array<string>; readonly order: Array<string> }> = [];
+      const post = listDoor(
+        (message) => {
+          for (const one of message.runs) {
+            facts.add(one.fact.id);
+          }
+          for (const id of message.gone) {
+            facts.delete(id);
+          }
+          order = message.order ?? order;
+          listings.push({ facts: [...facts].sort(), order: [...order].sort() });
+        },
+        (runs) => Arr.map(runs, (fact) => ({ fact, seq: null })),
+        unlisted,
+        new Map(),
+      );
+      post();
+      const live = new Map([["b", b]]);
+      const reads = {
+        live: Effect.sync(() => [...live.values()]),
+        named: (ids: ReadonlyArray<string>) =>
+          Effect.sync(() => Arr.flatMap(ids, (id) => (id === "a" ? [] : [live.get(id)!]))),
+      };
+      const entered = yield* Deferred.make<void>();
+      const projectRead = yield* Deferred.make<void>();
+      model.wroteFacts(["run:a"]);
+      const held = yield* modelListing(
+        model,
+        unlisted,
+        {
+          ...reads,
+          named: () => Effect.succeed([{ ...a, state: "succeeded" as const }]),
+        },
+        () => Effect.andThen(Deferred.succeed(entered, undefined), Deferred.await(projectRead)),
+      ).pipe(Effect.forkScoped);
+      yield* Deferred.await(entered);
+      model.wroteFacts(["run:a"]);
+      yield* modelListing(model, unlisted, reads, () => Effect.void);
+      post();
+      yield* Deferred.succeed(projectRead, undefined);
+      yield* Fiber.join(held);
+      post();
+      expect(model.liveOrder()).toEqual(["b"]);
+      for (const listing of listings) {
+        expect(listing.facts).toEqual(listing.order);
+      }
+    }).pipe(Effect.scoped),
+  ));
