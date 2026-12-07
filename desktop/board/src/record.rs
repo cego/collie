@@ -130,6 +130,8 @@ pub struct Record {
     pub source: Option<Landing>,
     /// The agent picked on Terminal.
     pub picked: Option<String>,
+    /// The tab and control that opened Terminal, which Back returns to and focuses.
+    pub launched: Option<(String, String)>,
     /// The inspector part chosen on Flow.
     pub part: Option<flow::inspector::Part>,
     /// The span selected in a plan file, which the composer comments on.
@@ -186,6 +188,7 @@ impl Record {
             plan_file: None,
             source: None,
             picked: None,
+            launched: None,
             part: None,
             anchor: None,
             comment: TextEdit::default(),
@@ -399,6 +402,13 @@ impl App {
     /// Back from the record shown: to the record of its Task it was opened from, else off the
     /// records altogether.
     pub fn go_back(&mut self, tx: &mut rune::Tx) {
+        if self.record_tab() == "terminal"
+            && let Some((tab, control)) = self.record.open.as_mut().and_then(|r| r.launched.take())
+        {
+            self.show_tab_tx(&tab, tx);
+            tx.focus_when_shown(control, true);
+            return;
+        }
         if self.record_tab() == "diff"
             && let Some(at) = self
                 .record
@@ -735,8 +745,22 @@ impl App {
         }
         if let Some(record) = &mut self.record.open {
             record.chosen = Some(tab.into());
+            if tab != "terminal" {
+                record.launched = None;
+            }
         }
         self.tab_opened();
+    }
+
+    /// Shows Terminal from `control` on the tab shown; Back returns there and focuses it.
+    pub fn open_terminal_from(&mut self, control: &str) {
+        let tab = self.record_tab();
+        if tab != "terminal"
+            && let Some(record) = &mut self.record.open
+        {
+            record.launched = Some((tab, control.to_string()));
+        }
+        self.show_tab("terminal");
     }
 
     /// Shows `tab`; back on Diff, the file read last is scrolled to again.
