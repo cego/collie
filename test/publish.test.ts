@@ -232,6 +232,8 @@ test.each(["github", "gitlab"] as const)(
           ]);
           expect(Arr.flatten(Rec.values(model.notes ?? {}))).toEqual([]);
           expect(Arr.flatten(Rec.values(model.replies ?? {}))).toEqual([]);
+          expect((yield* publish("replaced")).envelope.ok).toBe(false);
+          expect((yield* fake.model()).notes ?? {}).toEqual({});
         }),
       ["plain.workflow.ts"],
     ),

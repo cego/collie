@@ -3469,7 +3469,7 @@ export const frontDoorHandlers = (
                   onto: onto ?? null,
                   pushOnly: pushOnly ?? false,
                   skipCi: skipCi ?? false,
-                  replaceDescription: replaceDescription ?? false,
+                  ...(replaceDescription ? { replaceDescription } : {}),
                   head: pin.head,
                   branch: pin.branch,
                 },

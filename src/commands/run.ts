@@ -1609,7 +1609,7 @@ const runPublish = Command.make(
                 onto: Option.getOrNull(onto),
                 pushOnly,
                 skipCi,
-                replaceDescription,
+                ...(replaceDescription ? { replaceDescription } : {}),
                 head: pin.head,
                 branch: pin.branch,
               },
