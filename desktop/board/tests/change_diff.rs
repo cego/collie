@@ -899,6 +899,155 @@ fn a_destination_the_login_or_record_cannot_take_is_not_offered() {
     assert_eq!(drafts(&runtime).len(), 1, "it is kept as a private draft");
 }
 
+#[test]
+fn a_reply_goes_to_its_thread_with_its_key_kept_until_the_forge_has_it() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "t1",
+                HEAD,
+                "old",
+                2,
+                2,
+                vec![note("ana", "Why drop old?")],
+            )],
+        )),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    assert_eq!(label_of(&runtime, "reply-t1"), "Reply to ana's thread");
+    press(&mut runtime, "reply-t1", 400.0);
+    runtime.update(|app, _| {
+        app.diff.as_mut().unwrap().replying.as_mut().unwrap().1.text = "It was dead code.".into()
+    });
+    press(&mut runtime, "send-reply-t1", 500.0);
+    let first = harness.fake.asked_of("changeThreadWrite")[0].clone();
+    let key = first["write"]["key"].as_str().unwrap().to_string();
+    assert_eq!(
+        first,
+        json!({"installation": "inst-build", "runId": "r1", "mr": URL, "write": {
+            "_tag": "ReplyThread", "key": key, "thread": "t1", "body": "It was dead code."}})
+    );
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteUnknown", "reason": "GitLab did not answer"})),
+    );
+    settle(&mut runtime, &harness, 600.0);
+    assert!(said(
+        &runtime,
+        "May have landed; Collie checks before sending again."
+    ));
+    assert!(said(&runtime, "It was dead code."));
+    press(&mut runtime, &format!("post-again-{key}"), 700.0);
+    assert_eq!(
+        harness.fake.asked_of("changeThreadWrite")[1]["write"]["key"],
+        json!(key)
+    );
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "Written", "thread": "t1", "reconciled": true})),
+    );
+    settle(&mut runtime, &harness, 800.0);
+    assert!(!said(&runtime, "May have landed"));
+    assert_eq!(harness.fake.asked_of("changeThreads").len(), 2);
+}
+
+#[test]
+fn a_thread_is_resolved_and_reopened_and_each_result_is_said_once() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness.fake.answer(
+        "changeThreads",
+        Ok(threads(
+            true,
+            vec![on_line(
+                "t1",
+                HEAD,
+                "old",
+                2,
+                2,
+                vec![note("ana", "Why drop old?")],
+            )],
+        )),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    press(&mut runtime, "resolve-t1", 400.0);
+    assert_eq!(
+        harness.fake.asked_of("changeThreadWrite")[0]["write"],
+        json!({"_tag": "ResolveThread", "thread": "t1", "resolved": true})
+    );
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteRefused", "reason": "GitLab refused it: 403", "transient": false})),
+    );
+    settle(&mut runtime, &harness, 500.0);
+    assert!(said(&runtime, "Not resolved: GitLab refused it: 403"));
+    press(&mut runtime, "resolve-t1", 600.0);
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "Written", "thread": "t1", "reconciled": false})),
+    );
+    settle(&mut runtime, &harness, 700.0);
+    assert!(said(&runtime, "Resolved ana's thread."));
+    assert_eq!(harness.fake.asked_of("changeThreads").len(), 2);
+    let mut resolved = on_line("t1", HEAD, "old", 2, 2, vec![note("ana", "Why drop old?")]);
+    resolved["resolved"] = json!(true);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![resolved])));
+    settle(&mut runtime, &harness, 800.0);
+    assert!(runtime.find("resolve-t1").is_none());
+    press(&mut runtime, "reopen-t1", 900.0);
+    assert_eq!(
+        harness.fake.asked_of("changeThreadWrite")[2]["write"],
+        json!({"_tag": "ResolveThread", "thread": "t1", "resolved": false})
+    );
+}
+
+#[test]
+fn a_thread_the_login_may_only_read_offers_no_reply_or_resolve() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    let mut read_only = on_line("t1", HEAD, "old", 2, 2, vec![note("ana", "Why drop old?")]);
+    read_only["canReply"] = json!(false);
+    read_only["canResolve"] = json!(false);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![read_only])));
+    settle(&mut runtime, &harness, 300.0);
+    assert!(said(&runtime, "Why drop old?"));
+    assert!(runtime.find("reply-t1").is_none() && runtime.find("resolve-t1").is_none());
+}
+
+#[test]
+fn a_thread_on_lines_not_in_the_changes_patch_says_why_and_keeps_the_words() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![])));
+    settle(&mut runtime, &harness, 300.0);
+    writing(&mut runtime, To::Thread, Side::Old, 2, "About this");
+    runtime.update(|app, _| {
+        if let Some(Anchor::Diff { first, last, .. }) = &mut app.diff.as_mut().unwrap().writing {
+            (*first, *last) = (9, 9);
+        }
+    });
+    press(&mut runtime, "add-comment", 400.0);
+    assert!(harness.fake.asked_of("changeThreadWrite").is_empty());
+    assert!(said(
+        &runtime,
+        "is not in !7's patch, so the forge cannot place a thread on it"
+    ));
+    assert_eq!(
+        runtime.state.diff.as_ref().unwrap().comment.text,
+        "About this"
+    );
+}
+
 const OLD: &str = "0f0e0d0c0b0a09080706050403020100ffeeddcc";
 
 /// The record open on Review, its one finding recorded on the old side at `OLD`, its merge

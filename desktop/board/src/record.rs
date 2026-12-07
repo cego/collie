@@ -258,11 +258,18 @@ impl Records {
 
     /// What is drawn under a Run's diff lines: its drafts, then its threads still being written.
     pub fn notes_of(&self, run: &(String, String)) -> Vec<Draft> {
-        let posts = self.posts.get(run).into_iter().flatten().map(|post| Draft {
-            id: format!("post:{}", post.key),
-            anchor: post.anchor.clone(),
-            text: post.write.body.clone(),
-        });
+        let posts = self
+            .posts
+            .get(run)
+            .into_iter()
+            .flatten()
+            .filter_map(|post| {
+                Some(Draft {
+                    id: format!("post:{}", post.key),
+                    anchor: post.anchor.clone()?,
+                    text: post.body().into(),
+                })
+            });
         self.drafts
             .get(run)
             .into_iter()
