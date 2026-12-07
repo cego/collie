@@ -72,7 +72,7 @@ export const claudeDriver: <Server>(
     installed: true,
     open: Effect.fnUntraced(function* (id, model, effort) {
       const known = yield* Effect.tryPromise(() =>
-        claude.getSessionInfo(id, { dir: opts.dir }),
+        claude.getSessionInfo(id, { dir: opts.cwd() }),
       ).pipe(Effect.orElseSucceed(() => undefined));
       const userServers = yield* Effect.tryPromise(() => claude.userServers()).pipe(
         Effect.orElseSucceed(() => ({})),
@@ -81,7 +81,7 @@ export const claudeDriver: <Server>(
       const session = claude.query({
         prompt: Stream.toAsyncIterable(Stream.fromQueue(inbox)),
         options: sessionOptions({
-          cwd: opts.dir,
+          cwd: opts.cwd(),
           session: known === undefined ? { sessionId: id } : { resume: id },
           model,
           effort: effort !== null && isEffort(effort) ? effort : undefined,
@@ -119,7 +119,7 @@ export const claudeDriver: <Server>(
       };
     }),
     transcript: (id) =>
-      Effect.tryPromise(() => claude.getSessionMessages(id, { dir: opts.dir })).pipe(
+      Effect.tryPromise(() => claude.getSessionMessages(id, { dir: opts.cwd() })).pipe(
         Effect.map(transcriptOf),
         Effect.orElseSucceed(() => []),
       ),
@@ -144,7 +144,7 @@ export const claudeDriver: <Server>(
         return path.join(
           config,
           "projects",
-          pipe_(opts.dir, Str.replaceAll(/[^a-zA-Z0-9]/g, "-")),
+          pipe_(opts.cwd(), Str.replaceAll(/[^a-zA-Z0-9]/g, "-")),
           `${id}.jsonl`,
         );
       }),

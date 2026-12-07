@@ -15,7 +15,6 @@ import {
   Option,
   Path,
   Result,
-  Schedule,
   Order,
   Schema,
   flow,
@@ -72,6 +71,8 @@ import { tellHost } from "./tell-host";
 import { carriedDelivery } from "./dispatcher";
 import { epochMs } from "./time";
 import { stringifyJson } from "./json";
+import { harnessAgainAfter, untilHarness } from "./syncers/harness";
+import { untilProcesses } from "./syncers/processes";
 
 const submitCompaction = Effect.fn("Compactors.submitCompaction")(function* (
   ctx: AgentContext,
@@ -1238,12 +1239,11 @@ export const servedEndpoint = Effect.fn("Compactors.servedEndpoint")(function* (
 
   const budget = (yield* ServerStartDeadline) ?? Duration.millis(opts.startMs);
   const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(budget);
-  const said = yield* fs.readFileString(opts.log).pipe(
-    Effect.map((log) => opts.listening.exec(log)),
-    Effect.repeat({
-      until: (said) => said !== null,
-      schedule: Schedule.spaced(200).pipe(Schedule.while(({ now }) => now < deadline)),
-    }),
+  const said = yield* untilHarness(
+    fs.readFileString(opts.log).pipe(Effect.map((log) => opts.listening.exec(log))),
+    (said) => said !== null,
+    200,
+    deadline,
   );
   if (said) {
     return { pid, found: said[1] ?? "" };
@@ -1454,7 +1454,7 @@ const stopCodex = (
                   : `its server is still up after ${seconds}s`,
             );
           }
-          yield* Effect.sleep(50);
+          yield* harnessAgainAfter(50);
         }
       }),
     ).pipe(
@@ -1506,12 +1506,7 @@ const survivors = (
         noted,
       } satisfies Stopped;
     }
-    const absent = yield* processAbsent(root).pipe(
-      Effect.repeat({
-        until: Boolean,
-        schedule: Schedule.spaced(50).pipe(Schedule.while(({ now }) => now < deadline)),
-      }),
-    );
+    const absent = yield* untilProcesses(processAbsent(root), Boolean, 50, deadline);
     if (!absent) {
       return yield* new Cause.UnknownError(root, `server process ${root} is not proven absent`);
     }
@@ -1540,12 +1535,7 @@ const survivors = (
       }
     }
     const until = Math.max(deadline, (yield* Clock.currentTimeMillis) + SURVIVOR_GRACE_MS);
-    const left = yield* remaining.pipe(
-      Effect.repeat({
-        until: (left) => left.length === 0,
-        schedule: Schedule.spaced(50).pipe(Schedule.while(({ now }) => now < until)),
-      }),
-    );
+    const left = yield* untilProcesses(remaining, (left) => left.length === 0, 50, until);
     if (left.length === 0) {
       return {
         state: "quiet",

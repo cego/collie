@@ -37,7 +37,6 @@ import {
   Queue,
   Result,
   Path,
-  Schedule,
   Schema,
   Scope,
   Semaphore,
@@ -74,8 +73,8 @@ import type { Moved } from "./store-writes";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
 import { RUN_RECORDS, RunRecords, runRecordsLayer } from "./run-records";
-import { controlOf, controlSet, HOLD } from "./controls";
-import { FINISHED_STEPS, recordFlow, recordFrames } from "./record";
+import { controlOf, controlSet, HOLD, untilControlSet } from "./controls";
+import { FINISHED_STEPS, recordChanges, recordFlow, recordFrames } from "./record";
 import type { RecordSources } from "./record";
 import { markFirst } from "./record-marks";
 import { doorThread, engineEnd, listDoor } from "./door";
@@ -162,7 +161,8 @@ import { runLog } from "./agent-end";
 import { hostLogger, rotateInPlace } from "./host-log";
 import { handoffsDir, handoffsIn } from "./handoffs";
 import { Catalogue, discover, searchPath } from "./discovery";
-import { readTaskContext, readTaskRuns } from "./task-record";
+import { readFinishedTasks, readTaskContext, readTaskRuns } from "./task-record";
+import { readTaskChanges } from "./task-changes";
 import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
 import { DefinitionRefused, sharedDefinitions, takeDefinitions } from "./shared-definitions";
@@ -220,6 +220,7 @@ import type { MrPanels } from "./merges";
 import { mrIdIn, projectHere, shell } from "./mr";
 import { takeUp } from "./take-up";
 import { ForgeHttp, forgeHttpLayer } from "./forge/http";
+import { forgeOf } from "./forge/forge";
 import { fetchRef, followDetail } from "./run-detail";
 import { buildMachineOwn, buildRunDetail } from "./views";
 import {
@@ -305,7 +306,7 @@ import {
 import {
   actorName,
   answeredBy,
-  decline,
+  guidanceListing,
   journalOf,
   LineSchema as ProposalLineSchema,
   PROPOSALS,
@@ -317,11 +318,17 @@ import {
   voiceOf,
 } from "./proposals";
 import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
-import { carryOut, carryOutAsked, followUpField, startIn } from "./run-actions";
+import { carryOut, carryOutAsked, declineEscalation, followUpField, startIn } from "./run-actions";
 import { projectsRoot } from "./projects";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
-import { AgentEntrySchema, everyRegistered, REGISTERED } from "./registry";
+import {
+  AgentEntrySchema,
+  everyRegistered,
+  registeredForRuns,
+  registeredNamed,
+  REGISTERED,
+} from "./registry";
 import { listTasks, readTask, TASKS, TaskSchema } from "./task";
 import {
   hostInstallation,
@@ -331,6 +338,7 @@ import {
   ProjectSchema,
   PROJECTS,
 } from "./project";
+import { LinearAdmission, LinearClaim, LinearIndex, LinearReceipt } from "./linear-index";
 import { epochMs, nowIso } from "./time";
 import { appendLog } from "./oversight";
 import { decodeVerifying, VERIFYING, verifyingOf } from "./verify";
@@ -369,7 +377,7 @@ import type { RunFacts } from "./runs";
 import { migrate, RUNS, Store } from "./store";
 import type { HistoryScope } from "./store";
 import type { Woke } from "./mr-watch-model";
-import { SESSIONS_EVERY, agentsIn, focusPane, herdChanges, liveHerds } from "./herds";
+import { agentsIn, focusPane, liveHerds } from "./herds";
 import {
   currentPid,
   ensureLockDir,
@@ -382,6 +390,9 @@ import {
 } from "./lock";
 import type { LockHolder } from "./lock";
 import { stringifyJson, parseJson } from "./json";
+import { reconnectingToHost, retryingOnHost, untilHost } from "./syncers/host-process";
+import { rotatingOutput } from "./syncers/output";
+import { processesAgainAfter } from "./syncers/processes";
 
 export const BUILD: string = Bun.env.COLLIE_TEST_BUILD ?? manifest.version;
 
@@ -618,6 +629,15 @@ export const HostRpcs = RpcGroup.make(
   Rpc.make("overridden", { success: Schema.Array(Schema.String) }),
   Rpc.make("tasks", { success: Schema.Array(TaskSchema) }),
   Rpc.make("projects", { success: Schema.Array(ProjectSchema) }),
+  Rpc.make("linearClaim", {
+    payload: { workspace: Schema.String },
+    success: Schema.NullOr(LinearClaim),
+  }),
+  Rpc.make("linearAdmit", {
+    payload: LinearAdmission.fields,
+    success: LinearReceipt,
+    error: HostRefused,
+  }),
   Rpc.make("proposals", {
     payload: { herd: Schema.String },
     success: Schema.Array(ProposalLineSchema),
@@ -767,6 +787,8 @@ const HEALER_READS = new Set([
   "toasts",
   "progress",
   "runFile",
+  "changeDiff",
+  "changeThreads",
   "artefacts",
   "artefactSearch",
   "artefactRead",
@@ -1253,6 +1275,20 @@ const handlers = (
         overridden: () => Effect.map(overriddenRuns, (runs) => [...runs]),
         tasks: () => listTasks,
         projects: () => listProjects,
+        linearClaim: ({ workspace }) => LinearIndex.use((index) => index.authority(workspace)),
+        // WARNING: only the Machine that decides for a workspace admits, so a peer that knows less is told who does.
+        linearAdmit: (asked) =>
+          LinearIndex.use((index) =>
+            Effect.flatMap(index.authority(asked.workspace), (decides) =>
+              decides !== null && decides.installation !== installation
+                ? Effect.fail(
+                    new HostRefused({
+                      reason: `pending: ${decides.installation} decides for this Linear workspace`,
+                    }),
+                  )
+                : index.admit(asked),
+            ),
+          ),
         registered: () => everyRegistered,
         launches: ({ run }) => readLaunches(run),
         proposals: ({ herd }) => readProposals(herd),
@@ -1411,12 +1447,8 @@ const handlers = (
         wake: ({ machine }) => peers.wake(machine),
         unpair: ({ machine }) => peers.unpair(machine),
         agentRun: ({ agent }) =>
-          everyRegistered.pipe(
-            Effect.map(
-              (entries) =>
-                Option.getOrUndefined(Arr.findLast(entries, (entry) => entry.agent === agent))
-                  ?.runId ?? null,
-            ),
+          registeredNamed([agent]).pipe(
+            Effect.map((entries) => entries.at(-1)?.runId ?? null),
             Effect.orElseSucceed(() => null),
             Effect.provideContext(bun),
           ),
@@ -1566,6 +1598,11 @@ const ACTED_KINDS = new Set<string>([
   "project_unstar",
   "project_archive",
   "project_restore",
+  "project_link_linear",
+  "project_unlink_linear",
+  "linear_intake",
+  "linear_publish",
+  "linear_progress",
   "task_file",
   "task_follow",
   "task_unfollow",
@@ -1648,8 +1685,6 @@ interface BoardSource<E, F> {
   ) => Effect.Effect<ReadonlyArray<TaskView>, F>;
 }
 
-const ROSTER_AGAIN_MS = 5000;
-
 const hostBoard = (dir: string) =>
   Effect.gen(function* () {
     const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
@@ -1661,39 +1696,28 @@ const hostBoard = (dir: string) =>
     const hosted = yield* Effect.context<HostServices>();
     const env = yield* servingEnv(dir);
     const herdr = new Herdr(env);
-    // WARNING: Read no more often than herdChanges: each read is a herdr process.
-    const herdsNow = yield* Effect.cachedWithTTL(liveHerds(herdr, env), SESSIONS_EVERY);
-    // WARNING: A write moves no agent: herdr is read again only after herdrMoved.
-    const [agentsCached, herdrMoved] = yield* Effect.cachedInvalidateWithTTL(
-      Effect.option(Effect.flatMap(herdsNow, agentsIn)),
-      Duration.infinity,
-    );
     let agentsRead: { readonly alive: ReadonlyArray<AgentInfo> } | undefined;
-    let agentsSaid = "";
-    let rosterAgain = Infinity;
-    let rearm: Effect.Effect<void> = Effect.void;
     // WARNING: Told synchronously, so a record opened after aliveNow draws it.
     const agentsSeen = new Set<(alive: ReadonlyArray<AgentInfo>) => void>();
-    // WARNING: a roster core could not give is no roster: the last one stands, read again on the due timer.
-    const agentsNow = Effect.gen(function* () {
-      const read = yield* agentsCached;
-      if (Option.isNone(read)) {
-        yield* herdrMoved;
-        rosterAgain = (yield* Clock.currentTimeMillis) + ROSTER_AGAIN_MS;
-        yield* rearm;
-        return agentsRead ?? { alive: [] };
-      }
-      rosterAgain = Infinity;
-      const agents = read.value;
-      if (agents !== agentsRead) {
+    const rosterTold = (alive: ReadonlyArray<AgentInfo>) =>
+      Effect.sync(() => {
+        agentsRead = { alive };
         for (const told of agentsSeen) {
-          told(agents.alive);
+          told(alive);
         }
-      }
-      return (agentsRead = agents);
-    });
-    const agentsLast = Effect.suspend(() =>
-      agentsRead === undefined ? agentsNow : Effect.succeed(agentsRead),
+      });
+    // WARNING: core's event stream keeps the roster; it is listed only once, for a board built before the stream's first snapshot.
+    const agentsNow = Effect.suspend(() =>
+      agentsRead === undefined
+        ? Effect.map(
+            Effect.option(agentsIn([{ herd: null, herdr }])),
+            (read) => agentsRead ?? Option.getOrElse(read, () => ({ alive: [] })),
+          )
+        : Effect.succeed(agentsRead),
+    );
+    // WARNING: Asked, so listed now: an exit core has not yet sent would still show the agent alive.
+    const agentsAsked = Effect.flatMap(Effect.option(agentsIn([{ herd: null, herdr }])), (read) =>
+      Option.isSome(read) ? Effect.as(rosterTold(read.value.alive), read.value) : agentsNow,
     );
     const kept: KeptViews | undefined =
       model === undefined ? undefined : { revision: model.factsAt, views: new Map() };
@@ -1886,9 +1910,11 @@ const hostBoard = (dir: string) =>
         if (moved.size === 0) {
           return;
         }
+        const registered = yield* registeredNamed([...moved]).pipe(Effect.provideContext(bun));
         const runs = new Set(
-          Arr.flatMap(yield* everyRegistered.pipe(Effect.provideContext(bun)), (entry) =>
-            moved.has(entry.agent) ? [entry.runId] : [],
+          Arr.map(
+            yield* store.liveOf(Arr.dedupe(Arr.map(registered, (entry) => entry.runId))),
+            (row) => row.run,
           ),
         );
         for (const run of runs) {
@@ -2005,7 +2031,7 @@ const hostBoard = (dir: string) =>
             herdr,
             stateDir: env.stateDir,
             runs: all,
-            registered: yield* everyRegistered,
+            registered: yield* registeredForRuns(Arr.map(all, (run) => run.id)),
             cwd: env.cwd,
             settling: settlingOf({
               stateDir: env.stateDir,
@@ -2100,32 +2126,20 @@ const hostBoard = (dir: string) =>
       factsOf,
       offered,
       unlisted,
-      herdrMoved,
-      agentsMoved: Effect.gen(function* () {
-        yield* herdrMoved;
-        const said = stringifyJson((yield* agentsNow.pipe(Effect.provideContext(bun))).alive);
-        const moved = said !== agentsSaid;
-        agentsSaid = said;
-        return moved;
-      }).pipe(Effect.orElseSucceed(() => true)),
+      rosterTold,
       due: Effect.map(Clock.currentTimeMillis, (now) =>
         Math.min(
           cards === undefined ? soonest : earliestDue(cards),
           graceEnds > now ? graceEnds : Infinity,
-          rosterAgain,
         ),
       ),
       graceEndsAt: (at: number) =>
         Effect.sync(() => {
           graceEnds = at;
         }),
-      rearmWith: (again: Effect.Effect<void>) =>
-        Effect.sync(() => {
-          rearm = again;
-        }),
       agentsSeen,
-      alive: aliveOf(agentsLast),
-      aliveNow: aliveOf(Effect.andThen(herdrMoved, agentsNow)),
+      alive: aliveOf(agentsNow),
+      aliveNow: aliveOf(agentsAsked),
       sweepers,
       sweepersOver,
       record: registry.mergeRequest,
@@ -2152,12 +2166,10 @@ const hostBoard = (dir: string) =>
 
 class SharedBoard extends Context.Service<
   SharedBoard,
-  Omit<
-    Effect.Success<ReturnType<typeof hostBoard>>,
-    "listing" | "herdrMoved" | "agentsMoved" | "due" | "rearmWith"
-  > & {
+  Omit<Effect.Success<ReturnType<typeof hostBoard>>, "listing" | "rosterTold" | "due"> & {
     readonly changed: Stream.Stream<void>;
     readonly writes: Stream.Stream<void>;
+    readonly roster: Stream.Stream<void>;
     readonly boards: Stream.Stream<{
       readonly runs: () => ReadonlyArray<RunFacts>;
       readonly views: ReadonlyArray<TaskView>;
@@ -2202,7 +2214,14 @@ export const sharedBoardLayer = (dir: string) =>
       const store = yield* Store;
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
-      const { listing, agentsMoved, due, rearmWith, ...board } = yield* hostBoard(dir);
+      const { listing, rosterTold, due, ...board } = yield* hostBoard(dir);
+      const roster = yield* board.herdr
+        .agentRoster()
+        .pipe(
+          Stream.provideContext(board.bun),
+          Stream.mapEffect(rosterTold),
+          Stream.share({ capacity: 1, strategy: "sliding" }),
+        );
       // WARNING: nothing is watched; debounced apart from the due timer so a burst of writes cannot hold the board back.
       const writes = yield* Stream.mergeAll(
         [
@@ -2210,13 +2229,7 @@ export const sharedBoardLayer = (dir: string) =>
             Stream.debounce("200 millis"),
             Stream.map(() => undefined),
           ),
-          herdChanges(board.herdr).pipe(
-            Stream.provideContext(board.bun),
-            Stream.catch(() => Stream.empty),
-            Stream.mapEffect(() => agentsMoved),
-            Stream.filter(Boolean),
-            Stream.map(() => undefined),
-          ),
+          roster,
           store.watching(Effect.void),
           boardTableWrites.pipe(Stream.provideService(Reactivity.Reactivity, reactivity)),
         ],
@@ -2234,14 +2247,24 @@ export const sharedBoardLayer = (dir: string) =>
         due,
       });
       const { boards, latest, built, noted } = shared;
-      yield* rearmWith(shared.rearm);
       const changed = Stream.merge(writes, shared.due);
       const graceEndsAt = (at: number) => Effect.andThen(board.graceEndsAt(at), shared.rearm);
       const listed = board.sweepersOver({
         runs: board.runs,
         views: () => Effect.map(latest, (built) => built.views),
       });
-      return { ...board, graceEndsAt, changed, writes, boards, built, noted, listed, latest };
+      return {
+        ...board,
+        graceEndsAt,
+        changed,
+        writes,
+        roster,
+        boards,
+        built,
+        noted,
+        listed,
+        latest,
+      };
     }),
   );
 
@@ -2483,8 +2506,10 @@ const questionsLayer = Layer.effectDiscard(
     const { changed, graceEndsAt } = yield* SharedBoard;
     const registry = yield* Registry;
     const hosted = yield* Effect.context<HostServices>();
+    // WARNING: a pass at start, since an agent that finished while no host ran writes nothing to wake this.
     yield* Effect.forkScoped(
       changed.pipe(
+        Stream.merge(Stream.make(undefined)),
         Stream.runForEach(() =>
           registry.tendQuestions.pipe(Effect.provideContext(hosted), Effect.flatMap(graceEndsAt)),
         ),
@@ -3107,6 +3132,24 @@ export const frontDoorHandlers = (
           }
           return yield* act(file, lines);
         }).pipe(plainly);
+      const changeOf = (runId: string, mr: string) =>
+        Effect.gen(function* () {
+          const changes = record === undefined ? null : yield* recordChanges(record, runId);
+          const ref = readMrRef(mr) ?? readMrRef(`mr:${mr}`);
+          const same = (other: string) => {
+            const one = readMrRef(other);
+            return (
+              one !== null && ref !== null && one.project === ref.project && one.iid === ref.iid
+            );
+          };
+          if (changes === null) {
+            return yield* new HostRefused({ reason: `no Run ${runId}` });
+          }
+          if (ref === null || !Arr.some(changes, same)) {
+            return yield* new HostRefused({ reason: `${mr} is not a change of ${runId}` });
+          }
+          return ref;
+        });
       const takeUpRun = (runId: string, recoveryPark?: string, healing?: string) =>
         takeUp({ registry, stateDir: env.stateDir }, runId, recoveryPark, healing);
       const progressFor = (runId: string) =>
@@ -3230,9 +3273,10 @@ export const frontDoorHandlers = (
           return Effect.gen(function* () {
             let where = from;
             if (frontDoor === "agent" && from?.machine === undefined) {
-              const entry = Option.getOrUndefined(
-                Arr.findLast(yield* everyRegistered, (one) => one.agent === from?.agent),
-              );
+              const entry =
+                from?.agent === undefined
+                  ? undefined
+                  : (yield* registeredNamed([from.agent])).at(-1);
               if (entry === undefined || (from?.run !== undefined && from.run !== entry.runId)) {
                 return yield* new HostRefused({
                   reason: "this agent's Run could not be named from its registration",
@@ -3540,6 +3584,15 @@ export const frontDoorHandlers = (
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
+        taskChanges: ({ task }) =>
+          readTaskChanges({ env, installation, task }).pipe(
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        finishedTasks: ({ project, before, limit }) =>
+          readFinishedTasks({ installation, project, before, limit }).pipe(
+            Effect.provideContext(bun),
+          ),
         definitions: () =>
           readDefinitions(env).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
@@ -3822,7 +3875,7 @@ export const frontDoorHandlers = (
               return dropped;
             }),
           ),
-        invoke: ({ runId, offer, input: given, request, attachments }, { client }) => {
+        invoke: ({ runId, offer, input: given, request, attachments, head }, { client }) => {
           const { value: input, removed } = scrubJson(given);
           return attachedFor(attachments, (asked) =>
             fresh(
@@ -3835,6 +3888,7 @@ export const frontDoorHandlers = (
                   input,
                   request,
                   attachments,
+                  head,
                   started: startedOf(whoOf(client).origin, whoOf(client).said, input, undefined),
                 })
                 .pipe(Effect.map(saying(removed))),
@@ -3898,7 +3952,7 @@ export const frontDoorHandlers = (
               editString({ path, oldString, newString, replaceAll }, env.stateDir),
             ),
           ),
-        confirm: ({ proposal, hash, request }, { client }) =>
+        confirm: ({ proposal, hash, request, text }, { client }) =>
           answeredOnce(proposal, hash, request, "confirmed", (file, lines) =>
             lines === null
               ? Effect.uninterruptible(
@@ -3910,10 +3964,14 @@ export const frontDoorHandlers = (
                     const done = yield* Deferred.make<Carried>();
                     carrying.set(carryingKey(proposal, request), done);
                     const exit = yield* Effect.exit(
-                      carryOut(askerEnv(client), proposal, hash, {
-                        ...whoOf(client),
-                        requestId: request,
-                      }),
+                      carryOut(
+                        askerEnv(client),
+                        proposal,
+                        hash,
+                        { ...whoOf(client), requestId: request },
+                        false,
+                        text,
+                      ),
                     );
                     carrying.delete(carryingKey(proposal, request));
                     yield* Deferred.succeed(done, exit);
@@ -3928,10 +3986,11 @@ export const frontDoorHandlers = (
                     ),
                 ),
           ),
+        guidance: ({ project }) => guidanceListing(project),
         decline: ({ proposal, hash, request }, { client }) =>
           answeredOnce(proposal, hash, request, "declined", (file, lines) =>
             lines === null
-              ? decline(file, proposal, { ...whoOf(client), requestId: request }).pipe(
+              ? declineEscalation(file, proposal, { ...whoOf(client), requestId: request }).pipe(
                   Effect.flatMap((done) =>
                     done.refused === null
                       ? Effect.succeed({ proposal })
@@ -3944,7 +4003,7 @@ export const frontDoorHandlers = (
           ),
         propose: ({ herd, request: requestId, ...given }, { client }) => {
           const scrubbed = scrubJson(given);
-          const { interpretation, actions } = scrubbed.value;
+          const { interpretation, actions, escalate } = scrubbed.value;
           const removed = scrubbed.removed;
           return Effect.gen(function* () {
             const asker = askerEnv(client);
@@ -3966,11 +4025,14 @@ export const frontDoorHandlers = (
                 operation: "propose",
                 request: requestId,
                 ...whoOf(client),
-                asked: { interpretation, actions },
+                asked:
+                  escalate === undefined
+                    ? { interpretation, actions }
+                    : { interpretation, actions, escalate },
                 result: SteerOutcome,
               },
               // WARNING: A refusal is not kept against its request, so it can be asked again corrected.
-              request(asker, key, { interpretation, actions: decoded.value, actor }).pipe(
+              request(asker, key, { interpretation, actions: decoded.value, actor, escalate }).pipe(
                 Effect.flatMap((result) =>
                   !result.ok && REJECTED.includes(result.error.code)
                     ? Effect.fail(new SteerUnanswered({ outcome: outcomeOf(result) }))
@@ -4184,6 +4246,9 @@ export const frontDoorHandlers = (
                     const stopped = controlSet(runId, STOP).pipe(
                       Effect.provideService(RunRecords, runRecords),
                     );
+                    const untilStopped = untilControlSet(runId, STOP).pipe(
+                      Effect.provideService(RunRecords, runRecords),
+                    );
                     const memory = yield* waitForMemory({
                       env,
                       stateDir: env.stateDir,
@@ -4195,6 +4260,7 @@ export const frontDoorHandlers = (
                           ? (from.agent ?? null)
                           : null,
                       stopped,
+                      untilStopped,
                       say: (sentence) => echo("stderr")(`${sentence}\n`),
                     });
                     if (memory === "stopped") {
@@ -4252,11 +4318,7 @@ export const frontDoorHandlers = (
                         Effect.result,
                       ),
                       // WARNING: Ending the race ends the command's process group with its scope.
-                      stopped.pipe(
-                        Effect.repeat({
-                          until: (stop) => stop,
-                          schedule: Schedule.spaced("1 second"),
-                        }),
+                      untilStopped.pipe(
                         Effect.as(
                           Result.fail(
                             new HostRefused({
@@ -4337,6 +4399,9 @@ export const frontDoorHandlers = (
                       evidence: evidenceDir(env.stateDir, runId),
                       awaiting: controlOf(runRecords, AWAITING, runId),
                       stopped: controlSet(runId, STOP).pipe(
+                        Effect.provideService(RunRecords, runRecords),
+                      ),
+                      untilStopped: untilControlSet(runId, STOP).pipe(
                         Effect.provideService(RunRecords, runRecords),
                       ),
                       say: (text) => Queue.offer(queue, { _tag: "Said", text }).pipe(Effect.asVoid),
@@ -4737,8 +4802,8 @@ export const frontDoorHandlers = (
             Effect.gen(function* () {
               yield* known(runId);
               const agents = Arr.filter(
-                yield* everyRegistered,
-                (entry) => entry.runId === runId && (agent === undefined || entry.agent === agent),
+                yield* registeredForRuns([runId]),
+                (entry) => agent === undefined || entry.agent === agent,
               ).reverse();
               const sessions = yield* liveHerds(herdr, env);
               return yield* once(
@@ -5118,6 +5183,24 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
             Effect.provideService(ForgeHttp, forgeHttp),
           ),
+        changeDiff: ({ runId, mr, head }) =>
+          changeOf(runId, mr).pipe(
+            Effect.flatMap((ref) => forgeOf(ref).changeDiff(ref, head, env.cwd)),
+            Effect.provideContext(bun),
+            Effect.provideService(ForgeHttp, forgeHttp),
+          ),
+        changeThreads: ({ runId, mr }) =>
+          changeOf(runId, mr).pipe(
+            Effect.flatMap((ref) => forgeOf(ref).changeThreads(ref, env.cwd)),
+            Effect.provideContext(bun),
+            Effect.provideService(ForgeHttp, forgeHttp),
+          ),
+        changeThreadWrite: ({ runId, mr, write }) =>
+          changeOf(runId, mr).pipe(
+            Effect.flatMap((ref) => forgeOf(ref).writeThread(ref, write, env.cwd)),
+            Effect.provideContext(bun),
+            Effect.provideService(ForgeHttp, forgeHttp),
+          ),
         toasts: () => Stream.fromPubSub(toasted),
         wrote: ({ paths }) => told(paths).pipe(Effect.provideContext(bun)),
         board: () => published.subscribe,
@@ -5289,9 +5372,7 @@ export const serve: (
             );
         const stop = yield* boundedStop(dir, lock, checks).pipe(Scope.provide(outer));
         yield* Effect.logInfo(`collie ${BUILD} host started, pid ${process.pid}`);
-        yield* Effect.forkScoped(
-          rotateInPlace(outputOf(dir)).pipe(Effect.repeat(Schedule.spaced("1 minute"))),
-        );
+        yield* Effect.forkScoped(rotatingOutput(rotateInPlace(outputOf(dir))));
         yield* Effect.raceAll([
           model === undefined
             ? own(dir, checks, sweep, door, undefined, writer)
@@ -5474,7 +5555,7 @@ const orphaned = (dir: string) =>
       }
     };
     for (;;) {
-      yield* Effect.sleep("1 second");
+      yield* processesAgainAfter("1 second");
       if (!(yield* fs.exists(lockOf(dir)).pipe(Effect.orElseSucceed(() => true)))) {
         return StopReason.LockGone();
       }
@@ -5659,8 +5740,18 @@ const own = (
                 Layer.effectDiscard(
                   Effect.gen(function* () {
                     const { reportsLayer } = yield* Effect.promise(() => import("./reports"));
+                    const { writes, roster } = yield* SharedBoard;
                     yield* Layer.build(
-                      reportsLayer({ env, installation, stamp, crashAt, linked, live: peers.live }),
+                      reportsLayer({
+                        env,
+                        installation,
+                        stamp,
+                        crashAt,
+                        linked,
+                        live: peers.live,
+                        moved: writes,
+                        coreMoved: roster,
+                      }),
                     );
                   }),
                 ),
@@ -5831,11 +5922,7 @@ const STOP_SLACK = Duration.seconds(5);
 // WARNING: Waits by the clock, not a poll count, so load cannot stretch it.
 const stopOwner = Effect.fn("Host.stopOwner")(function* (dir: string, pid: number) {
   const goneWithin = (duration: Duration.Input) =>
-    liveOwner(dir).pipe(
-      Effect.repeat({
-        until: (owner) => owner?.pid !== pid,
-        schedule: Schedule.spaced("100 millis"),
-      }),
+    untilHost(liveOwner(dir), (owner) => owner?.pid !== pid, "100 millis").pipe(
       Effect.timeoutOption(duration),
       Effect.map(Option.isSome),
     );
@@ -5895,11 +5982,7 @@ export const followVerify: <E, R, D>(
                 Effect.tap(declare),
                 Effect.map((client) => client.verifyFollow({ check: taken })),
               ),
-            ).pipe(
-              Stream.retry(
-                Schedule.spaced("500 millis").pipe(Schedule.upTo({ duration: FOLLOW_FOR })),
-              ),
-            );
+            ).pipe(Stream.retry(reconnectingToHost("500 millis", FOLLOW_FOR)));
         return returned;
       }),
     );
@@ -6036,7 +6119,7 @@ export const connectPeer: (
       }),
     ),
     // WARNING: Only a release's host upgrades the far one (levelPeer), so only then is a wait rewarded.
-    Effect.retry({
+    retryingOnHost("200 millis", {
       while: () =>
         hereIsRelease === true &&
         mismatch !== undefined &&
@@ -6044,7 +6127,6 @@ export const connectPeer: (
         RELEASE_TAG.test(build) &&
         RELEASE_TAG.test(mismatch.host) &&
         newer(build, mismatch.host),
-      schedule: Schedule.spaced("200 millis"),
     }),
     Effect.timeoutOrElse({
       duration: REACH_TIMEOUT,
@@ -6117,11 +6199,7 @@ const recordedOwnerOf = Effect.fn("Host.recordedOwner")(function* (dir: string, 
 
 // WARNING: A successor takes the lock before it writes its record, and may already have adopted a check.
 const recordedOwnerWithin = (dir: string, owner: LockHolder) =>
-  recordedOwnerOf(dir, owner).pipe(
-    Effect.repeat({
-      until: (seen) => seen !== null,
-      schedule: Schedule.spaced("20 millis"),
-    }),
+  untilHost(recordedOwnerOf(dir, owner), (seen) => seen !== null, "20 millis").pipe(
     Effect.timeoutOption(ASK_TIMEOUT),
     Effect.map(Option.getOrNull),
   );
@@ -6164,9 +6242,7 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
         host.isRunning.pipe(Effect.orElseSucceed(() => true)),
         liveOwner(dir),
       ]).pipe(Effect.map(([running, owner]) => running || owner !== null));
-      return yield* ask(dir).pipe(
-        Effect.retry({ schedule: Schedule.spaced("20 millis"), while: () => coming }),
-      );
+      return yield* ask(dir).pipe(retryingOnHost("20 millis", { while: () => coming }));
     }),
   );
   return yield* started.pipe(

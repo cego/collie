@@ -169,6 +169,7 @@ fn on(side: Side, first: u32, last: u32, lines: &[&str]) -> Anchor {
         first,
         last,
         lines: lines.iter().map(|l| l.to_string()).collect(),
+        of: None,
     }
 }
 

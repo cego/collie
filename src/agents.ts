@@ -21,7 +21,7 @@ import * as Num from "effect/Number";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
-import type { Path } from "effect";
+import type { Path, Scope } from "effect";
 import {
   Clock,
   Config,
@@ -34,6 +34,7 @@ import {
   Layer,
   Option,
   Predicate,
+  Queue,
   Schedule,
   Schema,
   Semaphore,
@@ -50,6 +51,7 @@ import {
   Launched,
   launchDir,
   orderLaunch,
+  launchesOf as launchesOfRuns,
   launchesOfAgents,
   readLaunches,
   recordLaunch,
@@ -128,7 +130,9 @@ import type { YamlMap } from "./yaml";
 import { RanOn } from "./board-model";
 import { humanOf } from "./proposals";
 import type { Asker } from "./proposals";
-import { STOP, controlSet } from "./controls";
+import { STOP, controlSet, untilControlSet } from "./controls";
+import { harnessReads, untilServerFails } from "./syncers/harness";
+import { untilUsageRoom } from "./syncers/usage";
 import * as dispatch from "./dispatcher";
 import type * as Types from "effect/Types";
 import { bodySections, layers, personaHoles, skillDirs, skillFile } from "./definitions";
@@ -195,7 +199,7 @@ import {
 import type { UsageReading } from "./usage-model";
 import { ownCodexReading, USAGE_INTERVAL_MS } from "./usage";
 import {
-  everyRegistered,
+  registeredForRuns,
   lineageAgent,
   registerAgent,
   scopeFor,
@@ -410,6 +414,10 @@ export interface AgentsApi {
   ) => Effect.Effect<void>;
   readonly askRoute: (role: string, lineage: ReadonlyArray<string>) => Effect.Effect<string>;
   readonly pollMs: number;
+  readonly untilStopped: (runId: string) => Effect.Effect<void>;
+  readonly wakes: (
+    about: Pick<Launched, "runId" | "agent">,
+  ) => Effect.Effect<Effect.Effect<void>, never, Scope.Scope>;
   readonly collectMs: number;
   readonly unhealthy: (launched: Launched) => Effect.Effect<string>;
   readonly choose: (
@@ -534,6 +542,7 @@ export interface AgentsApi {
     },
   ) => Effect.Effect<boolean>;
   readonly tendQuestions: (
+    live: ReadonlyArray<string>,
     questionsFor: (runId: string) => Questions,
     askedOf: (
       runs: ReadonlyArray<string>,
@@ -607,6 +616,8 @@ interface Doing<Output extends OutputContract> {
   // WARNING: set only where `agent` has not yet run in this Run; the agent it names is ended and found Quiet first.
   readonly takesOver?: { readonly agent: string; readonly why: string };
   readonly repairs?: "until-no-progress";
+  // WARNING: a named agent with no later work, such as a round's fresh reviewer, closes like an unnamed one.
+  readonly closesWhenAccepted?: boolean;
 }
 
 // WARNING: suspending inside the Activity leaves it unrecorded, so a resume asks the forge again; once it has said no, a replay does not.
@@ -796,7 +807,7 @@ export const agentWork: <
       }
     }
 
-    const watching = <A, E, R>(collecting: Effect.Effect<A, E, R>) => {
+    const watching = <A, E, R>(on: Launched, collecting: Effect.Effect<A, E, R>) => {
       if (Option.isNone(oversight)) {
         return collecting;
       }
@@ -804,10 +815,13 @@ export const agentWork: <
       // WARNING: first to finish, failure included, wins, so a collection never waits on a watch that never ends.
       return Effect.raceFirst(
         collecting,
-        look.pipe(
-          Effect.repeat(Schedule.spaced(Duration.millis(agents.pollMs))),
-          Effect.andThen(Effect.never),
-        ),
+        Effect.gen(function* () {
+          const next = yield* agents.wakes(on);
+          for (;;) {
+            yield* look;
+            yield* next;
+          }
+        }).pipe(Effect.scoped),
       ).pipe(Effect.tap(() => look));
     };
     const carded = <A>(value: A) =>
@@ -850,9 +864,10 @@ export const agentWork: <
     const nextStop = (on: Launched, watch: StopWatch) => agents.stopped(on, watch.at, watch.skip);
     const stopAfter = (on: Launched, watch: StopWatch) =>
       Effect.gen(function* () {
+        const next = yield* agents.wakes(on);
         let stop = yield* nextStop(on, watch);
         while (stop === null) {
-          yield* Effect.sleep(Duration.millis(agents.pollMs));
+          yield* next;
           stop = yield* nextStop(on, watch);
         }
         watch.held = true;
@@ -863,7 +878,7 @@ export const agentWork: <
           watch.skip = 1;
         }
         return stop;
-      });
+      }).pipe(Effect.scoped);
     const stopHeld = (on: Launched, watch: StopWatch) =>
       Effect.gen(function* () {
         const held = Effect.map(nextStop(on, watch), (stop) => watch.held || stop !== null);
@@ -871,13 +886,12 @@ export const agentWork: <
           return true;
         }
         // WARNING: a harness can log its stop after core already shows the turn idle; the bound is for one that never logs the turn's end.
-        yield* agents.turnSettled(on).pipe(
-          Effect.repeat({
-            until: (settled) => settled,
-            schedule: Schedule.spaced(Duration.millis(agents.pollMs / 20)),
-          }),
-          Effect.timeoutOption(Duration.millis(agents.pollMs * 3)),
-        );
+        yield* Effect.gen(function* () {
+          const next = yield* agents.wakes(on);
+          while (!(yield* agents.turnSettled(on))) {
+            yield* next;
+          }
+        }).pipe(Effect.scoped, Effect.timeoutOption(Duration.millis(agents.pollMs * 3)));
         return yield* held;
       });
     const turnOf = (on: Launched, stop: { readonly at: number }) =>
@@ -890,14 +904,15 @@ export const agentWork: <
       });
     const untilTurnAfter = (on: Launched, stopped: number | null) =>
       Effect.gen(function* () {
+        const next = yield* agents.wakes(on);
         for (;;) {
           const now = yield* agents.turn(on);
           if (now !== null && now.working && (stopped === null || now.turn > stopped)) {
             return;
           }
-          yield* Effect.sleep(Duration.millis(agents.pollMs));
+          yield* next;
         }
-      });
+      }).pipe(Effect.scoped);
     const stoppedAgain = (on: Launched, why: string) =>
       `${on.agent} stopped before writing ${output}, and again after it was told to carry on: ${harnessSaid(on, why)}`;
     const parksOnStop = (on: Launched, watch: StopWatch) =>
@@ -981,10 +996,13 @@ export const agentWork: <
     // WARNING: a stale working status must not hide a dead server for the whole idle budget.
     const recovering = (on: Launched, from: AgentAsk, unless?: string | null) =>
       Effect.raceFirst(
-        reviving(from, unless, true).pipe(
-          Effect.repeat(Schedule.spaced(Duration.millis(agents.pollMs))),
-          Effect.andThen(Effect.never),
-        ),
+        Effect.gen(function* () {
+          const next = yield* agents.wakes(on);
+          for (;;) {
+            yield* reviving(from, unless, true);
+            yield* next;
+          }
+        }).pipe(Effect.scoped),
         agents.unhealthy(on).pipe(
           Effect.flatMap((why) => host.parked(runId, why, "output-absent")),
           Effect.andThen(Effect.never),
@@ -996,7 +1014,7 @@ export const agentWork: <
           if (canRevive) {
             yield* reviving(from);
           }
-          const text = yield* watching(agents.collect(on, null, questions));
+          const text = yield* watching(on, agents.collect(on, null, questions));
           if (text !== null) {
             return text;
           }
@@ -1014,7 +1032,7 @@ export const agentWork: <
       const output = agents.collectedDuring(
         on,
         Effect.raceFirst(
-          watching(agents.collect(on, null, questions)).pipe(
+          watching(on, agents.collect(on, null, questions)).pipe(
             Effect.filterOrElse(
               (text) => text !== null,
               () =>
@@ -1064,7 +1082,7 @@ export const agentWork: <
           ),
           host,
           work.runId,
-          agents.pollMs,
+          agents.untilStopped(work.runId),
         ),
       );
     };
@@ -1089,7 +1107,7 @@ export const agentWork: <
                     parkedWhenStuck(agents.remind(on, n), host, work.runId),
                     host,
                     work.runId,
-                    agents.pollMs,
+                    agents.untilStopped(work.runId),
                   ),
                 });
           if (asked === null) {
@@ -1111,7 +1129,7 @@ export const agentWork: <
                 ),
                 host,
                 work.runId,
-                agents.pollMs,
+                agents.untilStopped(work.runId),
               ),
             });
           }
@@ -1336,12 +1354,13 @@ export const agentWork: <
         execute: agents.choose(layers, work, spent),
       });
       if (nothingHasRoom(next)) {
-        const room = Effect.gen(function* () {
-          while (nothingHasRoom(yield* agents.choose(layers, work, spent))) {
-            yield* Effect.sleep(READING_EVERY_MS);
-          }
-          return out;
-        }).pipe(Effect.mapError((cause) => asUncertain(work.operation, cause)));
+        const room = untilUsageRoom(
+          Effect.map(agents.choose(layers, work, spent), (chosen) => !nothingHasRoom(chosen)),
+          READING_EVERY_MS,
+        ).pipe(
+          Effect.as(out),
+          Effect.mapError((cause) => asUncertain(work.operation, cause)),
+        );
         collected = yield* Activity.make({
           name: `${work.operation}.fallback-${n}.collect`,
           success: Collected,
@@ -1452,7 +1471,7 @@ export const agentWork: <
     }
     // WARNING: an agent named after its operation has no later work once its part is accepted.
     const closeIfDone = (on: Launched) =>
-      given.agent === undefined
+      given.agent === undefined || given.closesWhenAccepted === true
         ? Activity.make({ name: `${work.operation}.accepted`, execute: agents.accepted(on) })
         : Effect.void;
     const first = isString(collected) ? collected : null;
@@ -1477,6 +1496,7 @@ export const agentWork: <
         yield* awaitOutput(runId, current.agent, current.output, problemIn);
         for (;;) {
           const text = yield* watching(
+            current,
             agents.collect(current, unusable, questions, undefined, usable),
           );
           if (text !== null || (yield* agents.stopped(current, since)) === null) {
@@ -1510,7 +1530,7 @@ export const agentWork: <
             ),
             host,
             work.runId,
-            agents.pollMs,
+            agents.untilStopped(work.runId),
           ),
         });
         const again = !asked
@@ -1537,7 +1557,7 @@ export const agentWork: <
                 ),
                 host,
                 work.runId,
-                agents.pollMs,
+                agents.untilStopped(work.runId),
               ),
             });
         if (again === null) {
@@ -1754,12 +1774,12 @@ const stoppable: <A, E>(
   collecting: Effect.Effect<A, E, WorkflowEngine.WorkflowInstance>,
   host: HostApi,
   runId: string,
-  pollMs: number,
+  untilStopped: Effect.Effect<void>,
 ) => Effect.Effect<A, E, WorkflowEngine.WorkflowEngine | WorkflowEngine.WorkflowInstance> = <A, E>(
   collecting: Effect.Effect<A, E, WorkflowEngine.WorkflowInstance>,
   host: HostApi,
   runId: string,
-  pollMs: number,
+  untilStopped: Effect.Effect<void>,
 ) =>
   Effect.gen(function* () {
     const wait = yield* WorkflowEngine.WorkflowInstance;
@@ -1768,7 +1788,7 @@ const stoppable: <A, E>(
         Effect.exit,
         Effect.map((exit) => ({ collected: true as const, exit })),
       ),
-      untilStopped(host, runId, pollMs).pipe(Effect.as({ collected: false as const })),
+      untilStopped.pipe(Effect.as({ collected: false as const })),
     );
     // WARNING: a stop closes the agent, which can fail this before the stop is seen; the work waits for the resume either way.
     if (!raced.collected || (yield* host.stopRequested(runId))) {
@@ -1776,15 +1796,6 @@ const stoppable: <A, E>(
     }
     return yield* raced.exit;
   });
-
-const untilStopped = (host: HostApi, runId: string, pollMs: number) =>
-  host
-    .stopRequested(runId)
-    .pipe(
-      Effect.repeat({ until: Boolean, schedule: Schedule.spaced(Duration.millis(pollMs)) }),
-      Effect.asVoid,
-      Effect.orDie,
-    );
 
 type Read<T> =
   | { readonly ok: true; readonly value: T }
@@ -2181,19 +2192,16 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
   ) =>
     Effect.gen(function* () {
       const budgetMs = host.readyMs ?? READY_TIMEOUT_MS;
-      const deadline = (yield* Clock.currentTimeMillis) + budgetMs;
-      const id = yield* read.pipe(
-        Effect.filterOrFail(
-          (found): found is string => found !== null && found !== "",
-          () => new Cause.NoSuchElementError(),
-        ),
-        Effect.retry({
-          schedule: Schedule.spaced(host.pollMs ?? DEFAULT_POLL_MS).pipe(
-            Schedule.while(({ now }) => now < deadline),
-          ),
-        }),
-        Effect.orElseSucceed(() => null),
-      );
+      const id = yield* Effect.gen(function* () {
+        const next = yield* wakesOf(launched);
+        for (;;) {
+          const found = yield* read;
+          if (found !== null && found !== "") {
+            return found;
+          }
+          yield* next;
+        }
+      }).pipe(Effect.scoped, Effect.timeoutOption(budgetMs), Effect.map(Option.getOrNull));
       if (id === null) {
         yield* log(
           launched.runId,
@@ -2250,11 +2258,10 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
 
   const registeredOnCore = (runId: string, agent: string, terminalId: string | undefined) =>
     Effect.map(
-      everyRegistered,
+      registeredForRuns([runId]),
       Arr.some(
         (one) =>
           one.agent === agent &&
-          one.runId === runId &&
           one.incarnation?.backend === "core" &&
           one.incarnation.terminalId === terminalId,
       ),
@@ -2287,6 +2294,29 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         : { entry: null, reason: `${agent} was never started on core`, gone: true };
     });
 
+  const runMoves = (runId: string) =>
+    Stream.unwrap(under(RunRecords.use((records) => Effect.succeed(records.runTold(runId)))));
+
+  const nextWake = (moved: Stream.Stream<void, never, PlatformServices>) =>
+    Effect.gen(function* () {
+      const woken = yield* Queue.sliding<void>(1);
+      yield* under(Stream.runForEach(moved, () => Queue.offer(woken, undefined))).pipe(
+        Effect.forkScoped,
+      );
+      return woken;
+    }).pipe(Effect.map((woken) => Queue.take(woken)));
+
+  const stateMoves = (about: Pick<Launched, "runId" | "agent">) =>
+    Stream.merge(host.herdr.agentTold(about.agent), runMoves(about.runId));
+
+  const wakesOf = (about: Pick<Launched, "runId" | "agent">) =>
+    nextWake(
+      Stream.merge(
+        stateMoves(about),
+        harnessReads(Duration.millis(host.pollMs ?? DEFAULT_POLL_MS)),
+      ),
+    );
+
   const fenceOf = (about: Pick<Launched, "runId" | "agent">) =>
     Effect.gen(function* () {
       const check = yield* under(verifyingOf(about.runId));
@@ -2310,6 +2340,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
   const untilUnfenced = (about: Launched, what: string) =>
     Effect.gen(function* () {
       let said = false;
+      const next = yield* nextWake(runMoves(about.runId));
       for (;;) {
         const check = yield* fenceOf(about);
         if (check === null) {
@@ -2322,9 +2353,9 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             `${about.agent}: its ${what} is ${Str.uncapitalize(heldBehind(check))}`,
           );
         }
-        yield* Effect.sleep(host.pollMs ?? DEFAULT_POLL_MS);
+        yield* next;
       }
-    });
+    }).pipe(Effect.scoped);
 
   // WARNING: a delivery the ledger holds under the same claim is refused, not resent; that makes a launch reconcilable and a retried steer one message.
   const deliver = Effect.fn("Agents.deliver")(function* (
@@ -2491,6 +2522,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     Effect.gen(function* () {
       const stopped = stoppedRun(launched.runId);
       let since: number | null = null;
+      const next = yield* nextWake(stateMoves(launched));
       for (;;) {
         const status = yield* host.herdr
           .agentStatus(launched.agent)
@@ -2508,14 +2540,14 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             `${launched.agent}: still working; ${launched.operation} waits for its turn to end`,
           );
         }
-        yield* Effect.sleep(host.pollMs ?? DEFAULT_POLL_MS);
+        yield* next;
       }
       if (since !== null) {
         const waited = Math.round(((yield* Clock.currentTimeMillis) - since) / 1000);
         yield* log(launched.runId, `${launched.agent}: its turn ended after ${waited}s`);
       }
       return true;
-    });
+    }).pipe(Effect.scoped);
 
   // WARNING: only the request takes the Dispatcher's transaction, so a steer is never refused behind a poll.
   const boundary = (launched: Launched, note: (why: string | null) => Effect.Effect<void>) =>
@@ -2537,6 +2569,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               checkout: cwd,
               memory: false,
               stopped: stoppedRun(launched.runId),
+              untilStopped: under(untilControlSet(launched.runId, STOP)),
             }),
           ),
       };
@@ -2565,11 +2598,12 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         return due;
       }
       yield* note(due.reason);
+      const next = yield* wakesOf(launched);
       for (;;) {
         if (yield* stoppedRun(launched.runId)) {
           return null;
         }
-        yield* Effect.sleep(compaction.pollMs);
+        yield* next;
         const now = yield* pollCompaction(compaction, launched.agent).pipe(
           Effect.orElseSucceed(() => null),
         );
@@ -2579,6 +2613,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         }
       }
     }).pipe(
+      Effect.scoped,
       Effect.catch((failed) =>
         Effect.fail(failed).pipe(
           Effect.ignore({ log: "Unhandled" }),
@@ -3102,6 +3137,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               what: `${agent}'s launch`,
               checkout: ask.cwd,
               stopped: stoppedRun(ask.runId),
+              untilStopped: under(untilControlSet(ask.runId, STOP)),
             });
         if (memory === "waited") {
           return yield* launch(ask, fresh, note);
@@ -3581,6 +3617,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     });
 
   const tendQuestions = (
+    live: ReadonlyArray<string>,
     questionsFor: (runId: string) => Questions,
     askedOf: (
       runs: ReadonlyArray<string>,
@@ -3590,11 +3627,8 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     under(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const pendingRuns = yield* fs
-          .readDirectory(launchDir(host.dir, ""))
-          .pipe(Effect.orElseSucceed(() => []));
         const { boundary } = yield* Foreground;
-        for (const run of pendingRuns) {
+        for (const run of live) {
           yield* boundary;
           for (const queued of yield* readQueue(dirFor(run)).pipe(
             Effect.catch((cause) =>
@@ -3607,9 +3641,17 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             yield* submitted(queued, yield* steer({ ...queued, mode: "now" }));
           }
         }
-        const named = yield* fs
-          .readDirectory(yield* controlDir(host.env.stateDir, ""))
-          .pipe(Effect.orElseSucceed(() => []));
+        const liveAgents = new Set(
+          Arr.flatMap([...(yield* launchesOfRuns(live)).values()], (launches) =>
+            Arr.map(launches, (one) => one.agent),
+          ),
+        );
+        const named = Arr.filter(
+          yield* fs
+            .readDirectory(yield* controlDir(host.env.stateDir, ""))
+            .pipe(Effect.orElseSucceed(() => [])),
+          (agent) => liveAgents.has(agent),
+        );
         yield* Effect.forEach(named, (agent) =>
           takeHarnessQuestions(host.env.stateDir, ports, agent).pipe(
             withQuestionPass(agent),
@@ -3702,16 +3744,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             return null;
           }
           return `${launched.agent}: ${managed.harness} server health at ${managed.endpoint} remained unavailable or unproved for ${Math.round(budgetMs / 1000)}s. Collie keeps collecting usable Output; replacement requires proven death and a Quiet predecessor.`;
-        }).pipe(
-          Effect.repeat({
-            until: (why) => why !== null,
-            schedule: Schedule.spaced(host.pollMs ?? DEFAULT_POLL_MS),
-          }),
-          Effect.filterOrElse(
-            (why): why is string => why !== null,
-            () => Effect.never,
-          ),
-        );
+        }).pipe((failure) => untilServerFails(failure, host.pollMs ?? DEFAULT_POLL_MS));
       }),
     );
 
@@ -3734,7 +3767,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           );
           const text = yield* Effect.raceFirst(
             waitForOutput(launched.output, unless ?? null, {
-              pollMs: host.pollMs ?? DEFAULT_POLL_MS,
+              wakes: wakesOf(launched),
               budgetMs: budgetMs ?? host.collectMs ?? DEFAULT_COLLECT_MS,
               counts: Effect.gen(function* () {
                 if (asking !== null && (yield* asking(null))) {
@@ -3822,6 +3855,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         );
         const settled = Effect.map(statusNow, (status) => status !== null && isSettled(status));
         let working = turnBegun.delete(launched.agent);
+        const next = yield* wakesOf(launched);
         for (;;) {
           const status = yield* statusNow;
           working ||= status === "working";
@@ -3839,9 +3873,9 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           ) {
             return;
           }
-          yield* Effect.sleep(Duration.millis(host.pollMs ?? DEFAULT_POLL_MS));
+          yield* next;
         }
-      }),
+      }).pipe(Effect.scoped),
     );
 
   const settledNow = (launched: Launched, held: { terminal: string; delivery: string }) =>
@@ -4154,17 +4188,17 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         if (adapter.id === "opencode") {
           // WARNING: the reporter's idleness is the signal, never a timer: text typed before the TUI is up is lost.
           const budgetMs = host.readyMs ?? READY_TIMEOUT_MS;
-          const deadline = (yield* Clock.currentTimeMillis) + budgetMs;
-          const idle = yield* Effect.suspend(() => host.herdr.agentStatus(agent)).pipe(
+          const settledNow = Effect.suspend(() => host.herdr.agentStatus(agent)).pipe(
             Effect.map(isSettled),
             Effect.orElseSucceed(() => false),
-            Effect.repeat({
-              until: (settled) => settled,
-              schedule: Schedule.spaced(host.pollMs ?? DEFAULT_POLL_MS).pipe(
-                Schedule.while(({ now }) => now < deadline),
-              ),
-            }),
           );
+          const idle = yield* Effect.gen(function* () {
+            const next = yield* nextWake(stateMoves({ runId, agent }));
+            while (!(yield* settledNow)) {
+              yield* next;
+            }
+            return true;
+          }).pipe(Effect.scoped, Effect.timeoutOption(budgetMs), Effect.map(Option.isSome));
           if (!idle) {
             return yield* log(
               runId,
@@ -4372,7 +4406,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           return false;
         }
         const completed = waitForOutput(ask.output, unless ?? null, {
-          pollMs: host.pollMs ?? DEFAULT_POLL_MS,
+          wakes: wakesOf({ runId: ask.runId, agent }),
           budgetMs: 0,
           counts: Effect.succeed(false),
           usable: usable ?? (() => true),
@@ -4385,8 +4419,8 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           return false;
         }
         const rows = Arr.filter(
-          yield* everyRegistered,
-          (one) => one.agent === agent && one.runId === ask.runId,
+          yield* registeredForRuns([ask.runId]),
+          (one) => one.agent === agent,
         );
         if (
           Arr.isReadonlyArrayNonEmpty(rows) &&
@@ -4515,6 +4549,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
         const on = pinned(choiceOfLaunch(launched));
         let readAt = Number.NEGATIVE_INFINITY;
         let resetsAt: string | null = null;
+        const next = yield* wakesOf(launched);
         for (;;) {
           const reported = yield* ranOutSince(dir, launched.at ?? 0);
           const now = yield* Clock.currentTimeMillis;
@@ -4574,9 +4609,9 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
             yield* usageWaiting(launched, result);
             return result;
           }
-          yield* Effect.sleep(Duration.millis(host.pollMs ?? DEFAULT_POLL_MS));
+          yield* next;
         }
-      }).pipe(Effect.orDie),
+      }).pipe(Effect.scoped, Effect.orDie),
     );
 
   const endsOf: (runId: string) => EndDeps = (runId) => ({
@@ -5029,6 +5064,8 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       ),
     pollMs: host.pollMs ?? DEFAULT_POLL_MS,
     collectMs: host.collectMs ?? DEFAULT_COLLECT_MS,
+    untilStopped: (runId) => under(untilControlSet(runId, STOP)),
+    wakes: wakesOf,
     unhealthy,
     choose: (layers, { runId, operation }, spent = []) =>
       under(
@@ -5574,7 +5611,7 @@ const waitForOutput = <R>(
   path: string,
   unless: string | null,
   every: {
-    readonly pollMs: number;
+    readonly wakes: Effect.Effect<Effect.Effect<void>, never, Scope.Scope>;
     readonly budgetMs: number;
     readonly counts: Effect.Effect<boolean, never, R>;
     readonly usable: (text: string) => boolean;
@@ -5586,6 +5623,7 @@ const waitForOutput = <R>(
     const read = fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
     const fresh = (text: string) => Str.trim(text) !== "" && text !== unless;
     let spent = 0;
+    const next = yield* every.wakes;
     for (;;) {
       const text = yield* read;
       if (fresh(text)) {
@@ -5603,12 +5641,14 @@ const waitForOutput = <R>(
         return null;
       }
       const before = yield* Clock.currentTimeMillis;
-      yield* Effect.sleep(Duration.millis(every.pollMs));
+      yield* (yield* every.counts)
+        ? Effect.timeoutOption(next, Duration.millis(every.budgetMs - spent))
+        : next;
       if (yield* every.counts) {
         spent += (yield* Clock.currentTimeMillis) - before;
       }
     }
-  }).pipe(Effect.orDie);
+  }).pipe(Effect.scoped, Effect.orDie);
 
 const isJsonArray = Schema.is(Schema.Array(Schema.Json));
 

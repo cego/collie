@@ -66,6 +66,7 @@ import { setUp, setupInventory, setupOffer, thisComputer } from "./standing-setu
 import { openFlockChat, refusal, untilStarted } from "./chat";
 import type { FlockConversation } from "./chat";
 import { openDrafts } from "./drafts";
+import { taskFocus, taskWorkdir } from "./task-chat";
 import { scopeKey } from "../shared/chat-view";
 import type { ChatScope } from "../shared/chat-view";
 import { claudeCode, claudeModels } from "./claude";
@@ -115,11 +116,15 @@ import {
   cataloguesOn,
   machineOwnOn,
   schedulesOn,
+  guidanceOn,
   cleanupOn,
   sweepOn,
   changeScheduleOn,
   moveScheduleOn,
   runFileOn,
+  changeDiffOn,
+  changeThreadsOn,
+  changeThreadWriteOn,
   artefactsOn,
   artefactReadOn,
   runOwnerOn,
@@ -131,6 +136,8 @@ import {
   workflowsIn,
   taskContextOn,
   taskRunsOn,
+  taskChangesOn,
+  finishedTasksOn,
   endChildren,
   flockStream,
   forgetMachine,
@@ -835,6 +842,9 @@ const main = Effect.gen(function* () {
         },
       );
     });
+  const chatServices = yield* Effect.context<
+    FileSystem.FileSystem | Path.Path | SecureRandom.SecureRandom
+  >();
   const chatOptions: Parameters<typeof openFlockChat>[0] = {
     drivers: (context) =>
       loopbackTools(context).pipe(
@@ -846,6 +856,12 @@ const main = Effect.gen(function* () {
       ),
     dir: own,
     conversation: `flock@${local}`,
+    consult: (scope, question) =>
+      withChat(
+        (opened) => opened.asked(question),
+        { refused: "its chat could not start" },
+        scope,
+      ).pipe(Effect.provide(chatServices)),
     proactive: () => flockValue("flock_chat.proactive") !== false,
     machineRule: () => {
       const rule = flockValue("machine_rule");
@@ -959,7 +975,7 @@ const main = Effect.gen(function* () {
   const projectChats = new Map<string, typeof chat>();
   const projectChanged = yield* PubSub.unbounded<string>();
   const chatsOpening = yield* Semaphore.make(1);
-  // WARNING: a Project's chat opens on its first use and lives as long as Desktop, like the Flock's.
+  // WARNING: a Project's or Task's chat opens on its first use and lives as long as Desktop, like the Flock's.
   const chatIn = (asked: ChatScope | undefined) =>
     asked === undefined
       ? Effect.succeed(chat)
@@ -973,6 +989,18 @@ const main = Effect.gen(function* () {
             return openFlockChat({
               ...chatOptions,
               scope: asked,
+              ...(asked.kind === "task" && {
+                focus: taskFocus((task) =>
+                  doorTo(doors, asked.installation).pipe(
+                    Effect.flatMap((door) => taskContextOn(door, task)),
+                  ),
+                ),
+                workdir: taskWorkdir((task) =>
+                  doorTo(doors, asked.installation).pipe(
+                    Effect.flatMap((door) => taskRunsOn(door, task, undefined)),
+                  ),
+                ),
+              }),
               projectName: () =>
                 Option.getOrUndefined(
                   Arr.findFirst(
@@ -1419,6 +1447,12 @@ const main = Effect.gen(function* () {
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskContextOn(door, task, before))),
     taskRuns: ({ installation, task, before }) =>
       doorTo(doors, installation).pipe(Effect.flatMap((door) => taskRunsOn(door, task, before))),
+    taskChanges: ({ installation, task }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => taskChangesOn(door, task))),
+    finishedTasks: ({ installation, project, before }) =>
+      doorTo(doors, installation).pipe(
+        Effect.flatMap((door) => finishedTasksOn(door, project, before)),
+      ),
     updates: () => Stream.map(updates.news, (news) => ({ version: manifest.version, news })),
     checkForUpdates: () => updates.check,
     restart: () =>
@@ -1435,6 +1469,12 @@ const main = Effect.gen(function* () {
       Effect.forEach(
         doors.entries(),
         ([installation, door]) => schedulesOn({ ...door.machine, installation }, door.desktop),
+        { concurrency: "unbounded" },
+      ),
+    guidance: () =>
+      Effect.forEach(
+        doors.entries(),
+        ([installation, door]) => guidanceOn({ ...door.machine, installation }, door.desktop),
         { concurrency: "unbounded" },
       ),
     catalogues: () =>
@@ -1585,6 +1625,16 @@ const main = Effect.gen(function* () {
     runFile: ({ installation, runId, ref, offset }) =>
       doorTo(doors, installation).pipe(
         Effect.flatMap((door) => runFileOn(door, runId, ref, offset)),
+      ),
+    changeDiff: ({ installation, runId, mr, head }) =>
+      doorTo(doors, installation).pipe(
+        Effect.flatMap((door) => changeDiffOn(door, runId, mr, head)),
+      ),
+    changeThreads: ({ installation, runId, mr }) =>
+      doorTo(doors, installation).pipe(Effect.flatMap((door) => changeThreadsOn(door, runId, mr))),
+    changeThreadWrite: ({ installation, runId, mr, write }) =>
+      doorTo(doors, installation).pipe(
+        Effect.flatMap((door) => changeThreadWriteOn(door, runId, mr, write)),
       ),
     artefacts: ({ installation, runId, refresh }) =>
       doorTo(doors, installation).pipe(

@@ -265,6 +265,7 @@ Run ended, `bodil remote down <name>` takes the instance down once you are done 
 | `COLLIE_CWD`              | Working directory passed to the board, chat and agent processes; also re-roots a CLI run.                                                    |
 | `COLLIE_HOST`             | Host executable for development and tests: one executable path, or a JSON array containing the executable and arguments.                     |
 | `COLLIE_PROC`             | Where the host reads `meminfo` and `pressure/memory` instead of `/proc`, for tests.                                                          |
+| `COLLIE_DF`               | A file the host reads as `df -Pk`'s answer instead of running `df`, for tests.                                                               |
 | `COLLIE_MEMORY_EVERY`     | How often a start held for memory reads the Machine again, for tests; 15 seconds unset.                                                      |
 | `COLLIE_CONFIRM_GRACE`    | How long an idle agent may leave a sent prompt untaken before its Run parks, for tests; 15 seconds unset.                                    |
 | `COLLIE_PEER_TICKET_LIFE` | How long a dial-back ticket a host mints stays good, for tests; 10 seconds unset.                                                            |
@@ -1180,6 +1181,14 @@ card names its Machine. An Unseen card is drawn above the collapsed Finished lis
 and an **Acknowledge** button; opening its record or pressing Acknowledge tells its Machine it
 was seen, which clears it on every Desktop and board.
 
+**Finished earlier**, at the foot of the board, lists the Tasks archived off it — a day after
+they landed — in the Flock or in the Project shown, newest first, each with its Project, its
+Machine, its workflow, how many Runs it had and when it was archived. Nothing is read until it
+is opened; then each Machine is asked for one page, and **Older** asks only the Machine whose
+next page could hold the next Task. A Machine that cannot answer says so under the list, with
+**Retry** for it alone. Pressing a Task opens its newest Run's record on the Task's Overview,
+with that Run's Flow, plan, diff, review, evidence and log; Back returns to the list as it was.
+
 ### Projects, Following and the archive
 
 The sidebar lists the **Projects** one Machine made, below the pages and above Settings,
@@ -1208,6 +1217,86 @@ out of the Project they are in. Filing a Task into another Project moves it ther
 questions, and the board it left no longer shows it. Two operators moving the same Task at once
 cannot undo each other: the move names the membership it saw, and the one that is stale is
 refused with the membership that won.
+
+### A Project's Linear project
+
+A Project can be linked to a Linear project, its planning backlog. The Machine that keeps the
+Project reads Linear with its own personal API key, from `~/.config/linear/env`
+(`LINEAR_API_KEY=…`; `LINEAR_ENV_FILE` names another file). No agent, chat or log is given
+the key. `collie project link-linear --project <id> --linear <the project's URL>`, or
+`project_link_linear` in chat, links it. The project must be in the key's own workspace, so a
+URL from another workspace is refused and nothing is linked. Linking again replaces the link
+and nothing else: the Project's Tasks keep their Runs, history and issue links.
+`collie project unlink-linear` removes it.
+
+`collie project linear --project <id>`, or `collie_linear` in the Project's chat, lists the
+linked project's open issues, 50 at a time, with the cursor for the next page. Reading takes
+nothing into Collie: the board shows only the work taken in. Each read checks that the key is
+still for the linked workspace, so a key for another workspace is refused rather than read.
+A refused key, a missing permission, Linear's rate limit and an answer with errors each say
+what to do, and an answer with errors is never used in part.
+
+`collie task intake --issue PAY-12 --project <id>`, or `linear_intake` in chat, takes an issue
+into Collie. The issue can be given as its identifier, its URL or its id. An issue taken in
+once opens the Task it already has, even when that Task has no Run yet and even when another
+Machine keeps it; the answer names the Machine and the Task. An issue never taken in is
+queued as a new Task with no Run, linked to the issue. `--distinct` asks for a separate Task
+on purpose, and the issue's first Task stays the one it opens.
+
+One Machine decides for each Linear workspace: the first one whose key linked a Project in it.
+Paired Machines ask it, so two Machines that select one issue at the same moment open one Task.
+When that Machine cannot be reached, intake answers pending and queues nothing. Ask again once
+it is back.
+
+`collie task publish --task <id> --team PAY`, or `linear_publish` in chat, publishes a Task
+as a new issue in that team and links the Task to it. `--title` and `--description` give the
+public words, and the Task's label and instruction are the default. A Task in a linked Project
+also goes into that Linear project. A Task is published once. Before Linear is asked, Collie
+writes down the issue id it chose and reserves it for the Task at the Machine that decides for
+the workspace. So a reply that is lost, or a restart, never makes a second issue: asking again
+reads the issue back by that id and links it. While that is unsettled the answer is pending,
+and another Machine that selects the new issue opens the original Task. Asking with another
+team, or with a key for another workspace or user, is refused, and nothing is sent.
+
+`collie task progress --task <id> --event <id> --text "…"`, or `linear_progress` in chat, puts
+one update on a linked Task's issue as a comment. Three kinds of event can go out:
+
+- a decision or resolution posted on the Task;
+- a challenge that is still open, which goes out as a blocker;
+- a Run of the Task whose merge is recorded, which goes out as a delivery.
+
+Comments, answers, plan drafts and every other post stay on the Task. `--text` gives the public
+words, and words that name Collie or its process are refused. Each event goes out once. Asking
+again, with any request id, answers with the comment already on the issue. Asking with other
+words is refused. Before Linear is asked, Collie writes down the comment id it chose. A missing
+key, a refusal or a rate limit says what to fix, and the event can be asked for again. When the
+reply to a create is lost, the answer is pending. Asking again reads the comment back by its id,
+so a pending update never becomes two comments.
+
+With a key, **Connections** reads Linear as that key's user and workspace. Without one, it
+reads the Linear MCP server that agents use, as before.
+
+### Proposals and Guidance
+
+A Project's **Manager**, or any agent, can propose an instruction for a Project: guidance,
+with the rationale for it and the Task it came out of. Nothing becomes guidance until you
+accept it. **Proposals** in the sidebar lists each one: **Accept** keeps its wording,
+**Edit and accept** opens the wording for you to change and accepts yours instead, and
+**Reject** says no. Each answer names the proposal's exact contents, so a proposal that
+changed since you read it is refused, and a proposal already answered cannot be answered
+again, so a second accept never replaces the wording you chose. **Guidance** lists what you
+accepted, in the words you accepted, with what was proposed when you changed it, the
+rationale, who proposed it, the Task, and who approved it when.
+
+Both pages show the open Project's own, or, from the whole Flock, every Project's grouped by
+Project, archived ones too: a proposal from a Project you archived still waits here for your
+answer. The same records are `collie project guidance` on a terminal and `collie_guidance` in
+chat; `collie confirm <id> --hash <hash> --text "<your wording>"` accepts one in your words,
+and `collie decline` rejects it.
+
+A Task's **Overview** has **Project guidance**, which opens the Guidance of the Project the Task
+is in when you press it, so a Task you moved to another Project opens its new Project's. A
+Project chat's header has the same shortcut for its own Project.
 
 **Following** narrows the board in the scope you are in — the whole Flock or one Project —
 to the Tasks you follow. Following is your interest, not a decision: a followed Task stays
@@ -1509,6 +1598,13 @@ agent the tab showed again, so a recovered agent's new terminal is found, and ne
 to another agent at work: only picking one does. An agent whose pane ended stays in the
 switcher, marked ended, and the tab names it: "The pane of <agent> disconnected". Until it connects,
 input waits and resizes do not reach the previous terminal.
+
+While the record's Machine is out of reach, the record says so with that Machine and the
+time it was last current ("Not current: vm-mk is out of reach; showing what it last said,
+as of 14:05"), and the pane's bar says **Out of reach · last drawn, as of 14:05**. When
+the Machine comes back, a pane its loss ended reattaches to the same agent by itself; a
+frame the lost pane sends late is dropped. Records and evidence on other Machines stay
+usable throughout.
 
 **No pane** means the host found no live core terminal for that agent. Pick another
 live agent, or resume the Run if it needs to start again. Collie opens no old Herdr
@@ -2083,8 +2179,15 @@ Workflow, Run, Machine and agent it comes from, answered in place as the questio
 answers it; the agents it can reach, each opening its own pane on **Terminal**; its Runs,
 newest first, each with its Workflow, state and Machine, older ones a press away; its
 **Evidence**, every artefact its Runs hold, each named with its kind, revision, Run and
-Machine and opening on that Run's **Artefacts** with it chosen; and its Activity, each entry
-linking the Run it came from. When a Run's evidence or the Task's Runs cannot be read, its
+Machine and opening on that Run's **Artefacts** with it chosen; its **Changes**, each merge
+request once by its repository and number, with every Run that opened or targeted it, each
+opening on that Run's **MR**, and a bare number whose repository is not recorded left on its
+own Run; its **Reviews**, every reviewer's report and the synthesis apart, each with its
+verdict, findings, the revision it recorded (never the merge request's current head) and its
+merge request, opening that Run's **Review**. Under a report, each finding its reviewer placed
+on a file and line of a merge request at a recorded head opens straight in that Run's Diff
+there, as its **Review** tab does, and **Back** returns to it on the Overview; and its Activity, each entry linking the Run it
+came from. When a Run's evidence, the Task's Runs or its changes cannot be read, its
 **Retry** reads that source again and nothing else. **Back** returns to the record before,
 with the tab, the artefact and the control you left it from. An answer goes to the Run and
 decision it was given on, and one another actor gave first stays on its question saying
@@ -2117,7 +2220,12 @@ that file at the top of the tab and scrolls it into view. **Review** renders the
 `file:line` in a finding or anywhere in rendered markdown opens
 **Diff** at that line, or a read-only view of the file from the Run's checkout where no
 hunk shows it, scrolled into view; a finding with a file and no line scrolls that file's diff
-to the top and holds it highlighted in the tree, as a click on its row does. **Diff** is the Run's branch against its merge base — live while the Run
+to the top and holds it highlighted in the tree, as a click on its row does. A finding its
+reviewer placed on a merge request's revision instead opens that merge request's diff at the
+head the reviewer read, with its lines selected on the side they were recorded on (old for
+a deleted line), even after later pushes; Back returns to the finding. When that revision's
+patch is refused, or the file is not in it, the tab says where the finding was recorded
+(revision, file, side and lines) and shows its quote, and never shows the line as it is now. **Diff** is the Run's branch against its merge base — live while the Run
 works, final after — as a file tree beside each file's diff, unified or side by side. **Wrap long lines** wraps
 each open diff's long lines instead of scrolling them sideways, and **Expand all** and
 **Collapse all** open or close every file in the diff, big and binary ones included; a file
@@ -2187,7 +2295,20 @@ side, or press the gutter's button beside a line, and the comment opens under th
 once added it stays drawn there, where you can edit or remove it too. Each
 comment is a draft that Desktop keeps for that Run while it runs, through tab switches and
 closing the record, and sends to no host until you send it. The Diff tab's viewed ticks are
-kept the same way, until Desktop quits, and no host is told of them. While a Run has drafts, the
+kept the same way, until Desktop quits, and no host is told of them.
+
+The merge request tab's **Diff** shows that merge request's own diff at the head its panel
+shows, read from GitLab or GitHub when you press it and never by the board. GitLab's is the
+merge request's version at that head, with its base; GitHub's compares the pull request's
+pinned commits, and is refused when it is not the pull request's own diff. Each read first
+checks the Machine's `glab` or `gh` login again, so after a new login the diff is read as
+that login, and one without access to the project is refused rather than shown what an
+earlier login read. A rename, a new
+file or a binary is drawn as git writes it, and a file or a version the forge leaves out (too
+large, collapsed, or past its file limit) says so. The Diff tab then switches between
+**Branch patch**, the Run's own diff, and the merge request at its head. Each keeps its own
+viewed ticks and drafts, and a draft on a merge request is drawn only on the head it was
+written on. While a Run has drafts, the
 Plan and Diff tabs show them in one list, where you can edit or remove each, choose who
 gets them — **The planner** for plan comments, otherwise **The agent at work** (the agent whose step is active, else the
 builder), a role the Run has a live agent in, or one of its live agents, labelled as the
@@ -2200,7 +2321,7 @@ seen to take it, or whether the message is queued durably until the agent is idl
 Queued acceptance clears the sent drafts: the host keeps their exact words and submits
 them when supported, including while a planner waits at its menu. Every draft goes as one message, word
 for word, each item naming the plan file, or `path:line` with `(as it was)` for removed
-lines, quoting what you selected and giving your words;
+lines and, on a merge request's diff, that merge request and head, quoting what you selected and giving your words;
 one the agent would see as more than 3 lines or 700 characters arrives as a file in the Run,
 under a line saying it is from the human in Desktop. Only the drafts that were sent are
 cleared; if the host refuses, its words are shown and every draft is kept, as is one you
@@ -2245,10 +2366,31 @@ do. Every action is recorded on its Machine as `chat`, under the conversation
 tools except `collie_definitions` and `collie_installation`, and holds one Run at a time,
 because those read a Machine's own files, which no host operation hands over. What a Run
 is waiting on, who answered what, its merge request, plan and the messages sent to its
-agents (`collie_run`, `collie_receipts`), and where work can start (`collie_workspaces`),
+agents (`collie_run`, `collie_receipts`), a Task's merge requests and reviews
+(`collie_task_changes`), a merge request's exact diff (`collie_change_diff`), and where work can
+start (`collie_workspaces`),
 are answered by the Machine's own host exactly as its Home's chat would answer them, headed
 with the Machine's name. A Machine whose Collie is too old to answer is named with "upgrade
 Collie on <machine>", and the others still answer.
+
+The Flock chat can ask Project Managers a question with `collie_ask_managers`, naming each
+Project as `<machine>:<project>`. The question is a turn in that Project's own chat, so the
+question and the Manager's work stay in the Manager's conversation. All the Managers are asked
+at once. A Manager that is busy answers when its turn ends. The Flock chat waits up to 10
+minutes for each one. A Manager that has not answered by then is listed as not answered yet,
+with its conversation, and keeps working: its reply appears in its Project chat. The Flock chat
+hears only the Manager's final reply, listed under its Project and conversation. The tools the Manager used,
+what it read and its earlier messages stay in its own chat. A Manager answers and changes
+nothing. The Flock chat acts on the answers with its own tools. Only the Flock chat asks;
+a Project's or a Task's chat is refused.
+
+A Project chat's Manager acts on its own only on the Tasks in its Project now. The Project
+chat names its Project with each request it sends a Machine. When the Manager acts without
+your words, as in a turn the Flock chat asked of it, the Machine checks each Task the action
+names, directly, through a filing, or through one of the Task's Runs. A Task moved to another
+Project, or never in this one, is refused with "not in this Project", and nothing is done. What
+you say in a Project chat carries your own authority, so the Manager can still act anywhere you
+ask it to.
 
 It reaches files as you could, and asks first for none of it. On this computer it has
 Claude Code's own Read, Glob, Grep, Write, Edit and Bash, naming files by absolute path: its

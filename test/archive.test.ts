@@ -448,7 +448,8 @@ test("the first start of this version archives every folded card at its last Run
         expect(archive.get("r-alone")?.archived).toBe(
           epochMs((yield* store.run("r-alone"))?.admitted ?? ""),
         );
-        expect(archive.has("task-2")).toBe(false);
+        expect(archive.get("task-2")).toEqual({ archived: null, revived: null });
+        expect(Arr.map(yield* store.live, (row) => row.run)).toEqual(["r2"]);
         for (const run of ["r1", "r2", "r-alone"]) {
           expect((yield* store.run(run))?.run).toBe(run);
         }

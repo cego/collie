@@ -1,0 +1,145 @@
+import * as Arr from "effect/Array";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { Effect, FileSystem } from "effect";
+import { connect } from "../src/host";
+import { LinearIndex } from "../src/linear-index";
+import { runEffect } from "./support/effect";
+import { stopHost } from "./support/host";
+import { recordsAt } from "./support/records";
+import { proves } from "./support/world";
+
+let stateDir: string;
+
+beforeEach(() =>
+  runEffect(
+    Effect.gen(function* () {
+      stateDir = yield* (yield* FileSystem.FileSystem).makeTempDirectory({
+        prefix: "hw-linear-index-",
+      });
+    }),
+  ),
+);
+
+afterEach(() =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* (yield* FileSystem.FileSystem).remove(stateDir, { recursive: true, force: true });
+    }),
+  ),
+);
+
+const asked = (
+  n: number,
+  over: { readonly intent?: string; readonly distinct?: boolean } = {},
+) => ({
+  workspace: "org-cego",
+  issue: "issue-1",
+  identifier: "PAY-1",
+  installation: `inst-${n % 2}`,
+  task: `task-${n}`,
+  intent: over.intent ?? `inst-${n % 2}:request-${n}`,
+  distinct: over.distinct ?? false,
+});
+
+test("twenty Machines selecting one issue at once get one owner-qualified receipt, and only one of them made it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const index = yield* LinearIndex;
+      const receipts = yield* Effect.forEach(Arr.range(1, 20), (n) => index.admit(asked(n)), {
+        concurrency: "unbounded",
+      });
+      const owners = new Set(
+        Arr.map(receipts, (one) => `${one.installation}:${one.task}:${one.seq}`),
+      );
+      expect(owners.size).toBe(1);
+      expect(Arr.filter(receipts, (one) => one.made).length).toBe(1);
+      expect(receipts[0]?.seq).toBe(1);
+    }).pipe(Effect.provide(recordsAt(stateDir))),
+  ));
+
+test("a distinct outcome is a second receipt that its own retry answers again, and a plain selection still opens the original", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const index = yield* LinearIndex;
+      const original = yield* index.admit(asked(1));
+      const distinct = yield* index.admit(asked(2, { intent: "inst-0:d-1", distinct: true }));
+      const again = yield* index.admit(asked(3, { intent: "inst-0:d-1", distinct: true }));
+      const plain = yield* index.admit(asked(4));
+      expect(original).toMatchObject({
+        installation: "inst-1",
+        task: "task-1",
+        seq: 1,
+        made: true,
+      });
+      expect(distinct).toMatchObject({
+        installation: "inst-0",
+        task: "task-2",
+        seq: 2,
+        made: true,
+      });
+      expect(again).toEqual(distinct);
+      expect(plain).toMatchObject({ installation: "inst-1", task: "task-1", seq: 1, made: false });
+      const other = yield* index.admit({ ...asked(5), issue: "issue-2", identifier: "PAY-2" });
+      expect(other).toMatchObject({ task: "task-5", seq: 1, made: true });
+    }).pipe(Effect.provide(recordsAt(stateDir))),
+  ));
+
+test("the earliest claim on a workspace decides, and a claim told again keeps its first time", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const index = yield* LinearIndex;
+      expect(yield* index.authority("org-cego")).toBeNull();
+      yield* index.claim({
+        workspace: "org-cego",
+        installation: "inst-a",
+        claimed_at: "2026-12-03T10:00:02.000Z",
+      });
+      yield* index.claim({
+        workspace: "org-cego",
+        installation: "inst-b",
+        claimed_at: "2026-12-03T10:00:01.000Z",
+      });
+      yield* index.claim({
+        workspace: "org-cego",
+        installation: "inst-b",
+        claimed_at: "2026-12-03T11:00:00.000Z",
+      });
+      yield* index.claim({
+        workspace: "org-other",
+        installation: "inst-a",
+        claimed_at: "2026-12-03T09:00:00.000Z",
+      });
+      expect(yield* index.authority("org-cego")).toEqual({
+        installation: "inst-b",
+        claimed_at: "2026-12-03T10:00:01.000Z",
+      });
+      expect((yield* index.authority("org-other"))?.installation).toBe("inst-a");
+    }).pipe(Effect.provide(recordsAt(stateDir))),
+  ));
+
+test("a host that knows an earlier claim than its own admits nothing and names the Machine that decides", () =>
+  proves(
+    "collie-linear-admit-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* LinearIndex.use((index) =>
+          index.claim({
+            workspace: "org-cego",
+            installation: "inst-elsewhere",
+            claimed_at: "2026-12-01T00:00:00.000Z",
+          }),
+        ).pipe(Effect.provide(recordsAt(world.state)));
+        const client = yield* connect(world.state).pipe(Effect.orDie);
+        const refused = yield* Effect.flip(client.linearAdmit(asked(1)));
+        const admitted = yield* client
+          .linearAdmit({ ...asked(2), workspace: "org-other" })
+          .pipe(Effect.orDie);
+        yield* stopHost(world.state);
+        expect(refused).toMatchObject({
+          _tag: "HostRefused",
+          reason: "pending: inst-elsewhere decides for this Linear workspace",
+        });
+        expect(admitted).toMatchObject({ task: "task-2", seq: 1, made: true });
+      }),
+    [],
+  ));

@@ -22,9 +22,16 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
-import { TaskContextRead, TaskRunsRead } from "./task-context-model";
+import {
+  FinishedTasksRead,
+  ReviewFinding,
+  TaskChangesRead,
+  TaskContextRead,
+  TaskRunsRead,
+} from "./task-context-model";
 
 export { PASSES, Pass } from "./verify-model";
+export { ReviewFinding } from "./task-context-model";
 import { IntentChangeSchema, ChangedIntent } from "./intent-model";
 import { UsageReading } from "./usage-model";
 import { HarnessCatalogue } from "./catalogue-model";
@@ -637,6 +644,103 @@ export const DiffFile = Schema.Struct({
 
 export type DiffFile = typeof DiffFile.Type;
 
+export const ChangeFile = Schema.Struct({
+  ...DiffFile.fields,
+  status: Schema.Literals(["added", "modified", "deleted", "renamed"]),
+  oldPath: Schema.String,
+  // WARNING: git's own text, headers and all, so a rename, a new file or a binary is drawn as git says it.
+  patch: Schema.String,
+  omitted: Schema.NullOr(Schema.String),
+});
+export type ChangeFile = typeof ChangeFile.Type;
+
+export const ChangeDiff = Schema.TaggedStruct("ChangeDiff", {
+  base: Schema.String,
+  start: Schema.String,
+  head: Schema.String,
+  files: Schema.Array(ChangeFile),
+  omitted: Schema.NullOr(Schema.String),
+});
+export type ChangeDiff = typeof ChangeDiff.Type;
+
+export const ChangeDiffRead = Schema.Union([ChangeDiff, MrUnavailable]);
+export type ChangeDiffRead = typeof ChangeDiffRead.Type;
+
+export const ThreadNote = Schema.Struct({
+  id: Schema.String,
+  author: Schema.String,
+  at: Schema.String,
+  body: Schema.String,
+  // WARNING: the operation key Collie wrote this note with; null for a note written elsewhere.
+  key: Schema.NullOr(Schema.String),
+});
+export type ThreadNote = typeof ThreadNote.Type;
+
+export const ChangeThread = Schema.Struct({
+  id: Schema.String,
+  revision: Schema.NullOr(Schema.String),
+  path: Schema.NullOr(Schema.String),
+  oldPath: Schema.NullOr(Schema.String),
+  side: Schema.NullOr(Schema.Literals(["old", "new"])),
+  line: Schema.NullOr(Schema.Int),
+  end: Schema.NullOr(Schema.Int),
+  resolvable: Schema.Boolean,
+  resolved: Schema.Boolean,
+  canReply: Schema.Boolean,
+  canResolve: Schema.Boolean,
+  notes: Schema.Array(ThreadNote),
+});
+export type ChangeThread = typeof ChangeThread.Type;
+
+export const ChangeThreads = Schema.TaggedStruct("ChangeThreads", {
+  canStart: Schema.Boolean,
+  threads: Schema.Array(ChangeThread),
+});
+export type ChangeThreads = typeof ChangeThreads.Type;
+
+export const ChangeThreadsRead = Schema.Union([ChangeThreads, MrUnavailable]);
+export type ChangeThreadsRead = typeof ChangeThreadsRead.Type;
+
+// WARNING: both numbers count as a unified diff does; side says which file holds the line, "both" for context.
+export const DiffLine = Schema.Struct({
+  old: Schema.Int,
+  new: Schema.Int,
+  side: Schema.Literals(["old", "new", "both"]),
+});
+export type DiffLine = typeof DiffLine.Type;
+
+// WARNING: the client keeps a write's key with its draft and sends it again on every retry.
+export const ThreadWrite = Schema.Union([
+  Schema.TaggedStruct("StartThread", {
+    key: Schema.String,
+    base: Schema.String,
+    start: Schema.String,
+    head: Schema.String,
+    path: Schema.String,
+    oldPath: Schema.String,
+    from: DiffLine,
+    to: DiffLine,
+    body: Schema.String,
+  }),
+  Schema.TaggedStruct("ReplyThread", {
+    key: Schema.String,
+    thread: Schema.String,
+    body: Schema.String,
+  }),
+  Schema.TaggedStruct("ResolveThread", { thread: Schema.String, resolved: Schema.Boolean }),
+]);
+export type ThreadWrite = typeof ThreadWrite.Type;
+
+export const ThreadWritten = Schema.Union([
+  Schema.TaggedStruct("Written", {
+    thread: Schema.NullOr(Schema.String),
+    reconciled: Schema.Boolean,
+  }),
+  Schema.TaggedStruct("WriteRefused", { reason: Schema.String, transient: Schema.Boolean }),
+  Schema.TaggedStruct("WriteUnknown", { reason: Schema.String }),
+]);
+export type ThreadWritten = typeof ThreadWritten.Type;
+
 export const RunDiff = Schema.Struct({
   base: Schema.String,
   live: Schema.Boolean,
@@ -658,15 +762,6 @@ export const VerificationView = Schema.Struct({
 });
 
 export type VerificationView = typeof VerificationView.Type;
-
-export const ReviewFinding = Schema.Struct({
-  severity: Schema.String,
-  title: Schema.String,
-  file: Schema.NullOr(Schema.String),
-  line: Schema.NullOr(Schema.Finite),
-  detail: Schema.NullOr(Schema.String),
-});
-export type ReviewFinding = typeof ReviewFinding.Type;
 
 export const SteeringCard = Schema.Struct({
   id: Schema.String,
@@ -967,6 +1062,7 @@ export const RunDetail = Schema.Struct({
     ),
   ),
   findings: Schema.Array(ReviewFinding),
+  reviewed: Schema.optionalKey(Schema.String),
   verifications: Schema.Array(VerificationView),
   steering: Schema.Array(SteeringCard),
   evidence: Schema.Array(EvidenceFile),
@@ -1229,6 +1325,25 @@ export const ProposalCarried = Schema.Struct({
 });
 export type ProposalCarried = typeof ProposalCarried.Type;
 
+// WARNING: one record from proposal to answer, so Proposals and Guidance never disagree about a wording.
+export const GuidanceView = Schema.Struct({
+  id: Schema.String,
+  hash: Schema.String,
+  project: Schema.String,
+  project_name: Schema.String,
+  archived: Schema.Boolean,
+  task: Schema.NullOr(Schema.String),
+  proposed: Schema.String,
+  rationale: Schema.String,
+  proposed_by: Schema.String,
+  proposed_at: Schema.String,
+  state: Schema.Literals(["pending", "accepted", "rejected"]),
+  text: Schema.NullOr(Schema.String),
+  approver: Schema.NullOr(Schema.String),
+  answered_at: Schema.NullOr(Schema.String),
+});
+export type GuidanceView = typeof GuidanceView.Type;
+
 export class ProposalRefused extends Schema.TaggedError<
   ProposalRefused,
   { readonly brand: unique symbol }
@@ -1267,6 +1382,10 @@ export const ActionResult = Schema.Struct({
   project: Schema.optionalKey(Schema.String),
   // WARNING: one entry per Task a filing was asked about, so a caller retries exactly the ones that did not land.
   filed: Schema.optionalKey(Schema.Array(FilingSchema)),
+  // WARNING: a closed commitment's words for its Task when another Machine keeps that Task, for the caller to post there.
+  outcome: Schema.optionalKey(Schema.String),
+  // WARNING: the owner-qualified Task a Linear issue opens, which may be on another Machine.
+  receipt: Schema.optionalKey(Schema.Struct({ installation: Schema.String, task: Schema.String })),
 });
 export type ActionResult = typeof ActionResult.Type;
 
@@ -1325,6 +1444,8 @@ export const Declaration = Schema.Struct({
   conversation: Schema.optionalKey(Schema.String),
   said: Schema.optionalKey(Schema.String),
   attachments: Schema.optionalKey(Schema.Array(Schema.String)),
+  // WARNING: the Project whose Manager speaks; it only narrows, so a channel naming one grants itself nothing.
+  project: Schema.optionalKey(Schema.Struct({ installation: Schema.String, id: Schema.String })),
   stamp: Schema.optionalKey(Schema.String),
 });
 export type Declaration = typeof Declaration.Type;
@@ -1397,6 +1518,10 @@ export const FLOCK_READS = [
   "collie_workspaces",
   "collie_artefacts",
   "collie_handover",
+  "collie_task_changes",
+  "collie_guidance",
+  "collie_change_diff",
+  "collie_linear",
 ] as const;
 
 export const ShellResult = Schema.Struct({
@@ -1618,8 +1743,28 @@ export const FrontDoorRpcs = RpcGroup.make(
     success: RunFile,
     error: HostRefused,
   }),
+  Rpc.make("changeDiff", {
+    payload: { runId: Schema.String, mr: Schema.String, head: Schema.NullOr(Schema.String) },
+    success: ChangeDiffRead,
+    error: HostRefused,
+  }),
+  Rpc.make("changeThreads", {
+    payload: { runId: Schema.String, mr: Schema.String },
+    success: ChangeThreadsRead,
+    error: HostRefused,
+  }),
+  Rpc.make("changeThreadWrite", {
+    payload: { runId: Schema.String, mr: Schema.String, write: ThreadWrite },
+    success: ThreadWritten,
+    error: HostRefused,
+  }),
   Rpc.make("confirm", {
-    payload: { proposal: Schema.String, hash: Schema.String, request: Schema.String },
+    payload: {
+      proposal: Schema.String,
+      hash: Schema.String,
+      request: Schema.String,
+      text: Schema.optionalKey(Schema.String),
+    },
     success: ProposalCarried,
     error: Schema.Union([HostRefused, ProposalRefused, RequestConflict]),
   }),
@@ -1629,6 +1774,8 @@ export const FrontDoorRpcs = RpcGroup.make(
       interpretation: Schema.String,
       actions: Schema.Array(Schema.Json),
       request: Schema.String,
+      // WARNING: names the Task a destructive choice is about; its actions wait for the operator's confirm.
+      escalate: Schema.optionalKey(Schema.String),
     },
     success: SteerOutcome,
   }),
@@ -1717,6 +1864,11 @@ export const FrontDoorRpcs = RpcGroup.make(
     success: Schema.Json,
     error: Schema.Union([HostRefused, RequestConflict]),
   }),
+  Rpc.make("guidance", {
+    payload: { project: Schema.optionalKey(Schema.String) },
+    success: Schema.Array(GuidanceView),
+    error: HostRefused,
+  }),
   Rpc.make("decline", {
     payload: { proposal: Schema.String, hash: Schema.String, request: Schema.String },
     success: Schema.Struct({ proposal: Schema.String }),
@@ -1787,6 +1939,20 @@ export const FrontDoorRpcs = RpcGroup.make(
       limit: Schema.optional(Schema.Int),
     },
     success: Schema.NullOr(TaskRunsRead),
+    error: HostRefused,
+  }),
+  Rpc.make("taskChanges", {
+    payload: { task: Schema.String },
+    success: Schema.NullOr(TaskChangesRead),
+    error: HostRefused,
+  }),
+  Rpc.make("finishedTasks", {
+    payload: {
+      project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+      before: Schema.optional(Schema.String),
+      limit: Schema.optional(Schema.Int),
+    },
+    success: FinishedTasksRead,
     error: HostRefused,
   }),
   Rpc.make("definitions", { success: HostDefinitions, error: HostRefused }),
@@ -1871,6 +2037,7 @@ export const FrontDoorRpcs = RpcGroup.make(
       input: Schema.Record(Schema.String, Schema.Json),
       request: Schema.String,
       attachments: Schema.optional(Attachments),
+      head: Schema.optional(Schema.String),
     },
     success: Started,
     error: Schema.Union([HostRefused, RequestConflict]),
@@ -2818,7 +2985,7 @@ export function shippingLabel(view: Pick<TaskView, "shipping" | "offer">) {
 
 export function sectionOf(view: Pick<TaskView, "state" | "landed" | "shipping" | "queued">) {
   if (view.queued === true) {
-    return "queued";
+    return view.state === "blocked" ? "needs-you" : "queued";
   }
   if (view.state === "blocked") {
     return view.shipping == null ? "needs-you" : "ready-to-ship";

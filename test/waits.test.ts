@@ -77,7 +77,7 @@ const deps = (stateDir: string, claude: CompactionPort) => ({
   pollMs: 300,
 });
 
-test("a harness's readiness is asked every poll, and past its budget the wait says why", () =>
+test("a harness's readiness is asked every poll and at its budget, then the wait says why", () =>
   runEffect(
     Effect.gen(function* () {
       const stateDir = yield* controlled(null);
@@ -94,7 +94,7 @@ test("a harness's readiness is asked every poll, and past its budget the wait sa
           1000,
         ),
       );
-      expect(asked).toEqual([0, 300, 600, 900, 1200]);
+      expect(asked).toEqual([0, 300, 600, 900, 1000]);
       expect(result).toBe("claude gave no sign it was up within 1s (no prompt)");
     }),
   ));

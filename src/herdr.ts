@@ -9,6 +9,7 @@ import {
   Duration,
   Effect,
   Option,
+  Order,
   Queue,
   Schedule,
   Stream,
@@ -18,7 +19,7 @@ import { reason } from "./naming";
 import type { HerdrMachine } from "./peers-model";
 import { viaTarget } from "./ssh-argv";
 import { applyNote, connect as connectCore, coreSocket, snapshotOf } from "./hc";
-import type { HcError, HcMachine, HcMethod, HcSnapshot, HcTerminal } from "./hc";
+import type { HcError, HcMachine, HcMethod, HcNote, HcSnapshot, HcTerminal } from "./hc";
 
 export type AgentStatus = "idle" | "working" | "blocked" | "done" | "unknown";
 
@@ -166,6 +167,21 @@ const coreAgent: (terminal: HcTerminal) => AgentInfo = (terminal) => ({
   foregroundCwd: terminal.foreground?.cwd ?? null,
 });
 
+const rosterOf = (snapshot: HcSnapshot) =>
+  Arr.map(Arr.filter([...snapshot.terminals.values()], isAgentTerminal), coreAgent);
+
+const statesOf = (agents: ReadonlyArray<AgentInfo>) =>
+  Arr.join(
+    Arr.sort(
+      Arr.map(agents, (agent) => `${agent.paneId} ${agent.name} ${agent.status}`),
+      Order.String,
+    ),
+    "\n",
+  );
+
+const resubscribeAfter = (failures: number) =>
+  failures === 0 ? 0 : Math.min(100 * 2 ** (failures - 1), 30_000);
+
 const watching = new Map<string, Deferred.Deferred<{ current: HcSnapshot }, HerdrError>>();
 
 const watched = (socket: string) =>
@@ -233,27 +249,75 @@ export class Herdr {
     return returned;
   }
 
-  private followed(counts: (type: string) => boolean) {
+  // WARNING: subscribed again at once when the stream drops, and backed off only while core cannot be reached; each subscription's snapshot, as a told of null, resyncs what moved while it was down.
+  private told() {
     const env = this.env;
-    const ticks = Stream.unwrap(
+    let failures = 0;
+    const subscribed = Stream.unwrap(
       Effect.gen(function* () {
         const hc = yield* connectCore(yield* coreSocket(env.raw));
-        yield* hc.call("events.subscribe", {});
+        let view = snapshotOf(yield* hc.call("events.subscribe", {}));
+        failures = 0;
+        const unnoted: HcNote | null = null;
+        const first = { view, note: unnoted };
         return Stream.concat(
-          Stream.succeed(undefined),
+          Stream.succeed(first),
+          // WARNING: a closed connection shuts its queue down, which reads as an interruption, not an end.
           Stream.fromQueue(hc.notes).pipe(
-            Stream.filter(
-              (note) =>
-                note.method === "missed" || (note.method === "event" && counts(note.params.type)),
-            ),
-            Stream.as(undefined),
+            Stream.catchCause(() => Stream.empty),
+            Stream.map((note) => ({ view: (view = applyNote(view, note)), note })),
           ),
         );
       }),
     );
-    const returned: Stream.Stream<void, never, PlatformServices> = ticks.pipe(
-      Stream.catch(() => Stream.empty),
-      Stream.repeat(Schedule.spaced("1 second")),
+    return subscribed.pipe(
+      Stream.catch(() => {
+        failures += 1;
+        return Stream.empty;
+      }),
+      Stream.repeat(
+        Schedule.forever.pipe(
+          Schedule.modifyDelay(() => Effect.sync(() => resubscribeAfter(failures))),
+        ),
+      ),
+    );
+  }
+
+  private followed(counts: (type: string) => boolean) {
+    const returned: Stream.Stream<void, never, PlatformServices> = this.told().pipe(
+      Stream.filter(
+        ({ note }) =>
+          note === null ||
+          note.method === "missed" ||
+          (note.method === "event" && counts(note.params.type)),
+      ),
+      Stream.as(undefined),
+    );
+    return returned;
+  }
+
+  agentRoster() {
+    const returned: Stream.Stream<
+      ReadonlyArray<AgentInfo>,
+      never,
+      PlatformServices
+    > = this.told().pipe(
+      Stream.map(({ view }) => rosterOf(view)),
+      Stream.changesWith((before, after) => statesOf(before) === statesOf(after)),
+    );
+    return returned;
+  }
+
+  agentTold(name: string) {
+    const returned: Stream.Stream<void, never, PlatformServices> = this.told().pipe(
+      Stream.filter(
+        ({ view, note }) =>
+          note === null ||
+          note.method === "missed" ||
+          (note.method === "event" &&
+            (view.terminals.get(note.params.terminal ?? "")?.name ?? name) === name),
+      ),
+      Stream.as(undefined),
     );
     return returned;
   }
@@ -262,11 +326,6 @@ export class Herdr {
     const returned: Stream.Stream<void, never, PlatformServices> = this.followed((type) =>
       ["finished", "lost", "removed"].includes(type),
     );
-    return returned;
-  }
-
-  changes() {
-    const returned: Stream.Stream<void, never, PlatformServices> = this.followed(() => true);
     return returned;
   }
 

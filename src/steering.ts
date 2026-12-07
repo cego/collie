@@ -7,7 +7,7 @@ import { Context, Data, Effect, FileSystem, Layer, Path, Schema, flow, Result } 
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { markWorked } from "./run-records";
-import { ARCHIVE, reviveCardsOf, touchCardsOf } from "./archive";
+import { reviveCardsOf, touchCardsOf } from "./archive";
 import { readJournal } from "./journal";
 import type { Journal } from "./journal";
 import { ensureLockDir, withLock } from "./lock";
@@ -181,6 +181,7 @@ export const deliveriesLayer = Layer.effect(Deliveries)(
               yield* markWorked(line.run).pipe(Effect.provideService(SqlClient.SqlClient, sql));
               yield* (SENT_STATES.has(line.state) ? reviveCardsOf : touchCardsOf)([line.run]).pipe(
                 Effect.provideService(SqlClient.SqlClient, sql),
+                Effect.provideService(Reactivity.Reactivity, reactivity),
               );
             }
           }).pipe(sql.withTransaction);
@@ -193,11 +194,7 @@ export const deliveriesLayer = Layer.effect(Deliveries)(
                 (row) => row.run,
               );
           told?.(runs);
-          yield* reactivity.invalidate(
-            isDelivery(line) && SENT_STATES.has(line.state)
-              ? [DELIVERIES, ...ARCHIVE]
-              : [DELIVERIES],
-          );
+          yield* reactivity.invalidate([DELIVERIES]);
         }).pipe(Effect.orDie),
       ledger: (incarnation) =>
         sql<{ readonly line: string }>`

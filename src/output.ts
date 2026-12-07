@@ -51,6 +51,17 @@ export const FindingSchema = Schema.Struct({
   note: Schema.optionalKey(Schema.String),
   file: Schema.optionalKey(Schema.String),
   line: Schema.optionalKey(Schema.Finite),
+  end: Schema.optionalKey(
+    Schema.Finite.annotate({ description: "the last line of the range line starts" }),
+  ),
+  side: Schema.optionalKey(
+    Schema.Literals(["old", "new"]).annotate({
+      description: "old for a line the change deletes, new for one it adds or keeps",
+    }),
+  ),
+  quote: Schema.optionalKey(
+    Schema.String.annotate({ description: "the lines cited, copied exactly from the diff" }),
+  ),
   severity: Schema.String.annotate({
     description: "blocker, major or minor; any other word is treated as blocking",
   }).pipe(said("severity")),
@@ -70,6 +81,9 @@ export interface Finding {
   note?: string;
   file?: string;
   line?: number;
+  end?: number;
+  side?: "old" | "new";
+  quote?: string;
   severity: string;
   title: string;
   detail?: string;

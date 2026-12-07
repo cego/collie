@@ -6,6 +6,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   FileSystem,
   Option,
   Path,
@@ -35,7 +36,8 @@ import {
 import type { Staged } from "../shared/attachments";
 import { isString } from "../../../src/schema";
 import { describeAttachment, scaledCopy } from "./attachments";
-import { aboutNote, DESKTOP_SAID, harnessName } from "../shared/chat-view";
+import { aboutNote, DESKTOP_SAID, FLOCK_ASKS, harnessName } from "../shared/chat-view";
+import type { Consulted } from "../shared/chat-view";
 import { scopeKey } from "../shared/chat-view";
 import type {
   About,
@@ -84,6 +86,8 @@ export interface FlockConversation {
     attachments?: ReadonlyArray<string>,
   ) => Stream.Stream<AguiEvent>;
   readonly answer: (toolCallId: string, answers: Answers) => Effect.Effect<void>;
+  // WARNING: only the reply after the turn's last tool comes back; the rest stays in this conversation.
+  readonly asked: (question: string) => Effect.Effect<Consulted>;
   readonly transcript: Effect.Effect<ReadonlyArray<ChatMessage>>;
   readonly conversations: Effect.Effect<Conversations>;
   readonly reopen: (conversation: HeldConversation | null) => Effect.Effect<string | null>;
@@ -94,6 +98,12 @@ export interface FlockConversation {
 }
 
 type Held = Pick<ChatChoices, "heldOn" | "runsOn" | "turning">;
+
+interface Heard {
+  readonly reply: string;
+  readonly failed: string | null;
+}
+const UNHEARD: Heard = { reply: "", failed: null };
 
 const UsageLine = Schema.fromJsonString(
   Schema.Struct({
@@ -116,6 +126,8 @@ interface Voice {
 const SETTLE = "3 seconds";
 
 const LOOK_AGAIN = "2 minutes";
+
+export const MANAGER_DEADLINE = Duration.minutes(10);
 
 const HISTORY = 10;
 
@@ -228,6 +240,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   readonly searchArtefacts?: FlockChat["searchArtefacts"];
   readonly artefactRunOwner?: FlockChat["artefactRunOwner"];
   readonly helle?: FlockChat["helle"];
+  readonly consult?: FlockChat["consult"];
   readonly choice: () => Effect.Effect<
     | { readonly ok: true; readonly choice: Resolved }
     | { readonly ok: false; readonly problem: string },
@@ -249,20 +262,45 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   // WARNING: absent is the Flock's own chat, kept where it always was.
   readonly scope?: ChatScope;
   readonly projectName?: () => string | undefined;
+  // WARNING: absent, or no answer, is the chat's own folder.
+  readonly workdir?: (
+    flock: FlockChat,
+  ) => Effect.Effect<
+    string | undefined,
+    never,
+    SecureRandom.SecureRandom | FileSystem.FileSystem | Path.Path
+  >;
+  // WARNING: absent is a Project's focus; a Task's chat reads its Task context through Desktop.
+  readonly focus?: (
+    flock: FlockChat,
+  ) => Effect.Effect<
+    string | undefined,
+    never,
+    SecureRandom.SecureRandom | FileSystem.FileSystem | Path.Path
+  >;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const scope = yield* Effect.scope;
   const random = yield* SecureRandom.SecureRandom;
   const paths = yield* Path.Path;
+  const fresh = opts.scope?.kind === "task";
   const home =
     opts.scope === undefined
       ? opts.dir
-      : paths.join(opts.dir, "project-chats", opts.scope.installation, opts.scope.id);
+      : paths.join(
+          opts.dir,
+          fresh ? "task-chats" : "project-chats",
+          opts.scope.installation,
+          opts.scope.id,
+        );
   yield* fs.makeDirectory(home, { recursive: true });
   const file = paths.join(home, opts.scope === undefined ? "flock-chat.json" : "chat.json");
-  const saved = yield* fs
-    .readFileString(file)
-    .pipe(Effect.flatMap(Schema.decodeUnknownEffect(SessionFile)), Effect.option);
+  // WARNING: a Task's chat is a fresh agent each time it opens, seeded from Task context, never resumed.
+  const saved = fresh
+    ? Option.none<typeof SessionFile.Type>()
+    : yield* fs
+        .readFileString(file)
+        .pipe(Effect.flatMap(Schema.decodeUnknownEffect(SessionFile)), Effect.option);
   let said: string | undefined;
   let carried: ReadonlyArray<Staged> | undefined;
   let noticed: FlockBatch | undefined;
@@ -278,6 +316,8 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     | { readonly running: Live; readonly scope: Scope.Closeable; readonly choice: Resolved }
     | undefined;
   let turning: Live | undefined;
+  let here = home;
+  let hereFor: string | undefined;
   const flock: FlockChat = {
     machines: opts.machines,
     conversation:
@@ -295,6 +335,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     searchArtefacts: opts.searchArtefacts,
     artefactRunOwner: opts.artefactRunOwner,
     helle: opts.helle,
+    consult: opts.consult,
     chatHarness: opts.chatHarness,
     chatChoices: Effect.suspend(() =>
       Effect.forEach(
@@ -328,6 +369,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
   };
   const provided = opts.drivers({
     dir: home,
+    cwd: () => here,
     flock,
     run,
     ask,
@@ -422,6 +464,14 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     }
     yield* switchHarness(choice.harness);
     yield* end;
+    // WARNING: once per session, so a resumed one is looked up where it began.
+    if (hereFor !== id) {
+      hereFor = id;
+      here =
+        (opts.workdir === undefined
+          ? undefined
+          : yield* opts.workdir(flock).pipe(Effect.provideContext(services))) ?? home;
+    }
     const scope = yield* Scope.make();
     live = { running: yield* start(driver, id, choice).pipe(Scope.provide(scope)), scope, choice };
     yield* tell;
@@ -502,7 +552,7 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     said = voice.said;
     carried = voice.files;
     noticed = voice.said === undefined ? undefined : voice.news;
-    focus = yield* projectFocus(flock);
+    focus = yield* (opts.focus ?? projectFocus)(flock).pipe(Effect.provideContext(services));
     turning = running;
     yield* tell;
     yield* running.session.offer(content);
@@ -610,6 +660,38 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
     Effect.forkScoped,
   );
 
+  const consulting = (question: string) =>
+    Effect.gen(function* () {
+      yield* Effect.acquireRelease(turns.take(1), () => turns.release(1));
+      const running = yield* warm;
+      if (isString(running)) {
+        return { refused: running };
+      }
+      const ended = running.ended();
+      if (ended !== null) {
+        return { refused: ended };
+      }
+      const heard = yield* turnOn(running, `${FLOCK_ASKS}\n${question}`, {});
+      const last = yield* Stream.runFold(
+        heard,
+        () => UNHEARD,
+        (sofar, event) =>
+          event.type === "TEXT_MESSAGE_CONTENT"
+            ? { ...sofar, reply: sofar.reply + event.delta }
+            : event.type === "TOOL_CALL_START" || event.type === "TOOL_CALL_RESULT"
+              ? { ...sofar, reply: "" }
+              : event.type === "RUN_ERROR"
+                ? { ...sofar, failed: event.message }
+                : sofar,
+      );
+      const reply = Str.trim(last.reply);
+      return last.failed !== null
+        ? { refused: last.failed }
+        : reply === ""
+          ? { refused: "it gave no answer" }
+          : { session: id, answer: reply };
+    }).pipe(Effect.scoped);
+
   const conversation: FlockConversation = {
     send: (text, about, now, attachments = []) =>
       Stream.unwrap(
@@ -657,6 +739,15 @@ export const openFlockChat = Effect.fn("FlockChat.open")(function* (opts: {
           clicked.set(toolCallId, answers);
         }
         return Effect.void;
+      }),
+    asked: (question) =>
+      Effect.gen(function* () {
+        // WARNING: forked into the chat's own scope, so a Manager past the deadline keeps its turn and its reply lands in its conversation.
+        const answering = yield* consulting(question).pipe(Effect.forkIn(scope));
+        return yield* Fiber.join(answering).pipe(
+          Effect.timeoutOption(MANAGER_DEADLINE),
+          Effect.map(Option.getOrElse(() => ({ session: id, unanswered: true as const }))),
+        );
       }),
     transcript: Effect.suspend(() => drivers[heldOn]?.transcript(id) ?? Effect.succeed([])),
     conversations: Effect.suspend(() =>

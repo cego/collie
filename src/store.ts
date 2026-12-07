@@ -694,6 +694,81 @@ const migrations = (imports: {
       yield* sql`ALTER TABLE collie_generations ADD COLUMN hints TEXT`;
     }
   }),
+  "39_agent_lookup": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_agents_name ON collie_agents (agent)`;
+    yield* sql`CREATE INDEX IF NOT EXISTS collie_agents_run ON collie_agents (json_extract(record, '$.runId'))`;
+  }),
+  "40_live_lookup": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      INSERT OR IGNORE INTO collie_archive (task)
+      SELECT COALESCE(task, run) FROM collie_runs
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_archive_live ON collie_archive (task) WHERE archived_at IS NULL
+    `;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_runs_pending ON collie_runs (admitted, run) WHERE accepted IS NULL
+    `;
+    yield* sql`
+      CREATE TRIGGER IF NOT EXISTS collie_runs_card_moved AFTER UPDATE OF task ON collie_runs
+      WHEN old.task IS NOT new.task
+      BEGIN
+        INSERT OR IGNORE INTO collie_archive (task) VALUES (COALESCE(new.task, new.run));
+        DELETE FROM collie_archive WHERE task = old.run AND old.task IS NULL
+          AND NOT EXISTS (SELECT 1 FROM collie_runs WHERE task = old.run);
+      END
+    `;
+  }),
+  "41_linear_intake": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_linear_claims (
+        workspace TEXT NOT NULL,
+        installation TEXT NOT NULL,
+        claimed_at TEXT NOT NULL,
+        PRIMARY KEY (workspace, installation)
+      ) WITHOUT ROWID
+    `;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_linear_intake (
+        workspace TEXT NOT NULL,
+        issue TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        installation TEXT NOT NULL,
+        task TEXT NOT NULL,
+        intent TEXT NOT NULL UNIQUE,
+        identifier TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (workspace, issue, seq)
+      ) WITHOUT ROWID
+    `;
+  }),
+  // WARNING: a Task is published once, and its issue id is fixed before Linear is asked.
+  "42_linear_publish": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_linear_publications (
+        task TEXT PRIMARY KEY,
+        issue TEXT NOT NULL UNIQUE,
+        record TEXT NOT NULL
+      ) WITHOUT ROWID
+    `;
+  }),
+  // WARNING: one comment per issue and event, its id fixed before Linear is asked.
+  "43_linear_progress": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE TABLE IF NOT EXISTS collie_linear_progress (
+        issue TEXT NOT NULL,
+        event TEXT NOT NULL,
+        comment TEXT NOT NULL UNIQUE,
+        record TEXT NOT NULL,
+        PRIMARY KEY (issue, event)
+      ) WITHOUT ROWID
+    `;
+  }),
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
@@ -736,6 +811,13 @@ const migrations = (imports: {
         record TEXT NOT NULL,
         PRIMARY KEY (project, seq)
       ) WITHOUT ROWID
+    `;
+  }),
+  "38_archived_newest": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`
+      CREATE INDEX IF NOT EXISTS collie_archive_archived ON collie_archive (archived_at)
+      WHERE archived_at IS NOT NULL
     `;
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
@@ -893,8 +975,15 @@ function makeStore(stateDir: string | undefined) {
     const liveRuns = SqlSchema.findAll({
       Request: Schema.Void,
       Result: Run,
-      execute: () =>
-        sql`SELECT ${columns} FROM collie_runs runs WHERE ${unarchived} ORDER BY admitted, run`,
+      execute: () => sql`
+        SELECT ${columns} FROM collie_runs WHERE run IN (
+          SELECT runs.run FROM collie_archive live CROSS JOIN collie_runs runs
+          WHERE live.archived_at IS NULL AND runs.task = live.task
+          UNION ALL
+          SELECT runs.run FROM collie_archive live CROSS JOIN collie_runs runs
+          WHERE live.archived_at IS NULL AND runs.run = live.task AND runs.task IS NULL
+        ) ORDER BY admitted, run
+      `,
     });
     // WARNING: a written Run is read with its whole card, since an admission can revive the card's other Runs.
     const liveCardsOf = SqlSchema.findAll({
@@ -1513,14 +1602,7 @@ function makeStore(stateDir: string | undefined) {
           : selected(
               sql`SELECT ${columns} FROM collie_runs WHERE run IN ${sql.in(runs)} ORDER BY admitted, run`,
             ),
-      live: selected(sql`
-        SELECT ${columns} FROM collie_runs runs
-        WHERE NOT EXISTS (
-          SELECT 1 FROM collie_archive archive
-          WHERE archive.task = COALESCE(runs.task, runs.run) AND archive.archived_at IS NOT NULL
-        )
-        ORDER BY admitted, run
-      `),
+      live: all,
       history: (after, limit, scope = {}) =>
         selected(sql`
           SELECT ${columns} FROM collie_runs WHERE ${sql.and([

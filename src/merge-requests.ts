@@ -1,10 +1,22 @@
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
-import { Context, Effect, FileSystem, Layer, Option, Path, Result, Schema, flow } from "effect";
+import {
+  Clock,
+  Context,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Path,
+  Result,
+  Schema,
+  flow,
+} from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { ForgeChecks, Mergeability } from "./board-model";
 import { FactWrites, named } from "./store-writes";
+import { MERGE_POLL_MS } from "./shipping";
 import { epochMs } from "./time";
 
 // WARNING: an older host's file, read once and left in place for a downgrade.
@@ -33,6 +45,22 @@ const decodeEntry = Schema.decodeUnknownOption(EntryJson);
 const StatesJson = Schema.fromJsonString(Schema.Record(Schema.String, MrEntry));
 // WARNING: the shape written before checks were kept, a bare state per merge request.
 const OldStatesJson = Schema.fromJsonString(Schema.Record(Schema.String, StateSchema));
+
+const failedRead = (entry: MrEntry) =>
+  entry.asked !== undefined &&
+  (entry.read === undefined || epochMs(entry.asked) > epochMs(entry.read));
+
+const reading = ({ asked: _, read: _read, ...entry }: MrEntry) => encodeEntry(entry);
+
+const freshRead = (entry: MrEntry, now: number) => {
+  const at = epochMs(entry.read ?? "");
+  return !failedRead(entry) && at <= now && now - at <= 2 * MERGE_POLL_MS;
+};
+
+const movedReading = (prior: MrEntry, next: MrEntry, now: number) =>
+  failedRead(prior) !== failedRead(next) ||
+  reading(prior) !== reading(next) ||
+  (prior.read !== next.read && !(freshRead(prior, now) && freshRead(next, now)));
 
 export const newerEntry = (known: MrEntry | undefined, incoming: MrEntry) => {
   const read = epochMs(known?.read ?? "") || -Infinity;
@@ -100,6 +128,7 @@ export const mergeRequestsLayer = Layer.effect(MergeRequests)(
           : sql
               .withTransaction(
                 Effect.gen(function* () {
+                  const now = yield* Clock.currentTimeMillis;
                   const ids = [...entries.keys()];
                   const known = new Map<string, MrEntry>();
                   for (const chunk of Arr.chunksOf(ids, 500)) {
@@ -111,19 +140,54 @@ export const mergeRequestsLayer = Layer.effect(MergeRequests)(
                       known.set(id, entry);
                     }
                   }
+                  const moved: Array<string> = [];
+                  let latestMerge: number | undefined;
                   for (const [id, entry] of entries) {
+                    const prior = known.get(id);
+                    const next = newerEntry(prior, entry);
+                    const encoded = encodeEntry(next);
+                    if (prior !== undefined && encodeEntry(prior) === encoded) {
+                      continue;
+                    }
                     yield* sql`
                       INSERT INTO collie_merge_requests (id, entry)
-                      VALUES (${id}, ${encodeEntry(newerEntry(known.get(id), entry))})
+                      VALUES (${id}, ${encoded})
                       ON CONFLICT (id) DO UPDATE SET entry = excluded.entry
                     `;
+                    if (prior === undefined || movedReading(prior, next, now)) {
+                      moved.push(id);
+                    } else if (next.state === "open" && prior.read !== next.read) {
+                      // WARNING: a newer open answer can overturn a recorded merge even when its payload repeats.
+                      latestMerge ??=
+                        (yield* sql<{ readonly at: number | null }>`
+                        WITH live AS (
+                          SELECT runs.run FROM collie_archive archive CROSS JOIN collie_runs runs
+                          WHERE archive.archived_at IS NULL AND runs.task = archive.task
+                          UNION ALL
+                          SELECT runs.run FROM collie_archive archive CROSS JOIN collie_runs runs
+                          WHERE archive.archived_at IS NULL AND runs.run = archive.task AND runs.task IS NULL
+                        )
+                        SELECT max(round(unixepoch(json_extract(line, '$.at'), 'subsec') * 1000)) AS at
+                        FROM live CROSS JOIN collie_run_lines
+                        WHERE collie_run_lines.run = live.run
+                          AND journal = 'steering/disposition.jsonl' AND kind = 'merged'
+                      `)[0]?.at ?? -Infinity;
+                      if (latestMerge >= epochMs(prior.read ?? "")) {
+                        moved.push(id);
+                      }
+                    }
                   }
+                  return moved;
                 }),
               )
               .pipe(
-                Effect.andThen(reactivity.invalidate([MERGE_REQUESTS])),
-                Effect.tap(() =>
-                  Effect.sync(() => toldFacts?.(Arr.map([...entries.keys()], named.mr))),
+                Effect.flatMap((moved) =>
+                  moved.length === 0
+                    ? Effect.void
+                    : Effect.andThen(
+                        reactivity.invalidate([MERGE_REQUESTS]),
+                        Effect.sync(() => toldFacts?.(Arr.map(moved, named.mr))),
+                      ),
                 ),
                 Effect.orDie,
               ),

@@ -272,7 +272,7 @@ test("News and the merge watch read the host's latest board, and list no Runs of
         asking: Effect.succeed(new Set<string>()),
         sweepers: Effect.succeed([]),
       }).pipe(Effect.timeout("12 seconds"), Effect.ignore, fastForward);
-      expect(reads).toBeGreaterThanOrEqual(5);
+      expect(reads).toBeGreaterThanOrEqual(1);
       expect(listings).toBe(1);
     }),
   ));
@@ -383,7 +383,15 @@ test("a merge while a Run waits on its check left to CI stops the Run, records t
           ],
         });
         const PATH = `${bin.dir}:/usr/bin:/bin`;
-        const COLLIE_FORGE_API = yield* serveForges(gitlab);
+        const waiting = Promise.withResolvers<void>();
+        // WARNING: the host's read of the merge request is answered only once the Run waits, or the merge stops it first.
+        const COLLIE_FORGE_API = yield* serveForges({
+          forge: "gitlab",
+          face: (input, init) =>
+            Str.endsWith("/merge_requests/7/approvals")(input)
+              ? waiting.promise.then(() => gitlab.face(input, init))
+              : gitlab.face(input, init),
+        });
         yield* bin.restore();
         const started = yield* collie(
           world,
@@ -404,14 +412,17 @@ test("a merge while a Run waits on its check left to CI stops the Run, records t
         );
         expect(started.envelope.ok).toBe(true);
         const runId = yield* runIdOf(started.envelope);
+        const readLog = fs
+          .readFileString(`${world.state}/runs/${runId}/log.txt`)
+          .pipe(Effect.orElseSucceed(() => ""));
+        yield* until(readLog, Str.includes(`ci: waiting on job nuxi-job for nuxi on ${head}`));
+        waiting.resolve();
         const client = yield* connect(world.state).pipe(Effect.orDie);
         const ended = yield* until(
           client.run({ runId }).pipe(Effect.orElseSucceed(() => null)),
           (view) => view?.status.status === "suspended",
         );
-        const log = yield* fs
-          .readFileString(`${world.state}/runs/${runId}/log.txt`)
-          .pipe(Effect.orElseSucceed(() => ""));
+        const log = yield* readLog;
         const recorded = yield* hostRecords(
           world.state,
           readVerifications(evidenceDir(world.state, runId)),

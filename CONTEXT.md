@@ -221,7 +221,9 @@ what it is waiting for and where to follow up. It survives changes of chat sessi
 harness and model. It is the Project's commitments, kept by the host that keeps the Project:
 each with its Task, its source, the response still outstanding and when it was last checked.
 A stale one is rechecked at its source, never closed for its age; a closed one is recorded
-on its Task. Each Project chat turn carries the most relevant open ones.
+on its Task, through the Machine that keeps that Task. What reaches a commitment's Task after
+its last check shows as a follow-up until it is recorded on the commitment, once.
+Each Project chat turn carries the most relevant open ones.
 
 **Chat harness** — Which native chat Collie opens with, `claude` (the default, on an
 existing installation as much as a new one) or `pi`, from `chat_harness` in `config.json`.
@@ -281,6 +283,22 @@ an agent's.
 **Proposal** — A durable, hash-bound set of actions. Explicit requests execute through
 this record immediately. Unsolicited background suggestions remain pending.
 
+**Escalation** — A Proposal that names the Task it is about and waits for the operator:
+a hard-to-reverse destructive choice with no recoverable backup, which the Manager or an
+agent proposes with `collie_propose`'s `escalate`. It binds its actions and each named
+Run's tree as it stood, so a yes after the tree moved applies nothing. It never expires,
+puts its Task in **Needs you** once, and only a human's yes confirms it: the operator, or
+chat carrying their words. Its answer is posted on the Task as a decision. A reversible
+choice is never one: it is settled with `task_decision`.
+
+**Guidance** — An instruction the operator approved for a **Project**, in the words they
+approved. It starts as a Proposal with one `guidance` action, made with `collie_propose`:
+its wording, its rationale and the Task it came out of. Only a human answers it, never an
+agent: accept it, accept it in their own words, which replace what was proposed, or reject
+it. It never expires, and its answer is the one recorded, so a competing acceptance cannot
+replace the chosen wording. An archived Project's guidance and pending proposals stay
+listed. A Task comment alone never makes guidance.
+
 **Actor** — Who asked for an operation: the front door its channel declared (`board`,
 `desktop`, `cli-tty`, `cli`, `chat`, `agent`, …) and the request id. The host records it in the Run's audit
 trail with every start, answer, hold, stop, resume, offer invoked, grant, steer,
@@ -303,7 +321,8 @@ terminal or on the board, or chat through `collie_do` — and who did is recorde
 is derived by the front door, never claimed by a caller; native chat's bridge is `chat`,
 stamped by the entrypoint that serves Collie tools, because it runs inside a harness's pane
 and the CLI would otherwise read its terminal as a person. Attribution is audit, never a
-gate. No action kind confirms anything, so a Proposal can never contain its own.
+gate, except for an **Escalation** or **Guidance**, which no agent can approve for the operator. No action
+kind confirms anything, so a Proposal can never contain its own.
 
 **Delivery** — One message to one live agent incarnation, with states `queued` (a boundary
 delivery an older Collie held for the agent's next prompt), `reserved`, `deferred` (core answered that the
@@ -481,7 +500,8 @@ host reports, the live agents and what each Run left in its directory, so the Ho
 to no Task is a TaskView of its own.
 
 **Decision** — What a Task is waiting on a human for, and one of the two things that put
-it in **Needs you**: a **question** a Run asked, or a **Proposal** Collie made. A question
+it in **Needs you**: a **question** a Run asked, or a **Proposal** Collie made (an
+**Escalation** among them, which waits on a queued Task too). A question
 is the Workflow's, asked with `ask`, or one a Run's agent asked with its harness's own
 question tool, which Collie puts on the Run and whose answer it delivers to that agent. A
 Codex agent's is read from the App Server Collie runs it through. A pi agent's harness has
@@ -765,6 +785,7 @@ A live Run's agents are not closed idle (ADR-draft-a-finished-runs-idle-agent-is
 An agent named after its Operation closes once its Output is accepted and its Run starts
 another agent, unless a person typed into it. A Run's last agent is left to the idle close,
 and an agent a Workflow names keeps its conversation until its Run ends.
+A Workflow-named agent with no later work, such as each review round's fresh reviewer, closes as an Operation's own does.
 
 **Renovate Run** — One execution of the `renovate` Workflow: one repository, from claiming
 it in Helle to checking it off in Linear. Its Worktree is detached and roams — it holds no

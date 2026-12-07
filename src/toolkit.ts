@@ -135,6 +135,12 @@ export const ProposeInput = Schema.Struct({
   interpretation: Schema.String,
   actions: Schema.Array(ActionSchema),
   request_id: Schema.optionalKey(Schema.String),
+  escalate: Schema.optionalKey(
+    Schema.String.annotate({
+      description:
+        "The Task a hard-to-reverse destructive choice is about. Its actions are not carried out: they wait under Needs you and run once when the operator confirms them",
+    }),
+  ),
 });
 
 const SettleSchema = Schema.Union([
@@ -148,6 +154,12 @@ const SettleSchema = Schema.Union([
     kind: Schema.Literal("confirm"),
     proposal: Schema.String,
     hash: Schema.String,
+    text: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "Guidance only: the operator's own wording, accepted instead of the proposed one",
+      }),
+    ),
   }),
   Schema.Struct({ kind: Schema.Literal("decline"), proposal: Schema.String, hash: Schema.String }),
   Schema.Struct({
@@ -360,6 +372,49 @@ export const CollieTools = Toolkit.make(
       "to the board.",
     parameters: Tool.EmptyParams,
   }),
+  collieTool("collie_task_changes", {
+    readOnly: true,
+    title: "A Task's merge requests and reviews",
+    description:
+      "One Task's merge requests, each once by its repository and number with every Run that " +
+      "opened or targeted it, the Runs whose bare merge request number names no repository, " +
+      "and every review report its Runs keep: each reviewer's and the synthesis apart, with " +
+      "its verdict, findings, open findings and the revision it recorded. A revision the " +
+      "report did not record is said as not recorded, never taken from the merge request.",
+    parameters: Schema.Struct({
+      task: Schema.String.annotate({ description: "The Task's id, as collie_workspaces lists it" }),
+    }),
+  }),
+  collieTool("collie_change_diff", {
+    readOnly: true,
+    title: "A merge request's exact diff",
+    description:
+      "The diff of one merge request a Run opened or targeted, as GitLab or GitHub has it at its " +
+      "newest head or at the head given: its base, start and head, and a page of its files, each " +
+      "with its status, counts and what the forge left out. Give file for that file's patch, a " +
+      "page of lines at a time; a very long line is cut and says how much. Each page says the " +
+      "start that reads on. The Run's own branch patch is collie_artefacts' ref diff:<path>.",
+    parameters: Schema.Struct({
+      run: Schema.String.annotate({ description: "The Run whose merge request it is" }),
+      mr: Schema.String.annotate({
+        description: "The merge request: its URL, or as collie_task_changes names it",
+      }),
+      head: Schema.optionalKey(
+        Schema.String.annotate({ description: "The revision to read at; the newest by default" }),
+      ),
+      file: Schema.optionalKey(
+        Schema.String.annotate({ description: "One file's path, for its patch by line" }),
+      ),
+      start: Schema.optionalKey(
+        Schema.Int.annotate({ description: "The first file, or with file the first line, from 1" }),
+      ),
+      count: Schema.optionalKey(
+        Schema.Int.annotate({
+          description: `How many files or lines; ${DEFAULT_LINES} by default`,
+        }),
+      ),
+    }),
+  }),
   collieTool("collie_receipts", {
     readOnly: true,
     title: "What actually happened",
@@ -396,6 +451,39 @@ export const CollieTools = Toolkit.make(
       closed: Schema.optionalKey(Schema.Boolean),
       after: Schema.optionalKey(Schema.Finite),
       limit: Schema.optionalKey(Schema.Finite),
+    }),
+  }),
+  collieTool("collie_linear", {
+    readOnly: true,
+    title: "A Project's Linear backlog",
+    description:
+      "The open issues of the Linear project a Project is linked to, read by the host that " +
+      "keeps the Project with that Machine's own Linear key, which no agent sees. Nothing is " +
+      "taken into Collie by reading: the board shows only the work taken in. Pages by " +
+      "`after`, the cursor the previous answer ended with. Link or relink a Project with " +
+      "collie_do and `project_link_linear`; relinking changes only this backlog.",
+    parameters: Schema.Struct({
+      project: Schema.optionalKey(
+        Schema.String.annotate({ description: "The Project's id; a Project's chat means its own" }),
+      ),
+      after: Schema.optionalKey(Schema.String),
+    }),
+  }),
+  collieTool("collie_guidance", {
+    readOnly: true,
+    title: "Project guidance",
+    description:
+      "The instructions the operator approved for a Project, and the guidance proposals " +
+      "still waiting or rejected: each with the wording proposed, the rationale, the Task " +
+      "it came from, who proposed it and who answered it when. An accepted entry's wording " +
+      "is the operator's, which may differ from what was proposed. Propose guidance with " +
+      "collie_propose and one `guidance` action, the rationale as the interpretation; only " +
+      "the operator can accept it, edit it or reject it. With no `project`, every Project's, " +
+      "archived ones included.",
+    parameters: Schema.Struct({
+      project: Schema.optionalKey(
+        Schema.String.annotate({ description: "The Project's id; omit for every Project" }),
+      ),
     }),
   }),
   collieTool("collie_report", {
@@ -497,7 +585,9 @@ export const CollieTools = Toolkit.make(
       "Carry out, at once, anything the board does: its own actions " +
       `on a named Run (${Arr.join(ASKED_KINDS, ", ")}), \`create_task\` to queue a Task from one ` +
       "instruction before any Run exists, `task_post`, `task_decision`, `task_challenge` " +
-      "and `task_resolve` to write on a Task, `commitment_open`, `commitment_check` and " +
+      "and `task_resolve` to write on a Task (a `task_post` can name the posts it answers in " +
+      "`about` and the Run it rests on as `evidence`), `commitment_open`, `commitment_check` " +
+      "(with `post` to record a follow-up once) and " +
       "`commitment_close` to keep a Project's handover (close one only once fulfilled or " +
       "cancelled, never for its age), `task_edit_spec` to amend its plan against the " +
       "revision you read and `task_adopt_plan` to adopt a Run's plan, and its decisions — " +
@@ -534,7 +624,11 @@ export const CollieTools = Toolkit.make(
       "Reuse request_id when retrying the same request. Use reads for questions, not this. " +
       "Name every Run by the id `collie_herd` lists — a Run that does not exist is refused " +
       "rather than guessed at, and if you are not sure which the human meant, ask them " +
-      "instead of proposing. `interpretation` is what you understood, in their words.",
+      "instead of proposing. `interpretation` is what you understood, in their words. " +
+      "With `escalate` naming a Task, nothing is carried out: a destructive choice with no " +
+      "recoverable backup waits for the operator's confirm, bound to its actions and each " +
+      "named Run's tree. Escalate only that; settle a reversible choice yourself with " +
+      "`task_decision`.",
     parameters: ProposeInput,
   }),
 );
@@ -565,9 +659,14 @@ export const TAKES: Record<ToolName, string> = {
   collie_herd: 'It takes nothing, or {"machine": "<name>"} and {"after": "<next>"}.',
   collie_run: `It takes {"run": "<run id>"}, nothing at all for the board's selection, {"list": true} with "status", "limit", "fields", "since", or "after" alone, {"run": "<run id>", "ref": "log"} with "start", "count" or "search", or {"compare": [...], "against": [...]} with optional "audit" and "plant" to compare two sets of Runs.`,
   collie_workspaces: "It takes nothing.",
+  collie_task_changes: 'It takes {"task": "<task id>"}.',
+  collie_change_diff:
+    'It takes {"run": "<run id>", "mr": "<merge request>"}, with "head", "file", "start" or "count".',
   collie_receipts: `It takes {"run": "<run id>"}, or nothing at all for the board's selection.`,
   collie_handover:
     'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',
+  collie_guidance: 'It takes nothing, or {"project": "<project id>"}.',
+  collie_linear: 'It takes {"project": "<project id>"}, with "after".',
   collie_report: 'It takes nothing, or {"since": "<ISO date>"}.',
   collie_news: "It takes nothing.",
   collie_definitions: 'It takes {"workflow": "<name>"} or {"persona": "<name>"}.',
@@ -583,7 +682,7 @@ export const TAKES: Record<ToolName, string> = {
 
 const HERD_CARDS = 40;
 
-function cardLine(view: TaskView, now: number) {
+export function cardLine(view: TaskView, now: number) {
   if (view.queued === true) {
     return `- task ${view.id}: ${view.name}${view.project === "" ? "" : ` (${view.project})`}, queued, no Run. ${view.sentence}`;
   }

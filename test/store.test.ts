@@ -756,7 +756,9 @@ test("the Live Runs are those of every card not archived, a lone Run's card bein
         ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at
       `;
 
-      expect(ids(yield* store.live).sort()).toEqual(["alone", "kept", "revived"]);
+      const { value, plan } = yield* scanned(store.live);
+      expect(ids(value).sort()).toEqual(["alone", "kept", "revived"]);
+      expect(Arr.some(plan, Str.includes("collie_archive_live"))).toBe(true);
     }),
   ));
 

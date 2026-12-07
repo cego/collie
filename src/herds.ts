@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Effect, Stream } from "effect";
+import { Effect } from "effect";
 import type { PaneAt } from "./board-model";
 import type { PluginEnv } from "./env";
 import type { Herdr } from "./herdr";
@@ -50,5 +50,3 @@ export const agentsIn = (sessions: ReadonlyArray<LiveHerd>) =>
   Effect.forEach(sessions, (session) => session.herdr.agentList(), {
     concurrency: "unbounded",
   }).pipe(Effect.map((each) => ({ alive: Arr.flatten(each) })));
-
-export const herdChanges = (herdr: Herdr) => herdr.changes().pipe(Stream.debounce("200 millis"));

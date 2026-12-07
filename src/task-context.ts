@@ -381,6 +381,7 @@ export const renderBriefing = (input: {
   readonly posts: ReadonlyArray<TaskPost>;
   readonly instruction: string | null;
   readonly revision: number;
+  readonly project?: string | null | undefined;
 }) =>
   Arr.join(
     Arr.filter(
@@ -396,6 +397,11 @@ export const renderBriefing = (input: {
           ),
         ),
         ...(input.instruction === null ? [] : [`Original instruction: ${input.instruction}`]),
+        ...(input.project === null || input.project === undefined
+          ? []
+          : [
+              `This Task is in Project ${input.project}. Its Manager follows the Task: post your follow-ups, findings and questions for it on the Task with task_post, and it answers there.`,
+            ]),
         ...listed("Requirements:", requirementsOf(input.spec)),
         ...listed(
           "Tickets:",
@@ -466,6 +472,7 @@ export const pinRun = Effect.fn("TaskContext.pinRun")(function* (input: {
       posts,
       instruction: task?.instruction ?? null,
       revision,
+      project: task?.project?.id ?? null,
     }),
   };
   yield* TaskContext.use((context_) => context_.pin(pin));
@@ -538,6 +545,8 @@ export const postTo = Effect.fn("TaskContext.postTo")(function* (input: {
   readonly text: string;
   readonly source?: TaskPost["source"] | undefined;
   readonly about?: ReadonlyArray<string> | undefined;
+  // WARNING: who wrote it, not where it points: an answer citing a Run is still its writer's.
+  readonly actor?: Actor["kind"] | undefined;
 }) {
   const id = yield* newPostId();
   const last = Option.getOrNull(
@@ -549,7 +558,10 @@ export const postTo = Effect.fn("TaskContext.postTo")(function* (input: {
     id,
     kind: input.kind,
     at: yield* nowIso,
-    actor: actorFor(input.by, input.source ?? null),
+    actor:
+      input.actor === undefined
+        ? actorFor(input.by, input.source ?? null)
+        : { by: input.by, kind: input.actor },
     text: input.text,
     source: input.source ?? null,
     about: [...(input.about ?? [])],

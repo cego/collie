@@ -56,6 +56,9 @@ import type { TaskChoice, TaskRecord } from "./task";
 import { freshTaskLabel } from "./tasknames";
 import type { StartAbout } from "./tasknames";
 import { readIntent } from "./intent";
+import { readTask } from "./task";
+import { readProject } from "./project";
+import { fingerprint } from "./verify";
 import type { Authority } from "./intent";
 import {
   appendLine,
@@ -102,6 +105,7 @@ const ErrorCode = Schema.Literals([
   "operation_failed",
   "invalid_input",
   "stale_cursor",
+  "pending",
 ]);
 
 export const ExpectedError = Schema.Struct({
@@ -708,10 +712,14 @@ export const request = Effect.fn("operations.request")(function* (
     readonly actions: ReadonlyArray<Action>;
     // WARNING: stamped by the entrypoint, never read out of the request.
     readonly actor: Actor;
+    readonly escalate?: string | undefined;
   },
 ) {
   if (options.actions.length === 0) {
     return err("invalid_input", "A request with no actions changes nothing; say what to do.");
+  }
+  if (Arr.some(options.actions, (action) => action.kind === "guidance")) {
+    return yield* proposeGuidance(herdKey, options);
   }
   const named = [...new Set(Arr.flatMap(options.actions, (a) => ("run" in a ? [a.run] : [])))];
   const known = yield* listRuns(env, { _tag: "runs", runs: named });
@@ -765,11 +773,97 @@ export const request = Effect.fn("operations.request")(function* (
     intentVersions: Rec.fromEntries(Arr.map([...intents], ([id, at]) => [id, at.version] as const)),
     by: actorName(options.actor),
   };
-  const recorded = yield* recordProposal(
-    file,
-    Struct.keys(addressed).length === 0 ? proposal : { ...proposal, incarnations: addressed },
+  const bound =
+    Struct.keys(addressed).length === 0 ? proposal : { ...proposal, incarnations: addressed };
+  const task = options.escalate;
+  if (task === undefined) {
+    const recorded = yield* recordProposal(file, bound);
+    return yield* carryOutProposal(env, recorded.id, recorded.content_hash, options.actor, true);
+  }
+  if ((yield* readTask(task)) === null) {
+    return err("invalid_input", `No Task "${task}" here to escalate about; nothing was recorded.`, {
+      task,
+    });
+  }
+  const revisions: Record<string, string> = {};
+  for (const [id, run] of runs) {
+    const tree = yield* Effect.option(fingerprint(run.cwd));
+    if (Option.isSome(tree)) {
+      revisions[id] = revisionOf(tree.value);
+    }
+  }
+  const escalated = yield* recordProposal(file, { ...bound, escalation: { task, revisions } });
+  return ok(
+    { proposal: { id: escalated.id, hash: escalated.content_hash, task } },
+    Arr.join(
+      [
+        `Waiting for the operator's yes on Task ${task}; nothing was done. It counts under Needs you until they answer.`,
+        ...Arr.map(escalated.actions, (action) => `  ? ${describeAction(action)}`),
+        `collie confirm ${escalated.id} --hash ${escalated.content_hash}`,
+      ],
+      "\n",
+    ),
   );
-  return yield* carryOutProposal(env, recorded.id, recorded.content_hash, options.actor, true);
+});
+
+// WARNING: guidance waits for the operator alone, so it is proposed by itself and never carried out here.
+const proposeGuidance = Effect.fn("operations.proposeGuidance")(function* (
+  file: string,
+  options: {
+    readonly interpretation: string;
+    readonly actions: ReadonlyArray<Action>;
+    readonly actor: Actor;
+    readonly escalate?: string | undefined;
+  },
+) {
+  const [asked] = options.actions;
+  if (
+    options.actions.length !== 1 ||
+    asked?.kind !== "guidance" ||
+    options.escalate !== undefined
+  ) {
+    return err(
+      "invalid_input",
+      "Propose guidance on its own, one instruction at a time; nothing was recorded.",
+    );
+  }
+  const text = Str.trim(asked.text);
+  if (text === "") {
+    return err("invalid_input", "Guidance needs its wording; nothing was recorded.");
+  }
+  if (Str.trim(options.interpretation) === "") {
+    return err("invalid_input", "Say why, as the interpretation; nothing was recorded.");
+  }
+  const project = yield* readProject(asked.project);
+  if (project === null) {
+    return err("invalid_input", `No Project "${asked.project}" here; nothing was recorded.`, {
+      project: asked.project,
+    });
+  }
+  if (asked.task !== undefined && (yield* readTask(asked.task)) === null) {
+    return err("invalid_input", `No Task "${asked.task}" here; nothing was recorded.`, {
+      task: asked.task,
+    });
+  }
+  const proposed = yield* recordProposal(file, {
+    interpretation: options.interpretation,
+    targets: [],
+    actions: [{ ...asked, text }],
+    allowedNow: [],
+    intentVersions: {},
+    by: actorName(options.actor),
+  });
+  return ok(
+    { proposal: { id: proposed.id, hash: proposed.content_hash, project: project.id } },
+    Arr.join(
+      [
+        `Proposed as guidance for ${project.name}; it waits for the operator, who may accept it, edit it or reject it.`,
+        `  "${text}"`,
+        `collie confirm ${proposed.id} --hash ${proposed.content_hash}`,
+      ],
+      "\n",
+    ),
+  );
 });
 
 const incarnationsFor = Effect.fn("operations.incarnationsFor")(function* (

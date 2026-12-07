@@ -539,7 +539,12 @@ impl Section {
 /// work landed. Work its host found ready to ship is a section of its own.
 pub fn section_of(task: &Task) -> Section {
     if task.queued == Some(true) {
-        return Section::Queued;
+        // WARNING: a queued Task waiting on the operator's yes to an escalation needs them.
+        return if task.state == State::Blocked {
+            Section::NeedsYou
+        } else {
+            Section::Queued
+        };
     }
     let shipping = matches!(task.shipping, Some(Some(_)));
     match task.state {

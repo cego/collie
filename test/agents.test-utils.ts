@@ -1,4 +1,5 @@
-import { launchesAt, agentsAt, launchedAt } from "./support/records";
+import { launchesAt, agentsAt, launchedAt, sharedMoves } from "./support/records";
+import { hostDatabase } from "../src/records";
 import * as Cause from "effect/Cause";
 
 import * as Struct from "effect/Struct";
@@ -206,7 +207,7 @@ export const register = (share: number) => {
 
   // WARNING: two parts, so the first agent's part is accepted while its Run goes on.
   const twoParts = enveloped({ name: "agent-two-parts", input: {}, success: Verdict });
-  const twoPartsBody = (first?: string) =>
+  const twoPartsBody = (first?: string, oneShot = false) =>
     twoParts.toLayer((payload) =>
       Effect.gen(function* () {
         const ask = {
@@ -215,7 +216,9 @@ export const register = (share: number) => {
           instructions: "Review it.",
           output: Verdict,
         };
-        yield* agentWork(first === undefined ? ask : { ...ask, agent: first });
+        yield* agentWork(
+          first === undefined ? ask : { ...ask, agent: first, closesWhenAccepted: oneShot },
+        );
         return yield* agentWork({
           operation: "summary",
           cwd: rig.projectDir,
@@ -224,10 +227,10 @@ export const register = (share: number) => {
         });
       }).pipe(asRun(payload, "agent-two-parts")),
     );
-  const startedTwo = (first?: string) =>
+  const startedTwo = (first?: string, oneShot = false) =>
     twoParts
       .execute({ runId: "r1", input: {} })
-      .pipe(Effect.result, Effect.provide(twoPartsBody(first)));
+      .pipe(Effect.result, Effect.provide(twoPartsBody(first, oneShot)));
 
   const stepped = enveloped({
     name: "agent-work-stepped",
@@ -336,25 +339,30 @@ export const register = (share: number) => {
     >,
     over?: Partial<AgentHost>,
   ) =>
-    run.pipe(
-      Effect.provide(
-        Layer.merge(body, steppedBody).pipe(
-          Layer.provideMerge(
-            agentsLayer({
-              ...hostOf(),
-              ...over,
-            }).pipe(Layer.provide(forgeHttpOnPath)),
-          ),
-          Layer.provideMerge(
-            foundationLayer({
-              dir,
-            }),
+    Effect.gen(function* () {
+      // WARNING: the Reactivity the test's own record writes use, so a wait in the session wakes on them as on the host's.
+      const writer = yield* Layer.build(
+        hostDatabase(dir).pipe(Layer.orDie, Layer.provideMerge(sharedMoves(dir))),
+      );
+      return yield* run.pipe(
+        Effect.provide(
+          Layer.merge(body, steppedBody).pipe(
+            Layer.provideMerge(
+              agentsLayer({
+                ...hostOf(),
+                ...over,
+              }).pipe(Layer.provide(forgeHttpOnPath)),
+            ),
+            Layer.provideMerge(
+              foundationLayer({
+                dir,
+                writer,
+              }),
+            ),
           ),
         ),
-      ),
-      Effect.scoped,
-      Effect.orDie,
-    );
+      );
+    }).pipe(Effect.scoped, Effect.orDie);
 
   const started = (runId: string, skip = false) =>
     work.execute({ runId, input: { skip } }).pipe(Effect.result);
@@ -695,6 +703,20 @@ export const register = (share: number) => {
         const result = yield* session(startedTwo("keeper"));
         expect(result._tag).toBe("Success");
         expect(yield* killedTerminals).toEqual([]);
+      }),
+    ));
+
+  test("an agent the workflow names for one part only closes once that part is accepted and its Run goes on", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([DONE, DONE]);
+        const result = yield* session(startedTwo("one-part", true));
+        expect(result._tag).toBe("Success");
+        const named = agentName("r1", "one-part", null, 1);
+        expect(yield* killedTerminals).toEqual([yield* launchedTerminal(named)]);
+        expect(yield* read(`${dir}/agents/r1/agents.log`)).toContain(
+          `${named} ended: its part was accepted`,
+        );
       }),
     ));
 
@@ -1250,6 +1272,9 @@ export const register = (share: number) => {
       Effect.map((calls) => sent(calls, about) >= times),
       Effect.orElseSucceed(() => false),
     );
+
+  // WARNING: an agent at work is not reminded, and a reminder would spend a queued output before the restart.
+  const atWork = { writes: [], output: null, owed: true };
 
   const wrote = (runId: string, about: string) =>
     FileSystem.FileSystem.pipe(
@@ -3262,6 +3287,7 @@ export const register = (share: number) => {
     Effect.gen(function* () {
       const store = yield* Store;
       yield* (yield* Agents).tendQuestions(
+        ["r1"],
         (run) => ({
           ask: (question, asker) =>
             store.asking({
@@ -3374,7 +3400,7 @@ export const register = (share: number) => {
     runEffect(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        yield* rig.queueOutputs([{ verdict: "maybe" }, null]);
+        yield* rig.queueOutputs([{ verdict: "maybe" }, atWork]);
         yield* interrupted("r1", prompted("not usable"));
         expect(sent(yield* rig.calls(), "not usable")).toBe(1);
 
@@ -7058,7 +7084,7 @@ export const register = (share: number) => {
   test("a restart after the agent that ran out is closed starts no third agent, and carries on with the new one", () =>
     runEffect(
       Effect.gen(function* () {
-        yield* rig.queueOutputs([null, { verdict: "clean", note: "after the restart" }]);
+        yield* rig.queueOutputs([atWork, { verdict: "clean", note: "after the restart" }]);
         const closed: Reached = rig.calls().pipe(
           Effect.map((calls) => closedPanes(calls).length > 0),
           Effect.orElseSucceed(() => false),
@@ -7081,7 +7107,7 @@ export const register = (share: number) => {
   test("a restart after the new agent is launched collects from it rather than starting another", () =>
     runEffect(
       Effect.gen(function* () {
-        yield* rig.queueOutputs([null, null, { verdict: "clean", note: "from the new agent" }]);
+        yield* rig.queueOutputs([atWork, atWork, { verdict: "clean", note: "from the new agent" }]);
         yield* Effect.scoped(
           Effect.gen(function* () {
             yield* Effect.forkScoped(runsOut(agentFor("r1")));
@@ -8055,6 +8081,7 @@ export const register = (share: number) => {
   const tendIdle = Agents.pipe(
     Effect.flatMap((agents) =>
       agents.tendQuestions(
+        ["r1"],
         () => ({
           ask: () => Effect.void,
           asked: Effect.succeed([]),
@@ -10617,7 +10644,7 @@ export const register = (share: number) => {
     runEffect(
       Effect.gen(function* () {
         yield* skillsInstalled;
-        yield* rig.queueOutputs([null, { verdict: "clean", note: "back" }]);
+        yield* rig.queueOutputs([atWork, { verdict: "clean", note: "back" }]);
         yield* interrupted("r1", prompted("Your task for this step"));
         const initial = yield* Schema.decodeEffect(SkillOverridesSettings)(
           yield* settingsAt(yield* rig.calls()),
@@ -10714,7 +10741,7 @@ export const register = (share: number) => {
         yield* configured(
           encodeJson({ claude_subagents: encodeJson({ model: "sonnet", cacheTtl: "1h" }) }),
         );
-        yield* rig.queueOutputs([null, { verdict: "clean", note: "back" }]);
+        yield* rig.queueOutputs([atWork, { verdict: "clean", note: "back" }]);
         yield* interrupted("r1", prompted("Your task for this step"));
         yield* session(halted("r1"), { collectMs: 30_000 });
         yield* configured(
@@ -11255,6 +11282,7 @@ export const register = (share: number) => {
                 runId: "r1",
                 what: 'collie verify "unit"',
                 asker: agentFor("r1"),
+                untilStopped: Effect.never,
               }).pipe(overHost(() => dir)),
             );
             yield* until(holdsBudgetOf("r1", agentFor("r1")).pipe(overHost(() => dir)));

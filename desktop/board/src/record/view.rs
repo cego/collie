@@ -3,7 +3,9 @@
 
 use super::agents::{agent_tabs, capital, mr_words, ran_on, read_mr_ref};
 use super::evidence::{plan_progress, sort_evidence};
-use super::review::{Anchor, Draft, add_draft, edit_draft, plan_anchor, remove_draft};
+use super::review::{
+    Anchor, Change, Draft, Recorded, add_draft, edit_draft, plan_anchor, remove_draft,
+};
 use super::tabs::{self, KeyAction, KeyFacts, Landing, SummarySection, Tab, Target};
 use super::when::{now, when_of};
 use super::{Form, Item, Record};
@@ -12,8 +14,8 @@ use crate::flow::actions::{ActionView, Tone, lane_actions, next_move, step_actio
 use crate::flow::inspector::{self, Part};
 use crate::{App, flow, icons};
 use collie_desktop_protocol::generated::{
-    Agent, Category, DetailMr, EvidenceItem, GlyphState, Lane, Node, NodeRun, Review,
-    VerificationResult,
+    Agent, Category, DetailMr, EvidenceItem, Finding, GlyphState, Lane, Node, NodeRun, Review,
+    Side as FindingSide, VerificationResult,
 };
 use collie_desktop_terminal::view::{Link, rgb_of, terminal};
 use rune::{El, Key, KeyEvent, ScrollSpec, SurfaceFit, Transition, Tx, col, row, text};
@@ -279,6 +281,7 @@ pub fn anchor_said(anchor: &Anchor) -> String {
             first,
             last,
             side,
+            of,
             ..
         } => {
             let lines = if first == last {
@@ -291,7 +294,11 @@ pub fn anchor_said(anchor: &Anchor) -> String {
             } else {
                 ""
             };
-            format!("On {path}, {lines}{was}")
+            let change = of
+                .as_ref()
+                .map(|c| format!(", in {}", c.said()))
+                .unwrap_or_default();
+            format!("On {path}, {lines}{was}{change}")
         }
     }
 }
@@ -662,13 +669,18 @@ fn standing(app: &App, record: &Record, k: &Kit) -> Option<El> {
     } else if record.detail().is_none() {
         NOT_THERE.into()
     } else if !app.record_live() {
-        let as_of = record.kept.as_ref().and_then(|kept| kept.as_of);
+        let as_of = record
+            .kept
+            .as_ref()
+            .and_then(|kept| kept.as_of)
+            .or_else(|| app.record_seen());
+        let away = format!("Not current: {} is out of reach", record.machine);
         match as_of {
             Some(ms) => format!(
-                "Not current: showing what it last said, as of {}",
+                "{away}; showing what it last said, as of {}",
                 when_of(&iso_of(ms), now())
             ),
-            None => "Not current: its Machine is out of reach.".into(),
+            None => format!("{away}."),
         }
     } else {
         return None;
@@ -2490,8 +2502,16 @@ fn with_drafts(app: &App, record: &Record, tab: El, k: &Kit) -> El {
 /// The drafts, who they go to, and Send: one message, as ADR-0051 has it.
 fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
     // A diff's draft is edited under its line while the Diff is shown.
-    let inline =
-        |draft: &Draft| matches!(draft.anchor, Anchor::Diff { .. }) && app.record_tab() == "diff";
+    let inline = |draft: &Draft| match &draft.anchor {
+        Anchor::Diff { of, .. } => {
+            app.record_tab() == "diff"
+                && app
+                    .diff
+                    .as_ref()
+                    .is_some_and(|tab| tab.source.as_ref() == of.as_ref())
+        }
+        Anchor::Plan { .. } => false,
+    };
     let rows = drafts.iter().map(|draft| {
         let (edit, gone) = (draft.id.clone(), draft.id.clone());
         let editing = record.editing.as_deref() == Some(draft.id.as_str());
@@ -2606,6 +2626,35 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
         .child(send)
 }
 
+/// Where a finding opens on the revision its reviewer read: the change at its recorded head
+/// and its lines; none without a head, a line or the merge request reviewed.
+pub(super) fn recorded_at(
+    reviewed: Option<&String>,
+    finding: &Finding,
+) -> Option<(Change, Recorded)> {
+    let head = finding.head.clone().filter(|head| !head.is_empty())?;
+    let mr = reviewed?.clone();
+    let reference = read_mr_ref(&mr)?;
+    let first = finding.line? as u32;
+    let change = Change {
+        label: format!("{}{}", mr_words(&reference).sign, reference.iid),
+        mr,
+        head,
+    };
+    let side = match finding.side {
+        Some(FindingSide::Old) => rune_kit::diff::Side::Old,
+        _ => rune_kit::diff::Side::New,
+    };
+    let recorded = Recorded {
+        path: finding.file.clone()?,
+        side,
+        first,
+        last: finding.end.map_or(first, |end| (end as u32).max(first)),
+        quote: finding.quote.clone(),
+    };
+    Some((change, recorded))
+}
+
 fn review_tab(app: &App, record: &Record, k: &Kit) -> El {
     let Some(detail) = record.detail() else {
         return unread(record, "Reading the review…", k);
@@ -2626,14 +2675,21 @@ fn review_tab(app: &App, record: &Record, k: &Kit) -> El {
                 .map(|(at, f)| {
                     let place = f.file.clone().map(|file| {
                         let line = f.line.map(|l| l as u32);
-                        let said = match line {
-                            Some(l) => format!("{file}:{l}"),
-                            None => file.clone(),
+                        let recorded = recorded_at(detail.reviewed.as_ref(), f);
+                        let said = match (line, &recorded) {
+                            (Some(l), Some((change, _))) => {
+                                format!("{file}:{l} at {}", change.head.get(..7).unwrap_or(""))
+                            }
+                            (Some(l), None) => format!("{file}:{l}"),
+                            (None, _) => file.clone(),
                         };
                         let target = Target { file, line };
                         Button::new(said)
                             .variant(ButtonVariant::Ghost)
-                            .on_press_tx(move |app: &mut App, tx| app.follow(target.clone(), tx))
+                            .on_press_tx(move |app: &mut App, tx| match recorded.clone() {
+                                Some((change, spot)) => app.open_finding(at, change, spot),
+                                None => app.follow(target.clone(), tx),
+                            })
                             .build(k)
                             .key(format!("finding-go-{at}"))
                     });
@@ -3140,10 +3196,20 @@ fn pane_link(app: &App) -> Link {
 /// how far it got.
 fn pane_facts(app: &App, link: &Link, k: &Kit) -> Vec<El> {
     let away = (!app.record_live()).then(|| {
+        let machine = app.record.open.as_ref().map_or("", |r| r.machine.as_str());
+        let pane = app
+            .record
+            .terminal_agent
+            .as_ref()
+            .map_or_else(|| "the pane".to_string(), |a| format!("the pane of {a}"));
+        let seen = app
+            .record_seen()
+            .map(|at| format!(", {}", crate::board::as_of_said(at, app.offset())))
+            .unwrap_or_default();
         pill(
             "terminal-away",
-            "Out of reach · last drawn",
-            "Its Machine is out of reach; this is what the pane last drew.",
+            &format!("Out of reach · last drawn{seen}"),
+            &format!("{machine} is out of reach; this is what {pane} last drew{seen}."),
             k.c.warning,
             k,
         )
@@ -3645,6 +3711,11 @@ fn mr_panel(mr: &collie_desktop_protocol::generated::Details, k: &Kit) -> El {
     };
     let words = read_mr_ref(&mr.url).map_or_else(|| mr_words(&reference), |found| mr_words(&found));
     let url = mr.url.clone();
+    let change = super::review::Change {
+        mr: mr.url.clone(),
+        label: format!("{}{}", words.sign, mr.iid),
+        head: mr.head_sha.clone(),
+    };
     let mut rows = vec![
         fact("State", mr.state.clone(), k),
         fact("Author", mr.author.clone(), k),
@@ -3704,6 +3775,14 @@ fn mr_panel(mr: &collie_desktop_protocol::generated::Details, k: &Kit) -> El {
                         .wrap()
                         .grow(1.0)
                         .min_w(0.0),
+                )
+                .child(
+                    Button::new("Diff")
+                        .variant(ButtonVariant::Outline)
+                        .on_press(move |app: &mut App| app.open_change_diff(change.clone()))
+                        .build(k)
+                        .key("mr-diff")
+                        .label(format!("Show the {}'s diff", words.noun)),
                 )
                 .child(
                     Button::new("Open")

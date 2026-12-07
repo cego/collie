@@ -23,12 +23,23 @@ export const ProjectRef = Schema.Struct({
   id: Schema.String,
 });
 export type ProjectRef = typeof ProjectRef.Type;
+// WARNING: a link is planning context only; changing it touches no Task, Run or issue link.
+export const LinearLink = Schema.Struct({
+  workspace: Schema.String,
+  workspace_key: Schema.String,
+  workspace_name: Schema.String,
+  id: Schema.String,
+  name: Schema.String,
+  url: Schema.String,
+});
+export type LinearLink = typeof LinearLink.Type;
 export const ProjectSchema = Schema.Struct({
   id: Schema.String,
   name: Schema.String,
   created_at: Schema.String,
   starred_at: Schema.optionalKey(Schema.String),
   archived_at: Schema.optionalKey(Schema.String),
+  linear: Schema.optionalKey(LinearLink),
 });
 export type ProjectRecord = Schema.Schema.Type<typeof ProjectSchema>;
 const ProjectJson = Schema.fromJsonString(ProjectSchema);

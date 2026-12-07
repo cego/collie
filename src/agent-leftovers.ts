@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
-import { Clock, Effect, Option, Schedule } from "effect";
+import { Clock, Effect, Option } from "effect";
 import { darwinProcArgs, darwinSession } from "./darwin-processes";
 import {
   bindingsOf,
@@ -14,6 +14,7 @@ import {
   readsSessions,
   stillRunning,
 } from "./processes";
+import { untilProcesses } from "./syncers/processes";
 
 export const OWNER_STATE_DIR = "COLLIE_OWNER_STATE_DIR";
 export const OWNER_RUN = "COLLIE_OWNER_RUN";
@@ -209,12 +210,7 @@ const targetsOf = <R>(
 const until = <E, R>(attempt: Effect.Effect<boolean, E, R>, within: number, tick: number) =>
   Effect.gen(function* () {
     const deadline = (yield* Clock.currentTimeMillis) + within;
-    return yield* attempt.pipe(
-      Effect.repeat({
-        until: (done) => done,
-        schedule: Schedule.spaced(tick).pipe(Schedule.while(({ now }) => now < deadline)),
-      }),
-    );
+    return yield* untilProcesses(attempt, (done) => done, tick, deadline);
   });
 
 export const endLeftover = Effect.fn("AgentLeftovers.end")(function* <R>(

@@ -747,10 +747,34 @@ fn a_queued_task_is_its_own_section_with_nothing_to_open() {
     assert_eq!(card.sentence, said);
     assert_eq!(
         card_actions(&card),
-        vec![CardAction::OpenTask],
-        "a queued Task opens its own view, and offers nothing that needs a Run"
+        vec![CardAction::OpenTask, CardAction::ChatAboutTask],
+        "a queued Task opens its own view or its chat, and offers nothing that needs a Run"
     );
     assert!(primary_action(&card).is_none());
+}
+
+#[test]
+fn a_queued_task_escalated_to_the_operator_needs_them_once() {
+    let escalated = task(
+        "t-ledger",
+        "blocked",
+        json!({"queued": true, "run": "", "runs": [],
+            "projectId": {"installation": "inst-pc", "id": "project-payments"},
+            "decision": {"kind": "proposal", "id": "p-1", "hash": "h-1",
+                "text": "Retire the legacy refunds ledger",
+                "actions": [{"text": "clean up finished Runs", "allowed": true}]}}),
+    );
+    let card: Task = serde_json::from_value(escalated.clone()).unwrap();
+    assert_eq!(section_of(&card), Section::NeedsYou);
+    assert_eq!(
+        card_actions(&card),
+        vec![CardAction::OpenTask, CardAction::ChatAboutTask]
+    );
+    let (machines, _) = heard(vec![with_projects(
+        vec![escalated],
+        vec![project("project-payments", "Payments", false, false)],
+    )]);
+    assert_eq!(needs_of(&machines, &payments()), 1);
 }
 
 #[test]

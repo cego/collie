@@ -56,7 +56,12 @@ const create = Command.make(
 ).pipe(Command.withDescription("Create a Project this Machine owns"));
 const change = (
   name: string,
-  kind: "project_star" | "project_unstar" | "project_archive" | "project_restore",
+  kind:
+    | "project_star"
+    | "project_unstar"
+    | "project_archive"
+    | "project_restore"
+    | "project_unlink_linear",
   said: string,
   title: string,
 ) =>
@@ -109,6 +114,71 @@ const handover = Command.make(
       ),
     ),
 ).pipe(Command.withDescription("A Project's handover: the commitments its Manager keeps open"));
+const guidance = Command.make(
+  "guidance",
+  {
+    project: optional("project", "Only this Project's; omit for every Project, archived ones too"),
+  },
+  (asked) =>
+    answering((env) =>
+      Effect.map(
+        callTool(
+          env,
+          "collie_guidance",
+          Option.match(asked.project, { onNone: () => ({}), onSome: (project) => ({ project }) }),
+        ),
+        (text) => ({ ok: true as const, data: { guidance: text }, human: text }),
+      ),
+    ),
+).pipe(
+  Command.withDescription(
+    "A Project's guidance: the wording the operator approved, and the proposals pending or rejected",
+  ),
+);
+const linkLinear = Command.make(
+  "link-linear",
+  {
+    project: Flag.String("project").pipe(Flag.withDescription("The Project's id")),
+    linear: Flag.String("linear").pipe(
+      Flag.withDescription("The Linear project's URL, slug id or id, in this Machine's workspace"),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ project, linear, requestId }) =>
+    mutating(
+      { operation: "project_link_linear", run: null, args: { project, linear } },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [{ kind: "project_link_linear" as const, project, linear }],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || "The host did not link it.");
+          }
+          return { ok: true as const, data: { project }, human: done.note };
+        }),
+    ),
+).pipe(Command.withDescription("Link a Project to a Linear project, its planning backlog"));
+const linear = Command.make(
+  "linear",
+  {
+    project: Flag.String("project").pipe(Flag.withDescription("The Project's id")),
+    after: optional("after", "The cursor the previous page ended with"),
+  },
+  (asked) =>
+    answering((env) =>
+      Effect.map(
+        callTool(env, "collie_linear", {
+          project: asked.project,
+          ...Option.match(asked.after, { onNone: () => ({}), onSome: (after) => ({ after }) }),
+        }),
+        (text) => ({ ok: true as const, data: { linear: text }, human: text }),
+      ),
+    ),
+).pipe(Command.withDescription("The open issues of the Linear project a Project is linked to"));
 export const project = Command.make("project").pipe(
   Command.withDescription("The Projects this Machine owns"),
   Command.withSubcommands([
@@ -118,6 +188,10 @@ export const project = Command.make("project").pipe(
     change("unstar", "project_unstar", "unstar", "Unstar"),
     change("archive", "project_archive", "archive", "Archive"),
     change("restore", "project_restore", "restore", "Restore"),
+    linkLinear,
+    change("unlink-linear", "project_unlink_linear", "unlink", "Unlink the Linear project from"),
+    linear,
     handover,
+    guidance,
   ]),
 );

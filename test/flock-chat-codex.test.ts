@@ -143,6 +143,7 @@ const withCodex = <A, E>(
       const services = yield* Effect.context<SecureRandom.SecureRandom | FileSystem.FileSystem>();
       const context: DriverContext = {
         dir,
+        cwd: () => dir,
         run: Effect.runPromiseWith(services),
         flock: {
           machines: () => [],

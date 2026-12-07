@@ -38,7 +38,12 @@ import { keepOwn, OwnReading } from "./machine-own";
 import {
   BoardMessage,
   CardDetail,
+  ChangeDiffRead,
+  ChangeThreadsRead,
+  ThreadWrite,
+  ThreadWritten,
   CleanupReport,
+  GuidanceView,
   Herd,
   OfferView,
   PaneAt,
@@ -51,7 +56,12 @@ import {
 } from "../../../src/board-model";
 import type { ProjectView } from "../../../src/board-model";
 import { HostDefinitions } from "../../../src/definitions-model";
-import { TaskContextRead, TaskRunsRead } from "../../../src/task-context-model";
+import {
+  FinishedTasksRead,
+  TaskChangesRead,
+  TaskContextRead,
+  TaskRunsRead,
+} from "../../../src/task-context-model";
 import { PeerView } from "../../../src/peers-model";
 import { ComputerStores, SetupChoice } from "./standing-setup";
 
@@ -269,7 +279,12 @@ export const DesktopAction = Schema.Union([
     shown: Schema.optionalKey(RunRevision),
   }),
   Schema.TaggedStruct("Resume", { runId: Schema.String }),
-  Schema.TaggedStruct("Confirm", { proposal: Schema.String, hash: Schema.String }),
+  Schema.TaggedStruct("Confirm", {
+    proposal: Schema.String,
+    hash: Schema.String,
+    // WARNING: guidance only: the operator's own wording, accepted instead of the proposed one.
+    text: Schema.optionalKey(Schema.String),
+  }),
   Schema.TaggedStruct("Decline", { proposal: Schema.String, hash: Schema.String }),
   Schema.TaggedStruct("Dispose", {
     runId: Schema.String,
@@ -292,6 +307,7 @@ export const DesktopAction = Schema.Union([
     runId: Schema.String,
     offer: Schema.String,
     input: Schema.Record(Schema.String, Schema.Json),
+    head: Schema.optionalKey(Schema.String),
   }),
   // WARNING: a Project is named on the Machine the action reaches, which owns it.
   Schema.TaggedStruct("ProjectCreate", { name: Schema.String }),
@@ -320,6 +336,18 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("TaskPost", { task: Schema.String, text: Schema.String }),
 ]);
 export type DesktopAction = typeof DesktopAction.Type;
+
+export const GUIDANCE_UPGRADE_SAID = "Can't list its guidance; upgrade this Machine.";
+
+export const MachineGuidance = Schema.Struct({
+  installation: Schema.String,
+  profile: Schema.String,
+  name: Schema.String,
+  guidance: Schema.Array(GuidanceView),
+  problem: Schema.NullOr(Schema.String),
+  unreachable: Schema.Boolean,
+});
+export type MachineGuidance = typeof MachineGuidance.Type;
 
 export class ActionFailed extends Schema.TaggedError<
   ActionFailed,
@@ -564,6 +592,7 @@ export const DesktopRpcs = RpcGroup.make(
   }),
   Rpc.make("pasteGitlab", { success: Schema.String, error: ActionFailed }),
   Rpc.make("schedules", { success: Schema.Array(MachineSchedules) }),
+  Rpc.make("guidance", { success: Schema.Array(MachineGuidance) }),
   Rpc.make("cleanup", {
     payload: { profile: Schema.String },
     success: CleanupListing,
@@ -609,6 +638,31 @@ export const DesktopRpcs = RpcGroup.make(
       offset: Schema.optional(Schema.Int),
     },
     success: RunFile,
+    error: ActionFailed,
+  }),
+  Rpc.make("changeDiff", {
+    payload: {
+      installation: Schema.String,
+      runId: Schema.String,
+      mr: Schema.String,
+      head: Schema.NullOr(Schema.String),
+    },
+    success: ChangeDiffRead,
+    error: ActionFailed,
+  }),
+  Rpc.make("changeThreads", {
+    payload: { installation: Schema.String, runId: Schema.String, mr: Schema.String },
+    success: ChangeThreadsRead,
+    error: ActionFailed,
+  }),
+  Rpc.make("changeThreadWrite", {
+    payload: {
+      installation: Schema.String,
+      runId: Schema.String,
+      mr: Schema.String,
+      write: ThreadWrite,
+    },
+    success: ThreadWritten,
     error: ActionFailed,
   }),
   Rpc.make("artefacts", {
@@ -778,6 +832,20 @@ export const DesktopRpcs = RpcGroup.make(
       before: Schema.optional(Schema.String),
     },
     success: Schema.NullOr(TaskRunsRead),
+    error: ActionFailed,
+  }),
+  Rpc.make("taskChanges", {
+    payload: { installation: Schema.String, task: Schema.String },
+    success: Schema.NullOr(TaskChangesRead),
+    error: ActionFailed,
+  }),
+  Rpc.make("finishedTasks", {
+    payload: {
+      installation: Schema.String,
+      project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+      before: Schema.optional(Schema.String),
+    },
+    success: FinishedTasksRead,
     error: ActionFailed,
   }),
 );

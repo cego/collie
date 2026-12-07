@@ -97,6 +97,8 @@ export const TaskRunView = Schema.Struct({
   finished: Schema.NullOr(Schema.String),
   evidence: Schema.Array(Artefact),
   unavailable: Schema.NullOr(Schema.String),
+  // WARNING: a path on the Run's own Machine, absent once its worktree is gone.
+  checkout: Schema.optionalKey(Schema.String),
 }).annotate({ identifier: "TaskRun" });
 
 export const TaskRunsRead = Schema.Struct({
@@ -106,3 +108,79 @@ export const TaskRunsRead = Schema.Struct({
   unreadable: Schema.NullOr(Schema.String),
 });
 export type TaskRunsRead = typeof TaskRunsRead.Type;
+
+export const FinishedTaskView = Schema.Struct({
+  installation: Schema.String,
+  task: Schema.String,
+  label: Schema.String,
+  projectId: Schema.NullOr(Schema.Struct({ installation: Schema.String, id: Schema.String })),
+  archivedAt: Schema.Finite,
+  run: Schema.NullOr(Schema.String),
+  runs: Schema.Finite,
+  workflow: Schema.NullOr(Schema.String),
+}).annotate({ identifier: "FinishedTask" });
+
+// WARNING: newest archived first; `next` is the cursor of the page after this one, null at the last.
+export const FinishedTasksRead = Schema.Struct({
+  tasks: Schema.Array(FinishedTaskView),
+  next: Schema.NullOr(Schema.String),
+});
+export type FinishedTasksRead = typeof FinishedTasksRead.Type;
+
+// WARNING: what a Run recorded, so a legacy bare number stays on its Run instead of being guessed.
+export const ChangeRunView = Schema.Struct({
+  installation: Schema.String,
+  run: Schema.String,
+  workflow: Schema.String,
+  relation: Schema.Literals(["opened", "targeted"]),
+  said: Schema.String,
+}).annotate({ identifier: "ChangeRun" });
+
+export const TaskChangeView = Schema.Struct({
+  id: Schema.String,
+  label: Schema.String,
+  url: Schema.NullOr(Schema.String),
+  runs: Schema.Array(ChangeRunView),
+}).annotate({ identifier: "TaskChange" });
+
+export const ReviewFinding = Schema.Struct({
+  severity: Schema.String,
+  title: Schema.String,
+  file: Schema.NullOr(Schema.String),
+  line: Schema.NullOr(Schema.Finite),
+  detail: Schema.NullOr(Schema.String),
+  end: Schema.optionalKey(Schema.Finite),
+  side: Schema.optionalKey(Schema.Literals(["old", "new"])),
+  quote: Schema.optionalKey(Schema.String),
+  // WARNING: the head the review was recorded at; absent for a finding from before Collie stamped it.
+  head: Schema.optionalKey(Schema.String),
+});
+export type ReviewFinding = typeof ReviewFinding.Type;
+
+export const TaskReviewView = Schema.Struct({
+  installation: Schema.String,
+  run: Schema.String,
+  workflow: Schema.String,
+  source: Schema.String,
+  agent: Schema.NullOr(Schema.String),
+  synthesis: Schema.Boolean,
+  revision: Schema.NullOr(Schema.String),
+  change: Schema.NullOr(Schema.String),
+  verdict: Schema.NullOr(Schema.String),
+  findings: Schema.Finite,
+  open: Schema.Finite,
+  unavailable: Schema.NullOr(Schema.String),
+  // WARNING: the merge request the reader opens, as the Run's record names it; null opens none.
+  reviewed: Schema.NullOr(Schema.String),
+  // WARNING: only findings with a file, a line and a head, each of which opens in the reader.
+  located: Schema.Array(ReviewFinding),
+}).annotate({ identifier: "TaskReview" });
+
+export const TaskChangesRead = Schema.Struct({
+  task: Schema.String,
+  changes: Schema.Array(TaskChangeView),
+  unresolved: Schema.Array(ChangeRunView),
+  reviews: Schema.Array(TaskReviewView),
+  unreadable: Schema.NullOr(Schema.String),
+});
+export type TaskChangesRead = typeof TaskChangesRead.Type;

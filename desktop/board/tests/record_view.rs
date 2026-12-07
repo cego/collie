@@ -1456,6 +1456,64 @@ fn a_gesture_on_a_machine_out_of_reach_says_so_to_the_host() {
 }
 
 #[test]
+fn a_lost_machines_record_names_its_source_and_time_while_another_machines_stays_operable() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    runtime.update(|app, _| {
+        app.apply(
+            serde_json::from_value(json!({"_tag": "Lost",
+                "machine": {"profile": "build", "name": "Build box"},
+                "state": "unreachable", "reason": "gone", "at": 1_789_560_000_000.0_f64}))
+            .unwrap(),
+        );
+        app.open_record(
+            "inst-local".into(),
+            "r1".into(),
+            "Local".into(),
+            Some("flow"),
+        )
+    });
+    let flow = flow_with(
+        json!({"id": "checks", "title": "Checks", "state": "failed", "primary": "retry"}),
+        json!([]),
+    );
+    harness.fake.push(
+        "runDetail",
+        Ok(detail(json!({"flow": flow,
+            "evidence": [{"name": "report.html", "bytes": 40}]}))),
+    );
+    settle(&mut runtime, &harness, 100.0);
+    assert!(!keys(&runtime).iter().any(|k| k == "record-standing"));
+    assert!(
+        keys(&runtime).iter().any(|k| k == "next-action"),
+        "another Machine's loss took this record's action"
+    );
+    runtime.update(|app, _| app.show_tab("evidence"));
+    settle(&mut runtime, &harness, 150.0);
+    tap(&mut runtime, "open-evidence-report-html", 200.0);
+    let read = harness.fake.asked_of("runFile");
+    assert_eq!(
+        (&read[0]["installation"], &read[0]["runId"]),
+        (&json!("inst-local"), &json!("r1"))
+    );
+    runtime.update(|app, _| {
+        app.open_record("inst-build".into(), "r1".into(), "Build box".into(), None)
+    });
+    harness.fake.push("runDetail", Ok(detail(json!({}))));
+    settle(&mut runtime, &harness, 300.0);
+    let standing = named(&runtime, "record-standing")["name"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(
+        standing.starts_with(
+            "Not current: Build box is out of reach; showing what it last said, as of "
+        ),
+        "{standing}"
+    );
+}
+
+#[test]
 fn a_steps_questions_are_answered_one_after_another_each_on_its_own() {
     let harness = Harness::<App>::new();
     let mut runtime = opened(&harness);

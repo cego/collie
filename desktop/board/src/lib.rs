@@ -50,6 +50,8 @@ pub struct App {
     /// The open pane's Run, by installation and id.
     pub open_run: Option<(String, String)>,
     pub diff: Option<DiffTab>,
+    /// The Diff tab's other source while one is shown: the Run's own patch or a change's.
+    pub kept_diff: Option<DiffTab>,
     pub flow: Option<flow::FlowMap>,
     stop_record: Option<Box<dyn FnOnce()>>,
     /// The open Run's record, and each Run's review comment drafts and viewed files.
@@ -175,6 +177,20 @@ impl Host for App {
 
     fn popped(&mut self, out: bool) {
         self.nav.chat.set_open(!out);
+    }
+
+    fn open_project_guidance(
+        &mut self,
+        project: &collie_desktop_protocol::generated::Scope,
+        tx: &mut rune::Tx,
+    ) {
+        self.open_guidance(
+            board::model::Scope {
+                installation: project.installation.clone(),
+                id: project.id.clone(),
+            },
+            tx,
+        );
     }
 
     fn open_about(&mut self, about: &About) -> Option<String> {

@@ -157,6 +157,9 @@ test("resume clears a collection's old note before Output, journals take-up, and
   withLostPrompt("collie-resume-collection-", (world, core) =>
     Effect.gen(function* () {
       const { client, runId, delivery } = yield* parkedAgent(world);
+      yield* (yield* FileSystem.FileSystem)
+        .writeFileString(`${world.home}/outputs.json`, '[{"writes":[],"output":null,"owed":true}]')
+        .pipe(Effect.orDie);
       core.restore("terminal.send");
       yield* client
         .settleDelivery({

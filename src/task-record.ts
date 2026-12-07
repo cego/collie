@@ -13,8 +13,14 @@ import { compareSpecs, doneIn, objectiveIn } from "./task-spec";
 import type { SpecTicket } from "./task-spec";
 import { activityOf, contextOf } from "./task-context";
 import type { TaskPost, TaskSpec } from "./task-context";
-import { readTask } from "./task";
-import type { PostView, SpecView, TaskContextRead, TaskRunsRead } from "./task-context-model";
+import { Tasks, decodeTaskOption, readTask } from "./task";
+import type {
+  FinishedTasksRead,
+  PostView,
+  SpecView,
+  TaskContextRead,
+  TaskRunsRead,
+} from "./task-context-model";
 
 const view = (spec: TaskSpec) => {
   const returned: Schema.Schema.Type<typeof SpecView> = {
@@ -167,6 +173,7 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
           unavailable: Exit.isSuccess(evidence)
             ? null
             : Str.split(Str.trim(Cause.pretty(evidence.cause)), "\n")[0],
+          ...(run.worktree !== null && { checkout: run.worktree.path }),
         })),
       ),
     { concurrency: 4 },
@@ -177,4 +184,47 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
     older: runs.length - from - page.length,
     unreadable: listing.unreadable,
   } satisfies TaskRunsRead;
+});
+
+const cursorOf = (before: string | undefined) =>
+  Option.flatMap(Option.fromUndefinedOr(before), (written) =>
+    Option.map(
+      Option.filter(Str.indexOf(":")(written), (at) => at > 0),
+      (at) => ({ at: Number(Str.slice(0, at)(written)), task: Str.slice(at + 1)(written) }),
+    ),
+  );
+
+export const readFinishedTasks = Effect.fn("FinishedTasks.read")(function* (input: {
+  readonly installation: string;
+  readonly project?: { readonly installation: string; readonly id: string } | undefined;
+  readonly before?: string | undefined;
+  readonly limit?: number | undefined;
+}) {
+  const limit = Math.min(Math.max(input.limit ?? 20, 1), 100);
+  const rows = yield* Tasks.use((tasks) =>
+    tasks.archived({
+      project: input.project,
+      after: Option.getOrUndefined(cursorOf(input.before)),
+      limit: limit + 1,
+    }),
+  );
+  const page = Arr.take(rows, limit);
+  const last = page.at(-1);
+  return {
+    tasks: Arr.flatMap(page, (row) =>
+      Option.toArray(
+        Option.map(decodeTaskOption(row.record), (task) => ({
+          installation: input.installation,
+          task: row.task,
+          label: task.label,
+          projectId: task.project ?? null,
+          archivedAt: row.archived_at,
+          run: row.run,
+          runs: row.runs,
+          workflow: row.workflow,
+        })),
+      ),
+    ),
+    next: rows.length > limit && last !== undefined ? `${last.archived_at}:${last.task}` : null,
+  } satisfies FinishedTasksRead;
 });

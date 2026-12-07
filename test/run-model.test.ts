@@ -10,10 +10,38 @@ import { readEnv } from "../src/env";
 import { makeRunModel, RunModel, runModelLayer, STRAYS_KEPT } from "../src/run-model";
 import { writeTask } from "../src/task";
 import { epochMs } from "../src/time";
+import { readWatchJournal, recordWatchEvent } from "../src/watch-journal";
 import { runEffect } from "./support/effect";
 import { madeRun, recordsAt, runFacts } from "./support/records";
 
 const RUNS = 500;
+
+test("a forge poll is journaled without invalidating the board's Run model", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-run-model-" });
+      yield* Effect.gen(function* () {
+        const model = yield* RunModel;
+        model.takeMoved();
+        expect(yield* readWatchJournal(dir)).toEqual([]);
+        const poll = {
+          _tag: "poll" as const,
+          at: "2026-10-30T09:00:00Z",
+          mr: "github.com/owner/project!1",
+          source: "task" as const,
+          result: "failed" as const,
+          attempts: 1,
+          rateLimit: 0,
+          forge: "github.com",
+          head: null,
+        };
+        yield* recordWatchEvent(dir)(poll);
+        expect(yield* readWatchJournal(dir)).toEqual([poll]);
+        expect(model.takeMoved()).toEqual({ all: false, names: new Set() });
+      }).pipe(Effect.provide(runModelLayer(dir, "installation")));
+    }),
+  ));
 
 const card: (over?: Partial<TaskView>) => TaskView = (over = {}) => ({
   id: "t1",

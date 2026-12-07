@@ -6,6 +6,7 @@ import { Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { epochMs } from "./time";
+import type { TaskPost } from "./task-context";
 
 export const CommitmentSchema = Schema.Struct({
   project: Schema.String,
@@ -18,7 +19,12 @@ export const CommitmentSchema = Schema.Struct({
   opened: Schema.Struct({ at: Schema.String, by: Schema.String }),
   checked_at: Schema.String,
   replies: Schema.Array(
-    Schema.Struct({ at: Schema.String, by: Schema.String, text: Schema.String }),
+    Schema.Struct({
+      at: Schema.String,
+      by: Schema.String,
+      text: Schema.String,
+      post: Schema.optionalKey(Schema.String),
+    }),
   ),
   closed: Schema.NullOr(
     Schema.Struct({
@@ -97,6 +103,26 @@ const wordsOf = (text: string) =>
     Arr.filter(Str.split(Str.toLowerCase(text), /[^\p{L}\p{N}_-]+/u), (word) => word.length >= 4),
   );
 
+const FOLLOW_UPS = 3;
+
+// WARNING: what reached its Task since the last check and is not yet recorded on it: the follow-ups still to take in.
+export const followUpsOf = (commitment: Commitment, posts: ReadonlyArray<TaskPost>) => {
+  if (commitment.closed !== null) {
+    return [];
+  }
+  const recorded = new Set(
+    Arr.flatMap(commitment.replies, (one) => (one.post === undefined ? [] : [one.post])),
+  );
+  return Arr.filter(
+    posts,
+    (post) =>
+      post.task === commitment.task &&
+      post.kind !== "commitment" &&
+      post.at > commitment.checked_at &&
+      !recorded.has(post.id),
+  );
+};
+
 const relevance = (commitment: Commitment, about: string) => {
   const asked = Str.toLowerCase(about);
   const named = Arr.some(
@@ -111,7 +137,13 @@ const relevance = (commitment: Commitment, about: string) => {
   return (named ? 100 : 0) + shared;
 };
 
-const lineOf = (commitment: Commitment, now: number) => {
+const lineOf = (
+  commitment: Commitment,
+  now: number,
+  posts: ReadonlyArray<TaskPost>,
+  elsewhere: ReadonlyMap<string, string>,
+) => {
+  const filed = commitment.closed === null ? elsewhere.get(commitment.task ?? "") : undefined;
   const facts = [
     commitment.task === null ? null : `task ${commitment.task}`,
     commitment.source === null ? null : `from ${commitment.source}`,
@@ -132,11 +164,31 @@ const lineOf = (commitment: Commitment, now: number) => {
         " · ",
       )} · ${state}`,
       `  ${commitment.text}`,
-      ...Arr.map(commitment.replies, (reply) => `  reply ${reply.at} ${reply.by}: ${reply.text}`),
+      ...Arr.map(
+        commitment.replies,
+        (reply) =>
+          `  reply ${reply.at} ${reply.by}${reply.post === undefined ? "" : ` (${reply.post})`}: ${reply.text}`,
+      ),
+      ...followUpLines(followUpsOf(commitment, posts)),
+      ...(filed === undefined
+        ? []
+        : [`  its Task is filed in Project ${filed} now; read what reached it there`]),
     ],
     "\n",
   );
 };
+
+const followUpLines = (fresh: ReadonlyArray<TaskPost>) => [
+  ...Arr.map(
+    fresh.slice(-FOLLOW_UPS),
+    (post) =>
+      `  new on its Task: ${post.id} ${post.kind} by ${post.actor.by}${post.source?.run ? ` from ${post.source.run}` : ""}: ${post.text}`,
+  ),
+  ...(fresh.length > FOLLOW_UPS
+    ? [`  (${fresh.length - FOLLOW_UPS} earlier new posts on its Task)`]
+    : []),
+  ...(fresh.length > 0 ? ["  record each with commitment_check and its post, once"] : []),
+];
 
 export interface HandoverAsked {
   readonly now: number;
@@ -146,9 +198,15 @@ export interface HandoverAsked {
   readonly closed?: boolean | undefined;
   readonly after?: number | undefined;
   readonly limit?: number | undefined;
+  // WARNING: only the Tasks this host keeps; another Machine's Task is read there.
+  readonly posts?: ReadonlyArray<TaskPost> | undefined;
+  // WARNING: Task id to the Project it is filed in now, for open commitments whose Task left this one.
+  readonly elsewhere?: ReadonlyMap<string, string> | undefined;
 }
 
 export const handoverText = (all: ReadonlyArray<Commitment>, asked: HandoverAsked) => {
+  const posts = asked.posts ?? [];
+  const waiting = (one: Commitment) => (followUpsOf(one, posts).length > 0 ? 50 : 0);
   const limit = Math.min(MOST, Math.max(1, asked.limit ?? PAGE));
   const matching = Arr.filter(
     all,
@@ -163,7 +221,7 @@ export const handoverText = (all: ReadonlyArray<Commitment>, asked: HandoverAske
       ? Arr.filter(matching, (one) => one.seq > (asked.after ?? 0))
       : [...matching].sort(
           (a, b) =>
-            relevance(b, about) - relevance(a, about) ||
+            relevance(b, about) + waiting(b) - relevance(a, about) - waiting(a) ||
             epochMs(a.checked_at) - epochMs(b.checked_at) ||
             a.seq - b.seq,
         );
@@ -177,5 +235,12 @@ export const handoverText = (all: ReadonlyArray<Commitment>, asked: HandoverAske
       : about === undefined
         ? `- (${left} more) complete: false, next: ${shown.at(-1)?.seq ?? 0}; give it as "after"`
         : `- (${left} more not shown; collie_handover lists them all)`;
-  return Arr.join([head, ...Arr.map(shown, (one) => lineOf(one, asked.now)), tail], "\n");
+  return Arr.join(
+    [
+      head,
+      ...Arr.map(shown, (one) => lineOf(one, asked.now, posts, asked.elsewhere ?? new Map())),
+      tail,
+    ],
+    "\n",
+  );
 };

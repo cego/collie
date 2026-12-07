@@ -26,6 +26,8 @@ import { stopLeftover, testStarted } from "./running";
 // WARNING: Bun reads no default timeout from bunfig, and this overrides --timeout.
 setDefaultTimeout(30_000);
 
+// WARNING: cargo's toolchain (rustup, mise, mbx) lives under the operator's HOME, which makeRoot replaces.
+process.env.COLLIE_TEST_OPERATOR_HOME ??= process.env.HOME;
 const base = rootBase();
 let root = "";
 const makeRoot = () => {
@@ -79,6 +81,12 @@ writeFileSync(
   "some avg10=0.00 avg60=0.00 avg300=0.00 total=0\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n",
 );
 process.env.COLLIE_PROC = proc;
+// WARNING: never the real Machine's free disk: under a tenth free, every launch would wait for space.
+writeFileSync(
+  join(proc, "df"),
+  "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/test 104857600 0 104857600 0% /\n",
+);
+process.env.COLLIE_DF = join(proc, "df");
 
 let spawned = false;
 // oxlint-disable-next-line anti-slop/no-unknown-parameters, quality/no-unknown-returns -- Bun overloads have different argument/result types; the forwarding shim treats them as opaque.

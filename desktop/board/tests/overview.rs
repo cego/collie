@@ -7,6 +7,7 @@ use collie_desktop_board::view;
 use collie_desktop_protocol::generated::TerminalPayload;
 use collie_desktop_terminal::view::Tab;
 use rune::{Env, Key, KeyEvent, Mods, Runtime};
+use rune_kit::diff::{LineRange, LineRef, Side};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -950,5 +951,369 @@ fn the_composer_posts_to_the_task_on_ctrl_enter_and_keeps_the_words_until_its_ho
     assert_eq!(
         runtime.state.record.open.as_ref().unwrap().live.post.text,
         ""
+    );
+}
+
+#[test]
+fn a_tasks_overview_opens_its_own_chat_beside_it_and_the_board_brings_its_own_back() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    runtime.state.open_chat();
+    press(&mut runtime, "card-t1-name");
+    let before = harness.fake.asked_of("transcript").len();
+    press(&mut runtime, "overview-chat");
+    let refunds = json!({"installation": "inst-pc", "id": "t1", "kind": "task"});
+    assert_eq!(
+        runtime.state.chat.scope.as_ref().map(|s| json!(s)),
+        Some(refunds.clone())
+    );
+    assert!(
+        runtime.state.nav.chat.is_open(),
+        "the chat is shown beside the Task"
+    );
+    assert_eq!(
+        collie_desktop_chat::pane::title(&runtime.state.chat),
+        "Handle duplicate refunds chat"
+    );
+    let read = harness.fake.asked_of("transcript");
+    assert_eq!(read[before..], [json!({ "scope": refunds })], "{read:?}");
+    press(&mut runtime, "overview-chat");
+    let fresh = json!({ "scope": refunds, "conversation": null });
+    assert_eq!(
+        harness.fake.asked_of("reopen"),
+        [fresh.clone(), fresh],
+        "each open is a fresh agent"
+    );
+    runtime.update(|board, _| board.back());
+    assert_eq!(
+        runtime.state.chat.scope, None,
+        "the Flock's chat is the board's again"
+    );
+}
+
+#[test]
+fn a_task_whose_card_left_the_board_still_opens_its_chat_under_the_name_its_host_keeps() {
+    let harness = Harness::new();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![traced()])]);
+    runtime.state.open_chat();
+    press(&mut runtime, "card-t2-name");
+    let mut read = context(json!([]));
+    read["task"] = json!("t2");
+    read["label"] = json!("Payment timeouts, traced");
+    harness.fake.answer("taskContext", Ok(read));
+    harness.fake.answer("taskRuns", Ok(traced_runs()));
+    settle(&harness, &mut runtime);
+    runtime.state.apply(
+        serde_json::from_value(json!({"machine": pc(), "message": {
+            "_tag": "Remove", "seq": 2, "id": "t2"}}))
+        .unwrap(),
+    );
+    runtime.invalidate();
+    runtime.frame(1.0);
+    press(&mut runtime, "overview-chat");
+    assert_eq!(
+        runtime.state.chat.scope.as_ref().map(|s| json!(s)),
+        Some(json!({"installation": "inst-pc", "id": "t2", "kind": "task"}))
+    );
+    assert_eq!(
+        collie_desktop_chat::pane::title(&runtime.state.chat),
+        "Payment timeouts, traced chat"
+    );
+}
+
+fn change_run(run: &str, workflow: &str, relation: &str, said: &str) -> Value {
+    json!({"installation": "inst-pc", "run": run, "workflow": workflow, "relation": relation,
+        "said": said})
+}
+
+fn report(
+    run: &str,
+    source: &str,
+    revision: Value,
+    change: Value,
+    verdict: Value,
+    counts: (f64, f64),
+) -> Value {
+    json!({"installation": "inst-pc", "run": run, "workflow": "review", "source": source,
+        "agent": null, "synthesis": false, "revision": revision, "change": change,
+        "verdict": verdict, "findings": counts.0, "open": counts.1, "unavailable": null,
+        "reviewed": null, "located": []})
+}
+
+const LEDGER_MR: &str = "mr:gitlab.example.com/payments/ledger!42";
+const RECORDED: &str = "b2b2b2b2c3";
+
+/// The ledger review's finding on a line the change deletes, at the head it reviewed.
+fn ledger_finding() -> Value {
+    json!({"severity": "major", "title": "Deleted retention check", "file": "ledger.ts",
+        "line": 12.0, "detail": null, "end": 12.0, "side": "old", "quote": "keep(30)",
+        "head": RECORDED})
+}
+
+/// Payments' two !42s in two repositories, three review reports and a legacy bare number.
+fn refunds_changes() -> Value {
+    let api = "gitlab.example.com/payments/api!42";
+    let ledger = "gitlab.example.com/payments/ledger!42";
+    let mut retention = report(
+        "r-retention",
+        "review-claude",
+        json!(RECORDED),
+        json!(ledger),
+        json!("findings"),
+        (2.0, 2.0),
+    );
+    retention["reviewed"] = json!(LEDGER_MR);
+    retention["located"] = json!([ledger_finding()]);
+    json!({"task": "t1", "unreadable": null,
+    "changes": [
+        {"id": api, "label": "payments/api!42",
+            "url": "https://gitlab.example.com/payments/api/-/merge_requests/42",
+            "runs": [
+                change_run("r-review", "review", "targeted", &format!("mr:{api}")),
+                change_run("r-implement", "implement", "opened",
+                    "https://gitlab.example.com/payments/api/-/merge_requests/42"),
+            ]},
+        {"id": ledger, "label": "payments/ledger!42",
+            "url": "https://gitlab.example.com/payments/ledger/-/merge_requests/42",
+            "runs": [change_run("r-retention", "review", "targeted", &format!("mr:{ledger}"))]},
+    ],
+    "unresolved": [change_run("r-legacy", "review", "targeted", "mr:42")],
+    "reviews": [
+        report("r-plan-review", "review", json!(null), json!(null), json!(null), (1.0, 0.0)),
+        retention,
+        report("r-review", "review-claude", json!("a1a1a1a1d4"), json!(api),
+            json!("findings"), (1.0, 1.0)),
+    ]})
+}
+
+#[test]
+fn payments_shows_two_same_numbered_changes_apart_with_their_runs_and_each_review_opens_its_own_run()
+ {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    assert!(node(&runtime, "overview-changes-reading").is_some());
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    harness.fake.answer("taskChanges", Ok(refunds_changes()));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("taskChanges"),
+        vec![json!({"installation": "inst-pc", "task": "t1"})]
+    );
+    let api = "change-gitlab.example.com~payments~api!42";
+    let ledger = "change-gitlab.example.com~payments~ledger!42";
+    assert_eq!(name(&runtime, api), "payments/api!42");
+    assert_eq!(
+        name(&runtime, &format!("{api}/{api}-run-r-implement")),
+        "implement r-implement · opened · on mk-pc"
+    );
+    assert_eq!(
+        name(&runtime, &format!("{api}/{api}-run-r-review")),
+        "review r-review · targeted · on mk-pc",
+        "Implement and Review both lead to the one MR entry"
+    );
+    let apart = said_in(&runtime, ledger);
+    assert!(apart.contains("payments/ledger!42") && apart.contains("r-retention"));
+    assert!(!apart.contains("r-implement") && !apart.contains("r-review"));
+    assert_eq!(
+        name(&runtime, "change-unresolved-r-legacy"),
+        "mr:42 · review r-legacy · its repository is not recorded",
+        "a bare number nothing resolves stays on its Run"
+    );
+    assert_eq!(
+        name(&runtime, "review-r-retention-review-claude"),
+        "findings · 2 findings, 2 open · review r-retention review-claude on mk-pc · at b2b2b2b2 · payments/ledger!42"
+    );
+    assert_eq!(
+        name(&runtime, "review-r-plan-review-review"),
+        "1 findings, 0 open · review r-plan-review review on mk-pc · revision not recorded · no merge request"
+    );
+
+    press(&mut runtime, "review-r-plan-review-review");
+    let shown = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(
+        (shown.run.as_str(), shown.chosen.as_deref()),
+        ("r-plan-review", Some("review")),
+        "a review without an MR opens its own Run"
+    );
+    harness.fake.push("runDetail", Ok(detail("r-plan-review")));
+    settle(&harness, &mut runtime);
+    press(&mut runtime, "back");
+    for _ in 0..4 {
+        runtime.frame(0.1);
+    }
+    assert_eq!(runtime.state.record_tab(), "overview");
+    assert_eq!(
+        focused(&runtime).as_deref(),
+        Some("review-r-plan-review-review")
+    );
+    assert_eq!(
+        harness.fake.asked_of("taskChanges").len(),
+        1,
+        "kept, not read again"
+    );
+
+    press(&mut runtime, &format!("{api}/{api}-run-r-implement"));
+    let shown = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(
+        (shown.run.as_str(), shown.chosen.as_deref()),
+        ("r-implement", Some("mr"))
+    );
+}
+
+#[test]
+fn a_reviews_finding_opens_the_reader_at_its_recorded_head_on_the_old_side_and_back_returns_to_it()
+{
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    harness.fake.answer("taskChanges", Ok(refunds_changes()));
+    settle(&harness, &mut runtime);
+    let go = "review-r-retention-review-claude-finding-0";
+    assert_eq!(
+        name(&runtime, go),
+        "ledger.ts:12 at b2b2b2b · Deleted retention check"
+    );
+    assert!(
+        node(&runtime, "review-r-review-review-claude-finding-0").is_none(),
+        "a report with no finding placed lists none"
+    );
+
+    press(&mut runtime, go);
+    let shown = runtime.state.record.open.as_ref().unwrap();
+    assert_eq!(
+        (shown.run.as_str(), shown.chosen.as_deref()),
+        ("r-retention", Some("diff"))
+    );
+    assert_eq!(
+        harness.fake.asked_of("changeDiff"),
+        vec![
+            json!({"installation": "inst-pc", "runId": "r-retention", "mr": LEDGER_MR,
+            "head": RECORDED})
+        ]
+    );
+    harness.fake.push("runDetail", Ok(detail("r-retention")));
+    let deleted = "diff --git a/ledger.ts b/ledger.ts\n--- a/ledger.ts\n+++ b/ledger.ts\n@@ -11,3 +11,2 @@\n a\n-keep(30)\n b\n";
+    harness.fake.answer(
+        "changeDiff",
+        Ok(
+            json!({"_tag": "ChangeDiff", "base": "b0", "start": "s0", "head": RECORDED,
+            "omitted": null, "files": [{"path": "ledger.ts", "oldPath": "ledger.ts",
+                "status": "modified", "added": 0, "removed": 1, "patch": deleted,
+                "omitted": null}]}),
+        ),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame(1.0);
+    let tab = runtime.state.diff.as_ref().unwrap();
+    let file = tab.state.file_index("ledger.ts").unwrap();
+    let at = LineRef::new(Side::Old, 12);
+    assert_eq!(
+        tab.state.selection(),
+        Some(LineRange {
+            file,
+            start: at,
+            end: at
+        }),
+        "the deleted line is chosen on the old side"
+    );
+
+    press(&mut runtime, "back");
+    for _ in 0..4 {
+        runtime.frame(0.1);
+    }
+    assert_eq!(runtime.state.record_tab(), "overview");
+    assert_eq!(
+        focused(&runtime).as_deref(),
+        Some(go),
+        "Back returns to the finding"
+    );
+    assert_eq!(harness.fake.asked_of("taskChanges").len(), 1);
+}
+
+#[test]
+fn changes_that_could_not_be_read_are_retried_alone() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    harness.fake.refuse("taskChanges", "mk-pc did not answer");
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "overview-runs/overview-run-r-review").is_some());
+    press(&mut runtime, "overview-changes-retry");
+    assert_eq!(harness.fake.asked_of("taskChanges").len(), 2);
+    assert_eq!(harness.fake.asked_of("taskRuns").len(), 1);
+    assert_eq!(harness.fake.asked_of("taskContext").len(), 1);
+    harness.fake.answer("taskChanges", Ok(refunds_changes()));
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "change-gitlab.example.com~payments~api!42").is_some());
+}
+
+#[test]
+fn changes_a_disconnected_machine_could_not_read_are_said_as_unread_never_as_none() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    harness.fake.answer("taskContext", Ok(context(json!([]))));
+    harness.fake.answer("taskRuns", Ok(refunds_runs()));
+    harness.fake.answer(
+        "taskChanges",
+        Ok(json!({"task": "t1", "unreadable": "vm-mk is not connected",
+            "changes": [], "unresolved": [], "reviews": []})),
+    );
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "overview-changes/overview-changes-retry").is_some());
+    assert!(
+        node(&runtime, "overview-changes/overview-changes-none").is_none(),
+        "an unread Machine is not said to have no merge request"
+    );
+    press(&mut runtime, "overview-changes-retry");
+    harness.fake.answer(
+        "taskChanges",
+        Ok(json!({"task": "t1", "unreadable": null,
+            "changes": [], "unresolved": [], "reviews": []})),
+    );
+    settle(&harness, &mut runtime);
+    assert!(node(&runtime, "overview-changes/overview-changes-none").is_some());
+}
+
+#[test]
+fn a_cards_menu_opens_its_tasks_own_chat_beside_the_task_as_a_fresh_agent() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-menu");
+    runtime.frame(0.0);
+    let tree = runtime.accessibility_json();
+    let item = within(&tree)
+        .into_iter()
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Chat about this Task")
+        .and_then(|n| n["key"].as_str().map(String::from))
+        .unwrap_or_else(|| panic!("no Chat about this Task in the menu: {tree:#}"));
+    press(&mut runtime, &item);
+    let refunds = json!({"installation": "inst-pc", "id": "t1", "kind": "task"});
+    assert_eq!(
+        runtime.state.chat.scope.as_ref().map(|s| json!(s)),
+        Some(refunds.clone())
+    );
+    assert!(runtime.state.nav.chat.is_open(), "the chat is shown");
+    assert!(runtime.state.record.open.is_some(), "beside its Task");
+    assert_eq!(
+        collie_desktop_chat::pane::title(&runtime.state.chat),
+        "Handle duplicate refunds chat"
+    );
+    assert_eq!(
+        harness.fake.asked_of("reopen"),
+        [json!({ "scope": refunds, "conversation": null })],
+        "a fresh agent"
     );
 }

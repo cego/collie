@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Effect, FileSystem, Logger } from "effect";
+import { Effect, Fiber, FileSystem, Logger, Queue } from "effect";
 
 const MAX_BYTES = 1024 * 1024;
 
@@ -18,8 +18,26 @@ export const hostLogger = (file: string, maxBytes: number = MAX_BYTES) =>
         }
         yield* fs.writeFile(file, bytes, { flag: "a" });
       }).pipe(Effect.ignore);
+    let buffer: Array<string> = [];
+    const waiting = yield* Queue.unbounded<void>();
+    const flush = Effect.suspend(() => {
+      const lines = buffer;
+      buffer = [];
+      return lines.length === 0 ? Effect.void : append(lines);
+    }).pipe(Effect.uninterruptible);
     // WARNING: Flushed often: a host stopped past its grace exits without flushing.
-    return yield* Logger.batched(Logger.formatLogFmt, { window: "100 millis", flush: append });
+    const flushing = yield* Queue.take(waiting).pipe(
+      Effect.andThen(flush),
+      Effect.forever,
+      Effect.forkDetach,
+    );
+    yield* Effect.addFinalizer(() => Effect.andThen(Fiber.interrupt(flushing), flush));
+    return Logger.make((options) => {
+      buffer.push(Logger.formatLogFmt.log(options));
+      if (buffer.length === 1) {
+        Queue.offerUnsafe(waiting, undefined);
+      }
+    });
   });
 
 // WARNING: Copied and emptied in place: a rename would leave the writer on the old file.

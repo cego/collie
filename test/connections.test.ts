@@ -5,6 +5,8 @@ import { Clock, Effect, Fiber, FileSystem } from "effect";
 import { TestClock } from "effect/testing";
 import { CONNECTION_TIMEOUT_MS, readConnections, connectionsOnMachine } from "../src/connections";
 import { Rig } from "./support/recorder";
+import { answerLinear, standIn } from "./support/linear-standin";
+import { LINEAR_MCP_FIX } from "../src/connection-probes";
 import { fastForward, runEffect } from "./support/effect";
 
 test("one broken or stalled Connection leaves the other readings intact, with its own fix", () =>
@@ -86,6 +88,59 @@ test("Helle's registry entry keeps the token owner's account and the existing ab
         detail: `http://127.0.0.1:${server.port} as user-mk`,
       });
       expect(requests).toEqual(["/api/v1/me Bearer fixture-helle-token"]);
+    }),
+  ));
+
+test("Linear reads the API key's identity when this Machine has a key, and Claude's MCP server when it has none", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Effect.acquireRelease(Rig.make(), (rig) => rig.close().pipe(Effect.orDie));
+      const fs = yield* FileSystem.FileSystem;
+      const linear = standIn();
+      const server = yield* Effect.acquireRelease(
+        Effect.sync(() => Bun.serve({ port: 0, fetch: answerLinear(linear) })),
+        (server) => Effect.promise(() => server.stop(true)),
+      );
+      const env = rig.pluginEnv({});
+      const read = () =>
+        connectionsOnMachine(env, () => Effect.succeed({ code: 127, stdout: "" })).pipe(
+          Effect.map(
+            (connections) =>
+              Option.getOrUndefined(Arr.findFirst(connections, ({ id }) => id === "linear"))
+                ?.reading,
+          ),
+        );
+      expect(yield* read()).toMatchObject({ state: "absent", fix: LINEAR_MCP_FIX });
+      const file = `${env.home}/.config/linear/env`;
+      const url = `LINEAR_API_URL=http://127.0.0.1:${server.port}/graphql\n`;
+      yield* fs.makeDirectory(`${env.home}/.config/linear`, { recursive: true });
+      yield* fs.writeFileString(file, url);
+      const readings = [yield* read()];
+      expect(readings[0]).toMatchObject({
+        state: "broken",
+        fix: `write LINEAR_API_KEY=<a Linear personal API key> to ${file}`,
+      });
+      yield* fs.writeFileString(
+        file,
+        `${url}LINEAR_API_KEY=lin_api_revoked00000000000000000000000000\n`,
+      );
+      readings.push(yield* read());
+      expect(readings[1]).toMatchObject({
+        state: "broken",
+        fix: `replace LINEAR_API_KEY in ${file} with a current personal API key`,
+      });
+      yield* fs.writeFileString(file, `${url}LINEAR_API_KEY=${linear.key}\n`);
+      readings.push(yield* read());
+      expect(readings[2]).toEqual({
+        state: "ok",
+        account: "mk@cego.example",
+        detail: "CEGO (cego) as Mads",
+      });
+      for (const one of readings) {
+        expect(`${one?.detail} ${one?.state === "ok" ? one.account : one?.fix}`).not.toContain(
+          "lin_api_",
+        );
+      }
     }),
   ));
 

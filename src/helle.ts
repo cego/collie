@@ -52,6 +52,17 @@ const Claimed = Schema.Struct({ position: Schema.Finite, already_queued: Schema.
 
 export interface HelleProject extends Schema.Schema.Type<typeof Project> {}
 
+export const envFileValues = (text: string) => {
+  const values = new Map<string, string>();
+  for (const line of Str.split(text, "\n")) {
+    const entry = /^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (entry) {
+      values.set(entry[1]!, pipe(entry[2]!, Str.replaceAll(/^["']|["']$/g, "")));
+    }
+  }
+  return values;
+};
+
 // WARNING: A missing file or token is a refusal, never 'no Helle project': Helle could not be asked.
 export const credentials = Effect.fn("Helle.credentials")(function* (where: {
   home: string;
@@ -63,14 +74,7 @@ export const credentials = Effect.fn("Helle.credentials")(function* (where: {
   const text = yield* fs
     .readFileString(file)
     .pipe(Effect.mapError(() => failed(`helle credentials: cannot read ${file}`)));
-  const values = new Map<string, string>();
-  for (const line of Str.split(text, "\n")) {
-    const entry = /^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
-    if (entry) {
-      values.set(entry[1]!, pipe(entry[2]!, Str.replaceAll(/^["']|["']$/g, "")));
-    }
-  }
-  const token = values.get("HELLE_API_TOKEN");
+  const token = envFileValues(text).get("HELLE_API_TOKEN");
   if (!token) {
     return yield* failed(`helle credentials: no HELLE_API_TOKEN in ${file}`);
   }

@@ -5,7 +5,8 @@ import { expect, test } from "bun:test";
 import { ConfigProvider, Effect, Fiber, FileSystem, Option, Schema, Stream } from "effect";
 import { startedBy } from "../src/audit";
 import type { AuditLine } from "../src/audit";
-import type { RunDetail } from "../src/board-model";
+import type { ChangeDiffRead, RunDetail } from "../src/board-model";
+import { changeDiffText } from "../src/change-diff";
 import { recordIn } from "../src/board-model";
 import { runDir } from "../src/engine";
 import { currentEnv, readEnv } from "../src/env";
@@ -210,6 +211,169 @@ test("the drawer's merge request panel is what the host's merge watch read", () 
       }).pipe(Effect.orDie),
     ["targeted.workflow.ts"],
   ));
+
+test("a change's diff is read on demand, only for the changes its Run names", () =>
+  proves(
+    "collie-change-diff-",
+    (world) =>
+      Effect.gen(function* () {
+        const head = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+        const bin = yield* FakeBin.make(`${world.home}/bin`);
+        const gitlab = yield* forgeOnPath(bin, "gitlab", {
+          installed: true,
+          loggedIn: ["gitlab.example.com"],
+          login: "me",
+          mrs: [
+            {
+              project: "gitlab.example.com/mk/project",
+              iid: "7",
+              state: "open",
+              title: "Cards",
+              head,
+              diff: "@@ -1 +1 @@\n-a\n+b\n",
+            },
+          ],
+        });
+        const COLLIE_FORGE_API = yield* serveForges(gitlab);
+        yield* bin.restore();
+        const runId = yield* started(world, ["targeted", "--input", `target=${MR}`], {
+          PATH: `${bin.dir}:/usr/bin:/bin`,
+          COLLIE_FORGE_API,
+        });
+        const door = yield* frontDoor(socketOf(world.state));
+        const read = yield* door.changeDiff({
+          runId,
+          mr: "https://gitlab.example.com/mk/project/-/merge_requests/7",
+          head: null,
+        });
+        const other = yield* door
+          .changeDiff({ runId, mr: "mr:gitlab.example.com/mk/project!8", head: null })
+          .pipe(Effect.flip);
+        const threads = yield* door.changeThreads({ runId, mr: "gitlab.example.com/mk/project!7" });
+        const otherThreads = yield* door
+          .changeThreads({ runId, mr: "gitlab.example.com/mk/project!8" })
+          .pipe(Effect.flip);
+        const otherWrite = yield* door
+          .changeThreadWrite({
+            runId,
+            mr: "gitlab.example.com/mk/project!8",
+            write: { _tag: "ResolveThread", thread: "d1", resolved: true },
+          })
+          .pipe(Effect.flip);
+        const listed = yield* door.read({
+          tool: "collie_change_diff",
+          input: { run: runId, mr: "gitlab.example.com/mk/project!7" },
+        });
+        const patch = yield* door.read({
+          tool: "collie_change_diff",
+          input: { run: runId, mr: "gitlab.example.com/mk/project!7", file: "src/a.ts", start: 4 },
+        });
+        const refused = yield* door.read({
+          tool: "collie_change_diff",
+          input: { run: runId, mr: "gitlab.example.com/mk/project!8" },
+        });
+        const asked = yield* collie(world, [
+          "run",
+          "change-diff",
+          runId,
+          "--mr",
+          "gitlab.example.com/mk/project!7",
+          "--file",
+          "src/a.ts",
+        ]);
+        yield* stopHost(world.state);
+        expect(listed).toContain(`gitlab.example.com/mk/project!7 at ${head}`);
+        expect(listed).toContain("- modified src/a.ts +1 -1");
+        expect(patch).toContain("src/a.ts: lines 4–6 of 6.\n@@ -1 +1 @@\n-a\n+b");
+        expect(refused).toContain(`gitlab.example.com/mk/project!8 is not a change of ${runId}`);
+        expect(asked.exit).toBe(0);
+        expect(asked.envelope.data).toMatchObject({ diff: expect.stringContaining("\n+b") });
+        expect(read).toMatchObject({ _tag: "ChangeDiff", head });
+        expect(read._tag === "ChangeDiff" && read.files[0]?.patch).toBe(
+          "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-a\n+b\n",
+        );
+        expect(other.reason).toBe(`mr:gitlab.example.com/mk/project!8 is not a change of ${runId}`);
+        expect(threads._tag).toBe("ChangeThreads");
+        for (const refused of [otherThreads, otherWrite]) {
+          expect(refused.reason).toBe(
+            `gitlab.example.com/mk/project!8 is not a change of ${runId}`,
+          );
+        }
+      }).pipe(Effect.orDie),
+    ["targeted.workflow.ts"],
+  ));
+
+const DIFF: ChangeDiffRead = {
+  _tag: "ChangeDiff",
+  base: Str.repeat(40)("b"),
+  start: Str.repeat(40)("s"),
+  head: Str.repeat(40)("h"),
+  files: [
+    {
+      path: "src/a.ts",
+      oldPath: "src/a.ts",
+      status: "modified",
+      added: 2,
+      removed: 1,
+      patch:
+        "diff --git a/src/a.ts b/src/a.ts\n@@ -1 +1,2 @@\n-a\n+b\n+" + Str.repeat(900)("x") + "\n",
+      omitted: null,
+    },
+    {
+      path: "src/new.ts",
+      oldPath: "src/old.ts",
+      status: "renamed",
+      added: 0,
+      removed: 0,
+      patch: "diff --git a/src/old.ts b/src/new.ts\nrename from src/old.ts\nrename to src/new.ts\n",
+      omitted: null,
+    },
+    {
+      path: "logo.png",
+      oldPath: "logo.png",
+      status: "added",
+      added: null,
+      removed: null,
+      patch: "",
+      omitted: "GitHub gave no patch for this file: it is binary or empty",
+    },
+  ],
+  omitted: "GitHub compares at most 300 files",
+};
+
+test("a change's diff is said a page at a time: its files, then one file's patch by line", () => {
+  const mr = "github.com/o/r#3";
+  const listed = changeDiffText({ mr }, DIFF);
+  expect(listed).toContain(
+    `${mr} at ${Str.repeat(40)("h")}, base ${Str.repeat(40)("b")}, start ${Str.repeat(40)("s")}`,
+  );
+  expect(listed).toContain("Not every file is here: GitHub compares at most 300 files");
+  expect(listed).toContain("- modified src/a.ts +2 -1");
+  expect(listed).toContain("- renamed src/old.ts → src/new.ts +0 -0");
+  expect(listed).toContain(
+    "- added logo.png: not shown, GitHub gave no patch for this file: it is binary or empty",
+  );
+  const paged = changeDiffText({ mr, start: 2, count: 1 }, DIFF);
+  expect(paged).toContain("Files 2–2 of 3; the rest from start 3.");
+  expect(paged).not.toContain("src/a.ts +2");
+  const lines = changeDiffText({ mr, file: "src/a.ts", count: 3 }, DIFF);
+  expect(lines).toContain("src/a.ts: lines 1–3 of 5; the rest from start 4.");
+  expect(lines).not.toContain("+b");
+  const long = changeDiffText({ mr, file: "src/a.ts", start: 5 }, DIFF);
+  expect(long).toContain(`+${Str.repeat(399)("x")}… (501 more characters)`);
+  expect(long).not.toContain(Str.repeat(401)("x"));
+  expect(changeDiffText({ mr, file: "src/old.ts" }, DIFF)).toContain("rename from src/old.ts");
+  expect(changeDiffText({ mr, file: "logo.png" }, DIFF)).toContain(
+    "logo.png is not shown: GitHub gave no patch",
+  );
+  expect(changeDiffText({ mr, file: "nope.ts" }, DIFF)).toBe(
+    `${mr} at ${Str.repeat(40)("h")} has no file nope.ts; without file its files are listed.`,
+  );
+  expect(changeDiffText({ mr, count: 0 }, DIFF)).toBe("count takes 1 or more; not 0.");
+  expect(changeDiffText({ mr }, { _tag: "Unavailable", reason: "down", transient: true })).toBe(
+    `${mr} could not be read: down. Asking again may answer.`,
+  );
+});
 
 const branched = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
@@ -499,6 +663,49 @@ test("a pipeline: reference says how a GitLab pipeline or a GitHub Actions run w
           "refused: GitHub did not say how https://github.com/cego/collie/actions/runs/8 went",
         );
         yield* bin.restore();
+      }),
+    ),
+  ));
+
+test("a finding reaches the record where its reviewer recorded it, with the change it reviewed", () =>
+  runEffect(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const state = yield* fs.makeTempDirectoryScoped({ prefix: "collie-finding-" });
+        const ledger = "mr:gitlab.example.com/payments/ledger!42";
+        const run = yield* madeRun(state, {
+          state: "succeeded",
+          mr: "https://gitlab.example.com/payments/api/-/merge_requests/42",
+          settled: {
+            inputs: { target: ledger },
+            strategies: { target: "diff-target" },
+            sources: {},
+          },
+        });
+        const env = { ...(yield* currentEnv.pipe(Effect.orDie)), stateDir: state };
+        const recorded = {
+          severity: "major",
+          title: "Drops the refund",
+          file: "src/ledger.ts",
+          line: 12,
+          end: 13,
+          side: "old" as const,
+          quote: "refund(id)\nlog(id)",
+          head: "a1a1a1a",
+        };
+        yield* fs.writeFileString(`${run.dir}/review.md`, "# Review\n");
+        const findings = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
+          recorded,
+          { severity: "minor", title: "Older", file: "x.ts", head: "" },
+        ]);
+        yield* fs.writeFileString(`${run.dir}/findings.json`, findings);
+        const detail = yield* buildRunDetail({ env, runId: run.id, runs: [run], mr: null });
+        expect(detail?.reviewed).toBe(ledger);
+        expect(detail?.findings).toEqual([
+          { ...recorded, detail: null },
+          { severity: "minor", title: "Older", file: "x.ts", line: null, detail: null },
+        ]);
       }),
     ),
   ));

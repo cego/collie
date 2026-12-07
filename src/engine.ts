@@ -1,3 +1,4 @@
+import { syncerClock } from "./costs";
 import type { ForgeHere } from "./mr";
 import { ShippingGo, writeStageProof } from "./shipping";
 import { Artefacts } from "./artefacts";
@@ -36,7 +37,6 @@ import {
   PubSub,
   Random,
   RcMap,
-  Schedule,
   Schema,
   Semaphore,
   Stream,
@@ -168,7 +168,7 @@ import {
   readTag,
 } from "./releasing";
 import type { MergeRequestRead, ProductionRead, RollbackRead, StageRead } from "./releasing";
-import { everyRegistered } from "./registry";
+import { registeredForRuns } from "./registry";
 import type { AgentEntry } from "./registry";
 import type { AgentInfo } from "./herdr";
 import { blockedLine, conflictsWithTarget, reviewWaitOf, standingOf } from "./review-wait";
@@ -397,6 +397,8 @@ import * as Workflow from "effect/workflow/Workflow";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import type * as MessageStorage from "effect/cluster/MessageStorage";
 import { stringifyJson } from "./json";
+import { forgeAgainAfter } from "./syncers/forge";
+import { retryOnExecution, untilExecution } from "./syncers/executions";
 
 export class EntryError extends Schema.TaggedError<EntryError, { readonly brand: unique symbol }>()(
   "EntryError",
@@ -2071,6 +2073,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     readonly takesOver?: { readonly agent: string; readonly why: string };
     /** An Output that does not decode goes back to its agent until the problem stops changing. */
     readonly repairs?: "until-no-progress";
+    /**
+     * A named agent with no later work, such as a review round's fresh reviewer, is ended once
+     * its Output is accepted and its Run starts another agent, as an unnamed one is.
+     */
+    readonly closesWhenAccepted?: boolean;
   }
 
   /** What an agent may say beside its Output for whoever takes its work over. */
@@ -3092,12 +3099,15 @@ const releaseEntry = (runId: string) =>
 const entriesOf = new WeakMap<HostWorkflow, Map<string, number>>();
 
 const waitForEntry = (workflow: HostWorkflow, runId: string, before: number) =>
-  Effect.suspend(() =>
-    (entriesOf.get(workflow)?.get(runId) ?? 0) > before ? Effect.succeed(true) : Effect.fail(false),
-  ).pipe(
-    Effect.retry({ times: WAKE_TRIES, schedule: Schedule.spaced(WAKE_INTERVAL) }),
-    Effect.orElseSucceed(() => false),
-  );
+  retryOnExecution(
+    Effect.suspend(() =>
+      (entriesOf.get(workflow)?.get(runId) ?? 0) > before
+        ? Effect.succeed(true)
+        : Effect.fail(false),
+    ),
+    WAKE_INTERVAL,
+    { times: WAKE_TRIES },
+  ).pipe(Effect.orElseSucceed(() => false));
 
 const registrationOf: (definition: WorkflowDefinition, name: string) => Registration = (
   definition,
@@ -3578,6 +3588,7 @@ export function engineLayer(options: {
             Layer.provide([Layer.orDie(SqlRunnerStorage.layer), RunnerHealth.layerNoop]),
             Layer.provide(ShardingConfig.layerFromEnv(bounded)),
             Layer.provide([oneShard.pipe(Layer.provideMerge(sql)), Digest.layerWebCrypto]),
+            Layer.provide(syncerClock),
           );
           return ClusterWorkflowEngine.layer.pipe(Layer.provideMerge(cluster));
         },
@@ -3975,13 +3986,11 @@ export const handOverClaim = Effect.fn("Engine.handOverClaim")(function* (option
     }
     const deadline = (yield* Clock.currentTimeMillis) + patience.forMs;
     for (const one of tree.runs) {
-      const stopped = yield* options.stopped(one).pipe(
-        Effect.repeat({
-          until: (stopped) => stopped,
-          schedule: Schedule.spaced(patience.everyMs).pipe(
-            Schedule.while(({ now }) => now < deadline),
-          ),
-        }),
+      const stopped = yield* untilExecution(
+        options.stopped(one),
+        (stopped) => stopped,
+        patience.everyMs,
+        deadline,
       );
       if (!stopped) {
         return yield* new HelleError({
@@ -4262,6 +4271,7 @@ export const hostLayer: (options: {
               Effect.updateService(ForgeHttp, (http) =>
                 ForgeHttp.of({
                   attempts: http.attempts,
+                  recheck: http.recheck,
                   ask: (login, cwd, call) =>
                     http
                       .ask(login, cwd, call)
@@ -4281,9 +4291,7 @@ export const hostLayer: (options: {
         controlSet(runId, ...controls).pipe(Effect.provideService(RunRecords, runRecords));
       const set = (control: string, runId: string) => anySet(runId, control);
       const untilSet = (runId: string, ...controls: ReadonlyArray<string>) =>
-        anySet(runId, ...controls).pipe(
-          Effect.repeat({ until: (on) => on, schedule: Schedule.spaced("1 second") }),
-        );
+        runRecords.untilControl(runId, controls).pipe(Effect.as(true));
       const untilStopped = (runId: string) => untilSet(runId, STOP);
       yield* fs.makeDirectory(dir, { recursive: true }).pipe(Effect.orDie);
       const toast = options.toast;
@@ -4507,6 +4515,7 @@ export const hostLayer: (options: {
                 what: `${recorded.pass}: ${spec.name}`,
                 checkout: asked.cwd,
                 stopped: set(STOP, asked.runId),
+                untilStopped: untilSet(asked.runId, STOP).pipe(Effect.asVoid),
               });
               if (memory === "stopped") {
                 return yield* new WorkflowError({
@@ -4616,14 +4625,13 @@ export const hostLayer: (options: {
         });
       const waitingForAgents = (runId: string, cwd: string) =>
         Effect.gen(function* () {
-          const mine = Arr.filter(yield* under(everyRegistered), (one) => one.runId === runId);
+          const mine = yield* under(registeredForRuns([runId]));
           if (mine.length === 0) {
             return "clear" as const;
           }
           const { herdr } = yield* placing;
           return yield* waitForAgents({
             budget: Duration.toMillis(options.collectMs ?? Duration.minutes(120)),
-            poll: AGENT_WAIT_POLL,
             rosterBudget: AGENT_LIST_BUDGET,
             working: herdr.agentList().pipe(
               Effect.provideContext(bun),
@@ -4635,7 +4643,8 @@ export const hostLayer: (options: {
               ),
               Effect.orElseSucceed(() => null),
             ),
-            stopped: set(STOP, runId),
+            moved: herdr.agentRoster().pipe(Stream.provideContext(bun), Stream.as(undefined)),
+            untilStopped: untilSet(runId, STOP).pipe(Effect.asVoid),
             tell: (names, unknown) =>
               under(
                 appendLog(
@@ -5526,7 +5535,13 @@ export const hostLayer: (options: {
                 );
           return (
             why === null
-              ? put(PARKED, null)
+              ? Effect.gen(function* () {
+                  if ((yield* runRecords.control(PARKED, runId)) == null) {
+                    return;
+                  }
+                  yield* put(PARKED, null);
+                  yield* store.announce;
+                })
               : Effect.gen(function* () {
                   const before = Option.fromNullishOr(yield* runRecords.control(PARKED, runId));
                   const causeBefore = parkCauseOf(yield* runRecords.control(PARK_CAUSE, runId));
@@ -5565,8 +5580,6 @@ export const hostLayer: (options: {
                     return;
                   }
                   if (Option.getOrNull(before) === why && causeBefore === cause) {
-                    yield* put(PARK_CAUSE, cause);
-                    yield* put(PARKED, why);
                     return;
                   }
                   // WARNING: decided before the park shows; a resume arriving mid-call would be lost.
@@ -5586,6 +5599,7 @@ export const hostLayer: (options: {
                   }
                   yield* put(PARK_CAUSE, cause);
                   yield* put(PARKED, why);
+                  yield* store.announce;
                   yield* under(
                     Effect.gen(function* () {
                       yield* appendMetric(evidenceDir(dir, runId), {
@@ -5630,7 +5644,7 @@ export const hostLayer: (options: {
                     { key: `parked:${cause}` },
                   );
                 })
-          ).pipe(Effect.andThen(store.announce));
+          ).pipe(Effect.withSpan("Engine.parked"));
         },
         asking: (runId, question, asker) =>
           store
@@ -6262,6 +6276,7 @@ export const hostLayer: (options: {
                 evidence: evidenceDir(dir, asked.runId),
                 awaiting: controlOf(runRecords, AWAITING, asked.runId),
                 stopped: set(STOP, asked.runId),
+                untilStopped: untilSet(asked.runId, STOP).pipe(Effect.asVoid),
               }).pipe(Effect.mapError((cause) => new WorkflowError({ reason: cause.why })));
               if (answered !== "stopped") {
                 return answered;
@@ -6366,7 +6381,7 @@ export const hostLayer: (options: {
                     ? wait
                     : { repair: blockedLine(mr, wait.why), cause: wait.cause },
                 );
-                yield* Effect.sleep(options.reviewPoll ?? "5 minutes");
+                yield* forgeAgainAfter(options.reviewPoll ?? "5 minutes");
               }
             });
             const standing = yield* Effect.raceFirst(controlled, polled);
@@ -6595,7 +6610,7 @@ export const hostLayer: (options: {
                   return standing;
                 }
                 yield* waitOn(asked.runId, standing);
-                yield* Effect.sleep(options.reviewPoll ?? "5 minutes");
+                yield* forgeAgainAfter(options.reviewPoll ?? "5 minutes");
               }
             });
             const standing: PrerequisiteStanding = yield* Effect.raceFirst(controlled, polled);
@@ -6840,7 +6855,7 @@ export const hostLayer: (options: {
                   absent = read === "none";
                 }
                 yield* show;
-                yield* Effect.sleep(options.productionPoll ?? "5 minutes");
+                yield* forgeAgainAfter(options.productionPoll ?? "5 minutes");
               }
             });
             const carries = yield* Effect.raceFirst(controlled, carried);
@@ -7361,8 +7376,9 @@ export const nextRegistrationName: (
 
 const untilStopped = (registration: Registration, executionId: string) =>
   WorkflowEngine.WorkflowEngine.pipe(
-    Effect.flatMap((engine) => engine.poll(registration.workflow, executionId)),
-    Effect.repeat({ until: Option.isSome, schedule: Schedule.spaced(WAKE_INTERVAL) }),
+    Effect.flatMap((engine) =>
+      untilExecution(engine.poll(registration.workflow, executionId), Option.isSome, WAKE_INTERVAL),
+    ),
     Effect.asVoid,
   );
 
@@ -7493,6 +7509,15 @@ const targetIn = (input: Readonly<Record<string, Schema.Json>>) => {
 const noteOpened = (store: StoreApi, runId: string, url: string) => {
   const mr = mrId(url);
   return mr === null ? Effect.void : store.noteMergeRequest(runId, mr);
+};
+
+// WARNING: the reviewed head reaches a Release by the invoke's own field, never as a drawn argument.
+const HEAD = "head";
+
+const sameChange = (said: Schema.Json | undefined, mr: string | null) => {
+  const own = mr === null ? null : readMrRef(mr);
+  const ref = own === null || !Predicate.isString(said) ? null : readMrRef(said, own);
+  return ref !== null && ref.project === own?.project && ref.iid === own.iid;
 };
 
 const mrIdOf = (said: string | null, cwd: string) =>
@@ -7888,8 +7913,6 @@ const reviewFacts = <R>(
       following: Arr.some(yield* store.watches([mrId(target)!]), (one) => one.run === runId),
     };
   });
-
-const AGENT_WAIT_POLL = 100;
 
 // WARNING: core answers a terminal.list with no deadline of its own, so a silent socket must not hold the wait.
 const AGENT_LIST_BUDGET = 10_000;
@@ -8306,6 +8329,7 @@ export interface RegistryApi {
     readonly request: string;
     readonly attachments?: ReadonlyArray<string> | undefined;
     readonly started?: Started | undefined;
+    readonly head?: string | undefined;
   }) => Effect.Effect<Admitted, HostRefused | RequestConflict, HostServices>;
   readonly routed: (
     runId: string,
@@ -9956,6 +9980,7 @@ const makeRegistry: (
       if (since !== undefined && before > since) {
         return false;
       }
+      disarm(runId);
       const old = yield* parkedOf(runId);
       yield* clearParked(runId);
       if (recoveryPark !== undefined) {
@@ -9985,6 +10010,14 @@ const makeRegistry: (
   // WARNING: a control read at a boundary is read again after the suspend, or a release landing before it is lost.
   const armed = new Map<string, { since: number }>();
   const stopsHeard = new Map<string, number>();
+  // WARNING: a Run woken by anyone has been woken for every boundary it was armed at.
+  const disarm = (runId: string) => {
+    for (const key of armed.keys()) {
+      if (pipe(key, Str.endsWith(`\u0000${runId}`))) {
+        armed.delete(key);
+      }
+    }
+  };
   const boundary = (
     read: Effect.Effect<boolean>,
     control: string,
@@ -10013,12 +10046,12 @@ const makeRegistry: (
       return Effect.gen(function* () {
         const found = yield* routed(runId);
         const workflow = found.generation.registration.workflow;
-        yield* engine.poll(workflow, found.execution).pipe(
-          Effect.map((result) => pollStatus(result, found.generation.entry).status),
-          Effect.repeat({
-            until: (status) => status !== "pending" || !current(),
-            schedule: Schedule.spaced(WAKE_INTERVAL),
-          }),
+        yield* untilExecution(
+          engine
+            .poll(workflow, found.execution)
+            .pipe(Effect.map((result) => pollStatus(result, found.generation.entry).status)),
+          (status) => status !== "pending" || !current(),
+          WAKE_INTERVAL,
         );
         if (!current()) {
           return;
@@ -10042,12 +10075,13 @@ const makeRegistry: (
     found: { readonly generation: Generation; readonly execution: string },
     heard: number,
   ) =>
-    engine.poll(found.generation.registration.workflow, found.execution).pipe(
-      Effect.map((result) => pollStatus(result, found.generation.entry).status),
-      Effect.repeat({
-        until: (status) => status !== "pending",
-        schedule: Schedule.spaced(WAKE_INTERVAL),
-      }),
+    untilExecution(
+      engine
+        .poll(found.generation.registration.workflow, found.execution)
+        .pipe(Effect.map((result) => pollStatus(result, found.generation.entry).status)),
+      (status) => status !== "pending",
+      WAKE_INTERVAL,
+    ).pipe(
       Effect.flatMap((status) =>
         Effect.gen(function* () {
           if (
@@ -10066,15 +10100,15 @@ const makeRegistry: (
     );
 
   const settle = (found: { readonly generation: Generation; readonly execution: string }) =>
-    engine.poll(found.generation.registration.workflow, found.execution).pipe(
-      Effect.map((result) => pollStatus(result, found.generation.entry).status),
-      Effect.repeat({
-        until: (status) => status !== "pending",
-        times: WAKE_TRIES,
-        schedule: Schedule.spaced(WAKE_INTERVAL),
-      }),
-      Effect.ignore,
-    );
+    untilExecution(
+      engine
+        .poll(found.generation.registration.workflow, found.execution)
+        .pipe(Effect.map((result) => pollStatus(result, found.generation.entry).status)),
+      (status) => status !== "pending",
+      WAKE_INTERVAL,
+      undefined,
+      WAKE_TRIES,
+    ).pipe(Effect.ignore);
 
   const asked = Effect.fn("Engine.asked")(function* (runId: string) {
     const rows = yield* store.asked(runId);
@@ -11633,6 +11667,7 @@ const makeRegistry: (
       readonly request: string;
       readonly attachments?: ReadonlyArray<string> | undefined;
       readonly started?: Started | undefined;
+      readonly head?: string | undefined;
     }) {
       const { row, generation, facts, where, refused, input } = yield* offeredBy(
         options.runId,
@@ -11665,11 +11700,34 @@ const makeRegistry: (
           reason: `"${bound.value}" is Collie's to set when "${options.offer}" starts ${offer.workflow}, so it cannot be given`,
         });
       }
-      // WARNING: the caller's own values win over an offer's fill-ins.
-      const filled = {
+      if (options.head !== undefined && !(HEAD in starting.fields)) {
+        return yield* new HostRefused({
+          reason: `${offer.workflow} takes no head, so "${options.offer}" cannot start at ${options.head}`,
+        });
+      }
+      const elsewhere = Arr.findFirst(
+        Rec.keys(options.input),
+        (name) =>
+          offer.inputs[name] === "merge-request" && !sameChange(options.input[name], facts.mrUrl),
+      );
+      if (Option.isSome(elsewhere)) {
+        return yield* new HostRefused({
+          reason: `"${options.offer}" acts on ${facts.mrUrl === null ? "no merge request" : mrLabel(facts.mrUrl)} alone, so it cannot take ${asJsonText(options.input[elsewhere.value] ?? null)}`,
+        });
+      }
+      // WARNING: the caller's own values win over an offer's fill-ins, but a change it names is written as the Run's own.
+      const offered = {
         ...inputsFor(offer, { runId: row.run, runDir: where, facts, input }),
         ...options.input,
+        ...Rec.map(
+          Rec.filter(
+            offer.inputs,
+            (source, name) => source === "merge-request" && name in options.input,
+          ),
+          () => facts.mrUrl,
+        ),
       };
+      const filled = options.head === undefined ? offered : Rec.set(offered, HEAD, options.head);
       const inherited = yield* approvedOf(dir, row.run);
       const launch = Rec.map(
         Rec.filter(filled, (_, name) => name in RESERVED_INPUTS),
@@ -12063,7 +12121,7 @@ const makeRegistry: (
         workflowNotice = `${options.runId} has finished (${status}). No Step reads this turn's Output. ${route}`;
       }
       const sent = yield* (yield* Agents).steer({ ...options, workflowNotice });
-      if (sent.delivered) {
+      if (sent.delivered || sent.queued) {
         yield* store.revive([options.runId]);
       }
       yield* superseding(options.runId, options.actor, sent);
@@ -12081,6 +12139,7 @@ const makeRegistry: (
       const host = yield* Host;
       const services = yield* Effect.context<HostServices>();
       yield* (yield* Agents).tendQuestions(
+        Arr.map(yield* store.runs, (row) => row.run),
         (runId) => ({
           ask: (question, asker) => host.asking(runId, question, asker),
           asked: host.asked(runId),
@@ -12266,6 +12325,8 @@ const TOOLCHAIN_FILES = {
 } as const;
 
 const SDK_FILE = "collie.d.ts";
+// WARNING: a registry can hold the installer open indefinitely.
+const INSTALL_DEADLINE = "15 seconds";
 
 export const TOOLCHAIN_NAMES: ReadonlyArray<string> = [
   ...Struct.keys(TOOLCHAIN_FILES),
@@ -12341,7 +12402,12 @@ export const provisionToolchain: (
       yield* fs.writeFileString(path, merged).pipe(Effect.orDie);
     }
   }
-  const installed = yield* runBun(dir, ["install"]).pipe(Effect.mapError(unavailable));
+  const installed = yield* runBun(dir, ["install", "--prefer-offline"]).pipe(
+    Effect.timeout(INSTALL_DEADLINE),
+    Effect.mapError((cause) =>
+      unavailable(`cannot install the workflow toolchain in ${dir}: ${String(cause)}`),
+    ),
+  );
   if (installed.code !== 0) {
     return yield* unavailable(
       `cannot install the workflow toolchain in ${dir}: ${installed.output}`,

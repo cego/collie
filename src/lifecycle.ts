@@ -421,6 +421,12 @@ export const hostTasks: (
 ) => Effect.Effect<ReadonlyArray<TaskRecord>, HostUnread, Client> = (env) =>
   hostRead(env, (client) => client.tasks());
 
+export const hostTaskChanges = (env: PluginEnv, task: string) =>
+  hostRead(env, (client) => client.taskChanges({ task }));
+
+export const hostChangeDiff = (env: PluginEnv, runId: string, mr: string, head: string | null) =>
+  hostRead(env, (client) => client.changeDiff({ runId, mr, head }));
+
 export const hostProjects: (
   env: PluginEnv,
 ) => Effect.Effect<ReadonlyArray<ProjectRecord>, HostUnread, Client> = (env) =>
@@ -1595,16 +1601,22 @@ export const confirmProposed: (
     readonly proposal: string;
     readonly hash: string;
     readonly request: string;
+    readonly text?: string | undefined;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
   asks(
     env,
     (client) =>
-      client.confirm({
-        proposal: options.proposal,
-        hash: options.hash,
-        request: options.request,
-      }),
+      client.confirm(
+        options.text === undefined
+          ? { proposal: options.proposal, hash: options.hash, request: options.request }
+          : {
+              proposal: options.proposal,
+              hash: options.hash,
+              request: options.request,
+              text: options.text,
+            },
+      ),
     options.door,
   ).pipe(Effect.map((answered) => (answered.ok ? carriedResult(answered.value) : answered)));
 
@@ -1842,17 +1854,22 @@ export const proposeActions: (
     readonly interpretation: string;
     readonly actions: ReadonlyArray<Action>;
     readonly request: string;
+    readonly escalate?: string | undefined;
   },
 ) => Effect.Effect<OpResult, never, Client> = (env, options) =>
   asks(
     env,
-    (client) =>
-      client.propose({
+    (client) => {
+      const asked = {
         herd: options.herd,
         interpretation: options.interpretation,
         actions: options.actions,
         request: options.request,
-      }),
+      };
+      return client.propose(
+        options.escalate === undefined ? asked : { ...asked, escalate: options.escalate },
+      );
+    },
     options.door,
   ).pipe(Effect.map((answered) => (answered.ok ? opResultOf(answered.value) : answered)));
 

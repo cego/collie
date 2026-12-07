@@ -5,7 +5,19 @@ import * as Arr from "effect/Array";
 import { Clock, Duration, Effect, FileSystem, Option, Path, Result, Schema } from "effect";
 import { CommandLine } from "effect/process";
 import { mrPath, mrWords } from "../board-model";
-import type { ForgeChecks, Mergeability, MrDetails, MrPanel, MrRef } from "../board-model";
+import type {
+  ChangeDiff,
+  ChangeDiffRead,
+  ChangeThread,
+  ChangeThreadsRead,
+  DiffLine,
+  ThreadWrite,
+  ForgeChecks,
+  Mergeability,
+  MrDetails,
+  MrPanel,
+  MrRef,
+} from "../board-model";
 import { keepCredentialHelper, whatItSaid } from "../mr";
 import type { Runner } from "../mr";
 import { failedTestsIn } from "../own-tests";
@@ -28,7 +40,15 @@ import type {
   ReviewRequest,
 } from "./forge";
 import type { ForgeHttp } from "./http";
-import { loginReadiness, graphqlAs, pagesAs, request, requestAs, requestText } from "./http";
+import {
+  loginReadiness,
+  graphqlAs,
+  pagesAs,
+  recheckLogin,
+  request,
+  requestAs,
+  requestText,
+} from "./http";
 import type { Answered, ForgeLogin } from "./http";
 import {
   listIssues,
@@ -44,8 +64,16 @@ import {
   viewerLogin,
   myMergeRequests,
 } from "./threads";
-import { judgeComments, QUEUE_MERGERS } from "./review";
+import {
+  changeFileOf,
+  judgeComments,
+  QUEUE_MERGERS,
+  REVISION,
+  shortSha,
+  unavailable,
+} from "./review";
 import type { CommentKind, ForgeComment, MergeAnswer, ReviewRead } from "./review";
+import { markedBody, threadNote, writeThread } from "./discussion";
 
 import type { PluginEnv } from "../env";
 import type { ConnectionReading as Probe } from "../connection-model";
@@ -1780,6 +1808,303 @@ function clone<R>(project: string, into: string, cwd: string, run: Runner<R>) {
   });
 }
 
+const PullSnapshot = Schema.Struct({
+  head: Schema.Struct({ sha: Schema.String }),
+  base: Schema.Struct({ sha: Schema.String }),
+  changed_files: Schema.Finite,
+});
+
+const Compared = Schema.Struct({
+  merge_base_commit: Schema.Struct({ sha: Schema.String }),
+  total_commits: Schema.Finite,
+  commits: Schema.Array(Schema.Struct({ sha: Schema.String })),
+  files: Schema.optionalKey(
+    Schema.Array(
+      Schema.Struct({
+        filename: Schema.String,
+        previous_filename: Schema.optionalKey(Schema.NullOr(Schema.String)),
+        status: Schema.String,
+        changes: Schema.optionalKey(Schema.NullOr(Schema.Finite)),
+        patch: Schema.optionalKey(Schema.NullOr(Schema.String)),
+      }),
+    ),
+  ),
+});
+
+// WARNING: GitHub cuts a comparison's file list here and says nothing of the rest.
+const COMPARE_FILES = 300;
+
+const statusOf = (status: string) =>
+  status === "added" || status === "copied"
+    ? "added"
+    : status === "removed"
+      ? "deleted"
+      : status === "renamed"
+        ? "renamed"
+        : "modified";
+
+const ThreadComments = Schema.Struct({
+  pageInfo: Schema.Struct({ hasNextPage: Schema.Boolean, endCursor: optionalText }),
+  nodes: Schema.Array(
+    Schema.Struct({
+      databaseId: Schema.NullOr(Schema.Finite),
+      body: Schema.String,
+      createdAt: Schema.String,
+      author: Schema.NullOr(Login),
+      originalCommit: Schema.NullOr(Schema.Struct({ oid: Schema.String })),
+    }),
+  ),
+});
+const MoreComments = Schema.Struct({
+  node: Schema.NullOr(Schema.Struct({ comments: ThreadComments })),
+});
+const COMMENT_FIELDS = `pageInfo { hasNextPage endCursor } nodes { databaseId body createdAt author { login } originalCommit { oid } }`;
+const MORE_COMMENTS = `query($thread: ID!, $after: String) { node(id: $thread) { ... on PullRequestReviewThread { comments(first: ${PAGE}, after: $after) { ${COMMENT_FIELDS} } } } }`;
+const ChangeThreadsData = Schema.Struct({
+  repository: Schema.NullOr(
+    Schema.Struct({
+      viewerPermission: optionalText,
+      pullRequest: Schema.NullOr(
+        Schema.Struct({
+          locked: Schema.Boolean,
+          reviewThreads: Schema.Struct({
+            pageInfo: Schema.Struct({ hasNextPage: Schema.Boolean, endCursor: optionalText }),
+            nodes: Schema.Array(
+              Schema.Struct({
+                id: Schema.String,
+                isResolved: Schema.Boolean,
+                viewerCanReply: Schema.Boolean,
+                viewerCanResolve: Schema.Boolean,
+                viewerCanUnresolve: Schema.Boolean,
+                path: Schema.String,
+                diffSide: Schema.Literals(["LEFT", "RIGHT"]),
+                originalLine: Schema.NullOr(Schema.Finite),
+                originalStartLine: Schema.NullOr(Schema.Finite),
+                comments: ThreadComments,
+              }),
+            ),
+          }),
+        }),
+      ),
+    }),
+  ),
+});
+const CHANGE_THREADS = `query($owner: String!, $name: String!, $number: Int!, $after: String) { repository(owner: $owner, name: $name) { viewerPermission pullRequest(number: $number) { locked reviewThreads(first: ${PAGE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { id isResolved viewerCanReply viewerCanResolve viewerCanUnresolve path diffSide originalLine originalStartLine comments(first: ${PAGE}) { ${COMMENT_FIELDS} } } } } } }`;
+const REPLY_THREAD = `mutation($thread: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $thread, body: $body }) { comment { id } } }`;
+const RESOLVE_THREAD = `mutation($thread: ID!) { thread: resolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }`;
+const REOPEN_THREAD = `mutation($thread: ID!) { thread: unresolveReviewThread(input: { threadId: $thread }) { thread { id isResolved } } }`;
+const WRITERS = new Set(["WRITE", "MAINTAIN", "ADMIN"]);
+
+function changeThreads(ref: MrRef, cwd: string) {
+  const returned: Effect.Effect<ChangeThreadsRead, never, ForgeHttp> = Effect.gen(function* () {
+    const where = mrWords(ref).label;
+    if (ref.project === null) {
+      return unavailable(`${where} names no GitHub project`);
+    }
+    yield* recheckLogin(LOGIN, cwd);
+    const [owner, name = ""] = Str.split(mrPath(ref), "/");
+    const threads: Array<ChangeThread> = [];
+    let after: string | null = null;
+    for (;;) {
+      const page: Answered<typeof ChangeThreadsData.Type> = yield* graphqlAs(
+        ChangeThreadsData,
+        LOGIN,
+        cwd,
+        CHANGE_THREADS,
+        { owner, name, number: Number(ref.iid), after },
+      );
+      if (!page.ok) {
+        return unavailable(`could not read ${where}'s threads: ${page.reason}`, page.transient);
+      }
+      const permission = page.value.repository?.viewerPermission ?? null;
+      const pull = page.value.repository?.pullRequest ?? null;
+      if (pull === null) {
+        return unavailable(`GitHub has no ${where}`);
+      }
+      for (const one of pull.reviewThreads.nodes) {
+        const comments = [...one.comments.nodes];
+        let more: typeof ThreadComments.Type.pageInfo = one.comments.pageInfo;
+        // WARNING: a write's key may sit on any reply, so every reply is read before a key is called absent.
+        while (more.hasNextPage && more.endCursor) {
+          const page: Answered<typeof MoreComments.Type> = yield* graphqlAs(
+            MoreComments,
+            LOGIN,
+            cwd,
+            MORE_COMMENTS,
+            { thread: one.id, after: more.endCursor },
+          );
+          const read = page.ok ? page.value.node?.comments : undefined;
+          if (read === undefined) {
+            return unavailable(
+              `could not read every reply on a thread of ${where}${page.ok ? "" : `: ${page.reason}`}`,
+              !page.ok && page.transient,
+            );
+          }
+          comments.push(...read.nodes);
+          more = read.pageInfo;
+        }
+        const first = comments[0];
+        threads.push({
+          id: one.id,
+          revision: first?.originalCommit?.oid ?? null,
+          path: one.path,
+          oldPath: null,
+          side: one.diffSide === "LEFT" ? "old" : "new",
+          line: one.originalStartLine ?? one.originalLine,
+          end: one.originalLine,
+          resolvable: true,
+          resolved: one.isResolved,
+          canReply: one.viewerCanReply,
+          canResolve: one.isResolved ? one.viewerCanUnresolve : one.viewerCanResolve,
+          notes: Arr.map(comments, (comment) =>
+            threadNote(
+              String(comment.databaseId ?? ""),
+              comment.author?.login ?? "ghost",
+              comment.createdAt,
+              comment.body,
+            ),
+          ),
+        });
+      }
+      const next: { readonly hasNextPage: boolean; readonly endCursor?: string | null } =
+        pull.reviewThreads.pageInfo;
+      if (!next.hasNextPage || !next.endCursor) {
+        // WARNING: GitHub names the viewer's role, not the token's scopes; a narrower token is refused by the write itself.
+        const canStart = permission !== null && (!pull.locked || WRITERS.has(permission));
+        return { _tag: "ChangeThreads", canStart, threads } as const;
+      }
+      after = next.endCursor;
+    }
+  });
+  return returned;
+}
+
+const sideOf = (line: DiffLine) =>
+  line.side === "old" ? { side: "LEFT", line: line.old } : { side: "RIGHT", line: line.new };
+
+const sendThread = (ref: MrRef, write: ThreadWrite, cwd: string) =>
+  Effect.gen(function* () {
+    yield* recheckLogin(LOGIN, cwd);
+    if (write._tag === "StartThread") {
+      const to = sideOf(write.to);
+      const from = sideOf(write.from);
+      const comment = {
+        body: markedBody(write.body, write.key),
+        commit_id: write.head,
+        path: write.path,
+        side: to.side,
+        line: to.line,
+      };
+      const ranged = from.side !== to.side || from.line !== to.line;
+      const posted = yield* request(
+        LOGIN,
+        cwd,
+        "POST",
+        `repos/${mrPath(ref)}/pulls/${ref.iid}/comments`,
+        ranged ? { ...comment, start_side: from.side, start_line: from.line } : comment,
+      );
+      return posted.ok ? ({ ok: true, value: null } as const) : posted;
+    }
+    const sent =
+      write._tag === "ReplyThread"
+        ? yield* graphqlAs(Schema.Unknown, LOGIN, cwd, REPLY_THREAD, {
+            thread: write.thread,
+            body: markedBody(write.body, write.key),
+          })
+        : yield* graphqlAs(
+            Schema.Unknown,
+            LOGIN,
+            cwd,
+            write.resolved ? RESOLVE_THREAD : REOPEN_THREAD,
+            {
+              thread: write.thread,
+            },
+          );
+    return sent.ok ? ({ ok: true, value: write.thread } as const) : sent;
+  });
+
+function changeDiff(ref: MrRef, head: string | null, cwd: string) {
+  const returned: Effect.Effect<ChangeDiffRead, never, ForgeHttp> = Effect.gen(function* () {
+    const where = mrWords(ref).label;
+    if (ref.project === null) {
+      return unavailable(`${where} names no GitHub project`);
+    }
+    if (head !== null && !REVISION.test(head)) {
+      return unavailable(`${head} is not a commit of ${where}`);
+    }
+    const repo = mrPath(ref);
+    yield* recheckLogin(LOGIN, cwd);
+    const pull = yield* rest(PullSnapshot, cwd, `repos/${repo}/pulls/${ref.iid}`);
+    if (!pull.ok) {
+      return unavailable(`could not read ${where}: ${pull.reason}`, pull.transient);
+    }
+    const wanted = head ?? pull.value.head.sha;
+    const start = pull.value.base.sha;
+    const read = yield* rest(Compared, cwd, `repos/${repo}/compare/${start}...${wanted}`);
+    if (!read.ok) {
+      return unavailable(
+        `could not compare ${where} at ${shortSha(wanted)}: ${read.reason}`,
+        read.transient,
+      );
+    }
+    const compared = read.value;
+    const whole = compared.commits.length === compared.total_commits;
+    const last = whole ? Arr.last(compared.commits) : Option.none();
+    if (Option.isSome(last) && !pipe(last.value.sha, Str.startsWith(wanted))) {
+      return unavailable(
+        `GitHub's comparison ends at ${shortSha(last.value.sha)}, not at ${shortSha(wanted)}`,
+      );
+    }
+    if (Option.isNone(last) && wanted.length < 40) {
+      return unavailable(
+        `GitHub lists ${compared.commits.length} of ${where}'s ${compared.total_commits} commits, so it cannot pin ${wanted}`,
+      );
+    }
+    const listed = compared.files ?? [];
+    if (
+      head === null &&
+      listed.length < COMPARE_FILES &&
+      listed.length !== pull.value.changed_files
+    ) {
+      return unavailable(
+        `GitHub's comparison shows ${listed.length} file${listed.length === 1 ? "" : "s"} where ${where} shows ${pull.value.changed_files}, so it is not that pull request's diff`,
+      );
+    }
+    const files = Arr.map(listed, (one) => {
+      const status = statusOf(one.status);
+      const changes = one.changes ?? 0;
+      const patch = one.patch ?? null;
+      const omitted =
+        patch !== null || (status === "renamed" && changes === 0)
+          ? null
+          : changes === 0
+            ? "GitHub gave no patch for this file: it is binary or empty"
+            : "GitHub gave no patch for this file: it is too large";
+      return changeFileOf({
+        path: one.filename,
+        oldPath: status === "renamed" ? (one.previous_filename ?? one.filename) : one.filename,
+        status,
+        binary: false,
+        hunks: patch ?? "",
+        omitted,
+      });
+    });
+    const diff: ChangeDiff = {
+      _tag: "ChangeDiff",
+      base: compared.merge_base_commit.sha,
+      start,
+      head: Option.match(last, { onNone: () => wanted, onSome: (one) => one.sha }),
+      files,
+      omitted:
+        listed.length >= COMPARE_FILES
+          ? `GitHub lists at most ${COMPARE_FILES} files of a comparison; ${where} changes ${pull.value.changed_files}`
+          : null,
+    };
+    return diff;
+  });
+  return returned;
+}
+
 export const github: Forge = {
   name: "github",
   reviewChanges: (ref, previous, head, cwd) =>
@@ -1841,6 +2166,18 @@ export const github: Forge = {
   ready,
   login,
   details,
+  changeDiff,
+  changeThreads,
+  writeThread: (ref, write, cwd) =>
+    writeThread(
+      {
+        where: mrWords(ref).label,
+        display: "GitHub",
+        read: changeThreads(ref, cwd),
+        send: (one) => sendThread(ref, one, cwd),
+      },
+      write,
+    ),
   liveTier,
   productionWait,
   deployed,

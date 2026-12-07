@@ -11,7 +11,12 @@ import type { PluginEnv } from "../env";
 import { hostInstallation } from "../project";
 import type { Filing } from "../task";
 import { err } from "../operations";
+import { callTool } from "../tools";
 import { answering, cliDoor, mutating, requestIdFlag } from "./shared";
+
+// WARNING: a pending answer is told apart, so its request id is asked again rather than replayed.
+const unsettled = (note: string) =>
+  Str.startsWith("pending:")(note) ? err("pending", note) : err("operation_failed", note);
 
 const whyNot = (filed: Filing) => {
   switch (filed.result) {
@@ -127,6 +132,157 @@ const create = Command.make(
         }),
     ),
 ).pipe(Command.withDescription("Queue a Task from one instruction, before any Run exists"));
+
+const intake = Command.make(
+  "intake",
+  {
+    issue: Flag.String("issue").pipe(
+      Flag.withDescription("The Linear issue's identifier (PAY-12), URL or id"),
+    ),
+    project: Flag.String("project").pipe(
+      Flag.withDescription("The Project on this Machine a new Task is filed in"),
+      Flag.optional,
+    ),
+    distinct: Flag.Boolean("distinct").pipe(
+      Flag.withDescription("Take it in as a separate Task even when it already has one"),
+      Flag.withDefault(false),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ issue, project, distinct, requestId }) =>
+    mutating(
+      {
+        operation: "linear_intake",
+        run: null,
+        args: { issue, project: project._tag === "Some" ? project.value : "", distinct },
+      },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const action: Mutable<Extract<typeof ActionSchema.Encoded, { kind: "linear_intake" }>> = {
+            kind: "linear_intake",
+            issue,
+          };
+          if (project._tag === "Some") {
+            action.project = project.value;
+          }
+          if (distinct) {
+            action.distinct = true;
+          }
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [action],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied" || done.receipt === undefined) {
+            return unsettled(done?.note || "The host took nothing in.");
+          }
+          return { ok: true as const, data: done.receipt, human: done.note };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Open the Task a Linear issue was taken in as, or queue one for it with no Run",
+  ),
+);
+
+const publish = Command.make(
+  "publish",
+  {
+    task: Flag.String("task").pipe(Flag.withDescription("The Task's id, as `task list` prints it")),
+    team: Flag.String("team").pipe(
+      Flag.withDescription("The Linear team's key (PAY) or id, in this Machine's workspace"),
+    ),
+    title: Flag.String("title").pipe(
+      Flag.withDescription("The issue's public title; the Task's label by default"),
+      Flag.optional,
+    ),
+    description: Flag.String("description").pipe(
+      Flag.withDescription("The issue's public description; the Task's instruction by default"),
+      Flag.optional,
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ task, team, title, description, requestId }) =>
+    mutating(
+      {
+        operation: "linear_publish",
+        run: null,
+        args: {
+          task,
+          team,
+          title: Option.getOrElse(title, () => ""),
+          description: Option.getOrElse(description, () => ""),
+        },
+      },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const action: Mutable<Extract<typeof ActionSchema.Encoded, { kind: "linear_publish" }>> =
+            { kind: "linear_publish", task, team };
+          if (Option.isSome(title)) {
+            action.title = title.value;
+          }
+          if (Option.isSome(description)) {
+            action.description = description.value;
+          }
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [action],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return unsettled(done?.note || "The host published nothing.");
+          }
+          return { ok: true as const, data: { task }, human: done.note };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Publish a Task to a Linear team as a new issue, once, and link the Task to it",
+  ),
+);
+
+const progress = Command.make(
+  "progress",
+  {
+    task: Flag.String("task").pipe(Flag.withDescription("The Task's id, as `task list` prints it")),
+    event: Flag.String("event").pipe(
+      Flag.withDescription(
+        "What backs the update: a decision, resolution or challenge post on the Task, or a Run of it whose merge is recorded",
+      ),
+    ),
+    text: Flag.String("text").pipe(
+      Flag.withDescription("The public words the linked Linear issue shows"),
+    ),
+    requestId: requestIdFlag,
+  },
+  ({ task, event, text, requestId }) =>
+    mutating(
+      { operation: "linear_progress", run: null, args: { task, event, text } },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [{ kind: "linear_progress", task, event, text }],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return unsettled(done?.note || "The host sent nothing to Linear.");
+          }
+          return {
+            ok: true as const,
+            data: { task, event, state: "linked", note: done.note },
+            human: done.note,
+          };
+        }),
+    ),
+).pipe(
+  Command.withDescription(
+    "Put one decision, blocker or verified delivery on a Task's linked Linear issue, once",
+  ),
+);
 
 const file = Command.make(
   "file",
@@ -292,15 +448,36 @@ const amend = Command.make(
     ),
 ).pipe(Command.withDescription("Amend a Task's spec against the revision the edit was made on"));
 
+const changes = Command.make(
+  "changes",
+  {
+    task: Flag.String("task").pipe(Flag.withDescription("The Task's id, as `task list` prints it")),
+  },
+  ({ task }) =>
+    answering((env) =>
+      Effect.map(callTool(env, "collie_task_changes", { task }), (text) => ({
+        ok: true as const,
+        data: { changes: text },
+        human: text,
+      })),
+    ),
+).pipe(
+  Command.withDescription("A Task's merge requests and review reports, as its host reads them"),
+);
+
 export const task = Command.make("task").pipe(
   Command.withDescription("The Tasks a Run can be started into"),
   Command.withSubcommands([
     list,
     create,
+    intake,
+    publish,
+    progress,
     file,
     follow("task_follow", "follow"),
     follow("task_unfollow", "unfollow"),
     post,
     amend,
+    changes,
   ]),
 );

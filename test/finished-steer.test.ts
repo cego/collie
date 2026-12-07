@@ -6,7 +6,7 @@ import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
-import { Config, Effect, FileSystem, Option, Schema, flow, Result } from "effect";
+import { Clock, Config, Effect, FileSystem, Option, Schema, flow, Result } from "effect";
 import type { Scope } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { act, bridgeCommand, openBridge } from "../desktop/src/bun/machine";
@@ -17,6 +17,7 @@ import { isSettled } from "../src/lifecycle";
 import { finishedOnRecord, cardsPath } from "../src/cards";
 import { factsOfView } from "../src/runs";
 import { buildBoard } from "../src/board";
+import { CardRows } from "../src/card-rows";
 import { sectionOf } from "../src/board-model";
 import { recordDisposition } from "../src/disposition";
 import { nowIso } from "../src/time";
@@ -100,6 +101,7 @@ const finishedWithAgent = Effect.fn("test.finishedWithAgent")(function* (
   world: World,
   workflow = "told",
   status = "complete",
+  task?: string,
 ) {
   resetExecutors();
   const env = readEnv({
@@ -118,6 +120,7 @@ const finishedWithAgent = Effect.fn("test.finishedWithAgent")(function* (
       id: workflow,
       request,
       input: { work: "the picker" },
+      task,
     })
     .pipe(Effect.orDie);
   const view = yield* until(
@@ -139,6 +142,43 @@ const deliver = (runId: string, agent: string, text: string) => ({
 });
 
 let asked = 0;
+
+test("a steer queued for a busy archived agent revives its Task and reaches the agent when idle", () =>
+  steerable("collie-archived-queue-", (world) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(
+        `${world.config}/config.json`,
+        encode({ harness: "codex", model: "default", compact_at_tokens: 0, trust: "never" }),
+      );
+      const { client, runId, agent } = yield* finishedWithAgent(world);
+      const task = (yield* client.run({ runId }))?.task ?? runId;
+      yield* stopHost(world.state);
+      const at = yield* Clock.currentTimeMillis;
+      yield* CardRows.use((rows) => rows.write([], [], [{ task, at }]));
+      const archived = CardRows.use((rows) => Effect.map(rows.archive, (all) => all.get(task)));
+      expect((yield* archived)?.archived).toBeNumber();
+      const live = yield* connect(world.state);
+      yield* core.report(agent.name, "working");
+      const request = "archived-queue";
+      const sent = yield* live.steer({
+        runId,
+        agent: agent.name,
+        mode: "now",
+        request,
+        text: "Consider this when idle.",
+      });
+      expect(sent).toMatchObject({ delivered: false, queued: true });
+      expect((yield* archived)?.archived).toBeNull();
+      yield* core.report(agent.name, "idle");
+      yield* until(
+        () => live.deliveries({ runId }).pipe(Effect.orDie),
+        (lines) =>
+          Arr.some(lines ?? [], (one) => one.cause.ref === request && one.state === "acknowledged"),
+      );
+      expect(yield* lastTypedTo(agent)).toContain("Consider this when idle.");
+    }),
+  ));
 
 test("the host accepts a queued comment with a truthful receipt and later submits it", () =>
   steerable(
@@ -572,7 +612,7 @@ test("a steer is typed plain within 3 lines and 700 characters, or kept as a fil
     }),
   ));
 
-test("review comments Desktop sends reach the chosen live agent, signed as the human in Desktop, once per request", () =>
+test("review comments Desktop sends reach the chosen live agent, signed as the human in Desktop, once per request, and a Task post after them reaches only Activity", () =>
   steerable("collie-finished-comments-", (world) =>
     Effect.gen(function* () {
       // WARNING: Desktop delivers now, which the host sends only to a claude it knows is new enough.
@@ -595,7 +635,18 @@ test("review comments Desktop sends reach the chosen live agent, signed as the h
         }),
         (before) => Effect.sync(() => void (Bun.env.PATH = before)),
       );
-      const { runId, agent } = yield* finishedWithAgent(world);
+      const [made] = yield* (yield* connect(world.state).pipe(Effect.orDie))
+        .act({
+          actions: [{ kind: "create_task" as const, instruction: "Rename the picker" }],
+          request: "create-1",
+        })
+        .pipe(Effect.orDie);
+      const { client, runId, agent } = yield* finishedWithAgent(
+        world,
+        "told",
+        "complete",
+        made?.task,
+      );
       const binary = yield* Config.option(Config.String("COLLIE_TEST_BINARY"));
       const command = Option.isSome(binary)
         ? [binary.value]
@@ -636,6 +687,27 @@ test("review comments Desktop sends reach the chosen live agent, signed as the h
       expect(lines[1]).toMatch(/^From the human, in Desktop, .+\.$/);
       const file = /^Their message is in (\S+)\./.exec(lines[2] ?? "")?.[1];
       expect(yield* fs.readFileString(file!).pipe(Effect.orDie)).toBe(comments);
+
+      const task = (yield* client.run({ runId }).pipe(Effect.orDie))?.task ?? null;
+      expect(task).toBe(made?.task ?? "");
+      const post = "Ship it once the API review is in.";
+      yield* act(reached, "desktop-post-1", { _tag: "TaskPost", task: task!, text: post }).pipe(
+        Effect.orDie,
+      );
+      const activity = Arr.map(
+        (yield* client.taskContext({ task: task! }).pipe(Effect.orDie))?.activity.posts ?? [],
+        (one) => one.text,
+      );
+      expect(activity).toContain(post);
+      expect(Arr.some(activity, (text) => pipe_(text, Str.includes("Call it the chooser")))).toBe(
+        false,
+      );
+      expect(Arr.some(yield* typedTo(agent), (text) => pipe_(text, Str.includes(post)))).toBe(
+        false,
+      );
+      expect(
+        Arr.filter(yield* deliveredTo(world.state, runId), (one) => one.cause.kind === "steer"),
+      ).toHaveLength(1);
     }),
   ));
 

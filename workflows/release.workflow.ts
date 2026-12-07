@@ -665,10 +665,14 @@ export default defineWorkflow({
     together: Schema.optionalKey(Schema.Array(Schema.String)).annotate({
       description: "The merged merge requests this repository's tag must carry",
     }),
+    head: Schema.optionalKey(Schema.String).annotate({
+      description:
+        "The head the human reviewed; nothing is released once the merge request has moved off it",
+    }),
   }),
   output: Schema.String,
   agents: { roles: { implementer: IMPLEMENTER } },
-  hints: { mr: "diff-target", merge_only: "internal", together: "internal" },
+  hints: { mr: "diff-target", merge_only: "internal", together: "internal", head: "internal" },
   path: [
     checkingOut,
     assess,
@@ -735,6 +739,9 @@ export default defineWorkflow({
         return yield* fail(
           "A tag Run takes one merge request as mr and its repository's merges as together",
         );
+      }
+      if (asked.head !== undefined && (tagOnly || (set !== null && set.mrs.length > 1))) {
+        return yield* fail("A head names one merge request's change, so it cannot go with a set");
       }
       if (!tagOnly && set !== null && set.mrs.length > 1) {
         return yield* releaseEach(set.mrs);
@@ -808,6 +815,12 @@ export default defineWorkflow({
       }
       if (tagOnly && start._tag !== "Merged") {
         return yield* fail(`${mr} is not merged, so nothing was tagged`);
+      }
+      if (asked.head !== undefined && !("head" in start && start.head === asked.head)) {
+        const now = "head" in start ? `at ${short(start.head)}` : Str.toLowerCase(start._tag);
+        return yield* fail(
+          `${mr} is ${now} now, not at ${short(asked.head)} as reviewed, so nothing was released`,
+        );
       }
       const given =
         tagOnly || start._tag !== "Moved"

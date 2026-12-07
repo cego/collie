@@ -1,6 +1,6 @@
 import { Herdr, HerdrError } from "../../src/herdr";
 import { isString } from "../../src/schema";
-import { hostRecords, hostRunRecords, launchesAt, overHost } from "./records";
+import { hostRecords, hostRunRecords, launchesAt, overHost, sharedMoves } from "./records";
 
 // WARNING: Every scenario runs as shipped and under unrelated ids; the same assertions must hold both times.
 import * as Arr from "effect/Array";
@@ -115,7 +115,7 @@ import { inputsFor, offersFrom } from "../../src/offers";
 import { Store } from "../../src/store";
 import { readStageProof } from "../../src/shipping";
 import type { ShippingGo } from "../../src/shipping";
-import { recordsAt } from "../../src/records";
+import { hostDatabase, recordsAt } from "../../src/records";
 import type { Records } from "../../src/records";
 import { registerAgent, scopeFor } from "../../src/registry";
 import type { Registered } from "../../src/registry";
@@ -329,28 +329,34 @@ const session = <A, E>(
   agents?: Partial<AgentHost>,
 ) =>
   Clock.clockWith((clock) =>
-    run.pipe(
-      Effect.provide(
-        agentsLayer({ ...hostOf(), ...agents }).pipe(
-          Layer.provideMerge(children),
-          Layer.provideMerge(
-            override === undefined
-              ? foundationLayer(foundation())
-              : override.pipe(Layer.provideMerge(foundationLayer(foundation()))),
-          ),
-          Layer.provideMerge(inProcessForgeSpawner),
-          Layer.provideMerge(
-            ConfigProvider.layerAdd(
-              ConfigProvider.fromUnknown({
-                COLLIE_FORGE_API: forgeApi,
-                COLLIE_ROOT: ROOT,
-                COLLIE_RELEASE_MERGE_SPACING: "1 millis",
-                COLLIE_TEST_FAST_SQLITE: "true",
-              }),
+    Effect.gen(function* () {
+      // WARNING: the Reactivity the test's own record writes use, so a wait in the session wakes on them as on the host's.
+      const writer = yield* Layer.build(
+        hostDatabase(dir).pipe(Layer.orDie, Layer.provideMerge(sharedMoves(dir))),
+      );
+      const host = foundationLayer({ ...foundation(), writer });
+      return yield* run.pipe(
+        Effect.provide(
+          agentsLayer({ ...hostOf(), ...agents }).pipe(
+            Layer.provideMerge(children),
+            Layer.provideMerge(
+              override === undefined ? host : override.pipe(Layer.provideMerge(host)),
+            ),
+            Layer.provideMerge(inProcessForgeSpawner),
+            Layer.provideMerge(
+              ConfigProvider.layerAdd(
+                ConfigProvider.fromUnknown({
+                  COLLIE_FORGE_API: forgeApi,
+                  COLLIE_ROOT: ROOT,
+                  COLLIE_RELEASE_MERGE_SPACING: "1 millis",
+                  COLLIE_TEST_FAST_SQLITE: "true",
+                }),
+              ),
             ),
           ),
         ),
-      ),
+      );
+    }).pipe(
       Effect.scoped,
       // WARNING: The hang guard stays on real time; the Run keeps the scenario's clock.
       Effect.provideService(Clock.Clock, clock),
@@ -3522,6 +3528,7 @@ scenario(
         expect(release.metadata?.hints).toMatchObject({
           merge_only: "internal",
           together: "internal",
+          head: "internal",
         });
       }).pipe(Effect.orDie),
     ),
@@ -4337,6 +4344,31 @@ scenario(
           ["01-first.review-1", agentName(runId, "01-first.r1.review-1", null, 1)],
           ["01-first.review-2-1", agentName(runId, "01-first.r2.review-1", null, 1)],
         ]);
+        const launches = yield* launchesAt(dir, runId);
+        const terminalOf = (agent: string) =>
+          Option.getOrUndefined(Arr.findLast(launches, (one) => one.agent === agent))?.terminalId;
+        const reviewer = terminalOf(agentName(runId, "01-first.r1.review-1", null, 1));
+        const deliverer = terminalOf(agentName(runId, "deliver", null, 1));
+        expect(reviewer).toBeDefined();
+        expect(deliverer).toBeDefined();
+        const calls = yield* rig.calls();
+        const killedAt = (terminal: string | undefined) =>
+          Arr.findFirstIndex(
+            calls,
+            (call) => call.cmd === "terminal.kill" && call.params?.terminal === terminal,
+          );
+        const roundTwo = Arr.findFirstIndex(
+          calls,
+          (call) =>
+            call.cmd === "terminal.send" &&
+            isString(call.params?.text) &&
+            pipe(call.params.text, Str.includes("01-first.round-2.")),
+        );
+        // WARNING: round 2's builder is the live Slice agent, so its step reaching it is when it goes on.
+        expect(Option.getOrElse(killedAt(reviewer), () => Infinity)).toBeLessThan(
+          Option.getOrElse(roundTwo, () => -1),
+        );
+        expect(Option.isNone(killedAt(deliverer))).toBe(true);
       }),
     ),
 );
@@ -10607,6 +10639,64 @@ const goGiven: (
           );
           yield* bin.restore();
           expect(outcomeText(status)).toBe(`${mr} was left open`);
+        }),
+      ),
+  );
+
+  scenario(
+    "release: a human's Release at the head it reviewed merges at that head without asking again",
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, head, merged } = yield* releasable("gitlab");
+          claimed.length = 0;
+          const runId = "r-release-at-head";
+          yield* rig.queueOutputs([PACKAGED, TAGGED]);
+          const status = yield* driven(
+            {
+              entry: shipped("release"),
+              runId,
+              input: { mr: target, head },
+              host: Layer.provide(goGiven({ started: "board" }), releaseHost()),
+            },
+            (run) => ended(run.status),
+          );
+          const model = yield* forge.model();
+          yield* bin.restore();
+          expect(outcomeText(status)).toBe(`${mr} merged at ${merged}, released as v1.2.0`);
+          expect(Arr.map(model.merges ?? [], (one) => one.sha)).toEqual([head]);
+          expect(yield* questions(runId)).toEqual([]);
+        }),
+      ),
+  );
+
+  scenario(
+    "release: a human's Release at a head a push has since moved is refused before anything is asked, claimed or merged",
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { bin, forge, head, changed } = yield* releasable("gitlab");
+          claimed.length = 0;
+          const runId = "r-release-at-old-head";
+          const moved = yield* pushedBySomebody(head);
+          yield* changed({ head: moved });
+          const status = yield* driven(
+            {
+              entry: shipped("release"),
+              runId,
+              input: { mr: target, head },
+              host: Layer.provide(goGiven({ started: "board" }), releaseHost()),
+            },
+            (run) => ended(run.status),
+          );
+          const model = yield* forge.model();
+          yield* bin.restore();
+          expect(outcomeText(status)).toBe(
+            `${mr} is at ${pipe(moved, Str.slice(0, 8))} now, not at ${pipe(head, Str.slice(0, 8))} as reviewed, so nothing was released`,
+          );
+          expect(model.merges ?? []).toEqual([]);
+          expect(claimed).toEqual([]);
+          expect(yield* questions(runId)).toEqual([]);
         }),
       ),
   );

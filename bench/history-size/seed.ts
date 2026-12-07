@@ -197,6 +197,7 @@ export const cloneHistory = (
 ) => {
   const db = new Database(`${state}/host.db`, { safeIntegers: true });
   try {
+    const archivedAt = Date.now() + by;
     const owned = db
       .query<{ run: string; execution: string; request: string }, Array<string>>(
         `SELECT run, execution, request FROM collie_runs WHERE run IN (${template.map(() => "?").join(",")})`,
@@ -303,6 +304,11 @@ export const cloneHistory = (
       db.query(`DELETE FROM collie_cards WHERE task IN (${template.map(() => "?").join(",")})`).run(
         ...template,
       );
+      db.query(`
+        INSERT INTO collie_archive (task, archived_at)
+        SELECT COALESCE(task, run), ? FROM collie_runs WHERE admitted <= ?
+        ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at
+      `).run(archivedAt, new Date(archivedAt).toISOString());
     })();
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     const linked = (from: string, to: string) => {

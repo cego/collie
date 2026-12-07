@@ -27,6 +27,9 @@ const terminate = Effect.fn("test.command.terminate")(function* (child: Bun.Subp
   signal(child, "SIGKILL");
 });
 
+// WARNING: the toolchain resolves from the operator's HOME; the test's HOME has none of it.
+export const toolchainEnv = () => ({ ...Bun.env, HOME: Bun.env.COLLIE_TEST_OPERATOR_HOME });
+
 export interface Ran {
   readonly exitCode: number;
   readonly stdout: string;

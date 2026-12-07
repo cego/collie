@@ -21,7 +21,7 @@ import type { JsonObject } from "../src/schema";
 import { callFileTool } from "../desktop/src/bun/file-tools";
 import type { ToolContent } from "../desktop/src/bun/file-tools";
 import { callFlockTool, projectFocus } from "../desktop/src/bun/flock-tools";
-import type { ChatDoor, ChatMachine, Reached } from "../desktop/src/bun/flock-tools";
+import type { ChatDoor, ChatMachine, FlockChat, Reached } from "../desktop/src/bun/flock-tools";
 import type { ChatBoard, DesktopSettings } from "../desktop/src/shared/flock";
 import {
   editSettings,
@@ -731,6 +731,38 @@ test("a proposal's actions go to the one Machine they name, with their own ids",
     }),
   ));
 
+test("an escalation goes to the Machine whose board has its Task, and a Task and Run on two Machines send nothing", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      yield* call(asked, "collie_propose", {
+        interpretation: "drop the board bugs' half-written branch",
+        actions: [{ kind: "stop", run: "r-2" }],
+        escalate: "t-b",
+        request_id: "req-1",
+      });
+      expect(asked.at(-1)).toEqual({
+        machine: "vm-mk",
+        op: "propose",
+        payload: {
+          herd: null,
+          interpretation: "drop the board bugs' half-written branch",
+          actions: [{ kind: "stop", run: "r-2" }],
+          request: "req-1",
+          escalate: "t-b",
+        },
+      });
+      asked.length = 0;
+      const split = yield* call(asked, "collie_propose", {
+        interpretation: "drop it",
+        actions: [{ kind: "stop", run: "r-2" }],
+        escalate: "t-a",
+      });
+      expect(split).toContain("propose each Machine's separately");
+      expect(Arr.filter(asked, (one) => one.op === "propose")).toEqual([]);
+    }),
+  ));
+
 test("the Flock lists each Machine's Schedules and pauses a remote one by its qualified name", () =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -1393,6 +1425,22 @@ test("a bare id only one Machine has is read there", () =>
         "is on more than one Machine",
       );
       expect(reads(both)).toEqual([]);
+    }),
+  ));
+
+test("a change's diff is read by the host of the Machine whose Run names it, under the Run's own id", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const input = { mr: "mr:gitlab.example.com/a/b!7", file: "src/a.ts", start: 201 };
+      const said = yield* call(asked, "collie_change_diff", { run: "vm-mk:r-2", ...input });
+      expect(reads(asked)).toEqual([
+        {
+          machine: "vm-mk",
+          payload: { tool: "collie_change_diff", input: { ...input, run: "r-2" } },
+        },
+      ]);
+      expect(said).toBe("## vm-mk\n\ncollie_change_diff answered by vm-mk");
     }),
   ));
 
@@ -2585,6 +2633,29 @@ test("a Project's chat lists its Project's Tasks first and the rest of the Flock
     }),
   ));
 
+test("a Project's chat declares its Project as the Manager's with each request; a Task's chat and the Flock's declare none", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const doing = (flock: FlockChat) =>
+        callFlockTool(flock, "collie_do", { actions: [{ kind: "stop", run: "vm-mk:r-2" }] });
+      yield* doing(projectFlock(asked));
+      yield* doing({
+        ...projectFlock(asked),
+        scope: { installation: "i-vm-mk", id: "t-b", kind: "task" as const },
+      });
+      yield* doing(flockOf(asked));
+      const declared = Arr.map(
+        Arr.filter(asked, ({ op }) => op === "declare"),
+        ({ payload }) => payload,
+      );
+      expect(declared).toHaveLength(3);
+      expect(declared[0]).toMatchObject({ project: PAYMENTS });
+      expect(declared[1]).not.toHaveProperty("project");
+      expect(declared[2]).not.toHaveProperty("project");
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
 test("each request a chat sends a Machine names the conversation it came from, so two chats sharing the channel stay apart", () =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -2629,6 +2700,28 @@ test("each request a chat sends a Machine names the conversation it came from, s
     }).pipe(Effect.provide(platformLayer), Effect.orDie),
   ));
 
+test("a Project chat reads its Linear backlog on the Machine that keeps the Project and its key", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const said = yield* callFlockTool(projectFlock(asked), "collie_linear", { after: "c-50" });
+      expect(said).toContain("collie_linear answered by vm-mk");
+      expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([
+        {
+          machine: "vm-mk",
+          op: "read",
+          payload: { tool: "collie_linear", input: { after: "c-50", project: "payments" } },
+        },
+      ]);
+
+      asked.length = 0;
+      expect(yield* callFlockTool(flockOf(asked), "collie_linear", {})).toContain(
+        "<machine>:<project>",
+      );
+      expect(asked).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
 test("a Project chat's turn carries the handover its own Machine keeps, and the Manager's commitments are kept there", () =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -2669,5 +2762,173 @@ test("a Project chat's turn carries the handover its own Machine keeps, and the 
       });
       expect(other).toContain("<machine>:<project>");
       expect(asked).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("guidance is proposed to and read from the Machine that keeps its Project, and the operator's wording reaches it", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = projectFlock(asked);
+      yield* callFlockTool(flock, "collie_propose", {
+        interpretation: "refunds went out twice last week",
+        actions: [{ kind: "guidance", project: "payments", text: "Two approvers for refunds" }],
+        request_id: "g-1",
+      });
+      expect(asked.at(-1)).toMatchObject({
+        machine: "vm-mk",
+        op: "propose",
+        payload: {
+          actions: [{ kind: "guidance", project: "payments", text: "Two approvers for refunds" }],
+        },
+      });
+
+      const reads = () => Arr.filter(asked, ({ op }) => op === "read");
+      asked.length = 0;
+      const everywhere = yield* callFlockTool(flock, "collie_guidance", {});
+      expect(everywhere).toContain("<machine>:<proposal id>");
+      expect(Arr.map(reads(), ({ machine, payload }) => [machine, payload])).toEqual([
+        ["mk-pc", { tool: "collie_guidance", input: {} }],
+        ["vm-mk", { tool: "collie_guidance", input: {} }],
+      ]);
+      asked.length = 0;
+      yield* callFlockTool(flock, "collie_guidance", { project: "payments" });
+      expect(Arr.map(reads(), ({ machine, payload }) => [machine, payload])).toEqual([
+        ["vm-mk", { tool: "collie_guidance", input: { project: "payments" } }],
+      ]);
+
+      asked.length = 0;
+      yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "confirm",
+            proposal: "vm-mk:p-1",
+            hash: "h",
+            text: "Two approvers, one from Finance",
+          },
+        ],
+        request_id: "yes-1",
+      });
+      expect(Arr.filter(asked, ({ op }) => op === "confirm")).toEqual([
+        {
+          machine: "vm-mk",
+          op: "confirm",
+          payload: {
+            proposal: "p-1",
+            hash: "h",
+            request: "yes-1-0",
+            text: "Two approvers, one from Finance",
+          },
+        },
+      ]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("a closed commitment's outcome is posted to its Task on the Machine that keeps it, once", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const outcome = "Commitment fulfilled: Report the refund fix — Merged.";
+      const keeper = machine(
+        "vm-mk",
+        [task({ id: "t-b", run: "r-2", runs: ["r-2"], name: "Fix refunds", projectId: PAYMENTS })],
+        asked,
+      );
+      const flock = {
+        ...projectFlock(asked),
+        machines: () => [
+          machine("mk-pc", [task({ id: "t-a", run: "r-1", runs: ["r-1"] })], asked),
+          {
+            ...keeper,
+            installation: "i-vm-mk",
+            door: {
+              ...keeper.door,
+              act: (payload: { readonly actions: ReadonlyArray<unknown> }) =>
+                Effect.sync(() => {
+                  asked.push({ machine: "vm-mk", op: "act", payload });
+                  return [
+                    {
+                      kind: "commitment_close",
+                      state: "applied",
+                      note: "c-1 fulfilled; its Task t-a is not on this Machine",
+                      project: "payments",
+                      task: "t-a",
+                      outcome,
+                    },
+                  ];
+                }),
+            },
+          },
+        ],
+      };
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "commitment_close",
+            project: "payments",
+            commitment: "c-1",
+            outcome: "fulfilled",
+            text: "Merged.",
+          },
+        ],
+        request_id: "close-1",
+      });
+      expect(said).toContain("task_post: applied");
+      const acts = Arr.filter(asked, (one) => one.op === "act");
+      expect(Arr.map(acts, (one) => one.machine)).toEqual(["vm-mk", "mk-pc"]);
+      expect(acts[1]?.payload).toEqual({
+        actions: [{ kind: "task_post", task: "t-a", text: outcome, commitment: "payments:c-1" }],
+        request: "close-1-0-outcome",
+      });
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("a Task's action goes to the Machine whose board has the Task, among several", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const said = yield* callFlockTool(flockOf(asked), "collie_do", {
+        actions: [{ kind: "task_post", task: "t-b", text: "keep the ledger row" }],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).not.toContain("failed");
+      const acts = Arr.filter(asked, ({ op }) => op === "act");
+      expect(Arr.map(acts, ({ machine }) => machine)).toEqual(["vm-mk"]);
+      expect(acts[0]?.payload).toMatchObject({
+        actions: [{ kind: "task_post", task: "t-b", text: "keep the ledger row" }],
+      });
+    }),
+  ));
+
+test("a Task's chat never reads its Task id as a Project's handover", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = {
+        ...projectFlock(asked),
+        scope: { installation: "i-vm-mk", id: "t-b", kind: "task" as const },
+      };
+      const said = yield* callFlockTool(flock, "collie_handover", {});
+      expect(said).toContain("<machine>:<project>");
+      expect(Arr.filter(asked, ({ op }) => op === "read")).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("a Task's changes are read on the Machine whose board holds the Task", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const said = yield* callFlockTool(flockOf(asked), "collie_task_changes", { task: "t-b" });
+      expect(said).toContain("collie_task_changes answered by vm-mk");
+      expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([
+        {
+          machine: "vm-mk",
+          op: "read",
+          payload: { tool: "collie_task_changes", input: { task: "t-b" } },
+        },
+      ]);
+      asked.length = 0;
+      const missing = yield* callFlockTool(flockOf(asked), "collie_task_changes", { task: "t-z" });
+      expect(missing).toContain('No Task "t-z" on any Machine');
+      expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([]);
     }).pipe(Effect.provide(platformLayer)),
   ));

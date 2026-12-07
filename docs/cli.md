@@ -669,6 +669,10 @@ that entry again and leaves the ones that landed where they are.
 `task follow --task <id>` keeps a Task in the Following filter of both the global board and
 its Project's board; `task unfollow` drops it. Following is the operator's interest, not a
 decision: a followed Task stays in whichever section its state puts it in.
+`task changes --task <id>` lists a Task's merge requests, each once with every Run that opened
+or targeted it (a Run that did both is listed under both), the Runs whose bare number names no
+repository, and each review report with the revision it recorded. It reads the Machine that
+owns the Task; agents and chat read the same through `collie_task_changes`.
 An agent reaches all of this through `collie_do`'s `project_create`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow` and
 `task_unfollow`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task
@@ -781,6 +785,7 @@ collie --json run output <run-id>
 collie --json run output <run-id> --full --path <path>
 collie --json run read <run-id> log --start 100 --count 100
 collie --json run read <run-id> diff:src/app.ts --search 'TODO|FIXME'
+collie --json run change-diff <run-id> --mr <mr> --file src/app.ts --start 201
 ```
 
 `run output` summarises each Output the Run wrote: its `path`, `step`, `verdict`,
@@ -803,6 +808,16 @@ by the same rule as `run show`. In chat and MCP, `collie_run` and `collie_artefa
 Run's Task as the caller's Task; `collie_artefacts` with
 `id` and `revision` reads a text revision by line, and any other one, or one given an
 `offset`, as base64 parts as before.
+
+`run change-diff --mr <mr>` reads the exact diff of a merge request the Run opened or
+targeted, as GitLab or GitHub has it at its newest head, or at `--head`: its base, start and
+head, then `--count` of its files from `--start` (200 by default), each with its status,
+counts and what the forge left out. With `--file` it reads that file's patch by line the same
+way, cutting a line past 400 characters and saying how much it cut. Each page names the start
+that reads on, and the head to pass to keep reading the same revision. `--mr` is the merge
+request's URL or its id as `task changes` prints it; any other merge request is refused. It
+asks the forge each time, from the Machine that owns the Run. Chat and agents read the same
+through `collie_change_diff`. The Run's own branch patch stays `run read <run> diff:<path>`.
 
 Without `--follow`, `run wait` prints one envelope when the run has ended — `complete` or
 `failed`. A stopped or held run is suspended rather than ended, so a plain wait waits
@@ -1359,6 +1374,14 @@ hands each message you send to Collie's tool host, so what `collie_do` carries o
 turn is recorded with your words; the same command on Claude's `Stop` hook forgets them
 when the turn ends, and a message from any other Claude session is not used.
 
+`collie chat --task <id>` opens one Task's own chat in this terminal, as Desktop's
+"Chat about this Task" does: a fresh Claude Code agent each time, seeded from the Task
+context. Each message you send is posted to the Task as a note first, so the Task's next
+Hand-over reads it, and the agent is given the Task context again with it (the
+`chat task-turn` hook). It runs in the Task's own checkout when one of its Runs has a
+worktree on this Machine, and otherwise in a folder of its own; a Project is never a
+directory.
+
 `tools` is the same contract native chat is given, and it is the whole of what chat can
 reach. Claude gets it over a local MCP server (`collie mcp`, which you never type) and Pi
 through a generated extension; this is the third way in.
@@ -1368,6 +1391,8 @@ through a generated extension; this is the third way in.
 | `collie_herd`         | Every run in the Herd, bounded, saying how many it left out, and each merge request of a card with several, with its state, readiness and wait                                                                                                                                                        |
 | `collie_run`          | One run: its goal, constraints, the Choice it waits on and how to answer it, its answers with who and when, its result, the Runs it started, its merge request and branch, plan, findings, disposition, last log lines, cards and open drift, and Ready to release for each merge request of its Task |
 | `collie_workspaces`   | The workspaces this session has (the Home marked as no checkout), the Tasks whose workspace is open, the Projects root, and each workflow with its Inputs                                                                                                                                             |
+| `collie_task_changes` | One Task's merge requests with the Runs that opened or targeted each, and every review report with its verdict, findings and the revision it recorded                                                                                                                                                 |
+| `collie_change_diff`  | One merge request's exact diff as its forge has it: a page of its files, or one file's patch by line                                                                                                                                                                                                  |
 | `collie_receipts`     | What one run waits on the human for — its Choice and proposals — and what state each message to its agents actually reached                                                                                                                                                                           |
 | `collie_definitions`  | The Workflows and Personas there are; one resolved and checked, or one Persona's body                                                                                                                                                                                                                 |
 | `collie_installation` | What Collie needs, the defaults                                                                                                                                                                                                                                                                       |
@@ -1423,7 +1448,10 @@ is refused as Collie's own namespace, not a checkout
 `upgrade` — through the same `validate`, the same proposals journal and
 the same executors. It executes the request immediately, with no separate confirmation.
 Supply `request_id` and reuse it on retries to return the original receipt rather than
-repeat the action. There is no arbitrary shell-command action for chat to run — but
+repeat the action. With `escalate` naming a Task, nothing runs: the actions wait as that
+Task's Needs you, bound to each named Run's tree, until a human confirms or declines them,
+and the answer is posted on the Task. That is for a hard-to-reverse destructive choice; a
+reversible one is settled with `task_decision` and never asks. There is no arbitrary shell-command action for chat to run — but
 `set_verification`, carried out in the same call with no yes, names a command Collie
 spawns itself at the gate, outside any agent's permission rules, and it may be `sh -c`
 anything. The merge request lists each check with its command, and that is where the human
@@ -2638,6 +2666,7 @@ human line and a failure prints `error.message`.
 | `invalid_state`       | The run, or the installation, is not in a state where that makes sense — `upgrade --to` on a development checkout.                                                             |
 | `invalid_input`       | A flag or argument was wrong.                                                                                                                                                  |
 | `stale_cursor`        | A `run list` token was given by a host that has started again since; `details.machines` name it. List again from the first page, or take a fresh `cursor`.                     |
+| `pending`             | Nothing is settled yet: a Machine it needs could not be reached, or whether Linear acted is not known. No receipt is kept, so the same `--request-id` asked again carries on.  |
 | `operation_failed`    | Anything else, including a caught defect.                                                                                                                                      |
 
 ## Retrying safely
@@ -3514,7 +3543,8 @@ JSON and the host decodes them. `collie confirm`, `decline`, `steer`, `run dispo
 chat's tools all go through these, so the host is the only writer of what they record
 ([ADR-0040](adr/0040-the-host-is-the-only-writer.md)).
 
-`read` answers `collie_run`, `collie_receipts` or `collie_workspaces` — and no other tool —
+`read` answers `collie_run`, `collie_receipts`, `collie_workspaces`, `collie_handover`,
+`collie_task_changes` or `collie_change_diff` — and no other tool —
 for the asking channel exactly as the Machine's Native chat would, with no board selection
 standing in for a Run nobody named. It records nothing. Desktop's Flock chat reads through
 it.

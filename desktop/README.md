@@ -351,11 +351,15 @@ through its Task (`Record::task`), which adds the **Overview** tab first
 (`board/src/record/overview.rs`): the Task's spec and Activity read once from `taskContext`,
 its open decisions held in a `Sitting` and answered with the board's own questionnaire form,
 its agents, its Runs and evidence read in pages from `taskRuns` (each Run named with its
-installation; a Run's evidence retried alone through `artefacts`), and the header's Run
+installation; a Run's evidence retried alone through `artefacts`), its Changes and Reviews read
+once from `taskChanges` (`src/task-changes.ts`, the same MR reads as the card), and the header's Run
 selector and breadcrumb. A queued Task's record has no Run and reads no `runDetail`. Another
 Run opened inside the Task pushes the record left on `Records::trail`, with what it read and
 chose (`Kept`) and the control that left it; Back pops it, focuses that control again and
-reads nothing again, before it leaves for the board. Large items (a
+reads nothing again, before it leaves for the board. A Task archived off the board opens the
+same way from **Finished earlier** (`board/src/board/finished.rs`), which reads each Machine's
+archived Tasks a page at a time through `finishedTasks` and shows them merged newest first down
+to the newest last Task of a Machine with a page unread. Large items (a
 plan file, a report, a shot, each file's patch) are read from `runFile`, paged as Desktop's view
 does. `board/src/flow/` ports `flow-actions.ts` and `flow-inspector.ts`: the next move, lane and
 step actions, notes, questions and proposals are sent through `act` under a request id, and a

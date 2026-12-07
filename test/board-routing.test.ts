@@ -3,6 +3,7 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem, Result, Schema, Stream, flow } from "effect";
+import { TestClock } from "effect/testing";
 import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
 import { BoardMessage } from "../src/board-model";
@@ -214,6 +215,66 @@ test("a roster core cannot give is read again five seconds on", () =>
           (status) => status === "blocked",
           8,
         );
+      }).pipe(Effect.orDie),
+    ),
+  ));
+
+const rosterReads = (core: { readonly logPath: string }) =>
+  Effect.map(
+    Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(core.logPath)),
+    (log) =>
+      Arr.filter(
+        Str.split(log, "\n"),
+        (line) =>
+          Str.includes('"cmd":"terminal.list"')(line) || Str.includes('"cmd":"terminal.get"')(line),
+      ).length,
+  );
+
+const workingAgent = (host: Host) =>
+  Effect.gen(function* () {
+    const core = yield* rig.startCore();
+    const door = yield* host.door;
+    const cardOf = yield* following(door.board());
+    const run = yield* planning(host, "stream");
+    yield* until(
+      () => Effect.sync(() => cardOf(run)),
+      (card) => (card?.agents.length ?? 0) > 0,
+    );
+    const agent = cardOf(run)!.agents[0]!.name;
+    yield* core.report(agent, "working");
+    yield* until(
+      () => Effect.sync(() => cardOf(run)?.agents[0]?.status),
+      (status) => status === "working",
+    );
+    return { core, agent, statusOf: () => Effect.sync(() => cardOf(run)?.agents[0]?.status) };
+  });
+
+test("an agent going idle in core moves its card from core's event alone, with no roster read", () =>
+  hosting((host, forge) =>
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const { core, agent, statusOf } = yield* workingAgent(host);
+        const before = yield* rosterReads(core);
+        yield* core.report(agent, "idle");
+        yield* until(statusOf, (status) => status === "idle");
+        yield* TestClock.adjust("5 seconds");
+        expect((yield* rosterReads(core)) - before).toBe(0);
+      }).pipe(Effect.orDie),
+    ),
+  ));
+
+test("a dropped event stream is subscribed again, and what moved while it was down reaches the card", () =>
+  hosting((host, forge) =>
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const { core, agent, statusOf } = yield* workingAgent(host);
+        const release = core.hold("events.subscribe");
+        yield* core.dropEvents;
+        yield* core.report(agent, "blocked");
+        release();
+        yield* until(statusOf, (status) => status === "blocked", 8);
       }).pipe(Effect.orDie),
     ),
   ));

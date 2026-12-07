@@ -94,6 +94,44 @@ export const ActionSchema = Schema.Union([
     (kind) => Schema.Struct({ kind: Schema.Literal(kind), project: Schema.String }),
   ),
   Schema.Struct({
+    kind: Schema.Literal("project_link_linear"),
+    project: Schema.String,
+    linear: Schema.String.annotate({
+      description:
+        "The Linear project's URL, slug id or id, in the workspace of this Machine's key",
+    }),
+  }),
+  Schema.Struct({ kind: Schema.Literal("project_unlink_linear"), project: Schema.String }),
+  Schema.Struct({
+    kind: Schema.Literal("linear_intake"),
+    issue: Schema.String.annotate({
+      description: "The Linear issue's identifier (PAY-12), URL or id, in this Machine's workspace",
+    }),
+    project: Schema.optionalKey(Schema.String),
+    // WARNING: a second Task for an issue already taken in is only ever asked for explicitly.
+    distinct: Schema.optionalKey(Schema.Boolean),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("linear_publish"),
+    task: Schema.String,
+    team: Schema.String.annotate({
+      description: "The Linear team's key (PAY) or id, in the workspace of this Machine's key",
+    }),
+    // WARNING: what Linear shows is public, so the caller may word it apart from the Task's own words.
+    title: Schema.optionalKey(Schema.String),
+    description: Schema.optionalKey(Schema.String),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("linear_progress"),
+    task: Schema.String,
+    event: Schema.String.annotate({
+      description:
+        "What backs the update: the id of a decision, resolution or challenge post on the Task, or a Run of the Task whose merge is recorded",
+    }),
+    // WARNING: the caller words it for Linear's readers; the Task's own words may hold private context.
+    text: Schema.String.annotate({ description: "The public words the linked issue shows" }),
+  }),
+  Schema.Struct({
     kind: Schema.Literal("task_file"),
     filings: Schema.Array(
       Schema.Struct({
@@ -128,6 +166,19 @@ export const ActionSchema = Schema.Union([
     kind: Schema.Literal("task_post"),
     task: Schema.String,
     text: Schema.String,
+    // WARNING: posts on the same Task only, so an answer's link never dangles.
+    about: Schema.optionalKey(
+      Schema.Array(Schema.String).annotate({
+        description:
+          "The Task's posts this answers or rests on, such as a consult and an earlier decision",
+      }),
+    ),
+    evidence: Schema.optionalKey(
+      Schema.String.annotate({ description: "The Run whose work or evidence this rests on" }),
+    ),
+    commitment: Schema.optionalKey(
+      Schema.String.annotate({ description: "<project>:<commitment> whose outcome this records" }),
+    ),
   }),
   Schema.Struct({
     kind: Schema.Literal("task_decision"),
@@ -167,8 +218,21 @@ export const ActionSchema = Schema.Union([
     project: Schema.String,
     commitment: Schema.String,
     reply: Schema.optionalKey(Schema.String),
+    // WARNING: a follow-up recorded by its post is recorded once, whoever records it again.
+    post: Schema.optionalKey(
+      Schema.String.annotate({ description: "The post on its Task this follow-up is" }),
+    ),
     // WARNING: "" says nothing is outstanding any more.
     awaiting: Schema.optionalKey(Schema.String),
+  }),
+  // WARNING: proposed only, never acted: it becomes guidance through the operator's yes alone.
+  Schema.Struct({
+    kind: Schema.Literal("guidance"),
+    project: Schema.String,
+    text: Schema.String,
+    task: Schema.optionalKey(
+      Schema.String.annotate({ description: "The Task this instruction came out of" }),
+    ),
   }),
   Schema.Struct({
     kind: Schema.Literal("commitment_close"),

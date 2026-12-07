@@ -13,6 +13,8 @@ export interface ExecutionResult {
   readonly task?: string;
   readonly project?: string;
   readonly filed?: ReadonlyArray<Filing>;
+  readonly outcome?: string;
+  readonly receipt?: { readonly installation: string; readonly task: string };
 }
 
 export type Executor<K extends ActionKind> = (

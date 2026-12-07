@@ -43,6 +43,7 @@ test("the loopback tools require their token, list the chat's tools and match a 
       const asked = yield* Deferred.make<string>();
       const endpoint = yield* loopbackTools({
         dir,
+        cwd: () => dir,
         flock,
         run: Effect.runPromiseWith(services),
         ask: (id, signal) =>

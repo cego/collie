@@ -43,6 +43,11 @@ icon!(
     r#"<path d="M2.5 13.5H13.5" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/><path d="M4.5 11V8M8 11V4.5M11.5 11V6.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>"#
 );
 icon!(
+    PROPOSALS,
+    "collie-proposals",
+    r#"<path d="M3 3.5H13V10.5H7.5L4.5 13V10.5H3Z" stroke="currentColor" stroke-width="1.2" stroke-linejoin="round" fill="none"/><path d="M6 7H10" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
+);
+icon!(
     SETTINGS,
     "collie-settings",
     r#"<circle cx="8" cy="8" r="2" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M8 1.75V3.5M8 12.5V14.25M1.75 8H3.5M12.5 8H14.25M3.6 3.6L4.8 4.8M11.2 11.2L12.4 12.4M3.6 12.4L4.8 11.2M11.2 4.8L12.4 3.6" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
@@ -182,3 +187,4 @@ icon!(
     "collie-archive",
     r#"<rect x="2.5" y="3" width="11" height="2.5" rx="0.75" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M3.5 5.5V12.25C3.5 12.8 3.95 13.25 4.5 13.25H11.5C12.05 13.25 12.5 12.8 12.5 12.25V5.5" stroke="currentColor" stroke-width="1.2" fill="none"/><path d="M6.25 8H9.75" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/>"#
 );
+pub use collie_desktop_chat::icons::GUIDANCE;

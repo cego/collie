@@ -74,11 +74,11 @@ import { CREDENTIAL_SAID } from "../shared/in-sync";
 import type { Lag } from "../shared/in-sync";
 import { UPGRADE_SAID } from "../shared/usage";
 import { SCHEDULES_UPGRADE_SAID } from "../shared/schedules";
-import type { MachineSchedules } from "../shared/schedules";
+import { GUIDANCE_UPGRADE_SAID } from "../shared/flock";
 import { CLEANUP_UPGRADE_SAID } from "../shared/machine-cleanup";
 import type { ScheduleChange } from "../../../src/schedule-model";
 import type { Action, ActionSchema } from "../../../src/actions";
-import type { ActionResult } from "../../../src/board-model";
+import type { ActionResult, ThreadWrite } from "../../../src/board-model";
 import type { Mutable } from "effect/Types";
 import { moveSchedule } from "../../../src/schedule-move";
 import type { ScheduleDoor } from "../../../src/schedule-move";
@@ -1630,7 +1630,11 @@ export const act = (
           );
       case "Confirm":
         return door
-          .confirm({ proposal: action.proposal, hash: action.hash, request })
+          .confirm(
+            action.text === undefined
+              ? { proposal: action.proposal, hash: action.hash, request }
+              : { proposal: action.proposal, hash: action.hash, request, text: action.text },
+          )
           .pipe(Effect.as("Confirmed"));
       case "Decline":
         return door
@@ -1710,6 +1714,7 @@ export const act = (
             runId: action.runId,
             offer: action.offer,
             input: action.input,
+            head: action.head,
             request,
           })
           .pipe(
@@ -1845,6 +1850,15 @@ export const taskContextOn = (door: Reached, task: string, before?: number) =>
 export const taskRunsOn = (door: Reached, task: string, before: string | undefined) =>
   over(door, door.desktop.taskRuns({ task, before }));
 
+export const taskChangesOn = (door: Reached, task: string) =>
+  over(door, door.desktop.taskChanges({ task }));
+
+export const finishedTasksOn = (
+  door: Reached,
+  project: { readonly installation: string; readonly id: string } | undefined,
+  before: string | undefined,
+) => over(door, door.desktop.finishedTasks({ project, before }));
+
 export const definitionsIn = (doors: ReadonlyMap<string, Reached>, installation: string) =>
   doorTo(doors, installation).pipe(
     Effect.flatMap((door) =>
@@ -1979,6 +1993,16 @@ export const recordEvents = (
 
 export const runFileOn = (door: Reached, runId: string, ref: string, offset?: number) =>
   over(door, door.desktop.runFile({ runId, ref, offset }));
+
+export const changeDiffOn = (door: Reached, runId: string, mr: string, head: string | null) =>
+  over(door, door.desktop.changeDiff({ runId, mr, head }));
+
+export const changeThreadsOn = (door: Reached, runId: string, mr: string) =>
+  over(door, door.desktop.changeThreads({ runId, mr }));
+
+// WARNING: a write is not retried here; the client retries with the same key once it has decided to.
+export const changeThreadWriteOn = (door: Reached, runId: string, mr: string, write: ThreadWrite) =>
+  over(door, door.desktop.changeThreadWrite({ runId, mr, write }));
 
 export const artefactsOn = (door: Reached, supported: boolean, runId: string, refresh?: boolean) =>
   supported
@@ -2199,21 +2223,32 @@ export const machineOwnOn: (
     return { _tag: "OwnRead", machine, reading };
   });
 
-export const schedulesOn = (
+interface Listed<A> {
+  readonly installation: string;
+  readonly profile: string;
+  readonly name: string;
+  readonly items: ReadonlyArray<A>;
+  readonly problem: string | null;
+  readonly unreachable: boolean;
+}
+
+// WARNING: a Machine that cannot answer still gets its row saying why, so a page never drops it.
+const listedOn = <A>(
   { installation, profile, name }: KnownMachine & { readonly installation: string },
-  door: Pick<Door, "schedules">,
+  asked: Effect.Effect<ReadonlyArray<A>, HostRefused | RpcClientError.RpcClientError>,
+  upgrade: string,
 ) => {
-  const read = (over: Partial<MachineSchedules>) => ({
+  const none: Listed<A> = {
     installation,
     profile,
     name,
-    schedules: [],
+    items: [],
     problem: null,
     unreachable: false,
-    ...over,
-  });
-  return door.schedules().pipe(
-    Effect.map(({ schedules }) => read({ schedules })),
+  };
+  const read = (over: Partial<Listed<A>>) => ({ ...none, ...over });
+  return asked.pipe(
+    Effect.map((items) => read({ items })),
     Effect.timeoutOrElse({
       duration: "15 seconds",
       orElse: () =>
@@ -2239,7 +2274,7 @@ export const schedulesOn = (
       return Effect.succeed(
         defect._tag === "Success" &&
           pipe_(String(defect.success), Str.startsWith("Unknown request tag"))
-          ? read({ problem: SCHEDULES_UPGRADE_SAID })
+          ? read({ problem: upgrade })
           : read({
               unreachable: true,
               problem: Str.split(Cause.pretty(cause), "\n")[0],
@@ -2248,6 +2283,24 @@ export const schedulesOn = (
     }),
   );
 };
+
+export const schedulesOn = (
+  machine: KnownMachine & { readonly installation: string },
+  door: Pick<Door, "schedules">,
+) =>
+  listedOn(
+    machine,
+    Effect.map(door.schedules(), ({ schedules }) => schedules),
+    SCHEDULES_UPGRADE_SAID,
+  ).pipe(Effect.map(({ items, ...listed }) => ({ ...listed, schedules: items })));
+
+export const guidanceOn = (
+  machine: KnownMachine & { readonly installation: string },
+  door: Pick<Door, "guidance">,
+) =>
+  listedOn(machine, door.guidance({}), GUIDANCE_UPGRADE_SAID).pipe(
+    Effect.map(({ items, ...listed }) => ({ ...listed, guidance: items })),
+  );
 
 export const cleanupOn = (doors: DoorMap<Reached>, profile: string) =>
   Effect.suspend(() => {

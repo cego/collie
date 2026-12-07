@@ -95,7 +95,7 @@ for (const history of sizes) {
   const kept = keptOf(history);
   const stamp = hash([
     tree,
-    String(history),
+    liveOf(history),
     ...["seed.ts", "world.ts", "prepare.ts", "workflows/bench-live.workflow.ts"].map((file) =>
       readFileSync(`${root}bench/history-size/${file}`, "utf8"),
     ),

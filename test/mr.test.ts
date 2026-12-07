@@ -1,10 +1,12 @@
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
+import { pipe } from "effect/Function";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
 import { runEffect } from "./support/effect";
-import { forgeOfHost } from "../src/forge/forge";
+import { FORGES, forgeOfHost } from "../src/forge/forge";
+import { forgeHttpTest } from "../src/forge/http";
 import { fakeForge, forgeHttpOver, CLI, FORGE_HOST, PROJECT } from "./support/forge";
 import type { ForgeModel } from "./support/forge";
 import {
@@ -21,6 +23,7 @@ import {
   whatItSaid,
 } from "../src/mr";
 import { parseMrUrl, parseMrTarget } from "../src/board-model";
+import type { MrForge } from "../src/board-model";
 import { gitlab, gitlabForProject, hostOf, mrDetails, repoArgs } from "../src/forge/gitlab";
 import { Rig } from "./support/recorder";
 import { epochMs } from "../src/time";
@@ -731,6 +734,405 @@ test("whether a branch's merge request merges itself is unknown, not no, where i
       expect(unread._tag).toBe("Failure");
       expect(unread._tag === "Failure" ? unread.failure : "").toContain(
         "could not list gitlab.example.com/group/app's merge requests",
+      );
+    }),
+  ));
+
+const HEAD = "1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b";
+const EARLIER = "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f";
+const BASE = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const START = "cccccccccccccccccccccccccccccccccccccccc";
+const EARLIER_BASE = "dddddddddddddddddddddddddddddddddddddddd";
+const EARLIER7 = pipe(EARLIER, Str.slice(0, 7));
+const HEAD7 = pipe(HEAD, Str.slice(0, 7));
+
+interface VersionEntry {
+  readonly old_path?: string;
+  readonly new_path?: string;
+  readonly a_mode?: string;
+  readonly b_mode?: string;
+  readonly new_file?: boolean;
+  readonly renamed_file?: boolean;
+  readonly deleted_file?: boolean;
+  readonly diff?: string;
+  readonly too_large?: boolean;
+  readonly collapsed?: boolean;
+}
+
+const ref = (forge: MrForge) => ({ project: PROJECT[forge], iid: "30" });
+
+const served = (forge: MrForge, routes: ReadonlyArray<readonly [string, unknown]>) => {
+  const fake = fakeForge(forge, {
+    installed: true,
+    loggedIn: [FORGE_HOST[forge]],
+    login: "me",
+    mrs: [],
+  });
+  const asked: Array<string> = [];
+  const layer = forgeHttpTest(fake.run, (url, init) => {
+    const path = decodeURIComponent(new URL(url).pathname);
+    const hit = Arr.findFirst(routes, ([route]) => pipe(path, Str.endsWith(route)));
+    if (hit._tag === "None") {
+      return fake.fetch(url, init);
+    }
+    asked.push(path);
+    return Promise.resolve(Response.json(hit.value[1]));
+  });
+  const read = (head: string | null) =>
+    FORGES[forge].changeDiff(ref(forge), head, "/w").pipe(Effect.provide(layer));
+  return { read, asked };
+};
+
+const version = (id: number, head: string, base: string) => ({
+  id,
+  head_commit_sha: head,
+  base_commit_sha: base,
+  start_commit_sha: START,
+});
+
+const entry = (over: VersionEntry) => ({
+  old_path: "src/a.ts",
+  new_path: "src/a.ts",
+  a_mode: "100644",
+  b_mode: "100644",
+  new_file: false,
+  renamed_file: false,
+  deleted_file: false,
+  diff: "",
+  ...over,
+});
+
+const gitlabVersions = (
+  diffs: ReadonlyArray<VersionEntry>,
+  over: { readonly state?: string; readonly real_size?: string } = {},
+) =>
+  [
+    ["merge_requests/30/versions", [version(2, HEAD, BASE), version(1, EARLIER, EARLIER_BASE)]],
+    [
+      "merge_requests/30/versions/2",
+      { ...version(2, HEAD, BASE), state: "collected", real_size: "5", diffs, ...over },
+    ],
+    [
+      "merge_requests/30/versions/1",
+      {
+        ...version(1, EARLIER, EARLIER_BASE),
+        state: "collected",
+        real_size: "1",
+        diffs: [entry({ diff: "@@ -1 +1 @@\n-old\n+earlier\n" })],
+      },
+    ],
+  ] as const;
+
+test("gitlab: a change's diff is the version at its head, with git's own headers for renames, binaries and modes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const gitlab = served(
+        "gitlab",
+        gitlabVersions([
+          entry({ diff: "@@ -1,2 +1,2 @@\n keep\n-old\n+new\n" }),
+          entry({
+            old_path: "src/new.ts",
+            new_path: "src/new.ts",
+            new_file: true,
+            a_mode: "0",
+            diff: "@@ -0,0 +1 @@\n+hello\n",
+          }),
+          entry({
+            old_path: "gone.txt",
+            new_path: "gone.txt",
+            deleted_file: true,
+            b_mode: "0",
+            diff: "@@ -1 +0,0 @@\n-bye\n",
+          }),
+          entry({ old_path: "src/old.ts", new_path: "src/moved.ts", renamed_file: true, diff: "" }),
+          entry({
+            old_path: "logo.png",
+            new_path: "logo.png",
+            diff: "Binary files a/logo.png and b/logo.png differ\n",
+          }),
+          entry({ old_path: "big.json", new_path: "big.json", too_large: true }),
+          entry({ old_path: "gen.ts", new_path: "gen.ts", collapsed: true }),
+        ]),
+      );
+      const read = yield* gitlab.read(null);
+      expect(read).toMatchObject({
+        _tag: "ChangeDiff",
+        base: BASE,
+        start: START,
+        head: HEAD,
+        omitted: null,
+      });
+      if (read._tag !== "ChangeDiff") {
+        return;
+      }
+      expect(
+        Arr.map(read.files, (one) => [one.path, one.oldPath, one.status, one.added, one.removed]),
+      ).toEqual([
+        ["src/a.ts", "src/a.ts", "modified", 1, 1],
+        ["src/new.ts", "src/new.ts", "added", 1, 0],
+        ["gone.txt", "gone.txt", "deleted", 0, 1],
+        ["src/moved.ts", "src/old.ts", "renamed", 0, 0],
+        ["logo.png", "logo.png", "modified", null, null],
+        ["big.json", "big.json", "modified", null, null],
+        ["gen.ts", "gen.ts", "modified", null, null],
+      ]);
+      expect(read.files[0]?.patch).toBe(
+        "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,2 +1,2 @@\n keep\n-old\n+new\n",
+      );
+      expect(read.files[1]?.patch).toBe(
+        "diff --git a/src/new.ts b/src/new.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/new.ts\n@@ -0,0 +1 @@\n+hello\n",
+      );
+      expect(read.files[2]?.patch).toBe(
+        "diff --git a/gone.txt b/gone.txt\ndeleted file mode 100644\n--- a/gone.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-bye\n",
+      );
+      expect(read.files[3]?.patch).toBe(
+        "diff --git a/src/old.ts b/src/moved.ts\nrename from src/old.ts\nrename to src/moved.ts\n",
+      );
+      expect(read.files[4]?.patch).toBe(
+        "diff --git a/logo.png b/logo.png\nBinary files a/logo.png and b/logo.png differ\n",
+      );
+      expect(Arr.map(read.files, (one) => one.omitted)).toEqual([
+        null,
+        null,
+        null,
+        null,
+        null,
+        "GitLab does not show this file's diff: it is too large",
+        "GitLab collapsed this file's diff; it shows it on request",
+      ]);
+      expect(read.files[5]?.patch).toBe("diff --git a/big.json b/big.json\n");
+    }),
+  ));
+
+test("gitlab: a recorded head opens its own version and base, never the current one, and a head with no version is said", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const gitlab = served(
+        "gitlab",
+        gitlabVersions([entry({ diff: "@@ -1 +1 @@\n-old\n+new\n" })]),
+      );
+      const earlier = yield* gitlab.read(EARLIER7);
+      expect(earlier).toMatchObject({ _tag: "ChangeDiff", head: EARLIER, base: EARLIER_BASE });
+      expect(earlier._tag === "ChangeDiff" && earlier.files[0]?.patch).toContain("+earlier");
+      expect(gitlab.asked).not.toContain("/api/v4/projects/group/app/merge_requests/30/versions/2");
+
+      const gone = yield* gitlab.read("9999999");
+      expect(gone).toEqual({
+        _tag: "Unavailable",
+        reason: "GitLab keeps no version of gitlab.example.com/group/app!30 at 9999999",
+      });
+      expect(yield* gitlab.read("not a sha")).toMatchObject({ _tag: "Unavailable" });
+    }),
+  ));
+
+test("gitlab: a version GitLab stopped collecting at its limit says so", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const gitlab = served(
+        "gitlab",
+        gitlabVersions([entry({ diff: "@@ -1 +1 @@\n-old\n+new\n" })], {
+          state: "overflow",
+          real_size: "1000+",
+        }),
+      );
+      const read = yield* gitlab.read(null);
+      expect(read._tag === "ChangeDiff" && read.omitted).toBe(
+        "GitLab stopped collecting this version's files at its limit, of 1000+ changes",
+      );
+    }),
+  ));
+
+const pull = (changed: number) => ({
+  head: { sha: HEAD },
+  base: { sha: START },
+  changed_files: changed,
+});
+
+const compared = (files: ReadonlyArray<unknown>, last = HEAD, total = 2) => ({
+  merge_base_commit: { sha: BASE },
+  total_commits: total,
+  commits: [{ sha: EARLIER }, { sha: last }].slice(2 - Math.min(total, 2)),
+  files,
+});
+
+test("github: a pull request's diff compares its pinned commits, and a file without a patch says why", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const files = [
+        { filename: "src/a.ts", status: "modified", changes: 2, patch: "@@ -1 +1 @@\n-old\n+new" },
+        {
+          filename: "src/moved.ts",
+          previous_filename: "src/old.ts",
+          status: "renamed",
+          changes: 0,
+        },
+        { filename: "logo.png", status: "modified", changes: 0 },
+        { filename: "big.json", status: "modified", changes: 9000 },
+        { filename: "gone.txt", status: "removed", changes: 1, patch: "@@ -1 +0,0 @@\n-bye" },
+      ];
+      const github = served("github", [
+        ["repos/owner/repo/pulls/30", pull(5)],
+        [`repos/owner/repo/compare/${START}...${HEAD}`, compared(files)],
+      ]);
+      const read = yield* github.read(null);
+      expect(read).toMatchObject({
+        _tag: "ChangeDiff",
+        base: BASE,
+        start: START,
+        head: HEAD,
+        omitted: null,
+      });
+      if (read._tag !== "ChangeDiff") {
+        return;
+      }
+      expect(
+        Arr.map(read.files, (one) => [
+          one.path,
+          one.oldPath,
+          one.status,
+          one.added,
+          one.removed,
+          one.omitted,
+        ]),
+      ).toEqual([
+        ["src/a.ts", "src/a.ts", "modified", 1, 1, null],
+        ["src/moved.ts", "src/old.ts", "renamed", 0, 0, null],
+        [
+          "logo.png",
+          "logo.png",
+          "modified",
+          null,
+          null,
+          "GitHub gave no patch for this file: it is binary or empty",
+        ],
+        [
+          "big.json",
+          "big.json",
+          "modified",
+          null,
+          null,
+          "GitHub gave no patch for this file: it is too large",
+        ],
+        ["gone.txt", "gone.txt", "deleted", 0, 1, null],
+      ]);
+      expect(read.files[0]?.patch).toBe(
+        "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-old\n+new\n",
+      );
+    }),
+  ));
+
+test("github: a comparison that is not the pull request's snapshot, or ends at another head, is refused", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const one = [
+        { filename: "src/a.ts", status: "modified", changes: 2, patch: "@@ -1 +1 @@\n-a\n+b" },
+      ];
+      const unlike = served("github", [
+        ["repos/owner/repo/pulls/30", pull(3)],
+        [`repos/owner/repo/compare/${START}...${HEAD}`, compared(one)],
+      ]);
+      expect(yield* unlike.read(null)).toEqual({
+        _tag: "Unavailable",
+        reason:
+          "GitHub's comparison shows 1 file where owner/repo#30 shows 3, so it is not that pull request's diff",
+      });
+
+      const elsewhere = served("github", [
+        ["repos/owner/repo/pulls/30", pull(1)],
+        [`repos/owner/repo/compare/${START}...${EARLIER7}`, compared(one, HEAD)],
+      ]);
+      expect(yield* elsewhere.read(EARLIER7)).toEqual({
+        _tag: "Unavailable",
+        reason: `GitHub's comparison ends at ${HEAD7}, not at ${EARLIER7}`,
+      });
+
+      const pinned = served("github", [
+        ["repos/owner/repo/pulls/30", pull(1)],
+        [`repos/owner/repo/compare/${START}...${EARLIER7}`, compared(one, EARLIER, 1)],
+      ]);
+      expect(yield* pinned.read(EARLIER7)).toMatchObject({ _tag: "ChangeDiff", head: EARLIER });
+    }),
+  ));
+
+// WARNING: an earlier login's token stays valid at the forge, as a personal access token does after another login.
+test("a change's diff is read as the Machine's login of now, and a new login without access to the project never gets the patch an earlier one read", () =>
+  runEffect(
+    Effect.gen(function* () {
+      for (const forge of ["gitlab", "github"] as const) {
+        const fake = fakeForge(forge, {
+          installed: true,
+          loggedIn: [FORGE_HOST[forge]],
+          login: "me",
+          mrs: [],
+          token: "first",
+        });
+        const routes: ReadonlyArray<readonly [string, unknown]> =
+          forge === "gitlab"
+            ? gitlabVersions([entry({ diff: "@@ -1 +1 @@\n-old\n+secret\n" })])
+            : ([
+                ["repos/owner/repo/pulls/30", pull(1)],
+                [
+                  `repos/owner/repo/compare/${START}...${HEAD}`,
+                  compared([
+                    {
+                      filename: "src/a.ts",
+                      status: "modified",
+                      changes: 2,
+                      patch: "@@ -1 +1 @@\n-old\n+secret",
+                    },
+                  ]),
+                ],
+              ] as const);
+        const sent: Array<string> = [];
+        const layer = forgeHttpTest(fake.run, (url, init) => {
+          const token = pipe(
+            new Headers(init?.headers).get("authorization") ?? "",
+            Str.replace(/^Bearer /, ""),
+          );
+          const path = decodeURIComponent(new URL(url).pathname);
+          const hit = Arr.findFirst(routes, ([route]) => pipe(path, Str.endsWith(route)));
+          if (hit._tag === "None") {
+            return fake.fetch(url, init);
+          }
+          sent.push(token);
+          return Promise.resolve(
+            token === "first"
+              ? Response.json(hit.value[1])
+              : Response.json({ message: "404 Project Not Found" }, { status: 404 }),
+          );
+        });
+        const [before, after] = yield* Effect.gen(function* () {
+          const read = FORGES[forge].changeDiff(ref(forge), HEAD, "/w");
+          const first = yield* read;
+          fake.set({ ...fake.model(), token: "second" });
+          return [first, yield* read] as const;
+        }).pipe(Effect.provide(layer));
+        expect(before._tag, forge).toBe("ChangeDiff");
+        expect(after._tag, `${forge}: the new login is refused, not shown the patch`).toBe(
+          "Unavailable",
+        );
+        expect(stringifyJson(after)).not.toContain("secret");
+        expect(sent.at(-1)).toBe("second");
+      }
+    }),
+  ));
+
+test("github: a comparison at GitHub's 300-file limit says the rest are not shown", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const files = Arr.makeBy(300, (at) => ({
+        filename: `f${at}.ts`,
+        status: "modified",
+        changes: 2,
+        patch: "@@ -1 +1 @@\n-a\n+b",
+      }));
+      const github = served("github", [
+        ["repos/owner/repo/pulls/30", pull(412)],
+        [`repos/owner/repo/compare/${START}...${HEAD}`, compared(files)],
+      ]);
+      const read = yield* github.read(null);
+      expect(read._tag === "ChangeDiff" && read.omitted).toBe(
+        "GitHub lists at most 300 files of a comparison; owner/repo#30 changes 412",
       );
     }),
   ));

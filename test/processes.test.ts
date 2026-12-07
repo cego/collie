@@ -28,9 +28,9 @@ test("a process's command and start time read alone are what reading it whole sa
 test.skipIf(process.platform !== "linux")(
   "a zombie is not running, whether proc or ps is read",
   () => {
-    // WARNING: the child waits on stdin, which closes only once the shell becomes a sleep that never reaps it, so it stays a zombie.
+    // WARNING: the child waits on stdin, which closes only once the shell becomes a sleep that never reaps it, so it stays a zombie; dash gives a background job /dev/null, even with <&0, so the pipe goes in on fd 3.
     const parent = Bun.spawn(
-      ["sh", "-c", "cat >/dev/null <&0 & echo $!; exec sleep 30 >/dev/null"],
+      ["sh", "-c", "exec 3<&0; cat <&3 >/dev/null & echo $!; exec sleep 30 >/dev/null 3<&-"],
       { stdin: "pipe", stdout: "pipe" },
     );
     return runEffect(

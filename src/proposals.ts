@@ -1,11 +1,11 @@
 // WARNING: nothing here runs an action: confirm returns the actions that may run, and their executors run them.
-import { StoreWrites } from "./store-writes";
+import { StoreWrites, TaskWrites } from "./store-writes";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
-import type { FrontDoor, Where } from "./board-model";
+import type { FrontDoor, GuidanceView, Where } from "./board-model";
 import {
   Context,
   DateTime,
@@ -23,6 +23,8 @@ import * as SqlClient from "effect/sql/SqlClient";
 import type { Action, ActionKind } from "./actions";
 import { ActionSchema } from "./actions";
 import { nowIso, epochMs } from "./time";
+import { isArchived, listProjects } from "./project";
+import type { ProjectRef } from "./project";
 
 export const EXPIRES_AFTER_MS = 30 * 60 * 1000;
 
@@ -43,6 +45,14 @@ export const RecordSchema = Schema.Struct({
   card: Schema.optionalKey(Schema.Struct({ id: Schema.String, revision: Schema.String })),
   // WARNING: a role's name and pane pass to its next occupant, so a delivery must not reach a process that never saw the proposal.
   incarnations: Schema.optionalKey(Schema.Record(Schema.String, Schema.String)),
+  // WARNING: an escalation waits for the operator: it never expires and only a human's word confirms it.
+  escalation: Schema.optionalKey(
+    Schema.Struct({
+      task: Schema.String,
+      // WARNING: each named Run's tree as it stood, so a yes never applies to a tree that moved since.
+      revisions: Schema.Record(Schema.String, Schema.String),
+    }),
+  ),
   by: Schema.String,
   state: Schema.Literal("pending"),
 });
@@ -55,6 +65,8 @@ const SettledSchema = Schema.Struct({
   conversation: Schema.optionalKey(Schema.String),
   said: Schema.optionalKey(Schema.String),
   attachments: Schema.optionalKey(Schema.Array(Schema.String)),
+  // WARNING: the operator's own wording for guidance, which replaces what was proposed.
+  text: Schema.optionalKey(Schema.String),
 });
 
 // WARNING: a started line with no settlement is a crash mid-action: confirm refuses rather than rerunning.
@@ -113,6 +125,7 @@ export const proposalsLayer = Layer.effect(Proposals)(
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
+    const toldTasks = Option.getOrUndefined(yield* Effect.serviceOption(TaskWrites));
     const lock = Semaphore.makeUnsafe(1);
     const returned: ProposalsApi = {
       lines: (journal) =>
@@ -145,6 +158,13 @@ export const proposalsLayer = Layer.effect(Proposals)(
             )
           `;
           told?.(Arr.map(runs, (row) => row.run));
+          const escalated = yield* sql<{ readonly task: string | null }>`
+            SELECT json_extract(line, '$.escalation.task') AS task FROM collie_proposals
+            WHERE kind = 'proposal' AND proposal = (
+              SELECT proposal FROM collie_proposals WHERE seq = last_insert_rowid()
+            )
+          `;
+          toldTasks?.(Arr.flatMap(escalated, (row) => (row.task === null ? [] : [row.task])));
           yield* reactivity.invalidate([PROPOSALS]);
         }).pipe(Effect.orDie),
       atomically: lock.withPermits(1),
@@ -175,6 +195,7 @@ export interface Recorded {
   readonly intentVersions: Record<string, number>;
   readonly card?: { readonly id: string; readonly revision: string };
   readonly incarnations?: Record<string, string>;
+  readonly escalation?: ProposalRecord["escalation"];
   readonly by: string;
 }
 
@@ -198,8 +219,10 @@ export const record = Effect.fn("Proposals.record")(function* (journal: string, 
     state: "pending",
   };
   const bound: ProposalRecord = what.card === undefined ? line : { ...line, card: what.card };
-  const written: ProposalRecord =
+  const addressed: ProposalRecord =
     what.incarnations === undefined ? bound : { ...bound, incarnations: what.incarnations };
+  const written: ProposalRecord =
+    what.escalation === undefined ? addressed : { ...addressed, escalation: what.escalation };
   yield* atomically(append(journal, written));
   return written;
 });
@@ -215,14 +238,18 @@ export interface Voice {
   readonly conversation?: string;
   readonly said?: string;
   readonly attachments?: ReadonlyArray<string>;
+  readonly project?: ProjectRef;
 }
 
 export type Asker = Omit<Actor, "requestId">;
 
-export function voiceOf({ conversation, said, attachments }: Voice) {
+export function voiceOf({ conversation, said, attachments, project }: Voice) {
   let voice: Voice = {};
   if (conversation !== undefined) {
     voice = { ...voice, conversation };
+  }
+  if (project !== undefined) {
+    voice = { ...voice, project };
   }
   if (said !== undefined) {
     voice = { ...voice, said };
@@ -259,7 +286,9 @@ export type ConfirmRefusal =
   | "expired"
   | "hash_mismatch"
   | "intent_moved"
-  | "reconcile_required";
+  | "reconcile_required"
+  | "operator_only"
+  | "not_editable";
 
 export interface Confirmed {
   readonly proposal: ProposalRecord;
@@ -288,11 +317,28 @@ function unsettled(lines: ReadonlyArray<ProposalLine>, id: string) {
   return indices;
 }
 
+// WARNING: an escalation is shown on the Task it names, never again on a Task its Runs belong to.
 export function pendingFor(lines: ReadonlyArray<ProposalLine>, run: string, nowMs: number) {
-  return Arr.filter(unanswered(lines, nowMs), (line) =>
-    Arr.some(line.targets, (target) => target.run === run),
+  return Arr.filter(
+    unanswered(lines, nowMs),
+    (line) =>
+      line.escalation === undefined && Arr.some(line.targets, (target) => target.run === run),
   );
 }
+
+export function escalationsFor(lines: ReadonlyArray<ProposalLine>, task: string, nowMs: number) {
+  return Arr.filter(unanswered(lines, nowMs), (line) => line.escalation?.task === task);
+}
+
+export const isGuidance = (line: ProposalRecord) =>
+  line.actions.length === 1 && line.actions[0]?.kind === "guidance";
+
+// WARNING: what waits for the operator never expires and only a human's word answers it.
+const waitsForOperator = (line: ProposalRecord) =>
+  line.escalation !== undefined || isGuidance(line);
+
+const lapsed = (line: ProposalRecord, nowMs: number) =>
+  !waitsForOperator(line) && epochMs(line.expires_at) <= nowMs;
 
 const lastUnanswered = new WeakMap<
   ReadonlyArray<ProposalLine>,
@@ -312,7 +358,7 @@ function unanswered(lines: ReadonlyArray<ProposalLine>, nowMs: number) {
   const records = Arr.filter(
     lines,
     (line): line is ProposalRecord =>
-      line.kind === "proposal" && !answered.has(line.id) && epochMs(line.expires_at) > nowMs,
+      line.kind === "proposal" && !answered.has(line.id) && !lapsed(line, nowMs),
   );
   lastUnanswered.set(lines, { nowMs, records });
   return records;
@@ -323,9 +369,10 @@ export function judgeConfirmation(
   lines: ReadonlyArray<ProposalLine>,
   id: string,
   hash: string,
-  _actor: Actor,
+  actor: Actor,
   nowMs: number,
   currentVersions: ReadonlyMap<string, number>,
+  edited?: string,
 ) {
   const found = Option.getOrUndefined(
     Arr.findFirst(
@@ -369,7 +416,25 @@ export function judgeConfirmation(
     return returned;
   }
 
-  if (epochMs(found.expires_at) <= nowMs) {
+  if (edited !== undefined && (!isGuidance(found) || Str.trim(edited) === "")) {
+    const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
+      refused: "not_editable",
+      detail: isGuidance(found)
+        ? "guidance needs wording; accept it as proposed or write the instruction"
+        : `"${id}" is carried out as proposed; only guidance takes the operator's own wording`,
+    };
+    return returned;
+  }
+
+  // WARNING: an agent's yes would let it authorise its own irreversible act, or write its own guidance.
+  if (waitsForOperator(found) && !speaksForHuman(actor)) {
+    const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
+      refused: "operator_only",
+      detail: `"${id}" waits for the operator's yes, and ${actorName(actor)} does not speak for them`,
+    };
+    return returned;
+  }
+  if (lapsed(found, nowMs)) {
     const returned: Confirmed | { readonly refused: ConfirmRefusal; readonly detail: string } = {
       refused: "expired",
       detail: `"${id}" expired at ${found.expires_at}`,
@@ -406,6 +471,7 @@ export const confirm = Effect.fn("Proposals.confirm")(function* (
   hash: string,
   actor: Actor,
   currentVersions: ReadonlyMap<string, number>,
+  edited?: string,
 ) {
   const at = yield* nowIso;
   return yield* atomically(
@@ -417,17 +483,19 @@ export const confirm = Effect.fn("Proposals.confirm")(function* (
         actor,
         epochMs(at),
         currentVersions,
+        edited,
       );
       if ("refused" in judged) {
         return judged;
       }
-      yield* append(journal, {
+      const answer: ProposalLine = {
         kind: "confirmed",
         id,
         at,
         by: actorName(actor),
         ...voiceOf(actor),
-      });
+      };
+      yield* append(journal, edited === undefined ? answer : { ...answer, text: Str.trim(edited) });
       return judged;
     }),
   );
@@ -470,6 +538,115 @@ export const decline = Effect.fn("Proposals.decline")(function* (
     }),
   );
 });
+
+const doorIn = (by: string) =>
+  pipe(
+    by,
+    Str.slice(
+      0,
+      Option.getOrElse(pipe(by, Str.indexOf(":")), () => by.length),
+    ),
+  );
+
+const approverOf = (by: string) => {
+  const door = doorIn(by);
+  return door === "human" ? "operator" : door === "chat" ? "operator, in chat" : door;
+};
+
+// WARNING: the wording is the operator's answer when there is one; the proposal keeps what was asked.
+export function guidanceOf(lines: ReadonlyArray<ProposalLine>) {
+  const answers = new Map<string, Schema.Schema.Type<typeof SettledSchema>>();
+  for (const line of lines) {
+    if ((line.kind === "confirmed" || line.kind === "declined") && !answers.has(line.id)) {
+      answers.set(line.id, line);
+    }
+  }
+  return Arr.flatMap(lines, (line) => {
+    const asked = line.kind === "proposal" ? line.actions[0] : undefined;
+    if (line.kind !== "proposal" || !isGuidance(line) || asked?.kind !== "guidance") {
+      return [];
+    }
+    const answer = answers.get(line.id);
+    const entry: Omit<GuidanceView, "project_name" | "archived"> = {
+      id: line.id,
+      hash: line.content_hash,
+      project: asked.project,
+      task: asked.task ?? null,
+      proposed: asked.text,
+      rationale: line.interpretation,
+      proposed_by: doorIn(line.by),
+      proposed_at: line.created_at,
+      state:
+        answer === undefined ? "pending" : answer.kind === "confirmed" ? "accepted" : "rejected",
+      text: answer?.kind === "confirmed" ? (answer.text ?? asked.text) : null,
+      approver: answer === undefined ? null : approverOf(answer.by),
+      answered_at: answer?.at ?? null,
+    };
+    return [entry];
+  });
+}
+
+// WARNING: an archived Project's guidance and pending proposals stay listed, marked archived.
+export const guidanceListing = Effect.fn("Proposals.guidanceListing")(function* (
+  project: string | undefined,
+) {
+  const projects = new Map(Arr.map(yield* listProjects, (one) => [one.id, one] as const));
+  return Arr.flatMap(guidanceOf(yield* everyProposal), (entry) => {
+    if (project !== undefined && entry.project !== project) {
+      return [];
+    }
+    const kept = projects.get(entry.project);
+    return [
+      {
+        ...entry,
+        project_name: kept?.name ?? entry.project,
+        archived: kept !== undefined && isArchived(kept),
+      } satisfies GuidanceView,
+    ];
+  });
+});
+
+export function guidanceText(entries: ReadonlyArray<GuidanceView>, project: string | undefined) {
+  if (entries.length === 0) {
+    return project === undefined
+      ? "No guidance has been proposed on this Machine."
+      : `No guidance has been proposed for Project ${project}.`;
+  }
+  const groups = Arr.groupBy(entries, (entry) => entry.project);
+  return Arr.join(
+    Arr.map(Rec.values(groups), (group) => {
+      const head = group[0];
+      const title = `${head.project_name} (${head.project}${head.archived ? ", archived" : ""})`;
+      return Arr.join(
+        [
+          title,
+          ...Arr.map(group, (entry) =>
+            Arr.join(
+              [
+                entry.state === "accepted"
+                  ? `- guidance: "${entry.text}"`
+                  : `- ${entry.state}: "${entry.proposed}"`,
+                ...(entry.state === "accepted" && entry.text !== entry.proposed
+                  ? [`  edited from: "${entry.proposed}"`]
+                  : []),
+                `  why: ${entry.rationale}`,
+                `  proposed by ${entry.proposed_by} at ${entry.proposed_at}${
+                  entry.task === null ? "" : ` from Task ${entry.task}`
+                }`,
+                entry.approver === null
+                  ? `  waits for the operator: collie confirm ${entry.id} --hash ${entry.hash} [--text "<their wording>"], or collie decline`
+                  : `  ${entry.state} by ${entry.approver} at ${entry.answered_at}`,
+              ],
+              "\n",
+            ),
+          ),
+        ],
+        "\n",
+      );
+    }),
+    "\n\n",
+  );
+}
 
 export function answeredBy(lines: ReadonlyArray<ProposalLine>, request: string) {
   return Option.getOrUndefined(
@@ -604,6 +781,11 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "project_unstar",
   "project_archive",
   "project_restore",
+  "project_link_linear",
+  "project_unlink_linear",
+  "linear_intake",
+  "linear_publish",
+  "linear_progress",
   "task_file",
   "task_follow",
   "task_unfollow",
@@ -616,6 +798,7 @@ const NOT_ABOUT_A_RUN: ReadonlySet<ActionKind> = new Set([
   "commitment_open",
   "commitment_check",
   "commitment_close",
+  "guidance",
   "update_defaults",
   "fork_definition",
   "home_cleanup",

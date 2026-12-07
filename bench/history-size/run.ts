@@ -322,13 +322,14 @@ const sample = Effect.gen(function* () {
   }
   const until = (at: number) => Effect.sleep(Math.max(0, at - (performance.now() - started)));
   yield* until(WORKLOAD_MS);
+  yield* Fiber.joinAll(fibers).pipe(Effect.timeout("30 seconds"));
+  yield* boardRead("before quiet");
   const cpuWorked = cpuMs(pid);
   const costsWorked = counts();
-  yield* say(`quiet until ${(WORKLOAD_MS + QUIET_MS) / 1000} s`);
-  yield* until(WORKLOAD_MS + QUIET_MS);
+  yield* say(`quiet for ${QUIET_MS / 1000} s`);
+  yield* Effect.sleep(QUIET_MS);
   const quietTo = { cpu: cpuMs(pid), costs: counts() };
   const builds = buildTimes(yield* builtSince(pid), performance.now() - started);
-  yield* Fiber.joinAll(fibers);
   const ended = yield* boardRead("final");
 
   const after: ReadonlyArray<Expected> = [

@@ -160,6 +160,11 @@ control, is one read per build. Stamping a changed age or
 record still advances the public revision, but does not invalidate the card that produced it.
 File, row and observed Run-fact changes still invalidate the affected cards.
 
+An unchanged Run control leaves the board revision alone. The forge keeps the latest
+successful read time for freshness and settlement. A repeat read moves affected cards when
+it changes freshness or can supersede a recorded merge. A card's due time reads the latest
+evidence before marking it stale.
+
 `bench/front-door-wait.ts` measures `verify` first values and `read` answers
 against the record-open fixture's host while its live Runs keep the board building.
 The harness disables OTLP and records every board-build duration through `COLLIE_RECORD_MARKS`,
@@ -376,8 +381,8 @@ short writes the same `memory-wait` control with a `Short of disk` sentence, so 
 reads it the one way. A compaction waits too, through the `room` its `CompactionDeps` is
 given by a reused agent's boundary in `src/agents.ts`, before the attempt is recorded and
 asked for; it waits with `memory: false`, for disk alone. `COLLIE_DF` names a file read as
-`df`'s answer, as `COLLIE_PROC` does for memory. The test Rig and paired-machine fixtures
-provide both readings.
+`df`'s answer, as `COLLIE_PROC` does for memory. The test Rig, the paired-machine fixtures and
+every host a test starts set both, so no test reads the real Machine's free memory or disk.
 
 ### A compaction whose completion was lost
 
@@ -2321,7 +2326,7 @@ every 10 s, a question asked at 15 s and answered once the asked Run is waiting 
 `build_p99_ms` (whole-board builds that ended during the workload and the quiet, and those still
 running at its end at the time they had taken), `first_board_ms` (spawn to first Snapshot), `rows_read`, `derivations`,
 `rss_kb`, `wakeups` (timer firings with a delay during the quiet, except the syncers' own:
-merge watch, Git sync, connection sync, the module backstop and peers) and `board_mismatches`, the cards the
+each clock under `src/syncers/`, and peers) and `board_mismatches`, the cards the
 bench seeded and played that the host's board disagrees with once it has filled and in a
 fresh board read at the pinned end of the quiet. A subscriber whose socket a slow host drops
 subscribes again; one that gives up, a board that cannot be read, or an asked Run that is not
@@ -2346,6 +2351,19 @@ At 10,000 four whole-board builds fell in the 90 s (16.9 s, 40.2 s, 4.3 s and 0.
 still running at the end counted until it), against 1,000's sixty, so it read fewer rows
 because it got less done. Its idle CPU is three
 times 1,000's and its memory nearly twice.
+
+#### The History-size gate
+
+`bun bench/history-size/gate.ts` runs `prepare.ts`, then one sample at 1,000 and one at 10,000.
+It exits 1 when a cost grows with History: `host_cpu_ms`, `rows_read`, `derivations` or
+`first_board_ms` at 10,000 above 1,000's by more than 10 % plus a floor (1,500 ms, 200 rows, 20
+derivations and 150 ms). The floor keeps a small number's noise from counting as growth. It also
+exits 1 when either sample has a board mismatch or a wake-up in the quiet. A sample that cannot be
+taken exits 2. Its last line is `{ small, large, failures }`.
+
+`--plant` starts both hosts with `COLLIE_COSTS_PLANT_HISTORY=true`, under which each board build
+also reads every Run in `host.db` (`src/costs.ts`). The gate must fail on that, which shows it
+can see a cost that grows with History.
 
 ### Test-suite measurements, 26 October 2026
 

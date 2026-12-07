@@ -40,6 +40,7 @@ const waiting = (asker: string | null = null) =>
     runId: "r1",
     what: "build's agent",
     asker,
+    untilStopped: Effect.never,
   });
 
 const settle = Effect.gen(function* () {
@@ -156,6 +157,7 @@ test("a stop that lands as memory frees still stops the start", () =>
                 ? TestClock.withLive(Effect.sleep("100 millis")).pipe(Effect.as(true))
                 : Effect.succeed(false),
             ),
+            untilStopped: Effect.never,
           }),
         );
         yield* settle;

@@ -22,6 +22,12 @@ import type {
   MrPanel,
   MrRef,
   MrUnavailable,
+  ChangeDiff,
+  ChangeDiffRead,
+  ChangeThread,
+  ChangeThreadsRead,
+  DiffLine,
+  ThreadWrite,
 } from "../board-model";
 import { epochMs } from "../time";
 import { failedTestsIn } from "../own-tests";
@@ -47,7 +53,7 @@ import type {
   ReviewRequest,
 } from "./forge";
 import type { ForgeHttp } from "./http";
-import { loginReadiness, pagesAs, request, requestAs, requestText } from "./http";
+import { loginReadiness, pagesAs, recheckLogin, request, requestAs, requestText } from "./http";
 import type { Answered, ForgeLogin } from "./http";
 import {
   listIssues,
@@ -63,7 +69,8 @@ import {
   viewerLogin,
   myMergeRequests,
 } from "./threads";
-import { judgeComments } from "./review";
+import { changeFileOf, judgeComments, REVISION, shortSha, unavailable } from "./review";
+import { markedBody, threadNote, writeThread } from "./discussion";
 import type { ForgeComment, MergeAnswer, ReviewRead } from "./review";
 
 export const MR_TEMPLATE = ".gitlab/merge_request_templates/default.md";
@@ -1621,6 +1628,279 @@ function clone<R>(project: string, into: string, cwd: string, run: Runner<R>) {
   });
 }
 
+const Version = Schema.Struct({
+  id: Schema.Finite,
+  head_commit_sha: Schema.String,
+  base_commit_sha: Schema.String,
+  start_commit_sha: Schema.String,
+});
+
+const VersionDiffs = Schema.Struct({
+  ...Version.fields,
+  state: optionalText,
+  real_size: Schema.optionalKey(Schema.NullOr(Schema.Union([Schema.String, Schema.Finite]))),
+  diffs: Schema.Array(
+    Schema.Struct({
+      old_path: Schema.String,
+      new_path: Schema.String,
+      a_mode: optionalText,
+      b_mode: optionalText,
+      new_file: optionalFlag,
+      renamed_file: optionalFlag,
+      deleted_file: optionalFlag,
+      diff: optionalText,
+      too_large: optionalFlag,
+      collapsed: optionalFlag,
+    }),
+  ),
+});
+
+function versionOmitted(version: typeof VersionDiffs.Type) {
+  if (version.state === "overflow") {
+    return `GitLab stopped collecting this version's files at its limit, of ${version.real_size ?? "more"} changes`;
+  }
+  return version.state === "without_files" ? "GitLab kept no files for this version" : null;
+}
+
+function changeDiff(ref: MrRef, head: string | null, cwd: string) {
+  const returned: Effect.Effect<ChangeDiffRead, never, ForgeHttp> = Effect.gen(function* () {
+    const where = whereOf(ref);
+    const reached = projectRest(ref, cwd);
+    if (!reached.ok) {
+      return unavailable(reached.reason);
+    }
+    if (head !== null && !REVISION.test(head)) {
+      return unavailable(`${head} is not a commit of ${where}`);
+    }
+    yield* recheckLogin(reached.login, cwd);
+    const route = `merge_requests/${ref.iid}/versions`;
+    const versions = yield* pagesAs(Version, reached.login, cwd, `${reached.project}/${route}`);
+    if (!versions.ok) {
+      return unavailable(
+        `could not list ${where}'s versions: ${versions.reason}`,
+        versions.transient,
+      );
+    }
+    const chosen = Arr.findFirst(versions.value, (one) =>
+      head === null ? true : pipe(one.head_commit_sha, Str.startsWith(head)),
+    );
+    if (Option.isNone(chosen)) {
+      return unavailable(`GitLab keeps no version of ${where} at ${head ?? "its head"}`);
+    }
+    const read = yield* reached.rest(VersionDiffs, `${route}/${chosen.value.id}`);
+    if (!read.ok) {
+      return unavailable(
+        `could not read ${where} at ${shortSha(chosen.value.head_commit_sha)}: ${read.reason}`,
+        read.transient,
+      );
+    }
+    const version = read.value;
+    const files = Arr.map(version.diffs, (one) => {
+      const text = one.diff ?? "";
+      const omitted =
+        one.too_large === true
+          ? "GitLab does not show this file's diff: it is too large"
+          : one.collapsed === true
+            ? "GitLab collapsed this file's diff; it shows it on request"
+            : null;
+      return changeFileOf({
+        path: one.new_path,
+        oldPath: one.old_path,
+        status:
+          one.new_file === true
+            ? "added"
+            : one.deleted_file === true
+              ? "deleted"
+              : one.renamed_file === true
+                ? "renamed"
+                : "modified",
+        binary: pipe(text, Str.startsWith("Binary files ")),
+        hunks: text,
+        omitted,
+        modes: { old: one.a_mode ?? null, new: one.b_mode ?? null },
+      });
+    });
+    const diff: ChangeDiff = {
+      _tag: "ChangeDiff",
+      base: version.base_commit_sha,
+      start: version.start_commit_sha,
+      head: version.head_commit_sha,
+      files,
+      omitted: versionOmitted(version),
+    };
+    return diff;
+  });
+  return returned;
+}
+
+const optionalLine = Schema.optionalKey(Schema.NullOr(Schema.Finite));
+const RangeEnd = Schema.Struct({ old_line: optionalLine, new_line: optionalLine });
+const ThreadDiscussion = Schema.Struct({
+  id: Schema.String,
+  notes: Schema.Array(
+    Schema.Struct({
+      id: Schema.Finite,
+      body: Schema.String,
+      author: Schema.NullOr(Schema.Struct({ username: Schema.String })),
+      created_at: Schema.String,
+      system: optionalFlag,
+      resolvable: optionalFlag,
+      resolved: optionalFlag,
+      position: Schema.optionalKey(
+        Schema.NullOr(
+          Schema.Struct({
+            head_sha: optionalText,
+            old_path: optionalText,
+            new_path: optionalText,
+            old_line: optionalLine,
+            new_line: optionalLine,
+            line_range: Schema.optionalKey(
+              Schema.NullOr(Schema.Struct({ start: RangeEnd, end: RangeEnd })),
+            ),
+          }),
+        ),
+      ),
+    }),
+  ),
+});
+const Access = Schema.NullOr(Schema.Struct({ access_level: Schema.Finite }));
+const ProjectAccess = Schema.Struct({
+  visibility: optionalText,
+  permissions: Schema.optionalKey(
+    Schema.NullOr(Schema.Struct({ project_access: Access, group_access: Access })),
+  ),
+});
+const Created = Schema.Struct({ id: Schema.String });
+const REPORTER = 20;
+const DEVELOPER = 30;
+
+const threadOf = (discussion: typeof ThreadDiscussion.Type, level: number, comment: boolean) => {
+  const notes = Arr.filter(discussion.notes, (one) => one.system !== true);
+  const first = notes[0];
+  const position = first?.position ?? null;
+  const side = position === null ? null : position.new_line == null ? "old" : "new";
+  const lineOf = (end: typeof RangeEnd.Type | undefined) =>
+    (side === "old" ? end?.old_line : end?.new_line) ?? null;
+  const end = position === null ? null : lineOf(position);
+  const resolvable = Arr.some(notes, (one) => one.resolvable === true);
+  const thread: ChangeThread = {
+    id: discussion.id,
+    revision: position?.head_sha ?? null,
+    path: position?.new_path ?? null,
+    oldPath: position?.old_path ?? null,
+    side,
+    line: lineOf(position?.line_range?.start) ?? end,
+    end,
+    resolvable,
+    resolved:
+      resolvable && Arr.every(notes, (one) => one.resolvable !== true || one.resolved === true),
+    canReply: comment,
+    canResolve: resolvable && level >= DEVELOPER,
+    notes: Arr.map(notes, (one) =>
+      threadNote(String(one.id), one.author?.username ?? "ghost", one.created_at, one.body),
+    ),
+  };
+  return thread;
+};
+
+function changeThreads(ref: MrRef, cwd: string) {
+  const returned: Effect.Effect<ChangeThreadsRead, never, ForgeHttp> = Effect.gen(function* () {
+    const where = whereOf(ref);
+    const reached = projectRest(ref, cwd);
+    if (!reached.ok) {
+      return unavailable(reached.reason);
+    }
+    yield* recheckLogin(reached.login, cwd);
+    const project = yield* requestAs(ProjectAccess, reached.login, cwd, reached.project);
+    if (!project.ok) {
+      return unavailable(
+        `could not read who may comment on ${where}: ${project.reason}`,
+        project.transient,
+      );
+    }
+    const discussions = yield* pagesAs(
+      ThreadDiscussion,
+      reached.login,
+      cwd,
+      `${reached.project}/merge_requests/${ref.iid}/discussions`,
+    );
+    if (!discussions.ok) {
+      return unavailable(
+        `could not read ${where}'s threads: ${discussions.reason}`,
+        discussions.transient,
+      );
+    }
+    const access = project.value.permissions;
+    const level = Math.max(
+      access?.project_access?.access_level ?? 0,
+      access?.group_access?.access_level ?? 0,
+    );
+    // WARNING: GitLab says no more than the access level; anyone signed in may comment on a public project.
+    const comment = level >= REPORTER || project.value.visibility === "public";
+    return {
+      _tag: "ChangeThreads",
+      canStart: comment,
+      threads: Arr.map(
+        Arr.filter(discussions.value, (one) => Arr.some(one.notes, (note) => note.system !== true)),
+        (one) => threadOf(one, level, comment),
+      ),
+    } as const;
+  });
+  return returned;
+}
+
+// WARNING: GitLab's own line code: both counters of a line, on the file's new path.
+const linePoint = (path: string, line: DiffLine) => ({
+  line_code: `${new Bun.CryptoHasher("sha1").update(path).digest("hex")}_${line.old}_${line.new}`,
+  type: line.side === "both" ? null : line.side,
+  old_line: line.side === "new" ? null : line.old,
+  new_line: line.side === "old" ? null : line.new,
+});
+
+const sendThread = (ref: MrRef, write: ThreadWrite, cwd: string) =>
+  Effect.gen(function* () {
+    const reached = projectRest(ref, cwd);
+    if (!reached.ok) {
+      return reached;
+    }
+    // WARNING: the login may have changed since the threads were read; a write must never go out as an earlier one.
+    yield* recheckLogin(reached.login, cwd);
+    const discussions = `${reached.project}/merge_requests/${ref.iid}/discussions`;
+    if (write._tag === "StartThread") {
+      const end = linePoint(write.path, write.to);
+      const posted = yield* request(reached.login, cwd, "POST", discussions, {
+        body: markedBody(write.body, write.key),
+        position: {
+          position_type: "text",
+          base_sha: write.base,
+          start_sha: write.start,
+          head_sha: write.head,
+          old_path: write.oldPath,
+          new_path: write.path,
+          old_line: end.old_line,
+          new_line: end.new_line,
+          line_range: { start: linePoint(write.path, write.from), end },
+        },
+      });
+      return posted.ok
+        ? ({
+            ok: true,
+            value: Option.getOrNull(
+              Option.map(Schema.decodeUnknownOption(Created)(posted.value), (one) => one.id),
+            ),
+          } as const)
+        : posted;
+    }
+    const thread = `${discussions}/${encodeURIComponent(write.thread)}`;
+    const sent =
+      write._tag === "ReplyThread"
+        ? yield* request(reached.login, cwd, "POST", `${thread}/notes`, {
+            body: markedBody(write.body, write.key),
+          })
+        : yield* request(reached.login, cwd, "PUT", thread, { resolved: write.resolved });
+    return sent.ok ? ({ ok: true, value: write.thread } as const) : sent;
+  });
+
 export const gitlab: Forge = {
   name: "gitlab",
   reviewChanges: (ref, previous, head, cwd, run) =>
@@ -1707,6 +1987,18 @@ export const gitlab: Forge = {
   ready: gitlabForProject,
   login: glabLogin,
   details: mrDetails,
+  changeDiff,
+  changeThreads,
+  writeThread: (ref, write, cwd) =>
+    writeThread(
+      {
+        where: whereOf(ref),
+        display: "GitLab",
+        read: changeThreads(ref, cwd),
+        send: (one) => sendThread(ref, one, cwd),
+      },
+      write,
+    ),
   liveTier,
   productionWait,
   deployed,

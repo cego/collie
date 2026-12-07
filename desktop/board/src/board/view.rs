@@ -10,6 +10,7 @@ use crate::record::flow_of;
 use crate::record::tabs::recovery_of;
 use crate::shell::Page;
 use crate::{App, flow, icons};
+use collie_desktop_chat::attachments::iso_of;
 use collie_desktop_chat::glide::smooth;
 use collie_desktop_protocol::generated::{Decision, GlyphState, LostState, State};
 use rune::{Color, El, Icon, Key, LiveRegion, col, el, icon, row, text};
@@ -160,6 +161,7 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             }
             body = body.child(part);
         }
+        body = body.child(archived(app, k));
     }
 
     let scroll = col()
@@ -641,6 +643,149 @@ fn fold_title(k: &Kit, title: &str) -> El {
         .a11y_hidden()
 }
 
+/// The scope's Tasks archived off the board, each opening on its Overview; each Machine is read
+/// a page at a time and one that could not be read is retried alone.
+fn archived(app: &App, k: &Kit) -> El {
+    let finished = &app.board.finished;
+    let title = "Finished earlier";
+    let mut part = col()
+        .key("finished-archived")
+        .role("group")
+        .label("Archived Tasks")
+        .gap(10.0)
+        .w_full()
+        .child(disclosure(
+            k,
+            "finished-earlier",
+            fold_title(k, title),
+            title.to_string(),
+            finished.open,
+            App::toggle_finished,
+        ));
+    if !finished.open {
+        return part;
+    }
+    let machine = |installation: &str| {
+        app.machines
+            .iter()
+            .find(|shown| shown.machine.installation == installation)
+            .map_or_else(
+                || installation.to_string(),
+                |shown| shown.machine.name.clone(),
+            )
+    };
+    let now = app.board.now();
+    let offset = app.offset() as i64;
+    let shown = finished.shown();
+    let rows = shown.iter().map(|task| {
+        let mut said = vec![task.label.clone()];
+        if app.nav.scope.is_none()
+            && let Some(project) = task
+                .project_id
+                .as_ref()
+                .and_then(|id| project_name(app, id))
+        {
+            said.push(project);
+        }
+        said.push(format!("on {}", machine(&task.installation)));
+        said.extend(task.workflow.clone());
+        said.push(match task.runs as i64 {
+            1 => "1 Run".to_string(),
+            n => format!("{n} Runs"),
+        });
+        said.push(format!(
+            "archived {}",
+            crate::record::when::when_at(&iso_of(task.archived_at), now, |_| offset)
+        ));
+        let opens = task
+            .run
+            .clone()
+            .map(|run| (task.installation.clone(), task.task.clone(), run));
+        Button::new(said.join(" · "))
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .disabled(opens.is_none())
+            .on_press(move |app: &mut App| {
+                if let Some((installation, task, run)) = opens.clone() {
+                    app.open_finished(installation, task, run);
+                }
+            })
+            .build(k)
+            .key(format!("finished-task-{}-{}", task.installation, task.task))
+    });
+    part = part.child(col().gap(4.0).w_full().children(rows));
+    for (installation, source) in &finished.sources {
+        if source.reading {
+            part = part.child(
+                text(format!("Reading {}…", machine(installation)))
+                    .key(format!("finished-reading-{installation}"))
+                    .font(k.ty.small)
+                    .color(k.c.text_muted),
+            );
+        }
+        if let Some(why) = &source.failed {
+            let again = installation.clone();
+            part = part.child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .w_full()
+                    .child(
+                        text(format!(
+                            "{}'s archived Tasks could not be read: {why}",
+                            machine(installation)
+                        ))
+                        .key(format!("finished-unread-{installation}"))
+                        .role("alert")
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .grow(1.0)
+                        .min_w(0.0),
+                    )
+                    .child(
+                        Button::new("Retry")
+                            .variant(ButtonVariant::Outline)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |app: &mut App| app.retry_finished(&again))
+                            .build(k)
+                            .key(format!("finished-retry-{installation}")),
+                    ),
+            );
+        }
+    }
+    let settled = finished
+        .sources
+        .values()
+        .all(|source| !source.reading && source.failed.is_none());
+    if finished.more() {
+        part = part.child(
+            Button::new("Older")
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .on_press(App::older_finished)
+                .build(k)
+                .key("finished-older"),
+        );
+    } else if shown.is_empty() && settled {
+        part = part.child(
+            text("No Task here has been archived.")
+                .key("finished-none")
+                .font(k.ty.small)
+                .color(k.c.text_muted),
+        );
+    }
+    part
+}
+
+fn project_name(app: &App, id: &collie_desktop_protocol::generated::ProjectId) -> Option<String> {
+    app.machines
+        .iter()
+        .filter(|shown| shown.machine.installation == id.installation)
+        .flat_map(|shown| &shown.projects)
+        .find(|project| project.id == id.id)
+        .map(|project| project.name.clone())
+}
+
 /// A row that opens and closes what follows it, with a chevron that says which.
 fn disclosure(
     k: &Kit,
@@ -724,6 +869,7 @@ fn label_of(action: &CardAction, primary: bool) -> Option<String> {
     Some(match action {
         CardAction::GoToTab => "Go to pane".into(),
         CardAction::OpenTask => "Open Task".into(),
+        CardAction::ChatAboutTask => "Chat about this Task".into(),
         CardAction::CheckOutput => "Check output…".into(),
         CardAction::Attach => "Attach files…".into(),
         CardAction::Steer => "Steer…".into(),

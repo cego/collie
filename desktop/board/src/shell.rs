@@ -14,7 +14,7 @@ use crate::board::model::{
 use crate::calls::CallError;
 use crate::pages::usage::Level;
 use crate::{App, board_pane, chat_pane_in, icons, pages};
-use collie_desktop_protocol::generated::ProjectId;
+use collie_desktop_protocol::generated::Scope as ChatScope;
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, row, text};
 use rune_kit::shell::{PaneState, Sidebar, SidebarHeader, SidebarRow, SplitView, Toolbar};
@@ -30,17 +30,21 @@ pub enum Page {
     Schedules,
     Usage,
     Artefacts,
+    Proposals,
+    Guidance,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Page; 7] = [
+    pub const ALL: [Page; 9] = [
         Page::Board,
         Page::Workflows,
         Page::Machines,
         Page::Schedules,
         Page::Usage,
         Page::Artefacts,
+        Page::Proposals,
+        Page::Guidance,
         Page::Settings,
     ];
 
@@ -52,6 +56,8 @@ impl Page {
             Page::Schedules => "Schedules",
             Page::Usage => "Usage",
             Page::Artefacts => "Artefacts",
+            Page::Proposals => "Proposals",
+            Page::Guidance => "Guidance",
             Page::Settings => "Settings",
         }
     }
@@ -64,6 +70,8 @@ impl Page {
             Page::Schedules => "nav-schedules",
             Page::Usage => "nav-usage",
             Page::Artefacts => "nav-artefacts",
+            Page::Proposals => "nav-proposals",
+            Page::Guidance => "nav-guidance",
             Page::Settings => "nav-settings",
         }
     }
@@ -76,6 +84,8 @@ impl Page {
             Page::Schedules => &icons::SCHEDULES,
             Page::Usage => &icons::USAGE,
             Page::Artefacts => &icons::ARTEFACTS,
+            Page::Proposals => &icons::PROPOSALS,
+            Page::Guidance => &icons::GUIDANCE,
             Page::Settings => &icons::SETTINGS,
         }
     }
@@ -178,18 +188,12 @@ impl App {
         left.chat = self.nav.chat;
         self.nav.views.set(&leaving, left);
         self.nav.scope = scope;
+        self.finished_rescoped();
         self.nav.page = Page::Board;
         self.nav.returns_to = None;
         let entering = self.view_of();
         self.nav.chat = entering.chat;
-        let chat_scope = self.nav.scope.as_ref().map(|scope| ProjectId {
-            installation: scope.installation.clone(),
-            id: scope.id.clone(),
-        });
-        let name = self
-            .scoped_project()
-            .map(|(_, project)| project.name.clone());
-        collie_desktop_chat::chat::scope_to(self, chat_scope, name);
+        self.chat_to_board();
         let scroll = self
             .nav
             .scroll
@@ -198,6 +202,18 @@ impl App {
             .copied()
             .unwrap_or(0.0);
         tx.scroll_to_y("board-scroll", scroll);
+    }
+    /// Shows the board's own chat: its Project's, or the Flock's.
+    pub(crate) fn chat_to_board(&mut self) {
+        let chat_scope = self.nav.scope.as_ref().map(|scope| ChatScope {
+            installation: scope.installation.clone(),
+            id: scope.id.clone(),
+            kind: None,
+        });
+        let name = self
+            .scoped_project()
+            .map(|(_, project)| project.name.clone());
+        collie_desktop_chat::chat::scope_to(self, chat_scope, name);
     }
     /// This computer's Machine: the one no route names a target for.
     pub fn local_installation(&self) -> Option<&str> {
@@ -222,8 +238,16 @@ impl App {
     pub fn title(&self) -> String {
         match (self.nav.page, self.scoped_project()) {
             (Page::Board, Some((_, project))) => project.name.clone(),
+            (Page::Proposals | Page::Guidance, Some((_, project))) => {
+                format!("{} {}", project.name, self.nav.page.title())
+            }
             (page, _) => page.title().to_string(),
         }
+    }
+    /// Opens `project`'s Guidance, the board and its chat scoped to it.
+    pub fn open_guidance(&mut self, project: Scope, tx: &mut Tx) {
+        self.open_scope(Some(project), tx);
+        self.open_page(Page::Guidance);
     }
     /// Shows `page`; the Board shows the board itself, leaving any open Run.
     pub fn open_page(&mut self, page: Page) {
@@ -239,6 +263,7 @@ impl App {
             Page::Schedules => pages::schedules::Schedules::opened(self),
             Page::Usage => pages::usage::Usage::opened(self),
             Page::Artefacts => pages::artefacts::Artefacts::opened(self),
+            Page::Proposals | Page::Guidance => pages::guidance::Guidance::opened(self),
             Page::Settings => pages::settings::Settings::opened(self),
         }
     }
@@ -461,6 +486,8 @@ fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         Page::Schedules => pages::schedules::view(app, k, layer),
         Page::Usage => pages::usage::view(app, k, layer),
         Page::Artefacts => pages::artefacts::view(app, k, layer),
+        Page::Proposals => pages::guidance::view(app, k, layer, pages::guidance::Kind::Proposals),
+        Page::Guidance => pages::guidance::view(app, k, layer, pages::guidance::Kind::Guidance),
         Page::Settings => pages::settings::view(app, k, layer),
     }
 }

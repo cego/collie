@@ -90,6 +90,48 @@ test("a plan revision instruction preserves exact comments and does not select a
   expect(message).toContain("Leave its next-choice menu unanswered.");
 });
 
+test("a source Run's ticket and a change's lines go as one message, naming each, and only the recipient's own plan is to be revised", () => {
+  const ticket: Draft = {
+    id: "t",
+    anchor: planAnchor("issues/03-api.md", "Return 404 for a missing post", "run-plan-1")!,
+    text: "Is this still the contract?",
+  };
+  const line: Draft = {
+    id: "d",
+    anchor: {
+      _tag: "Diff",
+      path: "src/api.ts",
+      side: "deletions",
+      first: 12,
+      last: 13,
+      lines: ["if (!post)", "  return 500"],
+      of: { mr: "https://gitlab.example.com/group/api/-/merge_requests/42", head: "abc1234" },
+    },
+    text: "  This should be the 404 the ticket asks for.  ",
+  };
+  expect(compose([ticket, line])).toBe(
+    Arr.join(
+      [
+        "2 review comments from the human in Desktop. Each names where it is, quotes what it is about, then says what they want.",
+        "",
+        "1. `issues/03-api.md` in the plan of Run run-plan-1",
+        "> Return 404 for a missing post",
+        "",
+        "Is this still the contract?",
+        "",
+        "2. `src/api.ts:12-13` (as it was) in https://gitlab.example.com/group/api/-/merge_requests/42 at abc1234",
+        "> if (!post)",
+        ">   return 500",
+        "",
+        "  This should be the 404 the ticket asks for.  ",
+      ],
+      "\n",
+    ),
+  );
+  const own = plan("o", "SPEC.md", "x", "y");
+  expect(compose([ticket, own])).toContain("Revise the plan and tickets");
+});
+
 test("one comment is said as one", () => {
   expect(Str.split(compose([plan("a", "SPEC.md", "q", "c")]), "\n")[0]).toBe(
     "1 review comment from the human in Desktop. Each names where it is, quotes what it is about, then says what they want.",
