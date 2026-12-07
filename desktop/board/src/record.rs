@@ -161,6 +161,7 @@ pub struct Record {
     pub expanded: Vec<String>,
     /// The detail a card's face leaves out: its reports and Check tail.
     pub card: Option<CardDetailSuccess>,
+    pub card_asked: bool,
     /// The Task the record was opened through, which gives it an Overview; a queued Task's
     /// record has no Run.
     pub task: Option<String>,
@@ -210,6 +211,7 @@ impl Record {
             at_active: false,
             expanded: Vec::new(),
             card: None,
+            card_asked: false,
             task: None,
             context: None,
             sitting: None,
@@ -355,6 +357,7 @@ pub struct Kept {
     pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
     /// The artefact chosen, by id and revision.
     pub selected: Option<(String, i64)>,
+    pub report_only: bool,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -450,6 +453,7 @@ impl App {
                 earlier: record.live.earlier.clone(),
                 changes: record.changes.clone(),
                 selected: record.artefacts.selected.clone(),
+                report_only: record.artefacts.report_only,
             },
         };
         let said = (
@@ -458,6 +462,7 @@ impl App {
             task,
             Kept {
                 selected: None,
+                report_only: false,
                 ..left.kept.clone()
             },
         );
@@ -601,6 +606,7 @@ impl App {
         record.live.earlier = kept.earlier;
         record.changes = kept.changes;
         record.artefacts.selected = kept.selected;
+        record.artefacts.report_only = kept.report_only;
         self.record.open = Some(record);
         self.record.notice = None;
         self.overview_opened();
@@ -619,11 +625,12 @@ impl App {
             );
             self.stop_record = Some(stop);
         }
-        self.read_card_detail();
+        if !kept.report_only {
+            self.read_card_detail();
+        }
         self.tab_opened();
     }
 
-    /// Reads the open record's card detail where its card is a face; a previous-version host's card carries it.
     fn read_card_detail(&mut self) {
         let Some(task) = self
             .task_of_record()
@@ -632,9 +639,12 @@ impl App {
         else {
             return;
         };
-        let (Some(core), Some(record)) = (self.core.clone(), self.record.open.as_ref()) else {
+        let (Some(core), Some(record)) = (self.core.clone(), self.record.open.as_mut()) else {
             return;
         };
+        if std::mem::replace(&mut record.card_asked, true) {
+            return;
+        }
         let serial = record.serial;
         core.request(
             "cardDetail",
@@ -877,6 +887,7 @@ impl App {
             "plan" => self.read_plan_file(),
             "evidence" => self.read_shots(),
             "artefacts" => self.read_artefacts(false),
+            "facts" => self.read_card_detail(),
             _ => {}
         }
     }

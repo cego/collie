@@ -3746,7 +3746,6 @@ fn facts_tab(app: &App, record: &Record, k: &Kit) -> El {
     )
 }
 
-/// The card's reports and running Check tail, from its detail or, from a previous-version host, the card.
 fn card_facts(app: &App, record: &Record, k: &Kit) -> Vec<El> {
     let task = app.task_of_record();
     let narratives = record
