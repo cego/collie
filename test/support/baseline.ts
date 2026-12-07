@@ -8107,7 +8107,7 @@ scenario(
         yield* bin.restore();
         expect(said(result)).toBe("REN-1: renovated 1.2.0; production carries it");
         expect(yield* prompts()).toHaveLength(8);
-        expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+        expect(claimed).toEqual([`claim ${runId}`, `claim ${runId}`, `release ${runId}`]);
       }),
     ),
 );
