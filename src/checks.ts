@@ -5,7 +5,8 @@ import { pipe as pipe_ } from "effect/Function";
 import { Effect } from "effect";
 import { Buffer } from "node:buffer";
 import type { RunFacts } from "./runs";
-import type { RunningCheck } from "./board-model";
+import { said, saidAt } from "./board-model";
+import type { RunningCheck, Text } from "./board-model";
 import { decodeVerifying, readProofsOf, readVerifications, VERIFYING, verifyingOf } from "./verify";
 import type { Pass, Verification, Verifying } from "./verify";
 import { RunRecords } from "./run-records";
@@ -269,29 +270,33 @@ const amount = (ms: number) =>
   inMinutes(ms) ? `${Math.round(ms / 60_000)}` : `${Math.round(ms / 1000)}`;
 const unit = (ms: number) => (inMinutes(ms) ? "min" : "s");
 
-function timing(elapsed: number, usual: number | null, said?: string) {
-  const ran = said ?? (spanned(elapsed) || `${amount(elapsed)} ${unit(elapsed)}`);
+function timing(elapsed: number, usual: number | null, ranFor?: Text) {
+  const ran = ranFor ?? (spanned(elapsed) || `${amount(elapsed)} ${unit(elapsed)}`);
   if (usual === null) {
-    return ran;
+    return said`${ran}`;
   }
   const usually = `${amount(usual)} ${unit(usual)}`;
   return elapsed > usual
-    ? `${ran}, longer than the usual ${usually}`
-    : `${ran} of a usual ${usually}`;
+    ? said`${ran}, longer than the usual ${usually}`
+    : said`${ran} of a usual ${usually}`;
 }
 
-export function checkSentence(
-  check: Pick<
-    RunningCheck,
-    "name" | "pass" | "round" | "base" | "elapsedMs" | "usualMs" | "others"
-  > &
-    Partial<Pick<RunningCheck, "revision" | "job">>,
-  ran?: string,
-) {
-  const when = check.elapsedMs === null ? "" : `, ${timing(check.elapsedMs, check.usualMs, ran)}`;
+type CheckSaid = Pick<
+  RunningCheck,
+  "name" | "pass" | "round" | "base" | "elapsedMs" | "usualMs" | "others"
+> &
+  Partial<Pick<RunningCheck, "revision" | "job">>;
+
+export function checkSaid(check: CheckSaid, ran?: Text) {
+  const when =
+    check.elapsedMs === null ? "" : said`, ${timing(check.elapsedMs, check.usualMs, ran)}`;
   const others =
     check.others === 0
       ? ""
       : ` ${check.others} other ${check.others === 1 ? "check is" : "checks are"} running.`;
-  return `${doing(check)}${when}.${others}`;
+  return said`${doing(check)}${when}.${others}`;
+}
+
+export function checkSentence(check: CheckSaid) {
+  return saidAt(checkSaid(check), 0);
 }

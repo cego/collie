@@ -2081,7 +2081,8 @@ its time.
   real `git`, `ps` and `sleep`, the `sh` shims and stubs, and the fake `ssh` and the
   master it keeps. Core uses a persistent socket rather than an executable per request.
   A board build reuses the agent listing until a core event invalidates it, and a core
-  event that leaves every agent's status as it was builds nothing. A Run's record uses the board's listing; `run show` requests a fresh
+  event that leaves the roster as it was builds nothing: a change of an agent's pane id, name,
+  status or cwd rebuilds, and so does a change in the roster's order. A Run's record uses the board's listing; `run show` requests a fresh
   listing, which also becomes the board's. Historical measurements below predate the
   core-only migration.
   The board's one timer fires at the earliest `due` among its kept cards, the next time
@@ -2212,7 +2213,11 @@ its time.
   which the store keeps by Run and by card and updates by the cards a write touched, and what it
   finds moved belongs to that build rather than the next. A Run that joins or leaves the Live
   Runs, as an archive or a revive makes it, names itself. The door is told what every build
-  since its last listing moved, with the order the newest of them committed, not that of the board it got nor of a build still running, since the board stream may skip one. Its Runs starting or ending a check names every Run with a running check, whose cards
+  since its last listing moved, since the board stream may skip one, with the Runs and the order
+  committed together in the step that observed them, so a listing running meanwhile cannot leave
+  it facts from one and order from another.
+
+  A Run starting or ending a check names every Run with a running check, whose cards
   count the others; a module revision moves only the cards whose Runs work under that project, and a
   user or shipped one moves every card. Clearing one engine address moves only that Run. A
   build derives a card that does not stand, counted as a derivation whether or not its key
@@ -2235,6 +2240,7 @@ its time.
   last read them, rather than waiting on a read in flight. What lag is left is
   JavaScriptCore's Eden collections, 11 to 27 ms each about once a second at a ~100 MB heap;
   the ADR says why no worker thread was built.
+
 - **A test waits for a state.** It waits with `until` (`test/support/host.ts`) for what it
   needs: a run `suspended`, a file written, a pane gone. Real IO takes the time it takes,
   and a fixed sleep is too long on an idle machine and too short on a busy one. For timers
