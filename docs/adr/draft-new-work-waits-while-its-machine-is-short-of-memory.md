@@ -135,4 +135,6 @@ volumes: a reviewer's launch waited 34 hours with 27.6 GiB free on a 290 GiB vol
   Machine stays short (D7). A Run is parked for want of an Output only for time its agent
   spent idle with nothing held for it.
 - `collie doctor`'s `disk` check warns below 10 GiB free, where the first start would wait,
-  so its warning and the board agree.
+  so its warning and the board agree. This amends
+  [ADR-0045](0045-collie-removes-what-it-made-once-nothing-needs-it.md) D7, which warned under
+  10% or 5 GiB free.
