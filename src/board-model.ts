@@ -9,6 +9,7 @@ import {
   RegisterArtefact,
 } from "./artefact-model";
 import * as Str from "effect/String";
+import * as Predicate from "effect/Predicate";
 import { flow, pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
@@ -431,6 +432,37 @@ export const SaidPart = Schema.Struct({
   since: Schema.optionalKey(Schema.Finite),
 });
 export type SaidPart = typeof SaidPart.Type;
+export type Said = ReadonlyArray<SaidPart>;
+export type Text = string | Said;
+
+export const said = (literals: TemplateStringsArray, ...values: ReadonlyArray<Text>) => {
+  const parts: Array<SaidPart> = [];
+  const add = (part: SaidPart) => {
+    const last = parts.at(-1);
+    const slot = part.ago !== undefined || part.since !== undefined;
+    if (!slot && part.text === "") {
+      return;
+    }
+    if (!slot && last !== undefined && last.ago === undefined && last.since === undefined) {
+      parts[parts.length - 1] = { text: last.text + part.text };
+      return;
+    }
+    parts.push(part);
+  };
+  for (const [at, literal] of literals.entries()) {
+    add({ text: literal });
+    const value = values[at];
+    if (Predicate.isString(value)) {
+      add({ text: value });
+    } else if (value !== undefined) {
+      for (const part of value) {
+        add(part);
+      }
+    }
+  }
+  const returned: Said = parts;
+  return returned;
+};
 
 export const ReportFace = Schema.Struct({
   summary: Schema.String,
