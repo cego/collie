@@ -307,6 +307,8 @@ pub struct DiffTab {
     pub writing: Option<Anchor>,
     /// Why the comment box could not send its words where it was told to.
     pub comment_said: Option<String>,
+    /// The control a result hands the keyboard back to, once it is drawn.
+    pub refocus: Option<String>,
     /// The diff's window point less its own, as the pointer last moved over it.
     pub origin: (f32, f32),
     /// A press held on the diff's code.
@@ -408,6 +410,7 @@ impl DiffTab {
             left_at: None,
             writing: None,
             comment_said: None,
+            refocus: None,
             origin: (0.0, 0.0),
             pressed: None,
             source: None,
@@ -1135,6 +1138,10 @@ impl App {
             move |app: &mut App,
                   done: Result<ChangeThreadWriteSuccess, crate::calls::CallError>| {
                 let unknown = "May have landed; Collie checks before sending again.";
+                let written = match &done {
+                    Ok(ChangeThreadWriteSuccess::Written(w)) => Some(w.thread.clone()),
+                    _ => None,
+                };
                 let said = match done {
                     Ok(ChangeThreadWriteSuccess::Written(_)) => None,
                     Ok(ChangeThreadWriteSuccess::WriteRefused(no)) => {
@@ -1148,6 +1155,20 @@ impl App {
                 let Some(posts) = app.record.posts.get_mut(&run) else {
                     return;
                 };
+                let reply = posts
+                    .iter()
+                    .find(|p| p.key == key)
+                    .and_then(|p| p.reply_to().map(String::from));
+                let refocus = match (reply, written) {
+                    (Some(thread), _) | (None, Some(Some(thread))) => {
+                        Some(format!("thread-{thread}"))
+                    }
+                    (None, Some(None)) => None,
+                    (None, None) => Some(format!("post-{key}")),
+                };
+                if let Some(tab) = &mut app.diff {
+                    tab.refocus = refocus;
+                }
                 match said {
                     None => {
                         posts.retain(|p| p.key != key);
@@ -1216,6 +1237,7 @@ impl App {
             }),
             said: None,
         };
+        tab.refocus = posting.reply_to().map(|t| format!("thread-{t}"));
         self.record
             .posts
             .entry(record.key())
@@ -1251,6 +1273,7 @@ impl App {
                 resolved,
             }),
         };
+        let thread = thread.to_string();
         let (done, not) = match resolved {
             true => ("Resolved", "Not resolved"),
             false => ("Reopened", "Not reopened"),
@@ -1282,6 +1305,9 @@ impl App {
                     failed,
                     again: None,
                 });
+                if let Some(tab) = &mut app.diff {
+                    tab.refocus = Some(format!("thread-{thread}"));
+                }
                 if reread {
                     app.read_threads();
                 }
@@ -2210,8 +2236,16 @@ pub fn view(app: &App, k: &Kit) -> El {
         .annotation(note)
         .key("diff")
         .build(app, k);
-    row()
-        .key("diff-tab")
+    let root = match tab.refocus.clone() {
+        Some(key) => row().on_layout_tx(move |app: &mut App, _, tx| {
+            if let Some(tab) = &mut app.diff {
+                tab.refocus = None;
+            }
+            tx.focus_when_shown(key.clone(), true);
+        }),
+        None => row(),
+    };
+    root.key("diff-tab")
         .gap(12.0)
         .grow(1.0)
         .min_h(0.0)
@@ -2249,6 +2283,8 @@ fn posting_view(posting: &Posting, k: &Kit) -> El {
     col()
         .key(format!("post-{key}"))
         .role("group")
+        .focusable(true)
+        .tab_index(-1)
         .label(format!(
             "{} for the forge, {}",
             if posting.reply_to().is_some() {
@@ -2346,6 +2382,8 @@ fn thread_view(app: &App, thread: &Thread, place: Option<String>, k: &Kit) -> El
     col()
         .key(format!("thread-{}", thread.id))
         .role("group")
+        .focusable(true)
+        .tab_index(-1)
         .label(format!(
             "Thread by {by}{state}{}",
             place.as_ref().map_or(String::new(), |p| format!(", {p}"))
@@ -2423,6 +2461,11 @@ fn reply_box(app: &App, thread: &Thread, by: &str, k: &Kit) -> Option<El> {
         return None;
     }
     let id = &thread.id;
+    let label = app
+        .diff
+        .as_ref()
+        .and_then(|tab| tab.source.as_ref())
+        .map_or("the change", |c| c.label.as_str());
     Some(
         col()
             .gap(8.0)
@@ -2451,7 +2494,10 @@ fn reply_box(app: &App, thread: &Thread, by: &str, k: &Kit) -> Option<El> {
                             .disabled(words.text.trim().is_empty())
                             .on_press(App::send_reply)
                             .build(k)
-                            .key(format!("send-reply-{id}")),
+                            .key(format!("send-reply-{id}"))
+                            .description(format!(
+                                "It is posted on {by}'s thread on {label} as your forge login."
+                            )),
                     )
                     .child(
                         Button::new("Cancel")
@@ -2595,7 +2641,8 @@ fn composer(app: &App, k: &Kit) -> El {
                         .disabled(!ready)
                         .on_press(App::add_diff_comment)
                         .build(k)
-                        .key("add-comment"),
+                        .key("add-comment")
+                        .description(format!("It is {goes}.")),
                 )
                 .child(
                     Button::new("Cancel")
