@@ -147,21 +147,25 @@ test("a round reads at most 4 branches at once, and reads every due branch", () 
     }),
   ));
 
-test("a linked worktree's fingerprint moves on a commit to its branch and on a staged file, and on nothing else", () =>
+const repoWithWorktree = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "collie-git-fingerprint-" });
+  const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+    shell("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], cwd).pipe(
+      Effect.tap((ran) => Effect.sync(() => expect(ran.code).toBe(0))),
+    );
+  yield* git(root, "init", "-q", "-b", "main");
+  yield* git(root, "commit", "-q", "--allow-empty", "-m", "one");
+  const tree = `${root}/tree`;
+  yield* git(root, "worktree", "add", "-q", "-b", "feature", tree);
+  const run = { cwd: tree, dir: `${root}/run`, branch: "feature", state: "running" };
+  return { fs, root, tree, git, run, fingerprint: gitBranches().fingerprint };
+});
+
+test("a linked worktree's fingerprint moves on a commit to its branch and on a staged file, and not on another branch's commit", () =>
   runEffect(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const root = yield* fs.makeTempDirectoryScoped({ prefix: "collie-git-fingerprint-" });
-      const git = (cwd: string, ...args: ReadonlyArray<string>) =>
-        shell("git", ["-c", "user.email=t@example.com", "-c", "user.name=t", ...args], cwd).pipe(
-          Effect.tap((ran) => Effect.sync(() => expect(ran.code).toBe(0))),
-        );
-      yield* git(root, "init", "-q", "-b", "main");
-      yield* git(root, "commit", "-q", "--allow-empty", "-m", "one");
-      const tree = `${root}/tree`;
-      yield* git(root, "worktree", "add", "-q", "-b", "feature", tree);
-      const run = { cwd: tree, dir: `${root}/run`, branch: "feature", state: "running" };
-      const { fingerprint } = gitBranches();
+      const { fs, root, tree, git, run, fingerprint } = yield* repoWithWorktree;
       const first = yield* fingerprint(run);
       expect(first).not.toBeNull();
       yield* git(root, "commit", "-q", "--allow-empty", "-m", "on main");
@@ -172,5 +176,30 @@ test("a linked worktree's fingerprint moves on a commit to its branch and on a s
       yield* fs.writeFileString(`${tree}/file`, "x");
       yield* git(tree, "add", "file");
       expect(yield* fingerprint(run)).not.toBe(committed);
+    }),
+  ));
+
+test("a packed branch's fingerprint stands when another branch is committed and packed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { root, git, run, fingerprint } = yield* repoWithWorktree;
+      yield* git(root, "pack-refs", "--all");
+      const packed = yield* fingerprint(run);
+      yield* git(root, "commit", "-q", "--allow-empty", "-m", "on main");
+      yield* git(root, "pack-refs", "--all");
+      expect(yield* fingerprint(run)).toBe(packed);
+    }),
+  ));
+
+test("a push of the branch with no new local commit moves its fingerprint", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { root, tree, git, run, fingerprint } = yield* repoWithWorktree;
+      const origin = `${root}/origin.git`;
+      yield* git(root, "init", "-q", "--bare", origin);
+      yield* git(root, "remote", "add", "origin", origin);
+      const before = yield* fingerprint(run);
+      yield* git(tree, "push", "-q", "origin", "HEAD^{commit}:refs/heads/feature");
+      expect(yield* fingerprint(run)).not.toBe(before);
     }),
   ));

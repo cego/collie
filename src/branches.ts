@@ -187,6 +187,29 @@ export const gitBranches = () => {
     dirs.set(cwd, found);
     return found;
   });
+  const packed = new Map<string, { readonly at: string; readonly refs: Map<string, string> }>();
+  const packedRefs = Effect.fn("Branches.packedRefs")(function* (
+    fs: FileSystem.FileSystem,
+    common: string,
+  ) {
+    const file = `${common}/packed-refs`;
+    const at = yield* stamp(fs, file);
+    const known = packed.get(common);
+    if (known?.at === at) {
+      return known.refs;
+    }
+    const text =
+      at === "-" ? "" : yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+    const refs = new Map<string, string>();
+    for (const line of Str.split(text, "\n")) {
+      const [sha = "", ref = ""] = Str.split(line, " ");
+      if (ref !== "" && !Str.startsWith("#")(sha) && !Str.startsWith("^")(sha)) {
+        refs.set(ref, sha);
+      }
+    }
+    packed.set(common, { at, refs });
+    return refs;
+  });
   const reader: BranchReader = {
     read: readBranch,
     fingerprint: (run) =>
@@ -196,12 +219,20 @@ export const gitBranches = () => {
         if (at === null) {
           return null;
         }
-        const files = [`${at.own}/HEAD`, `${at.own}/index`];
-        if (run.branch !== null) {
-          files.push(`${at.common}/refs/heads/${run.branch}`, `${at.common}/packed-refs`);
+        const own = yield* Effect.forEach([`${at.own}/HEAD`, `${at.own}/index`], (file) =>
+          stamp(fs, file),
+        );
+        if (run.branch === null) {
+          return Arr.join([run.dir, run.state, ...own], "|");
         }
-        const stamps = yield* Effect.forEach(files, (file) => stamp(fs, file));
-        return Arr.join([run.dir, run.state, ...stamps], "|");
+        const refs = [`refs/heads/${run.branch}`, `refs/remotes/origin/${run.branch}`];
+        const packedNow = yield* packedRefs(fs, at.common);
+        const stamps = yield* Effect.forEach(refs, (ref) =>
+          stamp(fs, `${at.common}/${ref}`).pipe(
+            Effect.map((loose) => (loose === "-" ? (packedNow.get(ref) ?? "-") : loose)),
+          ),
+        );
+        return Arr.join([run.dir, run.state, ...own, ...stamps], "|");
       }).pipe(Effect.orElseSucceed(() => null)),
   };
   return reader;
