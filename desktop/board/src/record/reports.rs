@@ -1,5 +1,6 @@
 use crate::App;
 use crate::calls::CallError;
+use crate::record::Kept;
 use collie_desktop_protocol::generated::{
     Address, ArtefactCollection, ArtefactsPayload, CardDetailSuccess, LatestReport, Narrative,
     NarrativeState, Task,
@@ -31,11 +32,9 @@ pub fn concise(source: &str) -> String {
 #[derive(Clone)]
 pub enum Opens {
     At(Address),
-    /// The face shown, which its card's detail resolves to an address.
     Shown(LatestReport),
 }
 
-/// Whether a card's detail holds the report its face showed.
 fn shows(face: &LatestReport, report: &Narrative) -> bool {
     report.state == NarrativeState::Ready
         && face.title.as_ref() == Some(&report.title)
@@ -51,9 +50,7 @@ pub struct CardReport {
     pub next_action: Option<String>,
     pub state: NarrativeState,
     pub reason: Option<String>,
-    /// Its title where it opens, and what it opens.
     pub opens: Option<(String, Opens)>,
-    /// The installation and Run whose material a retry reads.
     pub retries: Option<(String, String)>,
 }
 
@@ -66,10 +63,13 @@ impl CardReport {
                 next_action: face.next_action.clone(),
                 state: face.state.clone(),
                 reason: face.reason.clone(),
-                opens: face
-                    .title
-                    .clone()
-                    .map(|title| (title, Opens::Shown(face.clone()))),
+                opens: face.title.clone().map(|title| {
+                    let opens = match &face.address {
+                        Some(address) => Opens::At(address.clone()),
+                        None => Opens::Shown(face.clone()),
+                    };
+                    (title, opens)
+                }),
                 retries: face
                     .retries
                     .as_ref()
@@ -96,7 +96,6 @@ impl CardReport {
     }
 }
 
-/// A card's report; one its face carries opens at the address its card's detail reads.
 pub fn report(report: &CardReport, installation: &str, task: &str, k: &Kit) -> El {
     let mut block = col().w_full().gap(6.0);
     if let Some(blocker) = &report.blocker {
@@ -223,16 +222,22 @@ impl App {
             .find(|one| one.machine.installation == address.installation)
             .map(|one| one.machine.name.clone())
             .unwrap_or_else(|| address.installation.clone());
-        self.open_record(
+        self.record.trail.clear();
+        self.nav.returns_to = None;
+        self.open_record_in(
             address.installation,
             address.run,
             machine,
+            None,
             Some("artefacts"),
+            Kept {
+                selected: Some((address.id, address.revision)),
+                report_only: true,
+                ..Kept::default()
+            },
         );
         if let Some(record) = &mut self.record.open {
-            record.artefacts.report_only = true;
             record.artefacts.expected_report = Some(expected);
-            record.artefacts.selected = Some((address.id, address.revision));
         }
     }
 }

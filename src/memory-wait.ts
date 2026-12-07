@@ -4,6 +4,7 @@ import * as Arr from "effect/Array";
 import { Clock, Config, Duration, Effect, FileSystem, Option, Random, Schema } from "effect";
 import type { PluginEnv } from "./env";
 import { diskSaid, lowOn, readDisk } from "./disk";
+import type { DiskReserve } from "./disk";
 import { launchDir } from "./launches";
 import { machineMemory, PRESSURE_HIGH } from "./memory";
 import type { Memory } from "./memory";
@@ -66,6 +67,7 @@ export const waitForMemory = (opts: {
   readonly what: string;
   readonly checkout?: string;
   readonly memory?: boolean;
+  readonly reserve: DiskReserve;
   readonly asker?: string | null;
   readonly stopped?: Effect.Effect<boolean, never, FileSystem.FileSystem>;
   readonly untilStopped: Effect.Effect<void, never, FileSystem.FileSystem>;
@@ -86,7 +88,7 @@ export const waitForMemory = (opts: {
         yield* readDisk(opts.env, [opts.stateDir, ...(opts.checkout ? [opts.checkout] : [])]).pipe(
           Effect.orElseSucceed(() => []),
         ),
-        lowOn,
+        lowOn(opts.reserve),
       );
       return Option.isSome(low)
         ? ({

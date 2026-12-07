@@ -104,6 +104,9 @@ fn credentials_held(held: &CredentialsSuccess) -> Vec<&'static str> {
     if held.helle {
         credentials.push("helle");
     }
+    if held.linear {
+        credentials.push("linear");
+    }
     credentials
 }
 

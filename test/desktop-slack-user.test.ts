@@ -73,6 +73,7 @@ const desktopOn = (callbackPort: number) =>
       give: {
         gitlab: () => Effect.succeed(null),
         helle: () => Effect.succeed(null),
+        linear: () => Effect.succeed(null),
         slack: (route, text) =>
           giveSlackUser([route], text).pipe(Effect.map((all) => all[0]!.failed)),
       },
@@ -418,6 +419,7 @@ const reopen = (app: Effect.Success<typeof desktop>) =>
     give: {
       gitlab: () => Effect.succeed(null),
       helle: () => Effect.succeed(null),
+      linear: () => Effect.succeed(null),
       slack: (route, text) =>
         giveSlackUser([route], text).pipe(Effect.map((all) => all[0]!.failed)),
     },

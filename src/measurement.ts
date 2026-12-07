@@ -420,6 +420,7 @@ export const measure = Effect.fn("Measurement.measure")(function* (opts: Measuri
         runId: ask.runId,
         what: `measure ${ask.pass}`,
         checkout: ask.cwd,
+        reserve: "disk-intensive",
         stopped: opts.stopped,
         untilStopped: opts.untilStopped,
         say,

@@ -9,7 +9,7 @@ import { buildBoard } from "../src/board";
 import type { KeptCards } from "../src/board";
 import { CardRows, cardWrites } from "../src/card-rows";
 import type { Written } from "../src/card-rows";
-import { keepCosts, rowsReadSoFar } from "../src/costs";
+import { costsTaken, rowsReadSoFar } from "../src/costs";
 import { readEnv } from "../src/env";
 import { writeTask } from "../src/task";
 import { readFinishedTasks } from "../src/task-record";
@@ -165,7 +165,7 @@ test("with 5,000 archived Tasks a page reads only its own rows, newest first, an
           { discard: true },
         ),
       );
-      keepCosts(`${dir}/costs.counts`);
+      yield* costsTaken(`${dir}/costs.counts`);
       const before = rowsReadSoFar();
       const first = yield* readFinishedTasks({ installation: "inst-pc", limit: 20 });
       expect(rowsReadSoFar() - before).toBeLessThanOrEqual(21);

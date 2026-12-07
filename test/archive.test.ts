@@ -23,7 +23,7 @@ import { StoreWrites } from "../src/store-writes";
 import type { Admission } from "../src/store";
 import { epochMs } from "../src/time";
 import { stringifyJson } from "../src/json";
-import { keepCosts, rowsReadSoFar } from "../src/costs";
+import { costsTaken, rowsReadSoFar } from "../src/costs";
 import { recordedCheck } from "./board.test-utils";
 import { memoryRecords, runEffect } from "./support/effect";
 import { madeRun } from "./support/records";
@@ -469,7 +469,7 @@ test("a board pass reads the archive rows of its own Tasks, not every archived T
           Arr.map(Arr.range(1, 500), (n) => ({ task: `old-${n}`, at: A_DAY_LATER })),
         ),
       );
-      keepCosts(`${dir}/costs.counts`);
+      yield* costsTaken(`${dir}/costs.counts`);
       const before = rowsReadSoFar();
       const views = yield* buildBoard({
         env,

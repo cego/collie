@@ -9,7 +9,6 @@ import {
   Duration,
   Effect,
   Option,
-  Order,
   Queue,
   Stream,
 } from "effect";
@@ -170,14 +169,13 @@ const coreAgent: (terminal: HcTerminal) => AgentInfo = (terminal) => ({
 const rosterOf = (snapshot: HcSnapshot) =>
   Arr.map(Arr.filter([...snapshot.terminals.values()], isAgentTerminal), coreAgent);
 
-const statesOf = (agents: ReadonlyArray<AgentInfo>) =>
-  Arr.join(
-    Arr.sort(
-      Arr.map(agents, (agent) => `${agent.paneId} ${agent.name} ${agent.status}`),
-      Order.String,
-    ),
-    "\n",
-  );
+export const sameRoster = Arr.makeEquivalence<AgentInfo>(
+  (before, after) =>
+    before.paneId === after.paneId &&
+    before.name === after.name &&
+    before.status === after.status &&
+    before.cwd === after.cwd,
+);
 
 const watching = new Map<string, Deferred.Deferred<{ current: HcSnapshot }, HerdrError>>();
 
@@ -298,7 +296,7 @@ export class Herdr {
       PlatformServices
     > = this.told().pipe(
       Stream.map(({ view }) => rosterOf(view)),
-      Stream.changesWith((before, after) => statesOf(before) === statesOf(after)),
+      Stream.changesWith(sameRoster),
     );
     return returned;
   }

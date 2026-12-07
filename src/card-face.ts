@@ -20,6 +20,7 @@ const reportFace = (report: NarrativeReport) => {
   };
   if (ready && report.address !== undefined) {
     face.title = report.title;
+    face.address = report.address;
   }
   if (!ready && report.origin !== undefined) {
     face.retries = { installation: report.origin.installation, run: report.origin.run };

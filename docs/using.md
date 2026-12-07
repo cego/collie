@@ -2331,6 +2331,26 @@ Run has no live agent to tell". Desktop never edits the plan: the
 agent does, and the Plan tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
 
+A comment box names where its words go before you send them. **Private draft** is the
+default and works as above. On a merge request's diff, **Thread** posts the words as a
+thread on those lines, as the Machine's forge login, once the merge request's threads were
+read and that login may start one. Lines the merge request's patch doesn't have can't take
+a thread, and the box says so and keeps your words. A thread that the forge refused, or
+whose answer was lost, stays under its lines saying why, with **Post again** and
+**Discard**. Post again sends it under the same key, so the forge gets it once. Each thread
+shows **Reply**, and **Resolve** or **Reopen**, only where your login may use them, and says
+each result once. Where the record has a Task, **Task post** posts the words on the Task's
+Activity with the lines they are about. It never carries your private drafts.
+
+On a Task, your private drafts go together from whichever of its Runs you send them. Plan
+drafts on a source Run you opened from Task Evidence, and drafts on a merge request's
+lines, are listed and sent with the open Run's own drafts. A plan draft from another Run is
+named "in the plan of Run" with that Run, and only the recipient's own plan is asked to be
+revised. A draft on a Run's own branch patch stays with that Run. Before you send, the list
+names the agent and the Run the message goes to. The drafts are cleared from every Run
+only once the host takes the message. If it fails, they all stay, and you can pick another
+recipient.
+
 Every link you press in Desktop opens in your default browser, as `xdg-settings get
 default-web-browser` names it, where you are already signed in. Chrome, Chromium, Brave,
 Edge and Vivaldi are started with `--app=<url>`, so the page gets a window of its own;
@@ -4438,11 +4458,19 @@ that waits for memory does not spend that agent's Output budget, as an open ques
 its does not; once the command starts, the budget runs again.
 
 A Machine is **Short of disk** while a filesystem holding the state directory or the Run's
-checkout has under a tenth of its size or under 5 GiB free: the reading and threshold of
-`collie doctor`'s `disk` check, with no setting of its own. The same three starts wait for
-it, as does a compaction Collie is about to ask a reused agent for, so a full disk cannot
-eat the record that a compaction finished. A compaction waits for disk alone: it adds no
-memory. The wait reads again every 15 seconds and the card reads
+checkout has fewer free bytes than the start that asks keeps in reserve, read as
+`collie doctor`'s `disk` check reads it, with no setting. Only free bytes count, never their
+share of the filesystem. An agent's launch, and a compaction Collie is about to ask a reused
+agent for, write little and keep 5 GiB; a Check pass, a `collie verify` command and a
+measurement run builds and suites and keep 10 GiB. So with 7 GiB free agents still launch
+while checks wait, and a full disk cannot eat the record that a compaction finished.
+`collie doctor` warns below 10 GiB, so on a filesystem both read its warning matches the
+first start that would wait. Doctor reads the state directory, the cache, Collie's worktrees
+and the temporary directory; a start reads the state directory and its own checkout. So a
+warning on the cache or temporary directory alone holds no start, and a checkout outside
+Collie's worktrees, on a filesystem doctor does not read, can hold one while doctor passes.
+A compaction waits for disk alone: it adds no memory. The wait reads again every 15 seconds
+and the card reads
 `Short of disk on vm-mk, waiting for space: / has 2.0 GiB free (2%).`; the Run's log says
 `waited 15s for disk`. Free space with `collie cleanup --apply` or by removing what fills
 the disk, and the work starts at the next read.

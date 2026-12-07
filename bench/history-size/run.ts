@@ -365,6 +365,8 @@ const sample = Effect.gen(function* () {
     first_board_ms: firstBoardMs,
     rows_read: costsWorked.rows_read - costsBefore.rows_read,
     derivations: costsWorked.derivations - costsBefore.derivations,
+    // WARNING: from the host's start, so a History card its first board derived counts too.
+    cards_derived: costsWorked.cards_derived,
     rss_kb: rssKb(pid),
     wakeups: quietTo.costs.wakeups - costsWorked.wakeups,
     board_mismatches: seededWrong.length + endedWrong.length,

@@ -128,11 +128,13 @@ The clocks the syncers keep, as built:
 
 **D15. A History-size gate.** `bench/history-size/` runs a host with 20 Live Tasks and 1,000 or
 10,000 History Runs under a pinned workload, and reports host CPU, idle CPU, build
-p99, first board, rows read, derivations, RSS and wake-ups. No host cost may grow with History,
+p99, first board, rows read, derivations, cards derived, RSS and wake-ups. No host cost may grow with History,
 and an idle host schedules no wake-up but its syncers'. `bench/history-size/gate.ts` turns this into
-a gate. It fails when host CPU, rows read, derivations or first board at 10,000 exceed 1,000's by
+a gate. It fails when host CPU, rows read, cards derived or first board at 10,000 exceed 1,000's by
 more than 10 % plus a small floor, or when either size has a board mismatch or a wake-up in the
-quiet window.
+quiet window. Derivations are reported but not judged: how often a card is derived again moves
+with how the workload's moves coalesce into builds, which a slower or busier machine changes.
+Which cards are derived does not, and a card derived for a History Task counts there.
 The required Linux CI check runs the same gate as `bun run bench/history-size/gate.ts`.
 Run it again with `--plant` to confirm that the gate detects a History-sized board read.
 
@@ -144,7 +146,7 @@ Run it again with `--plant` to confirm that the gate detects a History-sized boa
   the clocks. The bench reports from the first; the last turns its numbers into a gate.
 - The bench reads the host's costs from counters the host keeps only when
   `COLLIE_COSTS_FILE` names where to keep them (`src/costs.ts`): rows read from SQLite, card
-  derivations and timer firings in a file the bench maps and reads at its own cutoffs, and
+  derivations, the distinct cards derived and timer firings in a file the bench maps and reads at its own cutoffs, and
   board build times written on `SIGUSR2`.
 - Not carried from the unmerged `mk/relevant-board-performance`: its eligibility-index engine,
   its protocol cutover, its "Waiting from the past week" relevance and its fallback liveness

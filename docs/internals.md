@@ -217,9 +217,10 @@ any of them is recovered; any other generation is registered when a Run is first
 or read by itself (its view, or its record and the Runs the record draws), so a parent resumed
 in the swap still reads a child of any generation. A listing or scan of History (`run list`, the
 board's sweeps, the merge watch) loads no module: a Run whose generation is not registered shows
-its recorded status, and its strategies are the hints `collie_generations` kept when the
-generation was last registered. The upgrade that indexes every Run's merge requests runs after
-start-up; it reads an unregistered generation's Runs the same way, except that a generation
+its recorded status, and its strategies are the first hints `collie_generations` stored for the
+generation, since a later write fills only an empty value: from its first registration, which
+stores an empty set for a module that declares none, or from the upgrade below. The upgrade that
+indexes every Run's merge requests runs after start-up; it reads an unregistered generation's Runs the same way, except that a generation
 registered before hints were kept learns them once from its module's file, without registering
 it. Only when that file no longer loads does it fall back to the one Input whose whole value
 names a merge request, and to none when several do. A History Run is read by id when something touches it,
@@ -381,8 +382,13 @@ ends it with nothing started.
 The chats' agents start elsewhere, and never wait.
 
 The same wait holds for disk: `waitForMemory` also reads `src/disk.ts`, the `df -Pk` reading
-and threshold `collie doctor`'s `disk` check uses (under a tenth or under 5 GiB free), for
-the state directory and the `checkout` its caller names. Memory short is said first; disk
+`collie doctor`'s `disk` check uses, for the state directory and the `checkout` its caller
+names, and holds while free bytes are under the `reserve` its caller must state: `minimum`
+(5 GiB) for a launch and a compaction, `disk-intensive` (10 GiB) for a Check pass,
+`collie verify` and a measurement. A filesystem's share of its size is never read. Doctor
+warns at the disk-intensive reserve, so it agrees with the wait on the filesystems both read;
+its other mounts (cache, worktrees, temporary directory) hold no start. Memory short is said
+first; disk
 short writes the same `memory-wait` control with a `Short of disk` sentence, so every door
 reads it the one way. A compaction waits too, through the `room` its `CompactionDeps` is
 given by a reused agent's boundary in `src/agents.ts`, before the attempt is recorded and
@@ -2081,7 +2087,8 @@ its time.
   real `git`, `ps` and `sleep`, the `sh` shims and stubs, and the fake `ssh` and the
   master it keeps. Core uses a persistent socket rather than an executable per request.
   A board build reuses the agent listing until a core event invalidates it, and a core
-  event that leaves every agent's status as it was builds nothing. A Run's record uses the board's listing; `run show` requests a fresh
+  event that leaves the roster as it was builds nothing: a change of an agent's pane id, name,
+  status or cwd rebuilds, and so does a change in the roster's order. A Run's record uses the board's listing; `run show` requests a fresh
   listing, which also becomes the board's. Historical measurements below predate the
   core-only migration.
   The board's one timer fires at the earliest `due` among its kept cards, the next time
@@ -2154,7 +2161,8 @@ its time.
   - the board's one timer, for the earliest card `due`.
 - **A card is its face** (`src/card-face.ts`). The `faces` stream sends each card as
   its face shows it: `latestReport` holds only what the card draws of its latest report
-  (summary, blocker, next action, readiness, a title where it opens, where a retry reads),
+  (summary, blocker, next action, readiness, the title and address of a ready report,
+  where a retry reads),
   in place of `narratives`, and a running Check comes without its log path or last lines.
   The rest is read when a client opens it: `cardDetail` answers a Task's reports and its
   Check's log and tail with a revision of them, and `Unchanged` when asked with the
@@ -2163,8 +2171,9 @@ its time.
   it, so asking first does not hold a client's first board until the engine serves. All three are additive
   under ADR-0038 D5 and leave `PROTOCOL` as it is: `identity` says `faces: true`, and
   Desktop then follows `faces` and reads `cardDetail` as it opens a card's record (its
-  Facts list the reports and Check tail), as Open report resolves the report its face
-  showed to an address, and each time an open Check dialog's check moves.
+  Facts list the reports and Check tail), and each time an open Check dialog's check moves.
+  Open report opens the address the face carries; only a face from a host before that
+  address resolves its report through `cardDetail`.
   `board` still sends a previous-version client every card whole; a publication
   prepares its cards (the whole form reads each Check's tail) only while a reader
   follows it, so a host with no such client reads no tail.
@@ -2231,7 +2240,11 @@ its time.
   which the store keeps by Run and by card and updates by the cards a write touched, and what it
   finds moved belongs to that build rather than the next. A Run that joins or leaves the Live
   Runs, as an archive or a revive makes it, names itself. The door is told what every build
-  since its last listing moved, with the order the newest of them committed, not that of the board it got nor of a build still running, since the board stream may skip one. Its Runs starting or ending a check names every Run with a running check, whose cards
+  since its last listing moved, since the board stream may skip one, with the Runs and the order
+  committed together in the step that observed them, so a listing running meanwhile cannot leave
+  it facts from one and order from another.
+
+  A Run starting or ending a check names every Run with a running check, whose cards
   count the others; a module revision moves only the cards whose Runs work under that project, and a
   user or shipped one moves every card. Clearing one engine address moves only that Run. A
   build derives a card that does not stand, counted as a derivation whether or not its key
@@ -2254,6 +2267,7 @@ its time.
   last read them, rather than waiting on a read in flight. What lag is left is
   JavaScriptCore's Eden collections, 11 to 27 ms each about once a second at a ~100 MB heap;
   the ADR says why no worker thread was built.
+
 - **A test waits for a state.** It waits with `until` (`test/support/host.ts`) for what it
   needs: a run `suspended`, a file written, a pane gone. Real IO takes the time it takes,
   and a fixed sleep is too long on an idle machine and too short on a busy one. For timers
@@ -2350,6 +2364,7 @@ every 10 s, a question asked at 15 s and answered once the asked Run is waiting 
 `host_cpu_ms` and `idle_cpu_ms` (the host's utime and stime over the workload and the quiet),
 `build_p99_ms` (whole-board builds that ended during the workload and the quiet, and those still
 running at its end at the time they had taken), `first_board_ms` (spawn to first Snapshot), `rows_read`, `derivations`,
+`cards_derived` (the distinct Tasks the host derived a card for since it started),
 `rss_kb`, `wakeups` (timer firings with a delay during the quiet, except the syncers' own:
 each clock under `src/syncers/`, and peers) and `board_mismatches`, the cards the
 bench seeded and played that the host's board disagrees with once it has filled and in a
@@ -2380,9 +2395,12 @@ times 1,000's and its memory nearly twice.
 #### The History-size gate
 
 `bun bench/history-size/gate.ts` runs `prepare.ts`, then one sample at 1,000 and one at 10,000.
-It exits 1 when a cost grows with History: `host_cpu_ms`, `rows_read`, `derivations` or
+It exits 1 when a cost grows with History: `host_cpu_ms`, `rows_read`, `cards_derived` or
 `first_board_ms` at 10,000 above 1,000's by more than 10 % plus a floor (1,500 ms, 200 rows, 20
-derivations and 150 ms). The floor keeps a small number's noise from counting as growth. It also
+cards and 150 ms). The floor keeps a small number's noise from counting as growth. `derivations`
+is reported but not judged: the same cards are derived again more or less often as the workload's
+moves coalesce into builds, so one CI run read 119 and 154 at the two sizes, and 126 and 116 in
+its `--plant` samples, whose planted read derives nothing. It also
 exits 1 when either sample has a board mismatch or a wake-up in the quiet. A sample that cannot be
 taken exits 2. Its last line is `{ small, large, failures }`.
 
@@ -3059,8 +3077,9 @@ the native operator observations that remain pending.
 
 `artefactSearch` reads cached catalogue metadata newest detected first, a page at a time.
 Triggers on `collie_artefacts` keep `collie_artefact_words`, an SQLite FTS5 table, in step
-with every write. Each artefact's row there holds its words and facet tokens for its Run, kind,
-role and whether it is unseen, and its rowid is a slot in `collie_artefact_slots`: the
+with every write. Each artefact's row there holds its title, description, URL, source and
+export source in a column each, so a phrase never spans two fields, and facet tokens for its
+Run, kind, role and whether it is unseen, and its rowid is a slot in `collie_artefact_slots`: the
 detection time in milliseconds times 2^20, plus a counter for artefacts detected in the same
 millisecond, which come newest written first. Every search that asks for that order with
 `written`, as `searchFlock` does, is one FTS5 match walked down that rowid and stopped at the
@@ -3070,7 +3089,8 @@ like a Live one's. A query is one phrase whose last word may be a prefix. The cu
 artefact is found by its slot; if it was detected again or removed since, the next page
 starts again at the top of its old millisecond, so it may repeat that millisecond's matches
 but skips none. A caller from before the index sends no `written`, and gets its old order and
-cursor: ties in a millisecond by Run and id. Its walk stops at the page's last millisecond,
+cursor: ties in a millisecond by Run and id. Its walk starts below the end of the cursor's
+millisecond and stops at the page's last millisecond,
 and only that millisecond's ties are sorted before any catalogue row is read. A host's coverage is zero unless the search names a Run, when it is one if the
 host holds that Run, found by its key in `collie_runs` without reading its record; clients from
 before this index route reads and changes by that coverage. Each Machine searches its own index,
