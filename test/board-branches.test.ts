@@ -183,7 +183,6 @@ test("a push by a Run's agent is read on Git sync's next event, and no timer bef
 
       const pushed = yield* committed(dir, "two");
       yield* TestClock.adjust("4 minutes");
-      yield* TestClock.withLive(Effect.sleep("100 millis"));
       yield* branches.want({ cwd: dir, dir: `${dir}/run`, branch: "main", state: "running" });
       yield* branches.all.pipe(
         Effect.filterOrFail((rows) => rows.has(branchKey(dir, "main"))),
