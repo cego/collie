@@ -59,9 +59,11 @@ pipeline runs (`tag`). Either list may be empty.
 
 Name in `applications` every application this repository deploys, by the name its deploy jobs
 give it: `spilnu` for `stage:spilnu` and `prod:spilnu`. A repository that deploys several,
-such as a monorepo, names each one it deploys. Collie claims each one's Helle project before
-anything is batched or staged, and asks the human where one cannot be resolved. An application
-that names neither an application nor a stage job here is not renovated at all.
+such as a monorepo, names each one it deploys.
+Before anything is batched or staged, Collie claims in Helle the repository's own project
+alone where Helle has one by its name; otherwise the project of each application named here
+and of each stage job's name (`stage:spilnu`) in the repository's group. A repository's
+`.collie/helle.json` names them instead. Where a claim cannot be resolved it asks the human. An application that names neither an application nor a stage job here is not renovated at all.
 
 List every open merge request authored by Renovate Bot on this project with `glab`, and
 assess the whole batch **before merging any of them**. For each one: what it bumps, from
@@ -120,10 +122,12 @@ why and what you recommend.
 
 ## stage
 
-This Run now holds every Helle project its applications and stage jobs need — Collie
-claimed them and waited for the turn before this step started — or Helle needed none, or the
-human said to go on without one. Either way the shared things are yours until the Run ends:
-stage, the default branch, the tag.
+This Run now holds every Helle project it needs — Collie claimed them and waited for the
+turn before this step started — and stage, the default branch and the tag are yours until the
+Run ends. Where Helle needed none, or the human said to go on without a claim, the Run holds
+nothing: that is leave to go on, not stage to yourself, since another Helle holder may still
+have its turn. Then, before each deploy or rollback, check that stage's latest deployment is
+this batch or the stable release, and say in your Output whose it is if it is neither.
 
 Prove the batch branch deploys to stage without issue:
 
