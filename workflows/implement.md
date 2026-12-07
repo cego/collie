@@ -38,6 +38,8 @@ list each in the description by its title.
 Where the list above is not empty, put each item in the description under
 **Open questions**. Use plain wording without ticket file names or internal process terms.
 
+{{carried}}
+
 - Forge: {{mr.forge}}
 - Assignee: `{{mr.assignee}}`
 - Template: `{{mr.template}}`
@@ -280,6 +282,8 @@ yet:
 
 {{failures}}
 
+{{carried}}
+
 Fix each one, whatever its cause, including a failure that was there before this branch:
 none of them is someone else's to fix. Run what you touched through
 `collie verify -- <command>`, commit, and push with
@@ -296,6 +300,16 @@ new request id. A round that changes nothing a failure points at stops the Run f
 
 Then write your Output as before: `mr_url`, `pushed`, and `clean` once the merge request
 is open at the head you pushed.
+
+## deliver.carried
+
+Reviews of this work raised these blocking findings about the merge request's description,
+which no commit changes, and carried them to you: no other step may update a merge request.
+Answer each in the description. Publish it with the publish command you were given; where
+this branch's merge request is already open, add `--replace-description` and write the file
+starting from the description it has now, so the whole description is replaced and no note
+is posted. Then read the description back from the forge, and report under `findings`, each
+with `forge: true`, every one it still does not answer.
 
 ## plan.review
 

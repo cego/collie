@@ -112,6 +112,7 @@ const prompts = {
     built: text,
     evidence: text,
     unsettled: text,
+    carried: text,
     mr: Schema.Struct({
       forge: text,
       noun: text,
@@ -127,6 +128,7 @@ const prompts = {
     ...Given,
     round: text,
     failures: text,
+    carried: text,
     publish: text,
   }),
 };
@@ -362,6 +364,23 @@ const noteOf = (built: Built) =>
     "\n",
   );
 
+const carriedTo = (
+  runId: string,
+  carried: Array<Finding>,
+  about: string,
+  found: ReadonlyArray<Finding>,
+) =>
+  Effect.gen(function* () {
+    const host = yield* Host;
+    for (const one of found) {
+      if (!Arr.some(carried, (had) => findingKey(had) === findingKey(one))) {
+        carried.push(one);
+      }
+      yield* host.record(runId, `${about}: carried to delivery: ${one.title}`);
+    }
+  });
+const describing = (one: Finding) => one.forge === true;
+
 const suspended = (runId: string, why: string, cause: "forge-unavailable" | "ci-job-absent") =>
   Effect.gen(function* () {
     const host = yield* Host;
@@ -542,6 +561,7 @@ const provenBy = <R, RS, ES>(ask: {
   readonly judged: Readonly<Record<string, boolean>>;
   readonly base: string;
   readonly overruled: Array<Finding>;
+  readonly carried: Array<Finding>;
   readonly settle: (s: Settling) => Effect.Effect<Settled | null, ES, RS>;
   readonly parks: (
     name: string,
@@ -654,10 +674,13 @@ const provenBy = <R, RS, ES>(ask: {
           ),
         });
         const ruled = new Set(Arr.map(ask.overruled, findingKey));
-        const blocking = Arr.filter(
+        const found = Arr.filter(
           [...report.findings, ...report.disputed],
           (one) => isBlocking(one) && !ruled.has(findingKey(one)),
         );
+        const blocking = Arr.filter(found, (one) => !describing(one));
+        const described = Arr.filter(found, describing);
+        yield* carriedTo(runId, ask.carried, "the whole change", described);
         return {
           report,
           handed: Arr.map(
@@ -818,6 +841,7 @@ const deliverSlices = <R, RS, ES>(ask: {
   readonly judged: Readonly<Record<string, boolean>>;
   readonly base: string;
   readonly overruled: Array<Finding>;
+  readonly carried: Array<Finding>;
   readonly settle: (s: Settling) => Effect.Effect<Settled | null, ES, RS>;
   readonly parks: (
     name: string,
@@ -833,7 +857,19 @@ const deliverSlices = <R, RS, ES>(ask: {
     const nothing = yield* Activity.make({
       name: "nothing-to-land",
       success: Schema.NullOr(Schema.String),
-      execute: host.nothingToLand(runId, cwd),
+      execute: host.nothingToLand(runId, cwd).pipe(
+        Effect.tap((why) =>
+          why === null || ask.carried.length === 0
+            ? Effect.void
+            : host.record(
+                runId,
+                `nothing to land, so dropped ${ask.carried.length} carried description finding(s): ${Arr.join(
+                  Arr.map(ask.carried, (one) => one.title),
+                  "; ",
+                )}`,
+              ),
+        ),
+      ),
     });
     if (nothing !== null) {
       return { landed: false, why: nothing } as const;
@@ -858,6 +894,10 @@ const deliverSlices = <R, RS, ES>(ask: {
         const linear = yield* connection("linear", "connection.mr-linear");
         const checks = yield* host.approved(runId);
         const input = { ...told, verify: renderApproved(checks) };
+        const carried =
+          ask.carried.length === 0
+            ? ""
+            : `${sectionOf("deliver.carried", told)}\n\n${formatFindings(ask.carried)}`;
         const place = ask.place;
         const afterMerge = Activity.make({
           name: "mr.after-merge",
@@ -926,6 +966,7 @@ const deliverSlices = <R, RS, ES>(ask: {
               Arr.map([...ask.assumed, ...(yield* afterMerge)], (one) => `- ${one}`),
               "\n",
             ),
+            carried,
             mr: {
               forge: ready.forge ?? "GitLab",
               noun: ready.noun ?? "merge request",
@@ -972,6 +1013,7 @@ const deliverSlices = <R, RS, ES>(ask: {
                 Arr.map(now.failures, (one) => `- ${one.said}`),
                 "\n",
               ),
+              carried,
               publish,
             },
           });
@@ -1295,7 +1337,9 @@ export const slicePath = (ask: {
           [...report.findings, ...report.disputed],
           (one) => !ruled.has(findingKey(one)),
         );
-        const blocking = Arr.filter(found, isBlocking);
+        const blocking = Arr.filter(found, (one) => isBlocking(one) && !describing(one));
+        const described = Arr.filter(found, (one) => isBlocking(one) && describing(one));
+        yield* carriedTo(runId, carried, r.ticket.file, described);
         const minor = Arr.filter(
           found,
           (one) => !isBlocking(one) && one.status !== "fixed" && one.status !== "obsolete",
@@ -1405,6 +1449,7 @@ export const slicePath = (ask: {
     let firstBase = "";
     // WARNING: a ruling holds for the whole Run, so a later Slice's or the gate's review cannot raise it again.
     const overruled: Array<Finding> = [];
+    const carried: Array<Finding> = [];
     const buildSlice = (ticket: Slice) =>
       Effect.gen(function* () {
         const stem = pipe(ticket.file, Str.replace(/\.md$/, ""));
@@ -1596,6 +1641,7 @@ export const slicePath = (ask: {
       ),
       base: firstBase,
       overruled,
+      carried,
       settle,
       parks,
     });

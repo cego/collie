@@ -2254,6 +2254,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     title: string;
     detail?: string;
     internal?: boolean;
+    forge?: boolean;
     /** A reviewer's answer to the implementer's reason for disputing this finding. */
     rebuttal?: string;
     /** Why a synthesis dropped this finding; only a dropped entry carries one. */

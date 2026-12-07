@@ -7095,7 +7095,9 @@ scenario(
         expect(ending).toBe(SLICES_MR);
         expect(yield* wasAsked(runId, "01-first.round-2")).toBe(false);
         expect(yield* asked(runId, "mr")).toContain(DESCRIPTION_GAP);
-        expect(yield* runLog(runId)).toContain(`01-first.md: carried to delivery: ${DESCRIPTION_GAP}`);
+        expect(yield* runLog(runId)).toContain(
+          `01-first.md: carried to delivery: ${DESCRIPTION_GAP}`,
+        );
       }),
     ),
 );
