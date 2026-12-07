@@ -4476,6 +4476,7 @@ export const hostLayer: (options: {
       const check = (asked: Parameters<Sdk.HostApi["verify"]>[0], recorded: CheckPass) =>
         under(
           Effect.gen(function* () {
+            const slot = yield* Effect.scope;
             const approved = yield* approvedOf(dir, asked.runId);
             const spec = Option.getOrUndefined(
               Arr.findFirst(approved, (entry) => entry.name === asked.name),
@@ -4516,6 +4517,7 @@ export const hostLayer: (options: {
                 checkout: asked.cwd,
                 stopped: set(STOP, asked.runId),
                 untilStopped: untilSet(asked.runId, STOP).pipe(Effect.asVoid),
+                checkSlot: slot,
               });
               if (memory === "stopped") {
                 return yield* new WorkflowError({
@@ -4603,7 +4605,7 @@ export const hostLayer: (options: {
             return yield* new WorkflowError({
               reason: `${spec.name} did not finish: the Run was stopped while it ran`,
             });
-          }),
+          }).pipe(Effect.scoped),
         );
       const placing = options.placing
         ? Effect.succeed(options.placing)

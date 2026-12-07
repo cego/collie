@@ -86,14 +86,26 @@ its total (10 by default; 0 never), or, on Linux, whose memory pressure (`full a
 pass** and no `collie verify` command. Each waits, says so on its card and in its Run's
 log, and starts once the Machine is no longer short. Nothing running is stopped, and a
 Run's start, a steer, a stop, the chats and **Cleanup** never wait. It binds a human's
-start as it does an agent's, and no count of Runs, agents or checks is capped
-(ADR-draft-new-work-waits-while-its-machine-is-short-of-memory).
+start as it does an agent's, and no count of Runs or agents is capped; Checks are held to
+the **Check cap** (ADR-draft-new-work-waits-while-its-machine-is-short-of-memory).
 
 **Short of disk** — A Machine where a filesystem holding the state directory or a Run's
 checkout has under a tenth of its size or under 5 GiB free, as `collie doctor` reads it.
 The starts **Short of memory** holds wait for it the same way, and so does a compaction
 Collie is about to ask a reused agent for
 (ADR-draft-new-work-waits-while-its-machine-is-short-of-memory).
+
+**Effective cores** — The cores a Machine's host may use: those its CPU affinity allows,
+lowered to the lowest cgroup v2 `cpu.max` quota above it. May be fractional
+(ADR-draft-agents-and-checks-share-the-machines-cores-below-their-host).
+
+**Check cap** — How many Checks a host runs at once, its Machine's `check_concurrency`;
+`auto` is one per 3 **Effective cores**, rounded up. A Check over it waits for a slot.
+_Avoid_: CPU admission.
+
+**Thread budget** — The thread count each Run agent and Check is started with, in
+`GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS`:
+max(2, floor(**Effective cores** / **Check cap**)).
 
 **Installation** — What a Machine runs Collie from, which `identity` calls `root`. A
 **release** is placed in the Collie directory's `release/` by the runner that carries it,
@@ -566,7 +578,7 @@ incomplete; three per Run, one at a time per Machine; never for a Run with a
 implement Run is (ADR-draft-a-run-recovers-where-it-parks).
 
 **Wait** — What holds a Run up at a moment: a **Decision** on it, **Stalled**, a **Hold**,
-**Short of memory**, **Short of disk**, or something it awaits that ends by itself. A Check Collie runs for it
+**Short of memory**, **Short of disk**, a slot under the **Check cap**, or something it awaits that ends by itself. A Check Collie runs for it
 is shown the same way. A Run can have several at once, and each front door says the one it
 ranks first.
 

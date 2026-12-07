@@ -1,5 +1,6 @@
+import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, Exit, FileSystem, Fiber, Schema } from "effect";
+import { Effect, Exit, FileSystem, Fiber, Schema, Scope } from "effect";
 import { TestClock } from "effect/testing";
 import { hostname } from "node:os";
 import { runEffect } from "./support/effect";
@@ -12,7 +13,7 @@ import {
   waitForMemory,
   waitLine,
 } from "../src/memory-wait";
-import { RunRecords } from "../src/run-records";
+import { RUNNING_CHECK, RunRecords } from "../src/run-records";
 
 let rig: Rig;
 
@@ -232,6 +233,83 @@ test("a Machine short of disk holds the start, saying so on the card, until spac
         expect(yield* Fiber.join(fiber)).toBe("waited");
         expect(yield* memoryWaitOf("r1")).toBeNull();
         expect(yield* log).toContain("build's agent: waited 15s for disk");
+      }),
+    ),
+  ));
+
+const runningCheck = (id: string) =>
+  RunRecords.use((records) => records.setControl(RUNNING_CHECK, "", "{}", id, "r0"));
+const endedCheck = (id: string) =>
+  RunRecords.use((records) => records.setControl(RUNNING_CHECK, "", null, id, "r0"));
+
+const forSlot = (slot: Scope.Scope, asker: string | null = null) =>
+  waitForMemory({
+    env: rig.pluginEnv(),
+    stateDir: rig.stateDir,
+    runId: "r1",
+    what: "verify",
+    asker,
+    checkSlot: slot,
+    untilStopped: Effect.never,
+  });
+
+test("a Check over check_concurrency waits for a slot, saying how many run, until one ends", () =>
+  runEffect(
+    onTestClock(
+      Effect.gen(function* () {
+        yield* writeConfigValue(rig.userDir, "check_concurrency", 2);
+        yield* runningCheck("one");
+        yield* runningCheck("two");
+        const slot = yield* Scope.make();
+        const fiber = yield* Effect.forkChild(forSlot(slot, "r1-build"));
+        yield* settle;
+        const wait = yield* memoryWaitOf("r1");
+        expect(wait === null ? null : waitLine(wait)).toBe(
+          `Waiting for a Check slot on ${hostname()}: 2 running.`,
+        );
+        expect(yield* holdsBudgetOf("r1", "r1-build")).toBe(true);
+        expect(
+          yield* waitForMemory({
+            env: rig.pluginEnv(),
+            stateDir: rig.stateDir,
+            runId: "r2",
+            what: "an agent",
+            untilStopped: Effect.never,
+          }),
+        ).toBe("free");
+
+        yield* endedCheck("one");
+        yield* TestClock.adjust("15 seconds");
+        yield* settle;
+        expect(yield* Fiber.join(fiber)).toBe("waited");
+        expect(yield* memoryWaitOf("r1")).toBeNull();
+        expect(yield* log).toContain("verify: waited 15s for a Check slot");
+        yield* Scope.close(slot, Exit.void);
+      }),
+    ),
+  ));
+
+test("Checks that start together take the free slots and no more, and a closed slot lets the next in", () =>
+  runEffect(
+    onTestClock(
+      Effect.gen(function* () {
+        yield* writeConfigValue(rig.userDir, "check_concurrency", 2);
+        const slots = [yield* Scope.make(), yield* Scope.make(), yield* Scope.make()];
+        const fibers = yield* Effect.forEach(slots, (slot) => Effect.forkChild(forSlot(slot)));
+        yield* settle;
+        const ended = Arr.filter(fibers, (fiber) => fiber.pollUnsafe() !== undefined);
+        expect(ended).toHaveLength(2);
+        expect((yield* memoryWaitOf("r1"))?.sentence).toBe(
+          `waiting for a Check slot on ${hostname()}: 2 running`,
+        );
+
+        yield* Scope.close(slots[0]!, Exit.void);
+        yield* settle;
+        expect(Arr.every(fibers, (fiber) => fiber.pollUnsafe() !== undefined)).toBe(true);
+        expect(yield* memoryWaitOf("r1")).toBeNull();
+        for (const slot of slots) {
+          yield* Scope.close(slot, Exit.void);
+        }
       }),
     ),
   ));

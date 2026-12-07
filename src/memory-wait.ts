@@ -1,14 +1,27 @@
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
-import { Clock, Config, Duration, Effect, FileSystem, Option, Random, Schema } from "effect";
+import {
+  Clock,
+  Config,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  FileSystem,
+  Option,
+  Random,
+  Schema,
+  Scope,
+} from "effect";
+import { machineShare } from "./cores";
 import type { PluginEnv } from "./env";
 import { diskSaid, lowOn, readDisk } from "./disk";
 import { launchDir } from "./launches";
 import { machineMemory, PRESSURE_SHORT } from "./memory";
 import type { Memory } from "./memory";
 import { machineName } from "./peers";
-import { RunRecords } from "./run-records";
+import { RUNNING_CHECK, RunRecords } from "./run-records";
 import { took } from "./time";
 import { machineAgainAfter } from "./syncers/machine";
 
@@ -17,6 +30,7 @@ const every = Config.Duration("COLLIE_MEMORY_EVERY").pipe(
   Effect.orElseSucceed(() => Duration.seconds(15)),
 );
 export const MEMORY_WAIT = "memory-wait";
+const CHECK_SLOT = "a Check slot";
 
 const GB = 1024 ** 3;
 
@@ -29,6 +43,7 @@ const MemoryWaitJson = Schema.fromJsonString(
     read: Schema.Finite,
     every: Schema.Finite,
     asker: Schema.NullOr(Schema.String),
+    slot: Schema.optionalKey(Schema.Boolean),
   }),
 );
 export type MemoryWait = typeof MemoryWaitJson.Type;
@@ -59,6 +74,36 @@ export const memoryWaitOf = (runId: string) =>
 export const holdsBudgetOf = (runId: string, agent: string) =>
   Effect.map(waitsOf(runId), (waits) => Arr.some(waits, (one) => one.asker === agent));
 
+// WARNING: counted in this process as well as in the registry, so Checks admitted together cannot pass the cap before either is recorded.
+const slots = new Map<string, { held: number; freed: Deferred.Deferred<void> }>();
+const slotsOf = (stateDir: string) => {
+  const found = slots.get(stateDir) ?? { held: 0, freed: Deferred.makeUnsafe<void>() };
+  slots.set(stateDir, found);
+  return found;
+};
+
+const takeSlot = (env: PluginEnv, stateDir: string, scope: Scope.Scope) =>
+  Effect.gen(function* () {
+    const { cap } = yield* machineShare(env);
+    const recorded = (yield* RunRecords.use((records) => records.everyControl(RUNNING_CHECK)))
+      .length;
+    const held = slotsOf(stateDir);
+    const running = Math.max(held.held, recorded);
+    if (running >= cap) {
+      return running;
+    }
+    held.held += 1;
+    yield* Scope.addFinalizer(
+      scope,
+      Effect.sync(() => {
+        held.held -= 1;
+        Deferred.doneUnsafe(held.freed, Exit.void);
+        held.freed = Deferred.makeUnsafe<void>();
+      }),
+    );
+    return null;
+  });
+
 export const waitForMemory = (opts: {
   readonly env: PluginEnv;
   readonly stateDir: string;
@@ -67,6 +112,7 @@ export const waitForMemory = (opts: {
   readonly checkout?: string;
   readonly memory?: boolean;
   readonly asker?: string | null;
+  readonly checkSlot?: Scope.Scope;
   readonly stopped?: Effect.Effect<boolean, never, FileSystem.FileSystem>;
   readonly untilStopped: Effect.Effect<void, never, FileSystem.FileSystem>;
   readonly say?: (sentence: string) => Effect.Effect<void>;
@@ -88,12 +134,22 @@ export const waitForMemory = (opts: {
         ),
         lowOn,
       );
-      return Option.isSome(low)
-        ? ({
-            on: "disk",
-            sentence: `short of disk on ${machineName()}, waiting for space: ${diskSaid(low.value)}`,
-          } as const)
-        : null;
+      if (Option.isSome(low)) {
+        return {
+          on: "disk",
+          sentence: `short of disk on ${machineName()}, waiting for space: ${diskSaid(low.value)}`,
+        } as const;
+      }
+      const running =
+        opts.checkSlot === undefined
+          ? null
+          : yield* takeSlot(opts.env, opts.stateDir, opts.checkSlot);
+      return running === null
+        ? null
+        : ({
+            on: CHECK_SLOT,
+            sentence: `waiting for a Check slot on ${machineName()}: ${running} running`,
+          } as const);
     });
     const first = yield* read;
     if (first === null) {
@@ -114,14 +170,15 @@ export const waitForMemory = (opts: {
           Effect.ignore({ log: "Warn" }),
         );
     const period = yield* every;
-    const mark = (sentence: string) =>
+    const mark = (waited: { readonly on: string; readonly sentence: string }) =>
       Effect.gen(function* () {
         yield* records.setControl(
           MEMORY_WAIT,
           opts.runId,
           yield* Schema.encodeEffect(MemoryWaitJson)({
             what: opts.what,
-            sentence,
+            sentence: waited.sentence,
+            ...(waited.on === CHECK_SLOT && { slot: true }),
             since,
             read: yield* Clock.currentTimeMillis,
             every: Duration.toMillis(period),
@@ -132,18 +189,21 @@ export const waitForMemory = (opts: {
       }).pipe(Effect.ignore({ log: "Warn" }));
     const freed = Effect.gen(function* () {
       for (;;) {
-        yield* machineAgainAfter(period);
+        const freedSlot = slotsOf(opts.stateDir).freed;
+        yield* opts.checkSlot === undefined
+          ? machineAgainAfter(period)
+          : Effect.raceFirst(machineAgainAfter(period), Deferred.await(freedSlot));
         const now = yield* read;
         if (now === null) {
           return;
         }
         short = now;
-        yield* mark(now.sentence);
+        yield* mark(now);
       }
     });
     return yield* Effect.gen(function* () {
       const sentence = first.sentence;
-      yield* mark(sentence);
+      yield* mark(first);
       yield* log(`${opts.what}: ${sentence}`);
       if (opts.say !== undefined) {
         yield* opts.say(sentence);

@@ -3605,7 +3605,12 @@ test("a merge request whose target branch is another's source branch waits on it
     }),
   ));
 
-const waitingForMemory = (runId: string) =>
+const waitingForMemory = (
+  runId: string,
+  waited: { readonly sentence: string; readonly slot?: boolean } = {
+    sentence: "waiting for memory on vm-mk: 2.1 of 62.0 GB available",
+  },
+) =>
   Effect.gen(function* () {
     const now = yield* Clock.currentTimeMillis;
     yield* (yield* RunRecords).setControl(
@@ -3613,7 +3618,7 @@ const waitingForMemory = (runId: string) =>
       runId,
       yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
         what: 'collie verify "unit"',
-        sentence: "waiting for memory on vm-mk: 2.1 of 62.0 GB available",
+        ...waited,
         since: now,
         read: now,
         every: 15_000,
@@ -5871,6 +5876,24 @@ test("a wait for memory names the Machine short of it", () =>
         state: "waiting",
         wait: "memory",
         said: `${machineName()} is short of memory`,
+      });
+    }),
+  ));
+
+test("a wait for a Check slot says so, not that the Machine is short of memory", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const nodes = yield* waitingIn((run) =>
+        waitingForMemory(run.id, {
+          sentence: "waiting for a Check slot on vm-mk: 8 running",
+          slot: true,
+        }).pipe(Effect.as({})),
+      );
+      expect(nodes[0]).toEqual({
+        id: "build",
+        state: "waiting",
+        wait: "memory",
+        said: `Waiting for a Check slot on ${machineName()}`,
       });
     }),
   ));

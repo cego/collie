@@ -235,6 +235,7 @@ import { ClaudeSubagents, readSubagents, subagentSettings, subagentVersion } fro
 import { Collecting, collectingLayer } from "./collecting";
 import type { CollectingApi } from "./collecting";
 import { holdsBudgetOf, waitForMemory } from "./memory-wait";
+import { machineShare, threadEnv } from "./cores";
 import {
   appendLine,
   causalKey,
@@ -2781,6 +2782,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       });
     }
     const profileEnv = yield* envValues(profile.env ?? {}, host.env.home);
+    const threads = threadEnv((yield* machineShare(host.env)).budget);
     const launchEnv: Record<string, string> = {};
     if (adapter.id === "claude") {
       launchEnv.HOME = host.env.home;
@@ -2973,6 +2975,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
               ...serverEnv,
               ...adapter.env,
               ...mcp.env,
+              ...threads,
               ...launchEnv,
               ...owner,
             },

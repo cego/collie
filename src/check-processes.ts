@@ -586,8 +586,10 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
   readonly sweep: boolean;
   readonly supervisor?: ReadonlyArray<string>;
   readonly handedOver?: HandedOver;
+  readonly threads?: Effect.Effect<Readonly<Record<string, string>>>;
 }) {
   const { dir, installation, kill = processKill, supervisor } = options;
+  const threads = options.threads ?? Effect.succeed({});
   const fs = yield* FileSystem.FileSystem;
   const records = yield* RunRecords;
   // WARNING: only these services, so a check's spawn and finalizer stay in its caller's Scope.
@@ -907,10 +909,11 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
                   command: { ...command, argv: [...command.argv], spec: command.spec },
                 }),
           ),
-          Effect.andThen(
+          Effect.andThen(threads),
+          Effect.flatMap((budget) =>
             supervisor === undefined
-              ? spawnCheck(command, markers)
-              : spawnSupervised(supervisor, dir, id, command, markers),
+              ? spawnCheck(command, { ...budget, ...markers })
+              : spawnSupervised(supervisor, dir, id, command, { ...budget, ...markers }),
           ),
           Effect.provideContext(services),
         ),

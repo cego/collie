@@ -157,6 +157,7 @@ import { startCheckout } from "./agent-start";
 import { configuredAgents } from "./agents";
 import { Collecting } from "./collecting";
 import { memoryWaitOf, waitForMemory, waitLine } from "./memory-wait";
+import { machineShare, threadEnv } from "./cores";
 import { runLog } from "./agent-end";
 import { hostLogger, rotateInPlace } from "./host-log";
 import { handoffsDir, handoffsIn } from "./handoffs";
@@ -4262,6 +4263,7 @@ export const frontDoorHandlers = (
                       stopped,
                       untilStopped,
                       say: (sentence) => echo("stderr")(`${sentence}\n`),
+                      checkSlot: yield* Effect.scope,
                     });
                     if (memory === "stopped") {
                       yield* Queue.fail(
@@ -5296,6 +5298,18 @@ export const hostFoundation = (
     Layer.provideMerge(Layer.succeed(CheckProcesses, checks)),
   );
 
+const checkThreads = Effect.gen(function* () {
+  const env = yield* currentEnv.pipe(Effect.option);
+  const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
+  const threads: Effect.Effect<Readonly<Record<string, string>>> = Option.isNone(env)
+    ? Effect.succeed({})
+    : machineShare(env.value).pipe(
+        Effect.map((share) => threadEnv(share.budget)),
+        Effect.provideContext(services),
+      );
+  return { threads };
+});
+
 // WARNING: Losing the lock is not a failure: a host is already here, which is what the caller wanted.
 export const serve: (
   named: string,
@@ -5353,6 +5367,7 @@ export const serve: (
             onRun: onLeftoversRun(dir),
             sweep: false,
             supervisor: yield* hostCommand,
+            threads: (yield* checkThreads).threads,
             // WARNING: Only a host of the build it was handed to takes the checks over.
             ...(Option.isSome(handedOver) &&
               handedOver.value.build === BUILD && { handedOver: handedOver.value }),

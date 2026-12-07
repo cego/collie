@@ -374,6 +374,16 @@ the wait, which reads it again as memory frees: a stop during the wait, or as it
 ends it with nothing started.
 The chats' agents start elsewhere, and never wait.
 
+A Check pass and `collie verify` also pass `checkSlot`, the scope that holds a slot under
+the Check cap (`src/cores.ts`) until the Check ends. Once memory and disk are free, the wait
+counts the larger of the slots this host holds and the running-Checks registry's rows, and
+takes a slot in the same step, so Checks admitted together never pass the cap. A slot's
+release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
+control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
+the cap and the Thread budget; `launch` in `src/agents.ts` and `hostCheckProcesses`' `threads`
+put the budget in the environment of every Run agent and Check. `COLLIE_CGROUP` names the
+cgroup v2 mount read for `cpu.max`, as `COLLIE_PROC` names `/proc`.
+
 The same wait holds for disk: `waitForMemory` also reads `src/disk.ts`, the `df -Pk` reading
 and threshold `collie doctor`'s `disk` check uses (under a tenth or under 5 GiB free), for
 the state directory and the `checkout` its caller names. Memory short is said first; disk

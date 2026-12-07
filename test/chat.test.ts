@@ -31,6 +31,7 @@ import { Rig } from "./support/recorder";
 import type { Call } from "./support/recorder";
 import { FakeBin } from "./support/bin";
 import { TOOLS } from "../src/tools";
+import { THREAD_VARIABLES } from "../src/cores";
 import { runEffect } from "./support/effect";
 
 const decodeJson = flow(
@@ -408,6 +409,9 @@ const launchedChat = (opts: {
     return {
       ensured,
       lines,
+      env: yield* Schema.decodeUnknownEffect(Schema.Record(Schema.String, Schema.String))(
+        started?.params?.env ?? {},
+      ),
       started: started !== undefined,
       name: started?.params?.name,
       args: argv.slice(1),
@@ -446,6 +450,15 @@ test.each(["all", "role"])(
       }),
     ),
 );
+
+test("a chat is the human's and is launched with no thread budget", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const chat = yield* launchedChat({});
+      expect(chat.ensured.kind).toBe("launched");
+      expect(Arr.intersection(Rec.keys(chat.env), [...THREAD_VARIABLES])).toEqual([]);
+    }),
+  ));
 
 test("chat on Claude Code starts as collie-chat with a 300000 auto-compact window when none is set", () =>
   runEffect(
