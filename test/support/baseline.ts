@@ -7514,6 +7514,93 @@ scenario(
     ),
 );
 
+const citing = (
+  forge: Parameters<typeof deliveredAs>[0],
+  title: string,
+  file: string,
+  body: string,
+) =>
+  deliveredAs(
+    forge,
+    "passed",
+    {
+      ...SLICES_OPENED,
+      verdict: "findings",
+      findings: [{ severity: "major", title, file, line: 1 }],
+    },
+    "",
+    "yes",
+    { name: "gitlab", mr: { body } },
+  );
+
+scenario(
+  "slice path: a description finding is not the code finding of the same title the round before, so it is not parked",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description-same-title";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const cited = `${plan}/issues/01-first.md`;
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          citing(forge, DESCRIPTION_GAP, cited, "the first wording"),
+          stillDescribing(forge, cited, "the first wording"),
+          deliveredAs(forge, "passed"),
+        ]);
+        const ending = yield* driven(
+          { entry: shipped("implement"), runId, input: { plan, ...FINISH } },
+          (run) =>
+            Effect.raceFirst(
+              Effect.map(ended(run.status), outcomeText),
+              Effect.map(
+                until(
+                  () => parkedWhy(runId),
+                  (got) => got !== "",
+                ),
+                (why) => `parked: ${why}`,
+              ),
+            ),
+        );
+        yield* bin.restore();
+
+        expect(ending).toBe(SLICES_MR);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a description finding unchanged in the sixth round parks on the description, not on the round limit",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description-sixth";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const cited = `${plan}/issues/01-first.md`;
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          ...Arr.map(["one", "two", "three", "four"], (gap) =>
+            citing(forge, `gap ${gap}`, cited, "the first wording"),
+          ),
+          stillDescribing(forge, cited, "the first wording"),
+          stillDescribing(forge, cited, "the first wording"),
+        ]);
+        const why = yield* parkedOn({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(why).toContain(`delivery: finding:${DESCRIPTION_GAP} failed again at`);
+        expect(why).toEndWith("changed the merge request description");
+      }),
+    ),
+);
+
 scenario("a brief that links its Linear issue is built from the whole brief, not the issue", () =>
   runEffect(
     Effect.gen(function* () {
