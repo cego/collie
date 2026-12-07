@@ -26,7 +26,8 @@ const hostOperation = (counting: boolean) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const dir = yield* fs.makeTempDirectoryScoped();
-    for (const name of ["one", "two", "three"]) {
+    for (const name of ["one", "two", "three", "tree/a", "tree/deeper/b"]) {
+      yield* fs.makeDirectory(`${dir}/${name}/..`, { recursive: true });
       yield* fs.writeFileString(`${dir}/${name}.txt`, name);
     }
     const env = { ...process.env, COLLIE_COSTS_FILE: undefined };
@@ -47,10 +48,10 @@ const hostOperation = (counting: boolean) =>
     return { before, after: counting ? countsIn(`${dir}/costs.counts`)() : null, said };
   });
 
-test("an operation over the host's file system counts the files it reads whole, through a handle or as a stream, the command it spawns and the fact it announces", () =>
+test("an operation over the host's file system counts the files it reads whole, through a handle, as a stream or as a copy's source, the command it spawns and the fact it announces", () =>
   runEffect(
     Effect.map(hostOperation(true), ({ before, after }) => {
-      expect(after!.files_read - before!.files_read).toBe(3);
+      expect(after!.files_read - before!.files_read).toBe(6);
       expect(after!.commands_spawned - before!.commands_spawned).toBe(1);
       expect(after!.moved_facts.delivery - before!.moved_facts.delivery).toBe(1);
       expect(after!.moved_facts.agent - before!.moved_facts.agent).toBe(0);

@@ -306,22 +306,32 @@ export class Herdr {
     return returned;
   }
 
-  agentRoster(onAgentEvent: () => void = () => {}) {
+  agentRoster(onAgentMoved: () => void = () => {}) {
     const returned: Stream.Stream<
       ReadonlyArray<AgentInfo>,
       never,
       PlatformServices
-    > = this.told().pipe(
-      Stream.tap(({ note }) =>
-        Effect.sync(() => {
-          if (note?.method === "event" && AGENT_EVENTS.has(note.params.type)) {
-            onAgentEvent();
+    > = Stream.suspend(() => {
+      let statuses = new Map<string, AgentInfo["status"]>();
+      return this.told().pipe(
+        Stream.map(({ view, note }) => {
+          const roster = rosterOf(view);
+          const now = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.status] as const));
+          const at = note?.method === "event" ? (note.params.terminal ?? "") : "";
+          if (
+            note?.method === "event" &&
+            AGENT_EVENTS.has(note.params.type) &&
+            (now.has(at) || statuses.has(at)) &&
+            (note.params.type !== "status" || now.get(at) !== statuses.get(at))
+          ) {
+            onAgentMoved();
           }
+          statuses = now;
+          return roster;
         }),
-      ),
-      Stream.map(({ view }) => rosterOf(view)),
-      Stream.changesWith((before, after) => statesOf(before) === statesOf(after)),
-    );
+        Stream.changesWith((before, after) => statesOf(before) === statesOf(after)),
+      );
+    });
     return returned;
   }
 

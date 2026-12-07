@@ -1,5 +1,6 @@
 import { Effect, FileSystem, Stream } from "effect";
-import { countCosts, countsNow } from "../../src/costs";
+import { ChildProcessSpawner } from "effect/process";
+import { countCosts, countingSpawner, countsNow } from "../../src/costs";
 import { keepQueued } from "../../src/delivery-queue";
 import { foregroundFileSystem } from "../../src/foreground";
 import { stringifyJson } from "../../src/json";
@@ -19,6 +20,8 @@ await Effect.runPromise(
     );
     yield* Stream.runDrain(fs.stream(`${dir}/three.txt`));
     yield* Effect.scoped(fs.open(`${dir}/written.txt`, { flag: "w" }));
+    yield* fs.copyFile(`${dir}/one.txt`, `${dir}/copied.txt`);
+    yield* fs.copy(`${dir}/tree`, `${dir}/tree-copy`);
     yield* shell("true", [], dir!);
     yield* keepQueued(`${dir}/run`, {
       runId: "run-1",
@@ -28,6 +31,7 @@ await Effect.runPromise(
     });
   }).pipe(
     Effect.updateService(FileSystem.FileSystem, foregroundFileSystem),
+    Effect.updateService(ChildProcessSpawner.ChildProcessSpawner, countingSpawner),
     Effect.provide(platformLayer),
   ),
 );

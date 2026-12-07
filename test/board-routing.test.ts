@@ -279,7 +279,7 @@ test("a dropped event stream is subscribed again, and what moved while it was do
     ),
   ));
 
-test("every agent event core reports is a moved fact, a turn and a repeated status included", () =>
+test("an agent's turn and each change of its state are moved facts, and a status reported again unchanged is none", () =>
   hosting((host, forge) =>
     host.session(
       forge,
@@ -293,7 +293,7 @@ test("every agent event core reports is a moved fact, a turn and a repeated stat
         yield* core.report(agent, "idle");
         yield* core.report(agent, "blocked");
         yield* until(statusOf, (status) => status === "blocked");
-        expect(count().moved_facts.agent - before).toBe(4);
+        expect(count().moved_facts.agent - before).toBe(3);
       }).pipe(Effect.orDie),
     ),
   ));

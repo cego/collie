@@ -2353,11 +2353,11 @@ or a harness loss, exits 1. The host keeps those counters only under
 `COLLIE_COSTS_FILE`, in a file beside it that the bench maps and reads at each window's end
 however busy the host is, and writes its board builds' start and end times on `SIGUSR2`
 once the quiet is over (`src/costs.ts`). The same file counts the files the host reads through
-its file system service (read whole, or opened for reading as a handle or a stream), the
-commands its shared command runner spawns, and each [Moved fact](../CONTEXT.md) by kind where it
-is announced: a delivery queued, each agent event core reports (a status, a turn, a start or an
-end, counted before the roster drops repeats), a `wrote` notice a harness hook sent, and a
-decision closed. A counter file an older release kept with fewer counters is grown in place.
+its file system service (read whole, opened for reading as a handle or a stream, or each
+file a copy reads from), the commands its process spawner starts, and each
+[Moved fact](../CONTEXT.md) by kind where it is announced: a delivery queued, an agent's turn,
+start, end, or status that changed (a status core reports again unchanged is none), a `wrote`
+notice a harness hook sent, and a decision closed. A counter file an older release kept with fewer counters is grown in place.
 
 The baseline the host's next Changes are measured against, on vm-mk with 1.1.0's host
 architecture, 1 December 2026:

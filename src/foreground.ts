@@ -1,7 +1,8 @@
 // WARNING: a held pass waits no longer than the background work it ran since its last hold, so answers cannot starve it.
 import { Channel, Clock, Context, Effect, Fiber, FileSystem, Latch, Layer, Stream } from "effect";
+import type { PlatformError } from "effect";
 import * as Str from "effect/String";
-import { fileRead } from "./costs";
+import { costsPath, fileRead } from "./costs";
 
 export const PATIENCE = "250 millis";
 const PATIENCE_MS = 250;
@@ -52,6 +53,32 @@ const counted =
   (...args: Args) =>
     Effect.andThen(Effect.sync(fileRead), read(...args));
 
+const filesUnder = (
+  fs: FileSystem.FileSystem,
+  path: string,
+): Effect.Effect<number, PlatformError.PlatformError> =>
+  Effect.flatMap(fs.readDirectoryEntries(path), (entries) =>
+    Effect.reduce(
+      entries,
+      () => 0,
+      (files, entry) =>
+        entry.type === "Directory"
+          ? Effect.map(filesUnder(fs, `${path}/${entry.name}`), (under) => files + under)
+          : Effect.succeed(entry.type === "File" ? files + 1 : files),
+    ),
+  );
+
+const copiedFrom = (fs: FileSystem.FileSystem, from: string) =>
+  costsPath() === undefined
+    ? Effect.void
+    : fs.stat(from).pipe(
+        Effect.flatMap((info) =>
+          info.type === "Directory" ? filesUnder(fs, from) : Effect.succeed(1),
+        ),
+        Effect.map(fileRead),
+        Effect.ignore,
+      );
+
 // WARNING: wrap the file system before any host component captures it.
 export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
   const operation =
@@ -74,8 +101,10 @@ export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
   });
   const physical = FileSystem.make({
     access: operation(fs, fs.access),
-    copy: operation(fs, fs.copy),
-    copyFile: operation(fs, fs.copyFile),
+    copy: (from, to, options) =>
+      waitingForIO(Effect.andThen(copiedFrom(fs, from), fs.copy(from, to, options))),
+    copyFile: (from, to) =>
+      waitingForIO(Effect.andThen(copiedFrom(fs, from), fs.copyFile(from, to))),
     chmod: operation(fs, fs.chmod),
     chown: operation(fs, fs.chown),
     link: operation(fs, fs.link),

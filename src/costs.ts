@@ -3,6 +3,7 @@ import { existsSync, renameSync, statSync, truncateSync, writeFileSync } from "n
 import { Database } from "bun:sqlite";
 import type { Statement } from "bun:sqlite";
 import { Clock, Config, Duration, Effect, Layer, Option } from "effect";
+import { ChildProcessSpawner } from "effect/process";
 import * as Arr from "effect/Array";
 import { stringifyJson } from "./json";
 
@@ -165,9 +166,12 @@ export const countsIn = (path: string) => {
 
 export const countsNow = () => (counts === undefined ? undefined : countsOf(counts));
 
-export const fileRead = () => add(FILES, 1);
+export const fileRead = (files = 1) => add(FILES, files);
 
-export const commandSpawned = () => add(COMMANDS, 1);
+export const countingSpawner = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
+  ChildProcessSpawner.make((command) =>
+    Effect.tap(spawner.spawn(command), () => Effect.sync(() => add(COMMANDS, 1))),
+  );
 
 export const factMoved = (kind: MovedFact) => add(FACTS + MOVED_FACTS.indexOf(kind), 1);
 

@@ -79,7 +79,7 @@ import type { RecordSources } from "./record";
 import { markFirst } from "./record-marks";
 import { doorThread, engineEnd, listDoor } from "./door";
 import type { EngineEnd, Listed, Opened, Unlisted } from "./door";
-import { costsPath, countCosts, factMoved, syncer } from "./costs";
+import { costsPath, countCosts, countingSpawner, factMoved, syncer } from "./costs";
 import { HostProfile, profilerOf } from "./cpu-profile";
 import { SLOW_RPC_MS, firstValueTimed } from "./first-value";
 import { TurnScheduler } from "./turns";
@@ -5411,6 +5411,7 @@ export const serve: (
     Effect.orDie,
     Effect.provideService(Scheduler.Scheduler, new TurnScheduler(servedNow)),
     Effect.updateService(FileSystem.FileSystem, foregroundFileSystem),
+    Effect.updateService(ChildProcessSpawner.ChildProcessSpawner, countingSpawner),
     refusingWatch,
     Effect.provide(Layer.merge(tracingLayer(BUILD), foregroundLayer)),
   );
