@@ -1409,31 +1409,28 @@ export const runCheckoutsSweeper: (opts: {
         const path = `${dir}/${name}`;
         const linked = Option.isSome(yield* fs.readLink(path).pipe(Effect.option));
         const info = yield* fs.stat(path).pipe(Effect.option);
-        if (linked || Option.isNone(info) || info.value.type !== "Directory") {
+        if (name === ".git" || linked || Option.isNone(info) || info.value.type !== "Directory") {
           continue;
         }
+        found.push(...(yield* checkoutsIn(path)));
         if (yield* fs.exists(`${path}/.git`).pipe(Effect.orElseSucceed(() => false))) {
           found.push(path);
-        } else {
-          found.push(...(yield* checkoutsIn(path)));
         }
       }
       return found;
     });
-  const gitDirsOf = (target: string) =>
-    Effect.map(
-      shell(
-        "git",
-        ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
-        target,
-      ),
-      (ran) => {
-        const [dir, common] = Str.split(Str.trim(ran.stdout), "\n");
-        return ran.code === 0 && dir !== undefined && common !== undefined
-          ? { linked: dir !== common, common }
-          : null;
-      },
+  const gitPathOf = (target: string, which: string) =>
+    Effect.map(shell("git", ["rev-parse", "--path-format=absolute", which], target), (ran) =>
+      ran.code === 0 && pipe(ran.stdout, Str.endsWith("\n"))
+        ? pipe(ran.stdout, Str.slice(0, -1))
+        : null,
     );
+  const gitDirsOf = (target: string) =>
+    Effect.gen(function* () {
+      const dir = yield* gitPathOf(target, "--git-dir");
+      const common = yield* gitPathOf(target, "--git-common-dir");
+      return dir === null || common === null ? null : { linked: dir !== common, common };
+    });
   const usedOutside = (run: RunFacts, target: string) =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -1493,7 +1490,12 @@ export const runCheckoutsSweeper: (opts: {
           continue;
         }
         for (const target of checkouts) {
-          const verdict = yield* verdictOf(run, target, live);
+          const inside = Arr.findFirst(keep, (one) =>
+            pipe(one.target, Str.startsWith(`${target}/`)),
+          );
+          const verdict = Option.isSome(inside)
+            ? { keep: `a checkout inside it is kept (${inside.value.target})` }
+            : yield* verdictOf(run, target, live);
           if ("keep" in verdict) {
             keep.push({ kind, target, reason: verdict.keep });
           } else {
@@ -1518,6 +1520,10 @@ export const runCheckoutsSweeper: (opts: {
         const fs = yield* FileSystem.FileSystem;
         if (!(yield* fs.exists(item.target).pipe(Effect.orElseSucceed(() => false)))) {
           return { kept: "nothing to remove any more" };
+        }
+        const nested = yield* checkoutsIn(item.target);
+        if (nested.length > 0) {
+          return { kept: `a checkout inside it is still there (${nested[0]})` };
         }
         const verdict = yield* verdictOf(run, item.target, yield* open);
         const dirs = yield* gitDirsOf(item.target);

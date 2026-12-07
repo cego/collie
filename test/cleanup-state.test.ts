@@ -373,11 +373,36 @@ test("the host's cleanup removes the git checkouts in a settled Run's directory 
             repo,
             separate,
           );
+          const newline = `${done.dir}/trial/new\nline`;
+          yield* git(repo, "clone", "-q", repo, newline);
+          const spacedDir = `${rig.root}/spaced.git `;
+          const spaced = `${done.dir}/trial/spaced`;
+          const spacedTree = `${done.dir}/trial/spaced.tree`;
+          yield* git(repo, "clone", "-q", "--separate-git-dir", spacedDir, repo, spaced);
+          yield* git(spaced, "worktree", "add", "-q", "-b", "spaced", spacedTree);
+          const outer = `${done.dir}/trial/outer`;
+          const inner = `${outer}/inner`;
+          const outside = `${running.dir}/trial/outside`;
+          yield* git(repo, "clone", "-q", repo, outer);
+          yield* git(repo, "clone", "-q", repo, inner);
+          yield* git(inner, "worktree", "add", "-q", "-b", "outside", outside);
+          const holder = `${done.dir}/trial/holder`;
+          const nested = `${holder}/nested`;
+          yield* git(repo, "clone", "-q", repo, holder);
+          yield* git(repo, "worktree", "add", "-q", "-b", "nested", nested);
           yield* written(`${done.dir}/handoffs/note.md`, "kept", 0);
           yield* written(`${done.dir}/log.txt`, "kept", 0);
 
           yield* (yield* host.door).sweep({ request: "c-1" });
-          for (const path of [ended.clone, ended.tree, separate]) {
+          for (const path of [
+            ended.clone,
+            ended.tree,
+            separate,
+            newline,
+            spaced,
+            spacedTree,
+            holder,
+          ]) {
             expect([path, yield* fs.exists(path)]).toEqual([path, false]);
           }
           for (const path of [
@@ -385,6 +410,8 @@ test("the host's cleanup removes the git checkouts in a settled Run's directory 
             live.tree,
             shared,
             oddly,
+            outer,
+            inner,
             `${done.dir}/log.txt`,
             `${done.dir}/handoffs/note.md`,
           ]) {
@@ -392,14 +419,20 @@ test("the host's cleanup removes the git checkouts in a settled Run's directory 
           }
           expect((yield* git(borrowed, "rev-parse", "HEAD")).exitCode).toBe(0);
           expect((yield* git(odd, "rev-parse", "HEAD")).exitCode).toBe(0);
+          expect((yield* git(outside, "rev-parse", "HEAD")).exitCode).toBe(0);
+          expect(
+            (yield* git(rig.root, "--git-dir", spacedDir, "worktree", "list", "--porcelain"))
+              .stdout,
+          ).not.toContain(spacedTree);
           const listed = (yield* git(repo, "worktree", "list", "--porcelain")).stdout;
           expect(listed).toContain(`worktree ${live.tree}`);
           expect(listed).not.toContain(ended.tree);
+          expect(listed).not.toContain(nested);
           const journaled = Arr.map(
             Str.split(Str.trim(yield* fs.readFileString(`${host.dir()}/${JOURNAL}`)), "\n"),
             (line) => Journaled(line).target,
           );
-          expect(journaled).toEqual(expect.arrayContaining([ended.clone, ended.tree]));
+          expect(journaled).toEqual(expect.arrayContaining([ended.clone, ended.tree, nested]));
         }),
       );
     }),
