@@ -1,5 +1,6 @@
 import * as Struct from "effect/Struct";
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import type { FileSystem, Path, Stream } from "effect";
 import {
   Context,
@@ -315,12 +316,12 @@ export const storeLayer = (stateDir?: string) => Layer.effect(Store)(makeStore(s
 
 export const RUNS = ["collie/runs"];
 
+const WORD_FIELDS = ["title", "description", "url", "source", "export.source"];
+const fieldWords = (data: string, field: string) =>
+  `coalesce(json_extract(${data}, '$.${field}'), '')`;
 const artefactWords = (data: string) =>
   Arr.join(
-    Arr.map(
-      ["title", "description", "url", "source", "export.source"],
-      (field) => `coalesce(json_extract(${data}, '$.${field}'), '')`,
-    ),
+    Arr.map(WORD_FIELDS, (field) => fieldWords(data, field)),
     " || ' ' || ",
   );
 // WARNING: a slot orders by detection time to the millisecond, so a page is read newest first off the word index alone.
@@ -350,7 +351,41 @@ type ImportError = Effect.Error<
   >
 >;
 
-const migrations = (imports: {
+const dropArtefactWords = Effect.gen(function* () {
+  const sql = yield* SqlClient.SqlClient;
+  for (const trigger of ["insert", "update", "delete"]) {
+    yield* sql.unsafe(`DROP TRIGGER IF EXISTS collie_artefact_words_${trigger}`);
+  }
+  yield* sql`DROP TABLE IF EXISTS collie_artefact_words`;
+});
+
+const indexArtefactWords = (columns: ReadonlyArray<readonly [string, (data: string) => string]>) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const names = Arr.join([...Arr.map(columns, ([name]) => name), "facets"], ", ");
+    const values = (data: string, run: string) =>
+      Arr.join([...Arr.map(columns, ([, value]) => value(data)), artefactFacets(data, run)], ", ");
+    yield* sql.unsafe(`CREATE VIRTUAL TABLE collie_artefact_words USING fts5(${names})`);
+    const slotOf = (run: string, id: string) =>
+      `(SELECT slot FROM collie_artefact_slots WHERE run = ${run} AND id = ${id})`;
+    const indexed = (row: string) =>
+      `INSERT INTO collie_artefact_words (rowid, ${names}) VALUES (${slotOf(`${row}.run`, `${row}.id`)}, ${values(`${row}.data`, `${row}.run`)})`;
+    const unindexed = `DELETE FROM collie_artefact_words WHERE rowid = ${slotOf("old.run", "old.id")}`;
+    yield* sql.unsafe(
+      `CREATE TRIGGER collie_artefact_words_insert AFTER INSERT ON collie_artefacts BEGIN INSERT INTO collie_artefact_slots (slot, run, id) VALUES (${freeSlot(detectedMs("new.data"))}, new.run, new.id); ${indexed("new")}; END`,
+    );
+    yield* sql.unsafe(
+      `CREATE TRIGGER collie_artefact_words_update AFTER UPDATE OF data ON collie_artefacts BEGIN ${unindexed}; UPDATE collie_artefact_slots SET slot = ${freeSlot(detectedMs("new.data"))} WHERE run = old.run AND id = old.id AND slot / ${SLOTS_PER_MS} != ${detectedMs("new.data")}; ${indexed("new")}; END`,
+    );
+    yield* sql.unsafe(
+      `CREATE TRIGGER collie_artefact_words_delete AFTER DELETE ON collie_artefacts BEGIN ${unindexed}; DELETE FROM collie_artefact_slots WHERE run = old.run AND id = old.id; END`,
+    );
+    yield* sql.unsafe(
+      `INSERT INTO collie_artefact_words (rowid, ${names}) SELECT slot, ${values("data", "collie_artefacts.run")} FROM collie_artefact_slots JOIN collie_artefacts USING (run, id)`,
+    );
+  });
+
+export const migrations = (imports: {
   readonly ledgers: Effect.Effect<void, ImportError, SqlClient.SqlClient>;
   readonly tasks: Effect.Effect<void, ImportError, SqlClient.SqlClient>;
   readonly registers: Effect.Effect<void, ImportError, SqlClient.SqlClient>;
@@ -657,34 +692,14 @@ const migrations = (imports: {
   }),
   "35_artefact_words": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    for (const trigger of ["insert", "update", "delete"]) {
-      yield* sql.unsafe(`DROP TRIGGER IF EXISTS collie_artefact_words_${trigger}`);
-    }
-    yield* sql`DROP TABLE IF EXISTS collie_artefact_words`;
+    yield* dropArtefactWords;
     yield* sql`DROP TABLE IF EXISTS collie_artefact_slots`;
     yield* sql`DROP INDEX IF EXISTS collie_artefacts_detected`;
     yield* sql`CREATE TABLE collie_artefact_slots (slot INTEGER PRIMARY KEY, run TEXT NOT NULL, id TEXT NOT NULL, UNIQUE (run, id))`;
-    yield* sql`CREATE VIRTUAL TABLE collie_artefact_words USING fts5(words, facets)`;
-    const slotOf = (run: string, id: string) =>
-      `(SELECT slot FROM collie_artefact_slots WHERE run = ${run} AND id = ${id})`;
-    const indexed = (row: string) =>
-      `INSERT INTO collie_artefact_words (rowid, words, facets) VALUES (${slotOf(`${row}.run`, `${row}.id`)}, ${artefactWords(`${row}.data`)}, ${artefactFacets(`${row}.data`, `${row}.run`)})`;
-    const unindexed = `DELETE FROM collie_artefact_words WHERE rowid = ${slotOf("old.run", "old.id")}`;
-    yield* sql.unsafe(
-      `CREATE TRIGGER collie_artefact_words_insert AFTER INSERT ON collie_artefacts BEGIN INSERT INTO collie_artefact_slots (slot, run, id) VALUES (${freeSlot(detectedMs("new.data"))}, new.run, new.id); ${indexed("new")}; END`,
-    );
-    yield* sql.unsafe(
-      `CREATE TRIGGER collie_artefact_words_update AFTER UPDATE OF data ON collie_artefacts BEGIN ${unindexed}; UPDATE collie_artefact_slots SET slot = ${freeSlot(detectedMs("new.data"))} WHERE run = old.run AND id = old.id AND slot / ${SLOTS_PER_MS} != ${detectedMs("new.data")}; ${indexed("new")}; END`,
-    );
-    yield* sql.unsafe(
-      `CREATE TRIGGER collie_artefact_words_delete AFTER DELETE ON collie_artefacts BEGIN ${unindexed}; DELETE FROM collie_artefact_slots WHERE run = old.run AND id = old.id; END`,
-    );
     yield* sql.unsafe(
       `INSERT INTO collie_artefact_slots (slot, run, id) SELECT ms * ${SLOTS_PER_MS} + row_number() OVER (PARTITION BY ms ORDER BY run DESC, id DESC) - 1, run, id FROM (SELECT ${detectedMs("data")} AS ms, run, id FROM collie_artefacts)`,
     );
-    yield* sql.unsafe(
-      `INSERT INTO collie_artefact_words (rowid, words, facets) SELECT slot, ${artefactWords("data")}, ${artefactFacets("data", "collie_artefacts.run")} FROM collie_artefact_slots JOIN collie_artefacts USING (run, id)`,
-    );
+    yield* indexArtefactWords([["words", artefactWords]]);
   }),
   "36_generation_hints": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
@@ -767,6 +782,15 @@ const migrations = (imports: {
         PRIMARY KEY (issue, event)
       ) WITHOUT ROWID
     `;
+  }),
+  "44_artefact_fields": Effect.gen(function* () {
+    yield* dropArtefactWords;
+    yield* indexArtefactWords(
+      Arr.map(WORD_FIELDS, (field) => [
+        Str.replace(".", "_")(field),
+        (data: string) => fieldWords(data, field),
+      ]),
+    );
   }),
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {

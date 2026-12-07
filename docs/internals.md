@@ -3044,8 +3044,9 @@ the native operator observations that remain pending.
 
 `artefactSearch` reads cached catalogue metadata newest detected first, a page at a time.
 Triggers on `collie_artefacts` keep `collie_artefact_words`, an SQLite FTS5 table, in step
-with every write. Each artefact's row there holds its words and facet tokens for its Run, kind,
-role and whether it is unseen, and its rowid is a slot in `collie_artefact_slots`: the
+with every write. Each artefact's row there holds its title, description, URL, source and
+export source in a column each, so a phrase never spans two fields, and facet tokens for its
+Run, kind, role and whether it is unseen, and its rowid is a slot in `collie_artefact_slots`: the
 detection time in milliseconds times 2^20, plus a counter for artefacts detected in the same
 millisecond, which come newest written first. Every search that asks for that order with
 `written`, as `searchFlock` does, is one FTS5 match walked down that rowid and stopped at the
@@ -3055,7 +3056,8 @@ like a Live one's. A query is one phrase whose last word may be a prefix. The cu
 artefact is found by its slot; if it was detected again or removed since, the next page
 starts again at the top of its old millisecond, so it may repeat that millisecond's matches
 but skips none. A caller from before the index sends no `written`, and gets its old order and
-cursor: ties in a millisecond by Run and id. Its walk stops at the page's last millisecond,
+cursor: ties in a millisecond by Run and id. Its walk starts below the end of the cursor's
+millisecond and stops at the page's last millisecond,
 and only that millisecond's ties are sorted before any catalogue row is read. A host's coverage is zero unless the search names a Run, when it is one if the
 host holds that Run, found by its key in `collie_runs` without reading its record; clients from
 before this index route reads and changes by that coverage. Each Machine searches its own index,
