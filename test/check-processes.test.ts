@@ -1039,6 +1039,58 @@ test("a look at a check still running when its SIGTERM's two seconds are up is w
     }),
   ));
 
+for (const by of ["agent", "collie"] as const) {
+  test.skipIf(process.platform !== "linux")(
+    `a check ${by === "agent" ? "an agent asked for" : "of the gate"} handed over with its process gone and no exit recorded ends with a result saying it was lost`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const { root, state, notes, checks } = yield* world;
+          const asked = {
+            ...check,
+            by,
+            executable: held,
+            argv: [notes],
+            cwd: notes,
+          };
+          const collecting = yield* Effect.forkScoped(
+            collect(`${root}/evidence`, asked).pipe(Effect.provideService(CheckProcesses, checks)),
+          );
+          const ones = yield* startedIn(notes);
+          const record = Option.getOrThrow(Arr.head(yield* runningChecks));
+          const finishing = `${state}/check-output/${record.id}.json`;
+          const kept = yield* fs.readFileString(finishing);
+          yield* Fiber.interrupt(collecting);
+          yield* until(() => noneRunning(ones), Boolean);
+          yield* fs.writeFileString(finishing, kept);
+          yield* RunRecords.use((records) =>
+            records.setControl(RUNNING_CHECK, "", encodeCheckRecord(record), record.id, record.run),
+          );
+
+          const taking = yield* hostCheckProcesses({
+            dir: state,
+            installation,
+            sweep: false,
+            handedOver: { host: record.host, checks: [record.id] },
+          });
+          const verification = yield* Effect.scoped(
+            taking.claim(record.id).pipe(
+              Effect.flatMap((running) =>
+                running === null ? Effect.die("the lost check was not taken over") : running.exit,
+              ),
+              Effect.flatMap((exit) => finishCheck(record.id, record.name, exit)),
+            ),
+          ).pipe(Effect.provideService(CheckProcesses, taking));
+
+          expect(verification).toMatchObject({ result: "fail", stage: "lost" });
+          expect(verification.tail.stderr).toContain("lost");
+          expect(yield* recorded).toEqual([]);
+        }),
+      ),
+  );
+}
+
 test("a check whose end is refused keeps its record, so it is still found as left", () =>
   runEffect(
     Effect.gen(function* () {

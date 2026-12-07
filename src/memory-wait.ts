@@ -4,8 +4,9 @@ import * as Arr from "effect/Array";
 import { Clock, Config, Duration, Effect, FileSystem, Option, Random, Schema } from "effect";
 import type { PluginEnv } from "./env";
 import { diskSaid, lowOn, readDisk } from "./disk";
+import type { DiskReserve } from "./disk";
 import { launchDir } from "./launches";
-import { machineMemory, PRESSURE_SHORT } from "./memory";
+import { machineMemory, PRESSURE_HIGH } from "./memory";
 import type { Memory } from "./memory";
 import { machineName } from "./peers";
 import { RunRecords } from "./run-records";
@@ -34,7 +35,7 @@ const MemoryWaitJson = Schema.fromJsonString(
 export type MemoryWait = typeof MemoryWaitJson.Type;
 
 export const memorySentence = (memory: Memory & { known: true }) =>
-  `waiting for memory on ${machineName()}: ${(memory.available / GB).toFixed(1)} of ${(memory.total / GB).toFixed(1)} GB available${memory.pressure !== null && memory.pressure >= PRESSURE_SHORT ? `, pressure ${memory.pressure.toFixed(1)}` : ""}`;
+  `waiting for memory on ${machineName()}: ${(memory.available / GB).toFixed(1)} of ${(memory.total / GB).toFixed(1)} GB available${memory.pressure !== null && memory.pressure >= PRESSURE_HIGH ? `, pressure ${memory.pressure.toFixed(1)}` : ""}`;
 
 const waitsOf = (runId: string) =>
   Effect.gen(function* () {
@@ -66,6 +67,7 @@ export const waitForMemory = (opts: {
   readonly what: string;
   readonly checkout?: string;
   readonly memory?: boolean;
+  readonly reserve: DiskReserve;
   readonly asker?: string | null;
   readonly stopped?: Effect.Effect<boolean, never, FileSystem.FileSystem>;
   readonly untilStopped: Effect.Effect<void, never, FileSystem.FileSystem>;
@@ -86,7 +88,7 @@ export const waitForMemory = (opts: {
         yield* readDisk(opts.env, [opts.stateDir, ...(opts.checkout ? [opts.checkout] : [])]).pipe(
           Effect.orElseSucceed(() => []),
         ),
-        lowOn,
+        lowOn(opts.reserve),
       );
       return Option.isSome(low)
         ? ({

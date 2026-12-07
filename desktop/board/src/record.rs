@@ -134,6 +134,8 @@ pub struct Record {
     pub picked: Option<String>,
     /// The tab and control that opened Terminal, which Back returns to and focuses.
     pub launched: Option<(String, String)>,
+    /// The card's control that opened the record from the board, which Back to the board focuses.
+    pub from_board: Option<String>,
     /// The inspector part chosen on Flow.
     pub part: Option<flow::inspector::Part>,
     /// The span selected in a plan file, which the composer comments on.
@@ -159,6 +161,7 @@ pub struct Record {
     pub expanded: Vec<String>,
     /// The detail a card's face leaves out: its reports and Check tail.
     pub card: Option<CardDetailSuccess>,
+    pub card_asked: bool,
     /// The Task the record was opened through, which gives it an Overview; a queued Task's
     /// record has no Run.
     pub task: Option<String>,
@@ -193,6 +196,7 @@ impl Record {
             source: None,
             picked: None,
             launched: None,
+            from_board: None,
             part: None,
             anchor: None,
             comment: TextEdit::default(),
@@ -207,6 +211,7 @@ impl Record {
             at_active: false,
             expanded: Vec::new(),
             card: None,
+            card_asked: false,
             task: None,
             context: None,
             sitting: None,
@@ -237,6 +242,8 @@ pub struct Records {
     pub viewed: HashMap<(String, String), diff::Ticks>,
     /// Counts the drafts made, for their ids.
     pub made: u64,
+    /// The Task each Run with drafts belongs to, whose other Runs' records send them too.
+    pub task_of: HashMap<(String, String), String>,
     /// Each Run's threads written to a change's forge, kept with their keys until written.
     pub posts: HashMap<(String, String), Vec<diff::Posting>>,
     pub notice: Option<Notice>,
@@ -255,15 +262,64 @@ pub struct Records {
 }
 
 impl Records {
-    pub fn drafts_of(&self, record: &Record) -> &[Draft] {
-        self.drafts.get(&record.key()).map_or(&[], Vec::as_slice)
+    /// The record's drafts, with those its Task's other Runs keep that say where they are
+    /// without their Run: a plan's, named with its Run, and a change's. A Run's own patch
+    /// lines mean nothing elsewhere, so they stay with it.
+    pub fn drafts_of(&self, record: &Record) -> Vec<Draft> {
+        let own = record.key();
+        let others = self
+            .drafts
+            .iter()
+            .filter(|(key, _)| {
+                **key != own
+                    && record
+                        .task
+                        .as_ref()
+                        .is_some_and(|task| self.task_of.get(*key) == Some(task))
+            })
+            .flat_map(|(key, drafts)| {
+                drafts.iter().filter_map(move |draft| {
+                    let anchor = match &draft.anchor {
+                        Anchor::Plan { file, quote, run } => Anchor::Plan {
+                            file: file.clone(),
+                            quote: quote.clone(),
+                            run: run.clone().or_else(|| Some(key.1.clone())),
+                        },
+                        Anchor::Diff { of: None, .. } => return None,
+                        diff => diff.clone(),
+                    };
+                    Some(Draft {
+                        anchor,
+                        ..draft.clone()
+                    })
+                })
+            });
+        let mut all: Vec<Draft> = self
+            .drafts
+            .get(&own)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .chain(others)
+            .collect();
+        all.sort_by_key(|draft| draft.id.trim_start_matches('d').parse::<u64>().unwrap_or(0));
+        all
+    }
+
+    /// Adds a draft to the record's Run, noting its Task so the Task's other records send it.
+    pub fn keep_draft(&mut self, run: (String, String), task: Option<String>, draft: Draft) {
+        if let Some(task) = task {
+            self.task_of.insert(run.clone(), task);
+        }
+        let drafts = self.drafts.entry(run).or_default();
+        *drafts = review::add_draft(drafts, draft);
     }
 
     /// What is drawn under a Run's diff lines: its drafts, then its threads still being written.
-    pub fn notes_of(&self, run: &(String, String)) -> Vec<Draft> {
+    pub fn notes_of(&self, record: &Record) -> Vec<Draft> {
         let posts = self
             .posts
-            .get(run)
+            .get(&record.key())
             .into_iter()
             .flatten()
             .filter_map(|post| {
@@ -273,13 +329,7 @@ impl Records {
                     text: post.body().into(),
                 })
             });
-        self.drafts
-            .get(run)
-            .into_iter()
-            .flatten()
-            .cloned()
-            .chain(posts)
-            .collect()
+        self.drafts_of(record).into_iter().chain(posts).collect()
     }
 }
 
@@ -307,6 +357,7 @@ pub struct Kept {
     pub changes: Option<Result<Option<TaskChangesSuccess>, String>>,
     /// The artefact chosen, by id and revision.
     pub selected: Option<(String, i64)>,
+    pub report_only: bool,
 }
 
 /// What the Flow's inspector shows: the Step chosen, else the Run's current one; the run or
@@ -402,6 +453,7 @@ impl App {
                 earlier: record.live.earlier.clone(),
                 changes: record.changes.clone(),
                 selected: record.artefacts.selected.clone(),
+                report_only: record.artefacts.report_only,
             },
         };
         let said = (
@@ -410,6 +462,7 @@ impl App {
             task,
             Kept {
                 selected: None,
+                report_only: false,
                 ..left.kept.clone()
             },
         );
@@ -451,7 +504,11 @@ impl App {
             return;
         }
         let Some(left) = self.record.trail.pop() else {
+            let control = self.record.open.as_mut().and_then(|r| r.from_board.take());
             self.back();
+            if let Some(control) = control {
+                tx.focus_when_shown(control, true);
+            }
             return;
         };
         self.open_record_in(
@@ -474,6 +531,13 @@ impl App {
         self.open_card(key);
         self.record.open_on = None;
         self.show_active_step();
+    }
+
+    /// Back to the board focuses `control`, the card's control that opened the record shown.
+    pub fn opened_from_board(&mut self, control: String) {
+        if let Some(record) = &mut self.record.open {
+            record.from_board = Some(control);
+        }
     }
 
     /// Opens a card's record on its Terminal, or shows that tab if the record is open.
@@ -542,6 +606,7 @@ impl App {
         record.live.earlier = kept.earlier;
         record.changes = kept.changes;
         record.artefacts.selected = kept.selected;
+        record.artefacts.report_only = kept.report_only;
         self.record.open = Some(record);
         self.record.notice = None;
         self.overview_opened();
@@ -560,11 +625,12 @@ impl App {
             );
             self.stop_record = Some(stop);
         }
-        self.read_card_detail();
+        if !kept.report_only {
+            self.read_card_detail();
+        }
         self.tab_opened();
     }
 
-    /// Reads the open record's card detail where its card is a face; a previous-version host's card carries it.
     fn read_card_detail(&mut self) {
         let Some(task) = self
             .task_of_record()
@@ -573,9 +639,12 @@ impl App {
         else {
             return;
         };
-        let (Some(core), Some(record)) = (self.core.clone(), self.record.open.as_ref()) else {
+        let (Some(core), Some(record)) = (self.core.clone(), self.record.open.as_mut()) else {
             return;
         };
+        if std::mem::replace(&mut record.card_asked, true) {
+            return;
+        }
         let serial = record.serial;
         core.request(
             "cardDetail",
@@ -818,6 +887,7 @@ impl App {
             "plan" => self.read_plan_file(),
             "evidence" => self.read_shots(),
             "artefacts" => self.read_artefacts(false),
+            "facts" => self.read_card_detail(),
             _ => {}
         }
     }

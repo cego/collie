@@ -6,7 +6,7 @@ import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
 import type { Schema } from "effect";
-import { Effect, FileSystem, Layer, Queue, Stream } from "effect";
+import { Deferred, Effect, Exit, FileSystem, Layer, Queue, Stream } from "effect";
 import type { Scope } from "effect";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
 import { Rig } from "./support/recorder";
@@ -435,32 +435,54 @@ test("the reports sweep builds a view only for the Run an agent started, and nev
     ),
   ));
 
-test("a report closure waits for core to move after a failed attempt", () =>
+const closeTimers = () =>
+  Effect.gen(function* () {
+    const registered = yield* Queue.unbounded<{
+      failures: number;
+      due: Deferred.Deferred<void>;
+      ended: Deferred.Deferred<Exit.Exit<void>>;
+    }>();
+    const closeAgain = (failures: number) =>
+      Effect.gen(function* () {
+        const due = yield* Deferred.make<void>();
+        const ended = yield* Deferred.make<Exit.Exit<void>>();
+        yield* Queue.offer(registered, { failures, due, ended });
+        yield* Deferred.await(due).pipe(Effect.onExit((exit) => Deferred.succeed(ended, exit)));
+      });
+    return { registered, closeAgain };
+  });
+
+const closing = (core: { refuse: (method: string, code: string, message: string) => void }) =>
+  Effect.gen(function* () {
+    const { runId } = yield* started(yield* loaded("reported"), "closing", {});
+    yield* settled(runId, "complete");
+    const agent = "closing-agent";
+    const terminalId = yield* rig.addAgent(agent);
+    yield* recordLaunch({
+      runId,
+      workflow: "reported",
+      operation: "close",
+      role: "implementer",
+      agent,
+      terminalId,
+      output: `${rig.root}/agent-output.json`,
+      reused: false,
+      harness: "claude",
+    });
+    core.refuse("terminal.list", "unavailable", "core cannot list agents yet");
+    yield* write(socketOf(dir()), "");
+    return runId;
+  });
+
+test("a report closure that failed on a transient error is retried when its backoff is due, with no roster change", () =>
   runEffect(
     hosted(
       Effect.gen(function* () {
         const core = yield* rig.startCore();
-        const { runId } = yield* started(yield* loaded("reported"), "closing", {});
-        yield* settled(runId, "complete");
-        const agent = "closing-agent";
-        const terminalId = yield* rig.addAgent(agent);
-        yield* recordLaunch({
-          runId,
-          workflow: "reported",
-          operation: "close",
-          role: "implementer",
-          agent,
-          terminalId,
-          output: `${rig.root}/agent-output.json`,
-          reused: false,
-          harness: "claude",
-        });
-        core.refuse("terminal.list", "unavailable", "core cannot list agents yet");
+        const runId = yield* closing(core);
         const store = yield* Store;
         const registry = yield* Registry;
-        const moving = yield* Queue.unbounded<void>();
-        const writes = yield* Queue.unbounded<void>();
-        yield* write(socketOf(dir()), "");
+        const timers = yield* closeTimers();
         yield* Layer.build(
           reportsLayer({
             env: env(),
@@ -468,29 +490,56 @@ test("a report closure waits for core to move after a failed attempt", () =>
             stamp: "test",
             linked: yield* Queue.unbounded<Peer>(),
             live: () => Effect.succeed(false),
-            moved: Stream.merge(store.watching(Effect.void), Stream.fromQueue(writes)),
-            coreMoved: Stream.fromQueue(moving),
+            moved: store.watching(Effect.void),
+            coreMoved: Stream.never,
+            closeAgain: timers.closeAgain,
           }),
         );
+        const first = yield* Queue.take(timers.registered);
+        expect(first.failures).toBe(1);
         const failed = yield* until(
           () => registry.view(runId),
           (view) => pipe_(view?.report?.closure ?? "", Str.includes("core cannot say")),
         );
         expect(failed?.report?.closed).toBe(false);
-        const other = yield* started(yield* loaded("reported"), "another", {});
-        yield* settled(other.runId, "complete");
-        yield* Queue.offer(writes, undefined);
-        yield* until(
-          () => registry.view(other.runId),
-          (view) => view?.report?.closed === true,
-        );
-        expect(Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.list")).toHaveLength(1);
         core.restore("terminal.list");
-        yield* Queue.offer(moving, undefined);
-        yield* until(
+        yield* Deferred.succeed(first.due, undefined);
+        const closed = yield* until(
           () => registry.view(runId),
           (view) => view?.report?.closed === true,
         );
+        expect(closed?.report?.closure).toBe("The Run's agents are closed.");
+      }),
+    ),
+  ));
+
+test("a closure that fails again after a roster change waits out its own backoff, not the one before", () =>
+  runEffect(
+    hosted(
+      Effect.gen(function* () {
+        const core = yield* rig.startCore();
+        yield* closing(core);
+        const store = yield* Store;
+        const timers = yield* closeTimers();
+        const roster = yield* Queue.unbounded<void>();
+        yield* Layer.build(
+          reportsLayer({
+            env: env(),
+            installation: "this-machine",
+            stamp: "test",
+            linked: yield* Queue.unbounded<Peer>(),
+            live: () => Effect.succeed(false),
+            moved: store.watching(Effect.void),
+            coreMoved: Stream.fromQueue(roster),
+            closeAgain: timers.closeAgain,
+          }),
+        );
+        const first = yield* Queue.take(timers.registered);
+        yield* Queue.offer(roster, undefined);
+        const second = yield* Queue.take(timers.registered);
+        expect([first.failures, second.failures]).toEqual([1, 2]);
+        yield* Deferred.succeed(first.due, undefined);
+        expect(Exit.hasInterrupts(yield* Deferred.await(first.ended))).toBe(true);
       }),
     ),
   ));

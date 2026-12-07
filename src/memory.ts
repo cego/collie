@@ -17,14 +17,10 @@ export type Memory =
 
 export const PROC_ENV = "COLLIE_PROC";
 
-export const PRESSURE_SHORT = 10;
+export const PRESSURE_HIGH = 10;
 
-// WARNING: A hold of 0 is never short, pressure included.
 export const shortOfMemory = (memory: Memory, hold: number) =>
-  hold > 0 &&
-  memory.known &&
-  (memory.available < (memory.total * hold) / 100 ||
-    (memory.pressure !== null && memory.pressure >= PRESSURE_SHORT));
+  hold > 0 && memory.known && memory.available < (memory.total * hold) / 100;
 
 const unknown: (from: string) => Memory = (from) => ({ known: false, from });
 

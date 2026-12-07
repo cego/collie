@@ -143,12 +143,9 @@ pub enum Dialog {
         title: String,
         sitting: Sitting,
     },
-    /// A card's running check: what it is doing and its last lines, read off the live card,
-    /// or from its detail when the card is a face.
     Check {
         card: String,
         detail: Option<CardDetailSuccessCheck>,
-        /// The read its detail is awaited from, and the card's check that read was for.
         read: u64,
         read_for: Option<collie_desktop_protocol::generated::Check>,
     },
@@ -344,7 +341,6 @@ pub fn renewal_due(expires: Option<&str>, now: f64) -> bool {
     ((day as f64 * 86_400_000.0 - now) / 86_400_000.0).floor() < 14.0
 }
 
-/// An offer's key: its id, or `run:id` where another Run makes it.
 /// What tells one run of a Check from another; its sentence and timing move within one.
 fn invocation(
     check: &collie_desktop_protocol::generated::Check,
@@ -1190,8 +1186,7 @@ impl App {
         }
     }
 
-    /// An open Check dialog on a card's face reads the card's detail again each time its check moves;
-    /// another invocation's tail is not shown meanwhile.
+    /// Another invocation's tail is not shown while the card's detail is read again.
     fn settle_check(&mut self) {
         let Some(Dialog::Check { card, read_for, .. }) = &self.board.dialog else {
             return;

@@ -111,12 +111,14 @@ export class Rig {
     return this.path.join(this.root, "df");
   }
 
-  disk(percentFree: number) {
+  disk(freeGiB: number, sizeGiB = 100) {
     const file = this.dfPath;
+    const size = Math.round(sizeGiB * 1_048_576);
+    const free = Math.round(freeGiB * 1_048_576);
     return Effect.flatMap(FileSystem.FileSystem, (fs) =>
       fs.writeFileString(
         file,
-        `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 104857600 ${(100 - percentFree) * 1_048_576} ${percentFree * 1_048_576} ${100 - percentFree}% /\n`,
+        `Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/sda1 ${size} ${size - free} ${free} ${Math.ceil(((size - free) / size) * 100)}% /\n`,
       ),
     );
   }

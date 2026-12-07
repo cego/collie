@@ -271,7 +271,6 @@ export const register = (share: number) => {
           HC_SOCKET: Bun.env.HC_SOCKET ?? "",
         });
         const reached = { machine: { profile: "local", name: "mk-pc" }, desktop: bridge };
-        // WARNING: herdr's live agents reach the card a build after their event, so wait for it.
         const card = yield* until(
           () => cardOf(at),
           (task) => task?.questions?.[0]?.steer?.agent != null,
@@ -390,7 +389,10 @@ export const register = (share: number) => {
           ],
           answer: null,
         });
-        expect(yield* notified(at)).toContain(`needs-you:ask:${revision.name}`);
+        yield* until(
+          () => notified(at),
+          (names) => names.includes(`needs-you:ask:${revision.name}`),
+        );
 
         const late = yield* answer(at, "yes", "go");
         expect(late.envelope.error?.message).toContain(`"${revision.name}"`);
@@ -842,7 +844,6 @@ export const register = (share: number) => {
         expect(go).toMatchObject({ answer: null });
         expect(go.cause).toMatch(new RegExp(`^${at.agent}:submit:\\d+$`));
 
-        // WARNING: herdr's live agents reach the card a build after their event, so wait for it.
         const card = yield* until(
           () => cardOf(at),
           (task) => task?.state === "active",
@@ -906,7 +907,6 @@ export const register = (share: number) => {
   test("a workflow Choice's steering entry names the agent `run steer` reaches, and blank words are refused and supersede nothing", () =>
     atQuestion("collie-steer-entry-", (at) =>
       Effect.gen(function* () {
-        // WARNING: herdr's live agents reach the card a build after their event, so wait for it.
         const card = yield* until(
           () => cardOf(at),
           (one) => one?.questions?.[0]?.steer?.agent != null,

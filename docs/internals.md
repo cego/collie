@@ -104,8 +104,10 @@ says that time and how long each kind took to judge, slowest first:
 `the cleanup listing took 4000 ms; gathering took 500 ms; judging took task 3000 ms, worktree 500 ms`. A stream, such as
 the board's or a record's `runDetail`, is meant to stay open, so only its first value is timed:
 one that took over 2 s is logged as `the runDetail stream took 4900 ms to send its first value`,
-or `the door's runDetail stream took …` for a record the door's thread sent. Lines are flushed
-every 100 ms, so a host killed outright can lose its last few. Past 1 MiB the file starts
+or `the door's runDetail stream took …` for a record the door's thread sent. Lines are written as
+they are logged, those logged while a write is in flight together in the next, so a host
+killed outright loses the lines not yet written: those of the write it was making and any
+logged since. Past 1 MiB the file starts
 again and the previous one is kept as `host.log.1`. Look there first when a host stops
 answering. What a host started by a client writes to its stdout and stderr, a stack trace
 the log never saw among it, is in `host.out`: the client starts it through `/bin/sh`, which
@@ -273,7 +275,11 @@ pid and start token, or has written its exit status. It takes the record as its 
 check, by its Run, name, pass and command, and gets the one taken over instead of starting
 another. An agent's check is finished by the host itself once it exits, and the agent's
 `collie verify`, whose stream broke with the old host, asks the new one for that
-Verification by the check's id (`verifyFollow`), whatever its build. Nothing else is taken
+Verification by the check's id (`verifyFollow`), whatever its build. A check, an agent's or
+a gate's, whose process is gone with no exit status written is taken over too, and finished
+as a failed Verification of stage `lost`, its stderr saying the process was lost while its
+host was away, so it is no longer shown running: an agent's at once, a gate's when its
+replayed step asks for it. Nothing else is taken
 over: a host of any other build, or one that finds no `host.handed-over`, ends them all. No check of a Run starts while one a previous host left of that Run is
 still running: one that survives SIGKILL is ended again a second later, and named again,
 until it is gone.
@@ -376,8 +382,13 @@ ends it with nothing started.
 The chats' agents start elsewhere, and never wait.
 
 The same wait holds for disk: `waitForMemory` also reads `src/disk.ts`, the `df -Pk` reading
-and threshold `collie doctor`'s `disk` check uses (under a tenth or under 5 GiB free), for
-the state directory and the `checkout` its caller names. Memory short is said first; disk
+`collie doctor`'s `disk` check uses, for the state directory and the `checkout` its caller
+names, and holds while free bytes are under the `reserve` its caller must state: `minimum`
+(5 GiB) for a launch and a compaction, `disk-intensive` (10 GiB) for a Check pass,
+`collie verify` and a measurement. A filesystem's share of its size is never read. Doctor
+warns at the disk-intensive reserve, so it agrees with the wait on the filesystems both read;
+its other mounts (cache, worktrees, temporary directory) hold no start. Memory short is said
+first; disk
 short writes the same `memory-wait` control with a `Short of disk` sentence, so every door
 reads it the one way. A compaction waits too, through the `room` its `CompactionDeps` is
 given by a reused agent's boundary in `src/agents.ts`, before the attempt is recorded and
@@ -2076,7 +2087,8 @@ its time.
   real `git`, `ps` and `sleep`, the `sh` shims and stubs, and the fake `ssh` and the
   master it keeps. Core uses a persistent socket rather than an executable per request.
   A board build reuses the agent listing until a core event invalidates it, and a core
-  event that leaves every agent's status as it was builds nothing. A Run's record uses the board's listing; `run show` requests a fresh
+  event that leaves the roster as it was builds nothing: a change of an agent's pane id, name,
+  status or cwd rebuilds, and so does a change in the roster's order. A Run's record uses the board's listing; `run show` requests a fresh
   listing, which also becomes the board's. Historical measurements below predate the
   core-only migration.
   The board's one timer fires at the earliest `due` among its kept cards, the next time
@@ -2128,9 +2140,29 @@ its time.
   (`src/branches.ts`), `collie_module_revisions` and `collie_connections`. Each syncer is a
   side job (`src/side-jobs.ts`), with a 5-minute backstop for what changed outside Collie.
   `bench/board-reads/first.ts` times host start to first Snapshot on a snapshot copy.
+- **The host's clocks** ([ADR-draft-the-host-works-only-when-asked-or-told](adr/draft-the-host-works-only-when-asked-or-told.md)
+  D14). `collie/no-host-clock` fails lint on a clock in host code outside a syncer module:
+  `Schedule.spaced`, `Schedule.fixed`, `Stream.tick`, `setInterval`, `Effect.repeat` with a
+  schedule, `Effect.retry`, `Effect.repeat`, `Stream.repeat` or `Stream.retry` driven by a
+  delayed Schedule, a sleep in a loop or in an `Effect.whileLoop`'s body, and a fixed
+  `timeoutOption` in an open loop. The clocks the host keeps, each in the syncer of what it
+  waits on:
+  - core (`src/syncers/core.ts`): subscribing to core's events again, at once and then from
+    100 ms doubling to 30 s while core cannot be reached, and starting the Home's chat
+    terminal again after a refused start, from 1 s doubling to 5 minutes;
+  - peers (`src/peers.ts`, `src/syncers/peers.ts`): the silence check, every 5 s while a
+    control link is open, which ends a link heard from for none of 15 s; the 15 s beat; the
+    user directory's 5-minute backstop; and a report or notice owed to a linked peer, offered
+    again every 5 s until its host answers;
+  - reports (`src/syncers/reports.ts`): a reported Run's closure that failed, tried again from
+    1 s doubling to 5 minutes, or at once when core's roster moves;
+  - the forge, git, workflow modules, usage, outages, harnesses, processes and the host's
+    output, each under `src/syncers/`;
+  - the board's one timer, for the earliest card `due`.
 - **A card is its face** (`src/card-face.ts`). The `faces` stream sends each card as
   its face shows it: `latestReport` holds only what the card draws of its latest report
-  (summary, blocker, next action, readiness, a title where it opens, where a retry reads),
+  (summary, blocker, next action, readiness, the title and address of a ready report,
+  where a retry reads),
   in place of `narratives`, and a running Check comes without its log path or last lines.
   The rest is read when a client opens it: `cardDetail` answers a Task's reports and its
   Check's log and tail with a revision of them, and `Unchanged` when asked with the
@@ -2139,8 +2171,9 @@ its time.
   it, so asking first does not hold a client's first board until the engine serves. All three are additive
   under ADR-0038 D5 and leave `PROTOCOL` as it is: `identity` says `faces: true`, and
   Desktop then follows `faces` and reads `cardDetail` as it opens a card's record (its
-  Facts list the reports and Check tail), as Open report resolves the report its face
-  showed to an address, and each time an open Check dialog's check moves.
+  Facts list the reports and Check tail), and each time an open Check dialog's check moves.
+  Open report opens the address the face carries; only a face from a host before that
+  address resolves its report through `cardDetail`.
   `board` still sends a previous-version client every card whole; a publication
   prepares its cards (the whole form reads each Check's tail) only while a reader
   follows it, so a host with no such client reads no tail.
@@ -2207,7 +2240,11 @@ its time.
   which the store keeps by Run and by card and updates by the cards a write touched, and what it
   finds moved belongs to that build rather than the next. A Run that joins or leaves the Live
   Runs, as an archive or a revive makes it, names itself. The door is told what every build
-  since its last listing moved, with the order the newest of them committed, not that of the board it got nor of a build still running, since the board stream may skip one. Its Runs starting or ending a check names every Run with a running check, whose cards
+  since its last listing moved, since the board stream may skip one, with the Runs and the order
+  committed together in the step that observed them, so a listing running meanwhile cannot leave
+  it facts from one and order from another.
+
+  A Run starting or ending a check names every Run with a running check, whose cards
   count the others; a module revision moves only the cards whose Runs work under that project, and a
   user or shipped one moves every card. Clearing one engine address moves only that Run. A
   build derives a card that does not stand, counted as a derivation whether or not its key
@@ -2230,6 +2267,7 @@ its time.
   last read them, rather than waiting on a read in flight. What lag is left is
   JavaScriptCore's Eden collections, 11 to 27 ms each about once a second at a ~100 MB heap;
   the ADR says why no worker thread was built.
+
 - **A test waits for a state.** It waits with `until` (`test/support/host.ts`) for what it
   needs: a run `suspended`, a file written, a pane gone. Real IO takes the time it takes,
   and a fixed sleep is too long on an idle machine and too short on a busy one. For timers
@@ -3039,8 +3077,9 @@ the native operator observations that remain pending.
 
 `artefactSearch` reads cached catalogue metadata newest detected first, a page at a time.
 Triggers on `collie_artefacts` keep `collie_artefact_words`, an SQLite FTS5 table, in step
-with every write. Each artefact's row there holds its words and facet tokens for its Run, kind,
-role and whether it is unseen, and its rowid is a slot in `collie_artefact_slots`: the
+with every write. Each artefact's row there holds its title, description, URL, source and
+export source in a column each, so a phrase never spans two fields, and facet tokens for its
+Run, kind, role and whether it is unseen, and its rowid is a slot in `collie_artefact_slots`: the
 detection time in milliseconds times 2^20, plus a counter for artefacts detected in the same
 millisecond, which come newest written first. Every search that asks for that order with
 `written`, as `searchFlock` does, is one FTS5 match walked down that rowid and stopped at the
@@ -3050,7 +3089,8 @@ like a Live one's. A query is one phrase whose last word may be a prefix. The cu
 artefact is found by its slot; if it was detected again or removed since, the next page
 starts again at the top of its old millisecond, so it may repeat that millisecond's matches
 but skips none. A caller from before the index sends no `written`, and gets its old order and
-cursor: ties in a millisecond by Run and id. Its walk stops at the page's last millisecond,
+cursor: ties in a millisecond by Run and id. Its walk starts below the end of the cursor's
+millisecond and stops at the page's last millisecond,
 and only that millisecond's ties are sorted before any catalogue row is read. A host's coverage is zero unless the search names a Run, when it is one if the
 host holds that Run, found by its key in `collie_runs` without reading its record; clients from
 before this index route reads and changes by that coverage. Each Machine searches its own index,

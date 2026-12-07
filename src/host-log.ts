@@ -25,7 +25,7 @@ export const hostLogger = (file: string, maxBytes: number = MAX_BYTES) =>
       buffer = [];
       return lines.length === 0 ? Effect.void : append(lines);
     }).pipe(Effect.uninterruptible);
-    // WARNING: Flushed often: a host stopped past its grace exits without flushing.
+    // WARNING: written as lines arrive, those logged during a write in the next: a host stopped past its grace loses only what is unwritten.
     const flushing = yield* Queue.take(waiting).pipe(
       Effect.andThen(flush),
       Effect.forever,

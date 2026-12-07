@@ -18,7 +18,7 @@ import { runEffect } from "./support/effect";
 import { stopHost } from "./support/host";
 import { recordsAt } from "./support/records";
 import { proves } from "./support/world";
-import { keepCosts, rowsReadSoFar } from "../src/costs";
+import { costsTaken, rowsReadSoFar } from "../src/costs";
 
 let stateDir: string;
 
@@ -200,7 +200,7 @@ test("another process reads the register through the host", () =>
 test("every registered agent is read again only once one is registered", () =>
   runEffect(
     Effect.gen(function* () {
-      keepCosts(`${stateDir}/costs.counts`);
+      yield* costsTaken(`${stateDir}/costs.counts`);
       for (const n of Arr.range(1, 50)) {
         yield* registerAgent(here, entry({ agent: `impl-${n}`, paneId: `1-${n}` }));
       }

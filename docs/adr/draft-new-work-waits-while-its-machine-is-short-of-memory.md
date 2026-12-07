@@ -29,17 +29,19 @@ can read.
 
 ## Decision
 
-**D1. A Machine is short of memory** while either of these holds:
+**D1. A Machine is short of memory** while its available memory is under `memory_hold`
+percent of its total. `memory_hold` is a setting, 10 by default, where 0 means never.
 
-- Its available memory is under `memory_hold` percent of its total. `memory_hold` is a
-  setting, 10 by default, where 0 means never.
-- On Linux, its memory pressure, `full avg10` in `/proc/pressure/memory`, is 10 or more.
-  This rule is off too when `memory_hold` is 0.
+On Linux its memory pressure, `full avg10` in `/proc/pressure/memory`, is read and said in
+the wait's sentence and `collie doctor`, but is information, not a hold. A first version
+also held work while pressure was 10 or more. On vm-mk that held work with 39 of 64 GB
+available, far above the 10% hold, so pressure alone held it. The October reset above had
+2 GB of 62 available, which the memory rule catches alone.
 
 How each Machine is read:
 
 - Linux reads `MemAvailable` and `MemTotal` from `/proc/meminfo`. A kernel without pressure
-  information is read by memory alone.
+  information is read without it.
 - macOS reads `kern.memorystatus_level`, the percentage of memory the system counts as
   available.
 - Each host reads its own Machine.
@@ -97,12 +99,24 @@ otherwise park a Run whose agent did nothing wrong.
   is open. Once the command starts, the budget runs again: a running verify still does not
   pause it.
 
-**D8. Disk is waited for the same way.** The same starts wait while a filesystem holding the
-state directory or the Run's checkout is low by `collie doctor`'s `disk` reading: under a
-tenth or under 5 GiB free, with no setting. A compaction Collie is about to ask a reused agent
-for waits too, for disk alone, so a full disk cannot lose the record that it finished. This
-amends D3 for that one point. The card reads `Short of disk on <machine>, waiting for
+**D8. Disk is waited for the same way, by what a start writes.** A filesystem holding the
+state directory or the Run's checkout is read as `collie doctor` reads it, and only its free
+bytes count. Each start keeps a reserve, with no setting:
+
+- an agent's launch and a compaction Collie is about to ask a reused agent for write little,
+  a transcript, logs and records, and wait only while free is under 5 GiB, the minimum
+  reserve;
+- a **Check pass**, a `collie verify` command and a measurement run a project's builds and
+  suites, which can write gigabytes, and wait while free is under 10 GiB: the minimum reserve
+  and room for one of them.
+
+A compaction waits for disk alone, so a full disk cannot lose the record that it finished.
+This amends D3 for that one point. The card reads `Short of disk on <machine>, waiting for
 space: …`.
+
+Amended 2026-12-07 (#702): a filesystem under a tenth of its size free was also short. Above
+50 GiB that tenth exceeds 5 GiB, so it was the only rule that held anything, and only on large
+volumes: a reviewer's launch waited 34 hours with 27.6 GiB free on a 290 GiB volume.
 
 ## Consequences
 
@@ -122,3 +136,11 @@ space: …`.
 - A wait for memory costs a step none of its agent's Output budget, however long the
   Machine stays short (D7). A Run is parked for want of an Output only for time its agent
   spent idle with nothing held for it.
+- `collie doctor`'s `disk` check warns below 10 GiB free, the disk-intensive reserve, so on a
+  filesystem both read it warns exactly when some start would wait. Doctor reads the state
+  directory, the cache, Collie's worktrees and the temporary directory; a start reads the
+  state directory and its own checkout. A warning on the cache or temporary directory alone
+  holds nothing, and a checkout outside Collie's worktrees, on a filesystem doctor does not
+  read, can hold a start while doctor passes. This amends
+  [ADR-0045](0045-collie-removes-what-it-made-once-nothing-needs-it.md) D7, which warned under
+  10% or 5 GiB free.

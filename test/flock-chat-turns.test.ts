@@ -404,14 +404,14 @@ test("Desktop speaks first only about what matters, and the rest goes with the h
         // WARNING: Nobody is there to click an answer, so the question is refused rather than waited on.
         expect(seen.refusals).toEqual(seen.prompts.slice(0, 1));
         const fs = yield* FileSystem.FileSystem;
-        for (
-          let tries = 0;
-          tries < 200 && !(yield* fs.exists(`${dir}/flock-usage.jsonl`));
-          tries++
-        ) {
+        const written = fs
+          .readFileString(`${dir}/flock-usage.jsonl`)
+          .pipe(Effect.orElseSucceed(() => ""));
+        let usage = yield* written;
+        for (let tries = 0; tries < 200 && !Str.endsWith("\n")(usage); tries++) {
           yield* TestClock.withLive(Effect.sleep("10 millis"));
+          usage = yield* written;
         }
-        const usage = yield* fs.readFileString(`${dir}/flock-usage.jsonl`);
         expect(Str.split(Str.trim(usage), "\n")).toHaveLength(1);
         expect(
           yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Json))(usage).pipe(Effect.orDie),
@@ -1227,14 +1227,14 @@ test("Desktop's own turn on Pi records its harness, model and token counts", () 
         yield* TestClock.adjust("3 seconds");
         yield* Fiber.join(ended);
         const fs = yield* FileSystem.FileSystem;
-        for (
-          let tries = 0;
-          tries < 200 && !(yield* fs.exists(`${dir}/flock-usage.jsonl`));
-          tries++
-        ) {
+        const written = fs
+          .readFileString(`${dir}/flock-usage.jsonl`)
+          .pipe(Effect.orElseSucceed(() => ""));
+        let usage = yield* written;
+        for (let tries = 0; tries < 200 && !Str.endsWith("\n")(usage); tries++) {
           yield* TestClock.withLive(Effect.sleep("10 millis"));
+          usage = yield* written;
         }
-        const usage = yield* fs.readFileString(`${dir}/flock-usage.jsonl`);
         expect(
           yield* Schema.decodeEffect(Schema.fromJsonString(Schema.Json))(usage).pipe(Effect.orDie),
         ).toMatchObject({

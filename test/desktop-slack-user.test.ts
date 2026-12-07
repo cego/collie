@@ -17,110 +17,114 @@ import type { Keyring } from "../desktop/src/bun/credentials";
 import { fingerprint, givenCredentials } from "../desktop/src/bun/given";
 import { localRoute } from "../desktop/src/bun/machine";
 import { ranWith } from "../desktop/src/bun/onboarding";
-import { SLACK_CALLBACK_PORT } from "../desktop/src/shared/slack";
 import type { SlackUserState } from "../desktop/src/shared/flock";
 import { slackApi } from "../src/slack";
 import { probeSlack } from "../src/slack-credentials";
+import { SLACK_CALLBACK_PORT } from "../desktop/src/shared/slack";
 import { fakeSlack } from "./support/slack";
 import { runEffect } from "./support/effect";
 
 const SIGNED_IN = (n: number) =>
   `SLACK_USER_TOKEN=xoxe.xoxp-1-access-${n}\nSLACK_USER_ID=U456\nSLACK_TEAM_ID=T123\nSLACK_USER_SCOPES=chat:write,channels:read,groups:read,reactions:write,reactions:read,channels:history,groups:history,search:read\n`;
 
-const desktop = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-slack-user-" });
-  const fake = fakeSlack();
-  const stored = credentialsFile(`${dir}/desktop`, `${dir}/no-keyring`);
-  let pause: {
-    readonly reached: Deferred.Deferred<void>;
-    readonly release: Deferred.Deferred<void>;
-  } | null = null;
-  const pauseGrantLookup = Effect.gen(function* () {
-    const held = { reached: yield* Deferred.make<void>(), release: yield* Deferred.make<void>() };
-    pause = held;
-    return held;
+const desktopOn = (callbackPort: number) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-slack-user-" });
+    const fake = fakeSlack();
+    const stored = credentialsFile(`${dir}/desktop`, `${dir}/no-keyring`);
+    let pause: {
+      readonly reached: Deferred.Deferred<void>;
+      readonly release: Deferred.Deferred<void>;
+    } | null = null;
+    const pauseGrantLookup = Effect.gen(function* () {
+      const held = { reached: yield* Deferred.make<void>(), release: yield* Deferred.make<void>() };
+      pause = held;
+      return held;
+    });
+    const keyring: Keyring = {
+      ...stored,
+      lookup: (key) =>
+        Effect.tap(stored.lookup(key), () => {
+          const now = pause;
+          if (key !== "slack-user-grant" || now === null) {
+            return Effect.void;
+          }
+          pause = null;
+          return Deferred.succeed(now.reached, undefined).pipe(
+            Effect.andThen(Deferred.await(now.release)),
+          );
+        }),
+    };
+    const reachable = new Set(["vm", "mini"]);
+    const routes = Arr.map(["vm", "mini"], (name) => ({
+      ...localRoute([], name),
+      machine: { profile: name, name },
+      execute: (script: string, stdin?: Uint8Array) =>
+        reachable.has(name)
+          ? ranWith(["env", `HOME=${dir}/${name}`, "XDG_CONFIG_HOME=", "sh", "-c", script], stdin)
+          : Effect.succeed({ code: 1, out: "", err: "unreachable" }),
+    }));
+    const given = yield* givenCredentials({
+      dir: `${dir}/given`,
+      keyring,
+      skipped: () => Effect.succeed([]),
+      tell: () => Effect.void,
+      give: {
+        gitlab: () => Effect.succeed(null),
+        helle: () => Effect.succeed(null),
+        linear: () => Effect.succeed(null),
+        slack: (route, text) =>
+          giveSlackUser([route], text).pipe(Effect.map((all) => all[0]!.failed)),
+      },
+    });
+    const opened: Array<URL> = [];
+    const browser = {
+      answer: (authorize: URL) => {
+        const returned: Array<[string, string]> = [
+          ["code", "the-code"],
+          ["state", authorize.searchParams.get("state")!],
+        ];
+        return returned;
+      },
+    };
+    const session = yield* slackUserSession({
+      callbackPort,
+      keyring,
+      give: (text) => given.giveEvery(routes, "slack", text),
+      retireBot: stored.forgetSlackBot,
+      open: (url) => {
+        const authorize = new URL(url);
+        opened.push(authorize);
+        return HttpClient.get(
+          `${authorize.searchParams.get("redirect_uri")!}?${new URLSearchParams(browser.answer(authorize)).toString()}`,
+        ).pipe(Effect.provide(FetchHttpClient.layer), Effect.orDie, Effect.asVoid);
+      },
+      client: fake.client,
+    });
+    const file = (name: string, which: string) => `${dir}/${name}/.config/collie/${which}`;
+    const held = Effect.forEach(["vm", "mini"], (name) =>
+      fs.readFileString(file(name, "slack-user.env")).pipe(Effect.orElseSucceed(() => null)),
+    );
+    const oauthCalls = () => Arr.filter(fake.calls, (call) => call.method === "oauth.v2.access");
+    return {
+      dir,
+      keyring,
+      fake,
+      session,
+      given,
+      routes,
+      reachable,
+      browser,
+      opened,
+      held,
+      file,
+      oauthCalls,
+      pauseGrantLookup,
+    };
   });
-  const keyring: Keyring = {
-    ...stored,
-    lookup: (key) =>
-      Effect.tap(stored.lookup(key), () => {
-        const now = pause;
-        if (key !== "slack-user-grant" || now === null) {
-          return Effect.void;
-        }
-        pause = null;
-        return Deferred.succeed(now.reached, undefined).pipe(
-          Effect.andThen(Deferred.await(now.release)),
-        );
-      }),
-  };
-  const reachable = new Set(["vm", "mini"]);
-  const routes = Arr.map(["vm", "mini"], (name) => ({
-    ...localRoute([], name),
-    machine: { profile: name, name },
-    execute: (script: string, stdin?: Uint8Array) =>
-      reachable.has(name)
-        ? ranWith(["env", `HOME=${dir}/${name}`, "XDG_CONFIG_HOME=", "sh", "-c", script], stdin)
-        : Effect.succeed({ code: 1, out: "", err: "unreachable" }),
-  }));
-  const given = yield* givenCredentials({
-    dir: `${dir}/given`,
-    keyring,
-    skipped: () => Effect.succeed([]),
-    tell: () => Effect.void,
-    give: {
-      gitlab: () => Effect.succeed(null),
-      helle: () => Effect.succeed(null),
-      linear: () => Effect.succeed(null),
-      slack: (route, text) =>
-        giveSlackUser([route], text).pipe(Effect.map((all) => all[0]!.failed)),
-    },
-  });
-  const opened: Array<URL> = [];
-  const browser = {
-    answer: (authorize: URL) => {
-      const returned: Array<[string, string]> = [
-        ["code", "the-code"],
-        ["state", authorize.searchParams.get("state")!],
-      ];
-      return returned;
-    },
-  };
-  const session = yield* slackUserSession({
-    keyring,
-    give: (text) => given.giveEvery(routes, "slack", text),
-    retireBot: stored.forgetSlackBot,
-    open: (url) => {
-      const authorize = new URL(url);
-      opened.push(authorize);
-      return HttpClient.get(
-        `${authorize.searchParams.get("redirect_uri")!}?${new URLSearchParams(browser.answer(authorize)).toString()}`,
-      ).pipe(Effect.provide(FetchHttpClient.layer), Effect.orDie, Effect.asVoid);
-    },
-    client: fake.client,
-  });
-  const file = (name: string, which: string) => `${dir}/${name}/.config/collie/${which}`;
-  const held = Effect.forEach(["vm", "mini"], (name) =>
-    fs.readFileString(file(name, "slack-user.env")).pipe(Effect.orElseSucceed(() => null)),
-  );
-  const oauthCalls = () => Arr.filter(fake.calls, (call) => call.method === "oauth.v2.access");
-  return {
-    dir,
-    keyring,
-    fake,
-    session,
-    given,
-    routes,
-    reachable,
-    browser,
-    opened,
-    held,
-    file,
-    oauthCalls,
-    pauseGrantLookup,
-  };
-});
+
+const desktop = desktopOn(0);
 
 test("the authorize URL asks for posting, reading and reaction user scopes, with an S256 challenge", () => {
   expect(pkceChallenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk")).toBe(
@@ -227,7 +231,7 @@ test("a sign-in keeps nothing and gives nothing unless Slack's answer is the hum
       expect(exchange!.parameters).toMatchObject({
         client_id: "2673706937.12461393591409",
         code: "the-code",
-        redirect_uri: "http://localhost:47328/slack/callback",
+        redirect_uri: app.opened.at(-1)!.searchParams.get("redirect_uri")!,
       });
       expect(pkceChallenge(exchange!.parameters.code_verifier!)).toBe(
         app.opened.at(-1)!.searchParams.get("code_challenge")!,
@@ -247,18 +251,33 @@ test("a sign-in keeps nothing and gives nothing unless Slack's answer is the hum
     }),
   ));
 
+test("a sign-in completes while the shared callback port 47328 is held", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          Bun.serve({
+            hostname: "127.0.0.1",
+            port: SLACK_CALLBACK_PORT,
+            fetch: () => new Response(""),
+          }),
+        ),
+        (server) => Effect.promise(() => server.stop(true)),
+      );
+      const app = yield* desktop;
+      const { grant } = yield* app.session.signIn;
+      expect(grant.userName).toBe("sam");
+    }),
+  ));
+
 test("a sign-in refuses, naming the port, when its callback port is taken", () =>
   runEffect(
     Effect.gen(function* () {
-      const app = yield* desktop;
-      const holder = Bun.serve({
-        hostname: "127.0.0.1",
-        port: SLACK_CALLBACK_PORT,
-        fetch: () => new Response(""),
-      });
+      const holder = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: () => new Response("") });
+      yield* Effect.addFinalizer(() => Effect.promise(() => holder.stop(true)));
+      const app = yield* desktopOn(holder.port!);
       const failed = yield* app.session.signIn.pipe(Effect.flip);
-      yield* Effect.promise(() => holder.stop(true));
-      expect(failed).toContain(`Port ${SLACK_CALLBACK_PORT} is in use`);
+      expect(failed).toContain(`Port ${holder.port} is in use`);
       expect(app.opened).toEqual([]);
     }),
   ));

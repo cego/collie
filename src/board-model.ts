@@ -431,6 +431,37 @@ export const SaidPart = Schema.Struct({
   since: Schema.optionalKey(Schema.Finite),
 });
 export type SaidPart = typeof SaidPart.Type;
+export type Said = ReadonlyArray<SaidPart>;
+export type Text = string | Said;
+
+export const said = (literals: TemplateStringsArray, ...values: ReadonlyArray<Text>) => {
+  const parts: Array<SaidPart> = [];
+  const add = (part: SaidPart) => {
+    const last = parts.at(-1);
+    const slot = part.ago !== undefined || part.since !== undefined;
+    if (!slot && part.text === "") {
+      return;
+    }
+    if (!slot && last !== undefined && last.ago === undefined && last.since === undefined) {
+      parts[parts.length - 1] = { text: last.text + part.text };
+      return;
+    }
+    parts.push(part);
+  };
+  for (const [at, literal] of literals.entries()) {
+    add({ text: literal });
+    const value = values[at];
+    if (Predicate.isString(value)) {
+      add({ text: value });
+    } else if (value !== undefined) {
+      for (const part of value) {
+        add(part);
+      }
+    }
+  }
+  const returned: Said = parts;
+  return returned;
+};
 
 export const ReportFace = Schema.Struct({
   summary: Schema.String,
@@ -439,6 +470,7 @@ export const ReportFace = Schema.Struct({
   state: NarrativeReport.fields.state,
   reason: Schema.NullOr(Schema.String),
   title: Schema.optionalKey(Schema.String),
+  address: NarrativeReport.fields.address,
   retries: Schema.optionalKey(Schema.Struct({ installation: Schema.String, run: Schema.String })),
 });
 export type ReportFace = typeof ReportFace.Type;

@@ -2,6 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Clock, Effect, FileSystem, Queue, Schedule, Schema, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import { readAudit } from "../src/audit";
 import { readDispositions } from "../src/disposition";
 import { recordReply } from "../src/replies";
@@ -300,9 +301,9 @@ test("a card written while a publish's nudge waits wakes the merge watch, and on
           herdr: new Herdr(env),
           board: Effect.succeed({ runs: [], views: [] }),
           boards,
-          rows: Effect.sync(() => {
+          rows: Effect.suspend(() => {
             rounds++;
-            return { runs: [], views: [] };
+            return Effect.die("counted, and ended before it reads anything");
           }),
           nudged,
           panels: new Map(),
@@ -326,20 +327,25 @@ test("a card written while a publish's nudge waits wakes the merge watch, and on
             schedule: Schedule.spaced("50 millis"),
           }),
           Effect.timeout("5 seconds"),
+          TestClock.withLive,
         );
+      const write = Effect.andThen(
+        Effect.forkScoped(
+          Effect.andThen(Effect.sleep("1 millis"), Queue.offer(written, undefined)),
+        ),
+        TestClock.adjust("1 millis"),
+      );
       yield* settled(1);
       const first = rounds;
-      yield* Queue.offer(written, undefined);
-      yield* Effect.sleep("500 millis");
+      yield* write;
       expect(rounds).toBe(first);
       nudged.set(
         "https://gitlab.example.com/mk/project/-/merge_requests/7",
         yield* Clock.currentTimeMillis,
       );
-      yield* Queue.offer(written, undefined);
+      yield* write;
       yield* settled(first + 1);
-      expect(rounds).toBeGreaterThan(first);
-    }),
+    }).pipe(Effect.provide(TestClock.layer())),
   ));
 
 test("a merge while a Run waits on its check left to CI stops the Run, records the merge, and proves nothing", () =>
