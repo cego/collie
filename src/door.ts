@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { isMainThread } from "node:worker_threads";
 import {
   Cause,
@@ -184,7 +185,7 @@ export const modelListing = <A, E, R>(
       // WARNING: listed in the step that observes, so a listing running meanwhile cannot split the door's facts from its order.
       if (facts === undefined) {
         const named = Arr.flatMap([...moved.names], (name) =>
-          name.startsWith("run:") ? [name.slice("run:".length)] : [],
+          Str.startsWith("run:")(name) ? [Str.slice("run:".length)(name)] : [],
         );
         const read = yield* reads.named(named);
         yield* model.observeNamed(named, read, moved.names).pipe(
@@ -206,11 +207,7 @@ export const modelListing = <A, E, R>(
       }
       const built = yield* build(facts, moved);
       return { facts, built };
-    }).pipe(
-      Effect.onExit((exit) =>
-        exit._tag === "Success" ? Effect.void : Effect.sync(() => model.putBack(moved)),
-      ),
-    );
+    }).pipe(Effect.onError(() => Effect.sync(() => model.putBack(moved))));
   });
 
 export type FromDoor =
