@@ -55,6 +55,18 @@ Decide first whether this repository is a package or an application: read its
 on tags or releases and no deploy makes it a package. Say which in your Output, with the
 evidence.
 
+For an application, also name from its workflows, in `stage_jobs`, the jobs that deploy
+to staging: those a pull request's workflow runs start (`merge_request`), and those a tag's
+start (`tag`). Either list may be empty.
+
+Name in `applications` every application this repository deploys, by the name its deploy jobs
+give it: `spilnu` for `stage:spilnu` and `prod:spilnu`. A repository that deploys several,
+such as a monorepo, names each one it deploys.
+Before anything is batched or staged, Collie claims in Helle the repository's own project
+alone where Helle has one by its name; otherwise the project of each application named here
+and of each stage job's name (`stage:spilnu`) in the repository's group. A repository's
+`.collie/helle.json` names them instead. Where a claim cannot be resolved it asks the human. An application that names neither an application nor a stage job here is not renovated at all.
+
 List every open pull request authored by Renovate Bot on this repository with
 `gh pr list --author app/renovate --state open`, and assess the whole batch **before
 merging any of them**. For each one: what it bumps, from what to what, what its release
@@ -114,9 +126,12 @@ why and what you recommend.
 
 ## stage
 
-This Run now holds the repository in Helle — Collie claimed it and waited for the turn
-before this step started — or the repository has no Helle project. Either way the shared
-things are yours until the Run ends: stage, the default branch, the tag.
+This Run now holds every Helle project it needs — Collie claimed them and waited for the
+turn before this step started — and staging, the default branch and the tag are yours until the
+Run ends. Where Helle needed none, or the human said to go on without a claim, the Run holds
+nothing: that is leave to go on, not staging to yourself, since another Helle holder may still
+have its turn. Then, before each deploy or rollback, check that staging's latest deployment is
+this batch or the stable release, and say in your Output whose it is if it is neither.
 
 Prove the batch branch deploys to stage without issue:
 

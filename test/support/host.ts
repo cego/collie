@@ -563,6 +563,7 @@ export const workspace = Effect.fn("HostTest.workspace")(function* (prefix: stri
     "stage.gitlab.md",
     "stage.github.md",
     "staging.ts",
+    "step-history.ts",
     "general.workflow.ts",
     "general.md",
     "tune-up.workflow.ts",
