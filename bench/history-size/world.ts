@@ -29,6 +29,38 @@ export const worldOf = (live: string) => ({
 });
 export type World = ReturnType<typeof worldOf>;
 
+const ran = (argv: ReadonlyArray<string>) => {
+  const done = Bun.spawnSync([...argv], { cwd: root, stdio: ["ignore", "inherit", "inherit"] });
+  if (done.exitCode !== 0) {
+    process.exit(done.exitCode ?? 1);
+  }
+};
+const git = (argv: ReadonlyArray<string>) =>
+  Bun.spawnSync(["git", ...argv], { cwd: root }).stdout.toString();
+export const hash = (parts: ReadonlyArray<string>) => Bun.hash(parts.join("\0")).toString(16);
+export const readOr = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
+
+export const builtBinary = () => {
+  if (!existsSync(`${root}node_modules/effect/package.json`)) {
+    ran(["bun", "install", "--frozen-lockfile"]);
+  }
+  const tree = hash([
+    git(["rev-parse", "HEAD"]),
+    git(["diff", "HEAD"]),
+    ...git(["ls-files", "--others", "--exclude-standard"])
+      .split("\n")
+      .filter((path) => path !== "")
+      .map((path) => `${path}\0${readFileSync(`${root}${path}`, "utf8")}`),
+  ]);
+  const binaryStamp = `${root}.scratch/history-size/binary.stamp`;
+  mkdirSync(`${root}.scratch/history-size`, { recursive: true });
+  if (!existsSync(binary) || readOr(binaryStamp) !== tree) {
+    ran(["bun", "run", "build"]);
+    writeFileSync(binaryStamp, tree);
+  }
+  return tree;
+};
+
 const REFUSED = ["gh", "glab", "herdr", "codex", "opencode", "pi"];
 
 export const make = (world: World) => {

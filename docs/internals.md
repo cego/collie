@@ -2428,6 +2428,54 @@ taken exits 2. Its last line is `{ small, large, failures }`.
 also reads every Run in `host.db` (`src/costs.ts`). The gate must fail on that, which shows it
 can see a cost that grows with History.
 
+### Measuring what live Runs cost the host
+
+`bench/live-runs/` measures the host's cost per [Moved fact](../CONTEXT.md) as the number of live
+Runs grows
+([ADR-draft-a-moved-fact-costs-the-same-at-any-number-of-live-runs](adr/draft-a-moved-fact-costs-the-same-at-any-number-of-live-runs.md) D5):
+
+```sh
+bun bench/live-runs/run.ts --live 20
+bun bench/live-runs/gate.ts
+```
+
+`run.ts` builds `bin/collie` when the tree moved, as the History-size bench does, and seeds a
+fresh state directory each time, in a short directory under `TMPDIR`, on the same fake core and
+refusing forge and harness commands. Its History is two finished Runs copied to 20 and moved a
+month back. Each of the `--live` Tasks is one Run of `bench-pair` on a branch of its own (a
+worktree of the bench's project), with two fake agents working. It then plays one 60 s
+workload whose share per live Run is the same at any size, each Run's share starting at its own
+offset in the first 10 s: each agent's turn ends and starts again, the first agent asks a
+question through the Claude `AskUserQuestion` hook and it is answered, a `collie verify` runs
+`true` on the Run, and a commit lands on its branch. A board and a Desktop-shaped subscriber
+follow throughout, and a fresh board subscriber opens at 25 s and 50 s. Its last line is one
+JSON object:
+
+- `live`: the live Tasks; `moved_facts`: the Moved facts the host counted over the workload.
+- `files_read_per_fact`, `commands_per_fact`, `rows_per_fact` and `derivations_per_fact`:
+  the files the host read, the commands it spawned, the rows it read and the cards it derived
+  over the workload, each divided by `moved_facts` (the counters of `src/costs.ts`).
+- `host_cpu_ms_per_live_run`: the host's utime and stime over the workload, over `live`.
+- `board_build_p50_ms`, `board_build_p90_ms` and `board_build_p99_ms`: whole-board builds in
+  the workload, as the History-size bench times them.
+- `faces_first_ms`: the median of the fresh subscribers' waits for their first board.
+- `verify_first_ms`: the median of the `verify` streams' waits for their first value.
+- `git_sync_round_ms`: the 90th percentile of Git sync rounds that read a branch.
+- `board_mismatches`: the live cards whose section, Unseen mark or merge request differ from
+  the seeded world, on the board after seeding and at the workload's end.
+
+A workload step that failed or took more than 90 s is printed and exits 1.
+
+`gate.ts` takes one sample at 5 and one at 20 and fails when a per-fact count at 20 is above
+5's by more than 10 % plus a floor (1 file, 0.25 commands, 20 rows and 0.5 derivations per
+fact), or when either sample has a board mismatch. The timings are reported, not judged. A
+sample that cannot be taken exits 2, and its last line is `{ small, large, failures }`.
+`--report` prints the same judgement and exits 0 whatever it found: today's host fails the
+strict gate, so it is how the bench is read until the passes it measures have moved.
+`--plant` starts both hosts with `COLLIE_COSTS_PLANT_LIVE=true`, under which each Moved fact
+also reads every file of every agent's control directory (`src/costs.ts`). The strict gate
+must fail on that, which shows it can see a pass that walks every live agent.
+
 ### Test-suite measurements, 26 October 2026
 
 Measured on vm-mk (24 cores, Bun 1.4.4) on ef9b4555, under the Machine budget of 16 with 4

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { Effect } from "effect";
 import { connect } from "../../src/host";
@@ -8,7 +8,18 @@ import { serveFakeHc } from "../../test/support/fake-hc";
 import { stopHost } from "../../test/support/host";
 import { refusal } from "../record-open/guards";
 import { cloneHistory, seedLive } from "./seed";
-import { binary, enter, keptOf, liveOf, make, root, waitFilled, worldOf } from "./world";
+import {
+  builtBinary,
+  enter,
+  hash,
+  keptOf,
+  liveOf,
+  make,
+  readOr,
+  root,
+  waitFilled,
+  worldOf,
+} from "./world";
 
 const SIZES = [1000, 10_000];
 const MONTH_MS = 30 * 24 * 60 * 60 * 1000;
@@ -19,28 +30,8 @@ const run = (argv: ReadonlyArray<string>) => {
     process.exit(ran.exitCode ?? 1);
   }
 };
-const git = (argv: ReadonlyArray<string>) =>
-  Bun.spawnSync(["git", ...argv], { cwd: root }).stdout.toString();
-const hash = (parts: ReadonlyArray<string>) => Bun.hash(parts.join("\0")).toString(16);
-const readOr = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
 
-if (!existsSync(`${root}node_modules/effect/package.json`)) {
-  run(["bun", "install", "--frozen-lockfile"]);
-}
-const tree = hash([
-  git(["rev-parse", "HEAD"]),
-  git(["diff", "HEAD"]),
-  ...git(["ls-files", "--others", "--exclude-standard"])
-    .split("\n")
-    .filter((path) => path !== "")
-    .map((path) => `${path}\0${readFileSync(`${root}${path}`, "utf8")}`),
-]);
-const binaryStamp = `${root}.scratch/history-size/binary.stamp`;
-mkdirSync(`${root}.scratch/history-size`, { recursive: true });
-if (!existsSync(binary) || readOr(binaryStamp) !== tree) {
-  run(["bun", "run", "build"]);
-  writeFileSync(binaryStamp, tree);
-}
+const tree = builtBinary();
 
 const seed = (history: number) =>
   Effect.gen(function* () {

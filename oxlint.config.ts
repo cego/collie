@@ -195,6 +195,8 @@ export default defineConfig({
         "bench/history-size/run.ts",
         "bench/history-size/seed.ts",
         "bench/history-size/world.ts",
+        "bench/live-runs/gate.ts",
+        "bench/live-runs/run.ts",
         "bench/record-open/record-open.fixture.ts",
         "bench/record-open/world.ts",
         "test/support/forwarder.ts",
