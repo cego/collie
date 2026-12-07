@@ -8420,17 +8420,32 @@ for (const name of ["gitlab", "github"] as const) {
       ),
   );
 
+  const productionWait = (runId: string, released: Schema.Json) =>
+    Effect.gen(function* () {
+      const setup = yield* deploying(name, [
+        { name: "production", tier: "production", deployed: OLDER },
+      ]);
+      claimed.length = 0;
+      yield* setup.deployed(OLDER);
+      yield* rig.queueOutputs([...APPLICATION, released, RECORDED]);
+      const waiting = `production to carry \`${pipe(setup.head, Str.slice(0, 8))}\` of ${url}, holding the claim on \`project\``;
+      const waited = until(
+        () => awaitingOn(runId),
+        (on) => on !== "",
+      );
+      return { ...setup, waiting, waited };
+    });
+
   scenario(
     `a renovation on ${name} waits for production whatever its Output names, and only a deployment carrying the merge ends it`,
     () =>
       runEffect(
         Effect.gen(function* () {
-          const { bin, forge, head, deployed } = yield* deploying(name, [
-            { name: "production", tier: "production", deployed: OLDER },
-          ]);
-          claimed.length = 0;
-          const entry = shipped("renovate");
-          const waiting = `production to carry \`${pipe(head, Str.slice(0, 8))}\` of ${url}, holding the claim on \`project\``;
+          const runId = `r-omit-${name}`;
+          const { bin, forge, head, deployed, waiting, waited } = yield* productionWait(
+            runId,
+            RELEASED,
+          );
           const polled = (more: number) =>
             Effect.gen(function* () {
               const before = forge.requests().length;
@@ -8439,26 +8454,11 @@ for (const name of ["gitlab", "github"] as const) {
                 (requests) => requests.length >= before + more,
               );
             });
-
-          yield* deployed(OLDER);
-          yield* rig.queueOutputs([
-            ...APPLICATION,
-            RELEASED,
-            RECORDED,
-            ...APPLICATION,
-            { ...RELEASED, prod_jobs: [] },
-            RECORDED,
-          ]);
           const omitted = yield* running(
-            { entry, runId: `r-omit-${name}`, input: {}, host: holdingClaim },
+            { entry: shipped("renovate"), runId, input: {}, host: holdingClaim },
             (status) =>
               Effect.gen(function* () {
-                expect(
-                  yield* until(
-                    () => awaitingOn(`r-omit-${name}`),
-                    (on) => on !== "",
-                  ),
-                ).toBe(waiting);
+                expect(yield* waited).toBe(waiting);
                 for (const behind of [
                   deployed(OLDER),
                   deployed(OLDER, {
@@ -8471,8 +8471,8 @@ for (const name of ["gitlab", "github"] as const) {
                   yield* behind;
                   yield* polled(6);
                   expect(yield* status).not.toBe("complete");
-                  expect(yield* parkedWhy(`r-omit-${name}`)).toBe("");
-                  expect(claimed).not.toContain(`release r-omit-${name}`);
+                  expect(yield* parkedWhy(runId)).toBe("");
+                  expect(claimed).not.toContain(`release ${runId}`);
                 }
                 yield* deployed(LATER, { ancestry: { [LATER]: [head] } });
                 return yield* until(
@@ -8481,21 +8481,29 @@ for (const name of ["gitlab", "github"] as const) {
                 );
               }),
           );
+          yield* bin.restore();
           expect(omitted).toBe("complete");
-          expect(claimed.at(-1)).toBe(`release r-omit-${name}`);
+          expect(claimed.at(-1)).toBe(`release ${runId}`);
+        }),
+      ),
+  );
 
-          yield* deployed(OLDER);
+  scenario(
+    `a renovation on ${name} whose Output names no production job still waits until production carries the merge`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const runId = `r-empty-jobs-${name}`;
+          const { bin, head, deployed, waiting, waited } = yield* productionWait(runId, {
+            ...RELEASED,
+            prod_jobs: [],
+          });
           const empty = yield* running(
-            { entry, runId: `r-empty-jobs-${name}`, input: {}, host: holdingClaim },
+            { entry: shipped("renovate"), runId, input: {}, host: holdingClaim },
             (status) =>
               Effect.gen(function* () {
-                expect(
-                  yield* until(
-                    () => awaitingOn(`r-empty-jobs-${name}`),
-                    (on) => on !== "",
-                  ),
-                ).toBe(waiting);
-                expect(claimed).not.toContain(`release r-empty-jobs-${name}`);
+                expect(yield* waited).toBe(waiting);
+                expect(claimed).not.toContain(`release ${runId}`);
                 yield* deployed(head);
                 return yield* until(
                   () => status,
@@ -8505,7 +8513,7 @@ for (const name of ["gitlab", "github"] as const) {
           );
           yield* bin.restore();
           expect(empty).toBe("complete");
-          expect(claimed.at(-1)).toBe(`release r-empty-jobs-${name}`);
+          expect(claimed.at(-1)).toBe(`release ${runId}`);
         }),
       ),
   );
