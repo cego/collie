@@ -2325,6 +2325,7 @@ every 10 s, a question asked at 15 s and answered once the asked Run is waiting 
 `host_cpu_ms` and `idle_cpu_ms` (the host's utime and stime over the workload and the quiet),
 `build_p99_ms` (whole-board builds that ended during the workload and the quiet, and those still
 running at its end at the time they had taken), `first_board_ms` (spawn to first Snapshot), `rows_read`, `derivations`,
+`cards_derived` (the distinct Tasks the host derived a card for since it started),
 `rss_kb`, `wakeups` (timer firings with a delay during the quiet, except the syncers' own:
 each clock under `src/syncers/`, and peers) and `board_mismatches`, the cards the
 bench seeded and played that the host's board disagrees with once it has filled and in a
@@ -2355,9 +2356,12 @@ times 1,000's and its memory nearly twice.
 #### The History-size gate
 
 `bun bench/history-size/gate.ts` runs `prepare.ts`, then one sample at 1,000 and one at 10,000.
-It exits 1 when a cost grows with History: `host_cpu_ms`, `rows_read`, `derivations` or
+It exits 1 when a cost grows with History: `host_cpu_ms`, `rows_read`, `cards_derived` or
 `first_board_ms` at 10,000 above 1,000's by more than 10 % plus a floor (1,500 ms, 200 rows, 20
-derivations and 150 ms). The floor keeps a small number's noise from counting as growth. It also
+cards and 150 ms). The floor keeps a small number's noise from counting as growth. `derivations`
+is reported but not judged: the same cards are derived again more or less often as the workload's
+moves coalesce into builds, so one CI run read 119 and 154 at the two sizes, and 126 and 116 in
+its `--plant` samples, whose planted read derives nothing. It also
 exits 1 when either sample has a board mismatch or a wake-up in the quiet. A sample that cannot be
 taken exits 2. Its last line is `{ small, large, failures }`.
 

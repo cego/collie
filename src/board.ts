@@ -1746,7 +1746,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
         if (stands.has(id)) {
           return opts.cards!.kept.get(id)!.view;
         }
-        derived();
+        derived(id);
         const missingCheckouts = new Map<string, boolean>();
         for (const run of everyRun) {
           missingCheckouts.set(
