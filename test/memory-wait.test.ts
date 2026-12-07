@@ -15,6 +15,9 @@ import {
 } from "../src/memory-wait";
 import type { DiskReserve } from "../src/disk";
 import { RUNNING_CHECK, RunRecords } from "../src/run-records";
+import { hostCheckProcesses, runningChecks } from "../src/check-processes";
+import { stillRunning } from "../src/processes";
+import { until } from "./support/host";
 import type { CheckSlot } from "../src/check-slot";
 
 let rig: Rig;
@@ -426,3 +429,79 @@ test("a Check kept across a handover and one just admitted fill the cap together
       }),
     ),
   ));
+
+test.skipIf(process.platform !== "linux")(
+  "a handed-over Check whose own process exited keeps its slot while a process of its group runs, and frees it once that is gone",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const notes = `${rig.root}/notes`;
+        const check = `${rig.root}/leaves-a-child`;
+        yield* fs.makeDirectory(notes, { recursive: true });
+        yield* fs.writeFileString(
+          check,
+          Arr.join("\n")([
+            "#!/bin/sh",
+            `sh -c 'while [ ! -f "$1/gone" ]; do sleep 0.05; done' sh "$1" >/dev/null 2>&1 &`,
+            'while [ ! -f "$1/release" ]; do sleep 0.05; done',
+            "",
+          ]),
+        );
+        yield* fs.chmod(check, 0o755);
+        yield* Effect.addFinalizer(() =>
+          Effect.all([
+            fs.writeFileString(`${notes}/release`, ""),
+            fs.writeFileString(`${notes}/gone`, ""),
+          ]).pipe(Effect.ignore),
+        );
+        yield* writeConfigValue(rig.userDir, "check_concurrency", 1);
+        const host = (handedOver?: Parameters<typeof hostCheckProcesses>[0]["handedOver"]) =>
+          hostCheckProcesses({
+            dir: rig.stateDir,
+            installation: `memory-wait-test-${process.pid}`,
+            sweep: false,
+            supervisor: [process.execPath, new URL("../src/main.ts", import.meta.url).pathname],
+            ...(handedOver !== undefined && { handedOver }),
+          });
+        const first = yield* host();
+        const before = yield* Effect.forkChild(
+          Effect.scoped(
+            first
+              .run(
+                { run: "r0", name: "unit", by: "collie" },
+                { executable: check, argv: [notes], cwd: notes },
+              )
+              .pipe(Effect.flatMap((running) => running.exit)),
+          ),
+        );
+        const [record] = yield* until(
+          () => runningChecks,
+          (rows) => rows.length === 1,
+        );
+        const handed = { host: record!.host, checks: yield* first.handOver };
+        yield* Fiber.interrupt(before);
+        yield* host(handed);
+
+        const slot = yield* Scope.make();
+        const waiter = yield* Effect.forkChild(forSlot(slot));
+        yield* until(
+          () => memoryWaitOf("r1"),
+          (wait) => wait !== null,
+        );
+        yield* fs.writeFileString(`${notes}/release`, "");
+        yield* until(
+          () => stillRunning(record!.leader),
+          (running) => !running,
+        );
+        yield* Effect.sleep("1 second");
+        expect(waiter.pollUnsafe()).toBeUndefined();
+        expect(Arr.map(yield* runningChecks, (one) => one.id)).toEqual([record!.id]);
+
+        yield* fs.writeFileString(`${notes}/gone`, "");
+        expect(yield* Fiber.join(waiter).pipe(Effect.timeout("15 seconds"))).toBe("waited");
+        expect(yield* runningChecks).toEqual([]);
+        yield* Scope.close(slot, Exit.void);
+      }).pipe(Effect.scoped),
+    ),
+);

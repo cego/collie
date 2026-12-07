@@ -1139,6 +1139,13 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
         yield* exitOf(taken).pipe(
           Effect.ignore,
           Effect.andThen(
+            untilProcesses(
+              provedOf(taken, installation).pipe(Effect.map(isGone)),
+              Boolean,
+              "250 millis",
+            ),
+          ),
+          Effect.andThen(
             Effect.suspend(() =>
               unclaimed.has(record.id)
                 ? records
