@@ -191,24 +191,21 @@ test.each(["github", "gitlab"] as const)(
 );
 
 test.each(["github", "gitlab"] as const)(
-  "%s publishing with --replace-description replaces the open request's description",
+  "%s publishing with --replace-description opens a request with the file, and refuses --push-only",
   (forge) =>
     proves(
       "collie-replace-",
       (world) =>
         Effect.gen(function* () {
           const fs = yield* FileSystem.FileSystem;
-          const { fake, runId, file, publish, pushes } = yield* publishing(world, forge, [
+          const { fake, runId, publish, pushes } = yield* publishing(world, forge, [
             "-m",
             "Keep cached results",
           ]);
           const replace = (request: string, ...more: Array<string>) =>
             publish(request, "--replace-description", ...more);
-          const descriptions = Effect.map(fake.model(), (model) =>
-            Arr.map(model.mrs, (mr) => mr.body),
-          );
           expect((yield* replace("opened")).envelope.ok).toBe(true);
-          expect(yield* descriptions).toEqual([
+          expect(Arr.map((yield* fake.model()).mrs, (mr) => mr.body)).toEqual([
             `Retain results across reconnects.\n\n<!-- collie:${runId} -->`,
           ]);
           const pushed = yield* fs.readFileString(pushes);
@@ -217,6 +214,28 @@ test.each(["github", "gitlab"] as const)(
             "--replace-description cannot be used with --push-only",
           );
           expect(yield* fs.readFileString(pushes)).toBe(pushed);
+        }),
+      ["plain.workflow.ts"],
+    ),
+);
+
+test.each(["github", "gitlab"] as const)(
+  "%s publishing with --replace-description replaces the open request's description",
+  (forge) =>
+    proves(
+      "collie-replace-",
+      (world) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const { fake, runId, file, publish } = yield* publishing(world, forge, [
+            "-m",
+            "Keep cached results",
+          ]);
+          const replace = (request: string) => publish(request, "--replace-description");
+          const descriptions = Effect.map(fake.model(), (model) =>
+            Arr.map(model.mrs, (mr) => mr.body),
+          );
+          expect((yield* publish("opened")).envelope.ok).toBe(true);
           yield* fs.writeFileString(file, "Also retain results for this Run.");
           const refused = yield* replace("leak");
           expect(refused.envelope.error?.message).toContain("description: ");
