@@ -94,6 +94,18 @@ export const waits = (queue: Queue.Queue<number>) =>
     }
   });
 `,
+  "duration.ts": `import { Effect, Schedule, Stream } from "effect";
+export const again = Effect.fail("no").pipe(Effect.retry(Schedule.duration("1 second")));
+export const repeated = Stream.succeed(1).pipe(Stream.repeat(Schedule.duration("1 second")));
+`,
+  "configured.ts": `import { Duration, Effect, Queue } from "effect";
+export const waits = (queue: Queue.Queue<number>, seconds: number) =>
+  Effect.gen(function* () {
+    for (;;) {
+      yield* Queue.take(queue).pipe(Effect.timeoutOption(Duration.seconds(seconds)));
+    }
+  });
+`,
   "ticked.ts": `import { Schedule, Stream } from "effect";
 export const ticks = Stream.retry(Stream.tick("1 second"), Schedule.recurs(1));
 `,
@@ -134,7 +146,10 @@ test("a sleeping whileLoop, a delayed retry or repeat and a timeout in a loop fa
             Order.String,
           ),
         ).toEqual([
+          "src/configured.ts: A timeout in a loop",
           "src/cron.ts: Stream.repeat with a delayed Schedule",
+          "src/duration.ts: Effect.retry with a delayed Schedule",
+          "src/duration.ts: Stream.repeat with a delayed Schedule",
           "src/named.ts: Effect.retry with a delayed Schedule",
           "src/polled.ts: A timeout in a loop",
           "src/retry.ts: Effect.retry with a delayed Schedule",

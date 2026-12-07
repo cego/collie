@@ -27,6 +27,7 @@ const DELAYS = new Set([
   "Schedule.addDelay",
   "Schedule.modifyDelay",
   "Schedule.cron",
+  "Schedule.duration",
 ]);
 const FUNCTIONS = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression"]);
 
@@ -76,27 +77,17 @@ function delayed(node: ESTree.Node, resolve: Resolve): boolean {
   return false;
 }
 
-function fixedDuration(node: ESTree.Node, resolve: Resolve): boolean {
-  const value = resolve(node);
-  if (value.type === "Literal") return true;
-  return (
-    value.type === "CallExpression" &&
-    memberName(value.callee)?.startsWith("Duration.") === true &&
-    value.arguments.every((argument) => resolve(argument).type === "Literal")
-  );
-}
-
 function loopArgument(fn: ESTree.Node): boolean {
   const object = fn.parent?.type === "Property" ? fn.parent.parent : null;
   const call = object?.type === "ObjectExpression" ? object.parent : null;
   return call?.type === "CallExpression" && EFFECT_LOOPS.has(memberName(call.callee) ?? "");
 }
 
-function inLoop(node: ESTree.Node, loops: ReadonlySet<string> = LOOPS): boolean {
+function loopOf(node: ESTree.Node, loops: ReadonlySet<string> = LOOPS): ESTree.Node | null {
   for (let at = node.parent; at != null; at = at.parent) {
-    if (loops.has(at.type)) return true;
+    if (loops.has(at.type)) return at;
     if (at.type === "CallExpression") {
-      if (EFFECT_LOOPS.has(memberName(at.callee) ?? "")) return true;
+      if (EFFECT_LOOPS.has(memberName(at.callee) ?? "")) return at;
       if (
         at.callee.type === "MemberExpression" &&
         !at.callee.computed &&
@@ -106,13 +97,25 @@ function inLoop(node: ESTree.Node, loops: ReadonlySet<string> = LOOPS): boolean 
           EFFECT_LOOPS.has(memberName(arg.type === "CallExpression" ? arg.callee : arg) ?? ""),
         )
       )
-        return true;
+        return at;
     }
     if (FUNCTIONS.has(at.type) && !(at.type === "FunctionExpression" && at.generator)) {
-      return loopArgument(at);
+      return loopArgument(at) ? at : null;
     }
   }
-  return false;
+  return null;
+}
+
+const isNode = (value: unknown): value is ESTree.Node =>
+  typeof value === "object" && value !== null && "type" in value && typeof value.type === "string";
+
+function identifiers(node: ESTree.Node): ReadonlyArray<ESTree.Node> {
+  if (node.type === "Identifier") return [node];
+  return Object.entries(node).flatMap(([key, value]) =>
+    key === "parent"
+      ? []
+      : (Array.isArray(value) ? value : [value]).filter(isNode).flatMap(identifiers),
+  );
 }
 
 export const noHostClockRule = defineRule({
@@ -145,6 +148,24 @@ export const noHostClockRule = defineRule({
       }
       return value;
     };
+    const writtenIn = (name: ESTree.Node, loop: ESTree.Node) => {
+      if (name.type !== "Identifier") return false;
+      let scope: ReturnType<typeof context.sourceCode.getScope> | null =
+        context.sourceCode.getScope(name);
+      while (scope !== null && !scope.set.has(name.name)) scope = scope.upper;
+      return (
+        scope?.set
+          .get(name.name)
+          ?.references.some(
+            (reference) =>
+              reference.isWrite() &&
+              reference.identifier.range[0] >= loop.range[0] &&
+              reference.identifier.range[1] <= loop.range[1],
+          ) === true
+      );
+    };
+    const countsDown = (duration: ESTree.Node, loop: ESTree.Node) =>
+      identifiers(duration).some((name) => writtenIn(name, loop));
     return {
       CallExpression(node) {
         if (node.callee.type === "Identifier" && node.callee.name === "setInterval") {
@@ -164,15 +185,13 @@ export const noHostClockRule = defineRule({
           if (given !== undefined && delayed(given, resolve)) {
             report(node, `${name} with a delayed Schedule`);
           }
-        } else if (name === "Effect.sleep" && inLoop(node)) {
+        } else if (name === "Effect.sleep" && loopOf(node) !== null) {
           report(node, "A sleep in a loop");
-        } else if (
-          name === "Effect.timeoutOption" &&
-          given !== undefined &&
-          fixedDuration(given, resolve) &&
-          inLoop(node, OPEN_LOOPS)
-        ) {
-          report(node, "A timeout in a loop");
+        } else if (name === "Effect.timeoutOption" && given !== undefined) {
+          const loop = loopOf(node, OPEN_LOOPS);
+          if (loop !== null && !countsDown(given, loop)) {
+            report(node, "A timeout in a loop");
+          }
         }
       },
     };
