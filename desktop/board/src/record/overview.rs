@@ -13,9 +13,10 @@ use crate::board::cards::card_state_label;
 use crate::board::model::Scope;
 use crate::calls::CallError;
 use collie_desktop_protocol::generated::{
-    ActPayloadAction, Activity, Artefact, ArtefactCollection, ArtefactsPayload, ChangeRun, Post,
-    Relation, Scope as ChatScope, ScopeKind, Task, TaskChangesSuccess, TaskContextSuccess,
-    TaskPost, TaskPostTag, TaskReview, TaskRun, TaskRunsSuccess,
+    ActPayloadAction, Activity, Artefact, ArtefactCollection, ArtefactsPayload, ChangeRun,
+    LinearProgressItemState, Post, Relation, Scope as ChatScope, ScopeKind, Task,
+    TaskChangesSuccess, TaskContextSuccess, TaskPost, TaskPostTag, TaskReview, TaskRun,
+    TaskRunsSuccess,
 };
 use rune::edit::TextEdit;
 use rune::{El, Key, KeyEvent, Tx, col, row, text};
@@ -669,6 +670,7 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
             ],
         ));
     }
+    sections.extend(linear(record, task, k));
     // Also for a Task the board no longer lists: why it was done is asked after.
     sections.push(
         Button::new("Chat about this Task")
@@ -718,6 +720,80 @@ pub(super) fn overview_tab(app: &App, record: &Record, k: &Kit) -> El {
         sections,
         k,
     )
+}
+
+/// The Task's Linear issue and each update Collie was asked to put on it, as its journal holds it.
+fn linear(record: &Record, task: Option<&Task>, k: &Kit) -> Option<El> {
+    let read = read_of(record).and_then(|c| c.linear.as_ref());
+    let (identifier, url) = match (read, task.and_then(|t| t.linear.as_ref())) {
+        (Some(read), _) => (read.identifier.clone(), read.url.clone()),
+        (None, Some(linked)) => (linked.identifier.clone(), linked.url.clone()),
+        (None, None) => return None,
+    };
+    let open = Button::new(format!("Open {identifier}"))
+        .variant(ButtonVariant::Outline)
+        .control_size(ControlSize::Small)
+        .help("Open this Task's issue in Linear")
+        .on_press(move |app: &mut App| app.open_link(url.clone()))
+        .build(k)
+        .key("overview-linear-open");
+    let mut body = vec![open];
+    let progress = read.map_or(&[][..], |r| r.progress.as_slice());
+    if read.is_some() && progress.is_empty() {
+        body.push(quiet("No update has been put on it.", k).key("overview-linear-none"));
+    }
+    for one in progress {
+        let state = match one.state {
+            LinearProgressItemState::Linked => "posted",
+            LinearProgressItemState::Pending => "pending",
+            LinearProgressItemState::Failed => "failed",
+        };
+        let said = format!("{} · {state} · {}", one.kind, one.text);
+        let mut entry = col()
+            .key(format!("overview-linear-{}", one.event))
+            .gap(2.0)
+            .w_full()
+            .child(
+                row()
+                    .gap(8.0)
+                    .center_y()
+                    .w_full()
+                    .child(
+                        text(said)
+                            .font(k.ty.text_small)
+                            .color(k.c.text_base)
+                            .wrap()
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .selectable(true),
+                    )
+                    .children(one.url.clone().map(|url| {
+                        Button::new("Comment")
+                            .variant(ButtonVariant::Ghost)
+                            .control_size(ControlSize::Small)
+                            .on_press(move |app: &mut App| app.open_link(url.clone()))
+                            .build(k)
+                            .key("comment")
+                    })),
+            );
+        if let Some(fix) = &one.fix {
+            entry = entry.child(quiet(fix.clone(), k).key("fix"));
+        }
+        body.push(entry);
+    }
+    if let Some(read) = read.filter(|r| r.unreadable > 0.0) {
+        body.push(
+            quiet(
+                format!(
+                    "{} more could not be read from the journal.",
+                    read.unreadable
+                ),
+                k,
+            )
+            .key("overview-linear-unreadable"),
+        );
+    }
+    Some(section("overview-linear", "Linear", k, body))
 }
 
 /// Each open decision, with where it comes from and its own questionnaire; one another actor
