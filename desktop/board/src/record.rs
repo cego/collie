@@ -240,6 +240,8 @@ pub struct Records {
     pub viewed: HashMap<(String, String), diff::Ticks>,
     /// Counts the drafts made, for their ids.
     pub made: u64,
+    /// The Task each Run with drafts belongs to, whose other Runs' records send them too.
+    pub task_of: HashMap<(String, String), String>,
     /// Each Run's threads written to a change's forge, kept with their keys until written.
     pub posts: HashMap<(String, String), Vec<diff::Posting>>,
     pub notice: Option<Notice>,
@@ -258,15 +260,64 @@ pub struct Records {
 }
 
 impl Records {
-    pub fn drafts_of(&self, record: &Record) -> &[Draft] {
-        self.drafts.get(&record.key()).map_or(&[], Vec::as_slice)
+    /// The record's drafts, with those its Task's other Runs keep that say where they are
+    /// without their Run: a plan's, named with its Run, and a change's. A Run's own patch
+    /// lines mean nothing elsewhere, so they stay with it.
+    pub fn drafts_of(&self, record: &Record) -> Vec<Draft> {
+        let own = record.key();
+        let others = self
+            .drafts
+            .iter()
+            .filter(|(key, _)| {
+                **key != own
+                    && record
+                        .task
+                        .as_ref()
+                        .is_some_and(|task| self.task_of.get(*key) == Some(task))
+            })
+            .flat_map(|(key, drafts)| {
+                drafts.iter().filter_map(move |draft| {
+                    let anchor = match &draft.anchor {
+                        Anchor::Plan { file, quote, run } => Anchor::Plan {
+                            file: file.clone(),
+                            quote: quote.clone(),
+                            run: run.clone().or_else(|| Some(key.1.clone())),
+                        },
+                        Anchor::Diff { of: None, .. } => return None,
+                        diff => diff.clone(),
+                    };
+                    Some(Draft {
+                        anchor,
+                        ..draft.clone()
+                    })
+                })
+            });
+        let mut all: Vec<Draft> = self
+            .drafts
+            .get(&own)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .chain(others)
+            .collect();
+        all.sort_by_key(|draft| draft.id.trim_start_matches('d').parse::<u64>().unwrap_or(0));
+        all
+    }
+
+    /// Adds a draft to the record's Run, noting its Task so the Task's other records send it.
+    pub fn keep_draft(&mut self, run: (String, String), task: Option<String>, draft: Draft) {
+        if let Some(task) = task {
+            self.task_of.insert(run.clone(), task);
+        }
+        let drafts = self.drafts.entry(run).or_default();
+        *drafts = review::add_draft(drafts, draft);
     }
 
     /// What is drawn under a Run's diff lines: its drafts, then its threads still being written.
-    pub fn notes_of(&self, run: &(String, String)) -> Vec<Draft> {
+    pub fn notes_of(&self, record: &Record) -> Vec<Draft> {
         let posts = self
             .posts
-            .get(run)
+            .get(&record.key())
             .into_iter()
             .flatten()
             .filter_map(|post| {
@@ -276,13 +327,7 @@ impl Records {
                     text: post.body().into(),
                 })
             });
-        self.drafts
-            .get(run)
-            .into_iter()
-            .flatten()
-            .cloned()
-            .chain(posts)
-            .collect()
+        self.drafts_of(record).into_iter().chain(posts).collect()
     }
 }
 
