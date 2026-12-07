@@ -1,8 +1,9 @@
 // oxlint-disable-next-line effecttsgo/node-builtin-import -- A signal handler writes its reading synchronously.
-import { existsSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { Database } from "bun:sqlite";
 import type { Statement } from "bun:sqlite";
 import { Clock, Config, Duration, Effect, Layer, Option } from "effect";
+import { ChildProcessSpawner } from "effect/process";
 import * as Arr from "effect/Array";
 import { stringifyJson } from "./json";
 
@@ -10,7 +11,12 @@ const ROWS = 0;
 const DERIVATIONS = 1;
 const WAKEUPS = 2;
 const CARDS = 3;
-const SLOTS = 4;
+const FILES = 4;
+const COMMANDS = 5;
+const FACTS = 6;
+export const MOVED_FACTS = ["delivery", "agent", "notice", "decision"] as const;
+export type MovedFact = (typeof MOVED_FACTS)[number];
+const SLOTS = FACTS + MOVED_FACTS.length;
 let counts: BigInt64Array | undefined;
 let countsPath: string | undefined;
 export interface Build {
@@ -118,7 +124,12 @@ export const syncerClock = Layer.effect(Clock.Clock)(
   Clock.clockWith((clock) => Effect.succeed(counts === undefined ? clock : unclockedOf(clock))),
 );
 
+const BYTES = SLOTS * BigInt64Array.BYTES_PER_ELEMENT;
+
 const mapped = (path: string) => {
+  if (statSync(path).size < BYTES) {
+    truncateSync(path, BYTES);
+  }
   const bytes = Bun.mmap(path);
   return new BigInt64Array(bytes.buffer, bytes.byteOffset, SLOTS);
 };
@@ -136,7 +147,7 @@ export const adoptCosts = (path: string | undefined) => {
 
 export const keepCosts = (path: string) => {
   if (!existsSync(path)) {
-    writeFileSync(path, new Uint8Array(SLOTS * BigInt64Array.BYTES_PER_ELEMENT));
+    writeFileSync(path, new Uint8Array(BYTES));
   }
   return adoptCosts(path);
 };
@@ -149,15 +160,36 @@ export const costsTaken = (path: string) =>
 
 export const rowsReadSoFar = () => Number(counts?.[ROWS] ?? 0n);
 
+const countsOf = (read: BigInt64Array) => ({
+  rows_read: Number(read[ROWS]),
+  derivations: Number(read[DERIVATIONS]),
+  wakeups: Number(read[WAKEUPS]),
+  cards_derived: Number(read[CARDS]),
+  files_read: Number(read[FILES]),
+  commands_spawned: Number(read[COMMANDS]),
+  moved_facts: {
+    delivery: Number(read[FACTS]),
+    agent: Number(read[FACTS + 1]),
+    notice: Number(read[FACTS + 2]),
+    decision: Number(read[FACTS + 3]),
+  },
+});
+
 export const countsIn = (path: string) => {
   const read = mapped(path);
-  return () => ({
-    rows_read: Number(read[ROWS]),
-    derivations: Number(read[DERIVATIONS]),
-    wakeups: Number(read[WAKEUPS]),
-    cards_derived: Number(read[CARDS]),
-  });
+  return () => countsOf(read);
 };
+
+export const countsNow = () => (counts === undefined ? undefined : countsOf(counts));
+
+export const fileRead = (files = 1) => add(FILES, files);
+
+export const countingSpawner = (spawner: ChildProcessSpawner.ChildProcessSpawner["Service"]) =>
+  ChildProcessSpawner.make((command) =>
+    Effect.tap(spawner.spawn(command), () => Effect.sync(() => add(COMMANDS, 1))),
+  );
+
+export const factMoved = (kind: MovedFact) => add(FACTS + MOVED_FACTS.indexOf(kind), 1);
 
 export interface Dump {
   readonly at: number;

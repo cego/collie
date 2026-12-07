@@ -369,6 +369,7 @@ import type { Launched } from "./launches";
 import { steerTarget } from "./steer-target";
 import { CurrentStep, appendStepLine, readStepLines } from "./steps";
 import type { StepNote } from "./steps";
+import { HasLeftStep } from "../workflows/step-history";
 import { classifyGivenSet, classifyGivenTarget, classifyWorkSource, defaultBase } from "./inputs";
 import type { PlatformServices } from "./platform";
 import { markRefused, updateApproved, approvedFrom, approvedIn, PROJECT_FILE } from "./verify-spec";
@@ -7389,6 +7390,12 @@ export const hostLayer: (options: {
           }),
         ).pipe(Effect.orElseSucceed(() => missed));
       return Context.make(Host, host).pipe(
+        Context.add(HasLeftStep, (runId, key) =>
+          readStepLines(runDir(dir, runId)).pipe(
+            Effect.map(Arr.some((line) => line.kind === "leave" && line.key === key)),
+            Effect.provideService(RunRecords, runRecords),
+          ),
+        ),
         Context.add(Notifier, Notifier.of({ notify })),
         Context.add(Oversight, oversight),
         Context.add(Reliance, Reliance.of({ relied, recorded })),

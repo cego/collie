@@ -677,6 +677,8 @@ one that still owes a merge request stays on the board however old it is.
 
 **History** — Proposed (ADR-draft-the-host-works-only-when-asked-or-told): the Runs of archived Tasks. Kept a year, read on request, and never held, swept or derived by the host.
 
+**Moved fact** — Proposed (ADR-draft-a-moved-fact-costs-the-same-at-any-number-of-live-runs): A fact the host is told of that names the Runs, agents or Tasks it moved: a delivery queued, an agent's state change or turn, a harness hook's notice, a decision closed. A pass that a moved fact starts visits only what the fact names. _Avoid_: change, event.
+
 **Merge watch** — The host's forge syncer: its round asks each merge request's own forge what
 became of it, every minute for one on a card and every 5 minutes for the rest, and at once
 after a Run publishes it, and records `merged` as that forge's word when it merged. What it

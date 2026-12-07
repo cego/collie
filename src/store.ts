@@ -39,6 +39,7 @@ import { importMrStates } from "./merge-requests";
 import { RequestConflict, RunReport } from "./board-model";
 import type { Solution } from "./board-model";
 import { nowIso } from "./time";
+import { factMoved } from "./costs";
 import { Observed, WatchCursor, Woke } from "./mr-watch-model";
 import { ShippingGo } from "./shipping";
 import { PROOF_SQL } from "./verify-model";
@@ -1333,6 +1334,7 @@ function makeStore(stateDir: string | undefined) {
           };
         }
         if (settled.length > 0) {
+          factMoved("decision");
           return { _tag: "accepted" as const, row };
         }
         if (row.request === answer.request && row.answer === answer.value) {

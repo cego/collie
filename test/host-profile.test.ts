@@ -1,0 +1,105 @@
+import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
+import { Deferred, Effect, Fiber, FileSystem, Schema } from "effect";
+import type { Scope } from "effect";
+import type { PlatformServices } from "../src/platform";
+import * as SecureRandom from "effect/crypto/SecureRandom";
+import { connect } from "../src/host";
+import { profileHost } from "../src/lifecycle";
+import { CpuProfile, HostProfile, profilerOf } from "../src/cpu-profile";
+import { runEffect } from "./support/effect";
+import * as Str from "effect/String";
+import * as Arr from "effect/Array";
+import { until } from "./support/host";
+import { MODULES, hosted } from "./support/hosted";
+
+const busyHost = <A, E>(
+  body: (
+    herd: Parameters<Parameters<typeof hosted>[1]>[0],
+  ) => Effect.Effect<A, E, PlatformServices | Scope.Scope>,
+) =>
+  hosted(
+    "collie-host-profile-",
+    (herd) =>
+      Effect.gen(function* () {
+        const client = yield* connect(herd.world.state);
+        const started = yield* client.start({
+          project: herd.world.project,
+          id: "busy",
+          request: yield* (yield* SecureRandom.SecureRandom).uuidV4(),
+          input: { note: "spin" },
+        });
+        yield* until(
+          () => client.run({ runId: started.runId }),
+          (view) => view?.status.status === "pending",
+        );
+        return yield* body(herd);
+      }),
+    [...MODULES, "busy.workflow.ts"],
+  );
+
+test("a second profile asked for while one runs is refused, as is one over 10 minutes, and neither stops the one running", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const started = yield* Deferred.make<void>();
+      const ended = yield* Deferred.make<void>();
+      const profile = yield* profilerOf(dir, () =>
+        Effect.andThen(Deferred.succeed(started, undefined), Deferred.await(ended)),
+      );
+      const first = yield* Effect.forkChild(profile({ forMs: 4000, top: 3 }));
+      yield* Deferred.await(started);
+      const second = yield* Effect.flip(profile({ forMs: 1000, top: 3 }));
+      const tooLong = yield* Effect.flip(profile({ forMs: 600_001, top: 3 }));
+      expect(Str.startsWith("invalid_state:")(second.reason)).toBe(true);
+      expect(Str.startsWith("invalid_input:")(tooLong.reason)).toBe(true);
+      yield* Deferred.succeed(ended, undefined);
+      expect(Str.startsWith(`${dir}/profiles/`)((yield* Fiber.join(first)).path)).toBe(true);
+    }),
+  ));
+
+test("a profile times each SQL statement run in its window by its text, and none after it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const db = new Database(":memory:");
+      const read = () => db.query("SELECT 'abc' AS a, 1 AS n").all();
+      const profile = yield* profilerOf(dir, () => Effect.sync(() => Arr.forEach([1, 2, 3], read)));
+      const answered = yield* profile({ forMs: 1000, top: 5 });
+      expect(answered.statements).toHaveLength(1);
+      expect(answered.statements[0]).toMatchObject({
+        sql: "SELECT 'abc' AS a, 1 AS n",
+        calls: 3,
+        rows: 3,
+      });
+      read();
+      const quiet = yield* profilerOf(dir, () => Effect.void);
+      expect((yield* quiet({ forMs: 1000, top: 5 })).statements).toEqual([]);
+    }),
+  ));
+
+test("a profile of the host while it runs a busy function ranks that function first and keeps the profile", () =>
+  busyHost(({ world, env }) =>
+    Effect.gen(function* () {
+      const tooLong = yield* profileHost(env, { forMs: 600_001, top: 5 });
+      expect(tooLong.ok ? null : tooLong.error.code).toBe("invalid_input");
+      const answered = yield* profileHost(env, { forMs: 2000, top: 5 });
+      if (!answered.ok) {
+        throw new Error(answered.error.message);
+      }
+      const profile = yield* Schema.decodeUnknownEffect(HostProfile)(answered.data);
+      expect(profile.functions[0]!.name).toBe("spinForTheProfile");
+      expect(Str.startsWith(`${world.state}/`)(profile.path)).toBe(true);
+      expect(Str.endsWith(".cpuprofile")(profile.path)).toBe(true);
+      const kept = yield* Schema.decodeEffect(Schema.fromJsonString(CpuProfile))(
+        yield* (yield* FileSystem.FileSystem).readFileString(profile.path),
+      );
+      expect(kept.nodes.length).toBeGreaterThan(0);
+      expect(kept.samples.length).toBe(kept.timeDeltas.length);
+      expect(profile.windowMs).toBeGreaterThanOrEqual(2000);
+      expect(profile.cpu.mainThreadMs).toBeGreaterThan(100);
+      expect(profile.cpu.mainThreadMs).toBeLessThanOrEqual(profile.windowMs);
+      expect(profile.cpu.processMs).toBeGreaterThanOrEqual(profile.cpu.mainThreadMs);
+      expect(profile.functions[0]!.selfMs).toBeLessThanOrEqual(2 * profile.cpu.mainThreadMs);
+    }),
+  ));

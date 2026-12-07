@@ -79,7 +79,8 @@ import type { RecordSources } from "./record";
 import { markFirst } from "./record-marks";
 import { doorThread, engineEnd, listDoor, modelListing } from "./door";
 import type { EngineEnd, Listed, Opened, Unlisted } from "./door";
-import { costsPath, countCosts, syncer } from "./costs";
+import { costsPath, countCosts, countingSpawner, factMoved, syncer } from "./costs";
+import { HostProfile, profilerOf } from "./cpu-profile";
 import { SLOW_RPC_MS, firstValueTimed } from "./first-value";
 import { TurnScheduler } from "./turns";
 import {
@@ -695,6 +696,11 @@ export const HostRpcs = RpcGroup.make(
   Rpc.make("pair", { payload: { peer: Peer }, success: Schema.Void, error: HostRefused }),
   Rpc.make("forget", { success: Schema.Void, error: HostRefused }),
   Rpc.make("peers", { success: Schema.Array(PeerView) }),
+  Rpc.make("profile", {
+    payload: { forMs: Schema.Finite, top: Schema.Int },
+    success: HostProfile,
+    error: HostRefused,
+  }),
   Rpc.make("wake", { payload: { machine: Schema.String } }),
   Rpc.make("unpair", { payload: { machine: Schema.String } }),
   Rpc.make("agentRun", {
@@ -1016,6 +1022,9 @@ const handlers = (
         model?.epoch ?? `${installation}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
       const sources = yield* recordSources({ panels: null });
       const recordingLinks = yield* Semaphore.make(1);
+      const profile = yield* profilerOf(dir, (forMs) =>
+        Effect.flatMap(Foreground, ({ wait }) => wait(Effect.sleep(forMs))),
+      );
       const env = yield* currentEnv.pipe(Effect.orDie);
       const catalogue = (project: string) =>
         onSyncedRevisions(
@@ -1448,6 +1457,7 @@ const handlers = (
             : peers.forget(machine.installation);
         },
         peers: () => peers.list,
+        profile: (asked) => profile(asked).pipe(Effect.provideContext(bun)),
         wake: ({ machine }) => peers.wake(machine),
         unpair: ({ machine }) => peers.unpair(machine),
         agentRun: ({ agent }) =>
@@ -2204,7 +2214,7 @@ export const sharedBoardLayer = (dir: string) =>
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
       const { listing, rosterTold, due, ...board } = yield* hostBoard(dir);
       const roster = yield* board.herdr
-        .agentRoster()
+        .agentRoster(costsPath() === undefined ? undefined : () => factMoved("agent"))
         .pipe(
           Stream.provideContext(board.bun),
           Stream.mapEffect(rosterTold),
@@ -5194,7 +5204,15 @@ export const frontDoorHandlers = (
             Effect.provideService(ForgeHttp, forgeHttp),
           ),
         toasts: () => Stream.fromPubSub(toasted),
-        wrote: ({ paths }) => told(paths).pipe(Effect.provideContext(bun)),
+        wrote: ({ paths, fromHook }) =>
+          Effect.andThen(
+            Effect.sync(() => {
+              if (fromHook === true) {
+                factMoved("notice");
+              }
+            }),
+            told(paths),
+          ).pipe(Effect.provideContext(bun)),
         board: () => published.subscribe,
         faces: () => faces.subscribe,
         capabilities: () => Effect.succeed(OFFERED),
@@ -5398,6 +5416,7 @@ export const serve: (
     Effect.orDie,
     Effect.provideService(Scheduler.Scheduler, new TurnScheduler(servedNow)),
     Effect.updateService(FileSystem.FileSystem, foregroundFileSystem),
+    Effect.updateService(ChildProcessSpawner.ChildProcessSpawner, countingSpawner),
     refusingWatch,
     Effect.provide(Layer.merge(tracingLayer(BUILD), foregroundLayer)),
   );
