@@ -9,7 +9,7 @@ import { hosted } from "./support/hosted";
 import { until } from "./support/host";
 import { hostRecords } from "./support/records";
 
-test("a Run started now, and one started from it, record that their follow-up rounds get a delta and their marked checks run before review", () =>
+test("a Run started now, and one started from it, record that their follow-up rounds get a delta and their marked checks run before review, and that a renovation claims what Assess names", () =>
   hosted("hw-features-", ({ world }) =>
     Effect.gen(function* () {
       const client = yield* connect(world.state).pipe(Effect.orDie);
@@ -34,6 +34,7 @@ test("a Run started now, and one started from it, record that their follow-up ro
         expect(yield* hostRecords(world.state, featuresOf(runId))).toEqual({
           review_delta: true,
           before_review: true,
+          renovate_claims: true,
         });
         yield* until(
           () => client.run({ runId }).pipe(Effect.orDie),
