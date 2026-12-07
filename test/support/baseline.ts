@@ -7047,6 +7047,138 @@ scenario(
     ),
 );
 
+const DESCRIPTION_GAP = "the description lists no inventory";
+const describedAs = (file: string) => ({
+  ...CLEAN_SYNTHESIS,
+  verdict: "findings",
+  summary: "It counts rows. Its merge request description lists no inventory.",
+  findings: [{ severity: "major", title: DESCRIPTION_GAP, file, line: 3, forge: true }],
+});
+// WARNING: the queue is answered in order whichever step asks, so this one decodes for a builder and the deliverer alike.
+const builtOrDelivered = (forge: Parameters<typeof deliveredAs>[0], changed: string) => ({
+  ...deliveredAs(forge, "passed"),
+  output: { ...SLICES_OPENED, ...SLICE_BUILT, changed },
+});
+const timesIn = (text: string, part: string) => Str.split(text, part).length - 1;
+
+scenario(
+  "slice path: a blocking finding about the merge request description, raised twice, goes to the deliverer and does not park the Slice",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const described = describedAs(`${plan}/issues/01-first.md`);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          described,
+          builtOrDelivered(forge, "changed nothing"),
+          described,
+        ]);
+        const ending = yield* driven(
+          { entry: shipped("implement"), runId, input: { plan, ...FINISH } },
+          (run) =>
+            Effect.raceFirst(
+              Effect.map(ended(run.status), outcomeText),
+              Effect.map(
+                until(
+                  () => parkedWhy(runId),
+                  (got) => got !== "",
+                ),
+                (why) => `parked: ${why}`,
+              ),
+            ),
+        );
+        yield* bin.restore();
+
+        expect(ending).toBe(SLICES_MR);
+        expect(yield* wasAsked(runId, "01-first.round-2")).toBe(false);
+        expect(yield* asked(runId, "mr")).toContain(DESCRIPTION_GAP);
+        expect(yield* runLog(runId)).toContain(`01-first.md: carried to delivery: ${DESCRIPTION_GAP}`);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a description finding two Slices' reviews raise reaches the merge request prompt once",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description-twice";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(THREE_TICKETS.slice(0, 2));
+        const described = describedAs(`${plan}/SPEC.md`);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          described,
+          slicedAs("made the second"),
+          described,
+          deliveredAs(forge, "passed"),
+        ]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(SLICES_MR);
+        expect(timesIn(yield* asked(runId, "mr"), DESCRIPTION_GAP)).toBe(1);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a whole-change review's only blocking finding, about the description, goes to the deliverer and not the gate agent",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { said: result, ops } = yield* outcomeChangedAtChecks(
+          "r-slices-whole-description",
+          (forge) => [
+            { ...describedAs("SPEC.md"), behavior_preserved: true },
+            deliveredAs(forge, "passed"),
+          ],
+        );
+
+        expect(result).toBe(SLICES_MR);
+        expect(opened(ops, "gate.review-3.")).toBe(true);
+        expect(opened(ops, "gate.round-4")).toBe(false);
+        expect(opened(ops, "gate.review-4.")).toBe(false);
+        expect(yield* asked("r-slices-whole-description", "mr")).toContain(DESCRIPTION_GAP);
+      }),
+    ),
+);
+
+scenario(
+  "implement with nothing to land drops a carried description finding with a record line and opens no merge request",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-impl-nothing-carried";
+        const { bin } = yield* onSlices(runId, ["unit"], levelRepository);
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([
+          slicedAs("found it already met"),
+          describedAs(`${plan}/issues/01-first.md`),
+        ]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toStartWith("nothing to land: no commits over ");
+        expect(yield* wasAsked(runId, "mr")).toBe(false);
+        expect(yield* runLog(runId)).toContain(
+          `nothing to land, so dropped 1 carried description finding(s): ${DESCRIPTION_GAP}`,
+        );
+      }),
+    ),
+);
+
 scenario("a brief that links its Linear issue is built from the whole brief, not the issue", () =>
   runEffect(
     Effect.gen(function* () {
