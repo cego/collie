@@ -89,12 +89,12 @@ const userTokens = (answer: typeof SlackOAuthAnswer.Type) => {
 const listen = (
   state: string,
   open: (url: string) => Effect.Effect<void>,
-  url: string,
+  urlFor: (port: number) => string,
   port: number,
 ) =>
   Effect.gen(function* () {
     const arrived = yield* Deferred.make<URLSearchParams>();
-    yield* Effect.acquireRelease(
+    const server = yield* Effect.acquireRelease(
       Effect.try({
         try: () =>
           Bun.serve({
@@ -118,7 +118,8 @@ const listen = (
       }),
       (server) => Effect.promise(() => server.stop()),
     );
-    yield* open(url);
+    const bound = server.port ?? port;
+    yield* open(urlFor(bound));
     const answer = yield* Deferred.await(arrived).pipe(
       Effect.timeoutOrElse({
         duration: CALLBACK_LIMIT,
@@ -136,7 +137,7 @@ const listen = (
     if (error !== null || code === null) {
       return yield* Effect.fail(`Slack sign-in failed: ${error ?? "no code"}`);
     }
-    return code;
+    return { code, redirect: slackRedirectUrl(bound) };
   }).pipe(Effect.scoped);
 
 export const slackUserSession = Effect.fnUntraced(function* (options: {
@@ -184,14 +185,14 @@ export const slackUserSession = Effect.fnUntraced(function* (options: {
     const id = (yield* kept)?.clientId ?? SLACK_CLIENT_ID;
     const state = secret();
     const verifier = secret();
-    const code = yield* listen(
+    const { code, redirect } = yield* listen(
       state,
       options.open,
-      slackAuthorizeUrl(id, state, pkceChallenge(verifier), port),
+      (bound) => slackAuthorizeUrl(id, state, pkceChallenge(verifier), bound),
       port,
     );
     const answer = yield* slackOAuth(
-      { client_id: id, code, code_verifier: verifier, redirect_uri: slackRedirectUrl(port) },
+      { client_id: id, code, code_verifier: verifier, redirect_uri: redirect },
       options.client,
     );
     if (answer.access_token !== undefined) {
