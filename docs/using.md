@@ -84,8 +84,9 @@ a checkout does anyway, because its own source is what a release is cut from. A 
 with neither a token nor bun says so and stops rather than installing whatever came back.
 
 `collie upgrade` does the same thing later. On a release it moves to the newest release,
-or to exactly `--to <version>`, without git: the target's runner is downloaded, verified
-against Collie's release key and places its release into `~/.collie/release/`
+or to exactly `--to <version>`, without git: the target's runner is downloaded into the
+state directory's `runners/<version>/` with its `.sig`, verified against Collie's release
+key and places its release into `~/.collie/release/`
 ([the Collie directory](#the-collie-directory)). A
 [development checkout](#running-a-checkout-of-collie) is pulled instead (`--ff-only
 --autostash`, so it never quietly merges local work and its uncommitted work rides
@@ -2331,6 +2332,26 @@ Run has no live agent to tell". Desktop never edits the plan: the
 agent does, and the Plan tab shows its rewrite. An agent sends the same kind of message with
 `collie run steer --to`.
 
+A comment box names where its words go before you send them. **Private draft** is the
+default and works as above. On a merge request's diff, **Thread** posts the words as a
+thread on those lines, as the Machine's forge login, once the merge request's threads were
+read and that login may start one. Lines the merge request's patch doesn't have can't take
+a thread, and the box says so and keeps your words. A thread that the forge refused, or
+whose answer was lost, stays under its lines saying why, with **Post again** and
+**Discard**. Post again sends it under the same key, so the forge gets it once. Each thread
+shows **Reply**, and **Resolve** or **Reopen**, only where your login may use them, and says
+each result once. Where the record has a Task, **Task post** posts the words on the Task's
+Activity with the lines they are about. It never carries your private drafts.
+
+On a Task, your private drafts go together from whichever of its Runs you send them. Plan
+drafts on a source Run you opened from Task Evidence, and drafts on a merge request's
+lines, are listed and sent with the open Run's own drafts. A plan draft from another Run is
+named "in the plan of Run" with that Run, and only the recipient's own plan is asked to be
+revised. A draft on a Run's own branch patch stays with that Run. Before you send, the list
+names the agent and the Run the message goes to. The drafts are cleared from every Run
+only once the host takes the message. If it fails, they all stay, and you can pick another
+recipient.
+
 Every link you press in Desktop opens in your default browser, as `xdg-settings get
 default-web-browser` names it, where you are already signed in. Chrome, Chromium, Brave,
 Edge and Vivaldi are started with `--app=<url>`, so the page gets a window of its own;
@@ -3548,8 +3569,7 @@ finish where it went idle before it. An hour by default; 0 disables idle cleanup
 A message you type into a Claude agent restarts its idle time.
 
 `memory_hold` ("Hold new work below free memory") is the percent of this Machine's total
-memory under which it is [Short of memory](#short-of-memory). 10 by default; 0 means never,
-and turns the pressure rule off too.
+memory under which it is [Short of memory](#short-of-memory). 10 by default; 0 means never.
 
 `board_quiet_ms` is how long a running run's directories — its own, its agents' and its
 evidence — may go unchanged, with no agent of it working and no check running, before its card
@@ -4353,8 +4373,9 @@ every ten minutes, whether or not a pane is open. A sweep removes:
   record is kept, and listed with the reason ("its Codex turn has not stopped: …"), until a
   later sweep finds it stopped. A launch puts down such records the same way, and never
   fails over one it keeps.
-- **Runner copies** under `~/.cache/collie/runners`, but the running version's and the
-  newest.
+- **Runner copies**, but the running version's and the newest: the versions `collie upgrade`
+  downloaded into the state directory's `runners/`, and the runner Desktop's onboarding put
+  under `~/.cache/collie/runners`.
 - **Desktop's own files**, on a computer with Desktop: staged updates, runner copies, usage
   lines, chat attachments unused for 30 days and transfers abandoned for a day, which
   Desktop also removes itself as it starts (see [Collie Desktop](#collie-desktop)).
@@ -4363,6 +4384,12 @@ every ten minutes, whether or not a pane is open. A sweep removes:
 - **Measurement base trees** under the state directory's `measurements/trees/`, each with
   git's record of it, once its Run has ended or has no row
   ([`collie measure`](cli.md#measure)).
+- **Git checkouts in a settled Run's directory**: every clone or worktree an agent made
+  under it, once the Run has ended and core lists none of its agents. A worktree is removed
+  through git, even a locked one, so its repository forgets it. A clone, or a checkout
+  whose git directory lives elsewhere, is kept while any worktree of it is still on disk:
+  one outside the Run, or one inside it that the sweep keeps. A checkout nested in another goes first, and one kept keeps every checkout
+  around it. The Run's log, handoffs and other records stay.
 - **Check processes** no host is collecting, proved by their record or by the marker they run
   with: ended with SIGTERM, then SIGKILL if that leaves them running. A check the host is
   collecting is kept, and `collie doctor` warns while one is left.
@@ -4404,12 +4431,11 @@ Anything a sweep cannot judge is kept, with the reason.
 ## Short of memory
 
 A Machine is **Short of memory** while its available memory is under `memory_hold` percent
-of its total, or, on Linux, while its memory pressure (`full avg10` in
-`/proc/pressure/memory`) is 10 or more
+of its total. Memory pressure (`full avg10` in `/proc/pressure/memory`, on Linux) is read
+and said, but never holds work by itself
 ([ADR-draft-new-work-waits-while-its-machine-is-short-of-memory](adr/draft-new-work-waits-while-its-machine-is-short-of-memory.md)).
 `memory_hold` is **Hold new work below free memory** under Settings, in Runs: 10 percent by
-default, shared across the Flock like every setting. At 0 a Machine is never short, and the
-pressure rule is off too. Each host reads its own Machine: Linux `MemAvailable` and
+default, shared across the Flock like every setting. At 0 a Machine is never short. Each host reads its own Machine: Linux `MemAvailable` and
 `MemTotal` from `/proc/meminfo`, and the pressure where the kernel has it; macOS
 `kern.memorystatus_level`, the percent available, and `hw.memsize`, with no pressure. A
 Machine whose memory cannot be read is not short.
@@ -4440,11 +4466,19 @@ that waits for memory does not spend that agent's Output budget, as an open ques
 its does not; once the command starts, the budget runs again.
 
 A Machine is **Short of disk** while a filesystem holding the state directory or the Run's
-checkout has under a tenth of its size or under 5 GiB free: the reading and threshold of
-`collie doctor`'s `disk` check, with no setting of its own. The same three starts wait for
-it, as does a compaction Collie is about to ask a reused agent for, so a full disk cannot
-eat the record that a compaction finished. A compaction waits for disk alone: it adds no
-memory. The wait reads again every 15 seconds and the card reads
+checkout has fewer free bytes than the start that asks keeps in reserve, read as
+`collie doctor`'s `disk` check reads it, with no setting. Only free bytes count, never their
+share of the filesystem. An agent's launch, and a compaction Collie is about to ask a reused
+agent for, write little and keep 5 GiB; a Check pass, a `collie verify` command and a
+measurement run builds and suites and keep 10 GiB. So with 7 GiB free agents still launch
+while checks wait, and a full disk cannot eat the record that a compaction finished.
+`collie doctor` warns below 10 GiB, so on a filesystem both read its warning matches the
+first start that would wait. Doctor reads the state directory, the cache, Collie's worktrees
+and the temporary directory; a start reads the state directory and its own checkout. So a
+warning on the cache or temporary directory alone holds no start, and a checkout outside
+Collie's worktrees, on a filesystem doctor does not read, can hold one while doctor passes.
+A compaction waits for disk alone: it adds no memory. The wait reads again every 15 seconds
+and the card reads
 `Short of disk on vm-mk, waiting for space: / has 2.0 GiB free (2%).`; the Run's log says
 `waited 15s for disk`. Free space with `collie cleanup --apply` or by removing what fills
 the disk, and the work starts at the next read.

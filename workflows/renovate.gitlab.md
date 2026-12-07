@@ -137,7 +137,18 @@ Prove the batch branch deploys to stage without issue:
 - Then run what the repository itself uses to check stage: an `e2e-stage` or smoke job where
   the pipeline has one, otherwise open the stage URL the deploy job's environment names and
   confirm it answers.
-- A failed deploy or a stage that misbehaves is handled **autonomously, in this order**:
+- Something that stops stage before it tests anything — an empty or missing secret, no
+  runner, a deploy job that cannot start — and that no fix on the batch branch can clear is
+  a **blocker**, not a failed deploy: the rollback, debug and consultation order below is
+  not for it. Stop at once: roll stage back only where the batch reached it, and write
+  your Output with `verified` false and `blocked` naming what stopped stage and what would
+  unblock it. Collie then asks me whether to stage again or leave the batch. Do not ask me
+  yourself, and never offer a way past stage: not merging first, not proving on the
+  default branch, not skipping a stage job. No answer, mine or a teammate's, is consent to
+  merge; only the `merge` step merges, and only after stage is proven and the batch
+  approved.
+- A failed deploy or a stage that misbehaves, where it is not a blocker, is handled
+  **autonomously, in this order**:
   1. **Roll stage back** to the latest stable release first, so stage is never left broken
      while you debug: the newest tag whose `prod` deploy succeeded — `glab api
      projects/<id>/deployments?environment=<prod>&status=success&order_by=created_at&sort=desc&per_page=1`

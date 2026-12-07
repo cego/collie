@@ -1996,3 +1996,29 @@ fn a_parked_runs_record_names_its_park_and_keeps_its_recovery_after_it_clears() 
     assert!(!keys(&runtime).iter().any(|k| k == "record-park"));
     assert_eq!(lines(&runtime), ["rechecked cleared", "resumed resumed"]);
 }
+
+/// 05e: with one place to send them, the review comments still say where they go.
+#[test]
+fn review_comments_with_one_destination_say_where_they_go() {
+    let harness = Harness::<App>::new();
+    let mut runtime = diff_open(&harness);
+    with_a_draft(&mut runtime, "Name this better");
+    assert!(runtime.state.delivery_choices().is_empty());
+    assert_eq!(
+        named(&runtime, "deliver-to")["name"],
+        "Send to the agent at work"
+    );
+
+    // b1 is the Task the record's Run r1 is found under.
+    let snapshot: Value = serde_json::from_str(FLOCK.lines().nth(3).unwrap()).unwrap();
+    let mut task = snapshot["message"]["tasks"][0].clone();
+    assert_eq!(task["id"], "b1");
+    task["agents"] = json!([{"name": "build-1", "role": "implementer", "status": "working",
+        "now": null, "run": "r1"}]);
+    let upsert = json!({"machine": snapshot["machine"],
+        "message": {"_tag": "Upsert", "seq": 3, "task": task}});
+    runtime.update(move |app, _| app.apply(serde_json::from_value(upsert.clone()).unwrap()));
+    runtime.frame_at(900.0);
+    assert_eq!(runtime.state.delivery_choices().len(), 1);
+    assert_eq!(named(&runtime, "deliver-to")["name"], "Send to implementer");
+}

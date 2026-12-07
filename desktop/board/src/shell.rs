@@ -436,6 +436,20 @@ fn project_controls(app: &App, k: &Kit) -> Vec<El> {
             .build(k)
             .key("archive-project"),
     );
+    if let Some(linear) = app
+        .scoped_project()
+        .and_then(|(_, project)| project.linear.clone())
+    {
+        controls.push(
+            Button::new(format!("{} in Linear", linear.name))
+                .variant(ButtonVariant::Ghost)
+                .control_size(ControlSize::Small)
+                .help("Open the Linear project this Project is linked to")
+                .on_press(move |app: &mut App| app.open_link(linear.url.clone()))
+                .build(k)
+                .key("project-linear"),
+        );
+    }
     controls
 }
 fn nav_row(app: &App, page: Page, k: &Kit) -> El {

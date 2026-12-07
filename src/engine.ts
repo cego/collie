@@ -2468,8 +2468,8 @@ export const SDK_DECLARATIONS = `declare module "collie" {
   export function parseMrTarget(target: string): MrRef | null;
   /** Any way a merge request is named: an \`mr:\` target, its URL, or GitHub's \`owner/repo#30\`. */
   export function readMrRef(text: string): MrRef | null;
-  /** Where a merge request is read in a browser, where its reference says which project. */
-  export function mrUrlOf(ref: MrRef): string | null;
+  /** The browser URL for a merge request. Text must identify the hosted project and request the URL opens. */
+  export function mrUrlOf(ref: MrRef | string): string | null;
   /** \`group/app!345\` or \`owner/repo#30\` rather than the whole URL. */
   export function mrLabel(mr: string): string;
   /** The forge a merge request is on. */
@@ -4515,6 +4515,7 @@ export const hostLayer: (options: {
                 runId: asked.runId,
                 what: `${recorded.pass}: ${spec.name}`,
                 checkout: asked.cwd,
+                reserve: "disk-intensive",
                 stopped: set(STOP, asked.runId),
                 untilStopped: untilSet(asked.runId, STOP).pipe(Effect.asVoid),
               });
@@ -7274,6 +7275,7 @@ export const hostLayer: (options: {
               const outcome = yield* check({ runId, name, cwd: at.cwd }, { pass: "finish" }).pipe(
                 Effect.map((one) => `${one.result} (exit ${one.exit})`),
                 Effect.catch((cause) => Effect.succeed(`refused — ${cause.reason}`)),
+                // oxlint-disable-next-line collie/no-host-clock -- bounds each granted check once; the list is finite
                 Effect.timeoutOption(Duration.minutes(10)),
               );
               yield* under(

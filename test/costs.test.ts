@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { Effect, FileSystem, Schedule, Schema } from "effect";
-import { buildTimes, countsIn } from "../src/costs";
+import { buildTimes, costsTaken, countsIn } from "../src/costs";
 import { parseJson } from "../src/json";
 import { runEffect } from "./support/effect";
 import { root } from "./support/host";
 
-const counted = (mode: "syncer" | "plain" | "failed-build") =>
+const counted = (mode: "syncer" | "plain" | "failed-build" | "derived") =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = `${yield* fs.makeTempDirectoryScoped()}/costs`;
@@ -30,6 +31,36 @@ test("a syncer's sleep is no wake-up, read while its process is busy", () =>
 
 test("any other sleep is a wake-up, read while its process is busy", () =>
   runEffect(Effect.map(wakeupsWhileBlocked("plain"), (wakeups) => expect(wakeups).toBe(1))));
+
+test("costs taken in a scope leave SQLite's reads and the timers as they were once it ends", () => {
+  const { query, prepare } = Database.prototype;
+  const { setTimeout: timeout, setInterval: interval } = globalThis;
+  return runEffect(
+    Effect.gen(function* () {
+      const dir = yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeTempDirectoryScoped()),
+      );
+      yield* Effect.scoped(
+        Effect.andThen(
+          costsTaken(`${dir}/costs.counts`),
+          Effect.sync(() => expect(Database.prototype.query).not.toBe(query)),
+        ),
+      );
+      expect(Database.prototype.query).toBe(query);
+      expect(Database.prototype.prepare).toBe(prepare);
+      expect(globalThis.setTimeout).toBe(timeout);
+      expect(globalThis.setInterval).toBe(interval);
+    }),
+  );
+});
+
+test("a card derived again is another derivation but the same card derived", () =>
+  runEffect(
+    Effect.map(counted("derived"), ({ path }) => {
+      const { derivations, cards_derived } = countsIn(`${path}.counts`)();
+      expect([derivations, cards_derived]).toEqual([3, 2]);
+    }),
+  ));
 
 test("a board build that fails is still dumped with its end", () =>
   runEffect(

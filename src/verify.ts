@@ -872,7 +872,7 @@ const askerOf: (what: Pick<Collected, "by" | "pass">) => Asker = (what) => ({
 });
 
 const settleCheck = Effect.fn("Verify.settleCheck")(function* (
-  { check, command, tail: { stdout, stderr } }: Effect.Success<ReturnType<typeof readCheck>>,
+  { check, command, lost, tail: { stdout, stderr } }: Effect.Success<ReturnType<typeof readCheck>>,
   exit: number,
   joined: ReadonlyArray<Asker> = [],
 ) {
@@ -907,7 +907,8 @@ const settleCheck = Effect.fn("Verify.settleCheck")(function* (
     seconds: Math.max(0, (epochMs(at) - epochMs(spec.began)) / 1000),
     tail: { stdout, stderr },
     expect: spec.expect,
-    result: prepareFailed ? "fail" : resultOf(spec.start, end, judged, spec.expect),
+    result:
+      prepareFailed || lost === true ? "fail" : resultOf(spec.start, end, judged, spec.expect),
     at,
     by: check.by,
     ...passFields(passOf(check.pass)),
@@ -918,6 +919,7 @@ const settleCheck = Effect.fn("Verify.settleCheck")(function* (
       },
     }),
     ...(prepareFailed && { stage: "prepare" as const }),
+    ...(lost === true && { stage: "lost" as const }),
   };
   const moved =
     record.result === "unstable" ? yield* movedBetween(command.cwd, spec.start, end) : [];

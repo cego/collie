@@ -1,23 +1,12 @@
 import * as Arr from "effect/Array";
 import type { PlatformServices } from "./platform";
 import type { Schema } from "effect";
-import {
-  Config,
-  Context,
-  Data,
-  Deferred,
-  Duration,
-  Effect,
-  Option,
-  Order,
-  Queue,
-  Schedule,
-  Stream,
-} from "effect";
+import { Config, Context, Data, Deferred, Duration, Effect, Option, Queue, Stream } from "effect";
 import type { PluginEnv } from "./env";
 import { reason } from "./naming";
 import type { HerdrMachine } from "./peers-model";
 import { viaTarget } from "./ssh-argv";
+import { resubscribingToCore } from "./syncers/core";
 import { applyNote, connect as connectCore, coreSocket, snapshotOf } from "./hc";
 import type { HcError, HcMachine, HcMethod, HcNote, HcSnapshot, HcTerminal } from "./hc";
 
@@ -170,17 +159,13 @@ const coreAgent: (terminal: HcTerminal) => AgentInfo = (terminal) => ({
 const rosterOf = (snapshot: HcSnapshot) =>
   Arr.map(Arr.filter([...snapshot.terminals.values()], isAgentTerminal), coreAgent);
 
-const statesOf = (agents: ReadonlyArray<AgentInfo>) =>
-  Arr.join(
-    Arr.sort(
-      Arr.map(agents, (agent) => `${agent.paneId} ${agent.name} ${agent.status}`),
-      Order.String,
-    ),
-    "\n",
-  );
-
-const resubscribeAfter = (failures: number) =>
-  failures === 0 ? 0 : Math.min(100 * 2 ** (failures - 1), 30_000);
+export const sameRoster = Arr.makeEquivalence<AgentInfo>(
+  (before, after) =>
+    before.paneId === after.paneId &&
+    before.name === after.name &&
+    before.status === after.status &&
+    before.cwd === after.cwd,
+);
 
 const watching = new Map<string, Deferred.Deferred<{ current: HcSnapshot }, HerdrError>>();
 
@@ -270,16 +255,14 @@ export class Herdr {
         );
       }),
     );
-    return subscribed.pipe(
-      Stream.catch(() => {
-        failures += 1;
-        return Stream.empty;
-      }),
-      Stream.repeat(
-        Schedule.forever.pipe(
-          Schedule.modifyDelay(() => Effect.sync(() => resubscribeAfter(failures))),
-        ),
+    return resubscribingToCore(
+      subscribed.pipe(
+        Stream.catch(() => {
+          failures += 1;
+          return Stream.empty;
+        }),
       ),
+      () => failures,
     );
   }
 
@@ -303,7 +286,7 @@ export class Herdr {
       PlatformServices
     > = this.told().pipe(
       Stream.map(({ view }) => rosterOf(view)),
-      Stream.changesWith((before, after) => statesOf(before) === statesOf(after)),
+      Stream.changesWith(sameRoster),
     );
     return returned;
   }

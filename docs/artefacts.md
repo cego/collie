@@ -33,7 +33,7 @@ A missing or denied source can still have an available retained copy.
 
 Open **Artefacts** in Desktop's navigation to search retained material, including a Task's
 earlier Runs and Runs without current cards. Search titles, descriptions, URLs, and source
-paths by whole words, the last of which may be a word's start. File contents are not searched. Filter by Run, kind, role, or **Unseen only**, and
+paths by whole words, the last of which may be a word's start; the words match together within one field. File contents are not searched. Filter by Run, kind, role, or **Unseen only**, and
 use **Load more** for the next page. Enter in a search field submits the filters.
 
 Each result names its Machine, Run, revision, and last observation. **Open** selects the

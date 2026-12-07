@@ -6,7 +6,12 @@ use rune_kit::diff::{DiffState, FileDiff, Line, LineKind, Side};
 #[derive(Debug, Clone, PartialEq)]
 pub enum Anchor {
     /// A span of a plan file, by its path in the plan directory, quoted as selected.
-    Plan { file: String, quote: String },
+    Plan {
+        file: String,
+        quote: String,
+        /// Set only for another Run's plan, such as a source Run's opened from Task Evidence.
+        run: Option<String>,
+    },
     /// Lines of a changed file on one side: as it is now (`New`) or as it was (`Old`), in the
     /// Run's own patch or, with `of`, in a change at one head.
     Diff {
@@ -103,10 +108,11 @@ pub fn clear_sent(drafts: &[Draft], sent: &[Draft]) -> Vec<Draft> {
 }
 
 /// A selection in a plan file as an anchor; none for one with nothing but whitespace.
-pub fn plan_anchor(file: &str, selected: &str) -> Option<Anchor> {
+pub fn plan_anchor(file: &str, selected: &str, run: Option<&str>) -> Option<Anchor> {
     (!selected.trim().is_empty()).then(|| Anchor::Plan {
         file: file.into(),
         quote: selected.into(),
+        run: run.map(String::from),
     })
 }
 
@@ -279,7 +285,14 @@ fn quote_of(anchor: &Anchor) -> String {
 
 fn location_of(anchor: &Anchor) -> String {
     match anchor {
-        Anchor::Plan { file, .. } => format!("the plan's `{file}`"),
+        Anchor::Plan {
+            file, run: None, ..
+        } => format!("the plan's `{file}`"),
+        Anchor::Plan {
+            file,
+            run: Some(run),
+            ..
+        } => format!("`{file}` in the plan of Run {run}"),
         Anchor::Diff {
             path,
             side,
@@ -328,7 +341,7 @@ pub fn compose(drafts: &[Draft]) -> String {
     }));
     if drafts
         .iter()
-        .any(|d| matches!(d.anchor, Anchor::Plan { .. }))
+        .any(|d| matches!(d.anchor, Anchor::Plan { run: None, .. }))
     {
         message.push("Revise the plan and tickets where these comments call for changes. Preserve the Run's scope and constraints. Leave its next-choice menu unanswered.".into());
     }

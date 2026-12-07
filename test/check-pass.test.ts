@@ -7,7 +7,7 @@ import { evidenceDir, foundationLayer, runDir, STOP } from "../src/engine";
 import { Store } from "../src/store";
 import { appendVerification, collect, readVerifications } from "../src/verify";
 import { updateApproved } from "../src/verify-spec";
-import { memoryWaitOf } from "../src/memory-wait";
+import { memoryWaitOf, waitLine } from "../src/memory-wait";
 import { exec } from "./support/command";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
@@ -240,6 +240,35 @@ test("a stop of a Run whose Check pass waits for memory runs nothing, however so
       expect(Exit.isFailure(got)).toBe(true);
       expect(yield* journal()).toHaveLength(0);
       expect(yield* waitingFor()).toBeNull();
+    }),
+  ));
+
+test("a Check pass waits for disk with 7 GiB free, the room an agent's launch still has, then runs once space frees", () =>
+  runEffect(
+    Effect.gen(function* () {
+      let ranWhileWaiting = -1;
+      let said: string | null = null;
+      const freeOnceWaiting = Effect.gen(function* () {
+        for (;;) {
+          const wait = yield* waitingFor();
+          if (wait !== null) {
+            said = waitLine(wait);
+            break;
+          }
+          yield* Effect.sleep("20 millis");
+        }
+        ranWhileWaiting = (yield* journal()).length;
+        yield* rig.disk(50).pipe(Effect.orDie);
+      });
+      const got = yield* gateOnRig(
+        Effect.gen(function* () {
+          yield* rig.disk(7).pipe(Effect.orDie);
+          yield* Effect.forkChild(freeOnceWaiting);
+        }),
+      );
+      expect(said).toMatch(/^Short of disk on .*: \/ has 7\.0 GiB free \(7%\)\.$/);
+      expect(ranWhileWaiting).toBe(0);
+      yield* ranAgain(got);
     }),
   ));
 

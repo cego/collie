@@ -2,8 +2,8 @@
 //! selection.
 
 use collie_desktop_board::record::review::{
-    Anchor, Draft, add_draft, clear_sent, compose, diff_anchor, edit_draft, in_hunks, lines_at,
-    plan_anchor, remove_draft,
+    Anchor, Change, Draft, add_draft, clear_sent, compose, diff_anchor, edit_draft, in_hunks,
+    lines_at, plan_anchor, remove_draft,
 };
 use rune_kit::diff::{DiffState, LineRange, LineRef, Side, parse};
 
@@ -13,6 +13,7 @@ fn plan(id: &str, file: &str, quote: &str, text: &str) -> Draft {
         anchor: Anchor::Plan {
             file: file.into(),
             quote: quote.into(),
+            run: None,
         },
         text: text.into(),
     }
@@ -23,13 +24,14 @@ const REVISE: &str = "Revise the plan and tickets where these comments call for 
 
 #[test]
 fn a_selection_that_is_empty_or_only_whitespace_is_no_anchor() {
-    assert_eq!(plan_anchor("SPEC.md", ""), None);
-    assert_eq!(plan_anchor("SPEC.md", " \n\t "), None);
+    assert_eq!(plan_anchor("SPEC.md", "", None), None);
+    assert_eq!(plan_anchor("SPEC.md", " \n\t ", None), None);
     assert_eq!(
-        plan_anchor("issues/01-a.md", "  the words  "),
+        plan_anchor("issues/01-a.md", "  the words  ", None),
         Some(Anchor::Plan {
             file: "issues/01-a.md".into(),
-            quote: "  the words  ".into()
+            quote: "  the words  ".into(),
+            run: None,
         })
     );
 }
@@ -98,6 +100,55 @@ fn a_plan_revision_instruction_preserves_exact_comments_and_does_not_select_an_i
     assert!(message.contains(words));
     assert!(message.contains("Revise the plan and tickets"));
     assert!(message.contains("Leave its next-choice menu unanswered."));
+}
+
+#[test]
+fn a_source_runs_ticket_and_a_changes_lines_go_as_one_message_naming_each_and_only_the_recipients_own_plan_is_to_be_revised()
+ {
+    let ticket = Draft {
+        id: "t".into(),
+        anchor: plan_anchor(
+            "issues/03-api.md",
+            "Return 404 for a missing post",
+            Some("run-plan-1"),
+        )
+        .unwrap(),
+        text: "Is this still the contract?".into(),
+    };
+    let line = Draft {
+        id: "d".into(),
+        anchor: Anchor::Diff {
+            path: "src/api.ts".into(),
+            side: Side::Old,
+            first: 12,
+            last: 13,
+            lines: vec!["if (!post)".into(), "  return 500".into()],
+            of: Some(Change {
+                mr: "https://gitlab.example.com/group/api/-/merge_requests/42".into(),
+                label: "!42".into(),
+                head: "abc1234".into(),
+            }),
+        },
+        text: "  This should be the 404 the ticket asks for.  ".into(),
+    };
+    assert_eq!(
+        compose(&[ticket, line]),
+        [
+            HEAD,
+            "",
+            "1. `issues/03-api.md` in the plan of Run run-plan-1",
+            "> Return 404 for a missing post",
+            "",
+            "Is this still the contract?",
+            "",
+            "2. `src/api.ts:12-13` (as it was) in https://gitlab.example.com/group/api/-/merge_requests/42 at abc1234",
+            "> if (!post)",
+            ">   return 500",
+            "",
+            "  This should be the 404 the ticket asks for.  ",
+        ]
+        .join("\n")
+    );
 }
 
 #[test]

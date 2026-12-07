@@ -45,7 +45,8 @@ publish what changed.
 fact that moved: a write through the host, a `wrote` notice, an agent's turn starting or
 ending, a herdr agent state change, or an engine write for a Run. The only clocks are the
 syncers of an outside world that cannot tell the host (the forge, the 5-minute git and module
-backstop, usage, peers), and one timer for the earliest card `due`.
+backstop, usage, peers, core's reconnection and terminal keeping, a failed report closure),
+and one timer for the earliest card `due`.
 
 **D2. A Task is Live or archived.** A **Live Task** is one that is not archived: every Task on
 the board, in any section. A Task is **Archived** once it has been Finished for 24 hours and is
@@ -95,30 +96,45 @@ D5 (current plus previous), with no cutover.
 
 **D13. herdr's agent state events replace the per-agent polls.** Only an agent state change
 (working, idle, blocked, done, closed) moves that agent's Task's card. Other herdr events move
-nothing. The host subscribes again at once when core's stream drops, and backs off only while core
-cannot be reached; a subscription's snapshot, and a `missed` note, resync what moved meanwhile.
+nothing. The host subscribes again at once when core's stream drops, and backs off, on the core syncer's
+clock, only while core cannot be reached; a subscription's snapshot, and a `missed` note, resync what moved meanwhile.
 An agent's state wait wakes on core events and changes to its Run. A wait for a Check fence
 wakes on changes to the Run. A wait that reads harness files or server state also wakes on a
 harness syncer because those sources cannot tell the host what changed.
 
 **D14. Every host clock is accounted for.** A landmine rule, `collie/no-host-clock`, fails lint on
 `Schedule.spaced`, `Schedule.fixed`, `Stream.tick`, `setInterval`, `Effect.repeat` with a
-schedule, or a sleep in a loop in host code. A syncer module may keep one: a module under
+schedule, a retry or repeat driven by a delayed Schedule, a sleep in a loop or in an
+`Effect.whileLoop`'s body, or a fixed `timeoutOption` in an open loop, in host code. A syncer module may keep one: a module under
 `src/syncers/`, named for the outside world it reads, or `peers.ts`, `ci-job.ts`, `helle.ts` or
 `src/forge/`. So may a CLI command, which runs in its caller. A wait on something the host is told
 of, such as a control, a Run's write or an agent's state, waits on that event instead.
 The engine's cluster keeps its storage and assignment loops on a syncer's clock: they read the
 durable messages the engine stored, a durable sleep's due delivery among them, which no event
-announces. The host log flushes when it receives a line. If closing a reported Run's agents
-fails, the host waits for a new core roster before it tries again.
+announces. The host log is written as lines arrive, those logged during a write in the next.
+
+The clocks the syncers keep, as built:
+
+- **core** (`src/syncers/core.ts`): subscribing to core's events again, backed off from 100 ms
+  to 30 s while core cannot be reached; starting the Home's chat terminal again after a refused
+  start, backed off from 1 s to 5 minutes.
+- **peers** (`src/peers.ts`, `src/syncers/peers.ts`): the silence check, every 5 s while a
+  control link is open; the 15 s beat; the user directory's 5-minute backstop; a report or
+  notice owed to a linked peer, offered again every 5 s until its host answers.
+- **reports** (`src/syncers/reports.ts`): closing a reported Run's agents again after a failed
+  close, backed off from 1 s to 5 minutes, or at once on a new core roster.
+- **the forge, git, workflow modules, usage, outages, harnesses, processes and the host's
+  output**, each under `src/syncers/`.
 
 **D15. A History-size gate.** `bench/history-size/` runs a host with 20 Live Tasks and 1,000 or
 10,000 History Runs under a pinned workload, and reports host CPU, idle CPU, build
-p99, first board, rows read, derivations, RSS and wake-ups. No host cost may grow with History,
+p99, first board, rows read, derivations, cards derived, RSS and wake-ups. No host cost may grow with History,
 and an idle host schedules no wake-up but its syncers'. `bench/history-size/gate.ts` turns this into
-a gate. It fails when host CPU, rows read, derivations or first board at 10,000 exceed 1,000's by
+a gate. It fails when host CPU, rows read, cards derived or first board at 10,000 exceed 1,000's by
 more than 10 % plus a small floor, or when either size has a board mismatch or a wake-up in the
-quiet window.
+quiet window. Derivations are reported but not judged: how often a card is derived again moves
+with how the workload's moves coalesce into builds, which a slower or busier machine changes.
+Which cards are derived does not, and a card derived for a History Task counts there.
 The required Linux CI check runs the same gate as `bun run bench/history-size/gate.ts`.
 Run it again with `--plant` to confirm that the gate detects a History-sized board read.
 
@@ -130,7 +146,7 @@ Run it again with `--plant` to confirm that the gate detects a History-sized boa
   the clocks. The bench reports from the first; the last turns its numbers into a gate.
 - The bench reads the host's costs from counters the host keeps only when
   `COLLIE_COSTS_FILE` names where to keep them (`src/costs.ts`): rows read from SQLite, card
-  derivations and timer firings in a file the bench maps and reads at its own cutoffs, and
+  derivations, the distinct cards derived and timer firings in a file the bench maps and reads at its own cutoffs, and
   board build times written on `SIGUSR2`.
 - Not carried from the unmerged `mk/relevant-board-performance`: its eligibility-index engine,
   its protocol cutover, its "Waiting from the past week" relevance and its fallback liveness

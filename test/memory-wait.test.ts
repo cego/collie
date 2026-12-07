@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, Exit, FileSystem, Fiber, Schema } from "effect";
+import { Deferred, Effect, Exit, FileSystem, Fiber, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { hostname } from "node:os";
 import { runEffect } from "./support/effect";
@@ -12,6 +12,7 @@ import {
   waitForMemory,
   waitLine,
 } from "../src/memory-wait";
+import type { DiskReserve } from "../src/disk";
 import { RunRecords } from "../src/run-records";
 
 let rig: Rig;
@@ -33,15 +34,22 @@ const log = Effect.gen(function* () {
     .pipe(Effect.orElseSucceed(() => ""));
 });
 
-const waiting = (asker: string | null = null) =>
+const waiting = (
+  asker: string | null = null,
+  reserve: DiskReserve = "minimum",
+  untilStopped: Effect.Effect<void> = Effect.never,
+) =>
   waitForMemory({
     env: rig.pluginEnv(),
     stateDir: rig.stateDir,
     runId: "r1",
     what: "build's agent",
+    reserve,
     asker,
-    untilStopped: Effect.never,
+    untilStopped,
   });
+
+const bothReserves: ReadonlyArray<DiskReserve> = ["minimum", "disk-intensive"];
 
 const settle = Effect.gen(function* () {
   for (let tries = 0; tries < 50; tries++) {
@@ -93,15 +101,15 @@ test("a short Machine holds the start, read again every 15 seconds, until it is 
     ),
   ));
 
-test("pressure that holds the start is named in the sentence", () =>
+test("pressure is named in the sentence of a start low memory holds", () =>
   runEffect(
     onTestClock(
       Effect.gen(function* () {
-        yield* rig.memory(50, 90.75);
+        yield* rig.memory(2, 90.75);
         const fiber = yield* Effect.forkChild(waiting());
         yield* settle;
         expect((yield* memoryWaitOf("r1"))?.sentence).toBe(
-          `waiting for memory on ${hostname()}: 50.0 of 100.0 GB available, pressure 90.8`,
+          `waiting for memory on ${hostname()}: 2.0 of 100.0 GB available, pressure 90.8`,
         );
         yield* Fiber.interrupt(fiber);
       }),
@@ -151,6 +159,7 @@ test("a stop that lands as memory frees still stops the start", () =>
             stateDir: rig.stateDir,
             runId: "r1",
             what: "build's agent",
+            reserve: "minimum",
             // WARNING: the stop lands while memory is read, so memory is seen free before the stop is.
             stopped: Effect.suspend(() =>
               stop
@@ -214,20 +223,89 @@ test("a live wait reads again within its period, so it stays shown however long 
     ),
   ));
 
-test("a Machine short of disk holds the start, saying so on the card, until space frees", () =>
+const returned = <A, E>(fiber: Fiber.Fiber<A, E>) => {
+  const exit = fiber.pollUnsafe();
+  return exit !== undefined && Exit.isSuccess(exit) ? exit.value : exit;
+};
+
+test("a large volume with tens of GiB free starts a launch and a Check pass at once, however small its share", () =>
   runEffect(
     onTestClock(
       Effect.gen(function* () {
-        yield* rig.disk(2);
-        const fiber = yield* Effect.forkChild(waiting());
+        yield* rig.disk(27.6, 290);
+        for (const reserve of bothReserves) {
+          const fiber = yield* Effect.forkChild(waiting(null, reserve));
+          yield* settle;
+          expect(returned(fiber)).toBe("free");
+        }
+        expect(yield* memoryWaitOf("r1")).toBeNull();
+        expect(yield* log).toBe("");
+      }),
+    ),
+  ));
+
+test("with 7 GiB free a launch starts at once and a Check pass waits for disk", () =>
+  runEffect(
+    onTestClock(
+      Effect.gen(function* () {
+        yield* rig.disk(7);
+        const launch = yield* Effect.forkChild(waiting(null, "minimum"));
         yield* settle;
+        expect(returned(launch)).toBe("free");
+        expect(yield* memoryWaitOf("r1")).toBeNull();
+
+        const check = yield* Effect.forkChild(waiting(null, "disk-intensive"));
+        yield* settle;
+        expect(returned(check)).toBeUndefined();
         const wait = yield* memoryWaitOf("r1");
         expect(wait === null ? null : waitLine(wait)).toBe(
-          `Short of disk on ${hostname()}, waiting for space: / has 2.0 GiB free (2%).`,
+          `Short of disk on ${hostname()}, waiting for space: / has 7.0 GiB free (7%).`,
         );
+        yield* Fiber.interrupt(check);
+      }),
+    ),
+  ));
 
-        yield* rig.disk(40);
-        yield* TestClock.adjust("15 seconds");
+test("a depleted volume holds every start, saying so on the card, and a stop ends the wait", () =>
+  runEffect(
+    onTestClock(
+      Effect.gen(function* () {
+        yield* rig.disk(2, 290);
+        for (const reserve of bothReserves) {
+          const stop = yield* Deferred.make<void>();
+          const fiber = yield* Effect.forkChild(waiting(null, reserve, Deferred.await(stop)));
+          yield* settle;
+          const wait = yield* memoryWaitOf("r1");
+          expect(wait === null ? null : waitLine(wait)).toBe(
+            `Short of disk on ${hostname()}, waiting for space: / has 2.0 GiB free (0%).`,
+          );
+
+          yield* TestClock.adjust("15 seconds");
+          yield* settle;
+          yield* Deferred.succeed(stop, undefined);
+          expect(yield* Fiber.join(fiber)).toBe("stopped");
+          expect(yield* memoryWaitOf("r1")).toBeNull();
+        }
+        expect(yield* log).toContain("build's agent: stopped after waiting 15s for disk");
+      }),
+    ),
+  ));
+
+test("a start held for disk goes ahead at the next read once space frees", () =>
+  runEffect(
+    onTestClock(
+      Effect.gen(function* () {
+        yield* rig.disk(2, 290);
+        const fiber = yield* Effect.forkChild(waiting(null, "disk-intensive"));
+        yield* settle;
+        expect(yield* memoryWaitOf("r1")).not.toBeNull();
+
+        yield* rig.disk(40, 290);
+        yield* TestClock.adjust("14 seconds");
+        yield* settle;
+        expect(fiber.pollUnsafe()).toBeUndefined();
+
+        yield* TestClock.adjust("1 second");
         yield* settle;
         expect(yield* Fiber.join(fiber)).toBe("waited");
         expect(yield* memoryWaitOf("r1")).toBeNull();

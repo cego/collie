@@ -75,9 +75,8 @@ jobs:
           --path-ignore-patterns=test/rune-types.test.ts
           --path-ignore-patterns=test/rune-shell.test.ts
           --path-ignore-patterns=test/rune-media.test.ts
-        # 4 workers: a dedicated runner needs no reserve for targeted runs (budget ADR, D2).
         env:
-          COLLIE_TEST_BUDGET: 6
+          COLLIE_TEST_BUDGET: 4
       - uses: actions/upload-artifact@v7
         with:
           name: test-timings-shard-${{ matrix.shard }}

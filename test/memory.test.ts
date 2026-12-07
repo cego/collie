@@ -24,12 +24,7 @@ test("short under the share of total memory_hold sets, and not exactly at it", (
   expect(shortOfMemory(known(10 * GiB, 100 * GiB), 10)).toBe(false);
 });
 
-test("pressure of 10 or more is short whatever is available", () => {
-  expect(shortOfMemory(known(50 * GiB, 100 * GiB, 10), 10)).toBe(true);
-  expect(shortOfMemory(known(50 * GiB, 100 * GiB, 9.99), 10)).toBe(false);
-});
-
-test("memory_hold 0 is never short, the pressure rule included", () => {
+test("memory_hold 0 is never short", () => {
   expect(shortOfMemory(known(0, 100 * GiB, 90), 0)).toBe(false);
 });
 
@@ -82,6 +77,20 @@ test("Linux reads MemAvailable, MemTotal and the full avg10 of memory pressure",
           "some avg10=12.50 avg60=3.00 avg300=1.00 total=100\nfull avg10=4.25 avg60=1.00 avg300=0.50 total=50\n",
       });
       expect(yield* linuxMemory(root)).toEqual(known(8_000_000 * 1024, 65_000_000 * 1024, 4.25));
+    }),
+  ));
+
+test("high pressure with most memory available is not short, and with little available it is", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const read = (available: number) =>
+        proc({
+          meminfo: `MemTotal:       ${64 * 1024 ** 2} kB\nMemAvailable:   ${available * 1024 ** 2} kB\n`,
+          "pressure/memory":
+            "some avg10=30.00 avg60=9.00 avg300=2.00 total=900\nfull avg10=15.00 avg60=5.00 avg300=1.00 total=400\n",
+        }).pipe(Effect.flatMap(linuxMemory));
+      expect(shortOfMemory(yield* read(39), 10)).toBe(false);
+      expect(shortOfMemory(yield* read(2), 10)).toBe(true);
     }),
   ));
 
