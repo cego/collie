@@ -1306,6 +1306,30 @@ export const withdrawNoteRun: (
     ),
   );
 
+export const endAgentRun: (
+  env: PluginEnv,
+  options: { runId: string; agent: string; request: string; door: Door },
+) => Effect.Effect<OpResult, never, Client> = (env, options) =>
+  asksRun(
+    env,
+    options.runId,
+    (client) =>
+      client.endAgent({ runId: options.runId, agent: options.agent, request: options.request }),
+    options.door,
+  ).pipe(
+    Effect.map((done) =>
+      done.ok
+        ? {
+            ok: true as const,
+            data: { run: options.runId, agent: options.agent, ended: done.value.ended },
+            human: done.value.ended
+              ? `Ended ${options.agent}.`
+              : `${options.agent} was already gone; nothing will start it again.`,
+          }
+        : done,
+    ),
+  );
+
 export const steerRun: (
   env: PluginEnv,
   options: {

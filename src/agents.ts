@@ -350,6 +350,11 @@ export class AgentParked extends Schema.TaggedError<
   cause: Schema.optionalKey(ParkCause),
 }) {}
 
+export class AgentKept extends Schema.TaggedError<AgentKept, { readonly brand: unique symbol }>()(
+  "AgentKept",
+  { reason: Schema.String },
+) {}
+
 type Rooted = Incarnation & { readonly root?: Launched["root"] };
 
 const rooted: (
@@ -458,8 +463,8 @@ export interface AgentsApi {
     ended?: string,
   ) => Effect.Effect<void, AgentParked>;
   readonly accepted: (launched: Launched) => Effect.Effect<void>;
-  // WARNING: never fails the work: an agent it cannot close, or one a person typed into, is left to the idle sweep.
-  readonly closeAccepted: (runId: string) => Effect.Effect<void>;
+  // WARNING: never fails the work: an agent it cannot close, one a person typed into, or, settling, the one the Run's steer reaches, is kept; settling returns before any end.
+  readonly closeAccepted: (runId: string, settling?: boolean) => Effect.Effect<void>;
   readonly lastLaunch: (runId: string, agent: string) => Effect.Effect<Launched | null>;
   readonly say: (runId: string, line: string) => Effect.Effect<void>;
   readonly stepMessage: (ask: AgentAsk) => { readonly typed: string; readonly prompt: string };
@@ -480,6 +485,8 @@ export interface AgentsApi {
     readonly text: string;
   }) => Effect.Effect<Steered | null, AgentParked>;
   readonly halt: (runId: string, why?: string) => Effect.Effect<Halted>;
+  // WARNING: refuses, ending nothing, an agent its Run still waits on.
+  readonly endOne: (runId: string, agent: string) => Effect.Effect<boolean, AgentKept>;
   readonly account: (runId: string, heal: boolean) => Effect.Effect<void>;
   readonly collectedDuring: <A, E, R>(
     launched: Launched,
@@ -2079,14 +2086,19 @@ export const agentsLayer: (
     Effect.gen(function* () {
       const services = yield* Effect.context<AgentServices>();
       return Agents.of(
-        makeAgents(host, (effect) => Effect.provideContext(effect, services), yield* Collecting),
+        makeAgents(
+          host,
+          (effect) => Effect.provideContext(effect, services),
+          yield* Collecting,
+          yield* Effect.scope,
+        ),
       );
     }),
   ).pipe(Layer.provideMerge(collectingLayer));
 
 type Under = <A, E>(effect: Effect.Effect<A, E, AgentServices>) => Effect.Effect<A, E>;
 
-const keyedGate = () => {
+const keyedGate = (waits: (key: string) => Effect.Effect<void> = () => Effect.void) => {
   const gates = new Map<string, { gate: Semaphore.Semaphore; users: number }>();
   return (key: string) =>
     <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -2100,7 +2112,11 @@ const keyedGate = () => {
           entry.users++;
           return entry;
         }),
-        (entry) => entry.gate.withPermits(1)(effect),
+        (entry) =>
+          Effect.andThen(
+            entry.users > 1 ? waits(key) : Effect.void,
+            entry.gate.withPermits(1)(effect),
+          ),
         (entry) =>
           Effect.sync(() => {
             if (--entry.users === 0) {
@@ -2110,11 +2126,12 @@ const keyedGate = () => {
       );
 };
 
-const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => AgentsApi = (
-  host,
-  under,
-  collecting,
-) => {
+const makeAgents: (
+  host: AgentHost,
+  under: Under,
+  collecting: CollectingApi,
+  scope: Scope.Scope,
+) => AgentsApi = (host, under, collecting, scope) => {
   const dirFor = (runId: string) => launchDir(host.dir, runId);
   const outputFor = (runId: string, operation: string) => `${dirFor(runId)}/${operation}.json`;
   // WARNING: an admitted recovery finishes before its quota incident is published; after that none may restart the spent agent.
@@ -2236,6 +2253,10 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       reason: `${what}. Nothing here says the agent did no work. Its work is in ${promptFile(ask)}; \`collie run resume ${ask.runId}\` takes up the agent or starts it, then hands that to it.`,
     });
   const log = (runId: string, line: string) => append(`${dirFor(runId)}/agents.log`, line);
+  // WARNING: one end at a time per Run, or a close left over from a wait ends what the Run launched since.
+  const withRunEnds = keyedGate((runId) =>
+    under(log(runId, "an end of this Run's agents is still under way; waiting for it")),
+  );
 
   const skills = (names: ReadonlyArray<string>) => installedSkills(host.env, names);
   const personaOf = (role: string) => personaText(host.env, role);
@@ -4669,11 +4690,18 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
       RunRecords.use((records) => records.put(launched.runId, acceptedFact(launched.agent), "1")),
     );
 
-  const closeAccepted = (runId: string) =>
+  const closeAccepted = (runId: string, settling = false) => {
+    const closing = withRunEnds(runId)(closeAcceptedNow(runId, settling));
+    // WARNING: a suspension is written only once its body ends, so its closes run beside it.
+    return settling ? Effect.asVoid(Effect.forkIn(closing, scope)) : closing;
+  };
+
+  const closeAcceptedNow = (runId: string, settling: boolean) =>
     under(
       Effect.gen(function* () {
         const records = yield* RunRecords;
         const launches = yield* launchesOf(runId);
+        const atWork = settling ? steerTarget(yield* candidatesOf(runId), {})?.agent : undefined;
         for (const agent of Arr.dedupe(Arr.map(launches, (one) => one.agent))) {
           if ((yield* records.fact(runId, acceptedFact(agent))) === null) {
             continue;
@@ -4681,6 +4709,10 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           const launched = Option.getOrThrow(Arr.findLast(launches, (one) => one.agent === agent));
           const kept = (why: string) =>
             log(runId, `${agent} kept after its part was accepted: ${why}`);
+          if (agent === atWork) {
+            yield* kept("its Run's steer reaches it; its Run's next launch closes it");
+            continue;
+          }
           const typed = yield* lastTyped(host.env.stateDir, agent).pipe(Effect.option);
           if (Option.isNone(typed) || typed.value > 0) {
             yield* kept("a person typed into it; the idle sweep closes it later");
@@ -4702,6 +4734,43 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
           yield* records.put(runId, acceptedFact(agent), null);
         }
       }).pipe(Effect.ignore),
+    );
+
+  const endOne = (runId: string, agent: string) =>
+    withRunEnds(runId)(
+      under(
+        Effect.gen(function* () {
+          const kept = (reason: string) => new AgentKept({ reason });
+          const launched = Option.getOrUndefined(
+            Arr.findLast(yield* launchesOf(runId), (one) => one.agent === agent),
+          );
+          if (launched === undefined) {
+            return yield* kept(`${agent} is not one of ${runId}'s agents`);
+          }
+          if (yield* collecting.has(runId, agent)) {
+            return yield* kept(`${agent} has a step going out to it; stop its Run to end it`);
+          }
+          const atWork = steerTarget(yield* candidatesOf(runId), {});
+          if (atWork?.agent === agent && !atWork.done) {
+            return yield* kept(`${agent} holds ${runId}'s work in flight; stop its Run to end it`);
+          }
+          const ended = yield* endAgent(
+            endsOf(runId),
+            launched,
+            "it was ended by hand",
+            "close",
+          ).pipe(
+            Effect.mapError((failure) =>
+              kept(`core could not end ${agent} (${reason(failure.cause)})`),
+            ),
+          );
+          if (ended._tag !== "Closed") {
+            return yield* kept(ended.reason);
+          }
+          yield* RunRecords.use((records) => records.put(runId, acceptedFact(agent), null));
+          return ended.ended;
+        }),
+      ),
     );
 
   const halt = (runId: string, why = "its Run was stopped") =>
@@ -5231,6 +5300,7 @@ const makeAgents: (host: AgentHost, under: Under, collecting: CollectingApi) => 
     say: (runId, line) => under(log(runId, line)),
     handOff,
     halt,
+    endOne,
     account: (runId, heal) =>
       under(
         Effect.gen(function* () {

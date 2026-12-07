@@ -56,7 +56,7 @@ the module is the one that Machine has saved.
 ## Another Machine's Runs
 
 A Run id names one Run, so a command about one goes to the Machine that has it: `run show`,
-`run wait`, `run steer`, `run answer`, `run hold`, `run stop`, `run resume`, `run action`,
+`run wait`, `run steer`, `run answer`, `run hold`, `run stop`, `run end-agent`, `run resume`, `run action`,
 `run follow-up`, the Run's records (`output`, `metrics`, `cards`, `drift`, `disposition`,
 `deliveries` and `checks`), Intent edits and `verify` ask this Machine's host first, then each paired Machine, then each
 Machine core lists that is not paired yet, pairing it on the way. The envelope is the one
@@ -1239,6 +1239,24 @@ A workflow edited in a way that changes its shape has no promise of a seamless r
 not every such edit can be detected: begin new work where one will not carry on. A run an
 older Collie recorded is read-only and is refused with what recorded it; `run start` begins
 the same work again.
+
+### End one agent
+
+```sh
+collie --json run end-agent <run-id> <agent> [--request-id <id>]
+```
+
+`end-agent` ends one agent of a live Run and leaves the Run where it is. It ends the agent
+as `run stop` ends each of a Run's agents: it waits for the agent to be Quiet, closes its pane,
+ends the processes it left running and clears its relaunch record, so neither a `resume` nor
+core recovery starts it again. `data.ended` is false when the agent was already gone. It is
+refused, ending nothing, for an agent that is not one of that Run's, one with a step going out
+to it, and the agent at work on the Run while the Output it owes is still to come; stop the Run
+for those. A steer to an ended agent is refused, as one to any closed agent is.
+
+An agent whose part is accepted closes on its own once its Run launches another agent, or
+suspends, parks or waits on a person. The agent `run steer` reaches with no `--to` stays
+until the Run's next launch or the idle sweep, as does one a person typed into.
 
 ## Intent
 
