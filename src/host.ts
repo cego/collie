@@ -3457,22 +3457,22 @@ export const frontDoorHandlers = (
             if (!(yield* isCommitIn(cwd, pin.head))) {
               return yield* new HostRefused({ reason: `${pin.head} is not a full commit id` });
             }
+            const asked = {
+              title,
+              file,
+              onto: onto ?? null,
+              pushOnly: pushOnly ?? false,
+              skipCi: skipCi ?? false,
+              head: pin.head,
+              branch: pin.branch,
+            };
             return yield* once(
               runDir(dir, runId),
               {
                 operation: "publish",
                 request,
                 ...whoOf(client),
-                asked: {
-                  title,
-                  file,
-                  onto: onto ?? null,
-                  pushOnly: pushOnly ?? false,
-                  skipCi: skipCi ?? false,
-                  ...(replaceDescription ? { replaceDescription } : {}),
-                  head: pin.head,
-                  branch: pin.branch,
-                },
+                asked: replaceDescription ? { ...asked, replaceDescription } : asked,
                 result: Schema.Struct({ url: Schema.String }),
               },
               Effect.gen(function* () {

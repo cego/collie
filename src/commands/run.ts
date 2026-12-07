@@ -1597,22 +1597,22 @@ const runPublish = Command.make(
               id,
             );
           }
+          const asked = {
+            runId,
+            title,
+            file,
+            onto: Option.getOrNull(onto),
+            pushOnly,
+            skipCi,
+            head: pin.head,
+            branch: pin.branch,
+          };
           return yield* mutation(
             env,
             {
               operation: "run-publish",
               run: runId,
-              args: {
-                runId,
-                title,
-                file,
-                onto: Option.getOrNull(onto),
-                pushOnly,
-                skipCi,
-                ...(replaceDescription ? { replaceDescription } : {}),
-                head: pin.head,
-                branch: pin.branch,
-              },
+              args: replaceDescription ? { ...asked, replaceDescription } : asked,
             },
             Option.some(id),
             (request) =>
