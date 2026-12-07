@@ -84,8 +84,9 @@ a checkout does anyway, because its own source is what a release is cut from. A 
 with neither a token nor bun says so and stops rather than installing whatever came back.
 
 `collie upgrade` does the same thing later. On a release it moves to the newest release,
-or to exactly `--to <version>`, without git: the target's runner is downloaded, verified
-against Collie's release key and places its release into `~/.collie/release/`
+or to exactly `--to <version>`, without git: the target's runner is downloaded into the
+state directory's `runners/<version>/` with its `.sig`, verified against Collie's release
+key and places its release into `~/.collie/release/`
 ([the Collie directory](#the-collie-directory)). A
 [development checkout](#running-a-checkout-of-collie) is pulled instead (`--ff-only
 --autostash`, so it never quietly merges local work and its uncommitted work rides
@@ -4353,8 +4354,9 @@ every ten minutes, whether or not a pane is open. A sweep removes:
   record is kept, and listed with the reason ("its Codex turn has not stopped: …"), until a
   later sweep finds it stopped. A launch puts down such records the same way, and never
   fails over one it keeps.
-- **Runner copies** under `~/.cache/collie/runners`, but the running version's and the
-  newest.
+- **Runner copies**, but the running version's and the newest: the versions `collie upgrade`
+  downloaded into the state directory's `runners/`, and the runner Desktop's onboarding put
+  under `~/.cache/collie/runners`.
 - **Desktop's own files**, on a computer with Desktop: staged updates, runner copies, usage
   lines, chat attachments unused for 30 days and transfers abandoned for a day, which
   Desktop also removes itself as it starts (see [Collie Desktop](#collie-desktop)).
@@ -4363,6 +4365,9 @@ every ten minutes, whether or not a pane is open. A sweep removes:
 - **Measurement base trees** under the state directory's `measurements/trees/`, each with
   git's record of it, once its Run has ended or has no row
   ([`collie measure`](cli.md#measure)).
+- **Git checkouts in a settled Run's directory**: every clone or worktree an agent made
+  under it, once the Run has ended and core lists none of its agents. A worktree's
+  repository forgets it. The Run's log, handoffs and other records stay.
 - **Check processes** no host is collecting, proved by their record or by the marker they run
   with: ended with SIGTERM, then SIGKILL if that leaves them running. A check the host is
   collecting is kept, and `collie doctor` warns while one is left.

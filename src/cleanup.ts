@@ -872,7 +872,7 @@ export const compactionSweeper: (
 
 export const runnersSweeper: (dir: string, running: string) => Sweeper = (dir, running) => {
   const kind = "runner";
-  const versionOf = (name: string) => /^collie-(.+)$/.exec(name)?.[1] ?? null;
+  const versionOf = (name: string) => /^(?:collie-)?(.+)$/.exec(name)?.[1] ?? null;
   const verdicts = Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const names = Arr.filter(
@@ -1374,6 +1374,121 @@ export const measurementTreesSweeper: (
         }),
         0,
       ).pipe(Effect.catch((error) => Effect.succeed({ kept: String(error) }))),
+  };
+};
+
+// WARNING: nothing is judged where core will not list its agents, since a settled Run's agent can still be steered.
+export const runCheckoutsSweeper: (opts: {
+  runs: ReadonlyArray<RunFacts>;
+  sessions: ReadonlyArray<{ readonly herdr: Pick<Herdr, "agentList"> }>;
+}) => Sweeper = (opts) => {
+  const kind = "run-checkout";
+  const ended = Arr.filter(opts.runs, settled);
+  const open = Effect.gen(function* () {
+    const terminals = new Set<string>();
+    for (const session of opts.sessions) {
+      const agents = yield* session.herdr.agentList().pipe(Effect.option);
+      if (Option.isNone(agents)) {
+        return null;
+      }
+      for (const agent of agents.value) {
+        if (agent.terminalId !== undefined) {
+          terminals.add(agent.terminalId);
+        }
+      }
+    }
+    return terminals;
+  });
+  const checkoutsIn: (
+    dir: string,
+  ) => Effect.Effect<ReadonlyArray<string>, never, PlatformServices> = (dir) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const found: Array<string> = [];
+      for (const name of yield* fs.readDirectory(dir).pipe(Effect.orElseSucceed(() => []))) {
+        const path = `${dir}/${name}`;
+        const linked = Option.isSome(yield* fs.readLink(path).pipe(Effect.option));
+        const info = yield* fs.stat(path).pipe(Effect.option);
+        if (linked || Option.isNone(info) || info.value.type !== "Directory") {
+          continue;
+        }
+        if (yield* fs.exists(`${path}/.git`).pipe(Effect.orElseSucceed(() => false))) {
+          found.push(path);
+        } else {
+          found.push(...(yield* checkoutsIn(path)));
+        }
+      }
+      return found;
+    });
+  const verdictOf = (run: RunFacts, live: ReadonlySet<string> | null) =>
+    Effect.gen(function* () {
+      if (live === null) {
+        return { keep: "could not ask core what is live" };
+      }
+      const launches = yield* readLaunches(run.id).pipe(Effect.orElseSucceed(() => []));
+      const returned: { keep: string } | { remove: string } = Arr.some(
+        launches,
+        (one) => one.terminalId !== undefined && live.has(one.terminalId),
+      )
+        ? { keep: `an agent of ${run.id} is still open` }
+        : { remove: `${run.id} has ended and none of its agents is open` };
+      return returned;
+    });
+  return {
+    kind,
+    judge: Effect.gen(function* () {
+      const live = yield* open;
+      const remove: Array<CleanupItem> = [];
+      const keep: Array<CleanupKept> = [];
+      for (const run of ended) {
+        const checkouts = yield* checkoutsIn(run.dir);
+        if (checkouts.length === 0) {
+          continue;
+        }
+        const verdict = yield* verdictOf(run, live);
+        for (const target of checkouts) {
+          if ("keep" in verdict) {
+            keep.push({ kind, target, reason: verdict.keep });
+          } else {
+            remove.push({ kind, target, bytes: 0, reason: verdict.remove });
+          }
+        }
+      }
+      const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
+      return {
+        remove: Arr.map(remove, (item, at) => ({ ...item, bytes: sizes[at] ?? 0 })),
+        keep,
+      };
+    }),
+    remove: (item) =>
+      Effect.gen(function* () {
+        const run = Option.getOrUndefined(
+          Arr.findFirst(ended, (one) => pipe(item.target, Str.startsWith(`${one.dir}/`))),
+        );
+        if (run === undefined) {
+          return { kept: "no settled Run holds it" };
+        }
+        const common = yield* shell(
+          "git",
+          ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+          item.target,
+        );
+        const verdict = yield* verdictOf(run, yield* open);
+        const freed = yield* removeIf(
+          item.target,
+          Effect.map(
+            FileSystem.FileSystem.pipe(
+              Effect.flatMap((fs) => fs.exists(item.target)),
+              Effect.orElseSucceed(() => false),
+            ),
+            (present) => (present ? verdict : null),
+          ),
+        );
+        if (common.code === 0 && "freed" in freed) {
+          yield* shell("git", ["--git-dir", Str.trim(common.stdout), "worktree", "prune"], "/");
+        }
+        return freed;
+      }),
   };
 };
 

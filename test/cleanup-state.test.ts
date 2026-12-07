@@ -5,16 +5,22 @@ import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Clock, DateTime, Effect, FileSystem, Schema, flow, Result } from "effect";
 import { CleanupReport } from "../src/board-model";
-import { compactionSweeper, runnersSweeper, sweep } from "../src/cleanup";
+import { compactionSweeper, JOURNAL, runnersSweeper, sweep } from "../src/cleanup";
 import { Herdr } from "../src/herdr";
 import { runEffect } from "./support/effect";
-import { hosted, settledRun } from "./support/hosted";
+import { hosted, hostedRun, settledRun } from "./support/hosted";
+import { exec } from "./support/command";
+import { BUILD } from "../src/host";
 import { Rig } from "./support/recorder";
 import { collie } from "./support/world";
 import { stringifyJson } from "../src/json";
 
 const DAY_MS = 24 * 60 * 60_000;
 const Listed = flow(Schema.decodeUnknownResult(CleanupReport), Result.getOrThrow);
+const Journaled = flow(
+  Schema.decodeUnknownResult(Schema.fromJsonString(Schema.Struct({ target: Schema.String }))),
+  Result.getOrThrow,
+);
 
 const aged = (path: string, days: number) =>
   Effect.gen(function* () {
@@ -128,6 +134,79 @@ test("cleanup removes state no Run's row owns once it is a day quiet, and keeps 
     }),
   ));
 
+test("the host's cleanup keeps the running and the newest downloaded runner and removes an older one", () =>
+  hosted("collie-cleanup-runners-", ({ world }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const runners = `${world.state}/runners`;
+      for (const version of ["0.0.1", BUILD, "999.0.0"]) {
+        yield* written(`${runners}/${version}/collie-linux-x64`, "bin", 0);
+      }
+
+      const swept = yield* collie(world, ["cleanup", "--apply"]);
+      expect(swept.envelope).toMatchObject({ ok: true });
+      expect((yield* fs.readDirectory(runners)).sort()).toEqual([BUILD, "999.0.0"].sort());
+    }),
+  ));
+
+test("the host's cleanup removes the git checkouts in a settled Run's directory and keeps a running Run's", () =>
+  hosted("collie-cleanup-checkouts-", ({ world }) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const git = (cwd: string, ...args: Array<string>) => exec(["git", ...args], { cwd });
+      const repo = `${world.home}/repo`;
+      yield* fs.makeDirectory(repo, { recursive: true });
+      yield* git(repo, "init", "-q", "-b", "master");
+      yield* git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@example.test",
+        "commit",
+        "-qm",
+        "initial",
+        "--allow-empty",
+      );
+      const done = yield* settledRun(world, "hello");
+      const running = yield* hostedRun(world, "still going");
+      const checkouts = (dir: string, name: string) =>
+        Effect.gen(function* () {
+          const clone = `${dir}/trial/clone`;
+          const tree = `${dir}/trial/tree`;
+          yield* git(repo, "clone", "-q", repo, clone);
+          yield* git(repo, "worktree", "add", "-q", "-b", name, tree);
+          return { clone, tree };
+        });
+      const ended = yield* checkouts(done.dir, "ended");
+      const live = yield* checkouts(running.dir, "live");
+      yield* written(`${done.dir}/handoffs/note.md`, "kept", 0);
+      yield* written(`${done.dir}/log.txt`, "kept", 0);
+
+      const swept = yield* collie(world, ["cleanup", "--apply"]);
+      expect(swept.envelope).toMatchObject({ ok: true });
+      for (const path of [ended.clone, ended.tree]) {
+        expect([path, yield* fs.exists(path)]).toEqual([path, false]);
+      }
+      for (const path of [
+        live.clone,
+        live.tree,
+        `${done.dir}/log.txt`,
+        `${done.dir}/handoffs/note.md`,
+      ]) {
+        expect([path, yield* fs.exists(path)]).toEqual([path, true]);
+      }
+      const listed = (yield* git(repo, "worktree", "list", "--porcelain")).stdout;
+      expect(listed).toContain(`worktree ${live.tree}`);
+      expect(listed).not.toContain(ended.tree);
+      const journaled = Arr.map(
+        Str.split(Str.trim(yield* fs.readFileString(`${world.state}/${JOURNAL}`)), "\n"),
+        (line) => Journaled(line).target,
+      );
+      expect(journaled).toEqual(expect.arrayContaining([ended.clone, ended.tree]));
+    }),
+  ));
+
 test("cleanup lists nothing of a running check's record, fresh or a day old", () =>
   hosted("collie-cleanup-checks-", ({ world }) =>
     Effect.gen(function* () {
@@ -234,7 +313,23 @@ test("cleanup keeps every compaction control when core will not list its agents"
     }),
   ));
 
-test("of three runner copies, only the one neither running nor newest goes", () =>
+test("of three downloaded runner versions, only the one neither running nor newest goes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = `${rig.stateDir}/runners`;
+      for (const version of ["0.9.0", "0.10.0", "0.11.1"]) {
+        yield* written(`${dir}/${version}/collie-linux-x64`, "bin", 0);
+        yield* written(`${dir}/${version}/collie-linux-x64.sig`, "sig", 0);
+      }
+
+      const report = yield* sweep([runnersSweeper(dir, "0.10.0")], rig.stateDir, "host");
+      expect(Arr.map(report.remove, (item) => item.target)).toEqual([`${dir}/0.9.0`]);
+      expect((yield* fs.readDirectory(dir)).sort()).toEqual(["0.10.0", "0.11.1"]);
+    }),
+  ));
+
+test("of three runner copies Desktop's onboarding placed, only the one neither running nor newest goes", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
