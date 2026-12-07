@@ -860,14 +860,19 @@ export const recordClaudeEvent = Effect.fn("Compactors.recordClaudeEvent")(funct
     // WARNING: the prompt is not stored whole; only who submitted it is kept.
     const prompt = payload.prompt ?? "";
     const delivery = carriedDelivery(prompt);
+    const injected = Arr.some(CLAUDE_INJECTED, (tag) => pipe(prompt, Str.startsWith(tag)));
     yield* writeEvent(
       dir,
-      Arr.some(CLAUDE_INJECTED, (tag) => pipe(prompt, Str.startsWith(tag)))
+      injected
         ? { session, kind: "submit", reason: "harness" }
         : delivery === null
           ? { session, kind: "submit", reason: "external" }
           : { session, kind: "submit", reason: "collie", delivery },
     );
+    if (!injected && delivery === null) {
+      const path = yield* Path.Path;
+      yield* tellHost(path.dirname(path.dirname(dir)), [path.join(dir, TELEMETRY)], true);
+    }
     return "";
   }
   if (event === "PreToolUse") {

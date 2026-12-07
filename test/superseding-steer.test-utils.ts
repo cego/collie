@@ -244,6 +244,7 @@ export const register = (share: number) => {
           state: "submitted",
           human: { origin: "desktop" },
         });
+        yield* at.status("working", at.agent);
 
         const waiting = yield* until(
           () => waitingOf(at),

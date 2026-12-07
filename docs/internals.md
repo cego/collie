@@ -1046,6 +1046,18 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   a call short of standard gets the hook's repair as the tool's result. A call repaired
   rather than posted is recorded with `repair` (`in-reply`, or `by-delivery` for a Codex
   call whose repair goes as a Delivery), so the call after it is posted whatever it holds.
+- **Questions reach the host** by a [Moved fact](../CONTEXT.md), and the host tends only
+  what it names (`questionsLayer` in `src/host.ts`): a delivery queued or a decision closed
+  names its Run, which covers every agent the Run launched; an agent's turn, start, end or
+  changed status, and a `wrote` notice from a harness hook, name the agent, which covers its
+  Runs' delivery queues. One tend reads those agents' `questions.jsonl` and external
+  submits, opens their questions, sets aside one a message typed in the pane has
+  overtaken, and sends those Runs' queued deliveries. A board change names nothing and tends
+  nothing. The hook that records a question, and the one that records a prompt typed into
+  the pane, send `wrote` naming the agent's control directory. A hook that cannot reach the
+  host still writes its file and exits 0; the host's start pass tends every Run once, so a
+  question asked while no host listened opens at the next start. A superseding steer's
+  grace ends on a timer of the layer's own, which names the Runs it graced.
 - **Stop** at the Run's end is `terminal.kill`.
 - **Resume.** What each agent was started with, less its credentials and its Run's
   authority, is kept as the Run's relaunch control in `host.db`, one per agent, until it is
@@ -2108,9 +2120,8 @@ its time.
   core-only migration.
   The board's one timer fires at the earliest `due` among its kept cards, the next time
   one shows is due to change: a Finished card's archiving, a running check passing its usual
-  time, a Flow Step passing twice its usual, a quiet line, a proposal expiring. A superseding
-  steer's grace and a core roster that could not be read are deadlines on the same timer, not
-  timers of their own; a roster a core event failed to read rearms it, since that event builds nothing. With the Run model off, the timer fires at the earliest such time the
+  time, a Flow Step passing twice its usual, a quiet line, a proposal expiring. A core roster
+  that could not be read is a deadline on the same timer, not a timer of its own; a roster a core event failed to read rearms it, since that event builds nothing. With the Run model off, the timer fires at the earliest such time the
   last build found. It requests a board refresh without advancing its write coverage. Readers
   wait for writes the host has seen, while an idle timer refresh can finish in the
   background. A write during that refresh still requires a subsequent covering build.

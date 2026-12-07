@@ -290,7 +290,7 @@ test("one pass over the human's messages reads its Runs' questions once, however
             yield* submitted.adjust(1);
           }
           reads.length = 0;
-          yield* registry.tendQuestions;
+          yield* registry.tendQuestions("every");
 
           const [q1] = yield* store.asked(runId);
           expect(q1?.superseded ?? null).not.toBeNull();

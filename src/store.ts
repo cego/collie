@@ -29,7 +29,7 @@ import {
   importTasks,
   importRunRecords,
 } from "./records-import";
-import { StoreWrites } from "./store-writes";
+import { MovedFacts, StoreWrites } from "./store-writes";
 import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
@@ -943,6 +943,7 @@ function makeStore(stateDir: string | undefined) {
     let written = 0;
     let dirty: Set<string> | "all" = "all";
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
+    const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
     const wrote = (runs: ReadonlyArray<string>) =>
       Effect.sync(() => {
         written++;
@@ -1335,6 +1336,7 @@ function makeStore(stateDir: string | undefined) {
         }
         if (settled.length > 0) {
           factMoved("decision");
+          facts?.tell({ runs: [answer.run], agents: [] });
           return { _tag: "accepted" as const, row };
         }
         if (row.request === answer.request && row.answer === answer.value) {
@@ -1368,9 +1370,11 @@ function makeStore(stateDir: string | undefined) {
             reason: `run "${superseding.run}" is not waiting on a decision called "${superseding.decision}"`,
           };
         }
-        return written.length > 0
-          ? { _tag: "accepted" as const, row }
-          : { _tag: "refused" as const, reason: yield* whyClosed(row) };
+        if (written.length === 0) {
+          return { _tag: "refused" as const, reason: yield* whyClosed(row) };
+        }
+        facts?.tell({ runs: [superseding.run], agents: [] });
+        return { _tag: "accepted" as const, row };
       }),
 
       revise: Effect.fn("Store.revise")(function* (revising) {

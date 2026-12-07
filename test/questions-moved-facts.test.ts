@@ -1,0 +1,336 @@
+import * as Arr from "effect/Array";
+import * as Str from "effect/String";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { Clock, Effect, FileSystem, Layer, Schema } from "effect";
+import type { Scope } from "effect";
+import type { PlatformServices } from "../src/platform";
+import { Herdr } from "../src/herdr";
+import { agentsLayer } from "../src/agents";
+import { Registry, foundationLayer, registryLayer } from "../src/engine";
+import type { HostServices } from "../src/engine";
+import type { Store } from "../src/store";
+import { launchDir, recordLaunch } from "../src/launches";
+import {
+  AskedCall,
+  QUESTIONS,
+  questionsSince,
+  recordClaudeEvent,
+  writeEvent,
+} from "../src/compactors";
+import { tellHost } from "../src/tell-host";
+import { isSettled } from "../src/lifecycle";
+import { stopHost } from "./support/host";
+import { connect } from "../src/host";
+import { exec } from "./support/command";
+import { proves } from "./support/world";
+import { asking, hostedOver, launchedRun, openOf } from "./agent-questions.test-utils";
+import { controlDir } from "../src/compaction";
+import { keepQueued } from "../src/delivery-queue";
+import { costsTaken, countsNow } from "../src/costs";
+import { foregroundFileSystem } from "../src/foreground";
+import { Rig } from "./support/recorder";
+import { fastForward, runEffect as runLive } from "./support/effect";
+import { installFakeSkills } from "./support/defs";
+import { fixtures, until } from "./support/host";
+
+const ROOT = new URL("../", import.meta.url).pathname;
+
+let rig: Rig;
+
+beforeEach(() =>
+  runLive(
+    Effect.gen(function* () {
+      rig = yield* Rig.make();
+      yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeDirectory(rig.projectDir, { recursive: true })),
+      );
+      yield* installFakeSkills(rig.root);
+    }),
+  ),
+);
+
+afterEach(() => runLive(rig.close()));
+
+const env = () => rig.pluginEnv({ COLLIE_ROOT: ROOT });
+const dir = () => env().stateDir;
+
+const hosted = <A, E>(
+  run: Effect.Effect<A, E, Registry | Store | HostServices | PlatformServices | Scope.Scope>,
+) =>
+  runLive(
+    fastForward(
+      Effect.andThen(rig.startCore(), run).pipe(
+        Effect.provide(
+          registryLayer(dir(), { placing: { herdr: new Herdr(env()), env: env() } }).pipe(
+            Layer.provideMerge(
+              agentsLayer({
+                dir: dir(),
+                env: env(),
+                herdr: new Herdr(env()),
+                harness: "claude",
+                model: "opus",
+                permissions: "auto",
+                compactAtTokens: 0,
+                pollMs: 20,
+                collectMs: 60_000,
+              }),
+            ),
+            Layer.provideMerge(foundationLayer({ dir: dir(), userDir: rig.userDir })),
+          ),
+        ),
+        Effect.updateService(FileSystem.FileSystem, foregroundFileSystem),
+        Effect.scoped,
+        Effect.orDie,
+      ),
+    ),
+  );
+
+const liveRun = (request: string, agents: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const registry = yield* Registry;
+    const { runId } = yield* registry.start({
+      generation: yield* registry.load(`${fixtures}/asks.workflow.ts`),
+      request,
+      project: rig.projectDir,
+      input: { goal: request },
+      text: {},
+      task: null,
+    });
+    yield* until(
+      () => registry.view(runId),
+      (view) => view?.status.status === "suspended" && view.waiting.length > 0,
+    );
+    for (const agent of agents) {
+      yield* recordLaunch({
+        agent,
+        output: `${agent}.json`,
+        reused: false,
+        runId,
+        operation: agent,
+        role: agent,
+        workflow: "asks",
+        harness: "claude",
+      });
+    }
+    return runId;
+  });
+
+const encodeCall = Schema.encodeEffect(Schema.fromJsonString(AskedCall));
+
+const threeWays = (question: string, header: string) => [
+  {
+    question,
+    header,
+    options: [
+      { label: "Postgres (Recommended)", description: "the one ops runs" },
+      { label: "SQLite", description: "a file beside the app" },
+      { label: "JSONL", description: "no migration" },
+    ],
+  },
+];
+
+const unannounced = (control: string, session: string, id: string, question: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.makeDirectory(control, { recursive: true });
+    const line = yield* encodeCall({
+      at: yield* Clock.currentTimeMillis,
+      session,
+      id,
+      questions: threeWays(question, id),
+    });
+    yield* fs.writeFileString(`${control}/${QUESTIONS}`, `${line}\n`, { flag: "a" });
+  }).pipe(Effect.orDie);
+
+const asks = (agent: string, id: string, question: string) =>
+  Effect.flatMap(controlDir(dir(), agent), (control) => unannounced(control, agent, id, question));
+
+const typed = (agent: string) =>
+  Effect.gen(function* () {
+    yield* recordClaudeEvent(
+      yield* controlDir(dir(), agent),
+      yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+        session_id: agent,
+        hook_event_name: "UserPromptSubmit",
+        prompt: `Over to you, ${agent}`,
+      }),
+    );
+  }).pipe(Effect.orDie);
+
+const filesRead = () => countsNow()?.files_read ?? Number.NaN;
+
+const tendedFor = (runId: string, question: string) =>
+  Registry.pipe(
+    Effect.flatMap((registry) => registry.view(runId)),
+    Effect.map((view) =>
+      Arr.some(view?.waiting ?? [], (one) => Str.includes(question)(one.prompt)),
+    ),
+  );
+
+test("a moved fact for one agent reads that agent's files, and none of another Run's agents or queue", () =>
+  hosted(
+    Effect.gen(function* () {
+      yield* costsTaken(`${rig.root}/costs`);
+      const registry = yield* Registry;
+      const a = yield* liveRun("a", ["a-1", "a-2"]);
+      const tendA = (id: string, question: string) =>
+        Effect.gen(function* () {
+          yield* asks("a-1", id, question);
+          const before = filesRead();
+          yield* registry.tendQuestions({ runs: [], agents: ["a-1"] });
+          const read = filesRead() - before;
+          expect(yield* tendedFor(a, question)).toBe(true);
+          return read;
+        });
+      yield* tendA("toolu_a0", "Which database first?");
+      const alone = yield* tendA("toolu_a1", "Which database next?");
+
+      const b = yield* liveRun("b", ["b-1", "b-2"]);
+      const c = yield* liveRun("c", ["c-1", "c-2"]);
+      for (const agent of ["b-1", "b-2"]) {
+        yield* asks(agent, `toolu_${agent}`, `What does ${agent} ask?`);
+        yield* typed(agent);
+      }
+      yield* keepQueued(launchDir(dir(), c), {
+        runId: c,
+        request: "queued-c",
+        text: "for c-1 when it is free",
+        agent: "c-1",
+        result: null,
+      }).pipe(Effect.orDie);
+      const beside = yield* tendA("toolu_a2", "Which database last?");
+
+      expect(beside).toBe(alone);
+      expect(yield* tendedFor(b, "What does b-1 ask?")).toBe(false);
+    }),
+  ));
+
+const coreLog = (core: { readonly logPath: string }) =>
+  FileSystem.FileSystem.pipe(
+    Effect.flatMap((fs) => fs.readFileString(core.logPath)),
+    Effect.orElseSucceed(() => ""),
+  );
+
+const openQuestions = (
+  client: Effect.Success<ReturnType<typeof hostedOver>>["client"],
+  runId: string,
+) =>
+  client.run({ runId }).pipe(
+    Effect.orDie,
+    Effect.map((view) =>
+      Arr.filter(view?.waiting ?? [], (one) => one.answer === null && one.superseded === null),
+    ),
+  );
+
+test("a board change that names neither a Run nor its agent tends none of its questions and submits none of its queue", () =>
+  proves(
+    "collie-unnamed-change-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { client } = yield* hostedOver(world, core, [
+          { verdict: "built" },
+          { verdict: "built" },
+        ]);
+        const { runId, launched, dir: control } = yield* launchedRun(world, client);
+        yield* until(
+          () => client.run({ runId }).pipe(Effect.orDie),
+          (one) => one !== null && isSettled(one),
+        );
+        yield* unannounced(control, "s-1", "toolu_quiet", "Which region, unannounced?");
+        yield* keepQueued(launchDir(world.state, runId), {
+          runId,
+          request: "queued-quiet",
+          text: "Queued while nothing named this Run",
+          agent: launched.agent,
+          result: null,
+        }).pipe(Effect.orDie);
+
+        const { runId: other } = yield* client
+          .start({ project: world.project, id: "told", request: "other", input: { work: "else" } })
+          .pipe(Effect.orDie);
+        yield* until(
+          () => client.run({ runId: other }).pipe(Effect.orDie),
+          (one) => one !== null && isSettled(one),
+        );
+        yield* Effect.sleep("1 second");
+        expect(yield* openQuestions(client, runId)).toEqual([]);
+        expect(yield* coreLog(core)).not.toContain("Queued while nothing named this Run");
+
+        yield* tellHost(world.state, [`${control}/${QUESTIONS}`], true);
+        const open = yield* openOf(client, runId);
+        expect(Arr.map(open, (one) => one.prompt)).toEqual([
+          expect.stringContaining("Which region, unannounced?"),
+        ]);
+        yield* until(
+          () => coreLog(core),
+          (log) => Str.includes("Queued while nothing named this Run")(log),
+        );
+      }).pipe(Effect.ensuring(stopHost(world.state))),
+    ["told.workflow.ts"],
+  ));
+
+test("a turn on an agent, with a message typed into its pane since it asked, sets its open question aside", () =>
+  proves(
+    "collie-typed-turn-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const { client } = yield* hostedOver(world, core, [null]);
+        const { runId, launched, dir: control } = yield* launchedRun(world, client);
+        yield* recordClaudeEvent(
+          control,
+          asking("toolu_1", threeWays("Which region, before it was typed?", "Region")),
+        ).pipe(Effect.orDie);
+        const [asked] = yield* openOf(client, runId);
+        expect(asked?.prompt).toContain("Which region, before it was typed?");
+
+        yield* writeEvent(control, { session: "s-1", kind: "submit", reason: "external" }).pipe(
+          Effect.orDie,
+        );
+        yield* core.report(launched.agent, "working");
+        yield* core.report(launched.agent, "idle");
+        yield* until(
+          () => openQuestions(client, runId),
+          (open) => !Arr.some(open, (one) => one.name === asked?.name),
+        );
+      }).pipe(Effect.ensuring(stopHost(world.state))),
+    ["told.workflow.ts"],
+  ));
+
+test("a hook's question reaches the host by its notice, and one the host could not be told of is tended at the next start", () =>
+  proves(
+    "collie-hook-notice-",
+    (world, core) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { client } = yield* hostedOver(world, core, [null]);
+        const { runId, dir: control } = yield* launchedRun(world, client);
+        yield* recordClaudeEvent(
+          control,
+          asking("toolu_1", threeWays("Which region, told?", "Region")),
+        ).pipe(Effect.orDie);
+        const told = yield* openOf(client, runId);
+        expect(Arr.map(told, (one) => one.prompt)).toEqual([
+          expect.stringContaining("Which region, told?"),
+        ]);
+
+        yield* fs.remove(`${world.state}/host.sock`).pipe(Effect.orDie);
+        const hook = yield* exec(
+          [process.execPath, `${ROOT}src/main.ts`, "herdr", "compaction", control],
+          {
+            stdin: new TextEncoder().encode(
+              asking("toolu_2", threeWays("Which database, untold?", "Database")),
+            ),
+          },
+        );
+        expect(hook.exitCode).toBe(0);
+        expect(Arr.map(yield* questionsSince(control, 0), (call) => call.id)).toContain("toolu_2");
+
+        yield* stopHost(world.state);
+        const restarted = yield* connect(world.state).pipe(Effect.orDie);
+        yield* until(
+          () => openQuestions(restarted, runId),
+          (open) => Arr.some(open, (one) => Str.includes("Which database, untold?")(one.prompt)),
+        );
+      }).pipe(Effect.ensuring(stopHost(world.state))),
+    ["told.workflow.ts"],
+  ));

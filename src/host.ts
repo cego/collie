@@ -46,6 +46,7 @@ import {
 } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
+import { CONTROL_DIR } from "./compaction";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Socket from "effect/socket/Socket";
 import * as Rpc from "effect/rpc/Rpc";
@@ -68,7 +69,7 @@ import {
   summaryOf,
 } from "./run-list";
 import { hostDatabase } from "./records";
-import { StoreWrites, named } from "./store-writes";
+import { MovedFacts, StoreWrites, movedFactsLayer, named } from "./store-writes";
 import type { Moved } from "./store-writes";
 import type * as SqlClient from "effect/sql/SqlClient";
 import type { Records } from "./records";
@@ -111,7 +112,7 @@ import {
   AWAITING,
   revisionOf,
 } from "./engine";
-import type { HostServices, KeptViews, Locate } from "./engine";
+import type { HostServices, KeptViews, Locate, Tending } from "./engine";
 import { RequestedBy, sortBoard } from "./board-model";
 import { CardRows, writeCards } from "./card-rows";
 import type { Written } from "./card-rows";
@@ -1855,7 +1856,6 @@ const hostBoard = (dir: string) =>
       runs: new Map(),
     };
     let soonest = Infinity;
-    let graceEnds = Infinity;
     const boardOf = (
       facts: ReadonlyArray<RunFacts> | undefined,
       alive: ReadonlyArray<AgentInfo>,
@@ -2122,16 +2122,7 @@ const hostBoard = (dir: string) =>
       offered,
       unlisted,
       rosterTold,
-      due: Effect.map(Clock.currentTimeMillis, (now) =>
-        Math.min(
-          cards === undefined ? soonest : earliestDue(cards),
-          graceEnds > now ? graceEnds : Infinity,
-        ),
-      ),
-      graceEndsAt: (at: number) =>
-        Effect.sync(() => {
-          graceEnds = at;
-        }),
+      due: Effect.sync(() => (cards === undefined ? soonest : earliestDue(cards))),
       agentsSeen,
       alive: aliveOf(agentsNow),
       aliveNow: aliveOf(agentsAsked),
@@ -2209,9 +2200,13 @@ export const sharedBoardLayer = (dir: string) =>
       const store = yield* Store;
       const reactivity = yield* Reactivity.Reactivity;
       const model = Option.getOrUndefined(yield* Effect.serviceOption(RunModel));
+      const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
       const { listing, rosterTold, due, ...board } = yield* hostBoard(dir);
       const roster = yield* board.herdr
-        .agentRoster(costsPath() === undefined ? undefined : () => factMoved("agent"))
+        .agentRoster((agent) => {
+          factMoved("agent");
+          facts?.tell({ runs: [], agents: [agent] });
+        })
         .pipe(
           Stream.provideContext(board.bun),
           Stream.mapEffect(rosterTold),
@@ -2243,14 +2238,12 @@ export const sharedBoardLayer = (dir: string) =>
       });
       const { boards, latest, built, noted } = shared;
       const changed = Stream.merge(writes, shared.due);
-      const graceEndsAt = (at: number) => Effect.andThen(board.graceEndsAt(at), shared.rearm);
       const listed = board.sweepersOver({
         runs: board.runs,
         views: () => Effect.map(latest, (built) => built.views),
       });
       return {
         ...board,
-        graceEndsAt,
         changed,
         writes,
         roster,
@@ -2496,19 +2489,37 @@ const sideJobsLayer = (
     }),
   );
 
-const questionsLayer = Layer.effectDiscard(
+const agentsWriting = (stateDir: string, paths: ReadonlyArray<string>) =>
+  Arr.flatMap(paths, (path) => {
+    const under = `${stateDir}/${CONTROL_DIR}/`;
+    return Str.startsWith(under)(path) ? [Str.split(Str.slice(under.length)(path), "/")[0]] : [];
+  });
+
+// WARNING: the start pass walks every live Run, since an agent that asked while no host ran told nobody.
+export const questionsLayer = Layer.effectDiscard(
   Effect.gen(function* () {
-    const { changed, graceEndsAt } = yield* SharedBoard;
+    const facts = yield* MovedFacts;
     const registry = yield* Registry;
     const hosted = yield* Effect.context<HostServices>();
-    // WARNING: a pass at start, since an agent that finished while no host ran writes nothing to wake this.
+    const timers = new Set<number>();
+    const tend = (moved: Tending) =>
+      Effect.flatMap(registry.tendQuestions(moved).pipe(Effect.provideContext(hosted)), (graced) =>
+        Number.isFinite(graced.at) && !timers.has(graced.at)
+          ? Effect.sync(() => timers.add(graced.at)).pipe(
+              Effect.andThen(Clock.currentTimeMillis),
+              Effect.flatMap((now) => Effect.sleep(Math.max(0, graced.at - now))),
+              Effect.andThen(
+                Effect.sync(() => {
+                  timers.delete(graced.at);
+                  facts.tell({ runs: graced.runs, agents: [] });
+                }),
+              ),
+              Effect.forkScoped,
+            )
+          : Effect.void,
+      );
     yield* Effect.forkScoped(
-      changed.pipe(
-        Stream.merge(Stream.make(undefined)),
-        Stream.runForEach(() =>
-          registry.tendQuestions.pipe(Effect.provideContext(hosted), Effect.flatMap(graceEndsAt)),
-        ),
-      ),
+      Effect.andThen(tend("every"), Effect.forever(Effect.flatMap(facts.taken, tend))),
     );
   }),
 );
@@ -2581,6 +2592,7 @@ export const frontDoorHandlers = (
       const offerShared = Effect.asVoid(Effect.forkIn(userDirMoved, layerScope));
       const hosted = yield* Effect.context<HostServices>();
       const reliance = yield* Reliance;
+      const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
       const {
         env,
         herdr,
@@ -5225,6 +5237,7 @@ export const frontDoorHandlers = (
             Effect.sync(() => {
               if (fromHook === true) {
                 factMoved("notice");
+                facts?.tell({ runs: [], agents: agentsWriting(env.stateDir, paths) });
               }
             }),
             told(paths),
@@ -5835,6 +5848,7 @@ const own = (
               ),
             ),
             Layer.provide(forgeHttpLayer),
+            Layer.provide(movedFactsLayer),
             Layer.tap(() => Effect.forkScoped(onceAnswering)),
           ),
         );

@@ -1,4 +1,5 @@
-import { Context } from "effect";
+import { Context, Effect, Layer, Queue } from "effect";
+import * as Arr from "effect/Array";
 
 export class StoreWrites extends Context.Service<
   StoreWrites,
@@ -28,3 +29,25 @@ export interface Moved {
   readonly all: boolean;
   readonly names: Set<string>;
 }
+
+export interface Named {
+  readonly runs: ReadonlyArray<string>;
+  readonly agents: ReadonlyArray<string>;
+}
+
+export class MovedFacts extends Context.Service<
+  MovedFacts,
+  { readonly tell: (moved: Named) => void; readonly taken: Effect.Effect<Named> }
+>()("collie/MovedFacts") {}
+
+export const movedFactsLayer = Layer.effect(MovedFacts)(
+  Effect.map(Queue.unbounded<Named>(), (queue) => ({
+    tell: (moved: Named) => {
+      Queue.offerUnsafe(queue, moved);
+    },
+    taken: Effect.map(Queue.takeAll(queue), (all) => ({
+      runs: Arr.dedupe(Arr.flatMap(all, (one) => one.runs)),
+      agents: Arr.dedupe(Arr.flatMap(all, (one) => one.agents)),
+    })),
+  })),
+);
