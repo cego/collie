@@ -7601,6 +7601,87 @@ scenario(
     ),
 );
 
+scenario(
+  "slice path: a code finding whose title ends like a description finding's identity is not that description finding",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description-key-collision";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const cited = `${plan}/issues/01-first.md`;
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          citing(
+            forge,
+            `${DESCRIPTION_GAP} on the merge request description`,
+            cited,
+            "the first wording",
+          ),
+          stillDescribing(forge, cited, "the first wording"),
+          deliveredAs(forge, "passed"),
+        ]);
+        const ending = yield* driven(
+          { entry: shipped("implement"), runId, input: { plan, ...FINISH } },
+          (run) =>
+            Effect.raceFirst(
+              Effect.map(ended(run.status), outcomeText),
+              Effect.map(
+                until(
+                  () => parkedWhy(runId),
+                  (got) => got !== "",
+                ),
+                (why) => `parked: ${why}`,
+              ),
+            ),
+        );
+        yield* bin.restore();
+
+        expect(ending).toBe(SLICES_MR);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: an unpushed head and an unchanged description finding that both come back are both named in the park",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description-unpushed";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const cited = `${plan}/issues/01-first.md`;
+        const unpushed = () => {
+          const round = stillDescribing(forge, cited, "the first wording");
+          return {
+            ...round,
+            sh: pipe(
+              round.sh,
+              Str.replace("git push -q origin HEAD", "git commit --allow-empty -qm unpushed"),
+            ),
+          };
+        };
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          unpushed(),
+          unpushed(),
+        ]);
+        const why = yield* parkedOn({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(why).toContain("delivery: unpushed failed again at");
+        expect(why).toContain(`finding:${DESCRIPTION_GAP} failed again at`);
+        expect(why).toEndWith("changed the merge request description");
+      }),
+    ),
+);
+
 scenario("a brief that links its Linear issue is built from the whole brief, not the issue", () =>
   runEffect(
     Effect.gen(function* () {
