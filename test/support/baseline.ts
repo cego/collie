@@ -7181,6 +7181,96 @@ scenario(
     ),
 );
 
+const DESCRIPTION_SAID = "merge request description lists no inventory";
+
+scenario(
+  "slice path: a gate agent handed a code finding beside a carried description finding is told neither the description finding nor the review's summary",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-description-and-code";
+        const { said: result } = yield* outcomeChangedAtChecks(runId, (forge) => [
+          {
+            ...describedAs("SPEC.md"),
+            behavior_preserved: true,
+            findings: [OFF_BY_ONE, ...describedAs("SPEC.md").findings],
+          },
+          slicedAs("fixed the count"),
+          { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+          deliveredAs(forge, "passed"),
+        ]);
+
+        expect(result).toBe(SLICES_MR);
+        const repair = yield* asked(runId, "gate.round-4");
+        expect(repair).toContain(OFF_BY_ONE.title);
+        expect(repair).not.toContain(DESCRIPTION_GAP);
+        expect(repair).not.toContain(DESCRIPTION_SAID);
+        expect(yield* asked(runId, "mr")).toContain(DESCRIPTION_GAP);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a Slice builder handed an outcome gap beside a carried description finding is not told the review's summary",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description-gap";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          describedAs(`${plan}/issues/01-first.md`),
+          { ...SLICE_BUILT, changed: "showed the behaviour is kept" },
+          { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+          deliveredAs(forge, "passed"),
+        ]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+          options: { outcome: "refactor" },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(SLICES_MR);
+        const repair = yield* asked(runId, "01-first.round-2");
+        expect(repair).toContain("did not find this Slice's outcome proved");
+        expect(repair).not.toContain(DESCRIPTION_SAID);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a carried description finding gives the deliverer the whole command that replaces an open merge request's description",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description-replace";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          describedAs(`${plan}/issues/01-first.md`),
+          deliveredAs(forge, "passed"),
+        ]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toBe(SLICES_MR);
+        expect(pipe(yield* asked(runId, "mr"), Str.replaceAll(/\s+/g, " "))).toMatch(
+          new RegExp(
+            `collie run publish ${runId}( --onto \\S+)? --title "<title>" --file <file> --replace-description --request-id <request>`,
+          ),
+        );
+      }),
+    ),
+);
+
 scenario("a brief that links its Linear issue is built from the whole brief, not the issue", () =>
   runEffect(
     Effect.gen(function* () {
