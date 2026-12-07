@@ -215,9 +215,10 @@ any of them is recovered; any other generation is registered when a Run is first
 or read by itself (its view, or its record and the Runs the record draws), so a parent resumed
 in the swap still reads a child of any generation. A listing or scan of History (`run list`, the
 board's sweeps, the merge watch) loads no module: a Run whose generation is not registered shows
-its recorded status, and its strategies are the hints `collie_generations` kept when the
-generation was last registered. The upgrade that indexes every Run's merge requests runs after
-start-up; it reads an unregistered generation's Runs the same way, except that a generation
+its recorded status, and its strategies are the first hints `collie_generations` stored for the
+generation, since a later write fills only an empty value: from its first registration, which
+stores an empty set for a module that declares none, or from the upgrade below. The upgrade that
+indexes every Run's merge requests runs after start-up; it reads an unregistered generation's Runs the same way, except that a generation
 registered before hints were kept learns them once from its module's file, without registering
 it. Only when that file no longer loads does it fall back to the one Input whose whole value
 names a merge request, and to none when several do. A History Run is read by id when something touches it,
