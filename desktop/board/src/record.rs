@@ -234,6 +234,8 @@ pub struct Records {
     pub viewed: HashMap<(String, String), diff::Ticks>,
     /// Counts the drafts made, for their ids.
     pub made: u64,
+    /// Each Run's threads written to a change's forge, kept with their keys until written.
+    pub posts: HashMap<(String, String), Vec<diff::Posting>>,
     pub notice: Option<Notice>,
     pub sending: bool,
     /// The records of the Task opened before this one, which Back returns to, newest last.
@@ -252,6 +254,22 @@ pub struct Records {
 impl Records {
     pub fn drafts_of(&self, record: &Record) -> &[Draft] {
         self.drafts.get(&record.key()).map_or(&[], Vec::as_slice)
+    }
+
+    /// What is drawn under a Run's diff lines: its drafts, then its threads still being written.
+    pub fn notes_of(&self, run: &(String, String)) -> Vec<Draft> {
+        let posts = self.posts.get(run).into_iter().flatten().map(|post| Draft {
+            id: format!("post:{}", post.key),
+            anchor: post.anchor.clone(),
+            text: post.write.body.clone(),
+        });
+        self.drafts
+            .get(run)
+            .into_iter()
+            .flatten()
+            .cloned()
+            .chain(posts)
+            .collect()
     }
 }
 

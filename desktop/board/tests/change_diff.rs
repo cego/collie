@@ -4,6 +4,7 @@
 
 mod support;
 use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::record::diff::To;
 use collie_desktop_board::record::review::{Anchor, compose};
 use collie_desktop_board::{App, view};
 use collie_desktop_terminal::view::Tab;
@@ -767,6 +768,135 @@ fn an_answer_to_an_earlier_read_of_the_threads_is_not_shown() {
     settle(&mut runtime, &harness, 400.0);
     let ids: Vec<String> = threads_placed(&runtime).into_iter().map(|t| t.0).collect();
     assert_eq!(ids, ["thread:fresh"]);
+}
+
+/// Lines of the shown change chosen, and words typed for `to`.
+fn writing(runtime: &mut Runtime<App>, to: To, side: Side, line: u32, words: &str) {
+    runtime.update(|app, _| {
+        let at = LineRef::new(side, line);
+        app.choose_diff_lines(Some(LineRange {
+            file: 0,
+            start: at,
+            end: at,
+        }));
+        app.comment_to(to);
+        app.diff.as_mut().unwrap().comment.text = words.into();
+    });
+}
+
+#[test]
+fn a_thread_is_posted_on_the_lines_chosen_with_its_key_kept_until_the_forge_has_it() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![])));
+    settle(&mut runtime, &harness, 300.0);
+    writing(&mut runtime, To::Thread, Side::Old, 2, "Keep this line");
+    runtime.frame_at(350.0);
+    let composer = label_of(&runtime, "diff-composer");
+    assert!(
+        composer.contains("a thread on !7 as your forge login"),
+        "{composer}"
+    );
+    press(&mut runtime, "add-comment", 400.0);
+    let first = harness.fake.asked_of("changeThreadWrite")[0].clone();
+    let key = first["write"]["key"].as_str().unwrap().to_string();
+    assert!(!key.is_empty());
+    assert_eq!(
+        first,
+        json!({"installation": "inst-build", "runId": "r1", "mr": URL, "write": {
+            "_tag": "StartThread", "key": key, "base": "b0", "start": "s0", "head": HEAD,
+            "path": "src/a.rs", "oldPath": "src/a.rs",
+            "from": {"old": 2, "new": 2, "side": "old"}, "to": {"old": 2, "new": 2, "side": "old"},
+            "body": "Keep this line"}})
+    );
+    assert!(
+        drafts(&runtime).is_empty(),
+        "a thread is not a private draft"
+    );
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteRefused", "reason": "GitLab refused it: 403", "transient": false})),
+    );
+    settle(&mut runtime, &harness, 500.0);
+    assert!(said(&runtime, "Not posted: GitLab refused it: 403"));
+    assert!(
+        said(&runtime, "Keep this line"),
+        "the words stay until the forge has them"
+    );
+    press(&mut runtime, &format!("post-again-{key}"), 600.0);
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "WriteUnknown", "reason": "GitLab did not answer"})),
+    );
+    settle(&mut runtime, &harness, 700.0);
+    assert!(said(
+        &runtime,
+        "May have landed; Collie checks before sending again."
+    ));
+    press(&mut runtime, &format!("post-again-{key}"), 800.0);
+    let writes = harness.fake.asked_of("changeThreadWrite");
+    assert_eq!(writes.len(), 3);
+    assert!(
+        writes.iter().all(|w| w["write"]["key"] == json!(key)),
+        "every try carries the key made with the draft"
+    );
+    harness.fake.answer(
+        "changeThreadWrite",
+        Ok(json!({"_tag": "Written", "thread": "t9", "reconciled": true})),
+    );
+    settle(&mut runtime, &harness, 900.0);
+    assert!(!said(&runtime, "Keep this line"));
+    assert_eq!(
+        harness.fake.asked_of("changeThreads").len(),
+        2,
+        "the threads are read again once it is written"
+    );
+}
+
+#[test]
+fn a_comment_posted_to_the_task_says_where_it_is_and_carries_no_private_draft() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(true, vec![])));
+    settle(&mut runtime, &harness, 300.0);
+    runtime.update(|app, _| app.record.open.as_mut().unwrap().task = Some("t1".into()));
+    comment(&mut runtime, "private words");
+    writing(&mut runtime, To::Task, Side::New, 2, "Shared words");
+    runtime.frame_at(350.0);
+    assert!(label_of(&runtime, "diff-composer").contains("the Task's Activity"));
+    press(&mut runtime, "add-comment", 400.0);
+    let posted = harness.fake.asked_of("act")[0]["action"].clone();
+    assert_eq!(posted["_tag"], "TaskPost");
+    assert_eq!(posted["task"], "t1");
+    let text = posted["text"].as_str().unwrap();
+    assert!(
+        text.contains("On src/a.rs, line 2, in !7 at 1a2b3c4")
+            && text.contains("> new")
+            && text.ends_with("Shared words"),
+        "{text}"
+    );
+    assert!(!text.contains("private words"));
+    assert_eq!(drafts(&runtime).len(), 1, "the private draft stays");
+    assert!(harness.fake.asked_of("changeThreadWrite").is_empty());
+}
+
+#[test]
+fn a_destination_the_login_or_record_cannot_take_is_not_offered() {
+    let harness = Harness::<App>::new();
+    let mut runtime = change_open(&harness);
+    harness
+        .fake
+        .answer("changeThreads", Ok(threads(false, vec![])));
+    settle(&mut runtime, &harness, 300.0);
+    assert_eq!(runtime.state.comment_destinations(), [To::Private]);
+    writing(&mut runtime, To::Thread, Side::New, 2, "words");
+    press(&mut runtime, "add-comment", 400.0);
+    assert!(harness.fake.asked_of("changeThreadWrite").is_empty());
+    assert_eq!(drafts(&runtime).len(), 1, "it is kept as a private draft");
 }
 
 const OLD: &str = "0f0e0d0c0b0a09080706050403020100ffeeddcc";
