@@ -5,7 +5,8 @@
 use super::review::{Anchor, Change, Draft, Recorded, add_draft, diff_anchor, lines_at};
 use crate::App;
 use collie_desktop_protocol::generated::{
-    ChangeDiffFile, ChangeDiffFileStatus, ChangeDiffPayload, ChangeDiffSuccess, File, FileStatus,
+    ChangeDiffFile, ChangeDiffFileStatus, ChangeDiffPayload, ChangeDiffSuccess, ChangeThreads,
+    ChangeThreadsPayload, ChangeThreadsSuccess, File, FileStatus, Thread,
 };
 use rune::edit::TextEdit;
 use rune::{Drag, El, Phase, Picked, PointerEvent, Tx, col, icon, row, text};
@@ -318,6 +319,8 @@ pub struct DiffTab {
     pub land: bool,
     /// The newest ask of the host for this change; an answer to an earlier one is dropped.
     pub asked: u64,
+    /// The change's forge threads as last read with it, or why they could not be.
+    pub threads: Option<Result<ChangeThreads, String>>,
 }
 
 /// A press held on a line of the diff's code, and the lines it has been dragged over.
@@ -359,6 +362,7 @@ impl DiffTab {
             recorded: None,
             land: false,
             asked: 0,
+            threads: None,
         }
     }
 
@@ -464,12 +468,41 @@ impl DiffTab {
             }
             Anchor::Plan { .. } => None,
         };
+        let threads = self.threads().iter().filter_map(|t| self.thread_at(t));
         let notes = drafts
             .iter()
             .filter_map(|draft| at(&draft.anchor, &draft.id))
+            .chain(threads)
             .chain(self.writing.as_ref().and_then(|a| at(a, WRITING)))
             .collect();
         self.state.set_annotations(notes);
+    }
+
+    /// The threads read for the change shown; none while unread.
+    pub fn threads(&self) -> &[Thread] {
+        match &self.threads {
+            Some(Ok(read)) => &read.threads,
+            _ => &[],
+        }
+    }
+
+    /// Where a thread sits on the lines shown: only one on the head shown, on a file drawn.
+    fn thread_at(&self, thread: &Thread) -> Option<Annotation> {
+        let head = &self.source.as_ref()?.head;
+        if thread.revision.as_ref() != Some(head) {
+            return None;
+        }
+        let file = self.state.file_index(thread.path.as_deref()?)?;
+        let side = match thread.side.as_ref()? {
+            collie_desktop_protocol::generated::Side::Old => Side::Old,
+            collie_desktop_protocol::generated::Side::New => Side::New,
+        };
+        let line = u32::try_from(thread.end.or(thread.line)?).ok()?;
+        Some(Annotation::new(
+            file,
+            LineRef::new(side, line),
+            format!("thread:{}", thread.id),
+        ))
     }
 
     /// Closes each file not chosen open, and each whose patch is not read yet.
@@ -1057,6 +1090,38 @@ impl App {
         let Some(core) = self.core.clone() else {
             return;
         };
+        let (to, of) = (installation.clone(), run.clone());
+        let payload = ChangeThreadsPayload {
+            installation: to.clone(),
+            run_id: of.clone(),
+            mr: change.mr.clone(),
+        };
+        core.request(
+            "changeThreads",
+            payload,
+            move |app: &mut App, read: Result<ChangeThreadsSuccess, crate::calls::CallError>| {
+                if app
+                    .record
+                    .open
+                    .as_ref()
+                    .is_none_or(|r| r.serial != serial || r.run != of || r.installation != to)
+                {
+                    return;
+                }
+                let read = match read {
+                    Ok(ChangeThreadsSuccess::ChangeThreads(read)) => Ok(read),
+                    Ok(ChangeThreadsSuccess::Unavailable(none)) => Err(none.reason),
+                    Err(why) => Err(why.0),
+                };
+                let mine = |tab: &&mut DiffTab| tab.asked == asked;
+                if let Some(tab) = app.kept_diff.as_mut().filter(mine) {
+                    tab.threads = Some(read);
+                } else if let Some(tab) = app.diff.as_mut().filter(mine) {
+                    tab.threads = Some(read);
+                    app.diff_drafts_changed();
+                }
+            },
+        );
         let payload = ChangeDiffPayload {
             installation: installation.clone(),
             run_id: run.clone(),
@@ -1528,6 +1593,40 @@ pub fn view(app: &App, k: &Kit) -> El {
         }) => super::view::form_view(app, record, k),
         _ => None,
     };
+    let threads_said = match &tab.threads {
+        Some(Err(why)) => Some((
+            format!("The change's threads could not be read: {why}"),
+            "diff-threads-unread",
+        )),
+        Some(Ok(read)) if !read.can_start => Some((
+            "You can read this change's threads, not start one.".to_string(),
+            "diff-threads-read-only",
+        )),
+        _ => None,
+    }
+    .map(|(said, key)| {
+        text(said)
+            .key(key)
+            .role("status")
+            .font(k.ty.text_xsmall)
+            .color(k.c.text_muted)
+    });
+    let head = tab.source.as_ref().map_or("", |c| c.head.as_str());
+    let elsewhere: Vec<El> = tab
+        .threads()
+        .iter()
+        .filter(|thread| tab.thread_at(thread).is_none())
+        .map(|thread| thread_view(thread, Some(thread_place(thread, head)), k))
+        .collect();
+    let elsewhere = (!elsewhere.is_empty()).then(|| {
+        col()
+            .key("diff-threads-elsewhere")
+            .role("group")
+            .label("Threads not on these lines")
+            .gap(8.0)
+            .w_full()
+            .children(elsewhere)
+    });
     let toolbar = row()
         .key("diff-toolbar")
         .gap(12.0)
@@ -1537,6 +1636,7 @@ pub fn view(app: &App, k: &Kit) -> El {
         .children(source)
         .children(said)
         .children(ships)
+        .children(threads_said)
         .child(
             text(viewed_count(&ticks, &tab.files, &tab.base))
                 .key("diff-viewed")
@@ -1674,6 +1774,13 @@ pub fn view(app: &App, k: &Kit) -> El {
         if note.id == WRITING {
             return composer(app, &kit);
         }
+        if let Some(id) = note.id.strip_prefix("thread:") {
+            return app
+                .diff
+                .as_ref()
+                .and_then(|tab| tab.threads().iter().find(|t| t.id == id))
+                .map_or_else(row, |thread| thread_view(thread, None, &kit));
+        }
         let draft = app.record.open.as_ref().and_then(|r| {
             app.record
                 .drafts_of(r)
@@ -1709,6 +1816,7 @@ pub fn view(app: &App, k: &Kit) -> El {
                 .children(form)
                 .child(toolbar)
                 .children(recorded)
+                .children(elsewhere)
                 .child(landed(
                     tab.land,
                     col()
@@ -1721,6 +1829,81 @@ pub fn view(app: &App, k: &Kit) -> El {
                         .child(diff),
                 )),
         )
+}
+
+/// Where a thread not on the lines shown sits: its file and lines, and the head it is on.
+fn thread_place(thread: &Thread, head: &str) -> String {
+    let Some(path) = &thread.path else {
+        return "On the change".into();
+    };
+    let lines = match (thread.line, thread.end) {
+        (Some(a), Some(b)) if a != b => format!(" lines {a}–{b}"),
+        (Some(a), _) | (None, Some(a)) => format!(" line {a}"),
+        (None, None) => String::new(),
+    };
+    let at = match thread.revision.as_deref() {
+        Some(revision) if revision != head => format!(
+            " at {}, not the head shown",
+            revision.get(..7).unwrap_or(revision)
+        ),
+        Some(_) => String::new(),
+        None => " at a head not recorded".into(),
+    };
+    format!("{path}{lines}{at}")
+}
+
+/// A forge thread: who said what, whether it is resolved, and what the login cannot do on it.
+fn thread_view(thread: &Thread, place: Option<String>, k: &Kit) -> El {
+    let by = thread.notes.first().map_or("no one", |n| n.author.as_str());
+    let state = match (thread.resolvable, thread.resolved) {
+        (_, true) => ", resolved",
+        (true, false) => ", unresolved",
+        (false, false) => "",
+    };
+    let barred = match (thread.can_reply, thread.can_resolve || !thread.resolvable) {
+        (false, false) => Some("You can read this thread, not reply to it or resolve it."),
+        (false, true) => Some("You can read this thread, not reply to it."),
+        (true, false) => Some("You can read this thread, not resolve it."),
+        (true, true) => None,
+    };
+    let faint = |said: String| {
+        text(said)
+            .font(k.ty.text_xsmall)
+            .color(k.c.text_muted)
+            .wrap()
+    };
+    col()
+        .key(format!("thread-{}", thread.id))
+        .role("group")
+        .label(format!(
+            "Thread by {by}{state}{}",
+            place.as_ref().map_or(String::new(), |p| format!(", {p}"))
+        ))
+        .gap(6.0)
+        .padding(10.0)
+        .w_full()
+        .radius(k.radius.md)
+        .fill(k.c.layer_02)
+        .border(1.0, k.c.border_base)
+        .children(place.map(faint))
+        .children(thread.notes.iter().map(|note| {
+            col()
+                .gap(2.0)
+                .child(
+                    text(note.author.clone())
+                        .font(k.ty.text_xsmall_medium)
+                        .color(k.c.text_strong),
+                )
+                .child(
+                    text(note.body.clone())
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .selectable(true)
+                        .wrap(),
+                )
+        }))
+        .children(thread.resolved.then(|| faint("Resolved".into())))
+        .children(barred.map(|said| faint(said.into())))
 }
 
 /// The diff's body, scrolled to a finding's lines once laid out where one waits.
