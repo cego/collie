@@ -45,6 +45,7 @@ impl Default for Token {
 pub enum Which {
     Gitlab,
     Helle,
+    Linear,
 }
 
 /// An edit of the Flock's settings the core has not kept yet.
@@ -110,6 +111,9 @@ pub struct Settings {
     pub helle: Token,
     /// Who Helle says the typed token belongs to, or why it refused it, for that token.
     pub helle_check: Option<(String, Result<String, String>)>,
+    pub linear: Token,
+    /// Whose Linear says the typed key is, or why it refused it, for that key.
+    pub linear_check: Option<(String, Result<String, String>)>,
     pub other_host: bool,
     pub host: TextEdit,
     pub host_saving: bool,
@@ -632,30 +636,24 @@ pub fn save_token(app: &mut App, which: Which) {
         return;
     };
     let page = &mut app.pages.settings;
-    let token = match which {
-        Which::Gitlab => &mut page.gitlab,
-        Which::Helle => &mut page.helle,
-    };
+    let token = token_of(page, which);
     let typed = token.edit.text.trim().to_string();
     if typed.is_empty() || token.saving {
         return;
     }
     token.saving = true;
     token.said = None;
-    let tag = match which {
-        Which::Gitlab => "saveGitlab",
-        Which::Helle => "saveHelle",
+    let (tag, payload) = match which {
+        Which::Gitlab => ("saveGitlab", json!({ "token": typed })),
+        Which::Helle => ("saveHelle", json!({ "token": typed })),
+        Which::Linear => ("saveLinear", json!({ "key": typed })),
     };
     core.request(
         tag,
-        json!({ "token": typed }),
+        payload,
         move |app: &mut App, said: Result<String, CallError>| {
             let kept = said.is_ok();
-            let page = &mut app.pages.settings;
-            let token = match which {
-                Which::Gitlab => &mut page.gitlab,
-                Which::Helle => &mut page.helle,
-            };
+            let token = token_of(&mut app.pages.settings, which);
             token.saving = false;
             token.said = Some(said.map_err(|why| why.0));
             if kept {
@@ -674,38 +672,59 @@ pub fn paste_gitlab(app: &mut App, text: &str) {
     save_token(app, Which::Gitlab);
 }
 
-/// Asks Helle whose the typed token is; an answer for a token since changed is dropped.
-pub fn check_helle(app: &mut App) {
+pub fn token_of(page: &mut Settings, which: Which) -> &mut Token {
+    match which {
+        Which::Gitlab => &mut page.gitlab,
+        Which::Helle => &mut page.helle,
+        Which::Linear => &mut page.linear,
+    }
+}
+
+fn check_of(page: &mut Settings, which: Which) -> &mut Option<(String, Result<String, String>)> {
+    match which {
+        Which::Linear => &mut page.linear_check,
+        Which::Helle | Which::Gitlab => &mut page.helle_check,
+    }
+}
+
+/// Asks Helle or Linear whose the typed token is; an answer for a token since changed is dropped.
+pub fn check_token(app: &mut App, which: Which) {
     let Some(core) = app.core.clone() else {
         return;
     };
     let page = &mut app.pages.settings;
-    let typed = page.helle.edit.text.trim().to_string();
-    page.helle_check = None;
+    let typed = token_of(page, which).edit.text.trim().to_string();
+    let (tag, payload) = match which {
+        Which::Linear => ("checkLinear", json!({ "key": typed })),
+        Which::Helle => ("checkHelle", json!({ "token": typed })),
+        Which::Gitlab => return,
+    };
+    *check_of(page, which) = None;
     if typed.is_empty() {
         return;
     }
     let asked = typed.clone();
     core.request(
-        "checkHelle",
-        json!({ "token": typed }),
+        tag,
+        payload,
         move |app: &mut App, owner: Result<String, CallError>| {
             let page = &mut app.pages.settings;
-            if page.helle.edit.text.trim() == asked {
-                page.helle_check = Some((asked, owner.map_err(|why| why.0)));
+            if token_of(page, which).edit.text.trim() == asked {
+                *check_of(page, which) = Some((asked, owner.map_err(|why| why.0)));
             }
         },
     );
 }
 
-/// Whether Save may keep the typed token: Helle's only once Helle owns to it.
+/// Whether Save may keep the typed token: Helle's and Linear's only once they own to it.
 pub fn token_accepted(page: &Settings, which: Which) -> bool {
+    let owned = |typed: &str, check: &Option<(String, Result<String, String>)>| {
+        !typed.is_empty() && matches!(check, Some((t, Ok(_))) if t == typed)
+    };
     match which {
         Which::Gitlab => !page.gitlab.edit.text.trim().is_empty(),
-        Which::Helle => {
-            let typed = page.helle.edit.text.trim();
-            !typed.is_empty() && matches!(&page.helle_check, Some((t, Ok(_))) if t == typed)
-        }
+        Which::Helle => owned(page.helle.edit.text.trim(), &page.helle_check),
+        Which::Linear => owned(page.linear.edit.text.trim(), &page.linear_check),
     }
 }
 

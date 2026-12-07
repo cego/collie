@@ -1,4 +1,5 @@
 // WARNING: one Machine per Linear workspace admits its issues, so two Machines selecting one issue open one Task.
+import * as Arr from "effect/Array";
 import { Context, Effect, Layer, Option, Result, Schema, flow } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 
@@ -85,6 +86,13 @@ export interface LinearIndexApi {
   readonly publish: (publication: LinearPublication) => Effect.Effect<LinearPublication>;
   readonly progress: (issue: string, event: string) => Effect.Effect<LinearProgress | null>;
   readonly note: (progress: LinearProgress) => Effect.Effect<LinearProgress>;
+  readonly journal: (
+    issue: string,
+    task: string,
+  ) => Effect.Effect<{
+    readonly progress: ReadonlyArray<LinearProgress>;
+    readonly unreadable: number;
+  }>;
 }
 
 export class LinearIndex extends Context.Service<LinearIndex, LinearIndexApi>()(
@@ -192,6 +200,20 @@ export const linearIndexLayer = Layer.effect(LinearIndex)(
           VALUES (${progress.issue}, ${progress.event}, ${progress.comment}, ${encodeProgress(progress)})
           ON CONFLICT (issue, event) DO UPDATE SET record = excluded.record
         `.pipe(Effect.as(progress), Effect.orDie),
+      journal: (issue, task) =>
+        sql<{ readonly record: string }>`
+          SELECT record FROM collie_linear_progress WHERE issue = ${issue}
+          ORDER BY CASE WHEN json_valid(record) THEN json_extract(record, '$.at') END, event
+        `.pipe(
+          Effect.orDie,
+          Effect.map((rows) => {
+            const read = Arr.map(rows, (row) => decodeProgress(row.record));
+            return {
+              progress: Arr.filter(Arr.getSomes(read), (one) => one.task === task),
+              unreadable: Arr.filter(read, Option.isNone).length,
+            };
+          }),
+        ),
     } satisfies LinearIndexApi;
   }),
 );

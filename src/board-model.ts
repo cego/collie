@@ -502,6 +502,8 @@ export const TaskView = Schema.Struct({
   following: Schema.optionalKey(Schema.Boolean),
   // WARNING: absent where the Task has no spec or Activity yet, or its host is older.
   contextSeq: Schema.optionalKey(Schema.Finite),
+  // WARNING: only a confirmed link; a publication still pending shows none.
+  linear: Schema.optionalKey(Schema.Struct({ identifier: Schema.String, url: Schema.String })),
 });
 export type TaskView = typeof TaskView.Type;
 
@@ -531,6 +533,11 @@ export const ProjectView = Schema.Struct({
   tasks: Schema.Finite,
   // WARNING: Tasks that need the operator, counted once each however many Runs or questions they carry.
   needs: Schema.Finite,
+  linear: Schema.optionalKey(
+    Schema.Struct({ name: Schema.String, url: Schema.String }).annotate({
+      identifier: "ProjectLinear",
+    }),
+  ),
 });
 export type ProjectView = typeof ProjectView.Type;
 
@@ -2987,6 +2994,7 @@ export interface ProjectFacts {
   readonly name: string;
   readonly starred?: boolean;
   readonly archived?: boolean;
+  readonly linear?: { readonly name: string; readonly url: string } | undefined;
 }
 // WARNING: counted per Task, so two questions on one Task add one to Needs you.
 export function projectViews(options: {
@@ -3006,7 +3014,7 @@ export function projectViews(options: {
   }
   return Arr.map(options.projects, (project) => {
     const counted = tally.get(project.id) ?? { tasks: 0, needs: 0 };
-    return {
+    const view: ProjectView = {
       installation: options.installation,
       id: project.id,
       name: project.name,
@@ -3014,7 +3022,10 @@ export function projectViews(options: {
       archived: project.archived === true,
       tasks: counted.tasks,
       needs: counted.needs,
-    } satisfies ProjectView;
+    };
+    return project.linear === undefined
+      ? view
+      : { ...view, linear: { name: project.linear.name, url: project.linear.url } };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

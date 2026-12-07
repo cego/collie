@@ -1193,6 +1193,22 @@ fn card(
         card = card.child(list);
     }
 
+    // Its Linear issue, once Linear confirmed it was made or taken in.
+    if let Some(linear) = &task.linear {
+        let url = linear.url.clone();
+        card = card.child(
+            row().key("linear").w_full().ml(-10.0).child(
+                fitting_button(
+                    k,
+                    format!("{} in Linear", linear.identifier),
+                    ButtonVariant::GhostMuted,
+                    move |app| app.open_link(url.clone()),
+                )
+                .key(format!("{id}-linear")),
+            ),
+        );
+    }
+
     // Its Flow strip, which opens its record.
     if let Some(strip) = cards::card_flow(task.flow.as_ref()) {
         let glyphs = row()

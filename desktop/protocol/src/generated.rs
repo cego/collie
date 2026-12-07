@@ -100,6 +100,14 @@ pub struct Project {
     pub archived: bool,
     pub tasks: f64,
     pub needs: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear: Option<ProjectLinear>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ProjectLinear {
+    pub name: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -185,6 +193,8 @@ pub struct Task {
     pub following: Option<bool>,
     #[serde(rename = "contextSeq", default, skip_serializing_if = "Option::is_none")]
     pub context_seq: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear: Option<Linear>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -763,6 +773,12 @@ pub struct ProjectId {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Linear {
+    pub identifier: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Upsert {
     #[serde(rename = "_tag")]
     pub tag: UpsertTag,
@@ -1105,6 +1121,8 @@ pub enum Credential {
     Helle,
     #[serde(rename = "slack")]
     Slack,
+    #[serde(rename = "linear")]
+    Linear,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3612,6 +3630,7 @@ pub struct SetFlockSettingsPayload {
 pub struct CredentialsSuccess {
     pub gitlab: Option<Gitlab>,
     pub helle: bool,
+    pub linear: bool,
     pub host: String,
     #[serde(rename = "tokenPage")]
     pub token_page: String,
@@ -3630,6 +3649,11 @@ pub struct SaveGitlabPayload {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SaveGitlabHostPayload {
     pub host: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CheckLinearPayload {
+    pub key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4760,6 +4784,8 @@ pub struct TaskContextSuccess {
     pub activity: Activity,
     pub decisions: Vec<String>,
     pub unresolved: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear: Option<TaskContextSuccessLinear>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4855,6 +4881,35 @@ pub struct PostSource {
     pub run: Option<String>,
     pub agent: Option<String>,
     pub revision: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskContextSuccessLinear {
+    pub identifier: String,
+    pub url: String,
+    pub progress: Vec<LinearProgressItem>,
+    pub unreadable: f64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LinearProgressItem {
+    pub event: String,
+    pub kind: String,
+    pub state: LinearProgressItemState,
+    pub text: String,
+    pub at: String,
+    pub url: Option<String>,
+    pub fix: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum LinearProgressItemState {
+    #[serde(rename = "failed")]
+    Failed,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "linked")]
+    Linked,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
