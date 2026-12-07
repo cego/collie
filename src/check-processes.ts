@@ -1062,7 +1062,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
   const handOver = Effect.sync(() => {
     const handed: Array<string> = [];
     for (const entry of collecting.values()) {
-      if (!entry.supervised || entry.ended || entry.settled || adrift.has(entry.record.id)) {
+      if (!entry.supervised || entry.ended || entry.settled) {
         continue;
       }
       entry.handed = true;
@@ -1136,21 +1136,20 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
       return true;
     });
 
-  // WARNING: a Check whose taken record could not be kept is never handed on, since the next host could not claim it.
-  const adrift = new Set<string>();
-  const keepTaken = (record: CheckRecord) =>
-    writeWhole(fs, takenPath(dir, record.id), encodeCheckRecord(record)).pipe(
-      Effect.retry({ times: 2 }),
-      Effect.tapError(() =>
-        Effect.sync(() => adrift.add(record.id)).pipe(
-          Effect.andThen(
-            Effect.logWarning(
-              `could not keep check ${record.name} of ${record.run} for a further handover: it is not handed on`,
-            ),
+  const writeTaken = (record: CheckRecord) =>
+    writeWhole(fs, takenPath(dir, record.id), encodeCheckRecord(record));
+  // WARNING: until its taken record is kept, a finished Check keeps its row, and with it a slot, so it is still handed on.
+  const keepTaken = (entry: Collecting) =>
+    retryOnProcesses(
+      writeTaken(entry.record).pipe(
+        Effect.tapError(() =>
+          Effect.logWarning(
+            `could not keep check ${entry.record.name} of ${entry.record.run} for a further handover: its row stays until it is kept`,
           ),
         ),
       ),
-      Effect.ignore,
+      "1 second",
+      { while: () => unclaimed.has(entry.record.id) && !entry.handed },
     );
 
   const takeOver = (handed: HandedOver) =>
@@ -1182,9 +1181,14 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           continue;
         }
         const taken: CheckRecord = { ...record, host };
-        if (!hasRow) {
-          yield* keepTaken(taken);
-        } else {
+        const kept =
+          !hasRow &&
+          (yield* writeTaken(taken).pipe(
+            Effect.retry({ times: 2 }),
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          ));
+        if (!kept) {
           yield* records.setControl(
             RUNNING_CHECK,
             "",
@@ -1211,14 +1215,14 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           ),
         });
         // WARNING: an ended Check holds no slot, so its row goes even when no replay claims it.
-        if (hasRow) {
+        if (!kept) {
           yield* exitOf(taken).pipe(
             Effect.ignore,
             Effect.andThen(untilProcesses(wholeGroupGone(taken), Boolean, "250 millis")),
             Effect.andThen(
               Effect.suspend(() =>
-                unclaimed.has(record.id)
-                  ? keepTaken(taken).pipe(
+                unclaimed.has(record.id) && !entry.handed
+                  ? keepTaken(entry).pipe(
                       Effect.andThen(
                         records.setControl(RUNNING_CHECK, "", null, record.id, record.run),
                       ),

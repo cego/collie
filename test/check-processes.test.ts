@@ -1091,7 +1091,11 @@ for (const by of ["agent", "collie"] as const) {
   );
 }
 
-for (const writes of ["", " though its first write of it fails"] as const) {
+for (const [writes, fails] of [
+  ["", 0],
+  [" though its first write of it fails", 1],
+  [" though its result cannot be kept before the next handover", Infinity],
+] as const) {
   test.skipIf(process.platform !== "linux")(
     `a check handed over twice, which finished unclaimed under its second host${writes}, is replayed from its result without running again and holds no slot`,
     () =>
@@ -1101,19 +1105,24 @@ for (const writes of ["", " though its first write of it fails"] as const) {
           const { root, state, notes } = yield* world;
           const evidence = `${root}/evidence`;
           const asked = { ...check, executable: held, argv: [notes], cwd: notes };
-          let failing = writes === "" ? 0 : 1;
+          let failing: number = fails;
+          let refused = 0;
           const failsOnce: FileSystem.FileSystem = {
             ...fs,
             rename: (from, to) =>
               Effect.suspend(() =>
                 pipe_(to, Str.endsWith(".taken.json")) && failing-- > 0
-                  ? Effect.fail(
-                      PlatformError.systemError({
-                        _tag: "Unknown",
-                        module: "FileSystem",
-                        method: "rename",
-                        pathOrDescriptor: to,
-                      }),
+                  ? Effect.sync(() => refused++).pipe(
+                      Effect.andThen(
+                        Effect.fail(
+                          PlatformError.systemError({
+                            _tag: "Unknown",
+                            module: "FileSystem",
+                            method: "rename",
+                            pathOrDescriptor: to,
+                          }),
+                        ),
+                      ),
                     )
                   : fs.rename(from, to),
               ),
@@ -1140,13 +1149,25 @@ for (const writes of ["", " though its first write of it fails"] as const) {
           const second = yield* host(handed);
           yield* fs.writeFileString(`${notes}/release`, "");
           yield* until(() => noneRunning(ones), Boolean);
+          if (fails === Infinity) {
+            yield* until(
+              () => Effect.succeed(refused),
+              (times) => times >= 3,
+            );
+          } else {
+            yield* until(
+              () => recorded,
+              (ids) => ids.length === 0,
+            );
+          }
+
+          const third = yield* host({ host: record!.host, checks: yield* second.handOver });
+          expect(yield* recorded).toEqual(fails === Infinity ? [record!.id] : []);
+          failing = 0;
           yield* until(
             () => recorded,
             (ids) => ids.length === 0,
           );
-
-          const third = yield* host({ host: record!.host, checks: yield* second.handOver });
-          expect(yield* recorded).toEqual([]);
           const verification = yield* collect(evidence, asked).pipe(
             Effect.provideService(CheckProcesses, third),
           );
