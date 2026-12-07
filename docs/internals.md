@@ -1057,7 +1057,9 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   the pane, send `wrote` naming the agent's control directory. A hook that cannot reach the
   host still writes its file and exits 0; the host's start pass tends every Run once, so a
   question asked while no host listened opens at the next start. A superseding steer's
-  grace ends on a timer of the layer's own, which names the Runs it graced.
+  grace ends on a timer of the layer's own, which names the Runs it graced. A step waiting
+  on its agent still looks at its questions on the harness clock, but `questions.jsonl` is
+  only appended to, so it is read again only once its size or mtime has changed.
 - **Stop** at the Run's end is `terminal.kill`.
 - **Resume.** What each agent was started with, less its credentials and its Run's
   authority, is kept as the Run's relaunch control in `host.db`, one per agent, until it is

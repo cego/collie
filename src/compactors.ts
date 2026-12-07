@@ -716,19 +716,35 @@ export const postUnrepaired = Effect.fn("Compactors.postUnrepaired")(function* (
   return asked;
 });
 
+const questionsRead = new Map<
+  string,
+  { readonly stamp: string; readonly calls: ReadonlyArray<AskedCall> }
+>();
+
+// WARNING: questions.jsonl is only ever appended to, so its size and mtime say whether it changed.
 export const questionsSince = Effect.fn("Compactors.questionsSince")(function* (
   dir: string,
   since: number,
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const text = yield* fs
-    .readFileString(path.join(dir, QUESTIONS))
-    .pipe(Effect.orElseSucceed(() => ""));
-  return Arr.filter(
-    Arr.flatMap(Str.split(text, "\n"), (line) => Option.toArray(decodeAskedCall(line))),
-    (call) => call.at >= since,
-  );
+  const file = path.join(dir, QUESTIONS);
+  const info = yield* fs.stat(file).pipe(Effect.option);
+  if (Option.isNone(info)) {
+    questionsRead.delete(file);
+    return [];
+  }
+  const stamp = `${info.value.size}:${Option.getOrUndefined(info.value.mtime)?.getTime()}`;
+  const kept = questionsRead.get(file);
+  const calls =
+    kept?.stamp === stamp
+      ? kept.calls
+      : Arr.flatMap(
+          Str.split(yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => "")), "\n"),
+          (line) => Option.toArray(decodeAskedCall(line)),
+        );
+  questionsRead.set(file, { stamp, calls });
+  return Arr.filter(calls, (call) => call.at >= since);
 });
 export const takeHarnessQuestions = Effect.fn("Compactors.takeHarnessQuestions")(function* (
   stateDir: string,

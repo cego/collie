@@ -205,6 +205,25 @@ test("a moved fact for one agent reads that agent's files, and none of another R
     }),
   ));
 
+test("an agent's question file is read again only once it has grown", () =>
+  runLive(
+    Effect.gen(function* () {
+      yield* costsTaken(`${rig.root}/costs`);
+      const control = `${rig.root}/control`;
+      const read = Effect.gen(function* () {
+        const before = filesRead();
+        const calls = yield* questionsSince(control, 0);
+        return { files: filesRead() - before, ids: Arr.map(calls, (call) => call.id) };
+      });
+      yield* unannounced(control, "s-1", "toolu_1", "Which database?");
+      expect(yield* read).toEqual({ files: 1, ids: ["toolu_1"] });
+      expect(yield* read).toEqual({ files: 0, ids: ["toolu_1"] });
+
+      yield* unannounced(control, "s-1", "toolu_2", "Which checks?");
+      expect(yield* read).toEqual({ files: 1, ids: ["toolu_1", "toolu_2"] });
+    }).pipe(Effect.updateService(FileSystem.FileSystem, foregroundFileSystem), Effect.scoped),
+  ));
+
 const coreLog = (core: { readonly logPath: string }) =>
   FileSystem.FileSystem.pipe(
     Effect.flatMap((fs) => fs.readFileString(core.logPath)),
