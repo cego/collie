@@ -368,15 +368,17 @@ const session = <A, E>(
 let modules = new Map<string, string>();
 
 // WARNING: as the host's admission does, so a workflow built in Slices is not read as one started before them.
-const featuresOnce = (runId: string) =>
+const featuresOnce = (runId: string, slices: boolean) =>
   Effect.flatMap(factOf(runId, FEATURES_FILE), (held) =>
-    held === null ? recordFeatures(runId, true) : Effect.void,
+    held === null ? recordFeatures(runId, slices) : Effect.void,
   );
 
 const loaded = (entry: string, runId: string) =>
   loadEntry(entry).pipe(
     Effect.tap((described) =>
-      described.metadata?.slices === true ? featuresOnce(runId) : Effect.void,
+      described.metadata?.slices === true || described.id === idOf("renovate")
+        ? featuresOnce(runId, described.metadata?.slices === true)
+        : Effect.void,
     ),
     Effect.map((described) => described.make(`${described.id}@${runId}`)),
     Effect.tap(() => Effect.sync(() => modules.set(runId, entry))),
@@ -8033,15 +8035,17 @@ scenario(
     ),
 );
 
-scenario(
-  "renovate fails an application whose Assess names nothing it deploys, before any claim or batch",
-  () =>
+for (const [named, assessed] of [
+  ["names nothing it deploys", { applications: [], stage_jobs: { merge_request: [], tag: [] } }],
+  ["reports neither applications nor stage jobs", {}],
+] as const) {
+  scenario(`renovate fails an application whose Assess ${named}, before any claim or batch`, () =>
     runEffect(
       Effect.gen(function* () {
         const bin = yield* renovatable();
         claimed.length = 0;
         claimedFor.length = 0;
-        const runId = "r-ren-no-target";
+        const runId = `r-ren-no-target-${Object.keys(assessed).length}`;
         yield* rig.queueOutputs([
           TRACKED,
           {
@@ -8049,8 +8053,7 @@ scenario(
             up_to_date: false,
             is_package: false,
             merge_requests: BUMPS,
-            applications: [],
-            stage_jobs: { merge_request: [], tag: [] },
+            ...assessed,
           },
         ]);
         const result = yield* ran({
@@ -8066,10 +8069,14 @@ scenario(
         expect(yield* prompts()).toHaveLength(2);
       }),
     ),
-);
+  );
+}
+
+const EARLIER_FEATURES = `{"review_delta":true,"before_review":true}`;
+const { applications: _applications, stage_jobs: _stageJobs, ...EARLIER_BUMPS } = APP_BUMPS;
 
 scenario(
-  "a renovation whose Assess was journaled before it named applications resumes past its claim without asking",
+  "a renovation started before Claim asked, holding its claim, resumes past it without asking",
   () =>
     runEffect(
       Effect.gen(function* () {
@@ -8079,8 +8086,14 @@ scenario(
         claimed.length = 0;
         const runId = "r-ren-pre-claims";
         const entry = shipped("renovate");
-        const { applications: _applications, stage_jobs: _stageJobs, ...journaled } = APP_BUMPS;
-        yield* rig.queueOutputs([TRACKED, journaled, ...APPLICATION.slice(2), RELEASED, RECORDED]);
+        yield* putFact(runId, FEATURES_FILE, EARLIER_FEATURES);
+        yield* rig.queueOutputs([
+          TRACKED,
+          EARLIER_BUMPS,
+          ...APPLICATION.slice(2),
+          RELEASED,
+          RECORDED,
+        ]);
         expect(yield* awaitingIn({ entry, runId, input: {}, host: holdingClaim })).toContain(
           "production to carry",
         );
@@ -8091,6 +8104,48 @@ scenario(
         expect(said(result)).toBe("REN-1: renovated 1.2.0; production carries it");
         expect(yield* prompts()).toHaveLength(8);
         expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+      }),
+    ),
+);
+
+scenario(
+  "a renovation started before Claim asked carries on past an unresolved claim as it did then, asking nothing",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const bin = yield* renovatable();
+        claimed.length = 0;
+        const runId = "r-ren-pre-unresolved";
+        const why = "no Helle project in group's group for the application app";
+        yield* putFact(runId, FEATURES_FILE, EARLIER_FEATURES);
+        yield* rig.queueOutputs([
+          TRACKED,
+          EARLIER_BUMPS,
+          ...APPLICATION.slice(2),
+          RELEASED,
+          RECORDED,
+        ]);
+        const [status, decisions] = yield* driven(
+          {
+            entry: shipped("renovate"),
+            runId,
+            input: {},
+            host: helleSaying(() => ({ held: { unresolved: why } })),
+          },
+          (run) =>
+            Effect.all([
+              ended(run.status),
+              Effect.map(
+                run.asked,
+                Arr.map((row) => row.decision),
+              ),
+            ]),
+        );
+        yield* bin.restore();
+        expect(status.status).toBe("complete");
+        expect(decisions).toEqual([]);
+        expect(yield* prompts()).toHaveLength(8);
+        expect(occurrences(yield* runLog(runId), `${why} — carrying on without one`)).toBe(1);
       }),
     ),
 );
