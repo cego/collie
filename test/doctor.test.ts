@@ -1248,7 +1248,10 @@ const sliced = (platform: NodeJS.Platform) =>
     const slice = yield* makeWorkSlice(platform).pipe(
       Effect.provide(
         ConfigProvider.layer(
-          ConfigProvider.fromUnknown({ COLLIE_SYSTEMD_RUN: `${rig.root}/bin/systemd-run` }),
+          ConfigProvider.fromUnknown({
+            COLLIE_SYSTEMD_RUN: `${rig.root}/bin/systemd-run`,
+            COLLIE_PROC: `${rig.root}/proc`,
+          }),
         ),
       ),
     );
@@ -1265,6 +1268,30 @@ test("doctor names the work slice and its weight where systemd-run places work, 
       expect(placed.ok).toBe(true);
       expect(placed.detail).toContain("collie-work.slice");
       expect(placed.detail).toContain("CPUWeight=20");
+
+      const fs = yield* FileSystem.FileSystem;
+      const hostIn = (cgroup: string) =>
+        fs
+          .makeDirectory(`${rig.root}/proc/${process.pid}`, { recursive: true })
+          .pipe(
+            Effect.andThen(fs.writeFileString(`${rig.root}/proc/${process.pid}/cgroup`, cgroup)),
+          );
+      yield* withLock(
+        `${rig.stateDir}/host.lock`,
+        Effect.die("the host lock is taken"),
+        Effect.gen(function* () {
+          yield* hostIn("0::/user.slice/user@1000.service/app.slice/app-terminal.scope\n");
+          const outside = yield* sliced("linux");
+          expect(outside.detail).toContain("normal weight");
+          expect(outside.detail).toContain(
+            `the host, pid ${process.pid}, runs outside collie.slice`,
+          );
+          yield* hostIn(
+            `0::/user.slice/user@1000.service/collie.slice/collie-host-${process.pid}.scope\n`,
+          );
+          expect((yield* sliced("linux")).detail).toContain("CPUWeight=20");
+        }),
+      );
 
       yield* bin.add("systemctl", 'echo "Access denied" >&2; exit 1');
       const unweighed = yield* sliced("linux");
