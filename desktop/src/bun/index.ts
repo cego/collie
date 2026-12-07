@@ -171,11 +171,13 @@ import {
   claudeLoginThrough,
   GITLAB,
   giveHelle,
+  giveLinear,
   giveToken,
   giveGithub,
   giveSlackUser,
   gitlabToken,
   helleOwner,
+  linearOwner,
   oneLine,
   credentialsFile,
   secretsFor,
@@ -184,6 +186,7 @@ import {
 } from "./credentials";
 import { isHostName, tokenPage } from "../../../src/gitlab-token";
 import { HELLE_URL } from "../../../src/helle-url";
+import { LINEAR_URL } from "../../../src/linear";
 import { platformLayer } from "../../../src/platform";
 import { bundleUpdater } from "./bundle-updater";
 import {
@@ -384,11 +387,12 @@ const main = Effect.gen(function* () {
   const gitlabHost = () => new URL(gitlab()).host;
   const gitlabPages = () => ({ host: gitlabHost(), tokenPage: tokenPage(gitlabHost()) });
   const helle = yield* Config.String("COLLIE_HELLE_URL").pipe(Config.withDefault(HELLE_URL));
+  const linear = yield* Config.String("COLLIE_LINEAR_URL").pipe(Config.withDefault(LINEAR_URL));
   const config =
     (yield* Config.String("XDG_CONFIG_HOME").pipe(Config.withDefault(""))) ||
     `${homedir()}/.config`;
   const keyring = credentialsFile(`${config}/collie-desktop`);
-  const blank: Credentials = { gitlab: null, helle: false, ...gitlabPages() };
+  const blank: Credentials = { gitlab: null, helle: false, linear: false, ...gitlabPages() };
   // WARNING: its expiry is GitLab's to say, so a token renewed elsewhere is not warned of.
   const held = Effect.gen(function* () {
     const token = yield* keyring.lookup("gitlab-token");
@@ -404,6 +408,7 @@ const main = Effect.gen(function* () {
       ...gitlabPages(),
       gitlab: token === null ? null : { expires },
       helle: (yield* keyring.lookup("helle-token")) !== null,
+      linear: (yield* keyring.lookup("linear-key")) !== null,
     };
     return returned;
   });
@@ -607,6 +612,7 @@ const main = Effect.gen(function* () {
     give: {
       gitlab: (route, text) => Effect.map(giveToken([route], gitlabHost(), text), firstFailure),
       helle: (route, text) => Effect.map(giveHelle([route], helle, text), firstFailure),
+      linear: (route, text) => Effect.map(giveLinear([route], linear, text), firstFailure),
       slack: (route, text) => Effect.map(giveSlackUser([route], text), firstFailure),
     },
     tell: (item) => PubSub.publish(news, item).pipe(Effect.asVoid),
@@ -1271,6 +1277,21 @@ const main = Effect.gen(function* () {
       helleOwner(helle, Str.trim(token)).pipe(
         Effect.mapError((reason) => new ActionFailed({ reason })),
       ),
+    checkLinear: ({ key }) =>
+      linearOwner(linear, Str.trim(key)).pipe(
+        Effect.mapError((reason) => new ActionFailed({ reason })),
+      ),
+    saveLinear: ({ key }) =>
+      Effect.gen(function* () {
+        const said = Str.trim(key);
+        if (!oneLine(said)) {
+          return yield* Effect.fail("a key is one line");
+        }
+        yield* linearOwner(linear, said);
+        yield* keyring.store("linear-key", "Collie's Linear key", said);
+        yield* SubscriptionRef.update(credentials, (now) => ({ ...now, linear: true }));
+        return gave("The Linear key", yield* given.giveEvery(everyRoute(), "linear", said));
+      }).pipe(Effect.mapError((reason) => new ActionFailed({ reason }))),
     openSlack: () => openSlack,
     copyText: ({ text }) => Effect.sync(() => Utils.clipboardWriteText(text)),
     saveHelle: ({ token }) =>

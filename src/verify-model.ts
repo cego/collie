@@ -82,7 +82,7 @@ export const VerificationSchema = Schema.Struct({
   ),
   log: Schema.optionalKey(Schema.String),
   isolated: Schema.optionalKey(IsolatedSchema),
-  stage: Schema.optionalKey(Schema.Literals(["prepare"])),
+  stage: Schema.optionalKey(Schema.Literals(["prepare", "lost"])),
   // WARNING: absent on records from before environments were kept; such a record is never reused.
   environment: Schema.optionalKey(Schema.String),
   failed: Schema.optionalKey(Schema.Array(FailedTestSchema)),

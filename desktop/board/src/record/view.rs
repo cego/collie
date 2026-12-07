@@ -275,7 +275,14 @@ fn slug(said: &str) -> String {
 /// Where a draft is, as the composer and the drafts list say it.
 pub fn anchor_said(anchor: &Anchor) -> String {
     match anchor {
-        Anchor::Plan { file, .. } => format!("On {file}"),
+        Anchor::Plan {
+            file, run: None, ..
+        } => format!("On {file}"),
+        Anchor::Plan {
+            file,
+            run: Some(run),
+            ..
+        } => format!("On {file}, in the plan of Run {run}"),
         Anchor::Diff {
             path,
             first,
@@ -1806,6 +1813,7 @@ fn board_question(
                 .gap(8.0)
                 .center_y()
                 .w_full()
+                .flex_wrap()
                 .child(
                     TextInput::new(&one.steer)
                         .width(None)
@@ -1817,7 +1825,8 @@ fn board_question(
                         .build(k)
                         .key("form-steer-text")
                         .grow(1.0)
-                        .min_w(0.0),
+                        // WARNING: below this its send button wraps under it, leaving room to type.
+                        .min_w(200.0),
                 )
                 .child(
                     Button::new(if again {
@@ -2143,6 +2152,9 @@ impl App {
             anchor,
             text: said,
         };
+        if let Some(task) = &record.task {
+            self.record.task_of.insert(record.key(), task.clone());
+        }
         let drafts = self.record.drafts.entry(record.key()).or_default();
         *drafts = add_draft(drafts, draft);
         record.comment = rune::edit::TextEdit::default();
@@ -2228,14 +2240,22 @@ impl App {
             return;
         };
         let said = record.comment.text.trim().to_string();
-        let drafts = self.record.drafts.entry(record.key()).or_default();
+        record.comment = rune::edit::TextEdit::default();
+        // Kept by whichever of the Task's Runs made it.
+        let Some(drafts) = self
+            .record
+            .drafts
+            .values_mut()
+            .find(|drafts| drafts.iter().any(|d| d.id == id))
+        else {
+            return;
+        };
         // A draft emptied is removed, as it would say nothing.
         *drafts = if said.is_empty() {
             remove_draft(drafts, &id)
         } else {
             edit_draft(drafts, &id, &said)
         };
-        record.comment = rune::edit::TextEdit::default();
         self.refresh_annotations();
     }
 
@@ -2247,8 +2267,9 @@ impl App {
         let Some(said) = self
             .record
             .drafts
-            .get(&record.key())
-            .and_then(|d| d.iter().find(|d| d.id == id))
+            .values()
+            .flatten()
+            .find(|d| d.id == id)
             .map(|d| d.text.clone())
         else {
             return;
@@ -2267,8 +2288,9 @@ impl App {
             record.editing = None;
             record.comment = rune::edit::TextEdit::default();
         }
-        let drafts = self.record.drafts.entry(record.key()).or_default();
-        *drafts = remove_draft(drafts, id);
+        for drafts in self.record.drafts.values_mut() {
+            *drafts = remove_draft(drafts, id);
+        }
         self.refresh_annotations();
     }
 
@@ -2276,12 +2298,7 @@ impl App {
         let Some(record) = &self.record.open else {
             return;
         };
-        let drafts = self
-            .record
-            .drafts
-            .get(&record.key())
-            .cloned()
-            .unwrap_or_default();
+        let drafts = self.record.notes_of(record);
         if let Some(tab) = &mut self.diff {
             tab.annotate(&drafts);
         }
@@ -2401,7 +2418,7 @@ fn plan_tab(app: &App, record: &Record, k: &Kit) -> El {
                         .selection()
                         .map(|s| s.text().to_string())
                         .unwrap_or_default();
-                    app.choose_plan_span(plan_anchor(&at, &selected));
+                    app.choose_plan_span(plan_anchor(&at, &selected, None));
                 })
         }
     };
@@ -2514,7 +2531,7 @@ fn with_drafts(app: &App, record: &Record, tab: El, k: &Kit) -> El {
         return tab;
     }
     let tab = col().grow(1.0).min_w(0.0).min_h(0.0).child(tab);
-    let panel = review_panel(app, record, drafts, k);
+    let panel = review_panel(app, record, &drafts, k);
     // Too narrow to keep the tab readable beside them, the drafts sit under it.
     if record.width > 0.0 && record.width < BESIDE_W {
         return col()
@@ -2596,7 +2613,20 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
     });
     let choices = app.delivery_choices();
     let picked = app.delivery_choice();
-    let to = (choices.len() > 1).then(|| {
+    let to = if choices.len() <= 1 {
+        let label = picked
+            .as_ref()
+            .map_or_else(|| "the agent at work".to_string(), |c| c.label.clone());
+        col().gap(4.0).child(heading("Send to", k)).child(
+            text(label.clone())
+                .key("deliver-to")
+                .label(format!("Send to {label}"))
+                .font(k.ty.text_small)
+                .color(k.c.text_base)
+                .wrap()
+                .w_full(),
+        )
+    } else {
         col().gap(4.0).child(heading("Send to", k)).child(
             row()
                 .key("deliver-to")
@@ -2624,7 +2654,7 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
                         .checked(chosen)
                 })),
         )
-    });
+    };
     let count = drafts.len();
     let send = Button::new(if count == 1 {
         "Send 1 comment".to_string()
@@ -2636,6 +2666,20 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
     .on_press(App::send_review)
     .build(k)
     .key("send-review");
+    let goes = format!(
+        "They go privately, as one message, to {} on Run {}.",
+        picked
+            .as_ref()
+            .map_or_else(|| "the agent at work".to_string(), |p| p.label.clone()),
+        record.run
+    );
+    let send = send.description(goes.clone());
+    let goes = text(goes.clone())
+        .key("review-goes")
+        .label(goes)
+        .font(k.ty.text_xsmall)
+        .color(k.c.text_muted)
+        .wrap();
     col()
         .key("review-comments")
         .role("group")
@@ -2657,7 +2701,8 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
                 })
                 .children(rows),
         )
-        .children(to)
+        .child(to)
+        .child(goes)
         .child(send)
 }
 
@@ -3227,9 +3272,9 @@ fn pane_link(app: &App) -> Link {
         .map_or(Link::Connecting, |tab| tab.link())
 }
 
-/// The bar's pieces after its lead: where the pane is, what became of files given to it, and
-/// how far it got.
-fn pane_facts(app: &App, link: &Link, k: &Kit) -> Vec<El> {
+/// The bar's pieces after its lead: where the pane is and what became of files given to it,
+/// then how far it got.
+fn pane_facts(app: &App, link: &Link, k: &Kit) -> (Vec<El>, Vec<El>) {
     let away = (!app.record_live()).then(|| {
         let machine = app.record.open.as_ref().map_or("", |r| r.machine.as_str());
         let pane = app
@@ -3282,13 +3327,10 @@ fn pane_facts(app: &App, link: &Link, k: &Kit) -> Vec<El> {
             .shrink()
             .min_w(0.0)
     });
-    place
-        .into_iter()
-        .chain(files_said)
-        .chain([rune::spacer()])
-        .chain(away)
-        .chain([status])
-        .collect()
+    (
+        place.into_iter().chain(files_said).collect(),
+        away.into_iter().chain([status]).collect(),
+    )
 }
 
 /// Why the pane is not live, naming whose it is, with Reconnect; none while it connects or is
@@ -3371,6 +3413,9 @@ fn pane_grid(app: &App, link: &Link, k: &Kit) -> Vec<El> {
     grid.into_iter().chain(over).collect()
 }
 
+/// A record narrower than this, padding included, gives the pane's place a line under its bar.
+const NARROW_RECORD: f32 = 520.0;
+
 fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
     let agents = app
         .task_of_record()
@@ -3417,6 +3462,14 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
     });
     let one = (tabs.len() == 1).then(|| agent_one(&tabs[0], k));
     let link = pane_link(app);
+    let (said, state) = pane_facts(app, &link, k);
+    // WARNING: a narrow record gives where input goes a line of its own, a row of the pane, so it is never cut away.
+    let narrow = record.width > 0.0 && record.width < NARROW_RECORD;
+    let (inline, under) = if narrow {
+        (Vec::new(), said)
+    } else {
+        (said, Vec::new())
+    };
     let bar = row()
         .key("terminal-bar")
         .gap(12.0)
@@ -3425,7 +3478,16 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
         .h(32.0)
         .children(switcher)
         .children(one)
-        .children(pane_facts(app, &link, k));
+        .children(inline)
+        .child(rune::spacer())
+        .children(state);
+    let place = (!under.is_empty()).then(|| {
+        row()
+            .key("terminal-place")
+            .gap(12.0)
+            .w_full()
+            .children(under)
+    });
     col()
         .key("terminal-tab")
         .grow(1.0)
@@ -3435,6 +3497,7 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit) -> El {
         .instant_changes()
         .transition(Transition::none())
         .child(bar)
+        .children(place)
         .children(pane_ended(
             &link,
             record,
@@ -3465,9 +3528,10 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
     let link = pane_link(app);
     let open = Button::new("Open in Terminal tab")
         .variant(ButtonVariant::Ghost)
-        .on_press(|app: &mut App| app.show_tab("terminal"))
+        .on_press(|app: &mut App| app.open_terminal_from("inspector-terminal"))
         .build(k)
         .key("inspector-terminal");
+    let (said, state) = pane_facts(app, &link, k);
     let bar = row()
         .key("terminal-bar")
         .gap(12.0)
@@ -3475,7 +3539,9 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .w_full()
         .h(32.0)
         .children(one)
-        .children(pane_facts(app, &link, k))
+        .children(said)
+        .child(rune::spacer())
+        .children(state)
         .child(open);
     col()
         .key("step-terminal")
@@ -3539,7 +3605,7 @@ fn step_finished(node: &NodeRun, k: &Kit) -> El {
                 .variant(ButtonVariant::Ghost)
                 .on_press(move |app: &mut App| {
                     app.pick_agent(agent.clone());
-                    app.show_tab("terminal");
+                    app.open_terminal_from("inspector-terminal");
                 })
                 .build(k)
                 .key("inspector-terminal")
@@ -3680,7 +3746,6 @@ fn facts_tab(app: &App, record: &Record, k: &Kit) -> El {
     )
 }
 
-/// The card's reports and running Check tail, from its detail or, from a previous-version host, the card.
 fn card_facts(app: &App, record: &Record, k: &Kit) -> Vec<El> {
     let task = app.task_of_record();
     let narratives = record

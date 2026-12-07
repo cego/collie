@@ -36,6 +36,7 @@ export const CHECK_INSTALLATION = "COLLIE_CHECK_INSTALLATION";
 export const CHECK_ID = "COLLIE_CHECK_ID";
 const KILL_AFTER = "2 seconds";
 const KILL_WAIT = 1000;
+const LOST_EXIT = -1;
 
 export interface CheckOf {
   readonly run: string;
@@ -80,6 +81,7 @@ const FinishingSchema = Schema.Struct({
     cwd: Schema.String,
     spec: SpecSchema,
   }),
+  lost: Schema.optionalKey(Schema.Boolean),
 });
 const encodeFinishing = flow(
   Schema.encodeResult(Schema.fromJsonString(FinishingSchema)),
@@ -1072,6 +1074,26 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
     }
   }).pipe(Effect.provideContext(services));
 
+  const finishLost = (record: CheckRecord) =>
+    Effect.gen(function* () {
+      const finishing = yield* readFinishing(fs, dir, record.id).pipe(
+        Effect.orElseSucceed(() => null),
+      );
+      if (finishing === null) {
+        return false;
+      }
+      const outputs = outputsOf(dir, record.id);
+      const read = (path: string) => fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
+      yield* fs.writeFileString(outputs.stdout, yield* read(outputs.stdout));
+      yield* fs.writeFileString(
+        outputs.stderr,
+        `${yield* read(outputs.stderr)}\nthe check's process was lost while its host was away: it left no exit status\n`,
+      );
+      yield* writeFinishing(fs, dir, record.id, { ...finishing, lost: true });
+      yield* fs.writeFileString(outputs.exit, String(LOST_EXIT));
+      return true;
+    });
+
   const takeOver = (handed: HandedOver) =>
     Effect.gen(function* () {
       for (const record of yield* runningChecks.pipe(Effect.provideService(RunRecords, records))) {
@@ -1085,8 +1107,8 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
         const proved =
           (yield* stillRunning(record.leader)) &&
           (yield* groupOf(record.leader.pid)) === record.leader.group;
-        const exited = yield* fs.exists(outputsOf(dir, record.id).exit);
-        if (!proved && !exited) {
+        const outputs = outputsOf(dir, record.id);
+        if (!proved && !(yield* fs.exists(outputs.exit)) && !(yield* finishLost(record))) {
           continue;
         }
         const taken: CheckRecord = { ...record, host };

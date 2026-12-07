@@ -48,6 +48,7 @@ fn credential(c: &Credential) -> &'static str {
         Credential::Gitlab => "gitlab",
         Credential::Helle => "helle",
         Credential::Slack => "slack",
+        Credential::Linear => "linear",
     }
 }
 

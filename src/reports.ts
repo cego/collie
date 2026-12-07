@@ -1,5 +1,5 @@
 import * as Arr from "effect/Array";
-import { Effect, FileSystem, Layer, Option, Queue, Stream } from "effect";
+import { Effect, Fiber, FileSystem, Layer, Option, Queue, Scope, Stream } from "effect";
 import type { PluginEnv } from "./env";
 import { Registry, owesReport } from "./engine";
 import type { CrashPoint, RunView } from "./engine";
@@ -18,6 +18,8 @@ import { notifyRunLink, owedRunLinks, resendRunLink } from "./run-link-delivery"
 import type { Peer } from "./peers-model";
 import { Artefacts } from "./artefacts";
 import { factsOfView } from "./runs";
+import { nextLinked } from "./syncers/peers";
+import { closeAgainAfter } from "./syncers/reports";
 
 export const reportsLayer = (opts: {
   env: PluginEnv;
@@ -28,6 +30,7 @@ export const reportsLayer = (opts: {
   live: (installation: string) => Effect.Effect<boolean>;
   moved: Stream.Stream<void>;
   coreMoved: Stream.Stream<void>;
+  closeAgain?: (failures: number) => Effect.Effect<void>;
 }) =>
   Layer.effectDiscard(
     Effect.gen(function* () {
@@ -39,6 +42,16 @@ export const reportsLayer = (opts: {
       const ownMachine = { installation: opts.installation, name: machineName() };
       const write = store.reported;
       const failedClosures = new Set<string>();
+      const closeFailures = new Map<string, number>();
+      const closeTimers = new Map<string, Fiber.Fiber<unknown>>();
+      const dropTimer = (run: string) =>
+        Effect.suspend(() => {
+          const timer = closeTimers.get(run);
+          closeTimers.delete(run);
+          return timer === undefined ? Effect.void : Fiber.interrupt(timer);
+        });
+      const retried = yield* Queue.unbounded<void>();
+      const scope = yield* Scope.Scope;
 
       const close = (view: RunView) =>
         Effect.gen(function* () {
@@ -142,8 +155,21 @@ export const reportsLayer = (opts: {
           }
           if (view.closes === "reported" && !report.closed) {
             const closed = yield* close(view);
-            if (!closed.done) {
+            yield* dropTimer(view.runId);
+            if (closed.done) {
+              closeFailures.delete(view.runId);
+            } else {
               failedClosures.add(view.runId);
+              const failures = (closeFailures.get(view.runId) ?? 0) + 1;
+              closeFailures.set(view.runId, failures);
+              const timer = yield* Effect.forkIn(
+                (opts.closeAgain ?? closeAgainAfter)(failures).pipe(
+                  Effect.andThen(Effect.sync(() => failedClosures.delete(view.runId))),
+                  Effect.andThen(Queue.offer(retried, undefined)),
+                ),
+                scope,
+              );
+              closeTimers.set(view.runId, timer);
             }
             yield* write(view.runId, { ...report, closed: closed.done, closure: closed.note });
           }
@@ -176,7 +202,13 @@ export const reportsLayer = (opts: {
       yield* Effect.forkScoped(
         Stream.runForEach(
           Stream.merge(
-            Stream.as(Stream.concat(Stream.succeed(undefined), opts.moved), false),
+            Stream.as(
+              Stream.concat(
+                Stream.succeed(undefined),
+                Stream.merge(opts.moved, Stream.fromQueue(retried)),
+              ),
+              false,
+            ),
             Stream.as(opts.coreMoved, true),
           ),
           (coreMoved) =>
@@ -257,9 +289,7 @@ export const reportsLayer = (opts: {
       const due = new Map<string, Peer>();
       yield* Effect.forkScoped(
         Effect.gen(function* () {
-          const linked = yield* due.size === 0
-            ? Effect.asSome(Queue.take(opts.linked))
-            : Queue.take(opts.linked).pipe(Effect.timeoutOption("5 seconds"));
+          const linked = yield* nextLinked(opts.linked, due.size > 0);
           if (Option.isSome(linked)) {
             due.set(linked.value.installation, linked.value);
           }

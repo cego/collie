@@ -279,6 +279,59 @@ fn the_overview_reads_the_goal_and_done_when_from_the_tasks_current_spec_and_lis
 }
 
 #[test]
+fn a_tasks_linear_issue_and_each_update_put_on_it_show_on_its_overview() {
+    let harness = Harness::new();
+    let (mut task, _) = refunds();
+    let issue = "https://linear.app/cego/issue/PAY-1/refunds";
+    task["linear"] = json!({"identifier": "PAY-1", "url": issue});
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    press(&mut runtime, "card-t1-name");
+    assert!(
+        node(&runtime, "overview-linear/overview-linear-open").is_some(),
+        "the board's link shows before the Task's context is read"
+    );
+    let mut read = context(json!([]));
+    read["linear"] = json!({"identifier": "PAY-1", "url": issue, "unreadable": 1.0, "progress": [
+        {"event": "p-1", "kind": "decision", "state": "linked", "text": "Refunds are keyed by request id.",
+            "at": "2026-11-11T11:00:00Z", "url": "https://linear.app/cego/issue/PAY-1#comment-c1", "fix": null},
+        {"event": "p-2", "kind": "blocker", "state": "failed", "text": "The ledger API is down.",
+            "at": "2026-11-11T11:05:00Z", "url": null, "fix": "try again after 30 seconds"},
+    ]});
+    harness.fake.answer("taskContext", Ok(read));
+    settle(&harness, &mut runtime);
+    let said = said_in(&runtime, "overview-linear");
+    assert!(
+        said.contains("decision · posted · Refunds are keyed by request id."),
+        "{said}"
+    );
+    assert!(
+        said.contains("blocker · failed · The ledger API is down."),
+        "{said}"
+    );
+    assert!(said.contains("try again after 30 seconds"), "{said}");
+    assert!(
+        said.contains("1 more could not be read from the journal."),
+        "{said}"
+    );
+    assert!(node(&runtime, "overview-linear-p-2/comment").is_none());
+    press(&mut runtime, "overview-linear-open");
+    press(&mut runtime, "overview-linear-p-1/comment");
+    let opened: Vec<Value> = harness
+        .fake
+        .asked_of("openLink")
+        .into_iter()
+        .map(|asked| asked["url"].clone())
+        .collect();
+    assert_eq!(
+        opened,
+        [
+            json!(issue),
+            json!("https://linear.app/cego/issue/PAY-1#comment-c1")
+        ]
+    );
+}
+
+#[test]
 fn a_run_opened_from_activity_keeps_project_and_task_in_the_breadcrumb_and_back_returns_to_the_overview()
  {
     let harness = Harness::new();
@@ -1315,5 +1368,46 @@ fn a_cards_menu_opens_its_tasks_own_chat_beside_the_task_as_a_fresh_agent() {
         harness.fake.asked_of("reopen"),
         [json!({ "scope": refunds, "conversation": null })],
         "a fresh agent"
+    );
+}
+
+/// 05e: at 320 points of record content nothing on the Overview reaches past it, and each
+/// decision, agent and the composer still say whose they are and where they go.
+#[test]
+fn at_320_points_the_overview_keeps_every_control_inside_the_record_and_says_where_each_goes() {
+    let harness = Harness::new();
+    let (task, _) = refunds();
+    let mut runtime = runtime_of(&harness, vec![snapshot(vec![task])]);
+    overview_read(&harness, &mut runtime, refunds_runs());
+    runtime.state.nav.chat.set_open(false);
+    runtime.set_viewport((592.0, 4000.0), 1.0);
+    runtime.invalidate();
+    runtime.frame(2.0);
+    let elements = runtime.elements();
+    let record = elements
+        .iter()
+        .find(|e| e.key.as_deref() == Some("record"))
+        .unwrap()
+        .rect;
+    let (left, right) = (record[0] + 20.0, record[0] + record[2] - 20.0);
+    assert_eq!(right - left, 320.0);
+    let out: Vec<_> = elements
+        .iter()
+        .filter(|e| !e.exiting && e.path.contains("/record/"))
+        .filter(|e| e.rect[0] < left - 0.5 || e.rect[0] + e.rect[2] > right + 0.5)
+        .map(|e| (e.key.clone(), e.text.clone(), e.rect))
+        .collect();
+    assert!(out.is_empty(), "past the record's content: {out:#?}");
+    assert_eq!(
+        name(&runtime, "decision-r-review-approve/decision-source"),
+        "review · r-review on mk-pc · asked by r-review-reviewer-r2"
+    );
+    assert_eq!(
+        name(&runtime, "overview-agent-r-review-reviewer-r2"),
+        "reviewer · working"
+    );
+    assert_eq!(
+        name(&runtime, "overview-post-to"),
+        "Posts to Handle duplicate refunds"
     );
 }

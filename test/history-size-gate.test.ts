@@ -9,6 +9,7 @@ const at = (history: number, over: Partial<Sample> = {}) => {
     first_board_ms: 480,
     rows_read: 9200,
     derivations: 120,
+    cards_derived: 24,
     wakeups: 0,
     board_mismatches: 0,
     ...over,
@@ -24,6 +25,15 @@ test("a cost that grows with History fails the gate on the metric it grew", () =
   const failures = judged(at(1000), at(10_000, { rows_read: 9200 + 10_000 * 40 }));
   expect(failures).toHaveLength(1);
   expect(failures[0]).toStartWith("rows_read grows with History");
+});
+
+test("more derivations of the same cards, as a slower build coalesces fewer moves, is not growth", () =>
+  expect(judged(at(1000, { derivations: 119 }), at(10_000, { derivations: 154 }))).toEqual([]));
+
+test("a host that derives a card for History's Tasks fails the gate on cards derived", () => {
+  const failures = judged(at(1000), at(10_000, { cards_derived: 24 + 10_000 }));
+  expect(failures).toHaveLength(1);
+  expect(failures[0]).toStartWith("cards_derived grows with History");
 });
 
 test("a quiet host that wakes, or a board that differs, fails the gate at either size", () => {

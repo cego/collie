@@ -295,7 +295,8 @@ describe("Each setting explains itself", () => {
     });
     expect(settingShown("memory_hold", hold.fallback)).toBe("10");
     expect(hold.description).toContain("waits");
-    expect(hold.description).toContain("0 never holds, and turns the pressure rule off too");
+    expect(hold.description).toContain("Memory pressure alone never holds work");
+    expect(hold.description).toContain("0 never holds");
     expect(settingStored("memory_hold", "0")).toEqual({ stored: "0" });
     expect(parseSetting("memory_hold", "0")).toEqual({ value: 0 });
   });

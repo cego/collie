@@ -220,7 +220,7 @@ export const NOT_SIGNED_IN: typeof SlackUserState.Type = {
   trouble: null,
 };
 
-export const Credential = Schema.Literals(["gitlab", "helle", "slack"]);
+export const Credential = Schema.Literals(["gitlab", "helle", "slack", "linear"]);
 export type Credential = typeof Credential.Type;
 export const CREDENTIALS = Credential.literals;
 
@@ -235,6 +235,7 @@ export type MachineGiven = typeof MachineGiven.Type;
 export const Credentials = Schema.Struct({
   gitlab: Schema.NullOr(Schema.Struct({ expires: Schema.NullOr(Schema.String) })),
   helle: Schema.Boolean,
+  linear: Schema.Boolean,
   host: Schema.String,
   tokenPage: Schema.String,
 });
@@ -537,6 +538,16 @@ export const DesktopRpcs = RpcGroup.make(
   }),
   Rpc.make("checkHelle", {
     payload: { token: Schema.String },
+    success: Schema.String,
+    error: ActionFailed,
+  }),
+  Rpc.make("checkLinear", {
+    payload: { key: Schema.String },
+    success: Schema.String,
+    error: ActionFailed,
+  }),
+  Rpc.make("saveLinear", {
+    payload: { key: Schema.String },
     success: Schema.String,
     error: ActionFailed,
   }),

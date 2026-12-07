@@ -19,7 +19,7 @@ use rune::{Env, Runtime};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use support::clock::FrameAt;
-use support::pane::{Queued, Typed, pane_core, typed_after, until};
+use support::pane::{Queued, Released, Typed, pane_core_released, typed_after, until};
 use support::{said, tap};
 
 const RUN: &str = "run-1.implement";
@@ -539,7 +539,15 @@ fn keys_typed_after_go_to_pane_reach_the_pane_without_a_click_but_tab_still_move
 /// The board on a core whose pane keeps what it is sent, with the window's keys as `main` gives
 /// them, counting each pane asked for.
 fn live_board(harness: &Harness<App>) -> (Runtime<App>, Queued, Typed, Arc<Mutex<usize>>) {
-    let (client, typed) = pane_core();
+    let (runtime, queued, typed, asked, _) = live_board_released(harness);
+    (runtime, queued, typed, asked)
+}
+
+/// `live_board`, counting each pane given back.
+fn live_board_released(
+    harness: &Harness<App>,
+) -> (Runtime<App>, Queued, Typed, Arc<Mutex<usize>>, Released) {
+    let (client, typed, released) = pane_core_released();
     let queued: Queued = Arc::default();
     let into = queued.clone();
     let post: Post<App> = Arc::new(move |change| into.lock().unwrap().push(change));
@@ -555,7 +563,7 @@ fn live_board(harness: &Harness<App>) -> (Runtime<App>, Queued, Typed, Arc<Mutex
     }));
     let mut runtime = runtime(app, true);
     runtime.on_key = Some(collie_desktop_board::shell::on_key);
-    (runtime, queued, typed, asked)
+    (runtime, queued, typed, asked, released)
 }
 
 fn pane_live(app: &App) -> bool {
@@ -676,4 +684,151 @@ fn a_space_typed_after_go_to_pane_from_a_cards_menu_reaches_the_pane() {
     tap(&mut runtime, &item, &mut at);
     until(&mut runtime, &queued, pane_live);
     space_reaches_the_pane(&mut runtime, &typed, &asked, &mut at);
+}
+
+fn press_shifted(runtime: &mut Runtime<App>, key: rune::Key, at: &mut f64) {
+    runtime.key(rune::KeyEvent {
+        key,
+        mods: rune::Mods {
+            shift: true,
+            ..rune::Mods::default()
+        },
+    });
+    runtime.frame_at(*at);
+    *at += 100.0;
+}
+
+/// Presses `key` until `target` has focus, at most `most` times.
+fn focus_by(runtime: &mut Runtime<App>, key: rune::Key, shift: bool, target: &str, at: &mut f64) {
+    let mut stops = Vec::new();
+    for _ in 0..40 {
+        if focused(runtime).as_deref() == Some(target) {
+            return;
+        }
+        if shift {
+            press_shifted(runtime, key.clone(), at);
+        } else {
+            press_key(runtime, key.clone(), at);
+        }
+        stops.push(focused(runtime).unwrap_or_default());
+    }
+    panic!("{target} was never focused: {stops:?}");
+}
+
+fn has_state(node: &Value, state: &str) -> bool {
+    node["states"]
+        .as_array()
+        .is_some_and(|states| states.iter().any(|s| s == state))
+}
+
+/// 05e: at 320 points of record content a pane still says whose it is and where its input
+/// goes, the keyboard reaches both and leaves the pane, and Back returns to the agent's
+/// button on the Overview, giving the pane back once.
+#[test]
+fn at_320_points_the_pane_names_its_agent_and_place_and_back_returns_to_the_button_that_opened_it()
+{
+    let harness = Harness::new();
+    let (mut runtime, queued, typed, asked, released) = live_board_released(&harness);
+    let mut at = 10.0;
+    runtime.state.nav.chat.set_open(false);
+    runtime.frame_at(at);
+    tap(&mut runtime, "card-t1-name", &mut at);
+    tap(&mut runtime, "overview-agent-run-1-imp-build-r1", &mut at);
+    until(&mut runtime, &queued, pane_live);
+    let wide = element(&runtime, "terminal-where")
+        .expect("where the pane is")
+        .rect[2];
+    tap(&mut runtime, "back", &mut at);
+    assert_eq!(runtime.state.record_tab(), "overview", "Back left the Task");
+    assert_eq!(
+        focused(&runtime).as_deref(),
+        Some("overview-agent-run-1-imp-build-r1")
+    );
+
+    runtime.set_viewport((592.0, 860.0), 1.0);
+    runtime.frame_at(at);
+    at += 100.0;
+    let record = element(&runtime, "record").unwrap().rect;
+    assert_eq!(record[2] - 40.0, 320.0, "the record's content is 320 wide");
+    press_key(&mut runtime, rune::Key::Text(" ".into()), &mut at);
+    until(&mut runtime, &queued, pane_live);
+    assert_eq!(runtime.state.record_tab(), "terminal");
+    let tree = runtime.accessibility_json();
+    let agent = nodes(&tree)
+        .into_iter()
+        .find(|n| n["key"] == "agent-run-1-imp-build-r1")
+        .cloned()
+        .expect("the agent shown is in the tree");
+    assert_eq!(agent["name"], "implementer, working");
+    assert!(has_state(&agent, "selected"), "{agent:#}");
+    let place = element(&runtime, "terminal-where").expect("where input goes");
+    assert_eq!(place.text.as_deref(), Some("vm-mk › Front door"));
+    assert!(
+        place.rect[2] >= wide - 0.5 && place.rect[0] + place.rect[2] <= record[0] + record[2],
+        "where input goes is cut to {:?} of {wide}",
+        place.rect
+    );
+
+    focus_by(
+        &mut runtime,
+        rune::Key::Tab,
+        false,
+        "agent-run-1-imp-build-r1",
+        &mut at,
+    );
+    focus_by(
+        &mut runtime,
+        rune::Key::Tab,
+        false,
+        "terminal-grid",
+        &mut at,
+    );
+    press_key(&mut runtime, rune::Key::Text("a".into()), &mut at);
+    assert_eq!(typed_after(&typed, 1), ["a"]);
+    press_key(&mut runtime, rune::Key::Function(6), &mut at);
+    assert_ne!(
+        focused(&runtime).as_deref(),
+        Some("terminal-grid"),
+        "F6 leaves the pane"
+    );
+    focus_by(&mut runtime, rune::Key::Tab, true, "back", &mut at);
+    press_key(&mut runtime, rune::Key::Text(" ".into()), &mut at);
+    assert_eq!(runtime.state.record_tab(), "overview");
+    assert_eq!(
+        focused(&runtime).as_deref(),
+        Some("overview-agent-run-1-imp-build-r1"),
+        "focus returns to the button that opened the pane"
+    );
+    assert!(runtime.state.terminal.is_none(), "the pane is still held");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(*asked.lock().unwrap(), 2, "a pane was asked for again");
+    assert_eq!(*released.lock().unwrap(), 2, "each pane is given back once");
+    assert_eq!(typed_after(&typed, 0), ["a"]);
+}
+
+/// 05e: Back from the pane a card's own Go to pane opened returns to the board with focus on the
+/// control that opened it, the card's button and its menu alike.
+#[test]
+fn back_from_a_pane_a_cards_go_to_pane_opened_focuses_the_control_that_opened_it() {
+    let harness = Harness::new();
+    let (mut runtime, queued, _, _) = live_board(&harness);
+    let mut at = 10.0;
+    tap(&mut runtime, "card-t1-primary", &mut at);
+    until(&mut runtime, &queued, pane_live);
+    tap(&mut runtime, "back", &mut at);
+    assert!(runtime.state.record.open.is_none(), "Back left the record");
+    assert_eq!(focused(&runtime).as_deref(), Some("card-t1-primary"));
+
+    tap(&mut runtime, "card-t1-menu", &mut at);
+    let tree = runtime.accessibility_json();
+    let item = nodes(&tree)
+        .into_iter()
+        .find(|n| n["role"] == "menu-item" && n["name"] == "Go to pane")
+        .and_then(|n| n["key"].as_str().map(String::from))
+        .unwrap_or_else(|| panic!("no Go to pane in the menu: {tree:#}"));
+    tap(&mut runtime, &item, &mut at);
+    until(&mut runtime, &queued, pane_live);
+    tap(&mut runtime, "back", &mut at);
+    assert!(runtime.state.record.open.is_none(), "Back left the record");
+    assert_eq!(focused(&runtime).as_deref(), Some("card-t1-menu"));
 }

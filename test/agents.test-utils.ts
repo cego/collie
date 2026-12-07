@@ -11246,6 +11246,28 @@ export const register = (share: number) => {
       }),
     ));
 
+  test("a launch starts without waiting with 7 GiB free, less than a Check pass keeps", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* rig.disk(7);
+        yield* rig.queueOutputs([null]);
+        const result = yield* session(
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(started("r1"));
+            yield* until(prompted("Your task for this step"));
+            expect(yield* runLogOf("r1").pipe(Effect.orElseSucceed(() => ""))).not.toContain(
+              "short of disk",
+            );
+            yield* fs.writeFileString(outputPath("r1"), `{"verdict":"clean","note":"after"}`);
+            return yield* Fiber.join(fiber);
+          }),
+          { collectMs: 400 },
+        );
+        expect(result._tag === "Success" && result.success.note).toBe("after");
+      }),
+    ));
+
   test("a stop ends a launch's wait for memory, and nothing is launched for the Run after it", () =>
     runEffect(
       Effect.gen(function* () {
@@ -11284,6 +11306,7 @@ export const register = (share: number) => {
                 stateDir: dir,
                 runId: "r1",
                 what: 'collie verify "unit"',
+                reserve: "disk-intensive",
                 asker: agentFor("r1"),
                 untilStopped: Effect.never,
               }).pipe(overHost(() => dir)),

@@ -14,6 +14,7 @@ import type { SpecTicket } from "./task-spec";
 import { activityOf, contextOf } from "./task-context";
 import type { TaskPost, TaskSpec } from "./task-context";
 import { Tasks, decodeTaskOption, readTask } from "./task";
+import { LinearIndex } from "./linear-index";
 import type {
   FinishedTasksRead,
   PostView,
@@ -95,7 +96,12 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
   const from = input.compare === undefined ? null : (context.at(input.compare.from) ?? null);
   const to = input.compare === undefined ? null : (context.at(input.compare.to) ?? null);
   const compared = from === null || to === null ? null : compareSpecs(from, to);
-  return {
+  const linked = task.linear;
+  const journal =
+    linked === undefined
+      ? null
+      : yield* LinearIndex.use((index) => index.journal(linked.issue, task.id));
+  const read: TaskContextRead = {
     task: task.id,
     label: task.label,
     instruction: task.instruction ?? null,
@@ -129,7 +135,26 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
     activity: { posts: Arr.map(activity.posts, postView), older: activity.older },
     decisions: activity.decisions,
     unresolved: activity.unresolved,
-  } satisfies TaskContextRead;
+  };
+  return linked === undefined || journal === null
+    ? read
+    : {
+        ...read,
+        linear: {
+          identifier: linked.identifier,
+          url: linked.url,
+          progress: Arr.map(journal.progress, (one) => ({
+            event: one.event,
+            kind: one.kind,
+            state: one.state,
+            text: one.text,
+            at: one.at,
+            url: one.linked?.url ?? null,
+            fix: one.state === "linked" ? null : (one.failure?.fix ?? null),
+          })),
+          unreadable: journal.unreadable,
+        },
+      };
 });
 
 const NOT_EVIDENCE = new Set(["input", "handoff"]);

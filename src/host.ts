@@ -77,7 +77,7 @@ import { controlOf, controlSet, HOLD, untilControlSet } from "./controls";
 import { FINISHED_STEPS, recordChanges, recordFlow, recordFrames } from "./record";
 import type { RecordSources } from "./record";
 import { markFirst } from "./record-marks";
-import { doorThread, engineEnd, listDoor } from "./door";
+import { doorThread, engineEnd, listDoor, modelListing } from "./door";
 import type { EngineEnd, Listed, Opened, Unlisted } from "./door";
 import { costsPath, countCosts, syncer } from "./costs";
 import { SLOW_RPC_MS, firstValueTimed } from "./first-value";
@@ -189,6 +189,7 @@ import {
   desktopSweeper,
   renovateClonesSweeper,
   measurementTreesSweeper,
+  runCheckoutsSweeper,
   buildCachesSweeper,
   retentionSweeper,
   runnersSweeper,
@@ -1781,6 +1782,7 @@ const hostBoard = (dir: string) =>
             name: one.name,
             starred: isStarred(one),
             archived: isArchived(one),
+            linear: one.linear,
           })),
           views,
         });
@@ -1938,46 +1940,27 @@ const hostBoard = (dir: string) =>
         noteIdle(idle, alive, yield* Clock.currentTimeMillis);
         // WARNING: the Live rows are refreshed first, so a Run joining or leaving names itself in this build's move.
         yield* store.liveOf([]);
-        // WARNING: taken before any fact it covers is read, so a write landing during the read moves the next build too.
-        const moved = model?.takeMoved();
-        return yield* Effect.gen(function* () {
-          const facts =
-            model === undefined || moved === undefined || moved.all ? yield* live : undefined;
-          let routed: ReadonlyArray<readonly [string, RunFacts | null]> | null = null;
-          // WARNING: Observed before the build, so each card's key holds the revisions as read; what it finds moved is this build's.
-          if (model !== undefined && moved !== undefined) {
-            if (facts === undefined) {
-              const named = Arr.flatMap([...moved.names], (name) =>
-                Str.startsWith("run:")(name) ? [Str.slice("run:".length)(name)] : [],
-              );
-              const read = Arr.map(yield* registry.liveOf(named, model.reading, kept!), factsOf);
-              yield* model.observeNamed(named, read, moved.names);
-              const found = new Map(Arr.map(read, (run) => [run.id, run] as const));
-              routed = Arr.map(named, (id) => [id, found.get(id) ?? null] as const);
-            } else {
-              yield* model.observe(facts, moved.names);
-            }
-          }
-          const views = yield* boardOf(facts, alive, moved);
-          const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
-          const runs = () => facts ?? model?.liveRuns() ?? [];
-          if (routed === null) {
-            unlisted.full = runs();
-            unlisted.runs.clear();
-          } else {
-            for (const [id, run] of routed) {
-              unlisted.runs.set(id, run);
-            }
-            unlisted.order = model!.liveOrder();
-          }
-          return { runs, views, alive, projects };
-        }).pipe(
-          Effect.onExit((exit) =>
-            exit._tag === "Success" || moved === undefined
-              ? Effect.void
-              : Effect.sync(() => model?.putBack(moved)),
-          ),
+        const board = (facts: ReadonlyArray<RunFacts> | undefined, moved: Moved | undefined) =>
+          Effect.gen(function* () {
+            const views = yield* boardOf(facts, alive, moved);
+            const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
+            return { views, projects };
+          });
+        if (model === undefined) {
+          const facts = yield* live;
+          return { runs: () => facts, alive, ...(yield* board(facts, undefined)) };
+        }
+        const { facts, built } = yield* modelListing(
+          model,
+          unlisted,
+          {
+            live,
+            named: (ids) =>
+              Effect.map(registry.liveOf(ids, model.reading, kept!), Arr.map(factsOf)),
+          },
+          board,
         );
+        return { runs: () => facts ?? model.liveRuns(), alive, ...built };
       });
     let filled = false;
     const listing = Effect.gen(function* () {
@@ -2048,11 +2031,13 @@ const hostBoard = (dir: string) =>
           stateSweeper(env.stateDir, new Set(Arr.map(all, (run) => run.id))),
           uploadsSweeper(env.stateDir),
           compactionSweeper(env.stateDir, sessions),
+          runnersSweeper(`${env.stateDir}/runners`, BUILD),
           runnersSweeper(`${collieCache()}/runners`, BUILD),
           checksSweeper(checks),
           agentLeftoversSweeper({ stateDir: env.stateDir, runs: all, sessions: herds }),
           renovateClonesSweeper(env.stateDir, all),
           measurementTreesSweeper(env.stateDir, all),
+          runCheckoutsSweeper({ runs: all, sessions: herds }),
           buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => []))),
           desktopSweeper(
             desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"])),
@@ -4259,6 +4244,7 @@ export const frontDoorHandlers = (
                       runId,
                       what: `collie verify "${name}"`,
                       checkout: where,
+                      reserve: "disk-intensive",
                       asker:
                         whoOf(client).origin === "agent" && from?.run === runId
                           ? (from.agent ?? null)
