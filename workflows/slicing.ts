@@ -283,7 +283,12 @@ const SliceSchema = Schema.Struct({
 const Checked = Schema.Struct({
   head: text,
   failures: Schema.Array(
-    Schema.Struct({ key: text, files: Schema.NullOr(Schema.Array(text)), said: text }),
+    Schema.Struct({
+      key: text,
+      files: Schema.NullOr(Schema.Array(text)),
+      said: text,
+      forge: Schema.optionalKey(Schema.Boolean),
+    }),
   ),
   changed: Schema.Array(text),
 });
@@ -291,6 +296,7 @@ const Delivered = Schema.Struct({
   ...Checked.fields,
   mr: text,
   description: Schema.optionalKey(Schema.NullOr(text)),
+  redescribed: Schema.optionalKey(Schema.Boolean),
 });
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
@@ -385,6 +391,38 @@ const carriedTo = (
   });
 const describing = (one: Finding) => one.forge === true;
 const THE_DESCRIPTION = "the merge request description";
+interface DeliveryRound {
+  readonly head: string;
+  readonly failures: ReadonlyArray<Failed>;
+  readonly changed: ReadonlyArray<string>;
+  readonly redescribed: boolean;
+}
+// WARNING: Git paths and the description are judged apart, so neither counts as progress on the other's failures.
+const deliveryStop = (rounds: ReadonlyArray<DeliveryRound>) => {
+  const judged = (
+    keep: (one: Failed) => boolean,
+    changed: (round: DeliveryRound) => ReadonlyArray<string>,
+  ) =>
+    noProgress(
+      Arr.map(rounds, (round) => ({
+        head: round.head,
+        failures: Arr.map(Arr.filter(round.failures, keep), ({ key, files }) => ({ key, files })),
+        changedSinceLast: changed(round),
+      })),
+    );
+  const told = (round: DeliveryRound) => (round.redescribed ? [THE_DESCRIPTION] : []);
+  return (
+    judged(
+      (one) => one.forge !== true,
+      (round) => round.changed,
+    ) ??
+    judged((one) => one.forge === true, told) ??
+    judged(
+      () => true,
+      (round) => [...round.changed, ...told(round)],
+    )
+  );
+};
 
 const suspended = (runId: string, why: string, cause: "forge-unavailable" | "ci-job-absent") =>
   Effect.gen(function* () {
@@ -508,6 +546,7 @@ const deliveryOf = (ask: {
       (one) => ({
         key: `finding:${one.title}`,
         files: describing(one) ? [THE_DESCRIPTION] : one.file === undefined ? null : [one.file],
+        forge: describing(one),
         said: `${one.title}${one.detail === undefined ? "" : `: ${one.detail}`}`,
       }),
     );
@@ -548,10 +587,8 @@ const deliveryOf = (ask: {
       mr,
       failures,
       description,
-      changed: [
-        ...(changed === null || changed === "" ? [] : Str.split(changed, "\n")),
-        ...(redescribed ? [THE_DESCRIPTION] : []),
-      ],
+      redescribed,
+      changed: changed === null || changed === "" ? [] : Str.split(changed, "\n"),
     };
   });
 
@@ -1006,7 +1043,7 @@ const deliverSlices = <R, RS, ES>(ask: {
             target_repo: ready.repository ? `--repo ${ready.repository}` : "",
           },
         });
-        let rounds: Array<Round> = [];
+        let delivered: Array<DeliveryRound> = [];
         let since = "";
         let described: string | null = null;
         for (let n = 1; ; n++) {
@@ -1015,19 +1052,20 @@ const deliverSlices = <R, RS, ES>(ask: {
             success: Delivered,
             execute: deliveryOf({ runId, cwd, branch, opened, before, since, described }),
           });
-          described = now.description ?? described;
+          described = now.description ?? null;
           if (now.failures.length === 0) {
             return now.mr;
           }
-          rounds.push({
+          delivered.push({
             head: now.head,
-            failures: Arr.map(now.failures, ({ key, files }) => ({ key, files })),
-            changedSinceLast: now.changed,
+            failures: now.failures,
+            changed: now.changed,
+            redescribed: now.redescribed ?? false,
           });
-          const stop = noProgress(rounds);
+          const stop = deliveryStop(delivered);
           if (stop !== null) {
             yield* ask.parks(`mr.round-${n}`, `delivery: ${stop}`, "no-progress");
-            rounds = [];
+            delivered = [];
           }
           since = now.head;
           before = yield* remoteNow(`mr.round-${n + 1}.remote-head`);
