@@ -1260,10 +1260,16 @@ test("doctor names the work slice and its weight where systemd-run places work, 
     Effect.gen(function* () {
       yield* healthy();
       yield* bin.add("systemd-run", "exit 0");
+      yield* bin.add("systemctl", "exit 0");
       const placed = yield* sliced("linux");
       expect(placed.ok).toBe(true);
       expect(placed.detail).toContain("collie-work.slice");
       expect(placed.detail).toContain("CPUWeight=20");
+
+      yield* bin.add("systemctl", 'echo "Access denied" >&2; exit 1');
+      const unweighed = yield* sliced("linux");
+      expect(unweighed.detail).toContain("normal weight");
+      expect(unweighed.detail).toContain("Access denied");
 
       yield* bin.add("systemd-run", 'echo "Failed to connect to bus: No medium found" >&2; exit 1');
       const failed = yield* sliced("linux");

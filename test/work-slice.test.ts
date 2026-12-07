@@ -1,11 +1,24 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
-import { ConfigProvider, Effect, FileSystem, Layer, Redacted, Schema, Sink, Stream } from "effect";
+import * as Str from "effect/String";
+import {
+  Config,
+  ConfigProvider,
+  Effect,
+  FileSystem,
+  Layer,
+  Redacted,
+  Schedule,
+  Schema,
+  Sink,
+  Stream,
+} from "effect";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import { expect, test } from "bun:test";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
+import { openHost, workspace } from "./support/host";
 import { FakeBin } from "./support/bin";
 import { recordsAt } from "./support/records";
 import { Herdr } from "../src/herdr";
@@ -14,18 +27,8 @@ import { Agents, configuredAgents } from "../src/agents";
 import { foundationLayer } from "../src/engine";
 import { hostCheckProcesses } from "../src/check-processes";
 import { THREAD_VARIABLES, threadEnv } from "../src/cores";
-import { spawnHost } from "../src/host";
 import { WorkSlice, makeWorkSlice } from "../src/work-slice";
 
-const IN_HOST_SLICE = [
-  "systemd-run",
-  "--user",
-  "--scope",
-  "--quiet",
-  "--expand-environment=no",
-  "--slice=collie.slice",
-  "--",
-];
 const IN_WORK_SLICE = [
   "systemd-run",
   "--user",
@@ -34,6 +37,28 @@ const IN_WORK_SLICE = [
   "--expand-environment=no",
   "--slice=collie-work.slice",
   "--",
+];
+const IN_OLD_WORK_SLICE = Arr.filter(IN_WORK_SLICE, (word) => word !== "--expand-environment=no");
+const ENTERED = [
+  "busctl",
+  "--user",
+  "call",
+  "org.freedesktop.systemd1",
+  "/org/freedesktop/systemd1",
+  "org.freedesktop.systemd1.Manager",
+  "StartTransientUnit",
+  "ssa(sv)a(sa(sv))",
+  "collie-host-4242.scope",
+  "fail",
+  "2",
+  "PIDs",
+  "au",
+  "1",
+  "4242",
+  "Slice",
+  "s",
+  "collie.slice",
+  "0",
 ];
 const WEIGHED = [
   "systemctl",
@@ -79,8 +104,10 @@ const expandedBySystemd =
       return all === "$" ? "$" : value === undefined ? "" : said(value);
     });
 
+type Systemd = "258" | "252" | "absent";
+
 // WARNING: systemd here is recorded, not real: a wrapped command runs without its scope.
-const recording = (probe: "succeeds" | "fails") =>
+const recording = (systemd: Systemd, weight: "set" | "denied") =>
   Effect.gen(function* () {
     const real = yield* ChildProcessSpawner.ChildProcessSpawner;
     const recorded: Array<Recorded> = [];
@@ -96,22 +123,35 @@ const recording = (probe: "succeeds" | "fails") =>
         ),
       });
       if (command.command === "systemctl") {
+        return Effect.succeed(
+          weight === "set"
+            ? ended(0, "")
+            : ended(1, "Failed to set unit properties on collie-work.slice: Access denied"),
+        );
+      }
+      if (command.command === "busctl") {
         return Effect.succeed(ended(0, ""));
       }
       if (command.command !== "systemd-run") {
         return real.spawn(command);
       }
-      const inner = argv.slice(argv.indexOf("--") + 1);
-      if (!Arr.contains(argv, "--")) {
+      const literal = Arr.contains(argv, "--expand-environment=no");
+      if (systemd === "absent") {
+        return Effect.succeed(ended(1, "Failed to connect to bus: No medium found"));
+      }
+      if (systemd === "252" && literal) {
         return Effect.succeed(
-          probe === "succeeds"
-            ? ended(0, "")
-            : ended(1, "Failed to connect to bus: No medium found"),
+          ended(1, "systemd-run: unrecognized option '--expand-environment=no'"),
         );
       }
-      const expanded = Arr.contains(argv, "--expand-environment=no")
-        ? inner
-        : Arr.map(inner, expandedBySystemd(command.options.env ?? {}));
+      if (!Arr.contains(argv, "--")) {
+        return Effect.succeed(ended(0, ""));
+      }
+      const inner = argv.slice(argv.indexOf("--") + 1);
+      const expanded =
+        literal || systemd === "252"
+          ? inner
+          : Arr.map(inner, expandedBySystemd(command.options.env ?? {}));
       return real.spawn(ChildProcess.make(expanded[0] ?? "", expanded.slice(1), command.options));
     });
     return { spawner, recorded };
@@ -120,7 +160,13 @@ const recording = (probe: "succeeds" | "fails") =>
 const StringArray = Schema.Array(Schema.String);
 const StringRecord = Schema.Record(Schema.String, Schema.String);
 
-const launchedEverything = (platform: NodeJS.Platform, probe: "succeeds" | "fails") =>
+const SUPERVISOR = [process.execPath, new URL("../src/main.ts", import.meta.url).pathname];
+
+const launchedEverything = (
+  platform: NodeJS.Platform,
+  systemd: Systemd,
+  weight: "set" | "denied" = "set",
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const rig = yield* Rig.scoped();
@@ -141,7 +187,7 @@ const launchedEverything = (platform: NodeJS.Platform, probe: "succeeds" | "fail
     yield* bin.add("claude", "exit 0");
     yield* rig.queueOutputs([null]);
 
-    const { spawner, recorded } = yield* recording(probe);
+    const { spawner, recorded } = yield* recording(systemd, weight);
     const slice = yield* makeWorkSlice(platform).pipe(
       Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawner),
       Effect.provide(
@@ -157,9 +203,7 @@ const launchedEverything = (platform: NodeJS.Platform, probe: "succeeds" | "fail
       ConfigProvider.fromUnknown({ ...env.raw, COLLIE_HOST: "true" }),
     );
 
-    yield* placed(Effect.scoped(spawnHost(`${rig.root}/state`, {}))).pipe(
-      Effect.provide(configured),
-    );
+    yield* slice.enter(4242);
 
     const launched = yield* placed(
       Effect.gen(function* () {
@@ -192,26 +236,43 @@ const launchedEverything = (platform: NodeJS.Platform, probe: "succeeds" | "fail
       ),
     );
 
-    const wrote = `${rig.root}/threads`;
-    const checkExit = yield* placed(
+    const checked = (supervisor?: ReadonlyArray<string>) =>
       Effect.gen(function* () {
-        const checks = yield* hostCheckProcesses({
-          dir,
-          installation: `work-slice-test-${process.pid}`,
-          sweep: false,
-          threads: Effect.succeed(threadEnv(3)),
-        });
-        const running = yield* checks.run(
-          { run: "r0", name: "unit", by: "collie" },
-          {
-            executable: "/bin/sh",
-            argv: ["-c", 'printf %s "$GOMAXPROCS" >"$0"', wrote],
-            cwd: rig.root,
-          },
+        const wrote = `${rig.root}/threads-${supervisor === undefined ? "plain" : "supervised"}`;
+        const exit = yield* placed(
+          Effect.gen(function* () {
+            const checks = yield* hostCheckProcesses({
+              dir,
+              installation: `work-slice-test-${process.pid}`,
+              sweep: false,
+              threads: Effect.succeed(threadEnv(3)),
+              ...(supervisor !== undefined && { supervisor }),
+            });
+            const running = yield* checks.run(
+              { run: "r0", name: "unit", by: "collie" },
+              {
+                executable: "/bin/sh",
+                argv: ["-c", 'printf %s "$GOMAXPROCS" >"$0"', wrote],
+                cwd: rig.root,
+              },
+            );
+            return yield* running.exit;
+          }).pipe(Effect.scoped, Effect.provide(recordsAt(dir))),
         );
-        return yield* running.exit;
-      }).pipe(Effect.scoped, Effect.provide(recordsAt(dir))),
-    );
+        return {
+          argv: Option.getOrElse(
+            Option.map(
+              Arr.findFirst(recorded, (one) => Arr.contains(one.argv, wrote)),
+              (one) => one.argv,
+            ),
+            () => [],
+          ),
+          exit,
+          wrote: yield* fs.readFileString(wrote).pipe(Effect.orElseSucceed(() => "")),
+        };
+      });
+    const plain = yield* checked();
+    const supervised = yield* checked(SUPERVISOR);
 
     yield* placed(
       startChat(
@@ -233,81 +294,128 @@ const launchedEverything = (platform: NodeJS.Platform, probe: "succeeds" | "fail
     return {
       recorded,
       launched: launched._tag,
-      host: Arr.findFirst(recorded, (one) => Arr.contains(one.argv, "--dir")).pipe(
-        Option.map((one) => one.argv),
-        Option.getOrElse(() => []),
-      ),
-      check: Option.getOrUndefined(Arr.findFirst(recorded, (one) => Arr.contains(one.argv, wrote))),
-      checkExit,
-      checkWrote: yield* fs.readFileString(wrote).pipe(Effect.orElseSucceed(() => "")),
+      placement: yield* slice.placement,
+      plain,
+      supervised,
       agentArgv: yield* Schema.decodeUnknownEffect(StringArray)(agent?.params?.argv ?? []),
       agentEnv: yield* Schema.decodeUnknownEffect(StringRecord)(agent?.params?.env ?? {}),
       chatArgv: yield* Schema.decodeUnknownEffect(StringArray)(named(true)?.params?.argv ?? []),
     };
   }).pipe(Effect.scoped);
 
-test.skipIf(process.platform !== "linux")(
-  "where systemd-run works, the host runs in collie.slice and each agent and Check in its own scope in collie-work.slice, weighed 20 once, while a chat is not placed",
-  () =>
+const systemdCalls = (recorded: ReadonlyArray<Recorded>, command: string) =>
+  Arr.map(
+    Arr.filter(recorded, (one) => one.argv[0] === command),
+    (one) => one.argv,
+  );
+
+for (const [systemd, prefix] of [
+  ["258", IN_WORK_SLICE],
+  ["252", IN_OLD_WORK_SLICE],
+] as const) {
+  test(`with systemd ${systemd}'s scopes, each agent and Check, supervised or not, runs in its own scope in collie-work.slice weighed 20 once with its thread budget, the host enters collie.slice, and a chat is not placed`, () =>
     runEffect(
       Effect.gen(function* () {
-        const seen = yield* launchedEverything("linux", "succeeds");
-        expect(seen.host.slice(0, IN_HOST_SLICE.length)).toEqual(IN_HOST_SLICE);
-        expect(seen.host[IN_HOST_SLICE.length]).toBe("/bin/sh");
+        const seen = yield* launchedEverything("linux", systemd);
+        expect(seen.placement).toEqual({ placed: true });
+        expect(systemdCalls(seen.recorded, "busctl")).toEqual([ENTERED]);
 
         expect(seen.launched).toBe("Success");
-        expect(seen.agentArgv.slice(0, IN_WORK_SLICE.length)).toEqual(IN_WORK_SLICE);
-        expect(seen.agentArgv[IN_WORK_SLICE.length]).toBe("codex");
+        expect(seen.agentArgv.slice(0, prefix.length)).toEqual(prefix);
+        expect(seen.agentArgv[prefix.length]).toBe("codex");
         for (const name of THREAD_VARIABLES) {
           expect(seen.agentEnv[name]).toMatch(/^[0-9]+$/);
         }
 
-        expect(seen.check?.argv).toEqual([
-          ...IN_WORK_SLICE,
+        expect(seen.plain.argv).toEqual([
+          ...prefix,
           "/bin/sh",
           "-c",
           'printf %s "$GOMAXPROCS" >"$0"',
           expect.any(String),
         ]);
-        for (const name of THREAD_VARIABLES) {
-          expect(seen.check?.env[name]).toBe("3");
+        expect(seen.supervised.argv.slice(0, prefix.length + SUPERVISOR.length)).toEqual([
+          ...prefix,
+          ...SUPERVISOR,
+        ]);
+        for (const check of [seen.plain, seen.supervised]) {
+          expect([check.exit, check.wrote]).toEqual([0, "3"]);
         }
-        expect([seen.checkExit, seen.checkWrote]).toEqual([0, "3"]);
 
-        expect(
-          Arr.map(
-            Arr.filter(seen.recorded, (one) => one.argv[0] === "systemctl"),
-            (one) => one.argv,
-          ),
-        ).toEqual([WEIGHED]);
+        expect(systemdCalls(seen.recorded, "systemctl")).toEqual([WEIGHED]);
         expect(seen.chatArgv[0]).toBe("claude");
-      }),
-    ),
-);
-
-for (const [platform, probe] of [
-  ["linux", "fails"],
-  ["darwin", "succeeds"],
-] as const) {
-  test(`on ${platform} where the probe ${probe}, no command is placed in a scope and no weight is set, and agents and Checks still run`, () =>
-    runEffect(
-      Effect.gen(function* () {
-        const seen = yield* launchedEverything(platform, probe);
-        expect(
-          Arr.filter(
-            Arr.map(seen.recorded, (one) => one.argv),
-            (argv) => argv[0] === "systemd-run" || argv[0] === "systemctl",
-          ),
-        ).toEqual(
-          platform === "linux"
-            ? [["systemd-run", "--user", "--scope", "--expand-environment=no", "true"]]
-            : [],
-        );
-        expect(seen.host[0]).toBe("/bin/sh");
-        expect(seen.launched).toBe("Success");
-        expect(seen.agentArgv[0]).toBe("codex");
-        expect(seen.check?.argv[0]).toBe("/bin/sh");
-        expect([seen.checkExit, seen.checkWrote]).toEqual([0, "3"]);
       }),
     ));
 }
+
+test("where the work slice's weight cannot be set, its work runs unplaced at normal weight and the placement says why", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const seen = yield* launchedEverything("linux", "258", "denied");
+      expect(seen.placement).toEqual({
+        placed: false,
+        why: expect.stringContaining("Access denied"),
+      });
+      expect(seen.agentArgv[0]).toBe("codex");
+      expect(seen.plain.argv[0]).toBe("/bin/sh");
+      expect(seen.supervised.argv[0]).toBe(process.execPath);
+      for (const check of [seen.plain, seen.supervised]) {
+        expect([check.exit, check.wrote]).toEqual([0, "3"]);
+      }
+    }),
+  ));
+
+for (const [platform, systemd] of [
+  ["linux", "absent"],
+  ["darwin", "258"],
+] as const) {
+  test(`on ${platform} with systemd ${systemd}, nothing is placed in a scope and no weight is set, and agents and Checks still run`, () =>
+    runEffect(
+      Effect.gen(function* () {
+        const seen = yield* launchedEverything(platform, systemd);
+        expect(seen.placement.placed).toBe(false);
+        expect(
+          Arr.filter(
+            Arr.map(seen.recorded, (one) => one.argv),
+            (argv) => Arr.contains(["systemctl", "busctl"], argv[0] ?? ""),
+          ),
+        ).toEqual([]);
+        expect(seen.launched).toBe("Success");
+        expect(seen.agentArgv[0]).toBe("codex");
+        expect(seen.plain.argv[0]).toBe("/bin/sh");
+        expect(seen.supervised.argv[0]).toBe(process.execPath);
+        for (const check of [seen.plain, seen.supervised]) {
+          expect([check.exit, check.wrote]).toEqual([0, "3"]);
+        }
+      }),
+    ));
+}
+
+const runtimeDir = await runEffect(
+  Config.String("XDG_RUNTIME_DIR").pipe(Config.withDefault(""), Effect.orDie),
+);
+const userManager =
+  process.platform === "linux" &&
+  (await runEffect(
+    Effect.flatMap(FileSystem.FileSystem, (fs) => fs.exists(`${runtimeDir}/systemd/private`)),
+  ));
+
+test.skipIf(!userManager)(
+  "a host started with the documented `collie host --dir` runs in its own scope in collie.slice",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { state } = yield* workspace("collie-work-slice-host-");
+        const host = yield* openHost(state, { env: { XDG_RUNTIME_DIR: runtimeDir } });
+        const fs = yield* FileSystem.FileSystem;
+        const cgroup = yield* fs
+          .readFileString(`/proc/${host.child.pid}/cgroup`)
+          .pipe(
+            Effect.filterOrFail(Str.includes("collie.slice/")),
+            Effect.retry({ times: 100, schedule: Schedule.spaced("20 millis") }),
+          );
+        expect(cgroup).toContain(`/collie.slice/collie-host-${host.child.pid}.scope`);
+        yield* host.stop;
+      }),
+    ),
+);

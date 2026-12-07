@@ -14,13 +14,13 @@ export type Placement =
 
 export interface WorkSliceApi {
   readonly placement: Effect.Effect<Placement>;
-  readonly host: (argv: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>;
+  readonly enter: (pid: number) => Effect.Effect<void>;
   readonly work: (argv: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>;
 }
 
 const unplaced: (why: string) => WorkSliceApi = (why) => ({
   placement: Effect.succeed({ placed: false, why }),
-  host: Effect.succeed,
+  enter: () => Effect.void,
   work: Effect.succeed,
 });
 
@@ -28,8 +28,13 @@ export const WorkSlice = Context.Reference<WorkSliceApi>("collie/WorkSlice", {
   defaultValue: () => unplaced("this process did not look for a systemd user manager"),
 });
 
-// WARNING: newer systemd-run expands $VAR and $$ in a scope's command by default.
-const PROBE = ["--user", "--scope", "--expand-environment=no", "true"];
+const PROBE = ["--user", "--scope", "true"];
+// WARNING: systemd-run 254+ expands $VAR and $$ in a scope's command unless told not to; older ones lack the flag and never expand.
+const LITERAL = "--expand-environment=no";
+
+type Unplaced = Extract<Placement, { placed: false }>;
+type Scopes = { readonly placed: true; readonly flags: ReadonlyArray<string> } | Unplaced;
+const unplacedScopes = (found: Scopes): found is Unplaced => !found.placed;
 
 export const makeWorkSlice = Effect.fn("WorkSlice.make")(function* (
   platform: NodeJS.Platform = process.platform,
@@ -39,63 +44,95 @@ export const makeWorkSlice = Effect.fn("WorkSlice.make")(function* (
     Config.withDefault("systemd-run"),
     Effect.orDie,
   );
-  const run = (cmd: string, args: Array<string>) =>
-    shell(cmd, args, "/").pipe(Effect.provideContext(services));
-  const probed: Effect.Effect<Placement> =
+  const run = (cmd: string, args: ReadonlyArray<string>) =>
+    shell(cmd, [...args], "/").pipe(Effect.provideContext(services));
+  const failed = (command: string, ran: { readonly code: number }, said: string) =>
+    `\`${command}\` failed: ${said || `exit ${ran.code}`}`;
+  const probed: Effect.Effect<Scopes> =
     platform !== "linux"
       ? Effect.succeed({
           placed: false,
           why: platform === "darwin" ? "macOS has no systemd" : `${platform} has no systemd`,
         })
-      : Effect.map(run(systemdRun, PROBE), (ran) =>
-          ran.code === 0
-            ? { placed: true }
-            : {
-                placed: false,
-                why: `\`systemd-run ${Arr.join(PROBE, " ")}\` failed: ${whatItSaid(ran) || `exit ${ran.code}`}`,
-              },
+      : Effect.flatMap(run(systemdRun, ["--user", "--scope", LITERAL, "true"]), (literal) =>
+          literal.code === 0
+            ? Effect.succeed<Scopes>({ placed: true, flags: [LITERAL] })
+            : Effect.map(run(systemdRun, PROBE), (plain) =>
+                plain.code === 0
+                  ? { placed: true, flags: [] }
+                  : {
+                      placed: false,
+                      why: failed(`systemd-run ${Arr.join(PROBE, " ")}`, plain, whatItSaid(plain)),
+                    },
+              ),
         );
-  const placement = yield* Effect.cached(probed);
+  const scopes = yield* Effect.cached(probed);
+  const weight = ["--user", "set-property", "--runtime", WORK_SLICE, `CPUWeight=${WORK_WEIGHT}`];
+  const weigh: (flags: ReadonlyArray<string>) => Effect.Effect<Scopes> = (flags) =>
+    Effect.map(run("systemctl", weight), (ran) =>
+      ran.code === 0
+        ? { placed: true, flags }
+        : {
+            placed: false,
+            why: failed(`systemctl ${Arr.join(weight, " ")}`, ran, whatItSaid(ran)),
+          },
+    );
   const weighed = yield* Effect.cached(
-    Effect.tap(placement, (placed) =>
-      !placed.placed
+    Effect.filterOrElse(scopes, unplacedScopes, (found) => weigh(found.flags)),
+  );
+  const enter = (pid: number) =>
+    Effect.flatMap(scopes, (found) =>
+      !found.placed
         ? Effect.void
-        : run("systemctl", [
+        : run("busctl", [
             "--user",
-            "set-property",
-            "--runtime",
-            WORK_SLICE,
-            `CPUWeight=${WORK_WEIGHT}`,
+            "call",
+            "org.freedesktop.systemd1",
+            "/org/freedesktop/systemd1",
+            "org.freedesktop.systemd1.Manager",
+            "StartTransientUnit",
+            "ssa(sv)a(sa(sv))",
+            `collie-host-${pid}.scope`,
+            "fail",
+            "2",
+            "PIDs",
+            "au",
+            "1",
+            String(pid),
+            "Slice",
+            "s",
+            HOST_SLICE,
+            "0",
           ]).pipe(
             Effect.flatMap((ran) =>
               ran.code === 0
                 ? Effect.void
-                : Effect.logWarning(`${WORK_SLICE} keeps its weight: ${whatItSaid(ran)}`),
+                : Effect.logWarning(`the host stays outside ${HOST_SLICE}: ${whatItSaid(ran)}`),
             ),
           ),
-    ),
-  );
-  const within =
-    (slice: string, placed: Effect.Effect<Placement>) => (argv: ReadonlyArray<string>) =>
-      Effect.map(placed, (where) => {
-        const placedArgv: ReadonlyArray<string> = where.placed
+    );
+  const returned: WorkSliceApi = {
+    placement: Effect.map(weighed, (found) => {
+      const placement: Placement = found.placed ? { placed: true } : found;
+      return placement;
+    }),
+    enter,
+    work: (argv) =>
+      Effect.map(weighed, (found) => {
+        const placedArgv: ReadonlyArray<string> = found.placed
           ? [
               systemdRun,
               "--user",
               "--scope",
               "--quiet",
-              "--expand-environment=no",
-              `--slice=${slice}`,
+              ...found.flags,
+              `--slice=${WORK_SLICE}`,
               "--",
               ...argv,
             ]
           : argv;
         return placedArgv;
-      });
-  const returned: WorkSliceApi = {
-    placement,
-    host: within(HOST_SLICE, placement),
-    work: within(WORK_SLICE, weighed),
+      }),
   };
   return returned;
 });

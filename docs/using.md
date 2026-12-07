@@ -4512,17 +4512,20 @@ max(2, floor(effective cores / cap)), 3 on 24 cores at `auto`. Collie's value re
 the host inherited and one a role's `agent_profile` env sets. The chats are yours and are
 started without it.
 
-On Linux with a systemd user manager, the host runs in a scope of its own in
-`collie.slice`, at systemd's default weight, and every Run agent's pane command and every
-Check runs in a scope of its own in the **Work slice**, `collie-work.slice`, inside it.
-Collie sets the work slice's `CPUWeight=20` once per host, with
-`systemctl --user set-property --runtime`: when the Machine is saturated the host gets five
-times the CPU of all its work together, and the work still has every core the host leaves.
-The chats are yours and are not placed in it. Collie finds the user manager by running
-`systemd-run --user --scope --expand-environment=no true`, and passes that flag to every
-scope so a `$` in a command reaches it as written; where that fails, or on macOS, nothing is placed and
-everything runs at normal weight. `collie doctor`'s `work slice` check names the slice and
-its weight, or says the work runs at normal weight and why. Collie sets no memory or IO
+On Linux with a systemd user manager, the host moves itself into a scope of its own in
+`collie.slice` as it starts, however it was started, including `collie host --dir` in a
+terminal, at systemd's default weight; every Run agent's pane command and every Check, a
+supervised one through its supervisor, runs in a scope of its own in the **Work slice**,
+`collie-work.slice`, inside it. Collie sets the work slice's `CPUWeight=20` once per host,
+with `systemctl --user set-property --runtime`: when the Machine is saturated the host gets
+five times the CPU of all its work together, and the work still has every core the host
+leaves. The chats are yours and are not placed in it. Collie finds the user manager by
+running `systemd-run --user --scope true`. On systemd 254 and later it passes
+`--expand-environment=no` to every scope so a `$` in a command reaches it as written; older
+systemd has no such flag and never expands. Where the probe fails, the weight cannot be
+set, or on macOS, the work is not placed and runs at normal weight. `collie doctor`'s
+`work slice` check names the slice and its weight, or says the work runs at normal weight
+and why. Collie sets no memory or IO
 limit: those are yours to set on `collie-work.slice`, as
 `systemctl --user set-property collie-work.slice MemoryHigh=48G`.
 

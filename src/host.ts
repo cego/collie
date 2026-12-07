@@ -5340,6 +5340,7 @@ export const serve: (
       process.chdir(dir);
       leaveLauncher();
     });
+    yield* (yield* WorkSlice).enter(process.pid);
     const lock = lockOf(dir);
     yield* ensureLockDir(lock);
     const outer = yield* Scope.Scope;
@@ -6304,7 +6305,7 @@ const diagnose = Effect.fn("Host.diagnose")(function* (dir: string) {
 });
 
 // WARNING: Detached and unreferenced: the host must outlive whoever started it.
-export const spawnHost = Effect.fn("Host.spawn")(function* (
+const spawnHost = Effect.fn("Host.spawn")(function* (
   named: string,
   hostEnv: Readonly<Record<string, string>>,
 ) {
@@ -6318,40 +6319,42 @@ export const spawnHost = Effect.fn("Host.spawn")(function* (
     // WARNING: Resolved before the host starts in it, so a relative path would name somewhere else.
     const dir = yield* fs.realPath(named);
     yield* rotateInPlace(outputOf(dir));
-    const [executable = "/bin/sh", ...argv] = yield* (yield* WorkSlice).host([
-      "/bin/sh",
-      "-c",
-      'out=$1; shift; exec "$@" >>"$out" 2>&1',
-      "sh",
-      outputOf(dir),
-      ...command,
-      "host",
-      "--dir",
-      dir,
-    ]);
     const handle = yield* spawner.spawn(
-      ChildProcess.make(executable, argv, {
-        cwd: dir,
-        // WARNING: A client started by Desktop may carry its launcher's LD_PRELOAD.
-        env: withoutLauncher(
-          withoutHerdrOne(
-            withoutOwnMarks(
-              {
-                ...process.env,
-                ...hostEnv,
-                COLLIE_ROOT: pluginRoot,
-                COLLIE_USER_DIR: userDir,
-              },
-              [named, dir],
+      ChildProcess.make(
+        "/bin/sh",
+        [
+          "-c",
+          'out=$1; shift; exec "$@" >>"$out" 2>&1',
+          "sh",
+          outputOf(dir),
+          ...command,
+          "host",
+          "--dir",
+          dir,
+        ],
+        {
+          cwd: dir,
+          // WARNING: A client started by Desktop may carry its launcher's LD_PRELOAD.
+          env: withoutLauncher(
+            withoutHerdrOne(
+              withoutOwnMarks(
+                {
+                  ...process.env,
+                  ...hostEnv,
+                  COLLIE_ROOT: pluginRoot,
+                  COLLIE_USER_DIR: userDir,
+                },
+                [named, dir],
+              ),
             ),
           ),
-        ),
-        extendEnv: false,
-        detached: true,
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-      }),
+          extendEnv: false,
+          detached: true,
+          stdin: "ignore",
+          stdout: "ignore",
+          stderr: "ignore",
+        },
+      ),
     );
     // WARNING: Unreferenced before the caller's scope closes, or the spawner's finalizer kills the host.
     yield* Effect.asVoid(handle.unref);
