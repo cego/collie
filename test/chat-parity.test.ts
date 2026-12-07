@@ -371,6 +371,7 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["mcp", { route: "shell" }],
   ["host", { route: "shell" }],
   ["host restart", { route: "shell" }],
+  ["host profile", { route: "shell" }],
   ["host rollback", { route: "shell" }],
   ["bridge", { route: "shell" }],
   ["machine list", { route: "shell" }],

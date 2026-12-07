@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite";
 import { Effect, FileSystem, Schedule, Schema } from "effect";
 import { buildTimes, costsTaken, countsIn } from "../src/costs";
 import { parseJson } from "../src/json";
+import { exec } from "./support/command";
 import { runEffect } from "./support/effect";
 import { root } from "./support/host";
 
@@ -22,6 +23,57 @@ const counted = (mode: "syncer" | "plain" | "failed-build" | "derived") =>
     expect(new TextDecoder().decode(said.value)).toBe("counted\n");
     return { path, child };
   });
+
+test("counts include whole reads, handles, streams, copied file contents and a queued delivery", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(`${dir}/tree/deeper`, { recursive: true });
+      for (const name of ["one", "two", "three", "tree/a", "tree/deeper/b"]) {
+        yield* fs.writeFileString(`${dir}/${name}.txt`, name);
+      }
+      yield* fs.symlink(`${dir}/tree`, `${dir}/tree-link`);
+      yield* fs.symlink(`${dir}/one.txt`, `${dir}/one-link.txt`);
+      yield* fs.symlink(`${dir}/absent`, `${dir}/dangling`);
+      yield* fs.makeDirectory(`${dir}/partly-copied/deeper`, { recursive: true });
+      yield* fs.writeFileString(`${dir}/partly-copied/deeper/b.txt`, "kept");
+      const { exitCode, stderr } = yield* exec(
+        [process.execPath, `${root}test/fixtures/costs-host-op.ts`, dir],
+        {
+          env: { COLLIE_COSTS_FILE: `${dir}/costs` },
+        },
+      );
+      expect(exitCode, stderr).toBe(0);
+      expect(yield* fs.readLink(`${dir}/tree-link-copy`)).toBe(`${dir}/tree`);
+      expect(yield* fs.readFileString(`${dir}/one-link-copy.txt`)).toBe("one");
+      expect(yield* fs.readFileString(`${dir}/copied.txt`)).toBe("one");
+      expect(yield* fs.readLink(`${dir}/dangling`)).toBe(`${dir}/absent`);
+      expect(yield* fs.readFileString(`${dir}/partly-copied/a.txt`)).toBe("tree/a");
+      expect(yield* fs.readFileString(`${dir}/partly-copied/deeper/b.txt`)).toBe("kept");
+      const { files_read, moved_facts } = countsIn(`${dir}/costs.counts`)();
+      expect(files_read).toBe(10);
+      expect(moved_facts).toEqual({ delivery: 1, agent: 0, notice: 0, decision: 0 });
+    }),
+  ));
+
+test("a counter file an older release kept with fewer counters keeps its counts and reads the new ones as nothing", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = `${yield* fs.makeTempDirectoryScoped()}/costs.counts`;
+      yield* fs.writeFile(path, new Uint8Array(new BigInt64Array([5n, 6n, 7n]).buffer));
+      expect(countsIn(path)()).toEqual({
+        rows_read: 5,
+        derivations: 6,
+        wakeups: 7,
+        cards_derived: 0,
+        files_read: 0,
+        commands_spawned: 0,
+        moved_facts: { delivery: 0, agent: 0, notice: 0, decision: 0 },
+      });
+    }),
+  ));
 
 const wakeupsWhileBlocked = (mode: "syncer" | "plain") =>
   Effect.map(counted(mode), ({ path }) => countsIn(`${path}.counts`)().wakeups);

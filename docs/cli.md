@@ -3352,6 +3352,7 @@ everything is ready, or what is missing and how to fix each one.
 ```sh
 collie host --dir <state-dir>
 collie host restart [--dir <state-dir>]
+collie host profile [--for <duration>] [--top <n>]
 collie host rollback [--dir <state-dir>]
 ```
 
@@ -3384,6 +3385,16 @@ for a `host.build` that names the pid and the start token `host.lock` holds, and
 `HostUnavailable` with the owner's pid if the record never names it — one that arrives in the
 wait is judged by the version and installation rules like any other, a newer build as
 `HostVersionMismatch`.
+
+`host profile` samples this installation's running host for `--for` (60 s by default; `500ms`,
+`90s` or `5m`, at most 10 minutes) and prints its `--top` functions (20 by default) by self
+time, each with its share of the samples and its location, after the process's and the main
+thread's CPU over the window and the path of the `.cpuprofile` it kept under the state
+directory's `profiles/`. `data` under `--json` is `{ "path", "windowMs", "cpu": { "processMs",
+"mainThreadMs" }, "functions": [{ "name", "location", "selfMs", "share" }] }`. A window over 10
+minutes, or a `--for` that is not a duration, is `invalid_input`; a second profile asked for while
+one runs is `invalid_state`. Neither refusal stops the profile running. See
+[Tracing the host](internals.md#tracing-the-host) for when to use it.
 
 `host rollback` is for going back to an older build. A Run's own records, such as its
 Steps, its audit trail, its Intent and its steering cards, are rows in the state

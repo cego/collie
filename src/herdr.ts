@@ -156,6 +156,16 @@ const coreAgent: (terminal: HcTerminal) => AgentInfo = (terminal) => ({
   foregroundCwd: terminal.foreground?.cwd ?? null,
 });
 
+const AGENT_EVENTS = new Set([
+  "created",
+  "restarted",
+  "removed",
+  "status",
+  "turn",
+  "finished",
+  "lost",
+]);
+
 const rosterOf = (snapshot: HcSnapshot) =>
   Arr.map(Arr.filter([...snapshot.terminals.values()], isAgentTerminal), coreAgent);
 
@@ -279,15 +289,35 @@ export class Herdr {
     return returned;
   }
 
-  agentRoster() {
+  agentRoster(onAgentMoved?: () => void) {
     const returned: Stream.Stream<
       ReadonlyArray<AgentInfo>,
       never,
       PlatformServices
-    > = this.told().pipe(
-      Stream.map(({ view }) => rosterOf(view)),
-      Stream.changesWith(sameRoster),
-    );
+    > = Stream.suspend(() => {
+      let statuses: ReadonlyMap<string, AgentInfo["status"]> | undefined;
+      return this.told().pipe(
+        Stream.map(({ view, note }) => {
+          const roster = rosterOf(view);
+          if (onAgentMoved === undefined) {
+            return roster;
+          }
+          const now = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.status] as const));
+          const at = note?.method === "event" ? (note.params.terminal ?? "") : "";
+          if (
+            note?.method === "event" &&
+            AGENT_EVENTS.has(note.params.type) &&
+            (now.has(at) || statuses?.has(at)) &&
+            (note.params.type !== "status" || now.get(at) !== statuses?.get(at))
+          ) {
+            onAgentMoved();
+          }
+          statuses = now;
+          return roster;
+        }),
+        Stream.changesWith(sameRoster),
+      );
+    });
     return returned;
   }
 

@@ -282,10 +282,8 @@ export const watching = (
   });
 
   // WARNING: the door is the host's own handlers, over this session's registry and state dir.
-  const door = Effect.gen(function* () {
-    let answered: (response: RpcMessage.FromServer<DoorRpcs>) => Effect.Effect<void> = () =>
-      Effect.void;
-    const handlers = yield* Layer.build(
+  const doorHandlers = Effect.gen(function* () {
+    return yield* Layer.build(
       frontDoorHandlers(
         dir(),
         "test-install",
@@ -330,6 +328,11 @@ export const watching = (
         ),
       ),
     );
+  });
+  const door = Effect.gen(function* () {
+    let answered: (response: RpcMessage.FromServer<DoorRpcs>) => Effect.Effect<void> = () =>
+      Effect.void;
+    const handlers = yield* doorHandlers;
     const served = yield* RpcServer.makeNoSerialization(FrontDoorRpcs, {
       onFromServer: (response) => answered(response),
     }).pipe(Effect.provideContext(handlers));
@@ -407,6 +410,7 @@ export const watching = (
     mergeWatchedWith,
     reviewRound,
     door,
+    doorHandlers,
     recovering,
     started,
     status,

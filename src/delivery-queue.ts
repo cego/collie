@@ -1,5 +1,6 @@
 import { Array as Arr, Effect, FileSystem, Option, Schema, Semaphore, Struct } from "effect";
 import { AuditLine } from "./audit";
+import { factMoved } from "./costs";
 
 export const Steered = Schema.Struct({
   note: Schema.optional(Schema.String),
@@ -63,5 +64,8 @@ export const keepQueued = (dir: string, queued: Queued) =>
       const encoded = yield* Schema.encodeEffect(json)(next).pipe(Effect.orDie);
       yield* fs.writeFileString(`${dir}/delivery-queue.json.tmp`, encoded);
       yield* fs.rename(`${dir}/delivery-queue.json.tmp`, `${dir}/delivery-queue.json`);
+      if (old === undefined) {
+        factMoved("delivery");
+      }
     }),
   );

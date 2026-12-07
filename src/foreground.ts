@@ -1,5 +1,8 @@
 // WARNING: a held pass waits no longer than the background work it ran since its last hold, so answers cannot starve it.
 import { Channel, Clock, Context, Effect, Fiber, FileSystem, Latch, Layer, Stream } from "effect";
+import type { PlatformError } from "effect";
+import * as Str from "effect/String";
+import { costsPath, fileRead } from "./costs";
 
 export const PATIENCE = "250 millis";
 const PATIENCE_MS = 250;
@@ -42,6 +45,48 @@ export const waitingForIO: ForegroundApi["wait"] = (effect) =>
     lease !== null && live.has(lease) ? lease.io(effect) : effect,
   );
 
+const readsFile = (flag: FileSystem.OpenFlag | undefined) =>
+  flag === undefined || Str.startsWith("r")(flag) || Str.includes("+")(flag);
+
+const counted =
+  <Args extends Array<unknown>, A, E, R>(read: (...args: Args) => Effect.Effect<A, E, R>) =>
+  (...args: Args) =>
+    Effect.andThen(Effect.sync(fileRead), read(...args));
+
+const copyReads = (
+  fs: FileSystem.FileSystem,
+  from: string,
+  to: string,
+  type: FileSystem.File.Type,
+  overwrite: boolean,
+): Effect.Effect<number, PlatformError.PlatformError> => {
+  if (type === "File") {
+    return overwrite
+      ? Effect.succeed(1)
+      : fs.lstat(to).pipe(
+          Effect.as(0),
+          Effect.catchReason("PlatformError", "NotFound", () => Effect.succeed(1)),
+        );
+  }
+  if (type !== "Directory") {
+    return Effect.succeed(0);
+  }
+  return Effect.flatMap(fs.readDirectoryEntries(from), (entries) =>
+    Effect.reduce(
+      entries,
+      () => 0,
+      (files, { name, type }) =>
+        Effect.map(
+          copyReads(fs, `${from}/${name}`, `${to}/${name}`, type, overwrite),
+          (under) => files + under,
+        ),
+    ),
+  );
+};
+
+const countCopyReads = (reads: () => Effect.Effect<number, PlatformError.PlatformError>) =>
+  costsPath() === undefined ? Effect.void : reads().pipe(Effect.map(fileRead), Effect.ignore);
+
 // WARNING: wrap the file system before any host component captures it.
 export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
   const operation =
@@ -64,8 +109,24 @@ export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
   });
   const physical = FileSystem.make({
     access: operation(fs, fs.access),
-    copy: operation(fs, fs.copy),
-    copyFile: operation(fs, fs.copyFile),
+    copy: (from, to, options) =>
+      waitingForIO(
+        Effect.andThen(
+          countCopyReads(() =>
+            Effect.flatMap(fs.lstat(from), ({ type }) =>
+              copyReads(fs, from, to, type, options?.overwrite ?? false),
+            ),
+          ),
+          fs.copy(from, to, options),
+        ),
+      ),
+    copyFile: (from, to) =>
+      waitingForIO(
+        Effect.andThen(
+          countCopyReads(() => Effect.map(fs.stat(from), ({ type }) => (type === "File" ? 1 : 0))),
+          fs.copyFile(from, to),
+        ),
+      ),
     chmod: operation(fs, fs.chmod),
     chown: operation(fs, fs.chown),
     link: operation(fs, fs.link),
@@ -75,10 +136,18 @@ export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
     makeTempDirectoryScoped: operation(fs, fs.makeTempDirectoryScoped),
     makeTempFile: operation(fs, fs.makeTempFile),
     makeTempFileScoped: operation(fs, fs.makeTempFileScoped),
-    open: (...args) => waitingForIO(Effect.map(fs.open(...args), file)),
+    open: (path, options) =>
+      waitingForIO(
+        Effect.map(fs.open(path, options), (handle) => {
+          if (readsFile(options?.flag)) {
+            fileRead();
+          }
+          return file(handle);
+        }),
+      ),
     readDirectory: operation(fs, fs.readDirectory),
     readDirectoryEntries: operation(fs, fs.readDirectoryEntries),
-    readFile: operation(fs, fs.readFile),
+    readFile: counted(operation(fs, fs.readFile)),
     readLink: operation(fs, fs.readLink),
     realPath: operation(fs, fs.realPath),
     remove: operation(fs, fs.remove),
@@ -101,7 +170,7 @@ export const foregroundFileSystem = (fs: FileSystem.FileSystem) => {
     ...physical,
     exists: operation(fs, fs.exists),
     glob: operation(fs, fs.glob),
-    readFileString: operation(fs, fs.readFileString),
+    readFileString: counted(operation(fs, fs.readFileString)),
     writeFileString: operation(fs, fs.writeFileString),
   };
 };
