@@ -8499,7 +8499,7 @@ scenario(
         claimed.length = 0;
         yield* rig.queueOutputs([
           TRACKED,
-          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+          APP_BUMPS,
           {
             verdict: "clean",
             mr_url: "https://gitlab.example.com/x/app/-/merge_requests/99",
@@ -8554,7 +8554,7 @@ scenario(
         claimed.length = 0;
         yield* rig.queueOutputs([
           TRACKED,
-          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+          APP_BUMPS,
           {
             verdict: "clean",
             mr_url: "https://gitlab.example.com/x/app/-/merge_requests/99",
@@ -8617,7 +8617,7 @@ for (const [given, url] of [
         claimed.length = 0;
         yield* rig.queueOutputs([
           TRACKED,
-          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+          APP_BUMPS,
           {
             verdict: "clean",
             mr_url: given,
@@ -8656,7 +8656,7 @@ scenario(
         const bin = yield* renovatable();
         yield* rig.queueOutputs([
           TRACKED,
-          { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+          APP_BUMPS,
           { verdict: "clean", branch: "deps/batch" },
           STAGE_BLOCKED,
         ]);
@@ -8693,7 +8693,7 @@ for (const named of [
           const bin = yield* renovatable();
           yield* rig.queueOutputs([
             TRACKED,
-            { verdict: "clean", up_to_date: false, is_package: false, merge_requests: BUMPS },
+            APP_BUMPS,
             { verdict: "clean", mr_url: named, branch: "deps/batch" },
             STAGE_BLOCKED,
           ]);
