@@ -359,23 +359,39 @@ test("the host's cleanup removes the git checkouts in a settled Run's directory 
           const borrowed = `${running.dir}/trial/borrowed`;
           yield* git(repo, "clone", "-q", repo, shared);
           yield* git(shared, "worktree", "add", "-q", "-b", "borrowed", borrowed);
+          const oddly = `${done.dir}/trial/oddly`;
+          const odd = `${running.dir}/trial/odd\nname`;
+          yield* git(repo, "clone", "-q", repo, oddly);
+          yield* git(oddly, "worktree", "add", "-q", "-b", "odd", odd);
+          const separate = `${done.dir}/trial/separate`;
+          yield* git(
+            repo,
+            "clone",
+            "-q",
+            "--separate-git-dir",
+            `${rig.root}/separate.git`,
+            repo,
+            separate,
+          );
           yield* written(`${done.dir}/handoffs/note.md`, "kept", 0);
           yield* written(`${done.dir}/log.txt`, "kept", 0);
 
           yield* (yield* host.door).sweep({ request: "c-1" });
-          for (const path of [ended.clone, ended.tree]) {
+          for (const path of [ended.clone, ended.tree, separate]) {
             expect([path, yield* fs.exists(path)]).toEqual([path, false]);
           }
           for (const path of [
             live.clone,
             live.tree,
             shared,
+            oddly,
             `${done.dir}/log.txt`,
             `${done.dir}/handoffs/note.md`,
           ]) {
             expect([path, yield* fs.exists(path)]).toEqual([path, true]);
           }
           expect((yield* git(borrowed, "rev-parse", "HEAD")).exitCode).toBe(0);
+          expect((yield* git(odd, "rev-parse", "HEAD")).exitCode).toBe(0);
           const listed = (yield* git(repo, "worktree", "list", "--porcelain")).stdout;
           expect(listed).toContain(`worktree ${live.tree}`);
           expect(listed).not.toContain(ended.tree);
