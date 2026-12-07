@@ -8,10 +8,14 @@ import { CleanupReport } from "../src/board-model";
 import { compactionSweeper, JOURNAL, runnersSweeper, sweep } from "../src/cleanup";
 import { Herdr } from "../src/herdr";
 import { runEffect } from "./support/effect";
-import { hosted, hostedRun, settledRun } from "./support/hosted";
+import { hosted, settledRun } from "./support/hosted";
 import { exec } from "./support/command";
 import { BUILD } from "../src/host";
 import { Rig } from "./support/recorder";
+import type { ForgeModel } from "./support/forge";
+import { ROOT, until, watching } from "./support/watching";
+import { runDir } from "../src/engine";
+import { isSettled } from "../src/lifecycle";
 import { collie } from "./support/world";
 import { stringifyJson } from "../src/json";
 
@@ -131,79 +135,6 @@ test("cleanup removes state no Run's row owns once it is a day quiet, and keeps 
       }
       const shown = yield* collie(world, ["run", "show", real.id]);
       expect(shown.envelope).toMatchObject({ ok: true });
-    }),
-  ));
-
-test("the host's cleanup keeps the running and the newest downloaded runner and removes an older one", () =>
-  hosted("collie-cleanup-runners-", ({ world }) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const runners = `${world.state}/runners`;
-      for (const version of ["0.0.1", BUILD, "999.0.0"]) {
-        yield* written(`${runners}/${version}/collie-linux-x64`, "bin", 0);
-      }
-
-      const swept = yield* collie(world, ["cleanup", "--apply"]);
-      expect(swept.envelope).toMatchObject({ ok: true });
-      expect((yield* fs.readDirectory(runners)).sort()).toEqual([BUILD, "999.0.0"].sort());
-    }),
-  ));
-
-test("the host's cleanup removes the git checkouts in a settled Run's directory and keeps a running Run's", () =>
-  hosted("collie-cleanup-checkouts-", ({ world }) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const git = (cwd: string, ...args: Array<string>) => exec(["git", ...args], { cwd });
-      const repo = `${world.home}/repo`;
-      yield* fs.makeDirectory(repo, { recursive: true });
-      yield* git(repo, "init", "-q", "-b", "master");
-      yield* git(
-        repo,
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.test",
-        "commit",
-        "-qm",
-        "initial",
-        "--allow-empty",
-      );
-      const done = yield* settledRun(world, "hello");
-      const running = yield* hostedRun(world, "still going");
-      const checkouts = (dir: string, name: string) =>
-        Effect.gen(function* () {
-          const clone = `${dir}/trial/clone`;
-          const tree = `${dir}/trial/tree`;
-          yield* git(repo, "clone", "-q", repo, clone);
-          yield* git(repo, "worktree", "add", "-q", "-b", name, tree);
-          return { clone, tree };
-        });
-      const ended = yield* checkouts(done.dir, "ended");
-      const live = yield* checkouts(running.dir, "live");
-      yield* written(`${done.dir}/handoffs/note.md`, "kept", 0);
-      yield* written(`${done.dir}/log.txt`, "kept", 0);
-
-      const swept = yield* collie(world, ["cleanup", "--apply"]);
-      expect(swept.envelope).toMatchObject({ ok: true });
-      for (const path of [ended.clone, ended.tree]) {
-        expect([path, yield* fs.exists(path)]).toEqual([path, false]);
-      }
-      for (const path of [
-        live.clone,
-        live.tree,
-        `${done.dir}/log.txt`,
-        `${done.dir}/handoffs/note.md`,
-      ]) {
-        expect([path, yield* fs.exists(path)]).toEqual([path, true]);
-      }
-      const listed = (yield* git(repo, "worktree", "list", "--porcelain")).stdout;
-      expect(listed).toContain(`worktree ${live.tree}`);
-      expect(listed).not.toContain(ended.tree);
-      const journaled = Arr.map(
-        Str.split(Str.trim(yield* fs.readFileString(`${world.state}/${JOURNAL}`)), "\n"),
-        (line) => Journaled(line).target,
-      );
-      expect(journaled).toEqual(expect.arrayContaining([ended.clone, ended.tree]));
     }),
   ));
 
@@ -343,3 +274,118 @@ test("of three runner copies Desktop's onboarding placed, only the one neither r
       expect((yield* fs.readDirectory(dir)).sort()).toEqual(["collie-0.10.0", "collie-0.11.1"]);
     }),
   ));
+
+const NO_FORGE: ForgeModel = { installed: true, loggedIn: [], login: "mk", mrs: [] };
+
+test("the host's cleanup keeps the running and the newest downloaded runner and removes an older one", () => {
+  const host = watching(rig, undefined, {}, true);
+  return host.runEffect(
+    Effect.gen(function* () {
+      const forge = yield* host.gitlab(NO_FORGE);
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const runners = `${host.dir()}/runners`;
+          for (const version of ["0.0.1", BUILD, "999.0.0"]) {
+            yield* written(`${runners}/${version}/collie-linux-x64`, "bin", 0);
+          }
+
+          yield* (yield* host.door).sweep({ request: "c-1" });
+          expect((yield* fs.readDirectory(runners)).sort()).toEqual([BUILD, "999.0.0"].sort());
+        }),
+      );
+    }),
+  );
+});
+
+test("the host's cleanup removes the git checkouts in a settled Run's directory and keeps a running Run's", () => {
+  const host = watching(rig, undefined, {}, true);
+  return host.runEffect(
+    Effect.gen(function* () {
+      const forge = yield* host.gitlab(NO_FORGE);
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const git = (cwd: string, ...args: Array<string>) => exec(["git", ...args], { cwd });
+          const repo = `${rig.root}/repo`;
+          yield* fs.makeDirectory(repo, { recursive: true });
+          yield* git(repo, "init", "-q", "-b", "master");
+          yield* git(
+            repo,
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.test",
+            "commit",
+            "-qm",
+            "initial",
+            "--allow-empty",
+          );
+          const runOf = (entry: string, request: string, input: Record<string, string>) =>
+            Effect.gen(function* () {
+              const { runId } = yield* host.started(
+                `${ROOT}test/fixtures/workflows/${entry}`,
+                request,
+                input,
+              );
+              const dir = runDir(host.dir(), runId);
+              yield* fs.makeDirectory(dir, { recursive: true });
+              return { id: runId, dir };
+            });
+          const done = yield* runOf("hello.workflow.ts", "r-done", { name: "x" });
+          yield* until(
+            () => host.status(done.id),
+            (view) => view !== null && view !== undefined && isSettled(view),
+          );
+          const running = yield* runOf("asks.workflow.ts", "r-live", { goal: "x" });
+          yield* until(
+            () => host.status(running.id),
+            (view) => (view?.waiting.length ?? 0) > 0,
+          );
+          const checkouts = (dir: string, name: string) =>
+            Effect.gen(function* () {
+              const clone = `${dir}/trial/clone`;
+              const tree = `${dir}/trial/tree`;
+              yield* git(repo, "clone", "-q", repo, clone);
+              yield* git(repo, "worktree", "add", "-q", "-b", name, tree);
+              return { clone, tree };
+            });
+          const ended = yield* checkouts(done.dir, "ended");
+          const live = yield* checkouts(running.dir, "live");
+          yield* git(repo, "worktree", "lock", ended.tree);
+          const shared = `${done.dir}/trial/shared`;
+          const borrowed = `${running.dir}/trial/borrowed`;
+          yield* git(repo, "clone", "-q", repo, shared);
+          yield* git(shared, "worktree", "add", "-q", "-b", "borrowed", borrowed);
+          yield* written(`${done.dir}/handoffs/note.md`, "kept", 0);
+          yield* written(`${done.dir}/log.txt`, "kept", 0);
+
+          yield* (yield* host.door).sweep({ request: "c-1" });
+          for (const path of [ended.clone, ended.tree]) {
+            expect([path, yield* fs.exists(path)]).toEqual([path, false]);
+          }
+          for (const path of [
+            live.clone,
+            live.tree,
+            shared,
+            `${done.dir}/log.txt`,
+            `${done.dir}/handoffs/note.md`,
+          ]) {
+            expect([path, yield* fs.exists(path)]).toEqual([path, true]);
+          }
+          expect((yield* git(borrowed, "rev-parse", "HEAD")).exitCode).toBe(0);
+          const listed = (yield* git(repo, "worktree", "list", "--porcelain")).stdout;
+          expect(listed).toContain(`worktree ${live.tree}`);
+          expect(listed).not.toContain(ended.tree);
+          const journaled = Arr.map(
+            Str.split(Str.trim(yield* fs.readFileString(`${host.dir()}/${JOURNAL}`)), "\n"),
+            (line) => Journaled(line).target,
+          );
+          expect(journaled).toEqual(expect.arrayContaining([ended.clone, ended.tree]));
+        }),
+      );
+    }),
+  );
+});

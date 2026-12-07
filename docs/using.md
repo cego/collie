@@ -4366,8 +4366,10 @@ every ten minutes, whether or not a pane is open. A sweep removes:
   git's record of it, once its Run has ended or has no row
   ([`collie measure`](cli.md#measure)).
 - **Git checkouts in a settled Run's directory**: every clone or worktree an agent made
-  under it, once the Run has ended and core lists none of its agents. A worktree's
-  repository forgets it. The Run's log, handoffs and other records stay.
+  under it, once the Run has ended and core lists none of its agents. A worktree is removed
+  through git, even a locked one, so its repository forgets it. A clone is kept while a
+  worktree of it outside the Run is still on disk. The Run's log, handoffs and other
+  records stay.
 - **Check processes** no host is collecting, proved by their record or by the marker they run
   with: ended with SIGTERM, then SIGKILL if that leaves them running. A check the host is
   collecting is kept, and `collie doctor` warns while one is left.

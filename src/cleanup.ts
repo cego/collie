@@ -28,7 +28,7 @@ import type { Archived } from "./card-rows";
 import type { StillArchived } from "./store";
 import type { TaskRecord } from "./task";
 import { appendJournal, readJournal } from "./journal";
-import { mrIdIn, shell } from "./mr";
+import { mrIdIn, shell, whatItSaid } from "./mr";
 import type { AgentEntry } from "./registry";
 import { settled } from "./runs";
 import type { RunFacts } from "./runs";
@@ -1420,18 +1420,45 @@ export const runCheckoutsSweeper: (opts: {
       }
       return found;
     });
-  const verdictOf = (run: RunFacts, live: ReadonlySet<string> | null) =>
+  const usedOutside = (run: RunFacts, target: string) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const git = yield* fs.stat(`${target}/.git`).pipe(Effect.option);
+      if (Option.isNone(git) || git.value.type !== "Directory") {
+        return null;
+      }
+      const listed = yield* shell("git", ["worktree", "list", "--porcelain"], target);
+      if (listed.code !== 0) {
+        return "git could not list its checkouts";
+      }
+      for (const line of Str.split(listed.stdout, "\n")) {
+        const path = pipe(line, Str.slice("worktree ".length));
+        if (
+          pipe(line, Str.startsWith("worktree ")) &&
+          path !== target &&
+          !pipe(path, Str.startsWith(`${run.dir}/`)) &&
+          (yield* fs.exists(path).pipe(Effect.orElseSucceed(() => true)))
+        ) {
+          return `a checkout of it outside ${run.id} still uses it (${path})`;
+        }
+      }
+      return null;
+    });
+  const verdictOf = (run: RunFacts, target: string, live: ReadonlySet<string> | null) =>
     Effect.gen(function* () {
       if (live === null) {
         return { keep: "could not ask core what is live" };
       }
       const launches = yield* readLaunches(run.id).pipe(Effect.orElseSucceed(() => []));
+      const used = yield* usedOutside(run, target);
       const returned: { keep: string } | { remove: string } = Arr.some(
         launches,
         (one) => one.terminalId !== undefined && live.has(one.terminalId),
       )
         ? { keep: `an agent of ${run.id} is still open` }
-        : { remove: `${run.id} has ended and none of its agents is open` };
+        : used !== null
+          ? { keep: used }
+          : { remove: `${run.id} has ended and none of its agents is open` };
       return returned;
     });
   return {
@@ -1445,8 +1472,8 @@ export const runCheckoutsSweeper: (opts: {
         if (checkouts.length === 0) {
           continue;
         }
-        const verdict = yield* verdictOf(run, live);
         for (const target of checkouts) {
+          const verdict = yield* verdictOf(run, target, live);
           if ("keep" in verdict) {
             keep.push({ kind, target, reason: verdict.keep });
           } else {
@@ -1468,26 +1495,40 @@ export const runCheckoutsSweeper: (opts: {
         if (run === undefined) {
           return { kept: "no settled Run holds it" };
         }
-        const common = yield* shell(
-          "git",
-          ["rev-parse", "--path-format=absolute", "--git-common-dir"],
-          item.target,
-        );
-        const verdict = yield* verdictOf(run, yield* open);
-        const freed = yield* removeIf(
-          item.target,
-          Effect.map(
-            FileSystem.FileSystem.pipe(
-              Effect.flatMap((fs) => fs.exists(item.target)),
-              Effect.orElseSucceed(() => false),
-            ),
-            (present) => (present ? verdict : null),
-          ),
-        );
-        if (common.code === 0 && "freed" in freed) {
-          yield* shell("git", ["--git-dir", Str.trim(common.stdout), "worktree", "prune"], "/");
+        const fs = yield* FileSystem.FileSystem;
+        if (!(yield* fs.exists(item.target).pipe(Effect.orElseSucceed(() => false)))) {
+          return { kept: "nothing to remove any more" };
         }
-        return freed;
+        const verdict = yield* verdictOf(run, item.target, yield* open);
+        const git = yield* fs.stat(`${item.target}/.git`).pipe(Effect.option);
+        const common =
+          Option.isSome(git) && git.value.type === "File"
+            ? yield* shell(
+                "git",
+                ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+                item.target,
+              )
+            : null;
+        if ("keep" in verdict || common === null || common.code !== 0) {
+          return yield* removeIf(item.target, Effect.succeed(verdict));
+        }
+        const bytes = yield* sizeOf(item.target);
+        const removed = yield* shell(
+          "git",
+          [
+            "--git-dir",
+            Str.trim(common.stdout),
+            "worktree",
+            "remove",
+            "--force",
+            "--force",
+            item.target,
+          ],
+          "/",
+        );
+        return removed.code === 0
+          ? { freed: bytes }
+          : { kept: whatItSaid(removed) || "git could not remove the worktree" };
       }),
   };
 };
