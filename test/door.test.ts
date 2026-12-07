@@ -551,6 +551,26 @@ test("a listing after skipped boards still carries every Run, leave and offer th
   expect(posts).toEqual([{ _tag: "Listed", runs: [], gone: [], order: null, offers: [] }]);
 });
 
+test("a Run that left and rejoined between listings is posted in the order its rejoin committed", () => {
+  const posts: Array<Extract<ToDoor, { readonly _tag: "Listed" }>> = [];
+  const unlisted: Unlisted = { roster: () => [], full: null, order: [], runs: new Map() };
+  const post = listDoor(
+    (message) => posts.push(message),
+    (runs) => Arr.map(runs, (fact) => ({ fact, seq: null })),
+    unlisted,
+    new Map(),
+  );
+  const a = runFacts({ id: "a", task: "t1" });
+  const b = runFacts({ id: "b", task: "t2" });
+  unlisted.full = [a, b];
+  post();
+  posts.length = 0;
+  unlisted.runs.set("a", { ...a });
+  unlisted.order = ["b", "a"];
+  post();
+  expect(posts.at(-1)?.order).toEqual(["b", "a"]);
+});
+
 test("a listing orders the Runs from the build that moved them, not from the model a later build is changing", () => {
   const posts: Array<Extract<ToDoor, { readonly _tag: "Listed" }>> = [];
   const a = runFacts({ id: "a", task: "t1" });

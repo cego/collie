@@ -146,7 +146,14 @@ export const listDoor = (
     for (const run of read) {
       posted.set(run.id, run);
     }
-    const reordered = gone.length > 0 || joined ? unlisted.order : null;
+    const reordered =
+      gone.length > 0 ||
+      joined ||
+      (named.length > 0 &&
+        (unlisted.order.length !== order.length ||
+          Arr.some(unlisted.order, (id, at) => order[at] !== id)))
+        ? unlisted.order
+        : null;
     order = reordered ?? order;
     post({ _tag: "Listed", runs: fresh, gone, order: reordered, offers });
   };
