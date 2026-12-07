@@ -22,6 +22,7 @@ import { systemError } from "effect/PlatformError";
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { Scope } from "effect";
+import { CurrentCheckSlot } from "./check-slot";
 import { KEPT_BYTES, SUPERVISE, checkFiles } from "./check-supervisor";
 import { boundProcesses, groupOf, startedOf, stillRunning } from "./processes";
 import { StepPlace } from "./steps";
@@ -812,6 +813,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
       }
       const began = yield* nowIso;
       const id = yield* newId(check.run, began);
+      const slot = yield* CurrentCheckSlot;
       ours.add(id);
       yield* Effect.addFinalizer(() => Effect.sync(() => ours.delete(id)));
       yield* clearOf(check.run, say);
@@ -864,6 +866,9 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
             yield* signalAll([id], killing ? "SIGKILL" : "SIGTERM");
           }
           yield* records.setControl(RUNNING_CHECK, "", encodeCheckRecord(record), id, record.run);
+          if (slot !== null && slot.recorded === null) {
+            slot.recorded = id;
+          }
           return { handle, entry };
         }),
       );

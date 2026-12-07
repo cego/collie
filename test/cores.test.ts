@@ -54,6 +54,19 @@ test("effective cores are lowered to the lowest cpu.max quota of the host's cgro
     }),
   ));
 
+test("a cgroup whose name holds a space still lowers the cores to its quota", () =>
+  runEffect(
+    Effect.gen(function* () {
+      expect(
+        yield* machine({
+          allowed: "0-23",
+          cgroup: "/work load",
+          cpuMax: { "": "max 100000", "/work load": "400000 100000" },
+        }),
+      ).toBe(4);
+    }),
+  ));
+
 test("a cgroup path holding .. reads only the root's cpu.max", () =>
   runEffect(
     Effect.gen(function* () {

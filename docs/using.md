@@ -4475,8 +4475,8 @@ Runs still start and agents still launch. Nothing waits for load or CPU pressure
 Every Run agent and every Check starts with a **Thread budget**: `GOMAXPROCS`,
 `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS` set to
 max(2, floor(effective cores / cap)), 3 on 24 cores at `auto`. Collie's value replaces one
-the host inherited; an `agent_profile` env value for the role still wins for an agent. The
-chats are yours and are started without it.
+the host inherited and one a role's `agent_profile` env sets. The chats are yours and are
+started without it.
 
 To free memory, stop a Run you can spare, whose waits end with it and which then launches
 and runs nothing. Finished Runs' retained agents also need an explicit Stop. You can

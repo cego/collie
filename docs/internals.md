@@ -376,8 +376,11 @@ The chats' agents start elsewhere, and never wait.
 
 A Check pass and `collie verify` also pass `checkSlot`, the scope that holds a slot under
 the Check cap (`src/cores.ts`) until the Check ends. Once memory and disk are free, the wait
-counts the larger of the slots this host holds and the running-Checks registry's rows, and
-takes a slot in the same step, so Checks admitted together never pass the cap. A slot's
+counts the running-Checks registry's rows and each slot this host holds whose Check has no
+row yet, and takes a slot in the same step, so Checks admitted together never pass the cap.
+`CurrentCheckSlot` (`src/check-slot.ts`) links a slot to the row its Check writes, so the
+two are counted once. A gate replayed after a handover asks for no slot: it claims the Check
+it was handed, whose row already holds one. A slot's
 release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
 control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
 the cap and the Thread budget; `launch` in `src/agents.ts` and `hostCheckProcesses`' `threads`

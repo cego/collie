@@ -14,6 +14,7 @@ import {
   waitLine,
 } from "../src/memory-wait";
 import { RUNNING_CHECK, RunRecords } from "../src/run-records";
+import type { CheckSlot } from "../src/check-slot";
 
 let rig: Rig;
 
@@ -242,14 +243,18 @@ const runningCheck = (id: string) =>
 const endedCheck = (id: string) =>
   RunRecords.use((records) => records.setControl(RUNNING_CHECK, "", null, id, "r0"));
 
-const forSlot = (slot: Scope.Scope, asker: string | null = null) =>
+const forSlot = (
+  scope: Scope.Scope,
+  asker: string | null = null,
+  slot: CheckSlot = { recorded: null },
+) =>
   waitForMemory({
     env: rig.pluginEnv(),
     stateDir: rig.stateDir,
     runId: "r1",
     what: "verify",
     asker,
-    checkSlot: slot,
+    checkSlot: { scope, slot },
     untilStopped: Effect.never,
   });
 
@@ -303,12 +308,40 @@ test("Checks that start together take the free slots and no more, and a closed s
           `waiting for a Check slot on ${hostname()}: 2 running`,
         );
 
-        yield* Scope.close(slots[0]!, Exit.void);
+        yield* Scope.close(slots[fibers.indexOf(ended[0]!)]!, Exit.void);
         yield* settle;
         expect(Arr.every(fibers, (fiber) => fiber.pollUnsafe() !== undefined)).toBe(true);
         expect(yield* memoryWaitOf("r1")).toBeNull();
         for (const slot of slots) {
           yield* Scope.close(slot, Exit.void);
+        }
+      }),
+    ),
+  ));
+
+test("a Check kept across a handover and one just admitted fill the cap together, and the admitted one is counted once its record is written", () =>
+  runEffect(
+    onTestClock(
+      Effect.gen(function* () {
+        yield* writeConfigValue(rig.userDir, "check_concurrency", 2);
+        yield* runningCheck("kept");
+        const admitted: CheckSlot = { recorded: null };
+        const scopes = [yield* Scope.make(), yield* Scope.make()];
+        expect(yield* forSlot(scopes[0]!, null, admitted)).toBe("free");
+        const fiber = yield* Effect.forkChild(forSlot(scopes[1]!));
+        yield* settle;
+        expect((yield* memoryWaitOf("r1"))?.sentence).toBe(
+          `waiting for a Check slot on ${hostname()}: 2 running`,
+        );
+
+        admitted.recorded = "admitted";
+        yield* runningCheck("admitted");
+        yield* endedCheck("kept");
+        yield* TestClock.adjust("15 seconds");
+        yield* settle;
+        expect(yield* Fiber.join(fiber)).toBe("waited");
+        for (const scope of scopes) {
+          yield* Scope.close(scope, Exit.void);
         }
       }),
     ),

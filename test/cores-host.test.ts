@@ -3,12 +3,13 @@ import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, Fiber, FileSystem, Schema } from "effect";
+import { Effect, Fiber, FileSystem, Schema, Stream } from "effect";
 import { runningChecks } from "../src/check-processes";
 import { writeConfigValue } from "../src/config";
 import { evidenceDir } from "../src/engine";
 import { resetExecutors } from "../src/executors";
-import { connect } from "../src/host";
+import type { TaskView } from "../src/board-model";
+import { connect, frontDoor, socketOf } from "../src/host";
 import { holdsBudgetOf, memoryWaitOf, waitLine } from "../src/memory-wait";
 import { readVerifications } from "../src/verify";
 import { VerifySpecSchema } from "../src/verify-spec";
@@ -111,6 +112,30 @@ test("a Check over the Machine's check_concurrency waits for a slot, pausing onl
           COLLIE_MEMORY_EVERY: "100 millis",
         });
         const client = yield* connect(world.state).pipe(Effect.orDie);
+        const board = new Map<string, TaskView>();
+        yield* (yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie)).board().pipe(
+          Stream.runForEach((message) =>
+            Effect.sync(() => {
+              if (message._tag === "Snapshot") {
+                board.clear();
+                for (const task of message.tasks) {
+                  board.set(task.id, task);
+                }
+              } else if (message._tag === "Upsert") {
+                board.set(message.task.id, message.task);
+              } else if (message._tag === "Remove") {
+                board.delete(message.id);
+              }
+            }),
+          ),
+          Effect.forkScoped,
+        );
+        const cardOf = (run: string) =>
+          Effect.sync(() =>
+            Option.getOrUndefined(
+              Arr.findFirst([...board.values()], (view) => view.runs.includes(run)),
+            ),
+          );
         const start = (id: string, input: Readonly<Record<string, string>>) =>
           client
             .start({
@@ -152,6 +177,11 @@ test("a Check over the Machine's check_concurrency waits for a slot, pausing onl
           (one) => one !== null,
         );
         expect(waitLine(wait!)).toMatch(/^Waiting for a Check slot on .+: 2 running\.$/);
+        const card = yield* until(
+          () => cardOf(runId),
+          (view) => Str.includes("Check slot")(view?.sentence ?? ""),
+        );
+        expect(card?.sentence).toBe(waitLine(wait!));
         expect(yield* hostRecords(world.state, holdsBudgetOf(runId, launched.agent))).toBe(true);
         const shown = yield* collie(world, ["run", "show", runId]);
         expect(
@@ -179,7 +209,7 @@ test("a Check over the Machine's check_concurrency waits for a slot, pausing onl
     ["attended.workflow.ts", "checking.workflow.ts"],
   ));
 
-test("an agent and a Check start with the thread budget of the Machine's effective cores, replacing what the host inherited", () =>
+test("an agent and a Check start with the thread budget of the Machine's effective cores, replacing what the host inherited and what a role's profile sets", () =>
   proves(
     "collie-thread-budget-",
     (world, core) =>
@@ -193,6 +223,13 @@ test("an agent and a Check start with the thread budget of the Machine's effecti
           COLLIE_PROC: yield* machineOf(world, "0-23"),
           GOMAXPROCS: "64",
         });
+        yield* writeConfigValue(
+          world.config,
+          "agent_profile",
+          yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+            "*": { env: { GOMAXPROCS: "64" } },
+          }),
+        ).pipe(Effect.orDie);
         const client = yield* connect(world.state).pipe(Effect.orDie);
         const { runId } = yield* client
           .start({

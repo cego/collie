@@ -14,6 +14,7 @@ import {
   Schema,
   Scope,
 } from "effect";
+import type { CheckSlot } from "./check-slot";
 import { machineShare } from "./cores";
 import type { PluginEnv } from "./env";
 import { diskSaid, lowOn, readDisk } from "./disk";
@@ -75,34 +76,46 @@ export const holdsBudgetOf = (runId: string, agent: string) =>
   Effect.map(waitsOf(runId), (waits) => Arr.some(waits, (one) => one.asker === agent));
 
 // WARNING: counted in this process as well as in the registry, so Checks admitted together cannot pass the cap before either is recorded.
-const slots = new Map<string, { held: number; freed: Deferred.Deferred<void> }>();
+const slots = new Map<string, { taken: Set<CheckSlot>; freed: Deferred.Deferred<void> }>();
 const slotsOf = (stateDir: string) => {
-  const found = slots.get(stateDir) ?? { held: 0, freed: Deferred.makeUnsafe<void>() };
+  const found = slots.get(stateDir) ?? { taken: new Set(), freed: Deferred.makeUnsafe<void>() };
   slots.set(stateDir, found);
   return found;
 };
 
-const takeSlot = (env: PluginEnv, stateDir: string, scope: Scope.Scope) =>
+const takeSlot = (env: PluginEnv, stateDir: string, asked: AskedSlot) =>
   Effect.gen(function* () {
     const { cap } = yield* machineShare(env);
-    const recorded = (yield* RunRecords.use((records) => records.everyControl(RUNNING_CHECK)))
-      .length;
-    const held = slotsOf(stateDir);
-    const running = Math.max(held.held, recorded);
+    const recorded = new Set(
+      Arr.map(
+        yield* RunRecords.use((records) => records.everyControl(RUNNING_CHECK)),
+        (row) => row.key,
+      ),
+    );
+    const own = slotsOf(stateDir);
+    const running =
+      recorded.size +
+      Arr.filter([...own.taken], (one) => one.recorded === null || !recorded.has(one.recorded))
+        .length;
     if (running >= cap) {
       return running;
     }
-    held.held += 1;
+    own.taken.add(asked.slot);
     yield* Scope.addFinalizer(
-      scope,
+      asked.scope,
       Effect.sync(() => {
-        held.held -= 1;
-        Deferred.doneUnsafe(held.freed, Exit.void);
-        held.freed = Deferred.makeUnsafe<void>();
+        own.taken.delete(asked.slot);
+        Deferred.doneUnsafe(own.freed, Exit.void);
+        own.freed = Deferred.makeUnsafe<void>();
       }),
     );
     return null;
   });
+
+interface AskedSlot {
+  readonly scope: Scope.Scope;
+  readonly slot: CheckSlot;
+}
 
 export const waitForMemory = (opts: {
   readonly env: PluginEnv;
@@ -112,7 +125,7 @@ export const waitForMemory = (opts: {
   readonly checkout?: string;
   readonly memory?: boolean;
   readonly asker?: string | null;
-  readonly checkSlot?: Scope.Scope;
+  readonly checkSlot?: AskedSlot;
   readonly stopped?: Effect.Effect<boolean, never, FileSystem.FileSystem>;
   readonly untilStopped: Effect.Effect<void, never, FileSystem.FileSystem>;
   readonly say?: (sentence: string) => Effect.Effect<void>;

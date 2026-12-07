@@ -156,6 +156,8 @@ import { detailOf, faceOf, fullOf } from "./card-face";
 import { startCheckout } from "./agent-start";
 import { configuredAgents } from "./agents";
 import { Collecting } from "./collecting";
+import { CurrentCheckSlot } from "./check-slot";
+import type { CheckSlot } from "./check-slot";
 import { memoryWaitOf, waitForMemory, waitLine } from "./memory-wait";
 import { machineShare, threadEnv } from "./cores";
 import { runLog } from "./agent-end";
@@ -4250,6 +4252,7 @@ export const frontDoorHandlers = (
                     const untilStopped = untilControlSet(runId, STOP).pipe(
                       Effect.provideService(RunRecords, runRecords),
                     );
+                    const slot: CheckSlot = { recorded: null };
                     const memory = yield* waitForMemory({
                       env,
                       stateDir: env.stateDir,
@@ -4263,7 +4266,7 @@ export const frontDoorHandlers = (
                       stopped,
                       untilStopped,
                       say: (sentence) => echo("stderr")(`${sentence}\n`),
-                      checkSlot: yield* Effect.scope,
+                      checkSlot: { scope: yield* Effect.scope, slot },
                     });
                     if (memory === "stopped") {
                       yield* Queue.fail(
@@ -4318,6 +4321,7 @@ export const frontDoorHandlers = (
                             }),
                         ),
                         Effect.result,
+                        Effect.provideService(CurrentCheckSlot, slot),
                       ),
                       // WARNING: Ending the race ends the command's process group with its scope.
                       untilStopped.pipe(

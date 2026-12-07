@@ -120,6 +120,8 @@ import { handoffsDir } from "./handoffs";
 import { encodeSubagents, readSubagents } from "./subagents";
 import type { UsageReading } from "./usage-model";
 import { currentEnv } from "./env";
+import { CurrentCheckSlot } from "./check-slot";
+import type { CheckSlot } from "./check-slot";
 import { waitForMemory } from "./memory-wait";
 import { measure, readMeasurements } from "./measurement";
 import { baseTreesDir } from "./base-tree";
@@ -4473,10 +4475,11 @@ export const hostLayer: (options: {
           }
           return record;
         });
-      const check = (asked: Parameters<Sdk.HostApi["verify"]>[0], recorded: CheckPass) =>
-        under(
+      const check = (asked: Parameters<Sdk.HostApi["verify"]>[0], recorded: CheckPass) => {
+        const slot: CheckSlot = { recorded: null };
+        return under(
           Effect.gen(function* () {
-            const slot = yield* Effect.scope;
+            const scope = yield* Effect.scope;
             const approved = yield* approvedOf(dir, asked.runId);
             const spec = Option.getOrUndefined(
               Arr.findFirst(approved, (entry) => entry.name === asked.name),
@@ -4508,6 +4511,16 @@ export const hostLayer: (options: {
               }
             }
             const env = yield* currentEnv.pipe(Effect.option);
+            const { CheckProcesses } = yield* Effect.promise(() => import("./check-processes"));
+            // WARNING: a replay claims the Check handed over to it, which already holds a slot (D5).
+            const handedOver = Arr.some(
+              yield* (yield* CheckProcesses).takenOver,
+              (one) =>
+                one.run === asked.runId &&
+                one.name === spec.name &&
+                one.pass === recorded.pass &&
+                one.round === recorded.round,
+            );
             if (Option.isSome(env)) {
               const memory = yield* waitForMemory({
                 env: { ...env.value, userDir: options.userDir ?? env.value.userDir },
@@ -4517,7 +4530,7 @@ export const hostLayer: (options: {
                 checkout: asked.cwd,
                 stopped: set(STOP, asked.runId),
                 untilStopped: untilSet(asked.runId, STOP).pipe(Effect.asVoid),
-                checkSlot: slot,
+                ...(!handedOver && { checkSlot: { scope, slot } }),
               });
               if (memory === "stopped") {
                 return yield* new WorkflowError({
@@ -4605,8 +4618,9 @@ export const hostLayer: (options: {
             return yield* new WorkflowError({
               reason: `${spec.name} did not finish: the Run was stopped while it ran`,
             });
-          }).pipe(Effect.scoped),
+          }).pipe(Effect.scoped, Effect.provideService(CurrentCheckSlot, slot)),
         );
+      };
       const placing = options.placing
         ? Effect.succeed(options.placing)
         : currentEnv.pipe(

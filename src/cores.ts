@@ -54,7 +54,7 @@ export const effectiveCores = Effect.fn("Cores.effective")(function* (roots: {
   const fs = yield* FileSystem.FileSystem;
   const read = (path: string) => fs.readFileString(path).pipe(Effect.orElseSucceed(() => ""));
   const affinity = allowedCount(yield* read(`${roots.proc}/self/status`)) ?? availableParallelism();
-  const own = /^0::(\S+)$/m.exec(yield* read(`${roots.proc}/self/cgroup`));
+  const own = /^0::(.+)$/m.exec(yield* read(`${roots.proc}/self/cgroup`));
   if (own === null) {
     return affinity;
   }
