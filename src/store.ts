@@ -686,7 +686,6 @@ const migrations = (imports: {
       `INSERT INTO collie_artefact_words (rowid, words, facets) SELECT slot, ${artefactWords("data")}, ${artefactFacets("data", "collie_artefacts.run")} FROM collie_artefact_slots JOIN collie_artefacts USING (run, id)`,
     );
   }),
-  // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "36_generation_hints": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const columns = yield* sql<{ readonly name: string }>`PRAGMA table_info(collie_generations)`;
@@ -769,6 +768,7 @@ const migrations = (imports: {
       ) WITHOUT ROWID
     `;
   }),
+  // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`
