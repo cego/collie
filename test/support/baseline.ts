@@ -4151,11 +4151,16 @@ const deliveredAs = (
   output: Schema.Json = SLICES_OPENED,
   before = "",
   mergeable: "yes" | "conflict" = "yes",
-  on: { readonly name: MrForge; readonly mr?: Partial<ForgeModel["mrs"][number]> } = {
+  on: {
+    readonly name: MrForge;
+    readonly mr?: Partial<ForgeModel["mrs"][number]>;
+    readonly model?: Partial<ForgeModel>;
+  } = {
     name: "gitlab",
   },
 ) => {
   const write = forge.holding({
+    ...on.model,
     installed: true,
     loggedIn: [FORGE_HOST[on.name]],
     login: "tester",
@@ -7280,6 +7285,123 @@ scenario(
             ),
           ),
         ]);
+      }),
+    ),
+);
+
+const stillDescribing = (
+  forge: Parameters<typeof deliveredAs>[0],
+  cited: string,
+  body: string,
+  model: Partial<ForgeModel> = {},
+) =>
+  deliveredAs(
+    forge,
+    "passed",
+    {
+      ...SLICES_OPENED,
+      verdict: "findings",
+      findings: [{ severity: "major", title: DESCRIPTION_GAP, file: cited, line: 3, forge: true }],
+    },
+    "",
+    "yes",
+    { name: "gitlab", mr: { body }, model },
+  );
+
+scenario(
+  "slice path: a deliverer reporting the same description finding twice, the description unchanged, parks no-progress on the description",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description-stuck";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const cited = `${plan}/issues/01-first.md`;
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          stillDescribing(forge, cited, "the first wording"),
+          stillDescribing(forge, cited, "the first wording"),
+        ]);
+        const why = yield* parkedOn({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(why).toContain(`delivery: finding:${DESCRIPTION_GAP} failed again at`);
+        expect(why).toEndWith("changed the merge request description");
+        expect(why).not.toContain(cited);
+        expect(yield* parkedCause(runId)).toBe("no-progress");
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a deliverer that replaces the description between two rounds reporting the same finding is not parked",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description-replaced";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const cited = `${plan}/issues/01-first.md`;
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          stillDescribing(forge, cited, "the first wording"),
+          stillDescribing(forge, cited, "the second wording"),
+          deliveredAs(forge, "passed"),
+        ]);
+        const ending = yield* driven(
+          { entry: shipped("implement"), runId, input: { plan, ...FINISH } },
+          (run) =>
+            Effect.raceFirst(
+              Effect.map(ended(run.status), outcomeText),
+              Effect.map(
+                until(
+                  () => parkedWhy(runId),
+                  (got) => got !== "",
+                ),
+                (why) => `parked: ${why}`,
+              ),
+            ),
+        );
+        yield* bin.restore();
+
+        expect(ending).toBe(SLICES_MR);
+        expect(yield* wasAsked(runId, "mr.round-3")).toBe(true);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: a description the forge refuses to read counts as unchanged, so the same description finding twice parks no-progress",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-description-unreadable";
+        const { bin, forge } = yield* onSlices(runId);
+        const plan = yield* planOf(ONE_SLICE);
+        const cited = `${plan}/issues/01-first.md`;
+        const refusing = { refusesDescription: true };
+        yield* rig.queueOutputs([
+          slicedAs("made the first"),
+          CLEAN_SYNTHESIS,
+          stillDescribing(forge, cited, "the first wording", refusing),
+          stillDescribing(forge, cited, "the second wording", refusing),
+        ]);
+        const why = yield* parkedOn({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(why).toContain(`delivery: finding:${DESCRIPTION_GAP} failed again at`);
+        expect(why).toEndWith("changed the merge request description");
+        expect(yield* parkedCause(runId)).toBe("no-progress");
       }),
     ),
 );

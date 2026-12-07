@@ -265,6 +265,7 @@ export const ForgeModel = Schema.Struct({
     }),
   ),
   refusesNote: Schema.optionalKey(Schema.Finite),
+  refusesDescription: Schema.optionalKey(Schema.Boolean),
   refusesIssueWrite: Schema.optionalKey(Schema.Finite),
   ancestry: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
   gone: Schema.optionalKey(Schema.Array(Schema.String)),
