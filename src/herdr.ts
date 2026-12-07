@@ -1,17 +1,7 @@
 import * as Arr from "effect/Array";
 import type { PlatformServices } from "./platform";
 import type { Schema } from "effect";
-import {
-  Config,
-  Context,
-  Data,
-  Deferred,
-  Duration,
-  Effect,
-  Option,
-  Queue,
-  Stream,
-} from "effect";
+import { Config, Context, Data, Deferred, Duration, Effect, Option, Queue, Stream } from "effect";
 import type { PluginEnv } from "./env";
 import { reason } from "./naming";
 import type { HerdrMachine } from "./peers-model";
