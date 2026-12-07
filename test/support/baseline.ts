@@ -8061,6 +8061,33 @@ scenario(
     ),
 );
 
+scenario(
+  "a renovation whose Assess was journaled before it named applications resumes past its claim without asking",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { bin, head, deployed } = yield* deploying("gitlab", [
+          { name: "production", tier: "production", deployed: OLDER },
+        ]);
+        claimed.length = 0;
+        const runId = "r-ren-pre-claims";
+        const entry = shipped("renovate");
+        const { applications: _applications, stage_jobs: _stageJobs, ...journaled } = APP_BUMPS;
+        yield* rig.queueOutputs([TRACKED, journaled, ...APPLICATION.slice(2), RELEASED, RECORDED]);
+        expect(yield* awaitingIn({ entry, runId, input: {}, host: holdingClaim })).toContain(
+          "production to carry",
+        );
+
+        yield* deployed(head);
+        const result = yield* resumed({ entry, runId, input: {}, host: holdingClaim });
+        yield* bin.restore();
+        expect(said(result)).toBe("REN-1: renovated 1.2.0; production carries it");
+        expect(yield* prompts()).toHaveLength(8);
+        expect(claimed).toEqual([`claim ${runId}`, `release ${runId}`]);
+      }),
+    ),
+);
+
 scenario("a fork's landing reads its forge, and gets the GitHub content on a GitHub checkout", () =>
   runEffect(
     Effect.gen(function* () {
