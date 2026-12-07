@@ -4247,24 +4247,89 @@ export const frontDoorHandlers = (
                     const untilStopped = untilControlSet(runId, STOP).pipe(
                       Effect.provideService(RunRecords, runRecords),
                     );
-                    const slot: CheckSlot = { recorded: null, admit: null };
-                    const memory = yield* waitForMemory({
-                      env,
-                      stateDir: env.stateDir,
-                      runId,
-                      what: `collie verify "${name}"`,
-                      checkout: where,
-                      reserve: "disk-intensive",
-                      asker:
-                        whoOf(client).origin === "agent" && from?.run === runId
-                          ? (from.agent ?? null)
-                          : null,
-                      stopped,
-                      untilStopped,
-                      say: (sentence) => echo("stderr")(`${sentence}\n`),
-                      checkSlot: { scope: yield* Effect.scope, slot },
-                    });
-                    if (memory === "stopped") {
+                    // WARNING: the slot needs a scope of its own: the stream's outlives the verify, so it would never be freed.
+                    const collected = yield* Effect.scoped(
+                      Effect.gen(function* () {
+                        const slot: CheckSlot = { recorded: null, admit: null };
+                        const memory = yield* waitForMemory({
+                          env,
+                          stateDir: env.stateDir,
+                          runId,
+                          what: `collie verify "${name}"`,
+                          checkout: where,
+                          reserve: "disk-intensive",
+                          asker:
+                            whoOf(client).origin === "agent" && from?.run === runId
+                              ? (from.agent ?? null)
+                              : null,
+                          stopped,
+                          untilStopped,
+                          say: (sentence) => echo("stderr")(`${sentence}\n`),
+                          checkSlot: { scope: yield* Effect.scope, slot },
+                        });
+                        if (memory === "stopped") {
+                          return "stopped" as const;
+                        }
+                        const started = pipe(yield* nowIso, Str.replaceAll(/[:.]/g, "-"));
+                        const log = `${evidenceDir(env.stateDir, runId)}/verify/${started}-${pipe(name, Str.replaceAll(/[^\w.-]/g, "_"))}.log`;
+                        return yield* Effect.raceFirst(
+                          collect(
+                            evidenceDir(env.stateDir, runId),
+                            {
+                              run: runId,
+                              name,
+                              executable,
+                              argv,
+                              cwd: where,
+                              by: "agent",
+                              expect,
+                              log,
+                              step: step?.step,
+                              place: step?.place,
+                              ...(isolation !== undefined && {
+                                isolated: {
+                                  ...isolation,
+                                  checkouts: baseTreesDir(env.stateDir, runId),
+                                },
+                              }),
+                            },
+                            {
+                              stdout: echo("stdout"),
+                              stderr: echo("stderr"),
+                              started: (check) =>
+                                Queue.offer(queue, { _tag: "Started", check }).pipe(Effect.asVoid),
+                              said: (line) =>
+                                echo("stderr")(`${line}\n`).pipe(
+                                  Effect.andThen(appendLog(runDir(env.stateDir, runId), line)),
+                                  Effect.ignore({ log: "Warn" }),
+                                  Effect.provideService(RunRecords, runRecords),
+                                  Effect.provideService(FileSystem.FileSystem, fs),
+                                ),
+                            },
+                          ).pipe(
+                            Effect.mapError(
+                              (cause) =>
+                                new HostRefused({
+                                  reason: `${cause.state ? "invalid_state" : REFUSED_INPUT}: ${cause.why}`,
+                                }),
+                            ),
+                            Effect.result,
+                            Effect.provideService(CurrentCheckSlot, slot),
+                          ),
+                          // WARNING: Ending the race ends the command's process group with its scope.
+                          untilStopped.pipe(
+                            Effect.as(
+                              Result.fail(
+                                new HostRefused({
+                                  reason: `invalid_state: run ${runId} was stopped while "${name}" ran, so it was ended and recorded nothing.`,
+                                }),
+                              ),
+                            ),
+                          ),
+                        );
+                      }),
+                    );
+                    if (collected === "stopped") {
                       yield* Queue.fail(
                         queue,
                         new HostRefused({
@@ -4273,63 +4338,6 @@ export const frontDoorHandlers = (
                       );
                       return;
                     }
-                    const started = pipe(yield* nowIso, Str.replaceAll(/[:.]/g, "-"));
-                    const log = `${evidenceDir(env.stateDir, runId)}/verify/${started}-${pipe(name, Str.replaceAll(/[^\w.-]/g, "_"))}.log`;
-                    const collected = yield* Effect.raceFirst(
-                      collect(
-                        evidenceDir(env.stateDir, runId),
-                        {
-                          run: runId,
-                          name,
-                          executable,
-                          argv,
-                          cwd: where,
-                          by: "agent",
-                          expect,
-                          log,
-                          step: step?.step,
-                          place: step?.place,
-                          ...(isolation !== undefined && {
-                            isolated: {
-                              ...isolation,
-                              checkouts: baseTreesDir(env.stateDir, runId),
-                            },
-                          }),
-                        },
-                        {
-                          stdout: echo("stdout"),
-                          stderr: echo("stderr"),
-                          started: (check) =>
-                            Queue.offer(queue, { _tag: "Started", check }).pipe(Effect.asVoid),
-                          said: (line) =>
-                            echo("stderr")(`${line}\n`).pipe(
-                              Effect.andThen(appendLog(runDir(env.stateDir, runId), line)),
-                              Effect.ignore({ log: "Warn" }),
-                              Effect.provideService(RunRecords, runRecords),
-                              Effect.provideService(FileSystem.FileSystem, fs),
-                            ),
-                        },
-                      ).pipe(
-                        Effect.mapError(
-                          (cause) =>
-                            new HostRefused({
-                              reason: `${cause.state ? "invalid_state" : REFUSED_INPUT}: ${cause.why}`,
-                            }),
-                        ),
-                        Effect.result,
-                        Effect.provideService(CurrentCheckSlot, slot),
-                      ),
-                      // WARNING: Ending the race ends the command's process group with its scope.
-                      untilStopped.pipe(
-                        Effect.as(
-                          Result.fail(
-                            new HostRefused({
-                              reason: `invalid_state: run ${runId} was stopped while "${name}" ran, so it was ended and recorded nothing.`,
-                            }),
-                          ),
-                        ),
-                      ),
-                    );
                     if (collected._tag === "Failure") {
                       yield* Queue.fail(queue, collected.failure);
                       return;

@@ -154,6 +154,8 @@ export const waitForMemory = (opts: {
             sentence: `waiting for a Check slot on ${machineName()}: ${running} running`,
           } as const);
     });
+    // WARNING: taken before each read, so a slot freed while it reads still wakes the wait.
+    let freedSlot = slotsOf(opts.stateDir).freed;
     const first = yield* read;
     if (first === null) {
       return "free";
@@ -192,10 +194,10 @@ export const waitForMemory = (opts: {
       }).pipe(Effect.ignore({ log: "Warn" }));
     const freed = Effect.gen(function* () {
       for (;;) {
-        const freedSlot = slotsOf(opts.stateDir).freed;
         yield* opts.checkSlot === undefined
           ? machineAgainAfter(period)
           : Effect.raceFirst(machineAgainAfter(period), Deferred.await(freedSlot));
+        freedSlot = slotsOf(opts.stateDir).freed;
         const now = yield* read;
         if (now === null) {
           return;

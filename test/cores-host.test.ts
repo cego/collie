@@ -281,3 +281,45 @@ test("an agent and a Check start with the thread budget of the Machine's effecti
       }).pipe(Effect.ensuring(stopHost(world.state))),
     ["attended.workflow.ts"],
   ));
+
+test("with check_concurrency at 1, a verify run after another has ended starts without waiting for a Check slot", () =>
+  proves(
+    "collie-check-slot-freed-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* committed(world, []);
+        yield* writeConfigValue(world.config, "check_concurrency", 1).pipe(Effect.orDie);
+        yield* hostEnv({
+          COLLIE_STATE_DIR: world.state,
+          COLLIE_USER_DIR: world.config,
+          COLLIE_PROC: yield* machineOf(world, null),
+        });
+        const client = yield* connect(world.state).pipe(Effect.orDie);
+        const { runId } = yield* client
+          .start({
+            project: world.project,
+            id: "attended",
+            request: "start",
+            input: { work: "it" },
+          })
+          .pipe(Effect.orDie);
+        for (const name of ["first", "second"]) {
+          const ran = yield* collie(world, [
+            "verify",
+            "--run",
+            runId,
+            "--cwd",
+            world.project,
+            "--name",
+            name,
+            "--",
+            "/bin/true",
+          ]).pipe(Effect.timeout("10 seconds"), Effect.orDie);
+          expect(ran.stderr).not.toContain("waiting for a Check slot");
+          expect(
+            (yield* Schema.decodeUnknownEffect(Ran)(ran.envelope.data).pipe(Effect.orDie)).ran,
+          ).toBe(true);
+        }
+      }).pipe(Effect.ensuring(stopHost(world.state))),
+    ["attended.workflow.ts"],
+  ));
