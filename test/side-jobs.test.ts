@@ -301,9 +301,9 @@ test("a card written while a publish's nudge waits wakes the merge watch, and on
           herdr: new Herdr(env),
           board: Effect.succeed({ runs: [], views: [] }),
           boards,
-          rows: Effect.sync(() => {
+          rows: Effect.suspend(() => {
             rounds++;
-            return { runs: [], views: [] };
+            return Effect.die("counted, and ended before it reads anything");
           }),
           nudged,
           panels: new Map(),
