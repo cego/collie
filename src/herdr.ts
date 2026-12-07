@@ -297,6 +297,7 @@ export class Herdr {
     > = Stream.suspend(() => {
       let statuses: ReadonlyMap<string, AgentInfo["status"]> | undefined;
       let names: ReadonlyMap<string, string> = new Map();
+      let turns: ReadonlyMap<string, number> = new Map();
       return this.told().pipe(
         Stream.map(({ view, note }) => {
           const roster = rosterOf(view);
@@ -305,6 +306,12 @@ export class Herdr {
           }
           const now = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.status] as const));
           const named = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.name] as const));
+          const turned = new Map(
+            Arr.map(
+              roster,
+              (agent) => [agent.paneId, view.terminals.get(agent.paneId)?.turn ?? 0] as const,
+            ),
+          );
           const at = note?.method === "event" ? (note.params.terminal ?? "") : "";
           if (
             note?.method === "event" &&
@@ -316,13 +323,14 @@ export class Herdr {
           }
           if ((note === null || note.method === "missed") && statuses !== undefined) {
             for (const pane of new Set([...now.keys(), ...statuses.keys()])) {
-              if (now.get(pane) !== statuses.get(pane)) {
+              if (now.get(pane) !== statuses.get(pane) || turned.get(pane) !== turns.get(pane)) {
                 onAgentMoved(named.get(pane) ?? names.get(pane) ?? pane, true);
               }
             }
           }
           statuses = now;
           names = named;
+          turns = turned;
           return roster;
         }),
         Stream.changesWith(sameRoster),

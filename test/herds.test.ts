@@ -104,6 +104,37 @@ test("an agent whose state moved while core's events were down is named when the
     }),
   ));
 
+test("an agent whose turn advanced while core's events were down, its status unchanged, is named when the roster resyncs", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      const herdr = new Herdr(rig.pluginEnv());
+      const idle = yield* Deferred.make<void>();
+      const resynced = yield* Deferred.make<string>();
+      yield* herdr
+        .agentRoster((agent, missed) => {
+          if (missed) {
+            Deferred.doneUnsafe(resynced, Effect.succeed(agent));
+          }
+        })
+        .pipe(
+          Stream.runForEach((alive) =>
+            Arr.some(alive, (agent) => agent.name === "impl-1" && agent.status === "idle")
+              ? Deferred.succeed(idle, undefined)
+              : Effect.void,
+          ),
+          Effect.forkChild,
+        );
+      yield* rig.addAgent("impl-1");
+      yield* Deferred.await(idle).pipe(Effect.timeout("10 seconds"));
+      const release = core.hold("events.subscribe");
+      yield* core.dropEvents;
+      yield* core.turnEnds("impl-1");
+      release();
+      expect(yield* Deferred.await(resynced).pipe(Effect.timeout("10 seconds"))).toBe("impl-1");
+    }),
+  ));
+
 test("a roster whose agent moved its cwd, or whose agents came in another order, is a new roster", () => {
   const agent: (name: string, cwd: string) => AgentInfo = (name, cwd) => ({
     name,

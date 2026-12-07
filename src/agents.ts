@@ -3712,7 +3712,6 @@ const makeAgents: (
             ([runId, asked]) => [runId, new Map(Arr.map(asked, (one) => [one.name, one] as const))],
           ),
         );
-        const alive = yield* Effect.cached(host.herdr.agentList().pipe(Effect.option));
         for (const agent of asking) {
           const launchesOf = Arr.filter(launches, (one) => one.agent === agent);
           const own = Arr.sortWith(
@@ -3739,9 +3738,11 @@ const makeAgents: (
             if (!(yield* tend(null))) {
               continue;
             }
-            if (
-              Option.exists(yield* alive, (found) => !Arr.some(found, (one) => one.name === agent))
-            ) {
+            const gone = yield* host.herdr.agentStatus(agent).pipe(
+              Effect.as(false),
+              Effect.catch((cause) => Effect.succeed(cause.code === "agent_not_found")),
+            );
+            if (gone) {
               yield* tend(goneAnswer(agent));
             }
           }

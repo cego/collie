@@ -3363,6 +3363,17 @@ export const register = (share: number) => {
       }),
     ));
 
+  test("a question whose agent is alive is tended without listing core's terminals", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* finishedThenAsked;
+        const before = (yield* rig.cmds()).length;
+        yield* session(tendR1);
+        expect(yield* answersOfR1).toEqual([null, null]);
+        expect((yield* rig.cmds()).slice(before)).not.toContain("terminal.list");
+      }),
+    ));
+
   test("a pass of question tending reads its Runs' questions once, and closes what it asked when the agent is gone", () =>
     runEffect(
       Effect.gen(function* () {
