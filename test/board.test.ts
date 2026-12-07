@@ -5,14 +5,10 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import { expect, test } from "bun:test";
 import type { Path } from "effect";
-import { Clock, DateTime, Effect, Fiber, FileSystem, Queue, Schema, Stream } from "effect";
-import { TestClock } from "effect/testing";
-import { buildBoard, checksAt, earliestDue, withForge, heldLine, sentenceFor } from "../src/board";
-import { shareBoard } from "../src/board-stream";
-import type { KeptCards, Sentence } from "../src/board";
-import { CardRows, writeCards } from "../src/card-rows";
-import type { Written } from "../src/card-rows";
-import { ageAt, mrLabel, sentenceAt } from "../src/board-model";
+import { Clock, DateTime, Effect, Fiber, FileSystem, Schema } from "effect";
+import { checksAt, withForge, heldLine, sentenceFor } from "../src/board";
+import type { buildBoard, Sentence } from "../src/board";
+import { mrLabel, saidAt } from "../src/board-model";
 import type { Flow, ForgeChecks, Mergeability, MrState, OfferView } from "../src/board-model";
 import { Branches, branchKey } from "../src/branches";
 import { appendStepLine } from "../src/steps";
@@ -50,7 +46,6 @@ import {
   VERIFYING,
   verifyingOf,
 } from "../src/verify";
-import type { Verification } from "../src/verify";
 import { checkSentence, followLog } from "../src/checks";
 import { MEMORY_WAIT } from "../src/memory-wait";
 import { encodeCheckRecord } from "../src/check-processes";
@@ -59,23 +54,30 @@ import type { AgentInfo } from "../src/herdr";
 import { appendLine, toldIn, toldLine } from "../src/steering";
 import type { Delivery } from "../src/steering";
 import { herdLines } from "../src/toolkit";
-import { boardLine } from "../src/commands/board";
 import { append as appendProposal } from "../src/proposals";
 import type { ProposalLine } from "../src/proposals";
 import type { AgentEntry } from "../src/registry";
 import { factsOfView } from "../src/runs";
 import type { RunFacts } from "../src/runs";
 import type { RunView } from "../src/engine";
-import type { TaskRecord } from "../src/task";
 import { memoryRecords, runEffect } from "./support/effect";
 import { hostRecords, hostRunRecords, madeRun, recordsAt } from "./support/records";
 import { RUNNING_CHECK, RunRecords } from "../src/run-records";
 import { exec } from "./support/command";
 import { collie, proves } from "./support/world";
-import { recordedCheck } from "./board.test-utils";
+import {
+  atTime,
+  board,
+  checked,
+  launched,
+  marking,
+  recordedCheck,
+  scratch,
+  TASK,
+  took,
+} from "./board.test-utils";
 import { stopHost, until } from "./support/host";
-import type { Launched } from "../src/launches";
-import { orderLaunch, recordLaunch } from "../src/launches";
+import { recordLaunch } from "../src/launches";
 import { epochMs } from "../src/time";
 import { seedIntent, writeIntent } from "../src/intent";
 import { updateApproved } from "../src/verify-spec";
@@ -437,7 +439,7 @@ const FORMS: Array<[string, Sentence, string]> = [
 
 for (const [form, given, expected] of FORMS) {
   test(`the sentence for ${form}`, () => {
-    expect(sentenceFor(given)).toBe(expected);
+    expect(saidAt(sentenceFor(given), 0)).toBe(expected);
   });
 }
 
@@ -610,23 +612,10 @@ test("a filter narrows the rows that are drawn and never what is supervised", ()
 });
 
 test("a step nobody named a verb for says what it is doing, never its id", () => {
-  expect(sentenceFor(facts({ step: { id: "cego.lint", round: null } }))).not.toContain("cego.lint");
+  expect(saidAt(sentenceFor(facts({ step: { id: "cego.lint", round: null } })), 0)).not.toContain(
+    "cego.lint",
+  );
 });
-
-const scratch = Effect.fn("board.scratch")(function* () {
-  const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped({
-    prefix: "collie-board-",
-  });
-  return { dir, env: readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: "/project" }) };
-});
-
-const TASK: TaskRecord = {
-  id: "task-1",
-  workspace: "w1",
-  label: "collie | Control plane",
-  cwd: "/project",
-  created_at: "2026-09-14T09:00:00Z",
-};
 
 function agent(name: string, status: AgentInfo["status"]) {
   const returned: AgentInfo = {
@@ -652,23 +641,6 @@ function registered(agent: string, runId: string) {
   };
   return returned;
 }
-
-const board = Effect.fn("board.build")(function* (
-  env: ReturnType<typeof readEnv>,
-  runs: ReadonlyArray<RunFacts>,
-  over: Partial<Parameters<typeof buildBoard>[0]> = {},
-) {
-  return yield* buildBoard({
-    env,
-    runs,
-    tasks: [TASK],
-    registered: [],
-    proposals: [],
-    mrStates: new Map(),
-    now: epochMs("2026-09-14T10:05:00Z"),
-    ...over,
-  });
-});
 
 test("a Task's Runs are one card, and a Run with no Task is its own", () =>
   runEffect(
@@ -1069,34 +1041,6 @@ test("a check Collie is running outranks what an idle agent last said", () =>
     }),
   ));
 
-const launched = Effect.fn("board.launched")(function* (
-  stateDir: string,
-  runId: string,
-  operations: ReadonlyArray<string>,
-) {
-  for (const operation of operations) {
-    const launch: Launched = {
-      agent: `${runId}-${operation}`,
-      output: `${stateDir}/agents/${runId}/${operation}.json`,
-      reused: false,
-      runId,
-      operation,
-      role: "implementer",
-      workflow: "implement",
-      harness: "claude",
-    };
-    yield* recordLaunch(launch);
-    yield* orderLaunch(launch);
-  }
-});
-
-const atTime = <A, E, R>(iso: string, effect: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    const clock = yield* TestClock.make();
-    yield* clock.setTime(epochMs(iso));
-    return yield* effect.pipe(Effect.provideService(Clock.Clock, clock));
-  });
-
 const workedAt = (runId: string, iso: string) =>
   atTime(
     iso,
@@ -1175,26 +1119,6 @@ test("a Run is not quiet while its agent works, a check runs, or its agents writ
       expect(view(writing.id).state).toBe("active");
       expect(view(idle.id).state).toBe("quiet");
       expect(view(idle.id).sentence).toBe("Building, but silent for 1 hour.");
-    }),
-  ));
-
-test("a card says its ages as times, so every reader renders them at its own now", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const { dir, env } = yield* scratch();
-      const old = "2026-09-14T09:00:00Z";
-      const idle = yield* madeRun(dir, { id: "r-idle", task: "task-1", created: old });
-      yield* atTime(old, launched(dir, idle.id, ["build"]));
-
-      const [view] = yield* board(env, [idle]);
-      expect(view!.sentence).toBe("Building, but silent for 1 hour.");
-      expect(view!.age).toBe("1h ago");
-
-      const later = epochMs("2026-09-14T13:05:00Z");
-      expect(sentenceAt(view!, later)).toBe("Building, but silent for 4 hours.");
-      expect(ageAt(view!, later)).toBe("4h ago");
-      expect(boardLine(view!, later)).toEndWith("\tBuilding, but silent for 4 hours.");
-      expect(herdLines([view!], later)).toContain("Building, but silent for 4 hours.");
     }),
   ));
 
@@ -3162,47 +3086,6 @@ test("Finished is today's work, and older finished Runs are History's", () =>
     }),
   ));
 
-test("a Finished Task's card goes at Finished + 24 h and is recorded archived, with nothing else waking the board", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const { dir, env } = yield* scratch();
-      const ended = yield* madeRun(dir, {
-        id: "r-ended",
-        task: "task-1",
-        state: "failed",
-        created: "2026-09-14T09:00:00Z",
-        finished: "2026-09-14T09:30:00Z",
-      });
-      const clock = yield* TestClock.make();
-      yield* clock.setTime(epochMs("2026-09-14T10:00:00Z"));
-      const cards: KeptCards = { revision: () => 1, kept: new Map() };
-      const written: Written = new Map();
-      const shown = yield* Queue.unbounded<ReadonlyArray<string>>();
-      const build = board(env, [ended], { now: undefined, cards }).pipe(
-        Effect.tap((views) => writeCards(cards, written)(views, 0)),
-        Effect.tap((views) =>
-          Queue.offer(
-            shown,
-            Arr.map(views, (view) => view.id),
-          ),
-        ),
-      );
-      yield* Effect.gen(function* () {
-        yield* shareBoard({
-          build,
-          changed: Stream.never,
-          due: Effect.sync(() => earliestDue(cards)),
-        });
-        expect(yield* Queue.take(shown)).toEqual(["task-1"]);
-        expect(earliestDue(cards)).toBe(epochMs("2026-09-15T09:30:00Z") + 1);
-        yield* clock.setTime(epochMs("2026-09-15T09:30:01Z"));
-        expect(yield* Queue.take(shown)).toEqual([]);
-        const archive = yield* CardRows.use((rows) => rows.archive);
-        expect(archive.get("task-1")?.archived).toBe(epochMs("2026-09-15T09:30:01Z"));
-      }).pipe(Effect.scoped, Effect.provideService(Clock.Clock, clock));
-    }),
-  ));
-
 test("a Task named after a filesystem path reads as what the path points at", () =>
   runEffect(
     Effect.gen(function* () {
@@ -4037,7 +3920,8 @@ test("the sections come out in the board's order, and ready work has its own sec
 const PR = "https://github.com/cego/collie/pull/30";
 
 test("an open merge request says whether it is ready, what failed, and the next move", () => {
-  const open = (over: Partial<Sentence>) => sentenceFor(facts({ state: "done", mr: PR, ...over }));
+  const open = (over: Partial<Sentence>) =>
+    saidAt(sentenceFor(facts({ state: "done", mr: PR, ...over })), 0);
   expect(open({ checks: { state: "passed", at: "1a2b3c4d5e" }, agent: "builder" })).toBe(
     "Ready to release: cego/collie#30 is open and its checks passed at 1a2b3c4. Next: Release, or tell builder to.",
   );
@@ -4097,7 +3981,7 @@ test.each([
   },
 ] as const)("a $forge card names its merge request as its forge does", (one) => {
   const done = (over: Partial<Sentence>) =>
-    sentenceFor(facts({ state: "done", mr: one.mr, ...over }));
+    saidAt(sentenceFor(facts({ state: "done", mr: one.mr, ...over })), 0);
   expect(done({ checks: { state: "passed", at: "1a2b3c4d5e" } })).toBe(
     `Ready to release: ${one.label} is open and its checks passed at 1a2b3c4. Next: Release.`,
   );
@@ -4138,28 +4022,6 @@ test("the header names what is ready to release before what else waits on you", 
     "Nothing needs you. 1 ready to ship, 2 waiting on you. 3 working.",
   );
   expect(headerSentence([views[0]!]).text).toBe("Nothing needs you. 1 ready to ship. 0 working.");
-});
-
-const checked: (name: string, head: string, result?: "pass" | "fail") => Verification = (
-  name,
-  head,
-  result = "pass",
-) => ({
-  id: `v-${name}-${head}`,
-  run: "r1",
-  name,
-  executable: "/usr/bin/true",
-  argv: [],
-  cwd: "/project",
-  start: { head_sha: head, fingerprint: "f" },
-  end: { head_sha: head, fingerprint: "f" },
-  exit: result === "pass" ? 0 : 1,
-  seconds: 1,
-  expect: "pass",
-  tail: { stdout: "", stderr: "" },
-  result,
-  at: "2026-09-14T09:00:00Z",
-  by: "collie",
 });
 
 const checkout = Effect.fn("board.checkout")(function* (branch: string) {
@@ -4425,38 +4287,6 @@ for (const [form, given, expected] of PASS_SENTENCES) {
   });
 }
 
-const marking = Effect.fn("board.marking")(function* (
-  run: RunFacts,
-  over: Partial<Parameters<typeof encodeVerifying>[0]> = {},
-) {
-  yield* (yield* RunRecords).setControl(
-    VERIFYING,
-    run.id,
-    encodeVerifying({
-      name: "test",
-      executable: "bun",
-      argv: ["test"],
-      pass: "gate",
-      round: null,
-      revision: "abc",
-      base: null,
-      started: "2026-09-14T10:01:00Z",
-      ...over,
-    }),
-  );
-});
-
-const took = (run: RunFacts, minutes: number, at: string) =>
-  appendVerification(run.evidence, {
-    ...checked("test", "abc"),
-    id: `v-${run.id}-${at}`,
-    run: run.id,
-    executable: "/usr/bin/bun",
-    argv: ["test"],
-    seconds: minutes * 60,
-    at,
-  });
-
 test("a running check never borrows the round of the agent operation before it", () =>
   runEffect(
     Effect.gen(function* () {
@@ -4530,29 +4360,6 @@ test("usually is the median of the last five runs of that check in the same repo
     }),
   ));
 
-test("a running check under its usual time is due again as it passes it", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const { dir, env } = yield* scratch();
-      const run = yield* madeRun(dir, { task: "task-1" });
-      const before = yield* madeRun(dir, {
-        id: "r-before",
-        state: "succeeded",
-        created: "2026-09-13T10:00:00Z",
-      });
-      yield* marking(run);
-      yield* took(before, 20, "2026-09-13T11:00:00Z");
-      let due = Infinity;
-      const [view] = yield* board(env, [run, before], {
-        dueAt: (at) => {
-          due = Math.min(due, at);
-        },
-      });
-      expect(view!.sentence).toBe("Running test on the branch, 4 minutes of a usual 20 min.");
-      expect(due).toBe(epochMs("2026-09-14T10:21:00Z") + 1);
-    }),
-  ));
-
 test("with nothing to compare against, a running check says only how long it has run", () =>
   runEffect(
     Effect.gen(function* () {
@@ -4580,291 +4387,6 @@ test("a running check counts the other checks this host is running", () =>
       expect(view!.sentence).toBe(
         "Running test on the branch, 4 minutes. 2 other checks are running.",
       );
-    }),
-  ));
-
-test("a running check's card counts again when another Run starts a check, though no fact names it", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const { dir, env } = yield* scratch();
-      const run = yield* madeRun(dir, { task: "task-1" });
-      const other = yield* madeRun(dir, { id: "r-other", task: "t-other" });
-      const cards: KeptCards = { revision: () => 1, kept: new Map() };
-      yield* marking(run);
-      yield* board(env, [run, other], { cards, moved: { all: true, names: new Set() } });
-      yield* marking(other);
-      const views = yield* board(env, [run, other], {
-        cards,
-        moved: { all: false, names: new Set() },
-      });
-      const view = Option.getOrUndefined(Arr.findFirst(views, (one) => one.run === run.id));
-      expect(view!.sentence).toBe(
-        "Running test on the branch, 4 minutes. 1 other check is running.",
-      );
-    }),
-  ));
-
-test("one Task's write neither reads the listing nor looks up another Task's Runs", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const { dir, env } = yield* scratch();
-      const runs = [
-        yield* madeRun(dir, { id: "r-moved", task: "t-moved" }),
-        yield* madeRun(dir, { id: "r-still", task: "t-still" }),
-        yield* madeRun(dir, { id: "r-also", task: "t-also" }),
-      ];
-      const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
-      const asked = new Set<string>();
-      const cards: KeptCards = {
-        revision: () => 1,
-        kept: new Map(),
-        runs: {
-          run: (id) => {
-            asked.add(id);
-            return byId.get(id);
-          },
-          children: () => [],
-          requested: () => [],
-          tasked: (task) => Arr.flatMap(runs, (run) => (run.task === task ? [run.id] : [])),
-          live: () => runs,
-        },
-      };
-      yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
-      asked.clear();
-      let read = 0;
-      const listing = new Proxy(runs, {
-        get: (target, key) => {
-          if (Number.isInteger(Number(String(key)))) {
-            read++;
-          }
-          // WARNING: a Proxy is asked for any key, and this one hands each on as the array has it.
-          return target[key as keyof typeof target];
-        },
-      });
-      const views = yield* board(env, listing, {
-        cards,
-        moved: { all: false, names: new Set(["run:r-moved"]) },
-      });
-      expect(read).toBe(0);
-      expect([...asked].sort()).toEqual(["r-moved"]);
-      expect(Arr.map(views, (view) => view.id).sort()).toEqual(["t-also", "t-moved", "t-still"]);
-    }),
-  ));
-
-test("a routed build neither lists the Live Runs nor looks at a card no move names", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const { dir, env } = yield* scratch();
-      const runs = [
-        yield* madeRun(dir, { id: "r-moved", task: "t-moved" }),
-        yield* madeRun(dir, { id: "r-still", task: "t-still" }),
-        yield* madeRun(dir, { id: "r-also", task: "t-also" }),
-      ];
-      const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
-      let listed = 0;
-      const cards: KeptCards = {
-        revision: () => 1,
-        kept: new Map(),
-        runs: {
-          run: (id) => byId.get(id),
-          children: () => [],
-          requested: () => [],
-          tasked: (task) => Arr.flatMap(runs, (run) => (run.task === task ? [run.id] : [])),
-          live: () => {
-            listed++;
-            return runs;
-          },
-        },
-      };
-      yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
-      listed = 0;
-      let looked = 0;
-      for (const [id, card] of cards.kept) {
-        if (id !== "t-moved") {
-          cards.kept.set(
-            id,
-            new Proxy(card, {
-              get: (target, key) => {
-                if (key === "due") {
-                  looked++;
-                }
-                // WARNING: a Proxy is asked for any key, and this one hands each on as the card has it.
-                return target[key as keyof typeof target];
-              },
-            }),
-          );
-        }
-      }
-      const views = yield* buildBoard({
-        env,
-        tasks: [TASK],
-        registered: [],
-        proposals: [],
-        mrStates: new Map(),
-        now: epochMs("2026-09-14T10:05:00Z"),
-        cards,
-        moved: { all: false, names: new Set(["run:r-moved"]) },
-      });
-      expect(listed).toBe(0);
-      expect(looked).toBe(0);
-      expect(Arr.map(views, (view) => view.id).sort()).toEqual(["t-also", "t-moved", "t-still"]);
-    }),
-  ));
-
-test("a routed build redraws a card whose time has come, though no move names it", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const { dir, env } = yield* scratch();
-      const runs = [
-        yield* madeRun(dir, {
-          id: "r-due",
-          task: "t-due",
-          state: "succeeded",
-          finished: "2026-09-14T10:04:00Z",
-        }),
-        yield* madeRun(dir, { id: "r-other", task: "t-other" }),
-      ];
-      const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
-      const cards: KeptCards = {
-        revision: () => 1,
-        kept: new Map(),
-        runs: {
-          run: (id) => byId.get(id),
-          children: () => [],
-          requested: () => [],
-          tasked: (task) => Arr.flatMap(runs, (run) => (run.task === task ? [run.id] : [])),
-          live: () => runs,
-        },
-      };
-      yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
-      const due = cards.kept.get("t-due")!.due;
-      expect(Number.isFinite(due)).toBe(true);
-      const before = new Map(cards.kept);
-      yield* board(env, runs, {
-        cards,
-        now: due,
-        moved: { all: false, names: new Set() },
-      });
-      expect(cards.kept.get("t-due")).not.toBe(before.get("t-due"));
-    }),
-  ));
-
-test("a routed build copies no Run-to-card index", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const { dir, env } = yield* scratch();
-      const runs = [
-        yield* madeRun(dir, { id: "r-moved", task: "t-moved" }),
-        yield* madeRun(dir, { id: "r-still", task: "t-still" }),
-      ];
-      const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
-      const cards: KeptCards = {
-        revision: () => 1,
-        kept: new Map(),
-        runs: {
-          run: (id) => byId.get(id),
-          children: () => [],
-          requested: () => [],
-          tasked: (task) =>
-            Arr.flatMap([...byId.values()], (run) => (run.task === task ? [run.id] : [])),
-          live: () => [...byId.values()],
-        },
-      };
-      yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
-      let walked = 0;
-      class Counted extends Map<string, string> {
-        override [Symbol.iterator]() {
-          walked++;
-          return super[Symbol.iterator]();
-        }
-        override entries() {
-          walked++;
-          return super.entries();
-        }
-      }
-      cards.cardOfRun = new Counted(cards.cardOfRun);
-      walked = 0;
-      yield* board(env, runs, { cards, moved: { all: false, names: new Set(["run:r-moved"]) } });
-      expect(walked).toBe(0);
-      expect(cards.cardOfRun.get("r-still")).toBe("t-still");
-    }),
-  ));
-
-test("a card whose time came in a build that failed is redrawn by the next one", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const { dir, env } = yield* scratch();
-      const runs = [
-        yield* madeRun(dir, {
-          id: "r-due",
-          task: "t-due",
-          state: "succeeded",
-          finished: "2026-09-14T10:04:00Z",
-        }),
-      ];
-      const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
-      const cards: KeptCards = {
-        revision: () => 1,
-        kept: new Map(),
-        runs: {
-          run: (id) => byId.get(id),
-          children: () => [],
-          requested: () => [],
-          tasked: (task) =>
-            Arr.flatMap([...byId.values()], (run) => (run.task === task ? [run.id] : [])),
-          live: () => [...byId.values()],
-        },
-      };
-      yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
-      const due = cards.kept.get("t-due")!.due;
-      const before = cards.kept.get("t-due");
-      const failed = yield* Effect.exit(
-        board(env, runs, {
-          cards,
-          now: due,
-          moved: { all: false, names: new Set() },
-          dueAt: () => {
-            throw new Error("the build broke");
-          },
-        }),
-      );
-      expect(failed._tag).toBe("Failure");
-      expect(cards.kept.get("t-due")).toBe(before);
-      yield* board(env, runs, { cards, now: due + 1, moved: { all: false, names: new Set() } });
-      expect(cards.kept.get("t-due")).not.toBe(before);
-    }),
-  ));
-
-test("a card that leaves takes its names out of the routing index", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const { dir, env } = yield* scratch();
-      const runs = [
-        yield* madeRun(dir, { id: "r-gone", task: "t-gone" }),
-        yield* madeRun(dir, { id: "r-stays", task: "t-stays" }),
-      ];
-      const byId = new Map(Arr.map(runs, (run) => [run.id, run]));
-      const cards: KeptCards = {
-        revision: () => 1,
-        kept: new Map(),
-        runs: {
-          run: (id) => byId.get(id),
-          children: () => [],
-          requested: () => [],
-          tasked: (task) =>
-            Arr.flatMap([...byId.values()], (run) => (run.task === task ? [run.id] : [])),
-          live: () => [...byId.values()],
-        },
-      };
-      yield* board(env, runs, { cards, moved: { all: true, names: new Set() } });
-      byId.delete("r-gone");
-      yield* board(env, [runs[1]!], {
-        cards,
-        moved: { all: false, names: new Set(["run:r-gone"]) },
-      });
-      expect(cards.kept.has("t-gone")).toBe(false);
-      expect(Arr.filter([...cards.byName!], ([, ids]) => ids.size === 0)).toEqual([]);
-      expect(cards.byName!.has("run:r-gone")).toBe(false);
     }),
   ));
 

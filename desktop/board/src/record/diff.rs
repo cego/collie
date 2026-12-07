@@ -2,7 +2,7 @@
 //! from `runFile`, viewed ticks, big files closed, and selected lines made review comments. Its
 //! logic is a copy of `diff-view.ts`, which stays its owner.
 
-use super::review::{Anchor, Change, Draft, Recorded, add_draft, diff_anchor, lines_at};
+use super::review::{Anchor, Change, Draft, Recorded, diff_anchor, lines_at};
 use crate::App;
 use collie_desktop_protocol::generated::{ActPayloadAction, TaskPost, TaskPostTag};
 use collie_desktop_protocol::generated::{
@@ -845,7 +845,7 @@ impl App {
         }
         tab.built = true;
         tab.apply_choices(&read);
-        let drafts = self.record.notes_of(&record.key());
+        let drafts = self.record.notes_of(record);
         tab.annotate(&drafts);
     }
 
@@ -880,7 +880,7 @@ impl App {
         let Some(record) = &self.record.open else {
             return;
         };
-        let drafts = self.record.notes_of(&record.key());
+        let drafts = self.record.notes_of(record);
         if let Some(tab) = &mut self.diff {
             tab.annotate(&drafts);
         }
@@ -1038,6 +1038,7 @@ impl App {
             To::Private
         };
         let run = record.key();
+        let task = record.task.clone();
         let posting = match to {
             To::Thread => {
                 let key = super::act::new_request();
@@ -1075,8 +1076,7 @@ impl App {
                     anchor,
                     text: said,
                 };
-                let drafts = self.record.drafts.entry(run).or_default();
-                *drafts = add_draft(drafts, draft);
+                self.record.keep_draft(run, task, draft);
             }
         }
         self.diff_drafts_changed();

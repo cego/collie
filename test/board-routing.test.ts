@@ -40,7 +40,6 @@ const derivations = Effect.suspend(() => {
   return Effect.map(costsTaken(path), () => countsIn(path));
 });
 
-// WARNING: settled once three seconds pass with no card derived.
 const settled = (count: () => { readonly derivations: number }) =>
   Effect.gen(function* () {
     let last = -1;
@@ -151,6 +150,7 @@ test("one agent's turn ending derives that Task's card alone, and a quiet host d
         );
         const quiet = yield* settled(count);
         expect(count().cards_derived).toBeGreaterThanOrEqual(2);
+        // WARNING: stepped, not adjusted once: a hand-made TestClock fires a timer re-armed after real IO once per adjust.
         yield* Effect.sleep("2 minutes");
         expect(count().derivations).toBe(quiet);
 

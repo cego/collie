@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Deferred, Effect, Exit, Fiber, Option, Stream } from "effect";
 import * as Arr from "effect/Array";
-import { Herdr } from "../src/herdr";
+import { Herdr, sameRoster } from "../src/herdr";
+import type { AgentInfo } from "../src/herdr";
 import { agentsIn, focusPane } from "../src/herds";
 import type { AgentEntry } from "../src/registry";
 import { newTask, readTask, writeTask } from "../src/task";
@@ -65,6 +66,25 @@ test("the agent roster is core's as subscribed, and moves only when an agent com
       );
     }),
   ));
+
+test("a roster whose agent moved its cwd, or whose agents came in another order, is a new roster", () => {
+  const agent: (name: string, cwd: string) => AgentInfo = (name, cwd) => ({
+    name,
+    paneId: `t-${name}`,
+    status: "working",
+    terminalId: `t-${name}`,
+    cwd,
+    foregroundCwd: cwd,
+  });
+  const roster = [agent("a", "/p/a"), agent("b", "/p/b")];
+  expect(sameRoster(roster, [agent("a", "/p/a"), agent("b", "/p/b")])).toBe(true);
+  expect(sameRoster(roster, [agent("a", "/p/a"), agent("b", "/elsewhere")])).toBe(false);
+  expect(sameRoster(roster, [agent("b", "/p/b"), agent("a", "/p/a")])).toBe(false);
+  expect(
+    sameRoster(roster, [agent("a", "/p/a"), { ...agent("b", "/p/b"), foregroundCwd: "/tmp" }]),
+  ).toBe(true);
+  expect(sameRoster([agent("a", "/p/a\nt-b b working /p/b")], roster)).toBe(false);
+});
 
 test("a new Task records its Herd, and one recorded before the field still loads", () =>
   runEffect(
