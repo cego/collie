@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
-import { Deferred, Effect, Fiber, FileSystem, Order, Queue, Schema, Stream } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Option, Order, Queue, Schema, Stream } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import { TestClock } from "effect/testing";
@@ -20,6 +20,7 @@ import { ranWith } from "../desktop/src/bun/onboarding";
 import type { SlackUserState } from "../desktop/src/shared/flock";
 import { slackApi } from "../src/slack";
 import { probeSlack } from "../src/slack-credentials";
+import { SLACK_CALLBACK_PORT } from "../desktop/src/shared/slack";
 import { fakeSlack } from "./support/slack";
 import { runEffect } from "./support/effect";
 
@@ -246,6 +247,30 @@ test("a sign-in keeps nothing and gives nothing unless Slack's answer is the hum
         account: "Example Co",
         detail: "Posts as sam in Example Co",
       });
+    }),
+  ));
+
+test("a sign-in completes while the shared callback port 47328 is held", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* Effect.acquireRelease(
+        Effect.option(
+          Effect.try(() =>
+            Bun.serve({
+              hostname: "127.0.0.1",
+              port: SLACK_CALLBACK_PORT,
+              fetch: () => new Response(""),
+            }),
+          ),
+        ),
+        Option.match({
+          onNone: () => Effect.void,
+          onSome: (server) => Effect.promise(() => server.stop(true)),
+        }),
+      );
+      const app = yield* desktop;
+      const { grant } = yield* app.session.signIn;
+      expect(grant.userName).toBe("sam");
     }),
   ));
 
