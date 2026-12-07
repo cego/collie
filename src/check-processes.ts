@@ -194,7 +194,9 @@ const removeRecord = (
   const { id } = record;
   const outputs = outputsOf(stateDir, id);
   return Effect.andThen(
-    records.setControl(RUNNING_CHECK, "", null, id, record.run),
+    records
+      .setControl(RUNNING_CHECK, "", null, id, record.run)
+      .pipe(Effect.andThen(slotFreed(stateDir))),
     Effect.forEach(
       [finishingPath(stateDir, id), outputs.stdout, outputs.stderr, outputs.pid, outputs.exit],
       (path) => fs.remove(path, { force: true }).pipe(Effect.ignore),
@@ -568,6 +570,7 @@ interface Ending {
 interface Collecting extends Ending {
   readonly record: CheckRecord;
   readonly supervised: boolean;
+  readonly takenOver: boolean;
   handed: boolean;
 }
 
@@ -626,7 +629,22 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
         ? Effect.void
         : endCheck(entry.record, installation, kill).pipe(
             // WARNING: where /proc cannot be read the record is the only proof, so it stays until the check is gone.
-            Effect.flatMap((gone) => (gone ? forget(entry.record) : Effect.void)),
+            Effect.flatMap((gone) =>
+              !gone
+                ? Effect.void
+                : entry.takenOver
+                  ? Effect.flatMap(wholeGroupGone(entry.record), (whole) =>
+                      whole
+                        ? forget(entry.record)
+                        : untilProcesses(wholeGroupGone(entry.record), Boolean, "250 millis").pipe(
+                            Effect.andThen(removeRecord(fs, records, dir, entry.record)),
+                            Effect.ignore,
+                            Effect.forkIn(scope),
+                            Effect.asVoid,
+                          ),
+                    )
+                  : forget(entry.record),
+            ),
             Effect.ensuring(untrack(entry.record.id)),
             Effect.ignore,
           ),
@@ -863,6 +881,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
               ended: stopping,
               settled: false,
               supervised,
+              takenOver: false,
               handed: false,
             };
             collecting.set(id, entry);
@@ -1132,6 +1151,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           ended: false,
           settled: false,
           supervised: true,
+          takenOver: true,
           handed: false,
         };
         ours.add(record.id);

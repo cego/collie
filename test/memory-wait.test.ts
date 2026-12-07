@@ -430,99 +430,163 @@ test("a Check kept across a handover and one just admitted fill the cap together
     ),
   ));
 
+const handedOverCheck = (child: "carrying its marker" | "without its marker" | "none") =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const notes = `${rig.root}/notes`;
+    const check = `${rig.root}/leaves-a-child`;
+    const env = child === "without its marker" ? "env -i PATH=/usr/bin:/bin " : "";
+    yield* fs.makeDirectory(notes, { recursive: true });
+    yield* fs.writeFileString(
+      check,
+      Arr.join("\n")([
+        "#!/bin/sh",
+        child === "none"
+          ? ""
+          : `${env}sh -c 'echo $$ >"$1/child"; while [ ! -f "$1/gone" ]; do sleep 0.05; done' sh "$1" >/dev/null 2>&1 &`,
+        'while [ ! -f "$1/release" ]; do sleep 0.05; done',
+        "",
+      ]),
+    );
+    yield* fs.chmod(check, 0o755);
+    yield* Effect.addFinalizer(() =>
+      Effect.all([
+        fs.writeFileString(`${notes}/release`, ""),
+        fs.writeFileString(`${notes}/gone`, ""),
+      ]).pipe(Effect.ignore),
+    );
+    yield* writeConfigValue(rig.userDir, "check_concurrency", 1);
+    const host = (handedOver?: Parameters<typeof hostCheckProcesses>[0]["handedOver"]) =>
+      hostCheckProcesses({
+        dir: rig.stateDir,
+        installation: `memory-wait-test-${process.pid}`,
+        sweep: false,
+        supervisor: [process.execPath, new URL("../src/main.ts", import.meta.url).pathname],
+        ...(handedOver !== undefined && { handedOver }),
+      });
+    const first = yield* host();
+    const before = yield* Effect.forkChild(
+      Effect.scoped(
+        first
+          .run(
+            { run: "r0", name: "unit", by: "collie" },
+            { executable: check, argv: [notes], cwd: notes },
+          )
+          .pipe(Effect.flatMap((running) => running.exit)),
+      ),
+    );
+    const [record] = yield* until(
+      () => runningChecks,
+      (rows) => rows.length === 1,
+    );
+    const childProcess =
+      child === "none"
+        ? null
+        : yield* until(
+            () => fs.readFileString(`${notes}/child`).pipe(Effect.orElseSucceed(() => "")),
+            (text) => text !== "",
+          ).pipe(
+            Effect.flatMap((text) =>
+              Effect.map(startedOf(Number(text)), (started) => ({
+                pid: Number(text),
+                started: started ?? "",
+              })),
+            ),
+          );
+    const handed = { host: record!.host, checks: yield* first.handOver };
+    yield* Fiber.interrupt(before);
+    const reads = yield* Layer.build(TestClock.layer());
+    const second = yield* host(handed).pipe(Effect.provideContext(reads));
+    const waiter = yield* Effect.forkChild(forSlot(yield* Scope.make()));
+    yield* until(
+      () => memoryWaitOf("r1"),
+      (wait) => wait !== null,
+    );
+    return {
+      record: record!,
+      second,
+      waiter,
+      reads,
+      read: TestClock.adjust("250 millis").pipe(
+        Effect.provideContext(reads),
+        Effect.andThen(Effect.sleep("300 millis")),
+      ),
+      release: fs.writeFileString(`${notes}/release`, "").pipe(
+        Effect.andThen(
+          until(
+            () => stillRunning(record!.leader),
+            (running) => !running,
+          ),
+        ),
+      ),
+      childGone: fs.writeFileString(`${notes}/gone`, "").pipe(
+        Effect.andThen(
+          childProcess === null
+            ? Effect.void
+            : until(
+                () => stillRunning(childProcess),
+                (running) => !running,
+              ),
+        ),
+      ),
+    };
+  });
+
 for (const child of ["carrying its marker", "without its marker"] as const) {
   test.skipIf(process.platform !== "linux")(
     `a handed-over Check whose own process exited keeps its slot while a process of its group ${child} runs, and frees it on the first read after that is gone`,
     () =>
       runEffect(
         Effect.gen(function* () {
-          const fs = yield* FileSystem.FileSystem;
-          const notes = `${rig.root}/notes`;
-          const check = `${rig.root}/leaves-a-child`;
-          const env = child === "without its marker" ? "env -i PATH=/usr/bin:/bin " : "";
-          yield* fs.makeDirectory(notes, { recursive: true });
-          yield* fs.writeFileString(
-            check,
-            Arr.join("\n")([
-              "#!/bin/sh",
-              `${env}sh -c 'echo $$ >"$1/child"; while [ ! -f "$1/gone" ]; do sleep 0.05; done' sh "$1" >/dev/null 2>&1 &`,
-              'while [ ! -f "$1/release" ]; do sleep 0.05; done',
-              "",
-            ]),
-          );
-          yield* fs.chmod(check, 0o755);
-          yield* Effect.addFinalizer(() =>
-            Effect.all([
-              fs.writeFileString(`${notes}/release`, ""),
-              fs.writeFileString(`${notes}/gone`, ""),
-            ]).pipe(Effect.ignore),
-          );
-          yield* writeConfigValue(rig.userDir, "check_concurrency", 1);
-          const host = (handedOver?: Parameters<typeof hostCheckProcesses>[0]["handedOver"]) =>
-            hostCheckProcesses({
-              dir: rig.stateDir,
-              installation: `memory-wait-test-${process.pid}`,
-              sweep: false,
-              supervisor: [process.execPath, new URL("../src/main.ts", import.meta.url).pathname],
-              ...(handedOver !== undefined && { handedOver }),
-            });
-          const first = yield* host();
-          const before = yield* Effect.forkChild(
-            Effect.scoped(
-              first
-                .run(
-                  { run: "r0", name: "unit", by: "collie" },
-                  { executable: check, argv: [notes], cwd: notes },
-                )
-                .pipe(Effect.flatMap((running) => running.exit)),
-            ),
-          );
-          const [record] = yield* until(
-            () => runningChecks,
-            (rows) => rows.length === 1,
-          );
-          const childPid = Number(
-            yield* until(
-              () => fs.readFileString(`${notes}/child`).pipe(Effect.orElseSucceed(() => "")),
-              (text) => text !== "",
-            ),
-          );
-          const childStarted = (yield* startedOf(childPid)) ?? "";
-          const handed = { host: record!.host, checks: yield* first.handOver };
-          yield* Fiber.interrupt(before);
-          const reads = yield* Layer.build(TestClock.layer());
-          const read = TestClock.adjust("250 millis").pipe(
-            Effect.provideContext(reads),
-            Effect.andThen(Effect.sleep("300 millis")),
-          );
-          yield* host(handed).pipe(Effect.provideContext(reads));
-
-          const slot = yield* Scope.make();
-          const waiter = yield* Effect.forkChild(forSlot(slot));
-          yield* until(
-            () => memoryWaitOf("r1"),
-            (wait) => wait !== null,
-          );
-          yield* fs.writeFileString(`${notes}/release`, "");
-          yield* until(
-            () => stillRunning(record!.leader),
-            (running) => !running,
-          );
+          const { record, waiter, read, release, childGone } = yield* handedOverCheck(child);
+          yield* release;
           yield* read;
           yield* read;
           expect(waiter.pollUnsafe()).toBeUndefined();
-          expect(Arr.map(yield* runningChecks, (one) => one.id)).toEqual([record!.id]);
+          expect(Arr.map(yield* runningChecks, (one) => one.id)).toEqual([record.id]);
 
-          yield* fs.writeFileString(`${notes}/gone`, "");
-          yield* until(
-            () => stillRunning({ pid: childPid, started: childStarted }),
-            (running) => !running,
-          );
+          yield* childGone;
           yield* read;
           expect(waiter.pollUnsafe()).toBeDefined();
           expect(yield* Fiber.join(waiter)).toBe("waited");
           expect(yield* runningChecks).toEqual([]);
-          yield* Scope.close(slot, Exit.void);
+        }).pipe(Effect.scoped),
+      ),
+  );
+}
+
+for (const child of ["without its marker", "none"] as const) {
+  test.skipIf(process.platform !== "linux")(
+    `a handed-over Check its replay claims and collects, leaving ${child === "none" ? "no process" : "a process of its group without its marker"}, frees its slot on the first read after its whole group is gone`,
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          const { record, second, waiter, reads, read, release, childGone } =
+            yield* handedOverCheck(child);
+          const collected = yield* Effect.forkChild(
+            Effect.scoped(
+              second
+                .claim(record.id)
+                .pipe(
+                  Effect.flatMap((running) =>
+                    running === null ? Effect.die("not taken over") : running.exit,
+                  ),
+                ),
+            ).pipe(Effect.provideContext(reads)),
+          );
+          yield* release;
+          yield* read;
+          expect(yield* Fiber.join(collected)).toBe(0);
+          if (child !== "none") {
+            yield* read;
+            expect(waiter.pollUnsafe()).toBeUndefined();
+            expect(Arr.map(yield* runningChecks, (one) => one.id)).toEqual([record.id]);
+            yield* childGone;
+            yield* read;
+          }
+          expect(waiter.pollUnsafe()).toBeDefined();
+          expect(yield* Fiber.join(waiter)).toBe("waited");
+          expect(yield* runningChecks).toEqual([]);
         }).pipe(Effect.scoped),
       ),
   );
