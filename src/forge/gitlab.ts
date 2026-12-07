@@ -2077,6 +2077,22 @@ export const gitlab: Forge = {
         cwd,
       );
     }),
+  description: (ref, cwd) =>
+    Effect.gen(function* () {
+      const reached = projectRest(ref, cwd);
+      if (!reached.ok) {
+        const returned: Answered<string> = reached;
+        return returned;
+      }
+      const read = yield* reached.rest(
+        Schema.Struct({ description: Schema.NullOr(Schema.String) }),
+        `merge_requests/${ref.iid}`,
+      );
+      const returned: Answered<string> = read.ok
+        ? { ok: true, value: read.value.description ?? "" }
+        : read;
+      return returned;
+    }),
   replaceDescription: (ref, description, cwd) =>
     Effect.gen(function* () {
       const reached = projectRest(ref, cwd);

@@ -1340,6 +1340,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly cwd: string;
       readonly head: string;
     }) => Effect.Effect<void, WorkflowError>;
+    /** The merge request \`target\`'s description as the forge holds it now, or null where it cannot be read. Take it inside an Activity. */
+    readonly mrDescription: (options: {
+      readonly target: string;
+      readonly cwd: string;
+    }) => Effect.Effect<string | null>;
     /** The merge request \`target\` as the forge reads it now: what a watch's cursor starts from. Take it inside an Activity. */
     readonly mrReading: (options: {
       readonly target: string;
@@ -6470,6 +6475,15 @@ export const hostLayer: (options: {
               head: asked.head,
               moved: read._tag === "Details" ? (read.head ?? "") : "",
             });
+          }),
+        mrDescription: (asked) =>
+          Effect.gen(function* () {
+            const ref = mrRefOf(asked.target);
+            if (ref === null) {
+              return null;
+            }
+            const read = yield* under(forgeOf(ref).description(ref, asked.cwd));
+            return read.ok ? read.value : null;
           }),
         mrReading: (asked) =>
           Effect.gen(function* () {

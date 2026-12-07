@@ -287,6 +287,11 @@ const Checked = Schema.Struct({
   ),
   changed: Schema.Array(text),
 });
+const Delivered = Schema.Struct({
+  ...Checked.fields,
+  mr: text,
+  description: Schema.optionalKey(Schema.NullOr(text)),
+});
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -379,6 +384,7 @@ const carriedTo = (
     }
   });
 const describing = (one: Finding) => one.forge === true;
+const THE_DESCRIPTION = "the merge request description";
 
 const suspended = (runId: string, why: string, cause: "forge-unavailable" | "ci-job-absent") =>
   Effect.gen(function* () {
@@ -490,6 +496,7 @@ const deliveryOf = (ask: {
   readonly opened: typeof Opened.Type;
   readonly before: string | null;
   readonly since: string;
+  readonly described: string | null;
 }) =>
   Effect.gen(function* () {
     const host = yield* Host;
@@ -500,7 +507,7 @@ const deliveryOf = (ask: {
       Arr.filter(opened.findings ?? [], isBlocking),
       (one) => ({
         key: `finding:${one.title}`,
-        files: one.file === undefined ? null : [one.file],
+        files: describing(one) ? [THE_DESCRIPTION] : one.file === undefined ? null : [one.file],
         said: `${one.title}${one.detail === undefined ? "" : `: ${one.detail}`}`,
       }),
     );
@@ -532,11 +539,19 @@ const deliveryOf = (ask: {
       ask.since === "" || ask.since === head
         ? null
         : yield* git(cwd, ["diff", "--name-only", ask.since, head]);
+    // WARNING: a description that cannot be read counts as unchanged, as an unreadable diff does.
+    const description = mr === "" ? null : yield* host.mrDescription({ target: mr, cwd });
+    const redescribed =
+      description !== null && ask.described !== null && description !== ask.described;
     return {
       head,
       mr,
       failures,
-      changed: changed === null || changed === "" ? [] : Str.split(changed, "\n"),
+      description,
+      changed: [
+        ...(changed === null || changed === "" ? [] : Str.split(changed, "\n")),
+        ...(redescribed ? [THE_DESCRIPTION] : []),
+      ],
     };
   });
 
@@ -993,12 +1008,14 @@ const deliverSlices = <R, RS, ES>(ask: {
         });
         let rounds: Array<Round> = [];
         let since = "";
+        let described: string | null = null;
         for (let n = 1; ; n++) {
-          const now = yield* Activity.make({
+          const now: typeof Delivered.Type = yield* Activity.make({
             name: `mr.round-${n}.checks`,
-            success: Schema.Struct({ ...Checked.fields, mr: text }),
-            execute: deliveryOf({ runId, cwd, branch, opened, before, since }),
+            success: Delivered,
+            execute: deliveryOf({ runId, cwd, branch, opened, before, since, described }),
           });
+          described = now.description ?? described;
           if (now.failures.length === 0) {
             return now.mr;
           }

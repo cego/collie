@@ -178,7 +178,9 @@ request (D4). Collie then waits for the pipeline at the pushed head, reading the
 request every 30 s for up to 2 hours. Forge errors are retried for up to an hour. A missing
 merge request URL, a blocking finding such as a refused wording, an unpushed head or a red
 pipeline goes back to `deliver` as the next round, `mr.round-<n>`, under the same
-no-progress rule. Once the pipeline is green the Run goes on as `then` says: `finish` ends
+no-progress rule, except that a `forge: true` finding `deliver` reports is judged by
+whether the merge request's description, read from the forge each round, changed since the
+round before; a description the forge will not give counts as unchanged. Once the pipeline is green the Run goes on as `then` says: `finish` ends
 at the merge request.
 
 **Outcome.** `--input outcome=bug|refactor|investigation|docs|migration|feature` says what

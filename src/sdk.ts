@@ -1259,6 +1259,11 @@ export interface HostApi {
     readonly cwd: string;
     readonly head: string;
   }) => Effect.Effect<void, WorkflowError>;
+  /** The merge request `target`'s description as the forge holds it now, or null where it cannot be read. Take it inside an Activity. */
+  readonly mrDescription: (options: {
+    readonly target: string;
+    readonly cwd: string;
+  }) => Effect.Effect<string | null>;
   /** The merge request `target` as the forge reads it now: what a watch's cursor starts from. */
   readonly mrReading: (options: {
     readonly target: string;

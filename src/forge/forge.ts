@@ -346,6 +346,10 @@ export interface Forge {
     cwd: string,
     run: Runner<R>,
   ) => Effect.Effect<Posted, never, R | ForgeHttp>;
+  readonly description: (
+    ref: MrRef,
+    cwd: string,
+  ) => Effect.Effect<Answered<string>, never, ForgeHttp>;
   readonly replaceDescription: <R>(
     ref: MrRef,
     body: string,

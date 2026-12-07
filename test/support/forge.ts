@@ -905,6 +905,7 @@ function glabMrJson(mr: FakeMr) {
   return {
     iid: Number(mr.iid),
     title: mr.title ?? "",
+    description: mr.body ?? null,
     state: mr.state === "open" ? "opened" : mr.state,
     draft: mr.draft ?? false,
     author: { username: mr.author ?? "" },
@@ -1501,7 +1502,10 @@ function glabOnMr(model: ForgeModel, mr: FakeMr, rest: string, args: ReadonlyArr
     return returned;
   }
   if (rest === "" && method === "GET") {
-    const returned: Answer = json(glabMrJson(mr));
+    const returned: Answer =
+      model.refusesDescription === true
+        ? refused("500 Internal Server Error")
+        : json(glabMrJson(mr));
     return returned;
   }
   if (rest === "" && method === "PUT") {
@@ -2046,11 +2050,14 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
     const returned: Answer =
       pull === undefined
         ? no()
-        : json({
-            number: Number(pull.iid),
-            head: { sha: pull.head ?? "", ref: pull.sourceBranch ?? "" },
-            base: { ref: pull.targetBranch ?? "" },
-          });
+        : model.refusesDescription === true
+          ? refused("500 Internal Server Error")
+          : json({
+              number: Number(pull.iid),
+              body: pull.body ?? null,
+              head: { sha: pull.head ?? "", ref: pull.sourceBranch ?? "" },
+              base: { ref: pull.targetBranch ?? "" },
+            });
     return returned;
   }
   const onPull = /^repos\/([^/]+\/[^/]+)\/(pulls|issues)\/(\d+)\/(.+)$/.exec(route);
