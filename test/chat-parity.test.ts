@@ -135,6 +135,7 @@ const INVENTORY: ReadonlyArray<readonly [string, Route]> = [
   ["run artefact register", { route: "write", tool: "collie_do" }],
   ["run wait", { route: "read", tool: "collie_run", input: { run: RUN } }],
   ["run stop", { route: "write", tool: "collie_do" }],
+  ["run end-agent", { route: "shell" }],
   ["run resume", { route: "write", tool: "collie_do" }],
   ["run publish", { route: "shell" }],
   ["run answer", { route: "write", tool: "collie_do" }],
