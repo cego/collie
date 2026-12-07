@@ -574,6 +574,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly review_delta?: boolean;
       readonly before_review?: boolean;
       readonly slices?: boolean;
+      readonly renovate_claims?: boolean;
     };
     /** What a Claude agent's auto mode is told this Run authorises: the branch it made, and who started it. */
     readonly authority: {

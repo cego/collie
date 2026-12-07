@@ -10,6 +10,7 @@ import {
   defineWorkflow,
   forecast,
   step,
+  ask,
   stepFailed,
 } from "collie";
 import { Effect, Schema } from "effect";
@@ -98,6 +99,32 @@ const UNCLAIMED = {
   without: "Renovate without a Helle claim",
   finish: "Finish",
 } as const;
+
+const earlierClaim = (runId: string, cwd: string) =>
+  Effect.gen(function* () {
+    const host = yield* Host;
+    const held = yield* host.claim({
+      runId,
+      cwd,
+      adopting: ask({
+        name: "adopt-claim",
+        prompt: "You already hold or are queued for this project's claim. Take it over?",
+        options: [
+          "yes",
+          { id: "no", detail: "Leaves the other holder's work untouched.", recommended: true },
+        ],
+      }).pipe(Effect.map((answer) => answer === "yes")),
+      say: (line) => host.record(runId, line),
+    });
+    if ("slugs" in held) {
+      return held;
+    }
+    yield* host.record(
+      runId,
+      `◦ ${"none" in held ? held.none : held.unresolved} — carrying on without one`,
+    );
+    return { slugs: [] };
+  });
 
 const Batched = Schema.Struct({
   ...verdict,
@@ -434,10 +461,10 @@ export const renovation = (landing: Landing = shippedLanding) =>
             ? []
             : [...(assessed.stage_jobs?.merge_request ?? []), ...(assessed.stage_jobs?.tag ?? [])],
         };
-        // WARNING: an Assess journaled before it named applications has neither field, and claims as it did then.
-        const named = assessed.applications !== undefined || assessed.stage_jobs !== undefined;
+        // WARNING: a Run started before Claim asked journaled no claim, so it claims and carries on as it did then.
+        const asks = place.features?.renovate_claims === true;
         if (
-          named &&
+          asks &&
           !assessed.is_package &&
           !assessed.up_to_date &&
           deploys.applications.length === 0 &&
@@ -471,29 +498,31 @@ export const renovation = (landing: Landing = shippedLanding) =>
 
         // WARNING: the first thing that touches anything shared; the claim is held until the Run is settled.
         const held = yield* claimStep(
-          claiming({
-            runId,
-            cwd,
-            deploys,
-            park: (reason) =>
-              Effect.gen(function* () {
-                const why = `${reason}. Repair it, then resume ${runId}.`;
-                yield* host.record(runId, why);
-                yield* stepFailed(why);
-                yield* host.parked(runId, why, "step-failed");
-                return yield* Workflow.suspend(yield* WorkflowInstance);
-              }),
-            words: {
-              adopt:
-                "You already hold or are queued for a claim this renovation needs. Take it over?",
-              unclaimed: (why) =>
-                `${here.url || "This repository"} cannot hold the Helle claims its renovation needs: ${why}. Nothing is batched, staged or merged without them. ${UNCLAIMED.again} claims them again; ${UNCLAIMED.without} goes on holding none; ${UNCLAIMED.finish} stops here, with nothing merged.`,
-              again: UNCLAIMED.again,
-              without: UNCLAIMED.without,
-              finish: UNCLAIMED.finish,
-              went: (why) => `renovated without a Helle claim on the human's say: ${why}`,
-            },
-          })("claim"),
+          asks
+            ? claiming({
+                runId,
+                cwd,
+                deploys,
+                park: (reason) =>
+                  Effect.gen(function* () {
+                    const why = `${reason}. Repair it, then resume ${runId}.`;
+                    yield* host.record(runId, why);
+                    yield* stepFailed(why);
+                    yield* host.parked(runId, why, "step-failed");
+                    return yield* Workflow.suspend(yield* WorkflowInstance);
+                  }),
+                words: {
+                  adopt:
+                    "You already hold or are queued for a claim this renovation needs. Take it over?",
+                  unclaimed: (why) =>
+                    `${here.url || "This repository"} cannot hold the Helle claims its renovation needs: ${why}. Nothing is batched, staged or merged without them. ${UNCLAIMED.again} claims them again; ${UNCLAIMED.without} goes on holding none; ${UNCLAIMED.finish} stops here, with nothing merged.`,
+                  again: UNCLAIMED.again,
+                  without: UNCLAIMED.without,
+                  finish: UNCLAIMED.finish,
+                  went: (why) => `renovated without a Helle claim on the human's say: ${why}`,
+                },
+              })("claim")
+            : earlierClaim(runId, cwd),
         );
         if (held === null) {
           return yield* new WorkflowError({
