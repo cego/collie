@@ -9,7 +9,6 @@ import {
   RegisterArtefact,
 } from "./artefact-model";
 import * as Str from "effect/String";
-import * as Predicate from "effect/Predicate";
 import { flow, pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
