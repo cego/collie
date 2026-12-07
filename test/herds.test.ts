@@ -83,6 +83,7 @@ test("a roster whose agent moved its cwd, or whose agents came in another order,
   expect(
     sameRoster(roster, [agent("a", "/p/a"), { ...agent("b", "/p/b"), foregroundCwd: "/tmp" }]),
   ).toBe(true);
+  expect(sameRoster([agent("a", "/p/a\nt-b b working /p/b")], roster)).toBe(false);
 });
 
 test("a new Task records its Herd, and one recorded before the field still loads", () =>

@@ -169,14 +169,13 @@ const coreAgent: (terminal: HcTerminal) => AgentInfo = (terminal) => ({
 const rosterOf = (snapshot: HcSnapshot) =>
   Arr.map(Arr.filter([...snapshot.terminals.values()], isAgentTerminal), coreAgent);
 
-const statesOf = (agents: ReadonlyArray<AgentInfo>) =>
-  Arr.join(
-    Arr.map(agents, (agent) => `${agent.paneId} ${agent.name} ${agent.status} ${agent.cwd}`),
-    "\n",
-  );
-
-export const sameRoster = (before: ReadonlyArray<AgentInfo>, after: ReadonlyArray<AgentInfo>) =>
-  statesOf(before) === statesOf(after);
+export const sameRoster = Arr.makeEquivalence<AgentInfo>(
+  (before, after) =>
+    before.paneId === after.paneId &&
+    before.name === after.name &&
+    before.status === after.status &&
+    before.cwd === after.cwd,
+);
 
 const resubscribeAfter = (failures: number) =>
   failures === 0 ? 0 : Math.min(100 * 2 ** (failures - 1), 30_000);
