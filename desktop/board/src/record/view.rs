@@ -275,7 +275,14 @@ fn slug(said: &str) -> String {
 /// Where a draft is, as the composer and the drafts list say it.
 pub fn anchor_said(anchor: &Anchor) -> String {
     match anchor {
-        Anchor::Plan { file, .. } => format!("On {file}"),
+        Anchor::Plan {
+            file, run: None, ..
+        } => format!("On {file}"),
+        Anchor::Plan {
+            file,
+            run: Some(run),
+            ..
+        } => format!("On {file}, in the plan of Run {run}"),
         Anchor::Diff {
             path,
             first,
@@ -2143,6 +2150,9 @@ impl App {
             anchor,
             text: said,
         };
+        if let Some(task) = &record.task {
+            self.record.task_of.insert(record.key(), task.clone());
+        }
         let drafts = self.record.drafts.entry(record.key()).or_default();
         *drafts = add_draft(drafts, draft);
         record.comment = rune::edit::TextEdit::default();
@@ -2228,14 +2238,22 @@ impl App {
             return;
         };
         let said = record.comment.text.trim().to_string();
-        let drafts = self.record.drafts.entry(record.key()).or_default();
+        record.comment = rune::edit::TextEdit::default();
+        // Kept by whichever of the Task's Runs made it.
+        let Some(drafts) = self
+            .record
+            .drafts
+            .values_mut()
+            .find(|drafts| drafts.iter().any(|d| d.id == id))
+        else {
+            return;
+        };
         // A draft emptied is removed, as it would say nothing.
         *drafts = if said.is_empty() {
             remove_draft(drafts, &id)
         } else {
             edit_draft(drafts, &id, &said)
         };
-        record.comment = rune::edit::TextEdit::default();
         self.refresh_annotations();
     }
 
@@ -2247,8 +2265,9 @@ impl App {
         let Some(said) = self
             .record
             .drafts
-            .get(&record.key())
-            .and_then(|d| d.iter().find(|d| d.id == id))
+            .values()
+            .flatten()
+            .find(|d| d.id == id)
             .map(|d| d.text.clone())
         else {
             return;
@@ -2267,8 +2286,9 @@ impl App {
             record.editing = None;
             record.comment = rune::edit::TextEdit::default();
         }
-        let drafts = self.record.drafts.entry(record.key()).or_default();
-        *drafts = remove_draft(drafts, id);
+        for drafts in self.record.drafts.values_mut() {
+            *drafts = remove_draft(drafts, id);
+        }
         self.refresh_annotations();
     }
 
@@ -2276,7 +2296,7 @@ impl App {
         let Some(record) = &self.record.open else {
             return;
         };
-        let drafts = self.record.notes_of(&record.key());
+        let drafts = self.record.notes_of(record);
         if let Some(tab) = &mut self.diff {
             tab.annotate(&drafts);
         }
@@ -2509,7 +2529,7 @@ fn with_drafts(app: &App, record: &Record, tab: El, k: &Kit) -> El {
         return tab;
     }
     let tab = col().grow(1.0).min_w(0.0).min_h(0.0).child(tab);
-    let panel = review_panel(app, record, drafts, k);
+    let panel = review_panel(app, record, &drafts, k);
     // Too narrow to keep the tab readable beside them, the drafts sit under it.
     if record.width > 0.0 && record.width < BESIDE_W {
         return col()
@@ -2631,6 +2651,20 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
     .on_press(App::send_review)
     .build(k)
     .key("send-review");
+    let goes = format!(
+        "They go privately, as one message, to {} on Run {}.",
+        picked
+            .as_ref()
+            .map_or_else(|| "the agent at work".to_string(), |p| p.label.clone()),
+        record.run
+    );
+    let send = send.description(goes.clone());
+    let goes = text(goes.clone())
+        .key("review-goes")
+        .label(goes)
+        .font(k.ty.text_xsmall)
+        .color(k.c.text_muted)
+        .wrap();
     col()
         .key("review-comments")
         .role("group")
@@ -2653,6 +2687,7 @@ fn review_panel(app: &App, record: &Record, drafts: &[Draft], k: &Kit) -> El {
                 .children(rows),
         )
         .children(to)
+        .child(goes)
         .child(send)
 }
 
