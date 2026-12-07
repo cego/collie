@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { Deferred, Effect, Fiber, FileSystem, Schema } from "effect";
 import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
@@ -8,6 +9,7 @@ import { profileHost } from "../src/lifecycle";
 import { CpuProfile, HostProfile, profilerOf } from "../src/cpu-profile";
 import { runEffect } from "./support/effect";
 import * as Str from "effect/String";
+import * as Arr from "effect/Array";
 import { until } from "./support/host";
 import { MODULES, hosted } from "./support/hosted";
 
@@ -53,6 +55,26 @@ test("a second profile asked for while one runs is refused, as is one over 10 mi
       expect(Str.startsWith("invalid_input:")(tooLong.reason)).toBe(true);
       yield* Deferred.succeed(ended, undefined);
       expect(Str.startsWith(`${dir}/profiles/`)((yield* Fiber.join(first)).path)).toBe(true);
+    }),
+  ));
+
+test("a profile times each SQL statement run in its window by its text, and none after it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const db = new Database(":memory:");
+      const read = () => db.query("SELECT 'abc' AS a, 1 AS n").all();
+      const profile = yield* profilerOf(dir, () => Effect.sync(() => Arr.forEach([1, 2, 3], read)));
+      const answered = yield* profile({ forMs: 1000, top: 5 });
+      expect(answered.statements).toHaveLength(1);
+      expect(answered.statements[0]).toMatchObject({
+        sql: "SELECT 'abc' AS a, 1 AS n",
+        calls: 3,
+        rows: 3,
+      });
+      read();
+      const quiet = yield* profilerOf(dir, () => Effect.void);
+      expect((yield* quiet({ forMs: 1000, top: 5 })).statements).toEqual([]);
     }),
   ));
 
