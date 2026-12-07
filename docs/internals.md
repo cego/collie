@@ -408,7 +408,8 @@ before starting the Check anew. Its `verifying` marker is published only once it
 or admitted, so it is not shown as running while it queues. A handed-over Check nothing claims
 loses its row when it exits, since an ended Check holds no slot, but keeps its taken record
 (`check-output/<id>.taken.json`) beside its outputs, so a further handover still hands it on
-and the next host's replay claims its result instead of running it again. A slot's
+and the next host's replay claims its result instead of running it again. One whose taken record
+cannot be written is not handed on, and the next host's replay runs it anew. A slot's
 release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
 control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
 the cap and the Thread budget; `launch` in `src/agents.ts` and `hostCheckProcesses`' `threads`

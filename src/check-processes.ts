@@ -1062,7 +1062,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
   const handOver = Effect.sync(() => {
     const handed: Array<string> = [];
     for (const entry of collecting.values()) {
-      if (!entry.supervised || entry.ended || entry.settled) {
+      if (!entry.supervised || entry.ended || entry.settled || adrift.has(entry.record.id)) {
         continue;
       }
       entry.handed = true;
@@ -1136,6 +1136,23 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
       return true;
     });
 
+  // WARNING: a Check whose taken record could not be kept is never handed on, since the next host could not claim it.
+  const adrift = new Set<string>();
+  const keepTaken = (record: CheckRecord) =>
+    writeWhole(fs, takenPath(dir, record.id), encodeCheckRecord(record)).pipe(
+      Effect.retry({ times: 2 }),
+      Effect.tapError(() =>
+        Effect.sync(() => adrift.add(record.id)).pipe(
+          Effect.andThen(
+            Effect.logWarning(
+              `could not keep check ${record.name} of ${record.run} for a further handover: it is not handed on`,
+            ),
+          ),
+        ),
+      ),
+      Effect.ignore,
+    );
+
   const takeOver = (handed: HandedOver) =>
     Effect.gen(function* () {
       const rows = yield* runningChecks.pipe(Effect.provideService(RunRecords, records));
@@ -1165,10 +1182,9 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           continue;
         }
         const taken: CheckRecord = { ...record, host };
-        yield* writeWhole(fs, takenPath(dir, record.id), encodeCheckRecord(taken)).pipe(
-          Effect.ignore,
-        );
-        if (hasRow) {
+        if (!hasRow) {
+          yield* keepTaken(taken);
+        } else {
           yield* records.setControl(
             RUNNING_CHECK,
             "",
@@ -1202,9 +1218,12 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
             Effect.andThen(
               Effect.suspend(() =>
                 unclaimed.has(record.id)
-                  ? records
-                      .setControl(RUNNING_CHECK, "", null, record.id, record.run)
-                      .pipe(Effect.andThen(slotFreed(dir)))
+                  ? keepTaken(taken).pipe(
+                      Effect.andThen(
+                        records.setControl(RUNNING_CHECK, "", null, record.id, record.run),
+                      ),
+                      Effect.andThen(slotFreed(dir)),
+                    )
                   : Effect.void,
               ),
             ),
