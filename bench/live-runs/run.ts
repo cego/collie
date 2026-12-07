@@ -341,6 +341,10 @@ const sample = Effect.gen(function* () {
   return {
     live,
     moved_facts: facts,
+    files_read: after.files_read - before.files_read,
+    commands_spawned: after.commands_spawned - before.commands_spawned,
+    rows_read: after.rows_read - before.rows_read,
+    derivations: after.derivations - before.derivations,
     files_read_per_fact: per(after.files_read - before.files_read),
     commands_per_fact: per(after.commands_spawned - before.commands_spawned),
     rows_per_fact: per(after.rows_read - before.rows_read),

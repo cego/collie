@@ -2,14 +2,22 @@ import { expect, test } from "bun:test";
 import { judged } from "../bench/live-runs/gate";
 import type { Sample } from "../bench/live-runs/gate";
 
-const at = (live: number, over: Partial<Sample> = {}) => {
+interface Counts {
+  readonly files_read: number;
+  readonly commands_spawned: number;
+  readonly rows_read: number;
+  readonly derivations: number;
+}
+
+const at = (live: number, moved_facts: number, counts: Counts, over: Partial<Sample> = {}) => {
   const sample: Sample = {
     live,
-    moved_facts: live * 12,
-    files_read_per_fact: 4,
-    commands_per_fact: 0.5,
-    rows_per_fact: 60,
-    derivations_per_fact: 1.2,
+    moved_facts,
+    ...counts,
+    files_read_per_fact: counts.files_read / moved_facts,
+    commands_per_fact: counts.commands_spawned / moved_facts,
+    rows_per_fact: counts.rows_read / moved_facts,
+    derivations_per_fact: counts.derivations / moved_facts,
     host_cpu_ms_per_live_run: 900,
     board_build_p50_ms: 40,
     board_build_p90_ms: 90,
@@ -23,29 +31,27 @@ const at = (live: number, over: Partial<Sample> = {}) => {
   return sample;
 };
 
+const usual = { files_read: 400, commands_spawned: 50, rows_read: 6000, derivations: 120 };
+const small = at(5, 100, usual);
+
 test("a host whose cost per moved fact stays within 10 % plus its floor from 5 to 20 live passes", () =>
   expect(
     judged(
-      at(5),
-      at(20, {
-        files_read_per_fact: 5.3,
-        commands_per_fact: 0.7,
-        rows_per_fact: 85,
-        derivations_per_fact: 1.8,
-      }),
+      small,
+      at(20, 100, { files_read: 530, commands_spawned: 70, rows_read: 8500, derivations: 180 }),
     ),
   ).toEqual([]));
 
 test("a count past 10 % plus its floor fails the gate, naming the count and both readings", () =>
-  expect(judged(at(5), at(20, { files_read_per_fact: 5.5 }))).toEqual([
+  expect(judged(small, at(20, 100, { ...usual, files_read: 550 }))).toEqual([
     "files_read_per_fact grows with live Runs: 5.5 at 20 against 4 at 5, more than 5.4",
   ]));
 
 test("each gated count is judged on its own floor", () =>
   expect(
     judged(
-      at(5),
-      at(20, { commands_per_fact: 0.85, rows_per_fact: 87, derivations_per_fact: 1.9 }),
+      small,
+      at(20, 100, { files_read: 400, commands_spawned: 85, rows_read: 8700, derivations: 190 }),
     ),
   ).toEqual([
     "commands_per_fact grows with live Runs: 0.85 at 20 against 0.5 at 5, more than 0.8",
@@ -53,33 +59,55 @@ test("each gated count is judged on its own floor", () =>
     "derivations_per_fact grows with live Runs: 1.9 at 20 against 1.2 at 5, more than 1.82",
   ]));
 
+const twoNine = { files_read: 580, commands_spawned: 580, rows_read: 580, derivations: 580 };
+const atLimit = { files_read: 3352, commands_spawned: 2752, rows_read: 18_552, derivations: 2952 };
+
+test("a cost exactly at its limit passes", () =>
+  expect(judged(at(5, 200, twoNine), at(20, 800, atLimit))).toEqual([]));
+
+test("a cost one count past its limit fails", () =>
+  expect(
+    judged(
+      at(5, 200, twoNine),
+      at(20, 800, {
+        files_read: 3353,
+        commands_spawned: 2753,
+        rows_read: 18_553,
+        derivations: 2953,
+      }),
+    ),
+  ).toEqual([
+    "files_read_per_fact grows with live Runs: 4.191 at 20 against 2.9 at 5, more than 4.19",
+    "commands_per_fact grows with live Runs: 3.441 at 20 against 2.9 at 5, more than 3.44",
+    "rows_per_fact grows with live Runs: 23.191 at 20 against 2.9 at 5, more than 23.19",
+    "derivations_per_fact grows with live Runs: 3.691 at 20 against 2.9 at 5, more than 3.69",
+  ]));
+
 test("a cost just past its limit fails, however close", () =>
   expect(
-    judged(at(5, { derivations_per_fact: 1.25 }), at(20, { derivations_per_fact: 1.876 })),
+    judged(
+      at(5, 100, { ...usual, derivations: 125 }),
+      at(20, 1000, { ...usual, derivations: 1876 }),
+    ),
   ).toEqual([
     "derivations_per_fact grows with live Runs: 1.876 at 20 against 1.25 at 5, more than 1.875",
   ]));
 
 test("a sample in which no moved fact was counted fails, whatever its costs", () =>
   expect(
-    judged(
-      at(5),
-      at(20, {
-        moved_facts: 0,
-        files_read_per_fact: 0,
-        commands_per_fact: 0,
-        rows_per_fact: 0,
-        derivations_per_fact: 0,
-      }),
-    ),
+    judged(small, at(20, 0, { files_read: 0, commands_spawned: 0, rows_read: 0, derivations: 0 })),
   ).toEqual(["no moved fact was counted at 20 live"]));
 
 test("a timing that grows is reported, not judged", () =>
   expect(
-    judged(at(5), at(20, { host_cpu_ms_per_live_run: 9000, board_build_p90_ms: 9000 })),
+    judged(small, at(20, 100, usual, { host_cpu_ms_per_live_run: 9000, board_build_p90_ms: 9000 })),
   ).toEqual([]));
 
 test("a board mismatch fails the gate at either size", () => {
-  expect(judged(at(5, { board_mismatches: 2 }), at(20))).toEqual(["2 board mismatches at 5 live"]);
-  expect(judged(at(5), at(20, { board_mismatches: 1 }))).toEqual(["1 board mismatches at 20 live"]);
+  expect(judged(at(5, 100, usual, { board_mismatches: 2 }), at(20, 100, usual))).toEqual([
+    "2 board mismatches at 5 live",
+  ]);
+  expect(judged(small, at(20, 100, usual, { board_mismatches: 1 }))).toEqual([
+    "1 board mismatches at 20 live",
+  ]);
 });

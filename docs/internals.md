@@ -2452,9 +2452,10 @@ follow throughout, and a fresh board subscriber opens at 25 s and 50 s. Its last
 JSON object:
 
 - `live`: the live Tasks; `moved_facts`: the Moved facts the host counted over the workload.
-- `files_read_per_fact`, `commands_per_fact`, `rows_per_fact` and `derivations_per_fact`:
-  the files the host read, the commands it spawned, the rows it read and the cards it derived
-  over the workload, each divided by `moved_facts` (the counters of `src/costs.ts`).
+- `files_read`, `commands_spawned`, `rows_read` and `derivations`: the files the host read,
+  the commands it spawned, the rows it read and the cards it derived over the workload (the
+  counters of `src/costs.ts`); `files_read_per_fact`, `commands_per_fact`, `rows_per_fact`
+  and `derivations_per_fact`: each divided by `moved_facts`.
 - `host_cpu_ms_per_live_run`: the host's utime and stime over the workload, over `live`.
 - `board_build_p50_ms`, `board_build_p90_ms` and `board_build_p99_ms`: whole-board builds in
   the workload, as the History-size bench times them.
@@ -2470,7 +2471,7 @@ missing evidence is never a cost of zero.
 
 `gate.ts` takes one sample at 5 and one at 20 and fails when a per-fact count at 20 is above
 5's by more than 10 % plus a floor (1 file, 0.25 commands, 20 rows and 0.5 derivations per
-fact, compared unrounded), or when either sample counted no Moved fact or has a board mismatch.
+fact, compared exactly from the counts and `moved_facts`), or when either sample counted no Moved fact or has a board mismatch.
 The timings are reported, not judged. A
 sample that cannot be taken exits 2, and its last line is `{ small, large, failures }`.
 `--report` prints the same judgement and exits 0 whatever it found: today's host fails the

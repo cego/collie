@@ -6,7 +6,11 @@ import { root } from "../history-size/world";
 
 export const Sample = Schema.Struct({
   live: Schema.Finite,
-  moved_facts: Schema.Finite,
+  moved_facts: Schema.Int,
+  files_read: Schema.Int,
+  commands_spawned: Schema.Int,
+  rows_read: Schema.Int,
+  derivations: Schema.Int,
   files_read_per_fact: Schema.Finite,
   commands_per_fact: Schema.Finite,
   rows_per_fact: Schema.Finite,
@@ -22,27 +26,32 @@ export const Sample = Schema.Struct({
 });
 export type Sample = typeof Sample.Type;
 
+// WARNING: each floor is a fraction [numerator, denominator] so the limit is compared exactly.
 const GATED = [
-  "files_read_per_fact",
-  "commands_per_fact",
-  "rows_per_fact",
-  "derivations_per_fact",
+  ["files_read_per_fact", "files_read", [1n, 1n]],
+  ["commands_per_fact", "commands_spawned", [1n, 4n]],
+  ["rows_per_fact", "rows_read", [20n, 1n]],
+  ["derivations_per_fact", "derivations", [1n, 2n]],
 ] as const;
-export const MARGIN = 0.1;
-export const FLOORS: Record<(typeof GATED)[number], number> = {
-  files_read_per_fact: 1,
-  commands_per_fact: 0.25,
-  rows_per_fact: 20,
-  derivations_per_fact: 0.5,
-};
 const shown = (n: number) => Math.round(n * 1000) / 1000;
 
+// WARNING: large/largeFacts > 1.1 * small/smallFacts + floor, multiplied out over BigInts.
+const over = (
+  small: Sample,
+  large: Sample,
+  count: (typeof GATED)[number][1],
+  [up, down]: readonly [bigint, bigint],
+) =>
+  10n * down * BigInt(small.moved_facts) * BigInt(large[count]) >
+  11n * down * BigInt(small[count]) * BigInt(large.moved_facts) +
+    10n * up * BigInt(small.moved_facts) * BigInt(large.moved_facts);
+
 export const judged = (small: Sample, large: Sample) => [
-  ...Arr.flatMap(GATED, (metric) => {
-    const allowed = small[metric] * (1 + MARGIN) + FLOORS[metric];
-    return large[metric] > allowed
+  ...Arr.flatMap(GATED, ([metric, count, floor]) => {
+    const allowed = (small[count] / small.moved_facts) * 1.1 + Number(floor[0]) / Number(floor[1]);
+    return over(small, large, count, floor)
       ? [
-          `${metric} grows with live Runs: ${shown(large[metric])} at ${large.live} against ${shown(small[metric])} at ${small.live}, more than ${shown(allowed)}`,
+          `${metric} grows with live Runs: ${shown(large[count] / large.moved_facts)} at ${large.live} against ${shown(small[count] / small.moved_facts)} at ${small.live}, more than ${shown(allowed)}`,
         ]
       : [];
   }),
