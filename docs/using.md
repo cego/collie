@@ -3569,8 +3569,7 @@ finish where it went idle before it. An hour by default; 0 disables idle cleanup
 A message you type into a Claude agent restarts its idle time.
 
 `memory_hold` ("Hold new work below free memory") is the percent of this Machine's total
-memory under which it is [Short of memory](#short-of-memory). 10 by default; 0 means never,
-and turns the pressure rule off too.
+memory under which it is [Short of memory](#short-of-memory). 10 by default; 0 means never.
 
 `board_quiet_ms` is how long a running run's directories — its own, its agents' and its
 evidence — may go unchanged, with no agent of it working and no check running, before its card
@@ -4432,12 +4431,11 @@ Anything a sweep cannot judge is kept, with the reason.
 ## Short of memory
 
 A Machine is **Short of memory** while its available memory is under `memory_hold` percent
-of its total, or, on Linux, while its memory pressure (`full avg10` in
-`/proc/pressure/memory`) is 10 or more
+of its total. Memory pressure (`full avg10` in `/proc/pressure/memory`, on Linux) is read
+and said, but never holds work by itself
 ([ADR-draft-new-work-waits-while-its-machine-is-short-of-memory](adr/draft-new-work-waits-while-its-machine-is-short-of-memory.md)).
 `memory_hold` is **Hold new work below free memory** under Settings, in Runs: 10 percent by
-default, shared across the Flock like every setting. At 0 a Machine is never short, and the
-pressure rule is off too. Each host reads its own Machine: Linux `MemAvailable` and
+default, shared across the Flock like every setting. At 0 a Machine is never short. Each host reads its own Machine: Linux `MemAvailable` and
 `MemTotal` from `/proc/meminfo`, and the pressure where the kernel has it; macOS
 `kern.memorystatus_level`, the percent available, and `hw.memsize`, with no pressure. A
 Machine whose memory cannot be read is not short.

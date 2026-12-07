@@ -29,17 +29,19 @@ can read.
 
 ## Decision
 
-**D1. A Machine is short of memory** while either of these holds:
+**D1. A Machine is short of memory** while its available memory is under `memory_hold`
+percent of its total. `memory_hold` is a setting, 10 by default, where 0 means never.
 
-- Its available memory is under `memory_hold` percent of its total. `memory_hold` is a
-  setting, 10 by default, where 0 means never.
-- On Linux, its memory pressure, `full avg10` in `/proc/pressure/memory`, is 10 or more.
-  This rule is off too when `memory_hold` is 0.
+On Linux its memory pressure, `full avg10` in `/proc/pressure/memory`, is read and said in
+the wait's sentence and `collie doctor`, but is information, not a hold. A first version
+also held work while pressure was 10 or more. On vm-mk that held work with 39 of 64 GB
+available, far above the 10% hold, so pressure alone held it. The October reset above had
+2 GB of 62 available, which the memory rule catches alone.
 
 How each Machine is read:
 
 - Linux reads `MemAvailable` and `MemTotal` from `/proc/meminfo`. A kernel without pressure
-  information is read by memory alone.
+  information is read without it.
 - macOS reads `kern.memorystatus_level`, the percentage of memory the system counts as
   available.
 - Each host reads its own Machine.

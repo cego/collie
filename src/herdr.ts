@@ -1,22 +1,12 @@
 import * as Arr from "effect/Array";
 import type { PlatformServices } from "./platform";
 import type { Schema } from "effect";
-import {
-  Config,
-  Context,
-  Data,
-  Deferred,
-  Duration,
-  Effect,
-  Option,
-  Queue,
-  Schedule,
-  Stream,
-} from "effect";
+import { Config, Context, Data, Deferred, Duration, Effect, Option, Queue, Stream } from "effect";
 import type { PluginEnv } from "./env";
 import { reason } from "./naming";
 import type { HerdrMachine } from "./peers-model";
 import { viaTarget } from "./ssh-argv";
+import { resubscribingToCore } from "./syncers/core";
 import { applyNote, connect as connectCore, coreSocket, snapshotOf } from "./hc";
 import type { HcError, HcMachine, HcMethod, HcNote, HcSnapshot, HcTerminal } from "./hc";
 
@@ -177,9 +167,6 @@ export const sameRoster = Arr.makeEquivalence<AgentInfo>(
     before.cwd === after.cwd,
 );
 
-const resubscribeAfter = (failures: number) =>
-  failures === 0 ? 0 : Math.min(100 * 2 ** (failures - 1), 30_000);
-
 const watching = new Map<string, Deferred.Deferred<{ current: HcSnapshot }, HerdrError>>();
 
 const watched = (socket: string) =>
@@ -268,16 +255,14 @@ export class Herdr {
         );
       }),
     );
-    return subscribed.pipe(
-      Stream.catch(() => {
-        failures += 1;
-        return Stream.empty;
-      }),
-      Stream.repeat(
-        Schedule.forever.pipe(
-          Schedule.modifyDelay(() => Effect.sync(() => resubscribeAfter(failures))),
-        ),
+    return resubscribingToCore(
+      subscribed.pipe(
+        Stream.catch(() => {
+          failures += 1;
+          return Stream.empty;
+        }),
       ),
+      () => failures,
     );
   }
 

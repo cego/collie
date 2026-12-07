@@ -101,15 +101,15 @@ test("a short Machine holds the start, read again every 15 seconds, until it is 
     ),
   ));
 
-test("pressure that holds the start is named in the sentence", () =>
+test("pressure is named in the sentence of a start low memory holds", () =>
   runEffect(
     onTestClock(
       Effect.gen(function* () {
-        yield* rig.memory(50, 90.75);
+        yield* rig.memory(2, 90.75);
         const fiber = yield* Effect.forkChild(waiting());
         yield* settle;
         expect((yield* memoryWaitOf("r1"))?.sentence).toBe(
-          `waiting for memory on ${hostname()}: 50.0 of 100.0 GB available, pressure 90.8`,
+          `waiting for memory on ${hostname()}: 2.0 of 100.0 GB available, pressure 90.8`,
         );
         yield* Fiber.interrupt(fiber);
       }),
