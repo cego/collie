@@ -381,8 +381,8 @@ short writes the same `memory-wait` control with a `Short of disk` sentence, so 
 reads it the one way. A compaction waits too, through the `room` its `CompactionDeps` is
 given by a reused agent's boundary in `src/agents.ts`, before the attempt is recorded and
 asked for; it waits with `memory: false`, for disk alone. `COLLIE_DF` names a file read as
-`df`'s answer, as `COLLIE_PROC` does for memory. The test Rig, the paired-machine fixtures and
-every host a test starts set both, so no test reads the real Machine's free memory or disk.
+`df`'s answer, as `COLLIE_PROC` does for memory. The test Rig and every host a test starts
+set both, so no test reads the real Machine's free memory or disk.
 
 ### A compaction whose completion was lost
 
@@ -2020,10 +2020,10 @@ its time.
   all the rest, so whole suites run one at a time. A targeted run asks
   for 2, and a `--parallel=N` before any `--` asks for N. A run gets no more than its kind's
   share, and says so when it gets fewer than it asked for. On vm-mk that is 12 workers for a
-  whole suite out of 16. Each of CI's suite shards sets a budget of 4, giving it two
-  workers. This leaves CPU headroom for tests that spawn several Collie processes. In an
-  earlier benchmark the suite ran in 692 s with four workers and 1,003 s with two.
-  Where the rest would be under 2, as on two or three cores, every
+  whole suite out of 16. Each of CI's suite shards sets a budget of 6 on its 4-core runner,
+  giving it 4 workers. Two thirds of 4 cores is a budget of 2, and a budget of 4 would still keep
+  2 for targeted runs, which never run on a dedicated runner. At 4 workers the suite ran in
+  692 s, against 1,003 s at 2. More workers than cores there is unmeasured. Where the rest would be under 2, as on two or three cores, every
   run takes from the whole budget in turn. A run is admitted as soon as its share has the
   workers it asks for free, whatever waits before it; arrival order decides only between
   runs that do not fit, and an earlier one that fits once workers free up is never
