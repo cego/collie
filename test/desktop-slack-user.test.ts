@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
-import { Deferred, Effect, Fiber, FileSystem, Option, Order, Queue, Schema, Stream } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Order, Queue, Schema, Stream } from "effect";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 import * as HttpClient from "effect/http/HttpClient";
 import { TestClock } from "effect/testing";
@@ -254,19 +254,14 @@ test("a sign-in completes while the shared callback port 47328 is held", () =>
   runEffect(
     Effect.gen(function* () {
       yield* Effect.acquireRelease(
-        Effect.option(
-          Effect.try(() =>
-            Bun.serve({
-              hostname: "127.0.0.1",
-              port: SLACK_CALLBACK_PORT,
-              fetch: () => new Response(""),
-            }),
-          ),
+        Effect.sync(() =>
+          Bun.serve({
+            hostname: "127.0.0.1",
+            port: SLACK_CALLBACK_PORT,
+            fetch: () => new Response(""),
+          }),
         ),
-        Option.match({
-          onNone: () => Effect.void,
-          onSome: (server) => Effect.promise(() => server.stop(true)),
-        }),
+        (server) => Effect.promise(() => server.stop(true)),
       );
       const app = yield* desktop;
       const { grant } = yield* app.session.signIn;
