@@ -124,6 +124,23 @@ test.skipIf(process.platform !== "linux")(
     ),
 );
 
+test.skipIf(process.platform !== "linux")(
+  "a client that finds the marker unreadable says so instead of waiting",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { home, state, env } = yield* stateDir;
+        yield* holdMarker(state, process.pid, yield* processStartTime(process.pid));
+        yield* fs.chmod(`${state}/host.restarting`, 0o000);
+
+        const listed = yield* collieJson(["task", "list"], home, env);
+
+        expect(listed.said.error?.message).toContain(`${state}/host.restarting cannot be read`);
+      }).pipe(Effect.scoped),
+    ),
+);
+
 const gated = (gate: string, collie: ReadonlyArray<string>) =>
   stringifyJson([
     "/bin/sh",

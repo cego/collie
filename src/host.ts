@@ -6375,13 +6375,14 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
   }
   const marker = restartingOf(dir);
   const fs = yield* FileSystem.FileSystem;
+  const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(HOST_START_TIMEOUT);
   // WARNING: The marker is claimed before deciding to spawn, so a restart never races a client's host.
   for (;;) {
     const started = yield* fs.makeDirectory(dir, { recursive: true }).pipe(
       Effect.andThen(
         withLock(
           marker,
-          awaitStarter(dir, marker),
+          awaitStarter(dir, marker, deadline),
           startRunning(dir, hostEnv, build).pipe(Effect.asSome),
           1,
         ),
@@ -6397,19 +6398,36 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
   }
 });
 
-const awaitStarter = Effect.fn("Host.awaitStarter")(function* (dir: string, marker: string) {
+const awaitStarter = Effect.fn("Host.awaitStarter")(function* (
+  dir: string,
+  marker: string,
+  deadline: number,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.readFileString(marker).pipe(
+    Effect.asVoid,
+    Effect.catchTag("PlatformError", (cause) =>
+      cause.reason._tag === "NotFound"
+        ? Effect.void
+        : Effect.fail(unavailable(dir, `${marker} cannot be read: ${cause.message}`)),
+    ),
+  );
   const holder = yield* lockHolder(marker);
   const held = Effect.flatMap(lockHolder(marker), (now) =>
     now === null ? Effect.succeed(false) : holderLives(now),
   );
-  const answered = yield* ask(dir).pipe(
-    retryingOnHost("100 millis", { while: () => held }),
-    Effect.timeoutOption(HOST_START_TIMEOUT),
-    Effect.option,
-    Effect.map(Option.flatten),
-  );
-  if (Option.isSome(answered) || !(yield* held)) {
-    return answered;
+  const left = deadline - (yield* Clock.currentTimeMillis);
+  // WARNING: A released marker is none, to be claimed again; only the deadline is a timeout.
+  const answered =
+    left > 0
+      ? yield* ask(dir).pipe(
+          retryingOnHost("100 millis", { while: () => held }),
+          Effect.option,
+          Effect.timeoutOption(Duration.millis(left)),
+        )
+      : Option.none();
+  if (Option.isSome(answered)) {
+    return answered.value;
   }
   return yield* unavailable(
     dir,

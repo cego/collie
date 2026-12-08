@@ -3393,7 +3393,8 @@ host answering while a live process holds it starts none and waits up to 30 seco
 to answer, so the host that comes up is the restart's, with the restart's environment. A
 client that finds no host answering claims the same marker before it decides to start one and
 holds it until its host answers, so a restart begun meanwhile waits for that host and then
-replaces it. A second restart waits its turn; a marker whose holder has died is ignored. It prints the old
+replaces it. A second restart waits its turn; a marker whose holder has died is ignored, and one that cannot
+be read makes the client fail naming it. It prints the old
 and new pid and build, `data.before` and `data.after` under `--json`; `after` is the
 process that owns `host.lock` and answers on the socket. If that is not the process the
 restart started, such as a host started by hand or by an older client, the restart fails with
