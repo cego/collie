@@ -160,11 +160,12 @@ const checkoutStamp = (target: string) =>
       { concurrency: "unbounded" },
     );
     const common = under(gitDir, Str.trim(commondir));
+    const perWorktree = /^refs\/(?:worktree|bisect|rewritten)\//;
     const symbolic = (text: string) => /^ref: (.+)$/m.exec(text)?.[1];
     const commits = Effect.gen(function* () {
       const refs: Array<string> = [];
       for (let ref = symbolic(head); ref !== undefined && refs.length < 5;) {
-        const at = yield* read(`${common}/${ref}`, "-");
+        const at = yield* read(`${perWorktree.test(ref) ? gitDir : common}/${ref}`, "-");
         refs.push(at);
         ref = symbolic(at);
       }

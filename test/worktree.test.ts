@@ -4075,6 +4075,26 @@ test("a kept worktree is judged again when the branch its branch points to moves
     }),
   ));
 
+test("a kept worktree is judged again when the worktree's own ref its branch points to moves", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { at, gitDir, ref } = yield* keptWorktree();
+      const own = `${gitDir}/refs/worktree/base`;
+      yield* fs.makeDirectory(`${gitDir}/refs/worktree`, { recursive: true });
+      yield* fs.writeFileString(ref, "ref: refs/worktree/base\n");
+      yield* fs.writeFileString(own, "1111111111111111111111111111111111111111\n");
+      const kept = keptVerdicts();
+      yield* judgedAgain(kept);
+      yield* fs.writeFileString(own, "2222222222222222222222222222222222222222\n");
+      yield* settledGitAwayFromHome();
+
+      expect((yield* judgedAgain(kept)).judged.remove).toEqual([
+        { kind: "worktree", target: at, bytes: expect.any(Number), reason: "merged in !14" },
+      ]);
+    }),
+  ));
+
 test("a kept worktree the host itself runs in is not listed again while unmoved", () =>
   runOnPath(
     Effect.gen(function* () {
