@@ -192,9 +192,13 @@ export const gitSync = <E, R>(
       const { runs, views } = board;
       const start = yield* Clock.currentTimeMillis;
       const byId = new Map(Arr.map(runs, (run) => [run.id, run] as const));
+      const byKey = new Map(Arr.map(runs, (run) => [branchKey(run.cwd, run.branch), run] as const));
       const branches = yield* Branches;
       const due = new Map<string, BranchRun>(
-        Arr.map(yield* branches.wanted, (run) => [branchKey(run.cwd, run.branch), run]),
+        Arr.map(yield* branches.wanted, (run) => {
+          const key = branchKey(run.cwd, run.branch);
+          return [key, byKey.get(key) ?? run];
+        }),
       );
       const looked = new Map<string, BranchRun>();
       const moved = new Set<string>();

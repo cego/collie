@@ -202,7 +202,7 @@ export const gitBranches = () => {
       at === "-" ? "" : yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
     const refs = new Map<string, string>();
     for (const line of Str.split(text, "\n")) {
-      const [sha = "", ref = ""] = Str.split(line, " ");
+      const [sha, ref = ""] = Str.split(line, " ");
       if (ref !== "" && !Str.startsWith("#")(sha) && !Str.startsWith("^")(sha)) {
         refs.set(ref, sha);
       }

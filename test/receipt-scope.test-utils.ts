@@ -777,6 +777,41 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
       ["plain.workflow.ts"],
     ));
 
+  test("a push-only publish has Git sync read the pushed branch again", () =>
+    proves(
+      "collie-receipt-scope-reread-",
+      (world) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          yield* projectOn(world.project, "its own branch");
+          const reads = `${world.home}/branch-reads`;
+          const setup = yield* published(
+            world,
+            `${world.home}/description.md`,
+            {},
+            "",
+            `if [ "$1" = rev-parse ] && [ "$2" = --verify ] && [ "$4" = 'fix/cache^{commit}' ]; then echo read >> '${reads}'; fi`,
+          );
+          const runA = yield* started(world, { workflow: "plain", env: setup.env() });
+          const readCount = fs.readFileString(reads).pipe(
+            Effect.map((text) => Str.split(Str.trim(text), "\n").length),
+            Effect.orElseSucceed(() => 0),
+          );
+          const before = yield* readCount;
+          const pushed = yield* collie(
+            world,
+            ["run", "publish", runA, "--push-only", "--skip-ci", "--request-id", "push-reread"],
+            setup.env(),
+          );
+          expect(pushed.envelope).toMatchObject({ ok: true, data: { pushed: true } });
+          yield* until(
+            () => readCount,
+            (count) => count > before,
+          );
+        }),
+      ["plain.workflow.ts"],
+    ));
+
   test("a branch that shares its name with a tag still publishes", () =>
     proves(
       "collie-receipt-scope-tagged-",

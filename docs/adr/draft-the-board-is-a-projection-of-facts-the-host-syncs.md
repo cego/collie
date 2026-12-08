@@ -57,8 +57,8 @@ world as rows, and each write names what it moved through Reactivity:
   pushed branch moved past the finished record. When a card moves (a turn, a Step's end, a
   publish or a push moves it) it stats each of the card's branches: its checkout's `HEAD` and
   index and the branch's local and `origin` refs, a packed ref by its value, with the Run's
-  directory and state, so a push with no new commit moves it too. It reads in full
-  only a branch whose fingerprint changed since its last read, or one a build asked for, and
+  directory and state. It reads in full only a branch whose fingerprint changed since its last
+  read, one a build asked for or one the host just pushed, and
   every live card's on the 5-minute backstop, at most 4 at once. It also keeps what a follow-up would enter at, as the Run fact `synced-recovery`.
   A board never reads git itself, wherever it is built: the host's listing, its first board and a
   record's card all read these rows (cego/collie#537). A missing row means "not read yet": the

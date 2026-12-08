@@ -6118,6 +6118,12 @@ export const hostLayer: (options: {
               if (pushed.code !== 0) {
                 return yield* fail(whatItSaid(pushed));
               }
+              yield* Context.get(bun, Branches).want({
+                cwd,
+                dir: runDir(dir, asked.runId),
+                branch,
+                state: "",
+              });
               if (asked.head !== undefined) {
                 yield* runShell(
                   "git",
