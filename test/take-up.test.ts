@@ -2,7 +2,7 @@ import { Herdr } from "../src/herdr";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
 import * as Arr from "effect/Array";
-import { Effect, FileSystem, Layer, Tracer } from "effect";
+import { Effect, Fiber, FileSystem, Layer, Tracer } from "effect";
 import type { Scope } from "effect";
 import { Rig } from "./support/recorder";
 import { fastForward, runEffect as runLive } from "./support/effect";
@@ -12,7 +12,7 @@ import { agentsLayer } from "../src/agents";
 import { Registry, evidenceDir, foundationLayer, registryLayer, runDir } from "../src/engine";
 import type { HostServices } from "../src/engine";
 import { CardRows } from "../src/card-rows";
-import { STOP } from "../src/controls";
+import { HOLD, STOP } from "../src/controls";
 import type { Records } from "../src/records";
 import { takeUp } from "../src/take-up";
 import { appendMetric } from "../src/metrics";
@@ -205,6 +205,74 @@ test("an automatic recovery reads no view beyond the one it was asked with", () 
         const recovered = yield* viewsReadBy(registry.resume(view.runId, park));
         expect(recovered.result).toMatchObject({ success: { applied: true } });
         expect(recovered.views).toBe(0);
+      }),
+    ),
+  ));
+
+test("a Heal queued behind a release's wake is refused once that wake parks its Run elsewhere", () =>
+  runLive(
+    hosted(
+      Effect.gen(function* () {
+        const registry = yield* Registry;
+        const fs = yield* FileSystem.FileSystem;
+        const gate = `${rig.root}/gate`;
+        const reparks = yield* registry.load(`${fixtures}/reparks.workflow.ts`);
+        const { runId } = yield* registry.start({
+          generation: reparks,
+          request: "r1",
+          project: rig.projectDir,
+          input: { gate, first: "checkout-dirty-collie", second: "remote-unavailable" },
+          text: {},
+          task: null,
+        });
+        yield* until(
+          () => registry.view(runId),
+          (view) => view?.park != null && view.status.status === "suspended",
+        );
+        yield* fs.writeFileString(gate, "");
+        const release = Effect.andThen(
+          registry.control({ runId, control: HOLD, set: true }),
+          registry.control({ runId, control: HOLD, set: false }),
+        );
+        yield* release;
+        const shown = yield* until(
+          () => registry.view(runId),
+          (view) => view?.park != null && view.status.status !== "suspended",
+        );
+        const park = shown!.park!.id;
+        let resuming = false;
+        let waking = false;
+        const tracer = Tracer.make({
+          span: (options) => {
+            resuming ||= options.name === "Engine.Registry.resume";
+            waking ||= options.name === "Engine.wake";
+            return new Tracer.NativeSpan(options);
+          },
+        });
+        const healing = yield* takeUp(
+          { registry, stateDir: env().stateDir },
+          shown!,
+          undefined,
+          park,
+        ).pipe(Effect.withTracer(tracer), Effect.forkScoped);
+        yield* until(
+          () => Effect.sync(() => resuming),
+          (started) => started,
+        );
+        // WARNING: the Heal's recovery pass queues on the wake permit within milliseconds; the second release's wake must queue after it.
+        yield* Effect.sleep("200 millis");
+        yield* release;
+        yield* until(
+          () => Effect.sync(() => waking),
+          (started) => started,
+        );
+        yield* fs.remove(gate);
+        const healed = yield* Fiber.join(healing);
+        expect(healed).toMatchObject({ applied: false });
+        expect(healed.detail).toContain(`has left park ${park}`);
+        const after = yield* registry.view(runId);
+        expect(after?.park?.cause).toBe("remote-unavailable");
+        expect(after?.parked).not.toBeNull();
       }),
     ),
   ));
