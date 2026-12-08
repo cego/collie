@@ -10,7 +10,7 @@ import { recordsReadLayer } from "../src/records";
 import { runDir } from "../src/engine";
 import { readEnv } from "../src/env";
 import { asksRun } from "../src/lifecycle";
-import { peersOf } from "../src/peers";
+import { peersOf, relayOf } from "../src/peers";
 import { RunLinkNotice } from "../src/run-links";
 import { connect } from "../src/host";
 import { runEffect } from "./support/effect";
@@ -39,6 +39,14 @@ const flowOf = (side: Side, run: string) =>
           )(shown.envelope.data).flow,
       ),
     );
+
+const LinkNotices = Schema.Struct({
+  run: Schema.Struct({
+    linkNotices: Schema.optionalKey(
+      Schema.Array(Schema.Struct({ phase: Schema.String, state: Schema.String })),
+    ),
+  }),
+});
 
 const Machines = Schema.Struct({
   machines: Schema.Array(
@@ -166,6 +174,10 @@ test("a Run started on a paired Machine links from the requesting Step and names
             { COLLIE_AGENT: agent.agent },
           );
           const { runId: b } = runIdOf(started.envelope.data);
+          yield* until(
+            () => linksTo(first, a, b),
+            (links) => links[0]?.link?.asOf != null,
+          );
           const flow = yield* flowOf(first, a);
           const build = Option.getOrUndefined(
             Option.map(
@@ -283,6 +295,24 @@ test("a Run started on a paired Machine links from the requesting Step and names
           );
           expect(repeated).toHaveLength(1);
           expect(repeated?.[0]?.state).toBe("done");
+        }),
+      ["stepped.workflow.ts", "completed-agent.workflow.ts", "failing-agent.workflow.ts"],
+    ),
+  ));
+
+test("a paired Machine's failed Run is linked, and one settled while its requester is away is told when it is back", () =>
+  runEffect(
+    twoMachines(
+      "collie-linked-later-",
+      (first, second) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const { runId: a, agent } = yield* requesterOn(first);
+          yield* fs.writeFileString(`${second.world.home}/outputs.json`, encode([null]));
+          yield* second.cli(["board"]);
+          yield* first.lists([second]);
+          const host = yield* connect(second.world.state);
+          const identity = yield* host.identity();
           const failing = yield* first.cli(
             [
               "--machine",
@@ -416,7 +446,8 @@ test("a Run started on a paired Machine links from the requesting Step and names
             origin: "agent" as const,
             from: { run: d, agent: dAgent.agent, machine: settledNotice.machine },
           };
-          const reached = { ...readEnv(second.env), machine: peer.name, pairs: false };
+          const [peer] = yield* peersOf(second.world.state);
+          const reached = { ...readEnv(second.env), machine: peer!.name, pairs: false };
           for (let attempt = 0; attempt < 2; attempt++) {
             expect(
               yield* asksRun(
@@ -437,7 +468,7 @@ test("a Run started on a paired Machine links from the requesting Step and names
                 (client) =>
                   client.steer({
                     runId: a,
-                    agent: who.agent,
+                    agent: agent.agent,
                     text: report.text,
                     request: `report-${d}`,
                     mode: "boundary",
@@ -450,6 +481,73 @@ test("a Run started on a paired Machine links from the requesting Step and names
           expect(yield* linksTo(first, a, d)).toMatchObject([{ state: "done" }]);
         }),
       ["stepped.workflow.ts", "completed-agent.workflow.ts", "failing-agent.workflow.ts"],
+    ),
+  ));
+
+test("a start asked from a paired Machine answers before the requesting Machine is told", () =>
+  runEffect(
+    twoMachines(
+      "collie-link-silent-",
+      (first, second) =>
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const { agent } = yield* requesterOn(first);
+          yield* fs.writeFileString(`${second.world.home}/outputs.json`, encode([null, null]));
+          yield* second.cli(["board"]);
+          yield* first.lists([second]);
+          const start = (goal: string) =>
+            first.cli(
+              [
+                "--machine",
+                "second",
+                "run",
+                "start",
+                "completed-agent",
+                "--input",
+                `workspace=${second.world.project}`,
+                "--input",
+                `goal=${goal}`,
+              ],
+              { COLLIE_AGENT: agent.agent },
+            );
+          expect((yield* start("pair the Machines")).envelope.ok).toBe(true);
+          const [requester] = yield* peersOf(second.world.state);
+          const relay = relayOf(second.world.state, requester!.name);
+          yield* fs.remove(relay);
+          yield* Effect.acquireRelease(
+            Effect.sync(() =>
+              Bun.listen({
+                unix: relay,
+                socket: {
+                  data: (socket) => {
+                    socket.write('{"ok":true}\n');
+                  },
+                },
+              }),
+            ),
+            (listener) => Effect.sync(() => listener.stop(true)),
+          );
+          const started = yield* start("tell a requester that does not answer");
+          const { runId } = runIdOf(started.envelope.data);
+          const notices = second
+            .cli(["run", "show", runId])
+            .pipe(
+              Effect.map(
+                (shown) =>
+                  Schemaflow(
+                    Schema.decodeUnknownResult(LinkNotices),
+                    Result.getOrThrow,
+                  )(shown.envelope.data).run.linkNotices ?? [],
+              ),
+            );
+          expect(yield* notices).toEqual([]);
+          yield* until(
+            () => notices,
+            (told) => told.length > 0,
+          );
+          expect(yield* notices).toMatchObject([{ phase: "admitted", state: "undelivered" }]);
+        }),
+      ["stepped.workflow.ts", "completed-agent.workflow.ts"],
     ),
   ));
 

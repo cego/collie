@@ -3416,7 +3416,7 @@ export const frontDoorHandlers = (
                               view,
                               "admitted",
                             );
-                          }),
+                          }).pipe(Effect.ignore({ log: "Unhandled" }), Effect.forkIn(controls)),
                         ),
                         Effect.map(saying(scrubbed.removed)),
                       ),
