@@ -105,7 +105,7 @@ export default defineWorkflow({
   output: Schema.String,
   agents: {
     roles: {
-      implementer: { ...IMPLEMENTER, otherwise: [{ harness: "codex", model: "gpt-6.2-sol" }] },
+      implementer: IMPLEMENTER,
       reviewer: REVIEWER,
     },
   },
