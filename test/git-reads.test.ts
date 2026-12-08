@@ -69,22 +69,7 @@ test("within one sweep, a repository's checkouts are listed again once a worktre
     }),
   ));
 
-test("an unchanged clean working tree is asked nothing on the next sweep", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const { one } = yield* repository;
-      const { asked, run } = counting();
-      const status = Effect.flatMap(gitReads(run), (reads) =>
-        reads("git", ["status", "--porcelain"], one),
-      );
-
-      expect((yield* status).stdout).toBe("");
-      expect((yield* status).stdout).toBe("");
-      expect(asked.length).toBe(1);
-    }),
-  ));
-
-test("a status naming a nested file is asked again once that file is gone", () =>
+test("a status is asked on every sweep, so a nested file added or removed is seen", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -93,31 +78,29 @@ test("a status naming a nested file is asked again once that file is gone", () =
       const status = Effect.flatMap(gitReads(run), (reads) =>
         reads("git", ["status", "--porcelain"], one),
       );
+
+      expect((yield* status).stdout).toBe("");
       yield* fs.makeDirectory(`${one}/src/deep`);
       yield* fs.writeFileString(`${one}/src/deep/new-file`, "new\n");
-
-      expect((yield* status).stdout).toBe("?? src/deep/\n");
       expect((yield* status).stdout).toBe("?? src/deep/\n");
       yield* fs.remove(`${one}/src/deep/new-file`);
       expect((yield* status).stdout).toBe("");
-      expect(asked.length).toBe(2);
+      expect(asked.length).toBe(3);
     }),
   ));
 
 test("removing one linked worktree leaves its sibling's answers standing, in the sweep and after it", () =>
   runEffect(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
       const { main, one, two } = yield* repository;
-      yield* fs.writeFileString(`${two}/src/work`, "work\n");
       const { asked, run } = counting();
       const sweepReads = yield* gitReads(run);
-      const status = ["status", "--porcelain"];
+      const head = ["rev-parse", "HEAD"];
 
-      yield* sweepReads("git", status, two);
+      yield* sweepReads("git", head, two);
       yield* git(main, "worktree", "remove", one);
-      yield* sweepReads("git", status, two);
-      yield* Effect.flatMap(gitReads(run), (reads) => reads("git", status, two));
-      expect(asked).toEqual([`${two} status --porcelain`]);
+      yield* sweepReads("git", head, two);
+      yield* Effect.flatMap(gitReads(run), (reads) => reads("git", head, two));
+      expect(asked).toEqual([`${two} rev-parse HEAD`]);
     }),
   ));

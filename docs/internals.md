@@ -621,17 +621,14 @@ after judging it again on its own. A board shows what the last sweep said, read 
 `worktrees.json`, and never sweeps itself. One sweep runs at a time, and its clock starts
 when it finishes. `worktrees.json` is rewritten only when something moved.
 
-The worktree and run-checkout kinds of a sweep share one read of core's agents to judge, and
-read core again, once, before they remove anything, so a checkout is never removed under an
-agent that opened after it was judged. Each git question about a checkout (a worktree, or a
-checkout inside a settled Run's directory) is answered again only when that checkout's stamps
-moved: its root, `.git`, `HEAD`, index, the branch `HEAD` names, `packed-refs` and
-`FETCH_HEAD`, every path a `git status` named and that path's directory, and for
-`git worktree list` every linked worktree's `HEAD` and branch too (`src/git-reads.ts`). The
-stamps are read before every answer, removals included, so removing one checkout re-asks only
-what it moved. A file added or edited below a clean checkout's root moves no stamp, so a clean
-status can stand until the answer is 30 minutes old; it can only list a checkout as removable,
-and `git worktree remove` without `--force` still refuses a dirty one. A settled Run's
+What a sweep remembers only nominates a checkout for removal. The worktree and run-checkout
+kinds share one read of core's agents to judge, and each removal asks core and git again,
+uncached, just before it acts, keeping the checkout if anything moved since it was judged. A
+git question about a checkout (a worktree, or a checkout inside a settled Run's directory) is
+answered again when judging only once that checkout's stamps moved: its root, `.git`, `HEAD`,
+index, the branch `HEAD` names, `packed-refs` and `FETCH_HEAD`, and for `git worktree list`
+every linked worktree's `HEAD` and branch too (`src/git-reads.ts`). `git status` is asked on
+every sweep, since a file added or edited below the root moves no stamp. A settled Run's
 directory is walked for checkouts again only when the Run ends anew, and a path found there is
 judged only while it still holds a `.git`. All of these are redone after 30 minutes, past the
 ten-minute period, so the remote and the periodic sweep are covered.

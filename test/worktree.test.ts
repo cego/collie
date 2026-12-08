@@ -1083,21 +1083,17 @@ const listing = () => worktrees().judge;
 
 const askedSince = (count: number) => Effect.map(asked(), (all) => all.slice(count));
 
-test("a second listing over worktrees whose fingerprint has not moved asks git nothing", () =>
+test("a second listing over worktrees whose fingerprint has not moved asks git only their status", () =>
   runOnPath(
     Effect.gen(function* () {
       yield* collieWorktree("wt");
-      yield* settledGit({ "status --porcelain": " M src/main.ts" });
+      yield* settledGit();
 
       const first = yield* listing();
-      expect(first.keep).toContainEqual({
-        kind: "worktree",
-        target: listedCheckouts[0]!.path,
-        reason: "uncommitted changes",
-      });
       const before = (yield* asked()).length;
+      expect(before).toBeGreaterThan(1);
       expect(yield* listing()).toEqual(first);
-      expect(yield* askedSince(before)).toEqual([]);
+      expect(yield* askedSince(before)).toEqual(["status --porcelain"]);
     }),
   ));
 
@@ -1106,21 +1102,22 @@ test("a worktree whose index moved, or whose verdict passed the recheck limit, i
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       yield* collieWorktree("wt");
-      yield* settledGit({ "status --porcelain": " M src/main.ts" });
+      yield* settledGit();
       yield* listing();
+      const upstream = "rev-parse --abbrev-ref --symbolic-full-name @{u}";
 
       const gitDir = `${rig.projectDir}/.git/worktrees/wt`;
       yield* fs.makeDirectory(gitDir, { recursive: true });
       yield* fs.writeFileString(`${gitDir}/index`, "staged");
       const moved = (yield* asked()).length;
       yield* listing();
-      expect(yield* askedSince(moved)).toContain("status --porcelain");
+      expect(yield* askedSince(moved)).toContain(upstream);
 
       const clock = yield* TestClock.make();
       yield* clock.setTime((yield* Clock.currentTimeMillis) + GIT_RECHECK_MS);
       const expired = (yield* asked()).length;
       yield* listing().pipe(Effect.provideService(Clock.Clock, clock));
-      expect(yield* askedSince(expired)).toContain("status --porcelain");
+      expect(yield* askedSince(expired)).toContain(upstream);
     }),
   ));
 
@@ -4046,7 +4043,7 @@ test("a second run-checkout listing over checkouts whose fingerprint has not mov
     }),
   ));
 
-test("a sweep removing several run checkouts lists core's agents once to judge and once to remove, and asks git each question once", () =>
+test("a sweep removing several run checkouts lists core's agents once to judge and afresh before each removal", () =>
   runOnPath(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -4060,10 +4057,10 @@ test("a sweep removing several run checkouts lists core's agents once to judge a
       }
       expect(
         Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.list").length - listedBefore,
-      ).toBe(2);
+      ).toBe(1 + checkouts.length);
       const questions = Arr.map(yield* askedIn(), (call) => `${call.cwd}\t${call.command}`);
-      expect(questions.length).toBe(3 * checkouts.length);
-      expect(new Set(questions).size).toBe(questions.length);
+      expect(questions.length).toBe((3 + 5) * checkouts.length);
+      expect(new Set(questions).size).toBe(3 * checkouts.length);
     }),
   ));
 
@@ -4141,7 +4138,7 @@ test("a run checkout is kept when one of its Run's agents opened after the sweep
     }),
   ));
 
-test("one sweep over worktrees and run checkouts lists core's agents once to judge and once to remove", () =>
+test("one sweep over worktrees and run checkouts shares one read of core's agents to judge", () =>
   runOnPath(
     Effect.gen(function* () {
       yield* collieWorktree("wt");
@@ -4170,7 +4167,7 @@ test("one sweep over worktrees and run checkouts lists core's agents once to jud
         rig.stateDir,
         "host",
       );
-      expect((yield* coreLists()) - before).toBe(2);
+      expect((yield* coreLists()) - before).toBe(1 + 2);
     }),
   ));
 
@@ -4190,5 +4187,57 @@ test("a worktree is kept when an agent opened in it after the sweep judged it", 
       expect(
         Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("worktree remove"))),
       ).toBe(false);
+    }),
+  ));
+
+test("a worktree switched to a branch with unpushed work between judging and removing is kept", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const at = yield* collieWorktree("wt");
+      yield* settledGit();
+      yield* mergedMr();
+      const sweeper = worktrees();
+      const judged = yield* sweeper.judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual([at]);
+
+      yield* settledGit({
+        "worktree list --porcelain": porcelain([
+          { path: rig.projectDir, branch: "master" },
+          { path: at, branch: "other" },
+        ]),
+        "rev-list HEAD --not": "abc1234",
+      });
+
+      expect(yield* sweeper.remove(judged.remove[0]!)).toHaveProperty("kept");
+      expect(
+        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("worktree remove"))),
+      ).toBe(false);
+    }),
+  ));
+
+test("a run checkout that gained a worktree outside its Run between judging and removing is kept", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { run, checkouts } = yield* endedRunsCheckouts(1);
+      const sweeper = runCheckouts(run);
+      const judged = yield* sweeper.judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual(checkouts);
+
+      const outside = `${rig.root}/outside`;
+      yield* fs.makeDirectory(outside, { recursive: true });
+      yield* fakeGitAnswering(
+        {},
+        {},
+        {
+          "rev-parse --path-format=absolute": String.raw`printf "%s/.git\n" "$PWD"`,
+          "worktree list --porcelain -z": `printf 'worktree %s\\0worktree ${outside}\\0' "$PWD"`,
+        },
+      );
+
+      expect(yield* sweeper.remove(judged.remove[0]!)).toEqual({
+        kept: `a checkout of it outside run-ended still uses it (${outside})`,
+      });
+      expect(yield* fs.exists(checkouts[0])).toBe(true);
     }),
   ));

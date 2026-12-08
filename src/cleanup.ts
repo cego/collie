@@ -124,20 +124,15 @@ const readOnce = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
   );
 };
 
-// WARNING: removing reads core afresh, since an agent may have opened in a checkout after it was judged.
+// WARNING: only for judging; a removal asks core itself, since an agent may have opened after judging.
 export const sweepRoster = () => {
-  const onceEach = () => {
-    const read = new Map<Pick<Herdr, "agentList">, ReturnType<Herdr["agentList"]>>();
-    const returned: (herdr: Pick<Herdr, "agentList">) => ReturnType<Herdr["agentList"]> = (
-      herdr,
-    ) => {
-      const kept = read.get(herdr) ?? readOnce(herdr.agentList());
-      read.set(herdr, kept);
-      return kept;
-    };
-    return returned;
+  const read = new Map<Pick<Herdr, "agentList">, ReturnType<Herdr["agentList"]>>();
+  const returned: (herdr: Pick<Herdr, "agentList">) => ReturnType<Herdr["agentList"]> = (herdr) => {
+    const kept = read.get(herdr) ?? readOnce(herdr.agentList());
+    read.set(herdr, kept);
+    return kept;
   };
-  return { judging: onceEach(), removing: onceEach() };
+  return returned;
 };
 export type SweepRoster = ReturnType<typeof sweepRoster>;
 
@@ -540,7 +535,7 @@ export const worktreesSweeper: (opts: {
       const round = yield* judgeWorktrees({
         ...opts,
         settling,
-        agents: roster.judging(opts.herdr),
+        agents: roster(opts.herdr),
         reads,
         dryRun: true,
       });
@@ -574,8 +569,8 @@ export const worktreesSweeper: (opts: {
         const round = yield* judgeWorktrees({
           ...opts,
           settling,
-          agents: roster.removing(opts.herdr),
-          reads: yield* sweepReads,
+          agents: opts.herdr.agentList(),
+          reads: shell,
           only: item.target,
         });
         const one = Option.getOrUndefined(
@@ -1437,7 +1432,7 @@ export const runCheckoutsSweeper: (opts: {
   const kind = "run-checkout";
   const ended = Arr.filter(opts.runs, settled);
   const roster = opts.roster ?? sweepRoster();
-  const open = (read: SweepRoster["judging"]) =>
+  const open = (read: SweepRoster) =>
     Effect.gen(function* () {
       const terminals = new Set<string>();
       for (const session of opts.sessions) {
@@ -1487,91 +1482,96 @@ export const runCheckoutsSweeper: (opts: {
       );
     });
   const sweepReads = readOnce(gitReads(shell));
-  const git = (args: Array<string>, cwd: string) =>
-    Effect.flatMap(sweepReads, (reads) => reads("git", args, cwd));
-  const gitPathOf = (target: string, which: string) =>
-    Effect.map(git(["rev-parse", "--path-format=absolute", which], target), (ran) =>
-      ran.code === 0 && pipe(ran.stdout, Str.endsWith("\n"))
-        ? pipe(ran.stdout, Str.slice(0, -1))
-        : null,
-    );
-  const gitDirsOf = (target: string) =>
-    Effect.gen(function* () {
-      const dir = yield* gitPathOf(target, "--git-dir");
-      const common = yield* gitPathOf(target, "--git-common-dir");
-      return dir === null || common === null ? null : { linked: dir !== common, common };
-    });
-  const usedBy = (
-    run: RunFacts,
-    target: string,
-    removing: ReadonlySet<string>,
-    pending: ReadonlySet<string>,
-  ) =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const dirs = yield* gitDirsOf(target);
-      if (dirs === null || dirs.linked) {
-        return null;
-      }
-      const listed = yield* git(["worktree", "list", "--porcelain", "-z"], target);
-      if (listed.code !== 0) {
-        return { keep: "git could not list its checkouts" };
-      }
-      const left: Array<string> = [];
-      for (const path of Arr.drop(
-        Arr.map(
-          Arr.filter(Str.split(listed.stdout, "\0"), (line) =>
-            pipe(line, Str.startsWith("worktree ")),
-          ),
-          (line) => pipe(line, Str.slice("worktree ".length)),
-        ),
-        1,
-      )) {
-        if (
-          !removing.has(path) &&
-          (yield* fs.exists(path).pipe(Effect.orElseSucceed(() => true)))
-        ) {
-          left.push(path);
+  const asking = (reads: typeof sweepReads) => {
+    const git = (args: Array<string>, cwd: string) =>
+      Effect.flatMap(reads, (ask) => ask("git", args, cwd));
+    const gitPathOf = (target: string, which: string) =>
+      Effect.map(git(["rev-parse", "--path-format=absolute", which], target), (ran) =>
+        ran.code === 0 && pipe(ran.stdout, Str.endsWith("\n"))
+          ? pipe(ran.stdout, Str.slice(0, -1))
+          : null,
+      );
+    const gitDirsOf = (target: string) =>
+      Effect.gen(function* () {
+        const dir = yield* gitPathOf(target, "--git-dir");
+        const common = yield* gitPathOf(target, "--git-common-dir");
+        return dir === null || common === null ? null : { linked: dir !== common, common };
+      });
+    const usedBy = (
+      run: RunFacts,
+      target: string,
+      removing: ReadonlySet<string>,
+      pending: ReadonlySet<string>,
+    ) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const dirs = yield* gitDirsOf(target);
+        if (dirs === null || dirs.linked) {
+          return null;
         }
-      }
-      const outside = Arr.findFirst(left, (path) => !pipe(path, Str.startsWith(`${run.dir}/`)));
-      if (Option.isSome(outside)) {
-        return { keep: `a checkout of it outside ${run.id} still uses it (${outside.value})` };
-      }
-      if (Arr.some(left, (path) => pending.has(path))) {
-        return { wait: true as const };
-      }
-      return left[0] === undefined ? null : { keep: `a worktree of it is kept (${left[0]})` };
-    });
-  const verdictOf = (
-    run: RunFacts,
-    target: string,
-    live: ReadonlySet<string> | null,
-    removing: ReadonlySet<string>,
-    pending: ReadonlySet<string>,
-  ) =>
-    Effect.gen(function* () {
-      if (live === null) {
-        return { keep: "could not ask core what is live" };
-      }
-      const launches = yield* readLaunches(run.id).pipe(Effect.orElseSucceed(() => []));
-      if (Arr.some(launches, (one) => one.terminalId !== undefined && live.has(one.terminalId))) {
-        return { keep: `an agent of ${run.id} is still open` };
-      }
-      const returned: { keep: string } | { remove: string } | { wait: true } = (yield* usedBy(
-        run,
-        target,
-        removing,
-        pending,
-      )) ?? {
-        remove: `${run.id} has ended and none of its agents is open`,
-      };
-      return returned;
-    });
+        const listed = yield* git(["worktree", "list", "--porcelain", "-z"], target);
+        if (listed.code !== 0) {
+          return { keep: "git could not list its checkouts" };
+        }
+        const left: Array<string> = [];
+        for (const path of Arr.drop(
+          Arr.map(
+            Arr.filter(Str.split(listed.stdout, "\0"), (line) =>
+              pipe(line, Str.startsWith("worktree ")),
+            ),
+            (line) => pipe(line, Str.slice("worktree ".length)),
+          ),
+          1,
+        )) {
+          if (
+            !removing.has(path) &&
+            (yield* fs.exists(path).pipe(Effect.orElseSucceed(() => true)))
+          ) {
+            left.push(path);
+          }
+        }
+        const outside = Arr.findFirst(left, (path) => !pipe(path, Str.startsWith(`${run.dir}/`)));
+        if (Option.isSome(outside)) {
+          return { keep: `a checkout of it outside ${run.id} still uses it (${outside.value})` };
+        }
+        if (Arr.some(left, (path) => pending.has(path))) {
+          return { wait: true as const };
+        }
+        return left[0] === undefined ? null : { keep: `a worktree of it is kept (${left[0]})` };
+      });
+    const verdictOf = (
+      run: RunFacts,
+      target: string,
+      live: ReadonlySet<string> | null,
+      removing: ReadonlySet<string>,
+      pending: ReadonlySet<string>,
+    ) =>
+      Effect.gen(function* () {
+        if (live === null) {
+          return { keep: "could not ask core what is live" };
+        }
+        const launches = yield* readLaunches(run.id).pipe(Effect.orElseSucceed(() => []));
+        if (Arr.some(launches, (one) => one.terminalId !== undefined && live.has(one.terminalId))) {
+          return { keep: `an agent of ${run.id} is still open` };
+        }
+        const returned: { keep: string } | { remove: string } | { wait: true } = (yield* usedBy(
+          run,
+          target,
+          removing,
+          pending,
+        )) ?? {
+          remove: `${run.id} has ended and none of its agents is open`,
+        };
+        return returned;
+      });
+    return { gitDirsOf, verdictOf };
+  };
+  const judging = asking(sweepReads);
+  const removing = asking(Effect.succeed(shell));
   return {
     kind,
     judge: Effect.gen(function* () {
-      const live = yield* open(roster.judging);
+      const live = yield* open(roster);
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
       for (const run of ended) {
@@ -1588,7 +1588,7 @@ export const runCheckoutsSweeper: (opts: {
             const inside = Arr.findFirst(keep, (one) => within(one.target));
             const verdict = Option.isSome(inside)
               ? { keep: `a checkout inside it is kept (${inside.value.target})` }
-              : yield* verdictOf(run, target, live, removing, pending);
+              : yield* judging.verdictOf(run, target, live, removing, pending);
             if ("wait" in verdict) {
               continue;
             }
@@ -1631,15 +1631,15 @@ export const runCheckoutsSweeper: (opts: {
         if (nested.length > 0) {
           return { kept: `a checkout inside it is still there (${nested[0]})` };
         }
-        const judged = yield* verdictOf(
+        const judged = yield* removing.verdictOf(
           run,
           item.target,
-          yield* open(roster.removing),
+          yield* open((herdr) => herdr.agentList()),
           new Set(),
           new Set(),
         );
         const verdict = "wait" in judged ? { keep: "a worktree of it is still there" } : judged;
-        const dirs = yield* gitDirsOf(item.target);
+        const dirs = yield* removing.gitDirsOf(item.target);
         if ("keep" in verdict || dirs === null || !dirs.linked) {
           return yield* removeIf(item.target, Effect.succeed(verdict));
         }
