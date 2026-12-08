@@ -620,8 +620,9 @@ Pruning is the worktree kind of the host's cleanup sweep (`src/cleanup.ts`), whi
 every ten minutes beside its merge watch and News, so it happens with no pane open. A
 sweep judges every candidate without removing anything, then removes each settled one
 after judging it again on its own. A board shows what the last sweep said, read from
-`worktrees.json`, and never sweeps itself. One sweep runs at a time, and its clock starts
-when it finishes. `worktrees.json` is rewritten only when something moved.
+`worktrees.json`, and never sweeps itself. One sweep runs at a time per state directory: a
+sweep asked while one runs joins it and answers with its report (`sweepJoining`), and its
+clock starts when it finishes. `worktrees.json` is rewritten only when something moved.
 
 A Renovate clone under `renovate-repositories/` is its own kind of the same sweep: it goes
 once no Run with a row cut a checkout from it and no checkout cut from it is left on disk.

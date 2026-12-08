@@ -3871,7 +3871,7 @@ export const frontDoorHandlers = (
             ),
             Effect.provideContext(bun),
           ),
-        cleanup: () => plainly(judge(listed)),
+        cleanup: () => plainly(judge(listed, env.stateDir)),
         schedules: () => schedules.list,
         changeSchedule: ({ change, request }, { client }) =>
           schedules.change(change, request, whoOf(client)),

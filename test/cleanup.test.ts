@@ -28,7 +28,7 @@ import {
   hostCheckProcesses,
   runningChecks,
 } from "../src/check-processes";
-import { checksSweeper, generationsSweeper, sweepAsked } from "../src/cleanup";
+import { checksSweeper, generationsSweeper, judge, sweepAsked } from "../src/cleanup";
 import type { Sweeper } from "../src/cleanup";
 import { signalProcess } from "../src/lock";
 import { startedOf, stillRunning } from "../src/processes";
@@ -270,6 +270,93 @@ test("a sweep whose caller goes away still finishes and keeps its report for the
 
       expect(sweeps).toBe(1);
       expect(again.bytes).toBe(1024);
+    }),
+  ));
+
+test("a cleanup listing asked while a sweep runs answers from the last judgement instead of judging behind it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "listing-during-sweep-" });
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let sweeping = false;
+      const slow: Sweeper = {
+        kind: "generation",
+        judge: Effect.gen(function* () {
+          if (sweeping) {
+            yield* Deferred.succeed(started, undefined);
+            yield* Deferred.await(release);
+          }
+          return {
+            remove: [{ kind: "generation", target: `${dir}/g`, bytes: 10, reason: "unused" }],
+            keep: [],
+          };
+        }),
+        remove: () => Effect.succeed({ freed: 10 }),
+      };
+      const before = yield* judge([slow], dir);
+      sweeping = true;
+      const running = yield* Effect.forkScoped(
+        sweepAsked(
+          `${dir}/cleanup`,
+          { operation: "cleanup", request: "d-1", origin: "desktop", asked: {} },
+          Effect.succeed([slow]),
+          dir,
+          { origin: "desktop", request: "d-1" },
+        ),
+      );
+      yield* Deferred.await(started);
+
+      const during = yield* judge([slow], dir).pipe(
+        Effect.timeout("2 seconds"),
+        Effect.ensuring(Deferred.succeed(release, undefined)),
+      );
+      yield* Fiber.join(running);
+
+      expect(during).toEqual(before);
+    }),
+  ));
+
+test("a sweep asked while the periodic sweep runs joins it instead of sweeping again behind it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "sweep-joins-" });
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      let sweeps = 0;
+      const slow: Sweeper = {
+        kind: "generation",
+        judge: Effect.gen(function* () {
+          sweeps += 1;
+          yield* Deferred.succeed(started, undefined);
+          yield* Deferred.await(release);
+          return {
+            remove: [
+              { kind: "generation", target: `${dir}/g${sweeps}`, bytes: 10, reason: "unused" },
+            ],
+            keep: [],
+          };
+        }),
+        remove: () => Effect.succeed({ freed: 10 }),
+      };
+      yield* Effect.forkScoped(fastForward(sweepEvery(dir, Effect.succeed([slow])), 60_000));
+      yield* Deferred.await(started);
+      const asked = yield* Effect.forkScoped(
+        sweepAsked(
+          `${dir}/cleanup`,
+          { operation: "cleanup", request: "d-1", origin: "desktop", asked: {} },
+          Effect.succeed([slow]),
+          dir,
+          { origin: "desktop", request: "d-1" },
+        ),
+      );
+      yield* Effect.yieldNow;
+      yield* Deferred.succeed(release, undefined);
+      const report = yield* Fiber.join(asked).pipe(Effect.timeout("5 seconds"));
+
+      expect(Arr.map(report.remove, (item) => item.target)).toEqual([`${dir}/g1`]);
     }),
   ));
 
