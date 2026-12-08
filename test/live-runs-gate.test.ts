@@ -176,18 +176,21 @@ const inside = [
   { sent: 0, answered: 3000 },
 ] as const;
 const attempts = (...pairs: ReadonlyArray<typeof late | typeof inside>) => {
-  let next = 0;
-  return Effect.sync(() => pairs[next++]!);
+  const taken = { count: 0 };
+  return { taken, attempt: Effect.sync(() => pairs[taken.count++]!) };
 };
 
-test("a listing whose taskRuns answered late is taken again, and the pair that overlapped is kept with its try", () =>
-  expect(Effect.runSync(overlapping(attempts(late, inside), 3))).toEqual({
+test("every pair is taken whichever overlaps, so the counted workload is the same, and the first that overlapped is kept with its try", () => {
+  const { taken, attempt } = attempts(late, inside, inside);
+  expect(Effect.runSync(overlapping(attempt, 3))).toEqual({
     listing: inside[0],
     read: inside[1],
     tried: 2,
-  }));
+  });
+  expect(taken.count).toBe(3);
+});
 
 test("a sample whose taskRuns never answered inside a listing fails as incomplete", () =>
-  expect(Effect.runSync(Effect.flip(overlapping(attempts(late, late, late), 3)))).toBe(
+  expect(Effect.runSync(Effect.flip(overlapping(attempts(late, late, late).attempt, 3)))).toBe(
     "no taskRuns answered during a cleanup listing in 3 tries",
   ));

@@ -67,13 +67,13 @@ export const overlapping = <E, R>(
   tries: number,
 ) =>
   Effect.gen(function* () {
-    for (let tried = 1; tried <= tries; tried++) {
-      const [listing, read] = yield* attempt;
-      if (duringListing(listing, read).task_runs_overlapped_cleanup) {
-        return { listing, read, tried };
-      }
-    }
-    return yield* Effect.fail(`no taskRuns answered during a cleanup listing in ${tries} tries`);
+    const pairs = yield* Effect.replicateEffect(attempt, tries);
+    const tried = pairs.findIndex(
+      ([listing, read]) => duringListing(listing, read).task_runs_overlapped_cleanup,
+    );
+    return tried === -1
+      ? yield* Effect.fail(`no taskRuns answered during a cleanup listing in ${tries} tries`)
+      : { listing: pairs[tried]![0], read: pairs[tried]![1], tried: tried + 1 };
   });
 
 export const unobserved = (series: ReadonlyArray<readonly [string, ReadonlyArray<number>]>) =>

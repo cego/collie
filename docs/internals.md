@@ -2510,9 +2510,11 @@ JSON object:
   is dispatched: `task_runs_during_cleanup_sent_ms` and `task_runs_during_cleanup_answered_ms`
   say when it was sent and answered after that dispatch, `task_runs_overlapped_cleanup` whether
   it answered before the listing did, and `task_runs_during_cleanup_ms` is its wait when it
-  did. A pair whose read answered late is taken again, up to three times, and `cleanup_tries`
-  counts the pairs; a sample with no overlapping pair fails as incomplete. No listing has to be
-  slow, and `cleanup_listing_first_ms` is the overlapping pair's listing;
+  did. Three pairs are always taken, so every sample sends the host the same listings and
+  reads whatever their answers' order; the first pair that overlapped is kept, `cleanup_tries`
+  is its place among the three, and a sample with no overlapping pair fails as incomplete. No
+  listing has to be slow, `cleanup_listing_first_ms` is the kept pair's listing and
+  `cleanup_listing_second_ms` one more listing after the three pairs;
   and at 52 s `start_p50_ms` and `start_p90_ms` over one start of a further `bench-pair` Task,
   and `resume_p50_ms` and `resume_p90_ms` over that Run stopped and resumed, after which it is
   stopped again so the profiles see only the live Tasks. That Task is left out of the final board
