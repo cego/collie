@@ -70,16 +70,9 @@ update a merge request.
 Collie has already looked at this branch's open {{mr.noun}} above, and at whether it merges
 itself once green: a push is only asked of you where it does not.
 
-Write the description, or a note when the branch already has an open {{mr.noun}}, to a
-file in `{{run.dir}}`. Publish with this command, filling in the title for a new request
-and the file path:
+{{publishing}}
 
-```
-{{mr.publish}} --title "<title>" --file <file> --request-id <request>
-```
-
-An existing {{mr.noun}} gets the note; no second one is opened. Report the returned URL
-as `mr_url`, and `pushed: true` after success.
+Report the returned URL as `mr_url`, and `pushed: true` after success.
 
 Fill the repository's template yourself before sending the description.
 
@@ -280,6 +273,8 @@ yet:
 
 {{failures}}
 
+{{carried}}
+
 Fix each one, whatever its cause, including a failure that was there before this branch:
 none of them is someone else's to fix. Run what you touched through
 `collie verify -- <command>`, commit, and push with
@@ -289,13 +284,41 @@ A `collie verify` you started in the background is reported to you when it ends,
 so you may end your turn waiting on it. Never end a turn waiting on any other
 background job.
 
-Where no merge request is open yet, write its description to a file in `{{run.dir}}` and
-open it with `{{publish}} --title "<title>" --file <file> --request-id <request>`. On a text
-refusal, reword the named text, amending only your own unpushed commits, and retry with a
-new request id. A round that changes nothing a failure points at stops the Run for the human.
+If there are no carried findings and no open merge request, write its description to a file
+in `{{run.dir}}` and open it with `{{publish}} --title "<title>" --file <file> --request-id <request>`.
+On a text refusal, reword the named text, amending only your own unpushed commits, and retry
+with a new request id. A round that changes nothing a failure points at stops the Run for the human.
 
 Then write your Output as before: `mr_url`, `pushed`, and `clean` once the merge request
 is open at the head you pushed.
+
+## deliver.publish
+
+Write the description, or a note when the branch already has an open {{noun}}, to a
+file in `{{run.dir}}`. Fill in the title for a new request and the file path.
+
+```
+{{publish}} --title "<title>" --file <file> --request-id <request>
+```
+
+An existing {{noun}} gets the note; no second one is opened.
+
+## deliver.carried
+
+Reviews of this work raised these blocking findings about the merge request's description,
+which no commit changes, and carried them to you: no other step may update a merge request.
+Answer each in the description.
+
+If a merge request is open, start from its current description. Write the full description
+to a file in `{{run.dir}}` and fill in the file path. For a new request, fill in its title too.
+This command replaces the description of an open request or opens a new request with it.
+
+```
+{{replace}}
+```
+
+Then read the description back from the forge, and report under `findings`, each with
+`forge: true`, every one it still does not answer.
 
 ## plan.review
 

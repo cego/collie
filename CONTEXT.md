@@ -197,7 +197,7 @@ the Home's `collie-chat` terminal. The harness owns the editor, the streaming, t
 compaction; Collie owns which harness, which session, and what the model may reach. Each start
 is a new session Collie mints, never whichever session ran last in a directory. Its whole reach is **Collie tools**.
 
-**No progress** — What stops a Run on the new implement path. Two rounds in a row on a **Slice** end with the same failing **Check** or blocking finding, and the commits between them change nothing it points at; or three rounds on a Slice each bring back a failing **Check** or blocking finding from the round before; or a Slice has had six rounds without being accepted. Transient failures never count.
+**No progress** — What stops a Run on the new implement path. Two rounds in a row on a **Slice**, the gate or delivery end with the same failing **Check** or blocking finding, and nothing it points at changed between them: the commits, for a Check or a finding about files, or the merge request's description as the forge holds it, for a finding about the description; or three rounds on a Slice each bring back a failing **Check** or blocking finding from the round before; or a Slice has had six rounds without being accepted. A finding about the merge request's description is never a Slice's or the gate's: it is carried to delivery, the only step that may update a merge request. Transient failures never count.
 _Avoid_: stuck, failed, gave up.
 
 **Task note** — What a human says about a **Task** while its Run works. It is read by the next agent at its **Hand-over**, never typed into a running agent's pane.

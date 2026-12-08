@@ -112,6 +112,7 @@ const prompts = {
     built: text,
     evidence: text,
     unsettled: text,
+    publishing: text,
     mr: Schema.Struct({
       forge: text,
       noun: text,
@@ -119,7 +120,6 @@ const prompts = {
       template: text,
       issues: text,
       existing: text,
-      publish: text,
     }),
     target_repo: text,
   }),
@@ -127,6 +127,7 @@ const prompts = {
     ...Given,
     round: text,
     failures: text,
+    carried: text,
     publish: text,
   }),
 };
@@ -282,9 +283,20 @@ const SliceSchema = Schema.Struct({
 const Checked = Schema.Struct({
   head: text,
   failures: Schema.Array(
-    Schema.Struct({ key: text, files: Schema.NullOr(Schema.Array(text)), said: text }),
+    Schema.Struct({
+      key: text,
+      files: Schema.NullOr(Schema.Array(text)),
+      said: text,
+      forge: Schema.optionalKey(Schema.Boolean),
+    }),
   ),
   changed: Schema.Array(text),
+});
+const Delivered = Schema.Struct({
+  ...Checked.fields,
+  mr: text,
+  description: Schema.optionalKey(Schema.NullOr(text)),
+  redescribed: Schema.optionalKey(Schema.Boolean),
 });
 
 const git = (cwd: string, args: ReadonlyArray<string>) =>
@@ -361,6 +373,71 @@ const noteOf = (built: Built) =>
     ],
     "\n",
   );
+
+const carriedTo = (
+  runId: string,
+  carried: Array<Finding>,
+  about: string,
+  found: ReadonlyArray<Finding>,
+) =>
+  Effect.gen(function* () {
+    const host = yield* Host;
+    for (const one of found) {
+      if (!Arr.some(carried, (had) => findingKey(had) === findingKey(one))) {
+        carried.push(one);
+      }
+      yield* host.record(runId, `${about}: carried to delivery: ${one.title}`);
+    }
+  });
+const describing = (one: Finding) => one.forge === true;
+const THE_DESCRIPTION = "the merge request description";
+interface DeliveryRound {
+  readonly head: string;
+  readonly failures: ReadonlyArray<Failed>;
+  readonly changed: ReadonlyArray<string>;
+  readonly redescribed: boolean;
+}
+// WARNING: Git paths and the description are judged apart, over the last two rounds so a round limit waits for both.
+const deliveryStop = (rounds: ReadonlyArray<DeliveryRound>) => {
+  const judged = (
+    over: ReadonlyArray<DeliveryRound>,
+    keep: (one: Failed) => boolean,
+    scoped: boolean,
+    changed: (round: DeliveryRound) => ReadonlyArray<string>,
+  ) =>
+    noProgress(
+      Arr.map(over, (round) => ({
+        head: round.head,
+        failures: Arr.map(Arr.filter(round.failures, keep), ({ key, files, forge }) => ({
+          key: scoped && forge === true ? `description:${key}` : key,
+          files,
+        })),
+        changedSinceLast: changed(round),
+      })),
+    );
+  const told = (round: DeliveryRound) => (round.redescribed ? [THE_DESCRIPTION] : []);
+  const last = rounds.slice(-2);
+  const repeated = Arr.filter(
+    [
+      judged(
+        last,
+        (one) => one.forge !== true,
+        false,
+        (round) => round.changed,
+      ),
+      judged(last, (one) => one.forge === true, false, told),
+    ],
+    (why) => why !== null,
+  );
+  return repeated.length > 0
+    ? Arr.join(repeated, "; ")
+    : judged(
+        rounds,
+        () => true,
+        true,
+        (round) => [...round.changed, ...told(round)],
+      );
+};
 
 const suspended = (runId: string, why: string, cause: "forge-unavailable" | "ci-job-absent") =>
   Effect.gen(function* () {
@@ -472,6 +549,7 @@ const deliveryOf = (ask: {
   readonly opened: typeof Opened.Type;
   readonly before: string | null;
   readonly since: string;
+  readonly described: string | null;
 }) =>
   Effect.gen(function* () {
     const host = yield* Host;
@@ -482,7 +560,8 @@ const deliveryOf = (ask: {
       Arr.filter(opened.findings ?? [], isBlocking),
       (one) => ({
         key: `finding:${one.title}`,
-        files: one.file === undefined ? null : [one.file],
+        files: describing(one) ? [THE_DESCRIPTION] : one.file === undefined ? null : [one.file],
+        forge: describing(one),
         said: `${one.title}${one.detail === undefined ? "" : `: ${one.detail}`}`,
       }),
     );
@@ -514,10 +593,16 @@ const deliveryOf = (ask: {
       ask.since === "" || ask.since === head
         ? null
         : yield* git(cwd, ["diff", "--name-only", ask.since, head]);
+    // WARNING: a description that cannot be read counts as unchanged, as an unreadable diff does.
+    const description = mr === "" ? null : yield* host.mrDescription({ target: mr, cwd });
+    const redescribed =
+      description !== null && ask.described !== null && description !== ask.described;
     return {
       head,
       mr,
       failures,
+      description,
+      redescribed,
       changed: changed === null || changed === "" ? [] : Str.split(changed, "\n"),
     };
   });
@@ -542,6 +627,7 @@ const provenBy = <R, RS, ES>(ask: {
   readonly judged: Readonly<Record<string, boolean>>;
   readonly base: string;
   readonly overruled: Array<Finding>;
+  readonly carried: Array<Finding>;
   readonly settle: (s: Settling) => Effect.Effect<Settled | null, ES, RS>;
   readonly parks: (
     name: string,
@@ -654,12 +740,16 @@ const provenBy = <R, RS, ES>(ask: {
           ),
         });
         const ruled = new Set(Arr.map(ask.overruled, findingKey));
-        const blocking = Arr.filter(
+        const found = Arr.filter(
           [...report.findings, ...report.disputed],
           (one) => isBlocking(one) && !ruled.has(findingKey(one)),
         );
+        const blocking = Arr.filter(found, (one) => !describing(one));
+        const described = Arr.filter(found, describing);
+        yield* carriedTo(runId, ask.carried, "the whole change", described);
         return {
           report,
+          carries: described.length > 0,
           handed: Arr.map(
             blocking,
             (finding, i) => ({ label: `R${r.at}-${i + 1}`, finding }) satisfies Handed,
@@ -759,7 +849,7 @@ const provenBy = <R, RS, ES>(ask: {
         judged = Rec.fromEntries(Arr.map(JUDGED, (key) => [key, review.report[key] === true]));
         handed = review.handed;
         failures = [...Arr.map(handed, (one) => handedBack(one)), ...review.unjudged];
-        said = review.report.summary;
+        said = review.carries ? "" : review.report.summary;
         // WARNING: findings handed back are confirmed fixed by the next review, never by the agent.
         reviewOwed = failures.length > 0;
         if (!reviewOwed) {
@@ -818,6 +908,7 @@ const deliverSlices = <R, RS, ES>(ask: {
   readonly judged: Readonly<Record<string, boolean>>;
   readonly base: string;
   readonly overruled: Array<Finding>;
+  readonly carried: Array<Finding>;
   readonly settle: (s: Settling) => Effect.Effect<Settled | null, ES, RS>;
   readonly parks: (
     name: string,
@@ -833,7 +924,19 @@ const deliverSlices = <R, RS, ES>(ask: {
     const nothing = yield* Activity.make({
       name: "nothing-to-land",
       success: Schema.NullOr(Schema.String),
-      execute: host.nothingToLand(runId, cwd),
+      execute: host.nothingToLand(runId, cwd).pipe(
+        Effect.tap((why) =>
+          why === null || ask.carried.length === 0
+            ? Effect.void
+            : host.record(
+                runId,
+                `nothing to land, so dropped ${ask.carried.length} carried description finding(s): ${Arr.join(
+                  Arr.map(ask.carried, (one) => one.title),
+                  "; ",
+                )}`,
+              ),
+        ),
+      ),
     });
     if (nothing !== null) {
       return { landed: false, why: nothing } as const;
@@ -883,6 +986,17 @@ const deliverSlices = <R, RS, ES>(ask: {
             ...(onto === null ? [] : ["--onto", onto]),
           ]),
         );
+        const carried =
+          ask.carried.length === 0
+            ? ""
+            : `${pipe(
+                sectionOf("deliver.carried", told),
+                Str.replaceAll(
+                  "{{replace}}",
+                  `${publish} --title "<title>" --file <file> --replace-description --request-id <request>`,
+                ),
+              )}\n\n${formatFindings(ask.carried)}`;
+        const noun = ready.noun ?? "merge request";
         const doing = {
           agent: DELIVERER,
           role: "implementer",
@@ -926,38 +1040,47 @@ const deliverSlices = <R, RS, ES>(ask: {
               Arr.map([...ask.assumed, ...(yield* afterMerge)], (one) => `- ${one}`),
               "\n",
             ),
+            publishing:
+              carried ||
+              pipe(
+                sectionOf("deliver.publish", told),
+                Str.replaceAll("{{noun}}", noun),
+                Str.replaceAll("{{publish}}", publish),
+              ),
             mr: {
               forge: ready.forge ?? "GitLab",
-              noun: ready.noun ?? "merge request",
+              noun,
               assignee: ready.assignee,
               template: ready.template,
               issues: linear.state === "ok" ? Arr.join(ready.issues, ", ") : "",
               existing: ready.existing ?? "",
-              publish,
             },
             target_repo: ready.repository ? `--repo ${ready.repository}` : "",
           },
         });
-        let rounds: Array<Round> = [];
+        let delivered: Array<DeliveryRound> = [];
         let since = "";
+        let described: string | null = null;
         for (let n = 1; ; n++) {
-          const now = yield* Activity.make({
+          const now: typeof Delivered.Type = yield* Activity.make({
             name: `mr.round-${n}.checks`,
-            success: Schema.Struct({ ...Checked.fields, mr: text }),
-            execute: deliveryOf({ runId, cwd, branch, opened, before, since }),
+            success: Delivered,
+            execute: deliveryOf({ runId, cwd, branch, opened, before, since, described }),
           });
+          described = now.description ?? null;
           if (now.failures.length === 0) {
             return now.mr;
           }
-          rounds.push({
+          delivered.push({
             head: now.head,
-            failures: Arr.map(now.failures, ({ key, files }) => ({ key, files })),
-            changedSinceLast: now.changed,
+            failures: now.failures,
+            changed: now.changed,
+            redescribed: now.redescribed ?? false,
           });
-          const stop = noProgress(rounds);
+          const stop = deliveryStop(delivered);
           if (stop !== null) {
             yield* ask.parks(`mr.round-${n}`, `delivery: ${stop}`, "no-progress");
-            rounds = [];
+            delivered = [];
           }
           since = now.head;
           before = yield* remoteNow(`mr.round-${n + 1}.remote-head`);
@@ -972,6 +1095,7 @@ const deliverSlices = <R, RS, ES>(ask: {
                 Arr.map(now.failures, (one) => `- ${one.said}`),
                 "\n",
               ),
+              carried,
               publish,
             },
           });
@@ -1295,7 +1419,9 @@ export const slicePath = (ask: {
           [...report.findings, ...report.disputed],
           (one) => !ruled.has(findingKey(one)),
         );
-        const blocking = Arr.filter(found, isBlocking);
+        const blocking = Arr.filter(found, (one) => isBlocking(one) && !describing(one));
+        const described = Arr.filter(found, (one) => isBlocking(one) && describing(one));
+        yield* carriedTo(runId, carried, r.ticket.file, described);
         const minor = Arr.filter(
           found,
           (one) => !isBlocking(one) && one.status !== "fixed" && one.status !== "obsolete",
@@ -1320,7 +1446,7 @@ export const slicePath = (ask: {
               ({
                 key: `judged:${gap}`,
                 files: null,
-                said: `Its review did not find this Slice's outcome proved: ${gap}. It said: ${report.summary}`,
+                said: `Its review did not find this Slice's outcome proved: ${gap}.${described.length > 0 ? "" : ` It said: ${report.summary}`}`,
               }) satisfies Failed,
           ),
         };
@@ -1405,6 +1531,7 @@ export const slicePath = (ask: {
     let firstBase = "";
     // WARNING: a ruling holds for the whole Run, so a later Slice's or the gate's review cannot raise it again.
     const overruled: Array<Finding> = [];
+    const carried: Array<Finding> = [];
     const buildSlice = (ticket: Slice) =>
       Effect.gen(function* () {
         const stem = pipe(ticket.file, Str.replace(/\.md$/, ""));
@@ -1596,6 +1723,7 @@ export const slicePath = (ask: {
       ),
       base: firstBase,
       overruled,
+      carried,
       settle,
       parks,
     });
