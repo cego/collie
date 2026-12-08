@@ -196,14 +196,6 @@ export const gitSync = <E, R>(
       const due = new Map<string, BranchRun>(
         Arr.map(yield* branches.wanted, (run) => [branchKey(run.cwd, run.branch), run] as const),
       );
-      if (due.size > 0) {
-        for (const run of runs) {
-          const key = branchKey(run.cwd, run.branch);
-          if (due.has(key)) {
-            due.set(key, run);
-          }
-        }
-      }
       const looked = new Map<string, BranchRun>();
       const moved = new Set<string>();
       for (const view of views) {
