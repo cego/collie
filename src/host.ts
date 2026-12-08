@@ -192,6 +192,7 @@ import {
   desktopSweeper,
   renovateClonesSweeper,
   measurementTreesSweeper,
+  keptVerdicts,
   runCheckoutsSweeper,
   buildCachesSweeper,
   retentionSweeper,
@@ -2023,6 +2024,7 @@ const hostBoard = (dir: string) =>
     const aliveOf = (agents: typeof agentsNow) =>
       Effect.map(agents, ({ alive }) => alive).pipe(Effect.provideContext(bun));
     const storage = yield* Effect.context<MessageStorage.MessageStorage>();
+    const keptCheckouts = keptVerdicts();
     // WARNING: Fresh sessions, not the board's cached ones: a session opened since would look gone.
     const sweepersOver = <E, F>(board: BoardSource<E, F>) =>
       Effect.gen(function* () {
@@ -2057,6 +2059,7 @@ const hostBoard = (dir: string) =>
               tasks,
               protect: [env.pluginRoot],
             }),
+            kept: keptCheckouts,
           }),
           generationsSweeper(generationsDir()),
           stateSweeper(env.stateDir, new Set(Arr.map(all, (run) => run.id))),
@@ -2068,7 +2071,7 @@ const hostBoard = (dir: string) =>
           agentLeftoversSweeper({ stateDir: env.stateDir, runs: all, sessions: herds }),
           renovateClonesSweeper(env.stateDir, all),
           measurementTreesSweeper(env.stateDir, all),
-          runCheckoutsSweeper({ runs: all, sessions: herds }),
+          runCheckoutsSweeper({ runs: all, sessions: herds, kept: keptCheckouts }),
           buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => []))),
           desktopSweeper(
             desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"])),
