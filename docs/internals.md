@@ -589,8 +589,8 @@ A worktree is **settled**, and only then removed, when all five hold
    it opens and closes no terminal workspace.
 
 A checkout Collie made whose branch was switched since is still a candidate, by its path
-and the moment git wrote its `.git`, and is judged on what it holds now; `git branch -d`
-then runs on the branch it now has. The Collie installation and any repository's main checkout
+and the moment git wrote its `.git`, and is judged on what it holds now; its branch is
+then deleted as it now has it. The Collie installation and any repository's main checkout
 (whose `.git` is a directory) are never candidates, whatever a record says.
 
 The checks run in that order and the first failure is what the board reports, so a kept
@@ -606,7 +606,7 @@ Any terminal that could not be closed is reported on the removal line, because t
 checkout has left the listing and a later sweep cannot retry that candidate.
 
 Once the checkout has gone the entry is a removal whatever happens to the branch — a
-branch `git branch -d` refuses is what is left to look at, so the board says which branch
+branch that is kept is what is left to look at, so the board says which branch
 and what git said about it, for as long as a removal is news.
 
 Note what condition 2 does not do on its own: a checkout is still only removed once 3, 4
@@ -627,11 +627,16 @@ uncached. As its last read before it acts, a removal compares the checkout's nom
 with the one taken when it was judged, and keeps the checkout if it moved. The stamp covers its
 `HEAD`, the branch `HEAD` names, its `locked` file, `packed-refs`, `FETCH_HEAD` and the
 remote-tracking refs, read from the file system (`nominationOf` in `src/git-reads.ts`). For a
-checkout in a settled Run's directory, it also covers `git status`. A linked Run checkout is
-removed with a single `--force`, so git still refuses one that is locked. A worktree's branch
-is deleted only after a fresh `git worktree list` shows no other checkout on it and its tip is
-still the `HEAD` its checkout had. If `git branch -d` then reports a different tip, the branch
-is put back. A git question about a checkout (a worktree, or a checkout inside a settled Run's
+checkout in a settled Run's directory, it also covers `git status` with every untracked file
+listed, and the size and modification time of each path that status names, so a further edit
+to a file that was already modified counts. Its status is read before the stamp, and the
+linked worktrees its repository has are read last: a removal keeps the checkout if one appeared
+since judging. A linked Run checkout is removed with a single `--force`, so git still refuses
+one that is locked. A worktree's branch is deleted only after a fresh `git worktree list` shows
+no other checkout on it, its tip is still the `HEAD` its checkout had, and that tip is merged
+into its upstream (or `HEAD` where it has none), as `git branch -d` requires. It is deleted
+with `git update-ref -d` naming that tip, so git refuses if the branch moved, leaving its
+reflog and upstream as they were; its `branch.<name>` settings go once it is deleted. A git question about a checkout (a worktree, or a checkout inside a settled Run's
 directory) is answered again when judging only once that checkout's stamps moved: its root,
 `.git`, `HEAD`, index, `locked` file, the branch `HEAD` names, `packed-refs`, `FETCH_HEAD` and
 every loose remote-tracking ref. For `git worktree list`, every linked worktree's `HEAD` and

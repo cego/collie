@@ -35,7 +35,8 @@ import { settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { epochMs, nowIso, took } from "./time";
 import { isDestinationLock, isTheOneMade, judgeWorktrees, onBranch, PRUNE_FILE } from "./worktree";
-import { gitReads, nominationOf } from "./git-reads";
+import { stamp } from "./branches";
+import { gitReads, linkedOf, nominationOf } from "./git-reads";
 import type { Landed, Settling } from "./worktree";
 import { readForge, readMrStates } from "./merges";
 import { latest, readDispositions } from "./disposition";
@@ -127,11 +128,33 @@ const readOnce = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
 const MOVED = "it moved since the sweep judged it";
 const WALK_RECHECK_MS = 30 * 60_000;
 
-const withStatus = (target: string, stamp: string) =>
-  Effect.map(
-    shell("git", ["status", "--porcelain"], target),
-    (status) => `${stamp}\n${status.code}\n${status.stdout}`,
-  );
+const contentsOf = (target: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const status = yield* shell(
+      "git",
+      ["status", "--porcelain", "-z", "--untracked-files=all"],
+      target,
+    );
+    const entries = Str.split(status.stdout, "\0");
+    const paths: Array<string> = [];
+    for (let at = 0; at < entries.length; at++) {
+      const entry = entries[at] ?? "";
+      if (entry.length > 3) {
+        paths.push(pipe(entry, Str.slice(3)));
+      }
+      if (/^[RC]/.test(entry)) {
+        at++;
+      }
+    }
+    const edits = yield* Effect.forEach(paths, (one) => stamp(fs, `${target}/${one}`));
+    return `${status.code}\n${status.stdout}\n${Arr.join(edits, "|")}`;
+  });
+
+interface Nomination {
+  readonly checkout: string;
+  readonly linked: ReadonlyArray<string>;
+}
 
 // WARNING: only for judging; a removal asks core itself, since an agent may have opened after judging.
 export const sweepRoster = () => {
@@ -1584,7 +1607,7 @@ export const runCheckoutsSweeper: (opts: {
   };
   const judging = asking(sweepReads);
   const removing = asking(Effect.succeed(shell));
-  const nominated = new Map<string, string>();
+  const nominated = new Map<string, Nomination>();
   return {
     kind,
     judge: Effect.gen(function* () {
@@ -1604,6 +1627,7 @@ export const runCheckoutsSweeper: (opts: {
             }
             const inside = Arr.findFirst(keep, (one) => within(one.target));
             const before = yield* nominationOf(target);
+            const linked = yield* linkedOf(target);
             const verdict = Option.isSome(inside)
               ? { keep: `a checkout inside it is kept (${inside.value.target})` }
               : yield* judging.verdictOf(run, target, live, removing, pending);
@@ -1615,7 +1639,10 @@ export const runCheckoutsSweeper: (opts: {
             if ("keep" in verdict) {
               keep.push({ kind, target, reason: verdict.keep });
             } else {
-              nominated.set(target, yield* withStatus(target, before));
+              nominated.set(target, {
+                checkout: `${before}\n${yield* contentsOf(target)}`,
+                linked,
+              });
               removing.add(target);
               remove.push({ kind, target, bytes: 0, reason: verdict.remove });
             }
@@ -1663,9 +1690,14 @@ export const runCheckoutsSweeper: (opts: {
         }
         const dirs = yield* removing.gitDirsOf(item.target);
         const bytes = yield* sizeOf(item.target);
+        const was = nominated.get(item.target);
+        const contents = yield* contentsOf(item.target);
+        const now = `${yield* nominationOf(item.target)}\n${contents}`;
+        const linked = yield* linkedOf(item.target);
         if (
-          nominated.get(item.target) !==
-          (yield* withStatus(item.target, yield* nominationOf(item.target)))
+          was === undefined ||
+          was.checkout !== now ||
+          !Arr.every(linked, (one) => Arr.contains(was.linked, one))
         ) {
           return { kept: MOVED };
         }

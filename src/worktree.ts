@@ -1830,17 +1830,28 @@ const deleteBranch = Effect.fn("worktree.deleteBranch")(function* (
   ) {
     return moved;
   }
-  const deleted = yield* opts.run("git", ["branch", "-d", branch], opts.repo);
-  if (deleted.code !== 0) {
-    return `branch ${branch} kept: ${whatItSaid(deleted) || "git would not delete it"}`;
-  }
-  const was = Option.flatMap(pipe_(deleted.stdout, Str.match(/\(was ([0-9a-f]+)\)/)), (found) =>
-    Option.fromNullishOr(found[1]),
+  const intoUpstream = yield* opts.run(
+    "git",
+    ["merge-base", "--is-ancestor", sha, `${branch}@{upstream}`],
+    opts.repo,
   );
-  if (Option.isSome(was) && !pipe_(sha, Str.startsWith(was.value))) {
-    yield* opts.run("git", ["branch", branch, was.value], opts.repo);
+  const merged =
+    intoUpstream.code === 128
+      ? yield* opts.run("git", ["merge-base", "--is-ancestor", sha, "HEAD"], opts.repo)
+      : intoUpstream;
+  if (merged.code !== 0) {
+    return `branch ${branch} kept: ${whatItSaid(merged) || "it is not fully merged"}`;
+  }
+  // WARNING: git deletes the ref only while it still points at sha, so a commit made since keeps the branch whole.
+  const deleted = yield* opts.run(
+    "git",
+    ["update-ref", "-d", `refs/heads/${branch}`, sha],
+    opts.repo,
+  );
+  if (deleted.code !== 0) {
     return moved;
   }
+  yield* opts.run("git", ["config", "--remove-section", `branch.${branch}`], opts.repo);
   return null;
 });
 

@@ -174,7 +174,10 @@ const fakeGitAnswering = (
   const branches = Arr.join(
     [
       ...Arr.map(
-        Arr.filter(Rec.toEntries(answers), ([match]) => !(match in refusals)),
+        Arr.filter(
+          Rec.toEntries(answers),
+          ([match]) => !(match in refusals) && !(match in scripts),
+        ),
         ([match, out]) => `  "${match}"*) printf '%b' "${out}" ;;`,
       ),
       ...Arr.map(
@@ -706,6 +709,7 @@ const settledGit = (
   overrides: Record<string, string> = {},
   refusals: Record<string, string> = {},
   warning = "",
+  scripts: Record<string, string> = {},
 ) =>
   fakeGitAnswering(
     {
@@ -719,13 +723,15 @@ const settledGit = (
       remote: "origin",
       "ls-remote --heads origin": "",
       "worktree remove": "",
-      "branch -d": "Deleted branch wt (was abc1234).",
+      "merge-base --is-ancestor": "",
+      "update-ref -d": "",
+      "config --remove-section": "",
       "rev-parse HEAD": "abc1234",
       "rev-parse --verify --quiet refs/heads/": "abc1234",
       ...overrides,
     },
     refusals,
-    {},
+    scripts,
     warning,
   );
 
@@ -790,7 +796,7 @@ test("a Renovate Run's detached checkout is pruned by the same sweep, with no br
       expect(yield* prune()).toEqual(["♻ removed roaming · its Run is over and it holds nothing"]);
       expect(yield* asked()).toContain(`worktree remove ${at}`);
       expect(
-        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("branch -d"))),
+        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("update-ref -d"))),
       ).toBe(false);
     }),
   ));
@@ -1140,7 +1146,7 @@ test("a settled git checkout ends its idle agents and leaves agents outside it a
         cwd: rig.projectDir,
         command: `worktree remove ${worktreePath}`,
       });
-      expect(yield* asked()).toContain("branch -d wt");
+      expect(yield* asked()).toContain("update-ref -d refs/heads/wt abc1234");
 
       expect(yield* killedTerminals()).toEqual([registered[0]!.paneId]);
     }),
@@ -1162,7 +1168,7 @@ test("git's refusal to remove a checkout keeps it, in git's own words", () =>
       yield* mergedMr();
 
       expect(yield* prune()).toEqual([`kept wt · fatal: ${worktreePath} contains modified files`]);
-      expect(yield* asked()).not.toContain("branch -d wt");
+      expect(yield* asked()).not.toContain("update-ref -d refs/heads/wt abc1234");
       expect(yield* rig.cmds()).not.toContain("terminal.kill");
     }),
   ));
@@ -1176,7 +1182,7 @@ test("a historical Herdr checkout is removed with git without reopening its old 
 
       expect(yield* prune()).toEqual(["♻ removed wt · merged in !14"]);
       expect(yield* asked()).toContain(`worktree remove ${at}`);
-      expect(yield* asked()).toContain("branch -d wt");
+      expect(yield* asked()).toContain("update-ref -d refs/heads/wt abc1234");
     }),
   ));
 
@@ -2950,7 +2956,10 @@ test("the branch is deleted from the repository's own checkout, not the one that
       yield* mergedMr();
 
       expect(yield* prune()).toEqual(["♻ removed wt · merged in !14"]);
-      const deleted = Arr.filter(yield* askedIn(), (call) => call.command === "branch -d wt");
+      const deleted = Arr.filter(
+        yield* askedIn(),
+        (call) => call.command === "update-ref -d refs/heads/wt abc1234",
+      );
       expect(deleted).toHaveLength(1);
       expect(deleted[0]?.cwd).not.toBe(worktreePath);
       expect(deleted[0]?.cwd).toBe(rig.projectDir);
@@ -3107,15 +3116,11 @@ test("a branch git will not delete is a removal that keeps saying so", () =>
     Effect.gen(function* () {
       yield* collieWorktree("wt");
       yield* mergedMr();
-      yield* settledGit({}, { "branch -d": "error: the branch 'wt' is not fully merged" });
+      yield* settledGit({}, { "merge-base --is-ancestor": "" });
 
-      expect(yield* prune()).toEqual([
-        "♻ removed wt · branch wt kept: error: the branch 'wt' is not fully merged",
-      ]);
+      expect(yield* prune()).toEqual(["♻ removed wt · branch wt kept: it is not fully merged"]);
 
-      expect(yield* prune()).toEqual([
-        "♻ removed wt · branch wt kept: error: the branch 'wt' is not fully merged",
-      ]);
+      expect(yield* prune()).toEqual(["♻ removed wt · branch wt kept: it is not fully merged"]);
     }),
   ));
 
@@ -3378,7 +3383,9 @@ test("a legacy bare mr: target is settled as the merge request of its checkout's
         remote: "origin",
         "ls-remote --heads origin": "deadbeef refs/heads/wt",
         "worktree remove": "",
-        "branch -d": "Deleted branch wt (was abc1234).",
+        "merge-base --is-ancestor": "",
+        "update-ref -d": "",
+        "config --remove-section": "",
         "rev-parse HEAD": "abc1234",
         "rev-parse --verify --quiet refs/heads/": "abc1234",
       });
@@ -3418,7 +3425,6 @@ test("a squash-merged branch goes when its head is the head that merged", () =>
         "rev-list HEAD --not": String.raw`c1\nc2`,
         "rev-parse HEAD": "abc123",
         "rev-parse --verify --quiet refs/heads/": "abc123",
-        "branch -d": "Deleted branch wt (was abc123).",
       });
 
       expect(yield* prune()).toEqual(["♻ removed wt · merged in !14"]);
@@ -3546,7 +3552,7 @@ test("a follow-up's open merge request keeps the checkout its superseded predece
         Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("worktree remove"))),
       ).toBe(false);
       expect(
-        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("branch -d"))),
+        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("update-ref -d"))),
       ).toBe(false);
     }),
   ));
@@ -3641,7 +3647,7 @@ test("a Collie checkout whose branch was switched is judged, and removed, as it 
       };
 
       expect(yield* prune()).toEqual(["♻ removed other · merged in !15"]);
-      expect(yield* asked()).toContain("branch -d other");
+      expect(yield* asked()).toContain("update-ref -d refs/heads/other abc1234");
     }),
   ));
 
@@ -4044,7 +4050,10 @@ test("a second run-checkout listing over checkouts whose fingerprint has not mov
       expect(Arr.map(first.remove, (item) => item.target).sort()).toEqual(checkouts);
       const before = (yield* asked()).length;
       expect(yield* runCheckouts(run).judge).toEqual(first);
-      expect(yield* askedSince(before)).toEqual(["status --porcelain", "status --porcelain"]);
+      expect(yield* askedSince(before)).toEqual([
+        "status --porcelain -z --untracked-files=all",
+        "status --porcelain -z --untracked-files=all",
+      ]);
     }),
   ));
 
@@ -4311,7 +4320,7 @@ test("a branch that moved on after its checkout was judged is not deleted with i
         "♻ removed wt · branch wt kept: it moved since its checkout was judged",
       ]);
       expect(
-        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("branch -d"))),
+        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("update-ref -d"))),
       ).toBe(false);
     }),
   ));
@@ -4420,6 +4429,76 @@ test("a linked run checkout locked after judging is kept", () =>
     }),
   ));
 
+test("a run checkout whose modified file was edited again after judging is kept", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const run = runFacts({
+        id: "run-ended",
+        state: "succeeded",
+        finished: "2026-12-01T10:00:00Z",
+        dir: `${rig.stateDir}/runs/run-ended`,
+      });
+      const checkout = `${run.dir}/evaluation/c1`;
+      yield* fs.makeDirectory(checkout, { recursive: true });
+      yield* realGit(checkout, "init", "-q", "-b", "main");
+      yield* fs.writeFileString(`${checkout}/notes.txt`, "first\n");
+      yield* realGit(checkout, "add", "-A");
+      yield* realGit(
+        checkout,
+        "-c",
+        "user.email=test@example.com",
+        "-c",
+        "user.name=Test",
+        "commit",
+        "-q",
+        "-m",
+        "first",
+      );
+      yield* fs.writeFileString(`${checkout}/notes.txt`, "second\n");
+      const sweeper = runCheckouts(run);
+      const judged = yield* sweeper.judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual([checkout]);
+
+      yield* fs.writeFileString(`${checkout}/notes.txt`, "second, and a third\n");
+
+      expect(yield* sweeper.remove(judged.remove[0]!)).toEqual({
+        kept: "it moved since the sweep judged it",
+      });
+      expect(yield* fs.readFileString(`${checkout}/notes.txt`)).toBe("second, and a third\n");
+    }),
+  ));
+
+test("a run checkout that gained a worktree while its removal read its status is kept", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { run, checkouts } = yield* endedRunsCheckouts(1);
+      const checkout = checkouts[0];
+      const marker = `${rig.root}/adding`;
+      const added = `${checkout}/.git/worktrees/outside`;
+      yield* fakeGitAnswering(
+        {},
+        {},
+        {
+          "rev-parse --path-format=absolute": String.raw`printf "%s/.git\n" "$PWD"`,
+          "worktree list --porcelain -z": String.raw`printf 'worktree %s\0' "$PWD"`,
+          "status --porcelain": `if [ -e '${marker}' ]; then mkdir -p '${added}' && printf '%s\\n' '${rig.root}/outside/.git' > '${added}/gitdir'; fi`,
+        },
+      );
+      const sweeper = runCheckouts(run);
+      const judged = yield* sweeper.judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual(checkouts);
+
+      yield* fs.writeFileString(marker, "");
+
+      expect(yield* sweeper.remove(judged.remove[0]!)).toEqual({
+        kept: "it moved since the sweep judged it",
+      });
+      expect(yield* fs.exists(checkout)).toBe(true);
+    }),
+  ));
+
 test("a worktree whose branch gained a commit while its removal re-read git is kept", () =>
   runOnPath(
     Effect.gen(function* () {
@@ -4444,7 +4523,9 @@ test("a worktree whose branch gained a commit while its removal re-read git is k
           remote: "origin",
           "ls-remote --heads origin": "",
           "worktree remove": "",
-          "branch -d": "Deleted branch wt (was abc1234).",
+          "merge-base --is-ancestor": "",
+          "update-ref -d": "",
+          "config --remove-section": "",
           "rev-parse HEAD": "abc1234",
           "rev-parse --verify --quiet refs/heads/": "abc1234",
         },
@@ -4467,17 +4548,45 @@ test("a worktree whose branch gained a commit while its removal re-read git is k
     }),
   ));
 
-test("a branch that moved while git deleted it is put back", () =>
+test("a branch that moved after its last check is left as it is, never deleted and put back", () =>
   runOnPath(
     Effect.gen(function* () {
       yield* collieWorktree("wt");
-      yield* settledGit({ "branch -d": "Deleted branch wt (was 2222222)." });
+      yield* settledGit(
+        {},
+        {
+          "update-ref -d":
+            "error: cannot lock ref 'refs/heads/wt': is at 2222222 but expected abc1234",
+        },
+      );
       yield* mergedMr();
 
       expect(yield* prune()).toEqual([
         "♻ removed wt · branch wt kept: it moved since its checkout was judged",
       ]);
-      expect(yield* asked()).toContain("branch wt 2222222");
+      expect(yield* asked()).toContain("update-ref -d refs/heads/wt abc1234");
+      expect(
+        Arr.filter(yield* asked(), (command) =>
+          Arr.some(["branch ", "config "], (start) => pipe_(command, Str.startsWith(start))),
+        ),
+      ).toEqual([]);
+    }),
+  ));
+
+test("a branch with no upstream is deleted only when HEAD holds its tip", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      yield* collieWorktree("wt");
+      yield* settledGit({}, {}, "", {
+        "merge-base --is-ancestor": 'case "$*" in *upstream*) exit 128 ;; *) exit 1 ;; esac',
+      });
+      yield* mergedMr();
+
+      expect(yield* prune()).toEqual(["♻ removed wt · branch wt kept: it is not fully merged"]);
+      expect(yield* asked()).toContain("merge-base --is-ancestor abc1234 HEAD");
+      expect(
+        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("update-ref"))),
+      ).toBe(false);
     }),
   ));
 
@@ -4498,7 +4607,9 @@ test("a branch another checkout took up after its own checkout was removed is no
           "rev-list HEAD --not": "",
           remote: "origin",
           "ls-remote --heads origin": "",
-          "branch -d": "Deleted branch wt (was abc1234).",
+          "merge-base --is-ancestor": "",
+          "update-ref -d": "",
+          "config --remove-section": "",
           "rev-parse HEAD": "abc1234",
           "rev-parse --verify --quiet refs/heads/": "abc1234",
         },
@@ -4514,7 +4625,7 @@ test("a branch another checkout took up after its own checkout was removed is no
         "♻ removed wt · branch wt kept: it moved since its checkout was judged",
       ]);
       expect(
-        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("branch -d"))),
+        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("update-ref -d"))),
       ).toBe(false);
       expect(at).toBeTruthy();
     }),

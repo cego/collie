@@ -14,6 +14,22 @@ interface Reads {
 
 const known = new Map<string, Reads>();
 
+const textOf = (fs: FileSystem.FileSystem, file: string) =>
+  fs.readFileString(file).pipe(
+    Effect.map(Str.trim),
+    Effect.orElseSucceed(() => ""),
+  );
+
+const dirsOf = (fs: FileSystem.FileSystem, path: Path.Path, cwd: string) =>
+  Effect.gen(function* () {
+    const pointer = yield* textOf(fs, `${cwd}/.git`);
+    const own = pipe(pointer, Str.startsWith("gitdir: "))
+      ? path.resolve(cwd, pipe(pointer, Str.slice("gitdir: ".length)))
+      : `${cwd}/.git`;
+    const commondir = yield* textOf(fs, `${own}/commondir`);
+    return { own, common: commondir === "" ? own : path.resolve(own, commondir) };
+  });
+
 const stampOf = (
   fs: FileSystem.FileSystem,
   path: Path.Path,
@@ -22,17 +38,8 @@ const stampOf = (
   checkout = true,
 ) =>
   Effect.gen(function* () {
-    const text = (file: string) =>
-      fs.readFileString(file).pipe(
-        Effect.map(Str.trim),
-        Effect.orElseSucceed(() => ""),
-      );
-    const pointer = yield* text(`${cwd}/.git`);
-    const own = pipe(pointer, Str.startsWith("gitdir: "))
-      ? path.resolve(cwd, pipe(pointer, Str.slice("gitdir: ".length)))
-      : `${cwd}/.git`;
-    const commondir = yield* text(`${own}/commondir`);
-    const common = commondir === "" ? own : path.resolve(own, commondir);
+    const text = (file: string) => textOf(fs, file);
+    const { own, common } = yield* dirsOf(fs, path, cwd);
     const headOf = (dir: string) =>
       Effect.gen(function* () {
         const head = yield* text(`${dir}/HEAD`);
@@ -79,6 +86,17 @@ const stampOf = (
 export const nominationOf = (cwd: string) =>
   Effect.gen(function* () {
     return yield* stampOf(yield* FileSystem.FileSystem, yield* Path.Path, cwd, false, false);
+  });
+
+export const linkedOf = (cwd: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const { common } = yield* dirsOf(fs, yield* Path.Path, cwd);
+    return yield* Effect.forEach(
+      yield* fs.readDirectory(`${common}/worktrees`).pipe(Effect.orElseSucceed(() => [])),
+      (name) =>
+        Effect.map(textOf(fs, `${common}/worktrees/${name}/gitdir`), (to) => `${name}\0${to}`),
+    );
   });
 
 // WARNING: only for commands that read; a status is always asked, since a file changed below a checkout's root moves no stamp.
