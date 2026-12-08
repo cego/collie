@@ -2517,6 +2517,26 @@ strict gate, so it is how the bench is read until the passes it measures have mo
 also reads every file of every agent's control directory (`src/costs.ts`). The strict gate
 must fail on that, which shows it can see a pass that walks every live agent.
 
+A [Measurement](cli.md#measure) of `run.ts --live 20` needs 15 `samples` and an `absolute` on
+each timing and on two counts to hold its guardrails between identical trees (#740): with 6
+samples and only percents, the base against itself read `board_build_p90_ms` 2.0× and 1.36×
+and left `derivations_per_fact` inconclusive. One sample's board build p90 runs from 160 to
+1100 ms on the same tree, while a single build on a quiet host takes about 10 ms: the p90 is
+time a build waits behind the host's other work, and so moves with the Machine's load. The
+absolutes, each the slack within which 15 samples of one tree agree:
+
+| Metric                 | `absolute` |
+| ---------------------- | ---------- |
+| `board_build_p90_ms`   | 450        |
+| `verify_first_ms`      | 600        |
+| `faces_first_ms`       | 6          |
+| `derivations_per_fact` | 0.12       |
+| `rows_per_fact`        | 30         |
+
+`files_read_per_fact`, `commands_per_fact` and `host_cpu_ms_per_live_run` hold within a 5 %
+tolerance, and `board_mismatches` is `exact`. A gain on a timing therefore has to move its
+median by more than its absolute.
+
 ### Test-suite measurements, 26 October 2026
 
 Measured on vm-mk (24 cores, Bun 1.4.4) on ef9b4555, under the Machine budget of 16 with 4
