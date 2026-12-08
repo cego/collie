@@ -24,7 +24,7 @@ export const takeUp = (
         : yield* readMrStates(opts.stateDir).pipe(Effect.orElseSucceed(() => new Map()));
     const state = id === null ? undefined : states.get(id);
     if (state === undefined || !LANDED_STATES.has(state)) {
-      return yield* opts.registry.resume(runId, recoveryPark, healing, view);
+      return yield* opts.registry.resume(runId, recoveryPark, healing);
     }
     return {
       runId,

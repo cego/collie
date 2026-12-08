@@ -8425,7 +8425,6 @@ export interface RegistryApi {
     runId: string,
     recoveryPark?: string,
     healing?: string,
-    shown?: RunView,
   ) => Effect.Effect<typeof Controlled.Type, HostRefused, HostServices>;
   readonly offers: (
     runId: string,
@@ -10018,6 +10017,22 @@ const makeRegistry: (
     return set;
   });
 
+  const parkNow = Effect.fn("Engine.parkNow")(function* (row: RunRow) {
+    const parked = (yield* runRecords.control(PARKED, row.run)) !== null;
+    const saved = yield* parkInfoOf(yield* runRecords.control(PARK_INFO, row.run));
+    if (saved !== null || !parked) {
+      return { parked, id: saved?.id };
+    }
+    const halt = Arr.findLast(
+      yield* readMetrics(evidenceDir(dir, row.run)),
+      (line) => line.kind === "halt",
+    );
+    return {
+      parked,
+      id: Option.getOrUndefined(halt)?.park ?? Option.getOrUndefined(halt)?.at ?? row.admitted,
+    };
+  });
+
   // WARNING: return only once the run has settled, or a completion landing mid-wake is lost.
   const wake = Effect.fn("Engine.wake")(function* (
     runId: string,
@@ -10059,18 +10074,17 @@ const makeRegistry: (
         return true;
       }
       const row = yield* store.run(runId);
-      const view = row === null ? null : yield* viewOf(row);
-      const savedPark = yield* parkInfoOf(yield* runRecords.control(PARK_INFO, runId));
+      const waiting = row === null ? [] : yield* steered(runId);
       if (
         claim === undefined ||
-        view === null ||
-        (view.park === null ? savedPark?.id !== recoveryPark : view.park?.id !== recoveryPark) ||
-        view.controls.length > 0 ||
+        row === null ||
+        (yield* parkNow(row)).id !== recoveryPark ||
+        (yield* controlsOf(runId)).length > 0 ||
         Arr.some(
-          view.waiting,
+          waiting,
           (one) =>
             isUnanswered(one) ||
-            isSetAside(view.waiting, one) ||
+            isSetAside(waiting, one) ||
             (one.asker != null && one.answer === null),
         )
       ) {
@@ -10838,7 +10852,7 @@ const makeRegistry: (
     set: boolean,
     recovered?: ReadonlySet<string>,
     alone = false,
-    healing?: { readonly park: string; readonly shown: RunView | undefined },
+    healing?: string,
   ) {
     const runs =
       control === STOP && !alone ? [runId, ...descendantsOf(yield* store.runs, runId)] : [runId];
@@ -10850,9 +10864,11 @@ const makeRegistry: (
           });
         }
       }
-      if ((healing.shown ?? (yield* view(runId)))?.park?.id !== healing.park) {
+      const row = yield* store.run(runId);
+      const park = row === null ? undefined : yield* parkNow(row);
+      if (!park?.parked || park.id !== healing) {
         return yield* new HostRefused({
-          reason: `${runId} has left park ${healing.park}, the one its Heal was started for`,
+          reason: `${runId} has left park ${healing}, the one its Heal was started for`,
         });
       }
     }
@@ -11735,7 +11751,6 @@ const makeRegistry: (
       runId: string,
       recoveryPark?: string,
       healing?: string,
-      shown?: RunView,
     ) {
       yield* store.revive([runId]);
       const recovered = yield* recover(
@@ -11748,14 +11763,7 @@ const makeRegistry: (
       entryCauses.set(runId, "resumed");
       const controlled = yield* (
         recoveryPark === undefined
-          ? applyControl(
-              runId,
-              STOP,
-              false,
-              recovered.takenUp,
-              false,
-              healing === undefined ? undefined : { park: healing, shown },
-            )
+          ? applyControl(runId, STOP, false, recovered.takenUp, false, healing)
           : Effect.gen(function* () {
               const found = yield* routed(runId);
               const woken = yield* wake(runId, found, recoveryPark);

@@ -1,6 +1,7 @@
 import { Herdr } from "../src/herdr";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
+import * as Arr from "effect/Array";
 import { Effect, FileSystem, Layer, Tracer } from "effect";
 import type { Scope } from "effect";
 import { Rig } from "./support/recorder";
@@ -8,12 +9,14 @@ import { fastForward, runEffect as runLive } from "./support/effect";
 import { installFakeSkills } from "./support/defs";
 import { fixtures, until } from "./support/host";
 import { agentsLayer } from "../src/agents";
-import { Registry, foundationLayer, registryLayer } from "../src/engine";
+import { Registry, evidenceDir, foundationLayer, registryLayer, runDir } from "../src/engine";
 import type { HostServices } from "../src/engine";
 import { CardRows } from "../src/card-rows";
 import { STOP } from "../src/controls";
 import type { Records } from "../src/records";
 import { takeUp } from "../src/take-up";
+import { appendMetric } from "../src/metrics";
+import { readStepLines } from "../src/steps";
 
 const ROOT = new URL("../", import.meta.url).pathname;
 
@@ -125,7 +128,9 @@ test("a resume reads no view beyond the one it was asked with", () =>
           (view) => view?.status.status === "suspended",
         );
         const asking = yield* registry.view(runId);
-        const healed = yield* viewsReadBy(registry.resume(runId, undefined, "park-1", asking!));
+        const healed = yield* viewsReadBy(
+          takeUp({ registry, stateDir: env().stateDir }, asking!, undefined, "park-1"),
+        );
         expect(healed.result).toMatchObject({ success: { applied: false } });
         expect(healed.views).toBe(0);
 
@@ -136,6 +141,70 @@ test("a resume reads no view beyond the one it was asked with", () =>
         );
         expect(resumed.result).toMatchObject({ success: { applied: true } });
         expect(resumed.views).toBe(0);
+      }),
+    ),
+  ));
+
+const parkedRun = Effect.gen(function* () {
+  const registry = yield* Registry;
+  const rechecks = yield* registry.load(`${fixtures}/rechecks.workflow.ts`);
+  const { runId } = yield* registry.start({
+    generation: rechecks,
+    request: "r1",
+    project: rig.projectDir,
+    input: { cause: "checkout-dirty-collie", file: `${rig.root}/absent`, mr: "" },
+    text: {},
+    task: null,
+  });
+  const view = yield* until(
+    () => registry.view(runId),
+    (view) => view?.park != null && view.status.status === "suspended",
+  );
+  return { registry, view: view! };
+});
+
+test("a Heal's resume is refused when its Run has left the park it was shown in", () =>
+  runEffect(
+    hosted(
+      Effect.gen(function* () {
+        const { registry, view } = yield* parkedRun;
+        const earlier = { ...view, park: { ...view.park!, id: "earlier-park" } };
+        const healed = yield* takeUp(
+          { registry, stateDir: env().stateDir },
+          earlier,
+          undefined,
+          "earlier-park",
+        );
+        expect(healed).toMatchObject({ applied: false });
+        expect(healed.detail).toContain("has left park earlier-park");
+      }),
+    ),
+  ));
+
+test("an automatic recovery reads no view beyond the one it was asked with", () =>
+  runEffect(
+    hosted(
+      Effect.gen(function* () {
+        const { registry, view } = yield* parkedRun;
+        const park = view.park!.id;
+        yield* appendMetric(evidenceDir(env().stateDir, view.runId), {
+          at: view.park!.since ?? view.created,
+          kind: "recovery",
+          subject: "",
+          value: 0,
+          note: "",
+          cause: view.park!.cause,
+          action: "resumed",
+          outcome: "claimed",
+          park,
+          entries: Arr.filter(
+            yield* readStepLines(runDir(env().stateDir, view.runId)),
+            (line) => line.kind === "entry",
+          ).length,
+        });
+        const recovered = yield* viewsReadBy(registry.resume(view.runId, park));
+        expect(recovered.result).toMatchObject({ success: { applied: true } });
+        expect(recovered.views).toBe(0);
       }),
     ),
   ));
