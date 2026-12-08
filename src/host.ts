@@ -172,7 +172,7 @@ import { readTaskChanges } from "./task-changes";
 import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
 import { DefinitionRefused, sharedDefinitions, takeDefinitions } from "./shared-definitions";
-import { askingOf, sideJobs } from "./side-jobs";
+import { askingOf, boardLookup, sideJobs } from "./side-jobs";
 import { healParks, recoverParks } from "./park-recovery";
 import { Notifier } from "./notify";
 import { machineMemory } from "./memory";
@@ -1959,7 +1959,12 @@ const hostBoard = (dir: string) =>
           });
         if (model === undefined) {
           const facts = yield* live;
-          return { runs: () => facts, alive, ...(yield* board(facts, undefined)) };
+          return {
+            runs: () => facts,
+            ...boardLookup(facts),
+            alive,
+            ...(yield* board(facts, undefined)),
+          };
         }
         const { facts, built } = yield* modelListing(
           model,
@@ -1971,7 +1976,17 @@ const hostBoard = (dir: string) =>
           },
           board,
         );
-        return { runs: () => facts ?? model.liveRuns(), alive, ...built };
+        return {
+          runs: () => facts ?? model.liveRuns(),
+          run: model.factsOf,
+          onBranch: (branch: string) =>
+            Arr.flatMap([...(model.indexes().byBranch.get(branch) ?? [])], (id) => {
+              const run = model.factsOf(id);
+              return run === undefined ? [] : [run];
+            }),
+          alive,
+          ...built,
+        };
       });
     let filled = false;
     const listing = Effect.gen(function* () {
@@ -2162,6 +2177,8 @@ class SharedBoard extends Context.Service<
     readonly roster: Stream.Stream<void>;
     readonly boards: Stream.Stream<{
       readonly runs: () => ReadonlyArray<RunFacts>;
+      readonly run: (id: string) => RunFacts | undefined;
+      readonly onBranch: (branch: string) => ReadonlyArray<RunFacts>;
       readonly views: ReadonlyArray<TaskView>;
       readonly alive: ReadonlyArray<AgentInfo>;
       readonly projects: ReadonlyArray<ProjectView>;
@@ -2448,6 +2465,8 @@ const sideJobsLayer = (
           board: Effect.map(board, (built) => ({ views: built.views, runs: built.runs() })),
           boards: Stream.map(boards, (built) => ({
             views: built.views,
+            run: built.run,
+            onBranch: built.onBranch,
             get runs() {
               return built.runs();
             },

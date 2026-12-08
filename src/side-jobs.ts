@@ -174,8 +174,19 @@ interface SyncedBoard {
   readonly views: ReadonlyArray<TaskView>;
 }
 
-interface BranchBoard {
-  readonly runs: ReadonlyArray<BranchRun & { readonly id: string }>;
+type BoardRun = BranchRun & { readonly id: string };
+
+interface BranchLookup {
+  readonly run: (id: string) => BoardRun | undefined;
+  readonly onBranch: (branch: string) => ReadonlyArray<BoardRun>;
+}
+
+export const boardLookup = <A extends BoardRun>(runs: ReadonlyArray<A>) => ({
+  run: (id: string) => Option.getOrUndefined(Arr.findFirst(runs, (run) => run.id === id)),
+  onBranch: (branch: string) => Arr.filter(runs, (run) => run.branch === branch),
+});
+
+interface BranchBoard extends BranchLookup {
   readonly views: ReadonlyArray<Pick<TaskView, "id" | "revision" | "runs">>;
 }
 
@@ -186,15 +197,22 @@ export const gitSync = <E, R>(
 ) => {
   const seen = new Map<string, string>();
   const readAt = new Map<string, string | null>();
-  let board: BranchBoard = { runs: [], views: [] };
+  let board: BranchBoard = { run: () => undefined, onBranch: () => [], views: [] };
   const round = (backstop: boolean) =>
     Effect.gen(function* () {
-      const { runs, views } = board;
+      const { views } = board;
       const start = yield* Clock.currentTimeMillis;
-      const byId = new Map(Arr.map(runs, (run) => [run.id, run] as const));
       const branches = yield* Branches;
       const due = new Map<string, BranchRun>(
-        Arr.map(yield* branches.wanted, (run) => [branchKey(run.cwd, run.branch), run] as const),
+        Arr.map(yield* branches.wanted, (asked) => {
+          const onBoard =
+            asked.branch === null
+              ? undefined
+              : Option.getOrUndefined(
+                  Arr.findFirst(board.onBranch(asked.branch), (run) => run.cwd === asked.cwd),
+                );
+          return [branchKey(asked.cwd, asked.branch), onBoard ?? asked] as const;
+        }),
       );
       const looked = new Map<string, BranchRun>();
       const moved = new Set<string>();
@@ -208,7 +226,7 @@ export const gitSync = <E, R>(
           seen.set(view.id, at);
         }
         for (const id of view.runs) {
-          const run = byId.get(id);
+          const run = board.run(id);
           if (run === undefined) {
             continue;
           }
@@ -423,7 +441,7 @@ export const sideJobs = <E, R>(opts: {
   readonly env: PluginEnv;
   readonly herdr: Herdr;
   readonly board: Effect.Effect<SyncedBoard, E, R>;
-  readonly boards: Stream.Stream<SyncedBoard, E, R>;
+  readonly boards: Stream.Stream<SyncedBoard & BranchLookup, E, R>;
   readonly rows: Effect.Effect<SyncedBoard, E, R>;
   readonly nudges?: Stream.Stream<void>;
   readonly panels: MrPanels;

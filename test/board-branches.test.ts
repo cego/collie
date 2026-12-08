@@ -11,7 +11,7 @@ import { readEnv } from "../src/env";
 import { shell } from "../src/mr";
 import type { RunFacts } from "../src/runs";
 import type { TaskView } from "../src/board-model";
-import { gitSync } from "../src/side-jobs";
+import { boardLookup, gitSync } from "../src/side-jobs";
 import { epochMs } from "../src/time";
 import { runEffect } from "./support/effect";
 import { madeRun } from "./support/records";
@@ -19,54 +19,57 @@ import { madeRun } from "./support/records";
 const NOW = epochMs("2026-10-30T10:00:00Z");
 const AT = "2026-10-30T09:30:00Z";
 
-const finishedOnFeature = Effect.gen(function* () {
-  const fs = yield* FileSystem.FileSystem;
-  const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-board-branches-" });
-  const run = yield* madeRun(dir, {
-    state: "succeeded",
-    branch: "feature",
-    cwd: "/project",
-    created: "2026-10-30T09:00:00Z",
-    finished: AT,
+const finishedOn = (headSha: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-board-branches-" });
+    const run = yield* madeRun(dir, {
+      state: "succeeded",
+      branch: "feature",
+      cwd: "/project",
+      created: "2026-10-30T09:00:00Z",
+      finished: AT,
+    });
+    yield* appendCard(
+      run.dir,
+      buildCard({
+        run: run.id,
+        kind: "final",
+        step: "finish",
+        iteration: 1,
+        at: AT,
+        intentVersion: 1,
+        revision: { branch: "feature", head_sha: headSha, fingerprint: "f1", dirty: false },
+        changes: { files: [], commits: [] },
+        requested: { goal: null, constraints: [] },
+        verifications: [],
+        claims: [],
+        missing: [],
+        inspect: [],
+        links: {},
+        drift: [],
+        deliveries: [],
+        narrative: null,
+        aligned: "unverified",
+        crossRun: "none",
+        significance: {
+          readiness: "claimed",
+          mrTouched: false,
+          pendingChoice: false,
+          driftUnresolved: false,
+          pendingProposal: false,
+          correctionUnacknowledged: false,
+          blockingDrift: false,
+          correctionSent: false,
+          intentChanged: false,
+          ended: null,
+        },
+      }),
+    );
+    return { env: readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: "/project" }), run };
   });
-  yield* appendCard(
-    run.dir,
-    buildCard({
-      run: run.id,
-      kind: "final",
-      step: "finish",
-      iteration: 1,
-      at: AT,
-      intentVersion: 1,
-      revision: { branch: "feature", head_sha: "abc", fingerprint: "f1", dirty: false },
-      changes: { files: [], commits: [] },
-      requested: { goal: null, constraints: [] },
-      verifications: [],
-      claims: [],
-      missing: [],
-      inspect: [],
-      links: {},
-      drift: [],
-      deliveries: [],
-      narrative: null,
-      aligned: "unverified",
-      crossRun: "none",
-      significance: {
-        readiness: "claimed",
-        mrTouched: false,
-        pendingChoice: false,
-        driftUnresolved: false,
-        pendingProposal: false,
-        correctionUnacknowledged: false,
-        blockingDrift: false,
-        correctionSent: false,
-        intentChanged: false,
-        ended: null,
-      },
-    }),
-  );
-  return { env: readEnv({ COLLIE_STATE_DIR: dir, COLLIE_CWD: "/project" }), run };
-});
+
+const finishedOnFeature = finishedOn("abc");
 
 const drawn = (env: ReturnType<typeof readEnv>, run: RunFacts) =>
   Effect.gen(function* () {
@@ -138,13 +141,37 @@ const featureRepo = Effect.gen(function* () {
   return { dir, head: yield* committed(dir, "one") };
 });
 
+test("a push read without a state still records a finished Run's progress past its record", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, head } = yield* featureRepo;
+      const origin = `${dir}/origin.git`;
+      expect((yield* shell("git", ["init", "-q", "--bare", origin], dir)).code).toBe(0);
+      expect((yield* shell("git", ["remote", "add", "origin", origin], dir)).code).toBe(0);
+      expect((yield* shell("git", ["push", "-q", "origin", "feature"], dir)).code).toBe(0);
+      const { run: finished } = yield* finishedOn(head);
+      const run: RunFacts = { ...finished, cwd: dir };
+      yield* Effect.forkScoped(gitSync(Stream.make({ views: [], ...boardLookup([run]) })));
+      const pushed = yield* committed(dir, "two");
+      expect((yield* shell("git", ["push", "-q", "origin", "feature"], dir)).code).toBe(0);
+      const branches = yield* Branches;
+      yield* branches.want({ cwd: dir, dir: run.dir, branch: "feature", state: "" });
+      const row = yield* branches.all.pipe(
+        Effect.map((rows) => rows.get(branchKey(dir, "feature"))),
+        Effect.filterOrFail((found) => found?.head === pushed),
+        Effect.retry({ times: 200, schedule: Schedule.spaced("25 millis") }),
+      );
+      expect(row?.movement?.said).toContain(`1 commit past ${head}`);
+    }),
+  ));
+
 test("Git sync reads a branch a build asked for on its next round", () =>
   runEffect(
     Effect.gen(function* () {
       const { dir, head } = yield* featureRepo;
       const branches = yield* Branches;
       yield* branches.want({ cwd: dir, dir: `${dir}/run`, branch: "feature", state: "running" });
-      yield* Effect.forkScoped(gitSync(Stream.make({ runs: [], views: [] })));
+      yield* Effect.forkScoped(gitSync(Stream.make({ views: [], ...boardLookup([]) })));
       const row = yield* branches.all.pipe(
         Effect.map((rows) => rows.get(branchKey(dir, "feature"))),
         Effect.filterOrFail((found) => found !== undefined),
@@ -177,7 +204,9 @@ test("a push by a Run's agent is read on Git sync's next event, and no timer bef
           Effect.retry({ times: 200, schedule: Schedule.spaced("25 millis") }),
           TestClock.withLive,
         );
-      yield* Effect.forkScoped(gitSync(Stream.fromQueue(boards)));
+      yield* Effect.forkScoped(
+        gitSync(Stream.map(Stream.fromQueue(boards), (at) => ({ ...at, ...boardLookup(at.runs) }))),
+      );
       yield* moved(1);
       yield* readAs(head);
 
@@ -220,7 +249,9 @@ test("Git sync reads an unstamped card's branch again on each event", () =>
           Effect.filterOrFail((read) => read === sha),
           Effect.retry({ times: 200, schedule: Schedule.spaced("25 millis") }),
         );
-      yield* Effect.forkScoped(gitSync(Stream.fromQueue(boards)));
+      yield* Effect.forkScoped(
+        gitSync(Stream.map(Stream.fromQueue(boards), (at) => ({ ...at, ...boardLookup(at.runs) }))),
+      );
       yield* told;
       yield* readAs(head);
       const pushed = yield* committed(dir, "two");

@@ -36,6 +36,7 @@ interface Indexes {
   readonly byParent: Map<string, Set<string>>;
   readonly byRequester: Map<string, Set<string>>;
   readonly byPlan: Map<string, Set<string>>;
+  readonly byBranch: Map<string, Set<string>>;
 }
 
 const keysOf = (run: RunFacts) => {
@@ -45,6 +46,7 @@ const keysOf = (run: RunFacts) => {
     byParent: run.parent,
     byRequester: run.requestedBy?.run ?? null,
     byPlan: work?.kind === "plan-dir" ? work.value : null,
+    byBranch: run.branch,
   };
 };
 
@@ -127,6 +129,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     byParent: new Map(),
     byRequester: new Map(),
     byPlan: new Map(),
+    byBranch: new Map(),
   };
   const keys = new Map<string, ReturnType<typeof keysOf>>();
   const factual = new Map<string, number>();
@@ -396,7 +399,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
 
   const index = (run: string, next: ReturnType<typeof keysOf> | undefined) => {
     const before = keys.get(run);
-    for (const name of ["byTask", "byParent", "byRequester", "byPlan"] as const) {
+    for (const name of ["byTask", "byParent", "byRequester", "byPlan", "byBranch"] as const) {
       const was = before?.[name] ?? null;
       const now = next?.[name] ?? null;
       if (was === now) {

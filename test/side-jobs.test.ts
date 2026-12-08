@@ -13,7 +13,7 @@ import { readEnv } from "../src/env";
 import { Herdr } from "../src/herdr";
 import { connect } from "../src/host";
 import { shareBoard } from "../src/board-stream";
-import { sideJobs } from "../src/side-jobs";
+import { boardLookup, sideJobs } from "../src/side-jobs";
 import type { Requested } from "../src/review-requests";
 import { newsPath, pending, read as readNews } from "../src/news";
 import { herdOf } from "../src/steering";
@@ -244,7 +244,7 @@ test("News and the merge watch read the host's latest board, and list no Runs of
       const { boards } = yield* shareBoard({
         build: Effect.sync(() => {
           listings++;
-          return { runs: [], views: [] };
+          return { runs: [], views: [], ...boardLookup([]) };
         }),
         changed: Stream.never,
       });
@@ -290,7 +290,7 @@ test("a card written while a publish's nudge waits wakes the merge watch, and on
       });
       const written = yield* Queue.unbounded<void>();
       const { boards } = yield* shareBoard({
-        build: Effect.succeed({ runs: [], views: [] }),
+        build: Effect.succeed({ runs: [], views: [], ...boardLookup([]) }),
         changed: Stream.fromQueue(written),
       });
       let rounds = 0;

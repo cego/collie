@@ -4,7 +4,7 @@ import { Deferred, Effect, Fiber, FileSystem, Queue, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Branches, branchKey, gitBranches } from "../src/branches";
 import type { BranchReader, BranchRun } from "../src/branches";
-import { gitSync } from "../src/side-jobs";
+import { boardLookup, gitSync } from "../src/side-jobs";
 import { shell } from "../src/mr";
 import { runEffect } from "./support/effect";
 
@@ -20,7 +20,7 @@ const runsOf = (count: number) =>
 type Run = ReturnType<typeof runsOf>[number];
 
 const boardAt = (runs: ReadonlyArray<Run>, seq: number) => ({
-  runs,
+  ...boardLookup(runs),
   views: Arr.map(runs, (run) => ({
     id: `task-${run.id}`,
     revision: { epoch: "e", seq },
@@ -88,6 +88,30 @@ test("a branch whose head moved outside Collie is read on the next round, and no
       expect(reads.slice(18)).toEqual(["/project-7"]);
       yield* round(3);
       expect(reads.slice(18)).toEqual(["/project-7"]);
+    }),
+  ));
+
+test("a read asked for without a state reads a board Run's branch with that Run's state", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const runs = Arr.map(runsOf(3), (run) => ({ ...run, state: "finished" }));
+      const reads = yield* Queue.unbounded<string>();
+      const reader: BranchReader = {
+        fingerprint: () => Effect.succeed("a"),
+        read: (run) =>
+          Effect.as(Queue.offer(reads, `${run.cwd} ${run.state}`), {
+            head: "a",
+            project: null,
+            movement: null,
+          }),
+      };
+      const { round } = yield* syncing(runs, reader);
+      yield* round(1);
+      yield* Queue.takeBetween(reads, 3, 3);
+      yield* Branches.use((branches) =>
+        branches.want({ cwd: "/project-1", dir: "/runs/run-1", branch: "feature-1", state: "" }),
+      );
+      expect(yield* Queue.take(reads)).toBe("/project-1 finished");
     }),
   ));
 
