@@ -435,7 +435,7 @@ export const loginReadiness: <R>(
 export const request = (
   login: ForgeLogin,
   cwd: string,
-  method: "GET" | "POST" | "PUT",
+  method: "GET" | "POST" | "PUT" | "PATCH",
   path: string,
   body?: Schema.Json,
 ) =>

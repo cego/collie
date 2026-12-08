@@ -3455,7 +3455,7 @@ export const frontDoorHandlers = (
             ),
           ),
         publish: (
-          { runId, title, file, onto, pushOnly, skipCi, head, branch, request },
+          { runId, title, file, onto, pushOnly, skipCi, replaceDescription, head, branch, request },
           { client },
         ) =>
           Effect.gen(function* () {
@@ -3475,21 +3475,22 @@ export const frontDoorHandlers = (
             if (!(yield* isCommitIn(cwd, pin.head))) {
               return yield* new HostRefused({ reason: `${pin.head} is not a full commit id` });
             }
+            const asked = {
+              title,
+              file,
+              onto: onto ?? null,
+              pushOnly: pushOnly ?? false,
+              skipCi: skipCi ?? false,
+              head: pin.head,
+              branch: pin.branch,
+            };
             return yield* once(
               runDir(dir, runId),
               {
                 operation: "publish",
                 request,
                 ...whoOf(client),
-                asked: {
-                  title,
-                  file,
-                  onto: onto ?? null,
-                  pushOnly: pushOnly ?? false,
-                  skipCi: skipCi ?? false,
-                  head: pin.head,
-                  branch: pin.branch,
-                },
+                asked: replaceDescription ? { ...asked, replaceDescription } : asked,
                 result: Schema.Struct({ url: Schema.String }),
               },
               Effect.gen(function* () {
@@ -3501,6 +3502,7 @@ export const frontDoorHandlers = (
                     onto,
                     pushOnly,
                     skipCi,
+                    replaceDescription,
                     head: pin.head,
                     branch: pin.branch,
                   })
@@ -5901,6 +5903,7 @@ export const connect: (
   options?: {
     readonly build?: string;
     readonly hostEnv?: Readonly<Record<string, string>>;
+    readonly pingTimeout?: Duration.Input;
   },
 ) => Effect.Effect<
   HostClient,
@@ -5932,7 +5935,7 @@ export const connect: (
             : `the host for ${dir} serves ${who.root} and this is collie ${build} from ${install}: point COLLIE_STATE_DIR at a directory of its own`,
       });
     }
-    return yield* open(dir);
+    return yield* open(dir, options?.pingTimeout);
   });
 
 export interface HostSeen {
@@ -5940,10 +5943,39 @@ export interface HostSeen {
   readonly build: string | null;
 }
 
+const restartingOf = (dir: string) => `${dir}/host.restarting`;
+const RESTART_TURN = Duration.minutes(2);
+
+type RestartOptions = {
+  readonly build?: string;
+  readonly hostEnv?: Readonly<Record<string, string>>;
+};
+
+// WARNING: Held until the started host answers, so no other client spawns a host in the gap.
 export const restartHost = Effect.fn("Host.restart")(function* (
   dir: string,
-  options?: { readonly build?: string; readonly hostEnv?: Readonly<Record<string, string>> },
+  options?: RestartOptions,
 ) {
+  const marker = restartingOf(dir);
+  const busy = Effect.flatMap(lockHolder(marker), (holder) =>
+    Effect.fail(
+      unavailable(
+        dir,
+        `pid ${holder?.pid ?? "unknown"} is restarting the host and did not finish within ${Duration.format(RESTART_TURN)}`,
+      ),
+    ),
+  );
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.makeDirectory(dir, { recursive: true }).pipe(
+    Effect.andThen(withLock(marker, busy, restarting(dir, options), RESTART_TURN)),
+    Effect.catchTags({
+      PlatformError: (cause) => Effect.fail(unavailable(dir, String(cause))),
+      SchemaError: (cause) => Effect.fail(unavailable(dir, String(cause))),
+    }),
+  );
+});
+
+const restarting = Effect.fn("Host.restarting")(function* (dir: string, options?: RestartOptions) {
   const owner = yield* liveOwner(dir);
   const build = options?.build ?? BUILD;
   let before: HostSeen | null = null;
@@ -5979,8 +6011,49 @@ export const restartHost = Effect.fn("Host.restart")(function* (
       yield* stopOwner(dir, owner.pid);
     }
   }
-  const who = yield* ensureRunning(dir, options?.hostEnv ?? {}, build);
+  const who = yield* startOwn(dir, options?.hostEnv ?? {});
   return { before, after: { pid: who.pid, build: who.build } };
+});
+
+const answeringOwner = Effect.fn("Host.answeringOwner")(function* (dir: string) {
+  const who = yield* ask(dir);
+  const owner = yield* liveOwner(dir);
+  if (owner?.pid !== who.pid) {
+    return yield* unavailable(
+      dir,
+      `pid ${who.pid} answers on ${socketOf(dir)} but does not own the directory`,
+    );
+  }
+  return who;
+});
+
+const startOwn = Effect.fn("Host.startOwn")(function* (
+  dir: string,
+  hostEnv: Readonly<Record<string, string>>,
+) {
+  const { spawned, who } = yield* Effect.scoped(
+    Effect.gen(function* () {
+      const host = yield* spawnHost(dir, hostEnv);
+      const coming = Effect.all([
+        host.isRunning.pipe(Effect.orElseSucceed(() => true)),
+        liveOwner(dir),
+      ]).pipe(Effect.map(([running, owner]) => running || owner !== null));
+      const who = yield* answeringOwner(dir).pipe(
+        retryingOnHost("20 millis", { while: () => coming }),
+      );
+      return { spawned: host.pid, who };
+    }),
+  ).pipe(
+    Effect.timeoutOrElse({ duration: HOST_START_TIMEOUT, orElse: () => diagnose(dir) }),
+    Effect.catch(() => diagnose(dir)),
+  );
+  if (who.pid !== spawned) {
+    return yield* unavailable(
+      dir,
+      `pid ${who.pid} answers for ${dir} but did not start with this restart's environment: this restart started pid ${spawned}`,
+    );
+  }
+  return who;
 });
 
 export const restartSaid = (
@@ -6069,15 +6142,20 @@ const openGroup = <Rpcs extends Rpc.Any>(
   socket: string,
   group: RpcGroup.RpcGroup<Rpcs>,
   through: Layer.Layer<Socket.Socket, Socket.SocketError> = BunSocket.layerNet({ path: socket }),
+  pingTimeout?: Duration.Input,
 ) =>
   Effect.gen(function* () {
     const context = yield* Layer.build(
-      RpcClient.layerProtocolSocket().pipe(Layer.provide(through), Layer.provide(serialization)),
+      RpcClient.layerProtocolSocket({ pingTimeout }).pipe(
+        Layer.provide(through),
+        Layer.provide(serialization),
+      ),
     );
     return yield* RpcClient.make(group).pipe(Effect.provideContext(context));
   }).pipe(Effect.mapError((cause) => unavailable(socket, String(cause))));
 
-const open = (dir: string) => openGroup(socketOf(dir), AllRpcs);
+const open = (dir: string, pingTimeout?: Duration.Input) =>
+  openGroup(socketOf(dir), AllRpcs, undefined, pingTimeout);
 
 // WARNING: Nothing is started or stopped from here, so a remote client cannot reach a process of its own.
 export const frontDoor = (socket: string) => openGroup(socket, FrontDoorRpcs);
@@ -6143,7 +6221,7 @@ export const connectPeer: (
   stateDir: string,
   name: string,
   header: RelayHeader,
-  options?: { readonly build?: string },
+  options?: { readonly build?: string; readonly pingTimeout?: Duration.Input },
 ) => Effect.Effect<
   HostClient,
   HostUnavailable | HostVersionMismatch | MachineUnreachable,
@@ -6159,6 +6237,7 @@ export const connectPeer: (
       relayOf(stateDir, name),
       AllRpcs,
       Layer.succeed(Socket.Socket, socket),
+      options?.pingTimeout,
     );
     const who = yield* client.identity().pipe(
       Effect.timeoutOrElse({
@@ -6293,6 +6372,77 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
   const first = yield* ask(dir).pipe(Effect.result);
   if (first._tag === "Success") {
     return first.success;
+  }
+  const marker = restartingOf(dir);
+  const fs = yield* FileSystem.FileSystem;
+  const deadline = (yield* Clock.currentTimeMillis) + Duration.toMillis(HOST_START_TIMEOUT);
+  // WARNING: The marker is claimed before deciding to spawn, so a restart never races a client's host.
+  for (;;) {
+    const started = yield* fs.makeDirectory(dir, { recursive: true }).pipe(
+      Effect.andThen(
+        withLock(
+          marker,
+          awaitStarter(dir, marker, deadline),
+          startRunning(dir, hostEnv, build).pipe(Effect.asSome),
+          1,
+        ),
+      ),
+      Effect.catchTags({
+        PlatformError: (cause) => Effect.fail(unavailable(dir, String(cause))),
+        SchemaError: (cause) => Effect.fail(unavailable(dir, String(cause))),
+      }),
+    );
+    if (Option.isSome(started)) {
+      return started.value;
+    }
+  }
+});
+
+const awaitStarter = Effect.fn("Host.awaitStarter")(function* (
+  dir: string,
+  marker: string,
+  deadline: number,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  yield* fs.readFileString(marker).pipe(
+    Effect.asVoid,
+    Effect.catchTag("PlatformError", (cause) =>
+      cause.reason._tag === "NotFound"
+        ? Effect.void
+        : Effect.fail(unavailable(dir, `${marker} cannot be read: ${cause.message}`)),
+    ),
+  );
+  const holder = yield* lockHolder(marker);
+  const held = Effect.flatMap(lockHolder(marker), (now) =>
+    now === null ? Effect.succeed(false) : holderLives(now),
+  );
+  const left = deadline - (yield* Clock.currentTimeMillis);
+  // WARNING: A released marker is none, to be claimed again; only the deadline is a timeout.
+  const answered =
+    left > 0
+      ? yield* ask(dir).pipe(
+          retryingOnHost("100 millis", { while: () => held }),
+          Effect.option,
+          Effect.timeoutOption(Duration.millis(left)),
+        )
+      : Option.none();
+  if (Option.isSome(answered)) {
+    return answered.value;
+  }
+  return yield* unavailable(
+    dir,
+    `pid ${holder?.pid ?? "unknown"} is starting the host, and none answered within ${HOST_START_TIMEOUT}`,
+  );
+});
+
+const startRunning = Effect.fn("Host.startRunning")(function* (
+  dir: string,
+  hostEnv: Readonly<Record<string, string>>,
+  build: string,
+) {
+  const answered = yield* ask(dir).pipe(Effect.result);
+  if (answered._tag === "Success") {
+    return answered.success;
   }
   const owner = yield* liveOwner(dir);
   const silent = owner === null ? null : yield* recordedOwnerOf(dir, owner);

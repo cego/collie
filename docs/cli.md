@@ -23,6 +23,11 @@ retry with a new request id. Collie's own repository keeps its internal vocabula
 
 When the branch already has an open merge request, the file becomes a note and `--title`
 is optional. The host adds a hidden marker and records the returned URL on the Run.
+Add `--replace-description` to replace that merge request's whole description with the
+file, marker appended, instead of posting a note. The file is checked as the
+`description`, and a refusal leaves the forge's description as it was. On a branch with no
+open merge request the flag changes nothing: the file opens it as its description.
+`--replace-description` is refused with `--push-only`.
 Repeating a successful request id returns its result without publishing again.
 `--json` returns `mr_url` and `pushed`. Auto-merge must be off before publishing.
 
@@ -3382,8 +3387,19 @@ terminal.
 `host restart` replaces the host that owns the state directory (this installation's by
 default) with this install's: it asks the owner to hand its running checks over and to stop,
 kills it if it is still there five seconds past its stop grace, starts a host, and waits until
-that one answers. It prints the old and new pid and build, `data.before` and `data.after` under
-`--json`; with no host running, `before` is null and it says it started one. A host it
+that one answers. From before it signals the owner until its host answers it holds
+`<state-dir>/host.restarting` (its pid and process start): any other client that finds no
+host answering while a live process holds it starts none and waits up to 30 seconds for one
+to answer, so the host that comes up is the restart's, with the restart's environment. A
+client that finds no host answering claims the same marker before it decides to start one and
+holds it until its host answers, so a restart begun meanwhile waits for that host and then
+replaces it. A second restart waits its turn; a marker whose holder has died is ignored, and one that cannot
+be read makes the client fail naming it. It prints the old
+and new pid and build, `data.before` and `data.after` under `--json`; `after` is the
+process that owns `host.lock` and answers on the socket. If that is not the process the
+restart started, such as a host started by hand or by an older client, the restart fails with
+that pid and says it did not start with this restart's environment. With no host running,
+`before` is null and it says it started one. A host it
 stopped is named with its pid and the build it answered with or recorded. Nothing about a
 Run is touched: the
 new host recovers what the old one was doing, exactly as on any start, so a parked Run is
@@ -3414,7 +3430,9 @@ names the reads the functions above were doing. `data` under `--json` is `{ "pat
 "windowMs", "cpu": { "processMs", "mainThreadMs" }, "functions": [{ "name", "location",
 "selfMs", "share" }], "statements": [{ "sql", "calls", "rows", "ms" }] }`. A window over 10
 minutes, or a `--for` that is not a duration, is `invalid_input`; a second profile asked for while
-one runs is `invalid_state`. Neither refusal stops the profile running. See
+one runs is `invalid_state`. Neither refusal stops the profile running. The client, here or through
+`--machine`, waits for the window and a minute more, since a host ranking a long profile answers
+nothing until it is done, and fails if no profile has come by then. See
 [Tracing the host](internals.md#tracing-the-host) for when to use it.
 
 `host rollback` is for going back to an older build. A Run's own records, such as its

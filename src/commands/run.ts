@@ -1571,9 +1571,10 @@ const runPublish = Command.make(
     onto: Flag.String("onto").pipe(Flag.optional),
     pushOnly: Flag.Boolean("push-only").pipe(Flag.withDefault(false)),
     skipCi: Flag.Boolean("skip-ci").pipe(Flag.withDefault(false)),
+    replaceDescription: Flag.Boolean("replace-description").pipe(Flag.withDefault(false)),
     requestId: requestIdFlag,
   },
-  ({ runId, title, file, onto, pushOnly, skipCi, requestId }) =>
+  ({ runId, title, file, onto, pushOnly, skipCi, replaceDescription, requestId }) =>
     Effect.gen(function* () {
       const global = yield* root;
       yield* attempt(
@@ -1597,21 +1598,22 @@ const runPublish = Command.make(
               id,
             );
           }
+          const asked = {
+            runId,
+            title,
+            file,
+            onto: Option.getOrNull(onto),
+            pushOnly,
+            skipCi,
+            head: pin.head,
+            branch: pin.branch,
+          };
           return yield* mutation(
             env,
             {
               operation: "run-publish",
               run: runId,
-              args: {
-                runId,
-                title,
-                file,
-                onto: Option.getOrNull(onto),
-                pushOnly,
-                skipCi,
-                head: pin.head,
-                branch: pin.branch,
-              },
+              args: replaceDescription ? { ...asked, replaceDescription } : asked,
             },
             Option.some(id),
             (request) =>
@@ -1623,6 +1625,7 @@ const runPublish = Command.make(
                 onto: Option.getOrUndefined(onto),
                 pushOnly,
                 skipCi,
+                replaceDescription,
                 head: pin.head,
                 branch: pin.branch,
                 request,
