@@ -1,9 +1,13 @@
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema, Option, Path, Stream } from "effect";
+import { Clock, Deferred, Effect, FileSystem, Schema, Option, Path, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import * as Arr from "effect/Array";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { stopHost, until } from "./support/host";
-import { hostRecords, registeredAt } from "./support/records";
+import { Artefacts, ProviderReaders } from "../src/artefacts";
+import { runEffect } from "./support/effect";
+import { Rig } from "./support/recorder";
+import { hostRecords, madeRun, registeredAt } from "./support/records";
 import { readAudit } from "../src/audit";
 import { collie, proves } from "./support/world";
 import { artefactsOn } from "../desktop/src/bun/machine";
@@ -279,4 +283,86 @@ test("unchanged reconciliation keeps the record revision and answers Unchanged",
         expect(next).toMatchObject({ _tag: "Unchanged", revision: record.revision });
       }),
     ["plain.workflow.ts"],
+  ));
+
+const agent = { origin: "agent", requestId: "r" } as const;
+const providedRun = (stateDir: string, id: string) =>
+  Effect.gen(function* () {
+    const run = yield* madeRun(stateDir, { id });
+    yield* (yield* Artefacts).register(
+      run,
+      "inst",
+      { provider: { name: "acme", resource: id } },
+      `register-${id}`,
+      agent,
+    );
+    return run;
+  });
+
+test("a Run whose reconcile is held does not hold another Run's", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const fs = yield* FileSystem.FileSystem;
+      const catalogue = yield* Artefacts;
+      const held = yield* providedRun(rig.stateDir, "run-held");
+      const other = yield* madeRun(rig.stateDir, { id: "run-other" });
+      yield* fs.writeFileString(`${other.evidence}/audit.md`, "# Audit\n");
+      const entered = yield* Deferred.make<void>();
+      const readers = new Map([
+        ["acme", () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))],
+      ]);
+      // WARNING: a frozen clock keeps the held read from timing out and freeing its Run.
+      yield* catalogue
+        .reconcile(held)
+        .pipe(
+          Effect.provideService(ProviderReaders, readers),
+          Effect.provideService(Clock.Clock, yield* TestClock.make()),
+          Effect.forkScoped,
+        );
+      yield* Deferred.await(entered);
+      const read = yield* catalogue.reconcile(other);
+      expect(Arr.map(read.items, (one) => one.ref)).toEqual(["evidence:audit.md"]);
+    }),
+  ));
+
+test("six Runs reconcile together, not one after another", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const catalogue = yield* Artefacts;
+      const runs = yield* Effect.forEach(["a", "b", "c", "d", "e", "f"], (id) =>
+        providedRun(rig.stateDir, `run-${id}`),
+      );
+      const all = yield* Deferred.make<void>();
+      let entered = 0;
+      const readers = new Map([
+        [
+          "acme",
+          () =>
+            Effect.sync(() => ++entered).pipe(
+              Effect.tap((count) =>
+                count === runs.length ? Deferred.succeed(all, undefined) : Effect.void,
+              ),
+              Effect.andThen(Deferred.await(all)),
+              Effect.as({ version: "v1", url: null, created: null, updated: null }),
+            ),
+        ],
+      ]);
+      const frozen = yield* TestClock.make();
+      yield* Effect.forEach(runs, (run) =>
+        catalogue
+          .reconcile(run)
+          .pipe(
+            Effect.provideService(ProviderReaders, readers),
+            Effect.provideService(Clock.Clock, frozen),
+            Effect.forkScoped,
+          ),
+      );
+      const together = yield* Deferred.await(all).pipe(Effect.timeoutOption("10 seconds"));
+      expect({ together: Option.isSome(together), entered }).toEqual({
+        together: true,
+        entered: 6,
+      });
+    }),
   ));

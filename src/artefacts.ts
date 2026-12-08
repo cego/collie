@@ -224,7 +224,16 @@ const copied = Effect.fn("Artefacts.copied")(function* (run: RunFacts, source: s
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const reconciling = yield* Semaphore.make(1);
+  const permits = new Map<string, Semaphore.Semaphore>();
+  const reconciling = (run: string) => {
+    const known = permits.get(run);
+    if (known !== undefined) {
+      return known;
+    }
+    const made = Semaphore.makeUnsafe(1);
+    permits.set(run, made);
+    return made;
+  };
   const refreshing = refreshJobs();
   const writes = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
   const list = (run: string) =>
@@ -804,7 +813,7 @@ const make = Effect.gen(function* () {
   const job = (run: RunFacts, item: Artefact) => ({
     key: `${run.id}:${item.id}`,
     observed: epochMs(item.observedAt),
-    check: reconciling.withPermit(
+    check: reconciling(run.id).withPermit(
       Effect.gen(function* () {
         const current = Option.getOrUndefined(
           Arr.findFirst(yield* list(run.id), (one) => one.id === item.id),
@@ -833,7 +842,7 @@ const make = Effect.gen(function* () {
         jobs.push({
           key: `${run.id}:~discovery`,
           observed: 0,
-          check: reconciling.withPermit(reconcile(run, true)).pipe(Effect.as(true)),
+          check: reconciling(run.id).withPermit(reconcile(run, true)).pipe(Effect.as(true)),
         });
         for (const item of yield* list(run.id)) {
           if (item.tracking === "local" || item.provider !== undefined) {
@@ -1019,22 +1028,23 @@ const make = Effect.gen(function* () {
   });
   return {
     reports: narratives.reports,
-    prepareReports: (run: RunFacts) => reconciling.withPermit(narratives.reconcile(run, 8)),
+    prepareReports: (run: RunFacts) => reconciling(run.id).withPermit(narratives.reconcile(run, 8)),
     list,
     cached,
     schedule,
     pass,
     search,
     reconcile: (run: RunFacts) =>
-      reconciling
+      reconciling(run.id)
         .withPermit(reconcile(run))
         .pipe(
           Effect.timeoutOption("5 seconds"),
           Effect.flatMap(Option.match({ onNone: () => cached(run), onSome: Effect.succeed })),
         ),
     read,
-    seen: (...args: Parameters<typeof seen>) => reconciling.withPermit(seen(...args)),
-    register: (...args: Parameters<typeof register>) => reconciling.withPermit(register(...args)),
+    seen: (...args: Parameters<typeof seen>) => reconciling(args[0]).withPermit(seen(...args)),
+    register: (...args: Parameters<typeof register>) =>
+      reconciling(args[0].id).withPermit(register(...args)),
   };
 });
 
