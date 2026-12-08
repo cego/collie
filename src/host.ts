@@ -162,7 +162,7 @@ import { Collecting } from "./collecting";
 import { CurrentCheckSlot } from "./check-slot";
 import type { CheckSlot } from "./check-slot";
 import { memoryWaitOf, waitForMemory, waitLine } from "./memory-wait";
-import { machineShare, threadEnv } from "./cores";
+import { machineShare, threadBudget } from "./cores";
 import { runLog } from "./agent-end";
 import { hostLogger, rotateInPlace } from "./host-log";
 import { handoffsDir, handoffsIn } from "./handoffs";
@@ -5362,12 +5362,13 @@ export const hostFoundation = (
 const checkThreads = Effect.gen(function* () {
   const env = yield* currentEnv.pipe(Effect.option);
   const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
-  const threads: Effect.Effect<Readonly<Record<string, string>>> = Option.isNone(env)
-    ? Effect.succeed({})
-    : machineShare(env.value).pipe(
-        Effect.map((share) => threadEnv(share.budget)),
-        Effect.provideContext(services),
-      );
+  const threads: (held: number | null) => Effect.Effect<number | null> = (held) =>
+    Option.isNone(env)
+      ? Effect.succeed(null)
+      : machineShare(env.value).pipe(
+          Effect.map((share) => (held === null ? share.budget : threadBudget(share.cores, held))),
+          Effect.provideContext(services),
+        );
   return { threads };
 });
 

@@ -2,6 +2,8 @@ import * as Rec from "effect/Record";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem } from "effect";
 import { availableParallelism } from "node:os";
+import { checksHeld } from "../src/check-slot";
+import type { CheckSlot } from "../src/check-slot";
 import { checkCap, effectiveCores, threadBudget } from "../src/cores";
 import { parseSetting } from "../src/settings";
 import { runEffect } from "./support/effect";
@@ -95,6 +97,22 @@ test("auto caps Checks at one per 3 effective cores, rounded up, and each gets a
 
 test("a check_concurrency of the Machine's own is the cap, and the budget follows it", () => {
   expect([checkCap(5, 24), threadBudget(24, checkCap(5, 24))]).toEqual([5, 4]);
+});
+
+test("a Check's budget divides the effective cores among the Checks holding a slot as it starts, and never falls below 2", () => {
+  const slot = (recorded: string | null) => {
+    const made: CheckSlot = { recorded, admit: null };
+    return made;
+  };
+  const mine = slot(null);
+  const rows = new Set(["running-a", "running-b"]);
+  const taken = new Set([slot("running-a"), mine]);
+  expect(checksHeld(new Set(), new Set([mine]), mine)).toBe(1);
+  expect(checksHeld(rows, taken, mine)).toBe(3);
+  expect(checksHeld(rows, taken, null)).toBe(4);
+  expect(threadBudget(24, checksHeld(rows, taken, mine))).toBe(8);
+  expect(threadBudget(1.5, checksHeld(new Set(), new Set([mine]), mine))).toBe(2);
+  expect(threadBudget(4, checksHeld(rows, taken, mine))).toBe(2);
 });
 
 test("check_concurrency takes auto or a whole number of at least 1", () => {

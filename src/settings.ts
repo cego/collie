@@ -284,7 +284,7 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     group: "Runs",
     label: "Checks at once",
     description:
-      "How many Check passes and collie verify commands this Machine runs at once; another waits for a slot. auto is one per 3 of the cores Collie may use, rounded up. Each agent and Check sizes its thread pools to its share. This Machine only.",
+      "How many Check passes and collie verify commands run at once on this Machine. Another waits for a slot. Auto is one per 3 effective cores, rounded up. A Check in the work slice divides the cores by the Checks holding slots when it starts, including itself. Unplaced Checks and Run agents divide by the cap. Budgets round down to a minimum of 2. Agents can outlive the Checks running at launch and have no cap of their own.",
     machine: true,
   }),
   of("recovery.resume", "boolean", "true", {

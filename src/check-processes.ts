@@ -22,7 +22,8 @@ import { systemError } from "effect/PlatformError";
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { Scope } from "effect";
-import { CurrentCheckSlot, slotFreed } from "./check-slot";
+import { CurrentCheckSlot, checksHeld, slotFreed, slotsOf } from "./check-slot";
+import { threadEnv } from "./cores";
 import { WorkSlice } from "./work-slice";
 import { KEPT_BYTES, SUPERVISE, checkFiles } from "./check-supervisor";
 import { boundProcesses, groupMembers, groupOf, startedOf, stillRunning } from "./processes";
@@ -147,7 +148,7 @@ export interface CheckProcessesApi {
   readonly finished: (id: string) => Effect.Effect<FinishedCheck | null, PlatformError>;
   readonly adopt: <H extends { readonly pid: number }>(
     check: CheckOf,
-    spawn: (markers: Readonly<Record<string, string>>) => Effect.Effect<H>,
+    spawn: (env: Readonly<Record<string, string>>) => Effect.Effect<H>,
     say?: (line: string) => Effect.Effect<void>,
   ) => Effect.Effect<AdoptedCheck<H> | null, CheckRefused, Scope.Scope>;
   // WARNING: a handed-over check is neither ended nor collected by this host from now on.
@@ -173,6 +174,7 @@ const RecordSchema = Schema.Struct({
   leader: Schema.Struct({ pid: Schema.Finite, started: Schema.String, group: Schema.Finite }),
   host: Schema.Struct({ pid: Schema.Finite, started: Schema.String }),
   started: Schema.String,
+  threads: Schema.optionalKey(Schema.Finite),
 });
 export type CheckRecord = Schema.Schema.Type<typeof RecordSchema>;
 export const encodeCheckRecord = flow(
@@ -599,10 +601,10 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
   readonly sweep: boolean;
   readonly supervisor?: ReadonlyArray<string>;
   readonly handedOver?: HandedOver;
-  readonly threads?: Effect.Effect<Readonly<Record<string, string>>>;
+  readonly threads?: (held: number | null) => Effect.Effect<number | null>;
 }) {
   const { dir, installation, kill = processKill, supervisor } = options;
-  const threads = options.threads ?? Effect.succeed({});
+  const threads = options.threads ?? (() => Effect.succeed(null));
   const slice = yield* WorkSlice;
   const fs = yield* FileSystem.FileSystem;
   const records = yield* RunRecords;
@@ -839,7 +841,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
     spawn: (
       markers: Readonly<Record<string, string>>,
       id: string,
-    ) => Effect.Effect<H, E, Scope.Scope>,
+    ) => Effect.Effect<{ readonly handle: H; readonly budget: number | null }, E, Scope.Scope>,
     say: (line: string) => Effect.Effect<void>,
     supervised = false,
   ) =>
@@ -861,7 +863,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           }
           spawning.set(id, { check, ended: false, settled: false });
           const { handle, record, entry } = yield* Effect.gen(function* () {
-            const handle = yield* spawn(
+            const { handle, budget } = yield* spawn(
               {
                 [CHECK_INSTALLATION]: installation,
                 [CHECK_ID]: id,
@@ -882,6 +884,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
               },
               host,
               started: began,
+              ...(budget !== null && { threads: budget }),
             };
             const entry: Collecting = {
               check,
@@ -958,18 +961,32 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
                   command: { ...command, argv: [...command.argv], spec: command.spec },
                 }),
           ),
-          Effect.andThen(threads),
-          Effect.flatMap((budget) =>
-            supervisor === undefined
-              ? Effect.flatMap(
-                  slice.work([command.executable, ...command.argv]),
-                  ([executable = command.executable, ...argv]) =>
-                    spawnCheck({ ...command, executable, argv }, { ...budget, ...markers }),
-                )
-              : Effect.flatMap(slice.work(supervisor), (placed) =>
-                  spawnSupervised(placed, dir, id, command, { ...budget, ...markers }),
-                ),
+          Effect.andThen(
+            Effect.gen(function* () {
+              // WARNING: only a placed Check shares CPU by its scope's weight, so an unplaced one keeps the cap share.
+              if (!(yield* slice.placement).placed) {
+                return yield* threads(null);
+              }
+              const rows = new Set(
+                Arr.map(yield* records.everyControl(RUNNING_CHECK), (row) => row.key),
+              );
+              return yield* threads(checksHeld(rows, slotsOf(dir).taken, yield* CurrentCheckSlot));
+            }),
           ),
+          Effect.flatMap((budget) => {
+            const env = budget === null ? markers : { ...threadEnv(budget), ...markers };
+            const spawned =
+              supervisor === undefined
+                ? Effect.flatMap(
+                    slice.work([command.executable, ...command.argv]),
+                    ([executable = command.executable, ...argv]) =>
+                      spawnCheck({ ...command, executable, argv }, env),
+                  )
+                : Effect.flatMap(slice.work(supervisor), (placed) =>
+                    spawnSupervised(placed, dir, id, command, env),
+                  );
+            return Effect.map(spawned, (handle) => ({ handle, budget }));
+          }),
           Effect.provideContext(services),
         ),
       say,
@@ -1051,7 +1068,17 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
     });
 
   const adopt: CheckProcessesApi["adopt"] = (check, spawn, say = () => Effect.void) =>
-    begin(check, spawn, say).pipe(
+    begin(
+      check,
+      (markers) =>
+        Effect.gen(function* () {
+          const budget = yield* threads(null);
+          const env = budget === null ? markers : { ...threadEnv(budget), ...markers };
+          const handle = yield* spawn(env);
+          return { handle, budget };
+        }),
+      say,
+    ).pipe(
       Effect.map((begun) =>
         begun === null ? null : { handle: begun.handle, collected: collectedOf(begun.entry) },
       ),

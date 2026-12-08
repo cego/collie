@@ -1,3 +1,4 @@
+import * as Arr from "effect/Array";
 import { Context, Deferred, Effect, Exit } from "effect";
 
 export interface CheckSlot {
@@ -16,6 +17,17 @@ export const slotsOf = (stateDir: string) => {
   slots.set(stateDir, found);
   return found;
 };
+
+export const slotsHeld = (rows: ReadonlySet<string>, taken: ReadonlySet<CheckSlot>) =>
+  rows.size +
+  Arr.filter([...taken], (one) => one.recorded === null || !rows.has(one.recorded)).length;
+
+// WARNING: a Check with no slot of its own, such as a measurement run, is not yet in rows as it starts.
+export const checksHeld = (
+  rows: ReadonlySet<string>,
+  taken: ReadonlySet<CheckSlot>,
+  mine: CheckSlot | null,
+) => slotsHeld(rows, taken) + (mine !== null && taken.has(mine) ? 0 : 1);
 
 export const slotFreed = (stateDir: string) =>
   Effect.sync(() => {

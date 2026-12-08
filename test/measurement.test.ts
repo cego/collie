@@ -4,6 +4,7 @@ import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
 import { expect, test } from "bun:test";
 import { Effect, Fiber, FileSystem, Schema, flow, Result } from "effect";
+import { runningChecks } from "../src/check-processes";
 import { evidenceDir } from "../src/engine";
 import { readMeasurements } from "../src/measurement";
 import { hostRecords } from "./support/records";
@@ -65,7 +66,7 @@ const project = (world: World) =>
     );
     yield* write(
       "bench/gate.sh",
-      'echo "$PWD" >> "$1"\nwhile [ ! -e "$2" ]; do sleep 0.1; done\necho \'{"counter": 1}\'\n',
+      'echo "$GOMAXPROCS $RAYON_NUM_THREADS $UV_THREADPOOL_SIZE $VITEST_MAX_WORKERS" >> "$1"\nwhile [ ! -e "$2" ]; do sleep 0.1; done\necho \'{"counter": 1}\'\n',
     );
     const harness = yield* commit("harness");
     yield* write("value", "7\n");
@@ -401,6 +402,8 @@ test("one Measurement holds the Machine while the next waits on its card, a Stop
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const proc = `${world.home}/proc`;
+        yield* fs.makeDirectory(`${proc}/self`, { recursive: true });
+        yield* fs.writeFileString(`${proc}/self/status`, "Cpus_allowed_list:\t0-23\n");
         const memory = (availableGiB: number) =>
           Effect.gen(function* () {
             yield* fs.makeDirectory(proc, { recursive: true });
@@ -410,7 +413,7 @@ test("one Measurement holds the Machine while the next waits on its card, a Stop
             );
           }).pipe(Effect.orDie);
         yield* memory(50);
-        const extra = { COLLIE_PROC: proc, COLLIE_MEMORY_EVERY: "100 millis" };
+        const extra = { COLLIE_PROC: proc, COLLIE_MEMORY_EVERY: "100 millis", GOMAXPROCS: "64" };
         const { base, harness } = yield* project(world);
         const ran = `${world.home}/ran`;
         const gate = `${world.home}/gate`;
@@ -428,10 +431,17 @@ test("one Measurement holds the Machine while the next waits on its card, a Stop
           );
 
         const holding = yield* Effect.forkChild(measuring(world, extra, holder, base, gated));
-        yield* until(
-          () => linesOf(world, ran),
-          (lines) => lines.length > 0,
+        expect(
+          yield* until(
+            () => linesOf(world, ran),
+            (lines) => lines.length > 0,
+          ),
+        ).toEqual(["3 3 3 3"]);
+        const [sample] = yield* until(
+          () => hostRecords(world.state, runningChecks),
+          (running) => running.length === 1,
         );
+        expect(sample).toMatchObject({ run: holder, threads: 3 });
         const waiting = yield* Effect.forkChild(measuring(world, extra, waiter, base, gated));
         const ending = yield* Effect.forkChild(measuring(world, extra, stopped, base, gated));
         for (const runId of [waiter, stopped]) {
