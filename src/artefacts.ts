@@ -624,11 +624,22 @@ const make = Effect.gen(function* () {
       }
     }
     let remaining = 8;
-    const cursor =
-      (yield* sql<{
-        cursor: string;
-      }>`SELECT cursor FROM collie_artefact_index WHERE run = ${run.id}`.pipe(Effect.orDie))[0]
-        ?.cursor ?? "";
+    const index = (yield* sql<{
+      cursor: string;
+      done: number;
+    }>`SELECT cursor, done FROM collie_artefact_index WHERE run = ${run.id}`.pipe(Effect.orDie))[0];
+    const cursor = index?.cursor ?? "";
+    let reached = cursor;
+    let saved = cursor;
+    const keep = (ref: string) =>
+      sql`INSERT INTO collie_artefact_index (run, cursor, done) VALUES (${run.id}, ${ref}, 0) ON CONFLICT(run) DO UPDATE SET cursor = excluded.cursor`.pipe(
+        Effect.orDie,
+        Effect.andThen(
+          Effect.sync(() => {
+            saved = ref;
+          }),
+        ),
+      );
     for (const [prefix, root, role] of [
       // WARNING: sorted by prefix, since the cursor compares whole refs.
       ["attachment", `${run.dir}/attachments`, "input"],
@@ -651,12 +662,15 @@ const make = Effect.gen(function* () {
           continue;
         }
         if (remaining <= 0) {
+          if (reached !== saved) {
+            yield* keep(reached);
+          }
           return { items: yield* list(run.id) } satisfies ArtefactCollection;
         }
-        yield* Effect.gen(function* () {
+        const moved = yield* Effect.gen(function* () {
           const prior = origins.get(ref);
           if (prior?.tracking === "snapshot") {
-            return;
+            return false;
           }
           if (
             Arr.some(
@@ -666,13 +680,13 @@ const make = Effect.gen(function* () {
                 /^(?:credentials?|secrets?|settings)(?:\.|$)/i.test(part),
             )
           ) {
-            return;
+            return false;
           }
           if (
             prefix === "evidence" &&
             /(?:^|\/)(?:approved\.json|(?:verifications|metrics|measurements)\.jsonl)$/.test(name)
           ) {
-            return;
+            return false;
           }
           const source = path.join(root, name);
           const observed = yield* Effect.gen(function* () {
@@ -740,7 +754,7 @@ const make = Effect.gen(function* () {
                 yield* notify(run.id);
               }
             }
-            return;
+            return prior !== undefined;
           }
           if (observed.success === null) {
             if (prior !== undefined) {
@@ -754,7 +768,7 @@ const make = Effect.gen(function* () {
                 yield* notify(run.id);
               }
             }
-            return;
+            return prior !== undefined;
           }
           const { digest, size, updated } = observed.success;
           const revision =
@@ -783,6 +797,12 @@ const make = Effect.gen(function* () {
             retainedAvailability: "available",
             reason: null,
           };
+          if (
+            prior !== undefined &&
+            (yield* encode({ ...item, observedAt: prior.observedAt })) === (yield* encode(prior))
+          ) {
+            return false;
+          }
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
@@ -799,15 +819,19 @@ const make = Effect.gen(function* () {
           ) {
             yield* notify(run.id);
           }
+          return true;
         });
-        yield* sql`INSERT INTO collie_artefact_index (run, cursor, done) VALUES (${run.id}, ${ref}, 0) ON CONFLICT(run) DO UPDATE SET cursor = excluded.cursor`.pipe(
-          Effect.orDie,
-        );
+        reached = ref;
+        if (moved) {
+          yield* keep(ref);
+        }
       }
     }
-    yield* sql`INSERT INTO collie_artefact_index (run, cursor, done) VALUES (${run.id}, '', 1) ON CONFLICT(run) DO UPDATE SET cursor = '', done = 1`.pipe(
-      Effect.orDie,
-    );
+    if (saved !== "" || index?.done !== 1) {
+      yield* sql`INSERT INTO collie_artefact_index (run, cursor, done) VALUES (${run.id}, '', 1) ON CONFLICT(run) DO UPDATE SET cursor = '', done = 1`.pipe(
+        Effect.orDie,
+      );
+    }
     return { items: yield* list(run.id) } satisfies ArtefactCollection;
   });
   const job = (run: RunFacts, item: Artefact) => ({
