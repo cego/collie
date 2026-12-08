@@ -8425,6 +8425,7 @@ export interface RegistryApi {
     runId: string,
     recoveryPark?: string,
     healing?: string,
+    shown?: RunView,
   ) => Effect.Effect<typeof Controlled.Type, HostRefused, HostServices>;
   readonly offers: (
     runId: string,
@@ -10026,6 +10027,7 @@ const makeRegistry: (
     },
     recoveryPark?: string,
     since?: number,
+    answerAtEntry = false,
   ) {
     const claim =
       recoveryPark === undefined
@@ -10104,7 +10106,12 @@ const makeRegistry: (
         return yield* new HostRefused({ reason: `${runId} did not take up its suspended work` });
       }
     }
-    yield* settle(found);
+    // WARNING: a settle left to run on still holds this Run's wake permit next, before any later wake.
+    if (answerAtEntry && recoveryPark === undefined) {
+      yield* Effect.forkIn(wakingOf(settle(found), runId), hostScope);
+    } else {
+      yield* settle(found);
+    }
     if (recoveryPark !== undefined) {
       yield* crash("recovery-entered");
     }
@@ -10831,7 +10838,7 @@ const makeRegistry: (
     set: boolean,
     recovered?: ReadonlySet<string>,
     alone = false,
-    healing?: string,
+    healing?: { readonly park: string; readonly shown: RunView | undefined },
   ) {
     const runs =
       control === STOP && !alone ? [runId, ...descendantsOf(yield* store.runs, runId)] : [runId];
@@ -10843,9 +10850,9 @@ const makeRegistry: (
           });
         }
       }
-      if ((yield* view(runId))?.park?.id !== healing) {
+      if ((healing.shown ?? (yield* view(runId)))?.park?.id !== healing.park) {
         return yield* new HostRefused({
-          reason: `${runId} has left park ${healing}, the one its Heal was started for`,
+          reason: `${runId} has left park ${healing.park}, the one its Heal was started for`,
         });
       }
     }
@@ -10859,19 +10866,30 @@ const makeRegistry: (
       yield* setControl(one, control, set);
     }
     yield* store.announce;
-    // WARNING: a hold needs no wake, since a held run reads it at the next boundary; every other control needs one.
+    // WARNING: a held run reads a hold at its next boundary, and no control waits on a release's wake.
+    if (control === HOLD) {
+      if (!set) {
+        yield* Effect.forEach(runs, (one) =>
+          routed(one).pipe(
+            Effect.flatMap((found) => wake(one, found)),
+            Effect.ignore,
+            Effect.provideService(RunRecords, runRecords),
+            Effect.forkIn(hostScope),
+          ),
+        );
+      }
+      return { runs, woken: [] };
+    }
     const woken: Array<string> = [];
-    if (!(control === HOLD && set)) {
-      for (const one of runs) {
-        if (recovered?.has(one) && !stopped.has(one)) {
-          continue;
-        }
-        const found = yield* routed(one).pipe(Effect.option);
-        if (Option.isSome(found) && (yield* wake(one, found.value))) {
-          woken.push(one);
-        } else if (Option.isSome(found) && control === STOP && set) {
-          yield* wakeOnSleep(one, found.value, heard.get(one) ?? 0);
-        }
+    for (const one of runs) {
+      if (recovered?.has(one) && !stopped.has(one)) {
+        continue;
+      }
+      const found = yield* routed(one).pipe(Effect.option);
+      if (Option.isSome(found) && (yield* wake(one, found.value, undefined, undefined, !set))) {
+        woken.push(one);
+      } else if (Option.isSome(found) && control === STOP && set) {
+        yield* wakeOnSleep(one, found.value, heard.get(one) ?? 0);
       }
     }
     return { runs, woken };
@@ -11717,6 +11735,7 @@ const makeRegistry: (
       runId: string,
       recoveryPark?: string,
       healing?: string,
+      shown?: RunView,
     ) {
       yield* store.revive([runId]);
       const recovered = yield* recover(
@@ -11729,7 +11748,14 @@ const makeRegistry: (
       entryCauses.set(runId, "resumed");
       const controlled = yield* (
         recoveryPark === undefined
-          ? applyControl(runId, STOP, false, recovered.takenUp, false, healing)
+          ? applyControl(
+              runId,
+              STOP,
+              false,
+              recovered.takenUp,
+              false,
+              healing === undefined ? undefined : { park: healing, shown },
+            )
           : Effect.gen(function* () {
               const found = yield* routed(runId);
               const woken = yield* wake(runId, found, recoveryPark);

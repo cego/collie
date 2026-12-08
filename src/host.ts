@@ -3029,10 +3029,11 @@ export const frontDoorHandlers = (
           reason?: string,
         ) =>
         (
-          act: Effect.Effect<typeof Controlled.Type, HostRefused | RequestConflict, HostServices>,
+          act: (
+            view: RunView,
+          ) => Effect.Effect<typeof Controlled.Type, HostRefused | RequestConflict, HostServices>,
         ) => {
-          const work = Effect.andThen(
-            known(runId),
+          const work = Effect.flatMap(known(runId), (view) =>
             once(
               trail(runId),
               {
@@ -3043,7 +3044,7 @@ export const frontDoorHandlers = (
                 asked: { reason: reason ?? null },
                 result: Controlled,
               },
-              act,
+              act(view),
             ),
           ).pipe(Effect.provideContext(hosted));
           const key = stringifyJson([runId, request]);
@@ -3168,8 +3169,8 @@ export const frontDoorHandlers = (
           }
           return ref;
         });
-      const takeUpRun = (runId: string, recoveryPark?: string, healing?: string) =>
-        takeUp({ registry, stateDir: env.stateDir }, runId, recoveryPark, healing);
+      const takeUpRun = (view: RunView, recoveryPark?: string, healing?: string) =>
+        takeUp({ registry, stateDir: env.stateDir }, view, recoveryPark, healing);
       const progressFor = (runId: string) =>
         Effect.gen(function* () {
           const view = yield* registry.view(runId);
@@ -3201,7 +3202,7 @@ export const frontDoorHandlers = (
           reconnects,
           panels,
           resume: (view, request, park) =>
-            auditedControl(view.runId, "resume", request, { origin: "host" })(
+            auditedControl(view.runId, "resume", request, { origin: "host" })((known) =>
               Effect.gen(function* () {
                 if (
                   (yield* machineMemory(env)).short ||
@@ -3216,7 +3217,7 @@ export const frontDoorHandlers = (
                     detail: "Recovery waits for memory or its setting",
                   };
                 }
-                return yield* takeUpRun(view.runId, park);
+                return yield* takeUpRun(known, park);
               }).pipe(Effect.mapError((cause) => new HostRefused({ reason: reason(cause) }))),
             ),
         }).pipe(Effect.provideContext(hosted)),
@@ -3443,7 +3444,7 @@ export const frontDoorHandlers = (
                 request,
                 whoOf(client),
                 reason,
-              )(
+              )(() =>
                 registry.control({
                   runId,
                   control,
@@ -3569,8 +3570,8 @@ export const frontDoorHandlers = (
             "resume",
             request,
             whoOf(client),
-          )(
-            Effect.flatMap(parkHealedBy(client), (healing) => takeUpRun(runId, undefined, healing)),
+          )((view) =>
+            Effect.flatMap(parkHealedBy(client), (healing) => takeUpRun(view, undefined, healing)),
           ),
         offers: ({ runId }) => serve(offersOn(runId)),
         workflows: ({ project }) =>

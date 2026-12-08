@@ -427,6 +427,9 @@ test("a stop that lands after a Run asks and before it sleeps still reaches it",
     }).pipe(Effect.scoped),
   ));
 
+const idOf = (trail: string) =>
+  pipe_(trail, Str.slice(Option.getOrElse(pipe_(trail, Str.lastIndexOf("/")), () => -1) + 1));
+
 const heldAtNextEntry = Effect.fn("test.heldAtNextEntry")(function* (prefix: string) {
   const fs = yield* FileSystem.FileSystem;
   const { dir, wf, state } = yield* workspace(prefix);
@@ -441,17 +444,14 @@ const heldAtNextEntry = Effect.fn("test.heldAtNextEntry")(function* (prefix: str
   });
   yield* host.until({ op: "waiting", runId: "r1" }, asking("decision"));
   const trail = yield* runDirOf(state, "r1");
-  const runId = pipe_(
-    trail,
-    Str.slice(Option.getOrElse(pipe_(trail, Str.lastIndexOf("/")), () => -1) + 1),
-  );
+  const runId = idOf(trail);
   const shut = fs.writeFileString(gate, "");
   const open = fs.remove(gate);
   const held = until(
     () => events(state, "r1"),
     (log) => log.at(-1) === "held",
   );
-  return { host, state, trail, runId, shut, open, held };
+  return { host, dir, state, trail, runId, shut, open, held };
 });
 
 const recorded = (state: string, trail: string, request: string) =>
@@ -550,6 +550,71 @@ test("one resume asked twice at once is taken once, and both callers get its res
       expect(first.applied).toBe(true);
       expect(second).toEqual(first);
       expect(yield* recorded(state, trail, "twice")).toHaveLength(1);
+      yield* host.stop;
+    }).pipe(Effect.scoped),
+  ));
+
+test("a release whose Run cannot wake at once answers at once, and a hold on another Run is not held behind it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { host, dir, state, runId, shut, open, held } =
+        yield* heldAtNextEntry("collie-control-release-");
+      yield* host.ask({
+        op: "start",
+        id: "held-wake",
+        runId: "r2",
+        input: { gate: `${dir}/other-gate` },
+      });
+      yield* host.until({ op: "waiting", runId: "r2" }, asking("decision"));
+      const otherId = idOf(yield* runDirOf(state, "r2"));
+      yield* shut;
+      const client = yield* connect(state);
+      // WARNING: a wake that waits for its Run to settle takes 8 × 250 ms on the base.
+      const [released, holding] = yield* Effect.all(
+        [
+          client.control({ runId, control: "hold", set: false, request: "release" }),
+          client.control({ runId: otherId, control: "hold", set: true, request: "hold" }),
+        ],
+        { concurrency: "unbounded" },
+      ).pipe(Effect.timeout("1 second"));
+      expect(released).toMatchObject({ applied: true });
+      expect(holding).toMatchObject({ applied: true });
+      yield* held;
+      yield* open;
+      yield* until(
+        () => events(state, "r1"),
+        (log) => log.at(-1) === "wait",
+      );
+      expect((yield* events(state, "r1")).slice(-2)).toEqual(["held", "wait"]);
+      yield* host.stop;
+    }).pipe(Effect.scoped),
+  ));
+
+test("a resume answers once its Run has taken up its work, not once the Run sleeps again", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { host, state, runId, shut, open, held } = yield* heldAtNextEntry(
+        "collie-control-resume-entered-",
+      );
+      yield* host.ask({ op: "stop", id: "held-wake", runId: "r1" });
+      yield* until(
+        () => events(state, "r1"),
+        (log) => log.at(-1) === "stopped",
+      );
+      yield* shut;
+      const client = yield* connect(state);
+      // WARNING: a wake that waits for its Run to settle takes 8 × 250 ms on the base.
+      const resumed = yield* client
+        .resume({ runId, request: "resume" })
+        .pipe(Effect.timeout("1 second"));
+      expect(resumed).toMatchObject({ applied: true });
+      yield* held;
+      yield* open;
+      yield* until(
+        () => events(state, "r1"),
+        (log) => log.at(-1) === "wait",
+      );
+      expect((yield* events(state, "r1")).slice(-3)).toEqual(["stopped", "held", "wait"]);
       yield* host.stop;
     }).pipe(Effect.scoped),
   ));

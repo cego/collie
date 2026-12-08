@@ -510,7 +510,9 @@ collie --json run steer <run-id> "check the migration too" [--to builder] [--req
   `run resume` clears the stop and picks the Run up again, giving work whose agent has
   gone to a new one — once the agent it replaces is Quiet. A restart beside a Codex turn
   that has not stopped parks instead, with `parked` naming the agent's thread, turn and
-  server, and starts nothing; resume again once that server has stopped. A stop that lands
+  server, and starts nothing; resume again once that server has stopped. A resume answers
+  once the Run has taken up its work, not when it next waits, and a `run release` answers
+  once the release is recorded, while the Run wakes behind it. A stop that lands
   while an agent is being started stops that agent too, so the stop leaves none running.
   It also reaches an agent whose start core never admitted: its App Server is stopped to
   Quiet the same way, though its pane, which Collie never learned, stays open.
