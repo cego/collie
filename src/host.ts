@@ -5416,7 +5416,7 @@ export const serve: (
           );
         }
         const { port, gone } = yield* doorThread;
-        const door = yield* engineEnd(port);
+        const door = yield* engineEnd(port, ServedRpcs);
         const counter = new SharedArrayBuffer(4);
         const epoch = `${installation}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
         const model = modelled

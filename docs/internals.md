@@ -117,12 +117,12 @@ start, since renaming a file the process still writes to would not move its writ
 
 ### Tracing the host
 
-The engine dispatches incoming RPC frames through a microtask queue. This lets a burst reach
-the handlers while background work waits for a turn. The shared RPC handler wrapper serves
-front-door answers before background passes. A stream's lease ends on its first value,
-termination or after 250 ms, whichever comes first. Its producer then loses foreground
-priority and continues with the same values and errors. Idle notifications and ongoing
-Measurements stay background.
+The engine dispatches incoming RPC frames through a microtask queue, so a burst can reach
+the handlers while background work waits for a turn. It starts streams on the host scheduler.
+The shared RPC handler wrapper gives front-door answers priority. A stream's lease ends on
+its first value, termination or after 250 ms, whichever comes first. Its producer then loses
+foreground priority and continues with the same values and errors. Idle notifications and
+ongoing Measurements stay background.
 
 A read awaiting a fresh board temporarily suspends only its own lease, so the build can
 advance. The lease is restored only while live, including after errors or cancellation.
