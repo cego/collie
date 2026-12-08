@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { judged } from "../bench/live-runs/gate";
+import { judged, unobserved } from "../bench/live-runs/gate";
 import type { Sample } from "../bench/live-runs/gate";
 
 interface Counts {
@@ -25,6 +25,17 @@ const at = (live: number, moved_facts: number, counts: Counts, over: Partial<Sam
     faces_first_ms: 30,
     verify_first_ms: 20,
     git_sync_round_ms: 50,
+    task_runs_p50_ms: 30,
+    task_runs_p90_ms: 60,
+    control_p50_ms: 20,
+    control_p90_ms: 40,
+    start_p50_ms: 80,
+    start_p90_ms: 120,
+    resume_p50_ms: 90,
+    resume_p90_ms: 150,
+    cleanup_listing_first_ms: 900,
+    cleanup_listing_second_ms: 800,
+    task_runs_during_cleanup_ms: 70,
     board_mismatches: 0,
     ...over,
   };
@@ -111,3 +122,16 @@ test("a board mismatch fails the gate at either size", () => {
     "1 board mismatches at 20 live",
   ]);
 });
+
+test("a timed series with no timing is named as unobserved, so the sample fails instead of reporting 0", () =>
+  expect(
+    unobserved([
+      ["taskRuns answer", [12, 40]],
+      ["control answer", []],
+      ["cleanup listing", [900]],
+      ["taskRuns answer during a cleanup listing", []],
+    ]),
+  ).toEqual([
+    "no control answer was observed",
+    "no taskRuns answer during a cleanup listing was observed",
+  ]));

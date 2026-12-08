@@ -22,9 +22,23 @@ export const Sample = Schema.Struct({
   faces_first_ms: Schema.Finite,
   verify_first_ms: Schema.Finite,
   git_sync_round_ms: Schema.Finite,
+  task_runs_p50_ms: Schema.Finite,
+  task_runs_p90_ms: Schema.Finite,
+  control_p50_ms: Schema.Finite,
+  control_p90_ms: Schema.Finite,
+  start_p50_ms: Schema.Finite,
+  start_p90_ms: Schema.Finite,
+  resume_p50_ms: Schema.Finite,
+  resume_p90_ms: Schema.Finite,
+  cleanup_listing_first_ms: Schema.Finite,
+  cleanup_listing_second_ms: Schema.Finite,
+  task_runs_during_cleanup_ms: Schema.Finite,
   board_mismatches: Schema.Finite,
 });
 export type Sample = typeof Sample.Type;
+
+export const unobserved = (series: ReadonlyArray<readonly [string, ReadonlyArray<number>]>) =>
+  Arr.flatMap(series, ([name, timed]) => (timed.length === 0 ? [`no ${name} was observed`] : []));
 
 // WARNING: each floor is a fraction [numerator, denominator] so the limit is compared exactly.
 const GATED = [
