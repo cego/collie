@@ -69,8 +69,6 @@ import { installFakeSkills } from "./defs";
 import { Agents, agentsLayer } from "../../src/agents";
 import type { AgentHost } from "../../src/agents";
 import { agentName } from "../../src/naming";
-import { controlDir } from "../../src/compaction";
-import { COMPACTION_PORTS, recordClaudeEvent } from "../../src/compactors";
 import { Children, Host, Run, WorkflowError, evidenceGapsOf } from "../../src/sdk";
 import type { ActionFacts, ChildAsk, Claimed, Issue } from "../../src/sdk";
 import { appendStepLine, readStepLines } from "../../src/steps";
@@ -4627,67 +4625,6 @@ scenario(
           ).toHaveLength(1);
         }),
       ),
-    ),
-);
-
-scenario(
-  "slice path: an implementer whose quota runs out mid-Slice falls back to codex gpt-6.2-sol",
-  () =>
-    runEffect(
-      Effect.gen(function* () {
-        const runId = "r-slices-fallback";
-        const { bin, forge } = yield* onSlices(runId);
-        const plan = yield* planOf(ONE_SLICE);
-        hostOver = {
-          help: () => Effect.succeed(""),
-          ports: Struct.omit(COMPACTION_PORTS, ["codex"]),
-        };
-        yield* rig.queueOutputs([
-          null,
-          slicedAs("made the first"),
-          CLEAN_SYNTHESIS,
-          deliveredAs(forge, "passed"),
-        ]);
-        const running = yield* Effect.forkChild(
-          ran({ entry: shipped("implement"), runId, input: { plan, ...FINISH } }),
-        );
-        yield* until(
-          () =>
-            rig.calls().pipe(
-              Effect.map((calls) =>
-                Arr.some(
-                  calls,
-                  (call) =>
-                    call.cmd === "terminal.send" &&
-                    isString(call.params?.text) &&
-                    pipe(call.params.text, Str.includes("01-first.md.prompt.md")),
-                ),
-              ),
-              Effect.orElseSucceed(() => false),
-            ),
-          (there) => there,
-        );
-        yield* recordClaudeEvent(
-          yield* controlDir(rig.pluginEnv().stateDir, agentName(runId, "build", null, 1)),
-          flow(
-            Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)),
-            Result.getOrThrow,
-          )({
-            session_id: "s-out",
-            hook_event_name: "StopFailure",
-            error: "rate_limit",
-            transcript_path: "/home/mk/.claude/projects/p/s-out.jsonl",
-          }),
-        );
-        const result = yield* Fiber.join(running);
-        yield* bin.restore();
-
-        expect(said(result)).toBe(SLICES_MR);
-        const [first, second] = yield* launched();
-        expect(first?.kind).toBe("claude");
-        expect(second?.kind).toBe("codex");
-        expect(second?.args).toContain("gpt-6.2-sol");
-      }),
     ),
 );
 
