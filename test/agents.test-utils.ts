@@ -2813,11 +2813,15 @@ export const register = (share: number) => {
 
   class Behind extends Herdr {
     caughtUp = false;
+    asked = 0;
     constructor() {
       super(rig.pluginEnv());
     }
     override agentStatus(target: string) {
       return this.caughtUp ? super.agentStatus(target) : Effect.succeed("idle" as const);
+    }
+    override agentTurn(target: string) {
+      return super.agentTurn(target).pipe(Effect.tap(() => Effect.sync(() => this.asked++)));
     }
   }
 
@@ -2830,7 +2834,7 @@ export const register = (share: number) => {
           Effect.gen(function* () {
             const fiber = yield* Effect.forkChild(started("r1"));
             yield* until(Effect.map(rig.calls(), (calls) => prompts(calls).length > 0));
-            yield* spend(3000);
+            yield* until(Effect.map(reminders, (sent) => sent.length > 0 || view.asked >= 3));
             expect(yield* reminders).toEqual([]);
             view.caughtUp = true;
             const fs = yield* FileSystem.FileSystem;
