@@ -3232,11 +3232,13 @@ and a bare id held on two Machines is refused as ambiguous, whether or not both 
 which asks each Machine whether it holds that Run: the CLI asks its host for the Run's view,
 and Desktop for the Run's progress.
 Discovery fills the catalogue in the side jobs' pass over Live Runs and on a catalogue read
-or refresh. Discovery processes at most eight source entries per Run per attempt. Its SQLite cursor
-advances after processing a source, so interruption retries that source after restart.
+or refresh. Discovery processes at most eight source entries per Run per attempt. It saves
+its SQLite cursor after a catalogue change or when it reaches the discovery budget.
+An interrupted attempt can safely revisit entries since the last saved cursor.
 Receipts, ids, and provenance remain in the existing catalogue.
 Cold catalogue reads return cached metadata immediately and schedule discovery through the existing bounded refresh jobs.
-Explicit refresh has a five-second deadline, including the catalogue permit wait, and returns retained metadata if it expires.
+Explicit refresh has a five-second deadline, including the wait for that Run's permit, and returns retained metadata if it expires.
+The Task Runs read uses the host's own registry and reconciles each page's Runs under their own permits.
 Each attempt prepares at most eight narratives, checks eight registered sources, and discovers eight collection entries.
 Registered-source checks rotate between attempts; discovery keeps its durable cursor for both explicit and background work.
 

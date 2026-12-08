@@ -5,8 +5,13 @@ import { evidenceDir } from "../src/engine";
 import { frontDoor, socketOf } from "../src/host";
 import { hostInstallation } from "../src/project";
 import { stringifyJson } from "../src/json";
+import { Store } from "../src/store";
+import { newTask, writeTask } from "../src/task";
 import { Database } from "bun:sqlite";
+import { runEffect } from "./support/effect";
 import { stopHost } from "./support/host";
+import { Rig } from "./support/recorder";
+import { watching } from "./support/watching";
 import { collie, proves } from "./support/world";
 
 const plant = (dir: string, name: string, text: string) =>
@@ -15,6 +20,52 @@ const plant = (dir: string, name: string, text: string) =>
     yield* fs.makeDirectory(dir, { recursive: true });
     yield* fs.writeFileString(`${dir}/${name}`, text);
   });
+
+test("the Task Runs front door reads its own registry without a socket", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const host = watching(rig);
+      yield* rig.startCore();
+      const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const task = yield* newTask({
+            cwd: rig.projectDir,
+            label: "Read a Run on its host",
+            workspace: null,
+            herd: null,
+          });
+          yield* writeTask(task);
+          const store = yield* Store;
+          yield* store.admit({
+            request: "task-runs-1",
+            run: "run-local",
+            workflow: "plain",
+            project: rig.projectDir,
+            input: {},
+            provenance: {},
+            options: {},
+            generation: "plain-1",
+            execution: "run-local",
+            task: task.id,
+            parent: null,
+          });
+          yield* plant(evidenceDir(host.dir(), "run-local"), "audit.md", "# Local audit\n");
+
+          const door = yield* host.door;
+          const read = yield* door.taskRuns({ task: task.id });
+          expect(
+            Arr.map(read?.runs ?? [], ({ run, evidence }) => [
+              run,
+              Arr.map(evidence, ({ ref }) => ref),
+            ]),
+          ).toEqual([["run-local", ["evidence:audit.md"]]]);
+        }),
+      );
+    }),
+  ));
 
 test("a Task's Runs come newest first, paged, each on its installation with its own evidence, same names kept apart", () =>
   proves(
