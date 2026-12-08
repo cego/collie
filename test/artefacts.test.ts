@@ -1,9 +1,14 @@
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema, Option, Path, Stream } from "effect";
+import { Clock, Context, Effect, FileSystem, Layer, Schema, Option, Path, Stream } from "effect";
+import { TestClock } from "effect/testing";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Arr from "effect/Array";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { stopHost, until } from "./support/host";
-import { hostRecords, registeredAt } from "./support/records";
+import { Artefacts } from "../src/artefacts";
+import { runEffect } from "./support/effect";
+import { Rig } from "./support/recorder";
+import { hostRecords, madeRun, recordsAt, registeredAt } from "./support/records";
 import { readAudit } from "../src/audit";
 import { collie, proves } from "./support/world";
 import { artefactsOn } from "../desktop/src/bun/machine";
@@ -279,4 +284,34 @@ test("unchanged reconciliation keeps the record revision and answers Unchanged",
         expect(next).toMatchObject({ _tag: "Unchanged", revision: record.revision });
       }),
     ["plain.workflow.ts"],
+  ));
+
+test("an unchanged Run writes only each file's newer observation", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const fs = yield* FileSystem.FileSystem;
+      const built = yield* Layer.build(recordsAt(rig.stateDir));
+      const sql = Context.get(built, SqlClient.SqlClient);
+      const catalogue = Context.get(built, Artefacts);
+      const run = yield* madeRun(rig.stateDir, { id: "run-still" });
+      for (const name of ["a.md", "b.md", "c.md"]) {
+        yield* fs.writeFileString(`${run.evidence}/${name}`, `# ${name}\n`);
+      }
+      const clock = yield* TestClock.make();
+      const refresh = catalogue.reconcile(run).pipe(Effect.provideService(Clock.Clock, clock));
+      const first = yield* refresh;
+      const changes = sql<{ changes: number }>`SELECT total_changes() AS changes`.pipe(
+        Effect.map((rows) => rows[0]?.changes ?? 0),
+      );
+      const before = yield* changes;
+      const again = yield* refresh;
+      expect({ written: (yield* changes) - before, items: again.items }).toEqual({
+        written: 0,
+        items: first.items,
+      });
+      yield* clock.adjust("1 minute");
+      yield* refresh;
+      expect((yield* changes) - before).toBe(3);
+    }),
   ));

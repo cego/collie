@@ -5261,6 +5261,58 @@ export const hostLayer: (options: {
             landings,
           });
         });
+      const mergeRequestHere = (asked: Parameters<Sdk.HostApi["mr"]>[0], describing: boolean) =>
+        Effect.gen(function* () {
+          const { env } = yield* placing;
+          const gitlabHost = (yield* loadDefaults(options.userDir ?? dir)).gitlabHost;
+          const ref = asked.target === undefined ? null : parseMrTarget(asked.target);
+          const here = yield* forgeHere(asked.cwd, runShell, gitlabHost);
+          const provider =
+            ref?.project != null ? forgeOfRef(ref) : here.ok ? here.forge.name : null;
+          if (provider !== null) {
+            const reading = yield* connectionOnMachine({ ...env, cwd: asked.cwd }, provider);
+            if (reading.state !== "ok") {
+              const refused: Sdk.MrReady = {
+                ok: false,
+                provider,
+                cause:
+                  reading.state === "absent"
+                    ? ("login-missing" as const)
+                    : ("forge-unavailable" as const),
+                reason: `${reading.detail}. Fix: ${reading.fix}`,
+                assignee: "",
+                template: "",
+                issues: [],
+              };
+              return { here, ready: refused };
+            }
+          }
+          const ready = yield* prepareMergeRequest(
+            {
+              ...asked,
+              here,
+              describing,
+              assignees: {
+                gitlab: configValue(yield* readConfig(options.userDir ?? dir), "gitlab.assignee"),
+                github: configValue(yield* readConfig(options.userDir ?? dir), "github.assignee"),
+              },
+              gitlabHost,
+            },
+            runShell,
+          );
+          return { here, ready };
+        }).pipe(
+          Effect.orElseSucceed(() => ({
+            here: null,
+            ready: {
+              ok: false,
+              reason: "this checkout could not be read",
+              assignee: "",
+              template: "",
+              issues: [],
+            } satisfies Sdk.MrReady,
+          })),
+        );
       const host = Host.of({
         reviewFix: (runId, target) =>
           under(
@@ -5845,59 +5897,7 @@ export const hostLayer: (options: {
               })),
             ),
           ),
-        mr: (asked) =>
-          under(
-            Effect.gen(function* () {
-              const { env } = yield* placing;
-              const gitlabHost = (yield* loadDefaults(options.userDir ?? dir)).gitlabHost;
-              const ref = asked.target === undefined ? null : parseMrTarget(asked.target);
-              const here = yield* forgeHere(asked.cwd, runShell, gitlabHost);
-              const provider =
-                ref?.project != null ? forgeOfRef(ref) : here.ok ? here.forge.name : null;
-              if (provider !== null) {
-                const reading = yield* connectionOnMachine({ ...env, cwd: asked.cwd }, provider);
-                if (reading.state !== "ok") {
-                  return {
-                    ok: false,
-                    provider,
-                    cause:
-                      reading.state === "absent"
-                        ? ("login-missing" as const)
-                        : ("forge-unavailable" as const),
-                    reason: `${reading.detail}. Fix: ${reading.fix}`,
-                    assignee: "",
-                    template: "",
-                    issues: [],
-                  };
-                }
-              }
-              return yield* prepareMergeRequest(
-                {
-                  ...asked,
-                  assignees: {
-                    gitlab: configValue(
-                      yield* readConfig(options.userDir ?? dir),
-                      "gitlab.assignee",
-                    ),
-                    github: configValue(
-                      yield* readConfig(options.userDir ?? dir),
-                      "github.assignee",
-                    ),
-                  },
-                  gitlabHost,
-                },
-                runShell,
-              );
-            }).pipe(
-              Effect.orElseSucceed(() => ({
-                ok: false,
-                reason: "this checkout could not be read",
-                assignee: "",
-                template: "",
-                issues: [],
-              })),
-            ),
-          ),
+        mr: (asked) => under(Effect.map(mergeRequestHere(asked, true), (found) => found.ready)),
         autoMerging: (cwd) =>
           under(
             Effect.gen(function* () {
@@ -6001,7 +6001,10 @@ export const hostLayer: (options: {
             Effect.gen(function* () {
               const place = yield* host.place(asked.runId);
               const cwd = place.cwd;
-              const ready = yield* host.mr({ cwd, onto: asked.onto, branch: asked.branch });
+              const { ready, here } = yield* mergeRequestHere(
+                { cwd, onto: asked.onto, branch: asked.branch },
+                false,
+              );
               const fail = (reason: string) => new WorkflowError({ reason });
               if (asked.skipCi && !asked.pushOnly) {
                 return yield* fail("--skip-ci requires --push-only");
@@ -6030,13 +6033,8 @@ export const hostLayer: (options: {
                   "this branch's merge request merges automatically; turn off auto-merge before publishing",
                 );
               }
-              const here = yield* forgeHere(
-                cwd,
-                runShell,
-                (yield* loadDefaults(options.userDir ?? dir)).gitlabHost,
-              );
-              if (!here.ok) {
-                return yield* fail(here.reason);
+              if (here === null || !here.ok) {
+                return yield* fail(here?.reason ?? ready.reason);
               }
               const path = yield* Path.Path;
               const file = asked.pushOnly
@@ -6055,23 +6053,32 @@ export const hostLayer: (options: {
               ) {
                 return yield* fail("the existing merge request's target branch could not be read");
               }
+              const named = panel?._tag === "Details" ? panel.targetBranch : asked.onto;
               const target =
-                (panel?._tag === "Details" ? panel.targetBranch : asked.onto) ??
+                named ??
                 Str.trim(
                   (yield* runShell(
                     "git",
-                    ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+                    ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
                     cwd,
                   )).stdout,
                 );
               if (!target) {
                 return yield* fail("origin's default branch could not be read; name --onto");
               }
-              const remote = `refs/remotes/origin/${target}`;
-              const tracked = yield* runShell("git", ["rev-parse", "--verify", remote], cwd);
+              const remote = named == null ? target : `refs/remotes/origin/${target}`;
+              const tracked =
+                named == null
+                  ? null
+                  : yield* runShell("git", ["rev-parse", "--verify", remote], cwd);
               const base = yield* runShell(
                 "git",
-                ["merge-base", "--", tracked.code === 0 ? remote : target, asked.head ?? "HEAD"],
+                [
+                  "merge-base",
+                  "--",
+                  tracked === null || tracked.code === 0 ? remote : target,
+                  asked.head ?? "HEAD",
+                ],
                 cwd,
               );
               if (base.code !== 0 || !Str.trim(base.stdout)) {
@@ -8505,6 +8512,7 @@ export interface RegistryOptions {
   readonly placing?: { readonly herdr: Herdr; readonly env: PluginEnv };
   readonly namesTasks?: boolean;
   readonly supersedeGraceMs?: number | undefined;
+  readonly settleTries?: number | undefined;
   readonly keep?:
     | { readonly revision: (run: string) => number; readonly reading: FileSystem.FileSystem }
     | undefined;
@@ -10017,6 +10025,32 @@ const makeRegistry: (
     return set;
   });
 
+  const parkNow = Effect.fn("Engine.parkNow")(function* (row: RunRow) {
+    const parked = (yield* runRecords.control(PARKED, row.run)) !== null;
+    const saved = yield* parkInfoOf(yield* runRecords.control(PARK_INFO, row.run));
+    if (saved !== null || !parked) {
+      return { parked, id: saved?.id };
+    }
+    const halt = Arr.findLast(
+      yield* readMetrics(evidenceDir(dir, row.run)),
+      (line) => line.kind === "halt",
+    );
+    return {
+      parked,
+      id: Option.getOrUndefined(halt)?.park ?? Option.getOrUndefined(halt)?.at ?? row.admitted,
+    };
+  });
+
+  const stillAtPark = Effect.fn("Engine.stillAtPark")(function* (runId: string, healing: string) {
+    const row = yield* store.run(runId);
+    const park = row === null ? undefined : yield* parkNow(row);
+    if (!park?.parked || park.id !== healing) {
+      return yield* new HostRefused({
+        reason: `${runId} has left park ${healing}, the one its Heal was started for`,
+      });
+    }
+  });
+
   // WARNING: return only once the run has settled, or a completion landing mid-wake is lost.
   const wake = Effect.fn("Engine.wake")(function* (
     runId: string,
@@ -10026,7 +10060,12 @@ const makeRegistry: (
     },
     recoveryPark?: string,
     since?: number,
+    answerAtEntry = false,
+    healing?: string,
   ) {
+    if (healing !== undefined) {
+      yield* stillAtPark(runId, healing);
+    }
     const claim =
       recoveryPark === undefined
         ? undefined
@@ -10057,18 +10096,17 @@ const makeRegistry: (
         return true;
       }
       const row = yield* store.run(runId);
-      const view = row === null ? null : yield* viewOf(row);
-      const savedPark = yield* parkInfoOf(yield* runRecords.control(PARK_INFO, runId));
+      const waiting = row === null ? [] : yield* steered(runId);
       if (
         claim === undefined ||
-        view === null ||
-        (view.park === null ? savedPark?.id !== recoveryPark : view.park?.id !== recoveryPark) ||
-        view.controls.length > 0 ||
+        row === null ||
+        (yield* parkNow(row)).id !== recoveryPark ||
+        (yield* controlsOf(runId)).length > 0 ||
         Arr.some(
-          view.waiting,
+          waiting,
           (one) =>
             isUnanswered(one) ||
-            isSetAside(view.waiting, one) ||
+            isSetAside(waiting, one) ||
             (one.asker != null && one.answer === null),
         )
       ) {
@@ -10104,7 +10142,12 @@ const makeRegistry: (
         return yield* new HostRefused({ reason: `${runId} did not take up its suspended work` });
       }
     }
-    yield* settle(found);
+    // WARNING: a settle left to run on still holds this Run's wake permit next, before any later wake.
+    if (answerAtEntry && recoveryPark === undefined) {
+      yield* Effect.forkIn(wakingOf(settle(found), runId), hostScope);
+    } else {
+      yield* settle(found);
+    }
     if (recoveryPark !== undefined) {
       yield* crash("recovery-entered");
     }
@@ -10216,7 +10259,7 @@ const makeRegistry: (
       (status) => status !== "pending",
       WAKE_INTERVAL,
       undefined,
-      WAKE_TRIES,
+      options?.settleTries ?? WAKE_TRIES,
     ).pipe(Effect.ignore);
 
   const asked = Effect.fn("Engine.asked")(function* (runId: string) {
@@ -10843,11 +10886,7 @@ const makeRegistry: (
           });
         }
       }
-      if ((yield* view(runId))?.park?.id !== healing) {
-        return yield* new HostRefused({
-          reason: `${runId} has left park ${healing}, the one its Heal was started for`,
-        });
-      }
+      yield* stillAtPark(runId, healing);
     }
     // WARNING: the stop is written before anything wakes, so a woken run never finds the request that stopped it.
     const stopped = new Set<string>();
@@ -10859,19 +10898,40 @@ const makeRegistry: (
       yield* setControl(one, control, set);
     }
     yield* store.announce;
-    // WARNING: a hold needs no wake, since a held run reads it at the next boundary; every other control needs one.
+    // WARNING: a held run reads a hold at its next boundary, and no control waits on a release's wake.
+    if (control === HOLD) {
+      if (!set) {
+        yield* Effect.forEach(runs, (one) =>
+          routed(one).pipe(
+            Effect.flatMap((found) => wake(one, found)),
+            Effect.ignore,
+            Effect.provideService(RunRecords, runRecords),
+            Effect.forkIn(hostScope),
+          ),
+        );
+      }
+      return { runs, woken: [] };
+    }
     const woken: Array<string> = [];
-    if (!(control === HOLD && set)) {
-      for (const one of runs) {
-        if (recovered?.has(one) && !stopped.has(one)) {
-          continue;
-        }
-        const found = yield* routed(one).pipe(Effect.option);
-        if (Option.isSome(found) && (yield* wake(one, found.value))) {
-          woken.push(one);
-        } else if (Option.isSome(found) && control === STOP && set) {
-          yield* wakeOnSleep(one, found.value, heard.get(one) ?? 0);
-        }
+    for (const one of runs) {
+      if (recovered?.has(one) && !stopped.has(one)) {
+        continue;
+      }
+      const found = yield* routed(one).pipe(Effect.option);
+      if (
+        Option.isSome(found) &&
+        (yield* wake(
+          one,
+          found.value,
+          undefined,
+          undefined,
+          !set,
+          one === runId ? healing : undefined,
+        ))
+      ) {
+        woken.push(one);
+      } else if (Option.isSome(found) && control === STOP && set) {
+        yield* wakeOnSleep(one, found.value, heard.get(one) ?? 0);
       }
     }
     return { runs, woken };

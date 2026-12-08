@@ -21,6 +21,26 @@ afterEach(() => runEffect(rig.close()));
 
 const actor = { origin: "agent", requestId: "r" } as const;
 
+test("refresh observes an unchanged discovered file without moving its content revision", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const catalogue = yield* Artefacts;
+      const run = yield* madeRun(rig.stateDir, { id: "run-freshness" });
+      yield* fs.writeFileString(`${run.evidence}/proof.md`, "# Proof\n");
+      const clock = yield* TestClock.make();
+      const refresh = catalogue.reconcile(run).pipe(Effect.provideService(Clock.Clock, clock));
+      yield* clock.setTime(60_000);
+      const first = (yield* refresh).items[0]!;
+      expect(first.observedAt).toBe("1970-01-01T00:01:00.000Z");
+
+      yield* clock.adjust("1 minute");
+      const again = (yield* refresh).items[0];
+      expect(again).toEqual({ ...first, observedAt: "1970-01-01T00:02:00.000Z" });
+      expect((yield* catalogue.cached(run)).items[0]).toEqual(again);
+    }),
+  ));
+
 test("scheduling one Run preserves another Run's provider retry backoff", () =>
   runEffect(
     Effect.gen(function* () {

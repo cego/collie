@@ -5,9 +5,7 @@ import * as Str from "effect/String";
 import { Cause, Effect, Exit } from "effect";
 import type { Schema } from "effect";
 import type { Artefact } from "./artefact-model";
-import type { PluginEnv } from "./env";
-import { runViews } from "./lifecycle";
-import { factsOfView, newestFirst } from "./runs";
+import { newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { compareSpecs, doneIn, objectiveIn } from "./task-spec";
 import type { SpecTicket } from "./task-spec";
@@ -160,8 +158,8 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
 const NOT_EVIDENCE = new Set(["input", "handoff"]);
 
 export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
-  readonly env: PluginEnv;
   readonly installation: string;
+  readonly runs: Effect.Effect<ReadonlyArray<RunFacts>>;
   readonly evidence: (run: RunFacts) => Effect.Effect<ReadonlyArray<Artefact>, E, R>;
   readonly task: string;
   readonly before?: string | undefined;
@@ -171,8 +169,7 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
   if (task === null) {
     return null;
   }
-  const listing = yield* runViews(input.env, { _tag: "task", task: input.task });
-  const runs = newestFirst(Arr.map(listing.runs, (view) => factsOfView(input.env.stateDir, view)));
+  const runs = newestFirst(yield* input.runs);
   const from =
     input.before === undefined
       ? 0
@@ -207,7 +204,7 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
     task: task.id,
     runs: read,
     older: runs.length - from - page.length,
-    unreadable: listing.unreadable,
+    unreadable: null,
   } satisfies TaskRunsRead;
 });
 

@@ -117,10 +117,12 @@ start, since renaming a file the process still writes to would not move its writ
 
 ### Tracing the host
 
-Every front-door answer is served before background passes, through the shared RPC handler
-wrapper. A stream's lease ends on its first value, termination or after 250 ms, whichever
-comes first. Its producer then loses foreground priority and continues with the same values
-and errors. Idle notifications and ongoing Measurements stay background.
+The engine dispatches incoming RPC frames through a microtask queue, so a burst can reach
+the handlers while background work waits for a turn. It starts streams on the host scheduler.
+The shared RPC handler wrapper gives front-door answers priority. A stream's lease ends on
+its first value, termination or after 250 ms, whichever comes first. Its producer then loses
+foreground priority and continues with the same values and errors. Idle notifications and
+ongoing Measurements stay background.
 
 A read awaiting a fresh board temporarily suspends only its own lease, so the build can
 advance. The lease is restored only while live, including after errors or cancellation.
@@ -2510,9 +2512,34 @@ JSON object:
   workload's own subscriber holds is as seeded: the agent events an answer causes land after
   the bench's own step has ended. The wait opens no subscriber of its own, so it adds no board
   request to the counts.
+- In the workload it also times the RPCs a person waits on, each as the client sees it:
+  `task_runs_p50_ms` and `task_runs_p90_ms` over six `taskRuns` asked together for six
+  distinct Tasks (a finished Task seeded beside the live ones, then live ones) at 14, 26 and 44 s, where a Task not found
+  fails the sample; `control_p50_ms` and `control_p90_ms` over a hold and a release of the
+  first live Run at 20 s; `cleanup_listing_first_ms` and `cleanup_listing_second_ms`, a
+  `cleanup` listing taken twice in a row at 33 s, and a `taskRuns` sent once the first listing
+  is dispatched: `task_runs_during_cleanup_sent_ms` and `task_runs_during_cleanup_answered_ms`
+  say when it was sent and answered after that dispatch, `task_runs_overlapped_cleanup` whether
+  it answered before the listing did, and `task_runs_during_cleanup_ms` is its wait when it
+  did. Three pairs are always taken, so every sample sends the host the same listings and
+  reads whatever their answers' order; the first pair that overlapped is kept, `cleanup_tries`
+  is its place among the three, and a sample with no overlapping pair fails as incomplete. No
+  listing has to be slow, `cleanup_listing_first_ms` is the kept pair's listing and
+  `cleanup_listing_second_ms` one more listing after the three pairs;
+  and at 52 s `start_p50_ms` and `start_p90_ms` over one start of a further `bench-pair` Task,
+  and `resume_p50_ms` and `resume_p90_ms` over that Run stopped and resumed, after which it is
+  stopped again so the profiles see only the live Tasks. That Task is left out of the final board
+  check. With one start and one resume a sample, their percentiles come from several samples.
+  A hold, release, stop or resume the host did not apply, or that left an agent running, fails
+  the sample.
+
+`--profile <dir>` then, after the workload and only while exactly `--live` Tasks are working, profiles the host while each of those waits repeats for 20 s (a repeat that fails, or a control not applied, fails the sample), and
+writes each `collie host profile` answer, statements included, to
+`<dir>/live<N>-<wait>.json`. Those repeats are not timed.
 
 A workload step that failed or took more than 90 s is printed and exits 1, as is a sample that
-did not settle within those 30 s or counted no Moved fact or timed no board build, Git sync round, fresh board or `verify` value:
+did not settle within those 30 s or counted no Moved fact or timed no board build, Git sync round,
+fresh board, `verify` value or one of the RPC waits above:
 missing evidence is never a cost of zero.
 
 `gate.ts` takes one sample at 5 and one at 20 and fails when a per-fact count at 20 is above
@@ -3243,11 +3270,14 @@ and a bare id held on two Machines is refused as ambiguous, whether or not both 
 which asks each Machine whether it holds that Run: the CLI asks its host for the Run's view,
 and Desktop for the Run's progress.
 Discovery fills the catalogue in the side jobs' pass over Live Runs and on a catalogue read
-or refresh. Discovery processes at most eight source entries per Run per attempt. Its SQLite cursor
-advances after processing a source, so interruption retries that source after restart.
+or refresh. Discovery processes at most eight source entries per Run per attempt. It saves
+its SQLite cursor after a catalogue change or when it reaches the discovery budget.
+An interrupted attempt can safely revisit entries since the last saved cursor.
+An unchanged file advances its last observation without writing a content revision or rebuilding its search entry.
 Receipts, ids, and provenance remain in the existing catalogue.
 Cold catalogue reads return cached metadata immediately and schedule discovery through the existing bounded refresh jobs.
-Explicit refresh has a five-second deadline, including the catalogue permit wait, and returns retained metadata if it expires.
+Explicit refresh has a five-second deadline, including the wait for that Run's permit, and returns retained metadata if it expires.
+The Task Runs read uses the host's own registry and reconciles each page's Runs under their own permits.
 Each attempt prepares at most eight narratives, checks eight registered sources, and discovers eight collection entries.
 Registered-source checks rotate between attempts; discovery keeps its durable cursor for both explicit and background work.
 

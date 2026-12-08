@@ -11,11 +11,14 @@ import {
   Layer,
   PubSub,
   Queue,
+  Scheduler,
   Scope,
   Stream,
 } from "effect";
+import type * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import type * as RpcMessage from "effect/rpc/RpcMessage";
+import * as RpcSchema from "effect/rpc/RpcSchema";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import * as SocketServer from "effect/socket/SocketServer";
@@ -278,12 +281,17 @@ export interface EngineModel {
   readonly unfinished: (run: string, step: string) => void;
 }
 
-export const engineEnd = (port: Port<ToDoor, FromDoor>) =>
+export const engineEnd = <R extends Rpc.AnyWithProps>(
+  port: Port<ToDoor, FromDoor>,
+  rpcs: RpcGroup.RpcGroup<R>,
+) =>
   Effect.gen(function* () {
+    const hostScheduler = yield* Scheduler.Scheduler;
+    const intake = new Scheduler.MixedScheduler("sync");
     const requests = yield* Queue.unbounded<{
       readonly conn: number;
       readonly frame: RpcMessage.FromClientEncoded;
-    }>();
+    }>().pipe(Effect.provideService(Scheduler.Scheduler, intake));
     const disconnects = yield* Queue.unbounded<number>();
     const asks = yield* Queue.unbounded<{ readonly ask: number; readonly asked: Asked }>();
     const wants = yield* Queue.unbounded<BranchRun>();
@@ -320,7 +328,13 @@ export const engineEnd = (port: Port<ToDoor, FromDoor>) =>
     });
     const protocol = RpcServer.Protocol.make((writeRequest) =>
       Effect.gen(function* () {
-        yield* passFrames(requests, writeRequest).pipe(Effect.forkScoped);
+        yield* passFrames(requests, (conn, frame) => {
+          const write = writeRequest(conn, frame);
+          const rpc = frame._tag === "Request" ? rpcs.requests.get(frame.tag) : undefined;
+          return rpc !== undefined && RpcSchema.isStreamSchema(rpc.successSchema)
+            ? Effect.provideService(write, Scheduler.Scheduler, hostScheduler)
+            : write;
+        }).pipe(Effect.provideService(Scheduler.Scheduler, intake), Effect.forkScoped);
         yield* Deferred.await(listening);
         return {
           disconnects,

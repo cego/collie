@@ -26,7 +26,7 @@ import { recordsAt } from "./support/records";
 import { recordsReadLayer } from "../src/records";
 import { readEnv } from "../src/env";
 import { findRun } from "../src/runs";
-import { connect, connectPeer, frontDoor, socketOf, ownerOf } from "../src/host";
+import { connect, connectPeer, frontDoor, peerChannel, socketOf, ownerOf } from "../src/host";
 import { TaskView, sectionOf } from "../src/board-model";
 import { applyItem, EMPTY_FLOCK, flockCards } from "../desktop/src/shared/flock";
 import { toolNamed } from "../src/tools";
@@ -1238,4 +1238,28 @@ test("a listener lets in only its paired installation over its own certificate, 
         }),
       ["attended.workflow.ts"],
     ),
+  ));
+
+test("a peer channel whose relay never answers its header is given up, and its socket with it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const state = yield* fs.makeTempDirectoryScoped();
+      yield* fs.makeDirectory(`${state}/peers`);
+      const hungUp = yield* Deferred.make<void>();
+      yield* Effect.acquireRelease(
+        Effect.callback<Server>((resume) => {
+          const server = createServer((conn) =>
+            conn.resume().once("close", () => Deferred.doneUnsafe(hungUp, Exit.void)),
+          );
+          server.listen(relayOf(state, "silent"), () => resume(Effect.succeed(server)));
+        }),
+        (server) => Effect.sync(() => server.close()),
+      );
+      const channel = yield* Effect.scoped(
+        peerChannel(state, "silent", { as: "cli", client: "here" }),
+      ).pipe(Effect.timeoutOption("50 millis"));
+      expect(Option.isNone(channel)).toBe(true);
+      yield* Deferred.await(hungUp);
+    }),
   ));

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { judged } from "../bench/live-runs/gate";
+import { Effect } from "effect";
+import { duringListing, judged, overlapping, unapplied, unobserved } from "../bench/live-runs/gate";
 import type { Sample } from "../bench/live-runs/gate";
 
 interface Counts {
@@ -25,6 +26,21 @@ const at = (live: number, moved_facts: number, counts: Counts, over: Partial<Sam
     faces_first_ms: 30,
     verify_first_ms: 20,
     git_sync_round_ms: 50,
+    task_runs_p50_ms: 30,
+    task_runs_p90_ms: 60,
+    control_p50_ms: 20,
+    control_p90_ms: 40,
+    start_p50_ms: 80,
+    start_p90_ms: 120,
+    resume_p50_ms: 90,
+    resume_p90_ms: 150,
+    cleanup_listing_first_ms: 900,
+    cleanup_listing_second_ms: 800,
+    task_runs_during_cleanup_ms: 70,
+    task_runs_during_cleanup_sent_ms: 0,
+    task_runs_during_cleanup_answered_ms: 70,
+    task_runs_overlapped_cleanup: true,
+    cleanup_tries: 1,
     board_mismatches: 0,
     ...over,
   };
@@ -111,3 +127,70 @@ test("a board mismatch fails the gate at either size", () => {
     "1 board mismatches at 20 live",
   ]);
 });
+
+test("a timed series with no timing is named as unobserved, so the sample fails instead of reporting 0", () =>
+  expect(
+    unobserved([
+      ["taskRuns answer", [12, 40]],
+      ["control answer", []],
+      ["cleanup listing", [900]],
+      ["taskRuns answer during a cleanup listing", []],
+    ]),
+  ).toEqual([
+    "no control answer was observed",
+    "no taskRuns answer during a cleanup listing was observed",
+  ]));
+
+test("a control the host recorded without telling the Run, or that left an agent running, is named so the sample fails", () => {
+  const done = { runId: "run-1", control: "stop", set: true, applied: true, detail: "", left: [] };
+  expect(unapplied(done)).toBeNull();
+  expect(unapplied({ ...done, applied: false, detail: "no host runs it" })).toBe(
+    "stop on run-1 was not applied: no host runs it",
+  );
+  expect(unapplied({ ...done, left: ["builder is still working"] })).toBe(
+    "Recorded stop run-1, but builder is still working.",
+  );
+});
+
+test("a taskRuns answered before the listing it was sent during counts as during it, and one answered after is kept apart with its times", () => {
+  expect(duringListing({ sent: 1000, answered: 9000 }, { sent: 1000, answered: 4000 })).toEqual({
+    task_runs_during_cleanup_ms: 3000,
+    task_runs_during_cleanup_sent_ms: 0,
+    task_runs_during_cleanup_answered_ms: 3000,
+    task_runs_overlapped_cleanup: true,
+  });
+  expect(duringListing({ sent: 1000, answered: 5200 }, { sent: 1000, answered: 5800 })).toEqual({
+    task_runs_during_cleanup_ms: null,
+    task_runs_during_cleanup_sent_ms: 0,
+    task_runs_during_cleanup_answered_ms: 4800,
+    task_runs_overlapped_cleanup: false,
+  });
+});
+
+const late = [
+  { sent: 0, answered: 6000 },
+  { sent: 0, answered: 10_900 },
+] as const;
+const inside = [
+  { sent: 0, answered: 9000 },
+  { sent: 0, answered: 3000 },
+] as const;
+const attempts = (...pairs: ReadonlyArray<typeof late | typeof inside>) => {
+  const taken = { count: 0 };
+  return { taken, attempt: Effect.sync(() => pairs[taken.count++]!) };
+};
+
+test("every pair is taken whichever overlaps, so the counted workload is the same, and the first that overlapped is kept with its try", () => {
+  const { taken, attempt } = attempts(late, inside, inside);
+  expect(Effect.runSync(overlapping(attempt, 3))).toEqual({
+    listing: inside[0],
+    read: inside[1],
+    tried: 2,
+  });
+  expect(taken.count).toBe(3);
+});
+
+test("a sample whose taskRuns never answered inside a listing fails as incomplete", () =>
+  expect(Effect.runSync(Effect.flip(overlapping(attempts(late, late, late).attempt, 3)))).toBe(
+    "no taskRuns answered during a cleanup listing in 3 tries",
+  ));

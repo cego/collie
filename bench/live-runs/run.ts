@@ -1,7 +1,7 @@
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { parseArgs } from "node:util";
-import { Effect, Fiber, Option, Schedule, Schema, Stream } from "effect";
+import { Deferred, Effect, Fiber, Option, Schedule, Schema, Stream } from "effect";
 import * as Arr from "effect/Array";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { connect, frontDoor, socketOf } from "../../src/host";
@@ -10,7 +10,6 @@ import { parseJson, stringifyJson } from "../../src/json";
 import { controlDir } from "../../src/compaction";
 import { recordClaudeEvent } from "../../src/compactors";
 import { MOVED_FACTS, buildTimes, countsIn, syncTimes } from "../../src/costs";
-import type { TaskView } from "../../src/board-model";
 import type { PlatformServices } from "../../src/platform";
 import type { Dump } from "../../src/costs";
 import { runEffect } from "../../test/support/effect";
@@ -19,7 +18,10 @@ import { stopHost } from "../../test/support/host";
 import { measuring, refusal, userStateDir } from "../record-open/guards";
 import { boardNow, cloneHistory, followed, mismatches } from "../history-size/seed";
 import type { Expected } from "../history-size/seed";
+import { sectionOf } from "../../src/board-model";
+import type { Controlled, TaskView } from "../../src/board-model";
 import { builtBinary, enter, make, root, waitFilled, worldOf } from "../history-size/world";
+import { duringListing, overlapping, unapplied, unobserved } from "./gate";
 import { settled } from "./settle";
 
 const WORKLOAD_MS = 60_000;
@@ -27,7 +29,10 @@ const SPREAD_MS = 10_000;
 const HISTORY = 20;
 const MONTH_MS = 30 * 24 * 60 * 60 * 1000;
 
-const { values } = parseArgs({ args: Bun.argv.slice(2), options: { live: { type: "string" } } });
+const { values } = parseArgs({
+  args: Bun.argv.slice(2),
+  options: { live: { type: "string" }, profile: { type: "string" } },
+});
 const live = Number(values.live);
 if (!Number.isInteger(live) || live < 1) {
   console.error(`live-runs: --live takes a whole number of live Tasks, not ${values.live}`);
@@ -116,6 +121,7 @@ const asking = (id: string) =>
 
 interface Task {
   readonly run: string;
+  readonly task: string;
   readonly tree: string;
   readonly agents: readonly [string, string];
 }
@@ -133,9 +139,9 @@ const seeded = Effect.gen(function* () {
     world.queue,
     stringifyJson(Array.from({ length: 5000 }, () => ({ writes: [], output: null, owed: true }))),
   );
-  const start = (client: HostClient, project: string, on: "pair" | "done") =>
+  const start = (client: HostClient, project: string, on: "pair" | "done", taskLabel?: string) =>
     Effect.flatMap(random.uuidV4(), (request) =>
-      client.start({ project, id: "bench-pair", request, input: { on } }),
+      client.start({ project, id: "bench-pair", request, input: { on }, taskLabel }),
     ).pipe(Effect.map(({ runId }) => runId));
   const first = yield* connect(world.state);
   const history = yield* Effect.forEach([0, 1], () => start(first, world.project, "done"), {
@@ -156,34 +162,133 @@ const seeded = Effect.gen(function* () {
     (at) => {
       const tree = `${world.live}/trees/t${at}`;
       git(world.project, ["worktree", "add", "-q", "-b", `live-${at}`, tree]);
-      return Effect.map(start(client, tree, "pair"), (run) => ({ run, tree }));
+      return Effect.map(start(client, tree, "pair", `live-${at}`), (run) => ({ run, tree }));
     },
     { concurrency: "unbounded" },
   );
-  const tasks = yield* until(boardNow(world.state), (now) =>
-    runs.every(({ run }) => (now.find((task) => task.id === run)?.agents.length ?? 0) === 2),
+  const cardOf = (now: ReadonlyArray<TaskView>, run: string) =>
+    now.find((task) => task.run === run || task.runs.includes(run));
+  const finished = yield* start(client, world.project, "done", "finished");
+  yield* until(client.run({ runId: finished }), (view) => view?.status.status === "complete");
+  const tasks = yield* until(
+    boardNow(world.state),
+    (now) =>
+      cardOf(now, finished) !== undefined &&
+      runs.every(({ run }) => (cardOf(now, run)?.agents.length ?? 0) === 2),
   );
   const held: ReadonlyArray<Task> = runs.map(({ run, tree }) => {
-    const [one, other] = tasks.find((task) => task.id === run)!.agents;
-    return { run, tree, agents: [one!.name, other!.name] };
+    const card = cardOf(tasks, run)!;
+    const [one, other] = card.agents;
+    return { run, task: card.id, tree, agents: [one!.name, other!.name] };
   });
   for (const task of held) {
     for (const agent of task.agents) {
       yield* core.report(agent, "working");
     }
   }
-  return { core, client, held };
+  return { core, client, held, finished: cardOf(tasks, finished)!.id };
 });
+
+const TOGETHER = 6;
+const CLEANUP_TRIES = 3;
+const timed = <A, E, R>(into: Array<number>, act: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const began = performance.now();
+    const value = yield* act;
+    into.push(performance.now() - began);
+    return value;
+  });
+const took = <E, R>(act: Effect.Effect<typeof Controlled.Type, E, R>) =>
+  Effect.flatMap(act, (done) => {
+    const wrong = unapplied(done);
+    return wrong === null ? Effect.void : Effect.fail(wrong);
+  });
+const PROFILE_MS = 20_000;
+const profiled = (
+  client: HostClient,
+  held: ReadonlyArray<Task>,
+  together: ReadonlyArray<string>,
+  into: string,
+) =>
+  Effect.gen(function* () {
+    const random = yield* SecureRandom.SecureRandom;
+    const task = held.at(-1)!;
+    const phases = [
+      [
+        "task-runs",
+        Effect.forEach(together, (task) => client.taskRuns({ task }), {
+          concurrency: "unbounded",
+          discard: true,
+        }),
+      ],
+      [
+        "control",
+        Effect.forEach(
+          [true, false],
+          (set) =>
+            Effect.flatMap(random.uuidV4(), (request) =>
+              took(client.control({ runId: task.run, control: "hold", set, request })),
+            ),
+          { discard: true },
+        ),
+      ],
+      [
+        "start",
+        Effect.flatMap(random.uuidV4(), (request) =>
+          client.start({
+            project: world.project,
+            id: "bench-pair",
+            request,
+            input: { on: "done" },
+            taskLabel: "profiled",
+          }),
+        ),
+      ],
+      ["cleanup-listing", client.cleanup()],
+      [
+        "resume",
+        Effect.andThen(
+          Effect.flatMap(random.uuidV4(), (request) =>
+            took(client.control({ runId: task.run, control: "stop", set: true, request })),
+          ),
+          Effect.flatMap(random.uuidV4(), (request) =>
+            took(client.resume({ runId: task.run, request })),
+          ),
+        ),
+      ],
+    ] as const;
+    const failed: Array<string> = [];
+    for (const [name, act] of phases) {
+      let fails = 0;
+      let first = "";
+      const looped = Effect.forever(
+        Effect.andThen(
+          Effect.catchCause(act, (cause) =>
+            Effect.sync(() => {
+              fails += 1;
+              first ||= String(cause);
+            }),
+          ),
+          Effect.sleep("10 millis"),
+        ),
+      );
+      const profile = yield* Effect.race(client.profile({ forMs: PROFILE_MS, top: 30 }), looped);
+      writeFileSync(`${into}/live${live}-${name}.json`, stringifyJson(profile, 2));
+      yield* say(`profiled ${name}: ${profile.path}`);
+      if (fails > 0) {
+        failed.push(`profile ${name}: ${fails} repeats failed, the first: ${first}`);
+      }
+    }
+    return failed;
+  });
 
 const sample = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
-  const { core, client, held } = yield* seeded;
-  const expected: ReadonlyArray<Expected> = held.map(({ run }) => ({
-    id: run,
-    section: "working",
-    unseen: false,
-    mr: null,
-  }));
+  const { core, client, held, finished } = yield* seeded;
+  const expected: ReadonlyArray<Expected> = [
+    ...held.map(({ task }) => ({ id: task, section: "working" as const, unseen: false, mr: null })),
+    { id: finished, section: "finished", unseen: true, mr: null },
+  ];
   const errors: Array<string> = [];
   const services = yield* Effect.context<PlatformServices>();
   const step = <A, E>(name: string, act: Effect.Effect<A, E, PlatformServices>) =>
@@ -287,6 +392,87 @@ const sample = Effect.gen(function* () {
       facesFirst.push(performance.now() - began);
     }),
   );
+  const waits = {
+    taskRuns: Array<number>(),
+    control: Array<number>(),
+    start: Array<number>(),
+    resume: Array<number>(),
+    listings: Array<number>(),
+  };
+  const runsOf = (task: string) =>
+    Effect.flatMap(client.taskRuns({ task }), (read) =>
+      read === null ? Effect.fail(`taskRuns found no Task ${task}`) : Effect.void,
+    );
+  const together = [finished, ...held.map(({ task }) => task)].slice(0, TOGETHER);
+  const asked =
+    together.length < TOGETHER
+      ? Effect.fail(`only ${together.length} Tasks to ask taskRuns of together`)
+      : Effect.forEach(together, (task) => timed(waits.taskRuns, runsOf(task)), {
+          concurrency: "unbounded",
+          discard: true,
+        });
+  const controlled = Effect.forEach(
+    [true, false],
+    (set) =>
+      Effect.flatMap(random.uuidV4(), (request) =>
+        timed(
+          waits.control,
+          took(client.control({ runId: held[0]!.run, control: "hold", set, request })),
+        ),
+      ),
+    { discard: true },
+  );
+  const listingAndRead = Effect.gen(function* () {
+    const listing = { sent: Number.NaN, answered: Number.NaN };
+    const read = { sent: Number.NaN, answered: Number.NaN };
+    const dispatched = yield* Deferred.make<void>();
+    const listed = yield* Effect.forkChild(
+      Effect.gen(function* () {
+        listing.sent = performance.now();
+        yield* Deferred.succeed(dispatched, undefined);
+        yield* client.cleanup();
+        listing.answered = performance.now();
+      }),
+    );
+    yield* Deferred.await(dispatched);
+    read.sent = performance.now();
+    yield* runsOf(held[0]!.task);
+    read.answered = performance.now();
+    yield* Fiber.join(listed);
+    return [listing, read] as const;
+  });
+  let during: Effect.Success<ReturnType<typeof overlapping>> | undefined;
+  const listed = Effect.gen(function* () {
+    during = yield* overlapping(listingAndRead, CLEANUP_TRIES);
+    waits.listings.push(during.listing.answered - during.listing.sent);
+    yield* timed(waits.listings, client.cleanup());
+  });
+  let extra: string | undefined;
+  const startedAndResumed = Effect.gen(function* () {
+    const { runId } = yield* timed(
+      waits.start,
+      Effect.flatMap(random.uuidV4(), (request) =>
+        client.start({
+          project: world.project,
+          id: "bench-pair",
+          request,
+          input: { on: "pair" },
+          taskLabel: "extra",
+        }),
+      ),
+    );
+    extra = runId;
+    yield* Effect.flatMap(random.uuidV4(), (request) =>
+      took(client.control({ runId, control: "stop", set: true, request })),
+    );
+    yield* timed(
+      waits.resume,
+      Effect.flatMap(random.uuidV4(), (request) => took(client.resume({ runId, request }))),
+    );
+    yield* Effect.flatMap(random.uuidV4(), (request) =>
+      took(client.control({ runId, control: "stop", set: true, request })),
+    );
+  });
   const planned: Array<readonly [number, Effect.Effect<void>]> = [
     ...held.flatMap((task, at) => {
       const off = Math.round((at * SPREAD_MS) / held.length);
@@ -308,6 +494,12 @@ const sample = Effect.gen(function* () {
     }),
     [25_000, step("the board is opened", facesOpened)],
     [50_000, step("the board is opened", facesOpened)],
+    [14_000, step("taskRuns asked together", asked)],
+    [20_000, step("a hold and a release", controlled)],
+    [26_000, step("taskRuns asked together", asked)],
+    [33_000, step("a cleanup listing taken twice", listed)],
+    [44_000, step("taskRuns asked together", asked)],
+    [52_000, step("a start, stopped and resumed", startedAndResumed)],
   ];
   const workload = planned.toSorted((one, other) => one[0] - other[0]);
 
@@ -323,6 +515,10 @@ const sample = Effect.gen(function* () {
   }
   yield* Effect.sleep(Math.max(0, WORKLOAD_MS - (performance.now() - started)));
   yield* Fiber.joinAll(fibers);
+  const seededOnly = (tasks: ReadonlyArray<TaskView>) =>
+    tasks.filter(
+      (task) => extra === undefined || !(task.run === extra || task.runs.includes(extra)),
+    );
   const factsIn = (read: typeof before) =>
     Arr.reduce(MOVED_FACTS, 0, (sum, kind) => sum + read.moved_facts[kind]);
   // WARNING: an answer's agent events land after the bench's step ends, so the readings wait for the host to settle.
@@ -330,7 +526,7 @@ const sample = Effect.gen(function* () {
     Effect.sync(() => ({ counts: counts(), board: [...shown.values()] })),
     (earlier, later) =>
       factsIn(earlier.counts) === factsIn(later.counts) &&
-      mismatches(expected, later.board).length === 0,
+      mismatches(expected, seededOnly(later.board)).length === 0,
   ).pipe(
     Effect.map((reading) => reading.counts),
     Effect.catch((why) => Effect.sync(() => (errors.push(why), counts()))),
@@ -342,19 +538,39 @@ const sample = Effect.gen(function* () {
   const syncs = syncTimes(dump, window);
   const endedWrong = Option.match(yield* Effect.option(boardNow(world.state)), {
     onNone: () => ["the final board could not be read"],
-    onSome: (tasks) => mismatches(expected, tasks),
+    onSome: (tasks) => mismatches(expected, seededOnly(tasks)),
   });
   const facts = factsIn(after) - factsIn(before);
   const per = (n: number) => n / facts;
-  for (const [series, timed] of [
-    ["moved fact", facts > 0 ? [facts] : []],
-    ["board build", builds],
-    ["Git sync round", syncs],
-    ["board's first frame", facesFirst],
-    ["verify's first value", verifyFirst],
-  ] as const) {
-    if (timed.length === 0) {
-      errors.push(`no ${series} was observed`);
+  errors.push(
+    ...unobserved([
+      ["moved fact", facts > 0 ? [facts] : []],
+      ["board build", builds],
+      ["Git sync round", syncs],
+      ["board's first frame", facesFirst],
+      ["verify's first value", verifyFirst],
+      ["taskRuns answer", waits.taskRuns],
+      ["control answer", waits.control],
+      ["start answer", waits.start],
+      ["resume answer", waits.resume],
+      ["cleanup listing", waits.listings],
+    ]),
+  );
+  yield* say(`waits, ms: ${stringifyJson(waits)}`);
+  if (values.profile !== undefined) {
+    mkdirSync(values.profile, { recursive: true });
+    const working = Option.match(yield* Effect.option(boardNow(world.state)), {
+      onNone: () => Number.NaN,
+      onSome: (tasks) => tasks.filter((task) => sectionOf(task) === "working").length,
+    });
+    if (working === live) {
+      errors.push(
+        ...(yield* profiled(client, held, together, values.profile).pipe(
+          Effect.catchCause((cause) => Effect.succeed([`profile: ${String(cause)}`])),
+        )),
+      );
+    } else {
+      errors.push(`not profiled: ${working} Tasks were working, not ${live}`);
     }
   }
   yield* say(
@@ -383,6 +599,25 @@ const sample = Effect.gen(function* () {
     faces_first_ms: Math.round(nearest(facesFirst, 0.5)),
     verify_first_ms: Math.round(nearest(verifyFirst, 0.5)),
     git_sync_round_ms: Math.round(nearest(syncs, 0.9)),
+    task_runs_p50_ms: Math.round(nearest(waits.taskRuns, 0.5)),
+    task_runs_p90_ms: Math.round(nearest(waits.taskRuns, 0.9)),
+    control_p50_ms: Math.round(nearest(waits.control, 0.5)),
+    control_p90_ms: Math.round(nearest(waits.control, 0.9)),
+    start_p50_ms: Math.round(nearest(waits.start, 0.5)),
+    start_p90_ms: Math.round(nearest(waits.start, 0.9)),
+    resume_p50_ms: Math.round(nearest(waits.resume, 0.5)),
+    resume_p90_ms: Math.round(nearest(waits.resume, 0.9)),
+    cleanup_listing_first_ms: Math.round(waits.listings[0] ?? Number.NaN),
+    cleanup_listing_second_ms: Math.round(waits.listings[1] ?? Number.NaN),
+    ...(during === undefined
+      ? {
+          task_runs_during_cleanup_ms: null,
+          task_runs_during_cleanup_sent_ms: Number.NaN,
+          task_runs_during_cleanup_answered_ms: Number.NaN,
+          task_runs_overlapped_cleanup: false,
+        }
+      : duringListing(during.listing, during.read)),
+    cleanup_tries: during?.tried ?? CLEANUP_TRIES,
     board_mismatches: seededWrong.length + endedWrong.length,
     workload_errors: errors.length,
   };

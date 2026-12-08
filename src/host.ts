@@ -512,10 +512,14 @@ const outcomeSaying: (removed: ReadonlyArray<string>, outcome: SteerOutcome) => 
     : { ...outcome, human: `${outcome.human}\n${notice}`, redacted: [...removed] };
 };
 
+const checkedOut = (cwd: string) =>
+  Effect.map(shell("git", ["symbolic-ref", "-q", "HEAD"], cwd), (named) =>
+    named.code === 0 ? Str.trim(named.stdout) : "HEAD",
+  );
+
 const pinOf = (cwd: string) =>
   Effect.gen(function* () {
-    const named = yield* shell("git", ["symbolic-ref", "-q", "HEAD"], cwd);
-    const ref = named.code === 0 ? Str.trim(named.stdout) : "HEAD";
+    const ref = yield* checkedOut(cwd);
     const read = yield* shell("git", ["rev-parse", ref], cwd);
     return read.code === 0
       ? {
@@ -527,11 +531,10 @@ const pinOf = (cwd: string) =>
 
 const isCommitIn = (cwd: string, head: string) =>
   Effect.gen(function* () {
-    const format = yield* shell("git", ["rev-parse", "--show-object-format"], cwd);
-    const length = Str.trim(format.stdout) === "sha256" ? 64 : 40;
-    if (head.length !== length || !/^[0-9a-f]+$/.test(head)) {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) {
       return false;
     }
+    // WARNING: an abbreviated or other-format id resolves to a different full id, so equality proves it full.
     const read = yield* shell("git", ["rev-parse", "--verify", "-q", `${head}^{commit}`], cwd);
     return read.code === 0 && Str.trim(read.stdout) === head;
   });
@@ -3032,10 +3035,11 @@ export const frontDoorHandlers = (
           reason?: string,
         ) =>
         (
-          act: Effect.Effect<typeof Controlled.Type, HostRefused | RequestConflict, HostServices>,
+          act: (
+            view: RunView,
+          ) => Effect.Effect<typeof Controlled.Type, HostRefused | RequestConflict, HostServices>,
         ) => {
-          const work = Effect.andThen(
-            known(runId),
+          const work = Effect.flatMap(known(runId), (view) =>
             once(
               trail(runId),
               {
@@ -3046,7 +3050,7 @@ export const frontDoorHandlers = (
                 asked: { reason: reason ?? null },
                 result: Controlled,
               },
-              act,
+              act(view),
             ),
           ).pipe(Effect.provideContext(hosted));
           const key = stringifyJson([runId, request]);
@@ -3171,8 +3175,8 @@ export const frontDoorHandlers = (
           }
           return ref;
         });
-      const takeUpRun = (runId: string, recoveryPark?: string, healing?: string) =>
-        takeUp({ registry, stateDir: env.stateDir }, runId, recoveryPark, healing);
+      const takeUpRun = (view: RunView, recoveryPark?: string, healing?: string) =>
+        takeUp({ registry, stateDir: env.stateDir }, view, recoveryPark, healing);
       const progressFor = (runId: string) =>
         Effect.gen(function* () {
           const view = yield* registry.view(runId);
@@ -3204,7 +3208,7 @@ export const frontDoorHandlers = (
           reconnects,
           panels,
           resume: (view, request, park) =>
-            auditedControl(view.runId, "resume", request, { origin: "host" })(
+            auditedControl(view.runId, "resume", request, { origin: "host" })((known) =>
               Effect.gen(function* () {
                 if (
                   (yield* machineMemory(env)).short ||
@@ -3219,7 +3223,7 @@ export const frontDoorHandlers = (
                     detail: "Recovery waits for memory or its setting",
                   };
                 }
-                return yield* takeUpRun(view.runId, park);
+                return yield* takeUpRun(known, park);
               }).pipe(Effect.mapError((cause) => new HostRefused({ reason: reason(cause) }))),
             ),
         }).pipe(Effect.provideContext(hosted)),
@@ -3415,7 +3419,7 @@ export const frontDoorHandlers = (
                               view,
                               "admitted",
                             );
-                          }),
+                          }).pipe(Effect.ignore({ log: "Unhandled" }), Effect.forkIn(controls)),
                         ),
                         Effect.map(saying(scrubbed.removed)),
                       ),
@@ -3446,7 +3450,7 @@ export const frontDoorHandlers = (
                 request,
                 whoOf(client),
                 reason,
-              )(
+              )(() =>
                 registry.control({
                   runId,
                   control,
@@ -3475,8 +3479,8 @@ export const frontDoorHandlers = (
                 reason: "the commit this Run's checkout is at could not be read",
               });
             }
-            if (!(yield* isCommitIn(cwd, pin.head))) {
-              return yield* new HostRefused({ reason: `${pin.head} is not a full commit id` });
+            if (head !== undefined && !(yield* isCommitIn(cwd, head))) {
+              return yield* new HostRefused({ reason: `${head} is not a full commit id` });
             }
             const asked = {
               title,
@@ -3572,8 +3576,8 @@ export const frontDoorHandlers = (
             "resume",
             request,
             whoOf(client),
-          )(
-            Effect.flatMap(parkHealedBy(client), (healing) => takeUpRun(runId, undefined, healing)),
+          )((view) =>
+            Effect.flatMap(parkHealedBy(client), (healing) => takeUpRun(view, undefined, healing)),
           ),
         offers: ({ runId }) => serve(offersOn(runId)),
         workflows: ({ project }) =>
@@ -3619,8 +3623,8 @@ export const frontDoorHandlers = (
           ),
         taskRuns: ({ task, before, limit }) =>
           readTaskRuns({
-            env,
             installation,
+            runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
             evidence: (run) => Effect.map(artefacts.reconcile(run), (read) => read.items),
             task,
             before,
@@ -5430,7 +5434,7 @@ export const serve: (
           );
         }
         const { port, gone } = yield* doorThread;
-        const door = yield* engineEnd(port);
+        const door = yield* engineEnd(port, ServedRpcs);
         const counter = new SharedArrayBuffer(4);
         const epoch = `${installation}.${yield* (yield* SecureRandom.SecureRandom).uuidV4()}`;
         const model = modelled
@@ -6175,58 +6179,62 @@ const open = (dir: string, pingTimeout?: Duration.Input) =>
 export const frontDoor = (socket: string) => openGroup(socket, FrontDoorRpcs);
 
 export const peerChannel = (stateDir: string, name: string, header: RelayHeader) =>
-  Effect.acquireRelease(
-    Effect.callback<NetSocket, HostUnavailable | MachineUnreachable>((resume) => {
-      const path = relayOf(stateDir, name);
-      const conn = createConnection(path);
-      let seen = Buffer.alloc(0);
-      const take = (chunk: Buffer) => {
-        seen = Buffer.concat([seen, chunk]);
-        const end = seen.indexOf(10);
-        if (end === -1) {
-          return;
-        }
-        conn.off("data", take);
-        conn.pause();
-        const line = seen.subarray(0, end).toString("utf8");
-        const answer = decodeAnswer(line);
-        if (Option.isNone(answer) || (!answer.value.ok && answer.value.unreachable === undefined)) {
-          conn.destroy();
-          const said = Option.isSome(answer) ? (answer.value.refused ?? line) : line;
-          return resume(Effect.fail(unavailable(path, `the relay to ${name} refused: ${said}`)));
-        }
-        if (!answer.value.ok) {
-          conn.destroy();
-          const { unreachable, waits } = answer.value;
-          return resume(
+  Effect.uninterruptibleMask((restore) =>
+    restore(
+      Effect.callback<NetSocket, HostUnavailable | MachineUnreachable>((resume) => {
+        const path = relayOf(stateDir, name);
+        const conn = createConnection(path);
+        let seen = Buffer.alloc(0);
+        const take = (chunk: Buffer) => {
+          seen = Buffer.concat([seen, chunk]);
+          const end = seen.indexOf(10);
+          if (end === -1) {
+            return;
+          }
+          conn.off("data", take);
+          conn.pause();
+          const line = seen.subarray(0, end).toString("utf8");
+          const answer = decodeAnswer(line);
+          if (
+            Option.isNone(answer) ||
+            (!answer.value.ok && answer.value.unreachable === undefined)
+          ) {
+            conn.destroy();
+            const said = Option.isSome(answer) ? (answer.value.refused ?? line) : line;
+            return resume(Effect.fail(unavailable(path, `the relay to ${name} refused: ${said}`)));
+          }
+          if (!answer.value.ok) {
+            conn.destroy();
+            const { unreachable, waits } = answer.value;
+            return resume(
+              Effect.fail(
+                waits === undefined
+                  ? new MachineUnreachable({ machine: name, seen: unreachable! })
+                  : new MachineUnreachable({ machine: name, seen: unreachable!, waits }),
+              ),
+            );
+          }
+          const rest = seen.subarray(end + 1);
+          if (rest.length > 0) {
+            conn.unshift(rest);
+          }
+          resume(Effect.succeed(conn));
+        };
+        conn.on("data", take);
+        conn.once("connect", () => conn.write(`${encodeHeader(header)}\n`));
+        conn.once("error", (cause) =>
+          resume(
             Effect.fail(
-              waits === undefined
-                ? new MachineUnreachable({ machine: name, seen: unreachable! })
-                : new MachineUnreachable({ machine: name, seen: unreachable!, waits }),
+              unavailable(path, `${name} is not paired with this Machine: ${cause.message}`),
             ),
-          );
-        }
-        const rest = seen.subarray(end + 1);
-        if (rest.length > 0) {
-          conn.unshift(rest);
-        }
-        resume(Effect.succeed(conn));
-      };
-      conn.on("data", take);
-      conn.once("connect", () => conn.write(`${encodeHeader(header)}\n`));
-      conn.once("error", (cause) =>
-        resume(
-          Effect.fail(
-            unavailable(path, `${name} is not paired with this Machine: ${cause.message}`),
           ),
-        ),
-      );
-      conn.once("close", () =>
-        resume(Effect.fail(unavailable(path, `the relay to ${name} hung up`))),
-      );
-      return Effect.sync(() => conn.destroy());
-    }),
-    (conn) => Effect.sync(() => conn.destroy()),
+        );
+        conn.once("close", () =>
+          resume(Effect.fail(unavailable(path, `the relay to ${name} hung up`))),
+        );
+        return Effect.sync(() => conn.destroy());
+      }),
+    ).pipe(Effect.tap((conn) => Effect.addFinalizer(() => Effect.sync(() => conn.destroy())))),
   );
 
 const encodeHeader = Schemaflow(Schema.encodeResult(RelayHeaderJson), Result.getOrThrow);

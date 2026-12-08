@@ -1,6 +1,8 @@
 import { parseArgs } from "node:util";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import * as Arr from "effect/Array";
+import { leftSaid } from "../../src/board-model";
+import type { Controlled } from "../../src/board-model";
 import { parseJson, stringifyJson } from "../../src/json";
 import { root } from "../history-size/world";
 
@@ -22,9 +24,60 @@ export const Sample = Schema.Struct({
   faces_first_ms: Schema.Finite,
   verify_first_ms: Schema.Finite,
   git_sync_round_ms: Schema.Finite,
+  task_runs_p50_ms: Schema.Finite,
+  task_runs_p90_ms: Schema.Finite,
+  control_p50_ms: Schema.Finite,
+  control_p90_ms: Schema.Finite,
+  start_p50_ms: Schema.Finite,
+  start_p90_ms: Schema.Finite,
+  resume_p50_ms: Schema.Finite,
+  resume_p90_ms: Schema.Finite,
+  cleanup_listing_first_ms: Schema.Finite,
+  cleanup_listing_second_ms: Schema.Finite,
+  task_runs_during_cleanup_ms: Schema.NullOr(Schema.Finite),
+  task_runs_during_cleanup_sent_ms: Schema.Finite,
+  task_runs_during_cleanup_answered_ms: Schema.Finite,
+  task_runs_overlapped_cleanup: Schema.Boolean,
+  cleanup_tries: Schema.Int,
   board_mismatches: Schema.Finite,
 });
 export type Sample = typeof Sample.Type;
+
+export const unapplied = (done: typeof Controlled.Type) =>
+  done.applied
+    ? leftSaid(done)
+    : `${done.control} on ${done.runId} was not applied: ${done.detail}`;
+
+interface Span {
+  readonly sent: number;
+  readonly answered: number;
+}
+export const duringListing = (listing: Span, read: Span) => {
+  const overlapped = read.sent >= listing.sent && read.answered < listing.answered;
+  return {
+    task_runs_during_cleanup_ms: overlapped ? Math.round(read.answered - read.sent) : null,
+    task_runs_during_cleanup_sent_ms: Math.round(read.sent - listing.sent),
+    task_runs_during_cleanup_answered_ms: Math.round(read.answered - listing.sent),
+    task_runs_overlapped_cleanup: overlapped,
+  };
+};
+
+export const overlapping = <E, R>(
+  attempt: Effect.Effect<readonly [Span, Span], E, R>,
+  tries: number,
+) =>
+  Effect.gen(function* () {
+    const pairs = yield* Effect.replicateEffect(attempt, tries);
+    const tried = pairs.findIndex(
+      ([listing, read]) => duringListing(listing, read).task_runs_overlapped_cleanup,
+    );
+    return tried === -1
+      ? yield* Effect.fail(`no taskRuns answered during a cleanup listing in ${tries} tries`)
+      : { listing: pairs[tried]![0], read: pairs[tried]![1], tried: tried + 1 };
+  });
+
+export const unobserved = (series: ReadonlyArray<readonly [string, ReadonlyArray<number>]>) =>
+  Arr.flatMap(series, ([name, timed]) => (timed.length === 0 ? [`no ${name} was observed`] : []));
 
 // WARNING: each floor is a fraction [numerator, denominator] so the limit is compared exactly.
 const GATED = [

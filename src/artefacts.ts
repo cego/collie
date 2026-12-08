@@ -224,7 +224,16 @@ const copied = Effect.fn("Artefacts.copied")(function* (run: RunFacts, source: s
 
 const make = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const reconciling = yield* Semaphore.make(1);
+  const permits = new Map<string, Semaphore.Semaphore>();
+  const reconciling = (run: string) => {
+    const known = permits.get(run);
+    if (known !== undefined) {
+      return known;
+    }
+    const made = Semaphore.makeUnsafe(1);
+    permits.set(run, made);
+    return made;
+  };
   const refreshing = refreshJobs();
   const writes = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
   const list = (run: string) =>
@@ -615,11 +624,22 @@ const make = Effect.gen(function* () {
       }
     }
     let remaining = 8;
-    const cursor =
-      (yield* sql<{
-        cursor: string;
-      }>`SELECT cursor FROM collie_artefact_index WHERE run = ${run.id}`.pipe(Effect.orDie))[0]
-        ?.cursor ?? "";
+    const index = (yield* sql<{
+      cursor: string;
+      done: number;
+    }>`SELECT cursor, done FROM collie_artefact_index WHERE run = ${run.id}`.pipe(Effect.orDie))[0];
+    const cursor = index?.cursor ?? "";
+    let reached = cursor;
+    let saved = cursor;
+    const keep = (ref: string) =>
+      sql`INSERT INTO collie_artefact_index (run, cursor, done) VALUES (${run.id}, ${ref}, 0) ON CONFLICT(run) DO UPDATE SET cursor = excluded.cursor`.pipe(
+        Effect.orDie,
+        Effect.andThen(
+          Effect.sync(() => {
+            saved = ref;
+          }),
+        ),
+      );
     for (const [prefix, root, role] of [
       // WARNING: sorted by prefix, since the cursor compares whole refs.
       ["attachment", `${run.dir}/attachments`, "input"],
@@ -642,12 +662,15 @@ const make = Effect.gen(function* () {
           continue;
         }
         if (remaining <= 0) {
+          if (reached !== saved) {
+            yield* keep(reached);
+          }
           return { items: yield* list(run.id) } satisfies ArtefactCollection;
         }
-        yield* Effect.gen(function* () {
+        const moved = yield* Effect.gen(function* () {
           const prior = origins.get(ref);
           if (prior?.tracking === "snapshot") {
-            return;
+            return false;
           }
           if (
             Arr.some(
@@ -657,13 +680,13 @@ const make = Effect.gen(function* () {
                 /^(?:credentials?|secrets?|settings)(?:\.|$)/i.test(part),
             )
           ) {
-            return;
+            return false;
           }
           if (
             prefix === "evidence" &&
             /(?:^|\/)(?:approved\.json|(?:verifications|metrics|measurements)\.jsonl)$/.test(name)
           ) {
-            return;
+            return false;
           }
           const source = path.join(root, name);
           const observed = yield* Effect.gen(function* () {
@@ -731,7 +754,7 @@ const make = Effect.gen(function* () {
                 yield* notify(run.id);
               }
             }
-            return;
+            return prior !== undefined;
           }
           if (observed.success === null) {
             if (prior !== undefined) {
@@ -745,7 +768,7 @@ const make = Effect.gen(function* () {
                 yield* notify(run.id);
               }
             }
-            return;
+            return prior !== undefined;
           }
           const { digest, size, updated } = observed.success;
           const revision =
@@ -774,6 +797,17 @@ const make = Effect.gen(function* () {
             retainedAvailability: "available",
             reason: null,
           };
+          if (
+            prior !== undefined &&
+            (yield* encode({ ...item, observedAt: prior.observedAt })) === (yield* encode(prior))
+          ) {
+            if (prior.observedAt !== observedAt) {
+              yield* sql`UPDATE collie_artefacts SET data = json_set(data, '$.observedAt', ${observedAt}) WHERE run = ${run.id} AND id = ${item.id}`.pipe(
+                Effect.orDie,
+              );
+            }
+            return false;
+          }
           yield* sql
             .withTransaction(
               Effect.gen(function* () {
@@ -790,21 +824,25 @@ const make = Effect.gen(function* () {
           ) {
             yield* notify(run.id);
           }
+          return true;
         });
-        yield* sql`INSERT INTO collie_artefact_index (run, cursor, done) VALUES (${run.id}, ${ref}, 0) ON CONFLICT(run) DO UPDATE SET cursor = excluded.cursor`.pipe(
-          Effect.orDie,
-        );
+        reached = ref;
+        if (moved) {
+          yield* keep(ref);
+        }
       }
     }
-    yield* sql`INSERT INTO collie_artefact_index (run, cursor, done) VALUES (${run.id}, '', 1) ON CONFLICT(run) DO UPDATE SET cursor = '', done = 1`.pipe(
-      Effect.orDie,
-    );
+    if (saved !== "" || index?.done !== 1) {
+      yield* sql`INSERT INTO collie_artefact_index (run, cursor, done) VALUES (${run.id}, '', 1) ON CONFLICT(run) DO UPDATE SET cursor = '', done = 1`.pipe(
+        Effect.orDie,
+      );
+    }
     return { items: yield* list(run.id) } satisfies ArtefactCollection;
   });
   const job = (run: RunFacts, item: Artefact) => ({
     key: `${run.id}:${item.id}`,
     observed: epochMs(item.observedAt),
-    check: reconciling.withPermit(
+    check: reconciling(run.id).withPermit(
       Effect.gen(function* () {
         const current = Option.getOrUndefined(
           Arr.findFirst(yield* list(run.id), (one) => one.id === item.id),
@@ -833,7 +871,7 @@ const make = Effect.gen(function* () {
         jobs.push({
           key: `${run.id}:~discovery`,
           observed: 0,
-          check: reconciling.withPermit(reconcile(run, true)).pipe(Effect.as(true)),
+          check: reconciling(run.id).withPermit(reconcile(run, true)).pipe(Effect.as(true)),
         });
         for (const item of yield* list(run.id)) {
           if (item.tracking === "local" || item.provider !== undefined) {
@@ -1019,22 +1057,23 @@ const make = Effect.gen(function* () {
   });
   return {
     reports: narratives.reports,
-    prepareReports: (run: RunFacts) => reconciling.withPermit(narratives.reconcile(run, 8)),
+    prepareReports: (run: RunFacts) => reconciling(run.id).withPermit(narratives.reconcile(run, 8)),
     list,
     cached,
     schedule,
     pass,
     search,
     reconcile: (run: RunFacts) =>
-      reconciling
+      reconciling(run.id)
         .withPermit(reconcile(run))
         .pipe(
           Effect.timeoutOption("5 seconds"),
           Effect.flatMap(Option.match({ onNone: () => cached(run), onSome: Effect.succeed })),
         ),
     read,
-    seen: (...args: Parameters<typeof seen>) => reconciling.withPermit(seen(...args)),
-    register: (...args: Parameters<typeof register>) => reconciling.withPermit(register(...args)),
+    seen: (...args: Parameters<typeof seen>) => reconciling(args[0]).withPermit(seen(...args)),
+    register: (...args: Parameters<typeof register>) =>
+      reconciling(args[0].id).withPermit(register(...args)),
   };
 });
 

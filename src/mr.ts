@@ -414,6 +414,8 @@ export function prepareMergeRequest<R>(
     readonly assignees?: Partial<Record<MrForge, YamlValue>>;
     // WARNING: this host is GitLab whatever its name, so the forge is never read from the host name.
     readonly gitlabHost?: string;
+    readonly here?: ForgeHere;
+    readonly describing?: boolean;
   },
   run: Runner<R>,
 ) {
@@ -433,7 +435,7 @@ export function prepareMergeRequest<R>(
     const here =
       ref?.project != null
         ? { ok: true as const, forge: forgeOf(ref), project: ref.project }
-        : yield* forgeHere(opts.cwd, run, opts.gitlabHost);
+        : (opts.here ?? (yield* forgeHere(opts.cwd, run, opts.gitlabHost)));
     if (!here.ok) {
       return unavailable(here.reason);
     }
@@ -475,8 +477,8 @@ export function prepareMergeRequest<R>(
       provider: forge.name,
       repository: mrPath({ project, iid: "" }),
       assignee: assignee ?? "",
-      template: (yield* forge.template(opts.cwd)) ?? "",
-      issues: yield* linearIssues(work, run),
+      template: opts.describing === false ? "" : ((yield* forge.template(opts.cwd)) ?? ""),
+      issues: opts.describing === false ? [] : yield* linearIssues(work, run),
       forge: forge.display,
       noun: forge.noun,
       url: forge.webUrl(project),
