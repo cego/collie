@@ -2501,11 +2501,13 @@ JSON object:
 - `git_sync_round_ms`: the 90th percentile of Git sync rounds that fingerprinted or read a branch.
 - `board_mismatches`: the live cards whose section, Unseen mark or merge request differ from
   the seeded world, on the board after seeding and at the workload's end. The readings at the
-  end wait, up to 30 s, until the Moved-fact count holds for a second and the board is as
-  seeded: the agent events an answer causes land after the bench's own step has ended.
+  end wait, up to 30 s, until the Moved-fact count holds for a second and the board the
+  workload's own subscriber holds is as seeded: the agent events an answer causes land after
+  the bench's own step has ended. The wait opens no subscriber of its own, so it adds no board
+  request to the counts.
 
 A workload step that failed or took more than 90 s is printed and exits 1, as is a sample that
-counted no Moved fact or timed no board build, Git sync round, fresh board or `verify` value:
+did not settle within those 30 s or counted no Moved fact or timed no board build, Git sync round, fresh board or `verify` value:
 missing evidence is never a cost of zero.
 
 `gate.ts` takes one sample at 5 and one at 20 and fails when a per-fact count at 20 is above
@@ -2538,6 +2540,13 @@ absolutes, each the slack within which 15 samples of one tree agree:
 `files_read_per_fact`, `commands_per_fact` and `host_cpu_ms_per_live_run` hold within a 5 %
 tolerance, and `board_mismatches` is `exact`. A gain on a timing therefore has to move its
 median by more than its absolute.
+
+The 450 ms absolute is only for `board_build_p90_ms` as a guardrail: as a primary it would
+hide every gain, since a base median can be under 450 ms (307 ms on ad48edd5). A plan that
+must show a gain on it takes 20 `samples` and gives it a `threshold` of 60 and a
+`tolerance` of 150 instead of an absolute, which scale with the base: in resampled
+identical-tree comparisons that reads no-change about 95 % of the time, and a gain whenever
+the candidate's p90 is a fifth of the base's (about half the time at 40 %).
 
 ### Test-suite measurements, 26 October 2026
 
