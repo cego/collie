@@ -1,6 +1,8 @@
 import { parseArgs } from "node:util";
 import { Schema } from "effect";
 import * as Arr from "effect/Array";
+import { leftSaid } from "../../src/board-model";
+import type { Controlled } from "../../src/board-model";
 import { parseJson, stringifyJson } from "../../src/json";
 import { root } from "../history-size/world";
 
@@ -36,6 +38,11 @@ export const Sample = Schema.Struct({
   board_mismatches: Schema.Finite,
 });
 export type Sample = typeof Sample.Type;
+
+export const unapplied = (done: typeof Controlled.Type) =>
+  done.applied
+    ? leftSaid(done)
+    : `${done.control} on ${done.runId} was not applied: ${done.detail}`;
 
 export const unobserved = (series: ReadonlyArray<readonly [string, ReadonlyArray<number>]>) =>
   Arr.flatMap(series, ([name, timed]) => (timed.length === 0 ? [`no ${name} was observed`] : []));

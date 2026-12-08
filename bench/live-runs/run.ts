@@ -1,7 +1,7 @@
 import { copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { parseArgs } from "node:util";
-import { Effect, Fiber, Option, Schedule, Schema, Stream } from "effect";
+import { Deferred, Effect, Fiber, Option, Schedule, Schema, Stream } from "effect";
 import * as Arr from "effect/Array";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { connect, frontDoor, socketOf } from "../../src/host";
@@ -18,9 +18,10 @@ import { stopHost } from "../../test/support/host";
 import { measuring, refusal, userStateDir } from "../record-open/guards";
 import { boardNow, cloneHistory, followed, mismatches } from "../history-size/seed";
 import type { Expected } from "../history-size/seed";
-import type { TaskView } from "../../src/board-model";
+import { sectionOf } from "../../src/board-model";
+import type { Controlled, TaskView } from "../../src/board-model";
 import { builtBinary, enter, make, root, waitFilled, worldOf } from "../history-size/world";
-import { unobserved } from "./gate";
+import { unapplied, unobserved } from "./gate";
 
 const WORKLOAD_MS = 60_000;
 const SPREAD_MS = 10_000;
@@ -195,6 +196,11 @@ const timed = <A, E, R>(into: Array<number>, act: Effect.Effect<A, E, R>) =>
     into.push(performance.now() - began);
     return value;
   });
+const took = <E, R>(act: Effect.Effect<typeof Controlled.Type, E, R>) =>
+  Effect.flatMap(act, (done) => {
+    const wrong = unapplied(done);
+    return wrong === null ? Effect.void : Effect.fail(wrong);
+  });
 const PROFILE_MS = 20_000;
 const profiled = (
   client: HostClient,
@@ -219,7 +225,7 @@ const profiled = (
           [true, false],
           (set) =>
             Effect.flatMap(random.uuidV4(), (request) =>
-              client.control({ runId: task.run, control: "hold", set, request }),
+              took(client.control({ runId: task.run, control: "hold", set, request })),
             ),
           { discard: true },
         ),
@@ -241,18 +247,37 @@ const profiled = (
         "resume",
         Effect.andThen(
           Effect.flatMap(random.uuidV4(), (request) =>
-            client.control({ runId: task.run, control: "stop", set: true, request }),
+            took(client.control({ runId: task.run, control: "stop", set: true, request })),
           ),
-          Effect.flatMap(random.uuidV4(), (request) => client.resume({ runId: task.run, request })),
+          Effect.flatMap(random.uuidV4(), (request) =>
+            took(client.resume({ runId: task.run, request })),
+          ),
         ),
       ],
     ] as const;
+    const failed: Array<string> = [];
     for (const [name, act] of phases) {
-      const looped = Effect.forever(Effect.andThen(Effect.ignore(act), Effect.sleep("10 millis")));
+      let fails = 0;
+      let first = "";
+      const looped = Effect.forever(
+        Effect.andThen(
+          Effect.catchCause(act, (cause) =>
+            Effect.sync(() => {
+              fails += 1;
+              first ||= String(cause);
+            }),
+          ),
+          Effect.sleep("10 millis"),
+        ),
+      );
       const profile = yield* Effect.race(client.profile({ forMs: PROFILE_MS, top: 30 }), looped);
       writeFileSync(`${into}/live${live}-${name}.json`, stringifyJson(profile, 2));
       yield* say(`profiled ${name}: ${profile.path}`);
+      if (fails > 0) {
+        failed.push(`profile ${name}: ${fails} repeats failed, the first: ${first}`);
+      }
     }
+    return failed;
   });
 
 const sample = Effect.gen(function* () {
@@ -373,15 +398,25 @@ const sample = Effect.gen(function* () {
       Effect.flatMap(random.uuidV4(), (request) =>
         timed(
           waits.control,
-          client.control({ runId: held[0]!.run, control: "hold", set, request }),
+          took(client.control({ runId: held[0]!.run, control: "hold", set, request })),
         ),
       ),
     { discard: true },
   );
+  const overlap = { sent: Number.NaN, answered: Number.NaN };
   const listed = Effect.gen(function* () {
-    const listing = yield* Effect.forkChild(timed(waits.listings, client.cleanup()));
-    yield* Effect.yieldNow;
+    const dispatched = yield* Deferred.make<number>();
+    const listing = yield* Effect.forkChild(
+      Effect.andThen(
+        Effect.suspend(() => Deferred.succeed(dispatched, performance.now())),
+        timed(waits.listings, client.cleanup()),
+      ),
+    );
+    const listingSent = yield* Deferred.await(dispatched);
+    const readSent = performance.now();
     yield* timed(waits.duringCleanup, runsOf(held[0]!.task));
+    overlap.sent = readSent - listingSent;
+    overlap.answered = performance.now() - listingSent;
     yield* Fiber.join(listing);
     yield* timed(waits.listings, client.cleanup());
   });
@@ -401,11 +436,14 @@ const sample = Effect.gen(function* () {
     );
     extra = runId;
     yield* Effect.flatMap(random.uuidV4(), (request) =>
-      client.control({ runId, control: "stop", set: true, request }),
+      took(client.control({ runId, control: "stop", set: true, request })),
     );
     yield* timed(
       waits.resume,
-      Effect.flatMap(random.uuidV4(), (request) => client.resume({ runId, request })),
+      Effect.flatMap(random.uuidV4(), (request) => took(client.resume({ runId, request }))),
+    );
+    yield* Effect.flatMap(random.uuidV4(), (request) =>
+      took(client.control({ runId, control: "stop", set: true, request })),
     );
   });
   const planned: Array<readonly [number, Effect.Effect<void>]> = [
@@ -490,11 +528,19 @@ const sample = Effect.gen(function* () {
   yield* say(`waits, ms: ${stringifyJson(waits)}`);
   if (values.profile !== undefined) {
     mkdirSync(values.profile, { recursive: true });
-    yield* profiled(client, held, together, values.profile).pipe(
-      Effect.catchCause((cause) =>
-        Effect.sync(() => void errors.push(`profile: ${String(cause)}`)),
-      ),
-    );
+    const working = Option.match(yield* Effect.option(boardNow(world.state)), {
+      onNone: () => Number.NaN,
+      onSome: (tasks) => tasks.filter((task) => sectionOf(task) === "working").length,
+    });
+    if (working === live) {
+      errors.push(
+        ...(yield* profiled(client, held, together, values.profile).pipe(
+          Effect.catchCause((cause) => Effect.succeed([`profile: ${String(cause)}`])),
+        )),
+      );
+    } else {
+      errors.push(`not profiled: ${working} Tasks were working, not ${live}`);
+    }
   }
   yield* say(
     `moved facts: ${stringifyJson({ before: before.moved_facts, after: after.moved_facts })}`,
@@ -533,6 +579,8 @@ const sample = Effect.gen(function* () {
     cleanup_listing_first_ms: Math.round(waits.listings[0] ?? Number.NaN),
     cleanup_listing_second_ms: Math.round(waits.listings[1] ?? Number.NaN),
     task_runs_during_cleanup_ms: Math.round(nearest(waits.duringCleanup, 0.5)),
+    task_runs_during_cleanup_sent_ms: Math.round(overlap.sent),
+    task_runs_during_cleanup_answered_ms: Math.round(overlap.answered),
     board_mismatches: seededWrong.length + endedWrong.length,
     workload_errors: errors.length,
   };

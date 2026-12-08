@@ -2507,12 +2507,17 @@ JSON object:
   fails the sample; `control_p50_ms` and `control_p90_ms` over a hold and a release of the
   first live Run at 20 s; `cleanup_listing_first_ms` and `cleanup_listing_second_ms`, a
   `cleanup` listing taken twice in a row at 33 s, and `task_runs_during_cleanup_ms`, a
-  `taskRuns` sent right after the first listing; and at 52 s `start_p50_ms` and
-  `start_p90_ms` over one start of a further `bench-pair` Task, and `resume_p50_ms` and
-  `resume_p90_ms` over that Run stopped and resumed. That Task is left out of the final board
+  `taskRuns` sent once the first listing is dispatched, with `task_runs_during_cleanup_sent_ms`
+  and `task_runs_during_cleanup_answered_ms` saying when it was sent and answered after that
+  dispatch, so it overlapped the listing only where they are below `cleanup_listing_first_ms`;
+  and at 52 s `start_p50_ms` and `start_p90_ms` over one start of a further `bench-pair` Task,
+  and `resume_p50_ms` and `resume_p90_ms` over that Run stopped and resumed, after which it is
+  stopped again so the profiles see only the live Tasks. That Task is left out of the final board
   check. With one start and one resume a sample, their percentiles come from several samples.
+  A hold, release, stop or resume the host did not apply, or that left an agent running, fails
+  the sample.
 
-`--profile <dir>` then, after the workload, profiles the host while each of those waits repeats for 20 s, and
+`--profile <dir>` then, after the workload and only while exactly `--live` Tasks are working, profiles the host while each of those waits repeats for 20 s (a repeat that fails, or a control not applied, fails the sample), and
 writes each `collie host profile` answer, statements included, to
 `<dir>/live<N>-<wait>.json`. Those repeats are not timed.
 

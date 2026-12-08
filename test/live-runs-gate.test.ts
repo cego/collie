@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { judged, unobserved } from "../bench/live-runs/gate";
+import { judged, unapplied, unobserved } from "../bench/live-runs/gate";
 import type { Sample } from "../bench/live-runs/gate";
 
 interface Counts {
@@ -135,3 +135,14 @@ test("a timed series with no timing is named as unobserved, so the sample fails 
     "no control answer was observed",
     "no taskRuns answer during a cleanup listing was observed",
   ]));
+
+test("a control the host recorded without telling the Run, or that left an agent running, is named so the sample fails", () => {
+  const done = { runId: "run-1", control: "stop", set: true, applied: true, detail: "", left: [] };
+  expect(unapplied(done)).toBeNull();
+  expect(unapplied({ ...done, applied: false, detail: "no host runs it" })).toBe(
+    "stop on run-1 was not applied: no host runs it",
+  );
+  expect(unapplied({ ...done, left: ["builder is still working"] })).toBe(
+    "Recorded stop run-1, but builder is still working.",
+  );
+});
