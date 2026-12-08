@@ -115,6 +115,34 @@ test("a read asked for without a state reads a board Run's branch with that Run'
     }),
   ));
 
+test("a stateless push reads its own Run's state when another Run shares the branch, and a stateful ask keeps its own", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const shared = { cwd: "/project", branch: "feature" };
+      const runs = [
+        { ...shared, id: "old", dir: "/runs/old", state: "running" },
+        { ...shared, id: "finished", dir: "/runs/finished", state: "finished" },
+      ];
+      const reads = yield* Queue.unbounded<string>();
+      const reader: BranchReader = {
+        fingerprint: () => Effect.succeed("a"),
+        read: (run) =>
+          Effect.as(Queue.offer(reads, run.state), { head: "a", project: null, movement: null }),
+      };
+      const { round } = yield* syncing(runs, reader);
+      yield* round(1);
+      yield* Queue.takeBetween(reads, 1, 1);
+      yield* Branches.use((branches) =>
+        branches.want({ ...shared, dir: "/runs/finished", state: "" }),
+      );
+      expect(yield* Queue.take(reads)).toBe("finished");
+      yield* Branches.use((branches) =>
+        branches.want({ ...shared, dir: "/runs/old", state: "merged" }),
+      );
+      expect(yield* Queue.take(reads)).toBe("merged");
+    }),
+  ));
+
 test("the backstop reads every live branch once, moved or not", () =>
   runEffect(
     Effect.gen(function* () {

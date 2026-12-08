@@ -181,10 +181,13 @@ interface BranchLookup {
   readonly onBranch: (branch: string) => ReadonlyArray<BoardRun>;
 }
 
-export const boardLookup = <A extends BoardRun>(runs: ReadonlyArray<A>) => ({
-  run: (id: string) => Option.getOrUndefined(Arr.findFirst(runs, (run) => run.id === id)),
-  onBranch: (branch: string) => Arr.filter(runs, (run) => run.branch === branch),
-});
+export const boardLookup = <A extends BoardRun>(runs: ReadonlyArray<A>) => {
+  const byId = new Map(Arr.map(runs, (run) => [run.id, run] as const));
+  return {
+    run: (id: string) => byId.get(id),
+    onBranch: (branch: string) => Arr.filter(runs, (run) => run.branch === branch),
+  };
+};
 
 interface BranchBoard extends BranchLookup {
   readonly views: ReadonlyArray<Pick<TaskView, "id" | "revision" | "runs">>;
@@ -206,10 +209,10 @@ export const gitSync = <E, R>(
       const due = new Map<string, BranchRun>(
         Arr.map(yield* branches.wanted, (asked) => {
           const onBoard =
-            asked.branch === null
+            asked.branch === null || asked.state !== ""
               ? undefined
               : Option.getOrUndefined(
-                  Arr.findFirst(board.onBranch(asked.branch), (run) => run.cwd === asked.cwd),
+                  Arr.findFirst(board.onBranch(asked.branch), (run) => run.dir === asked.dir),
                 );
           return [branchKey(asked.cwd, asked.branch), onBoard ?? asked] as const;
         }),
