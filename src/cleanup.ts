@@ -114,7 +114,12 @@ export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
   limitMs,
   checkouts: new Map<
     string,
-    { readonly stamp: string; readonly at: number; readonly reason: string }
+    {
+      readonly stamp: string;
+      readonly at: number;
+      readonly reason: string;
+      readonly on: string | undefined;
+    }
   >(),
   runs: new Map<
     string,
@@ -155,30 +160,50 @@ const checkoutStamp = (target: string) =>
       { concurrency: "unbounded" },
     );
     const common = under(gitDir, Str.trim(commondir));
-    const ref = /^ref: (.+)$/m.exec(head)?.[1];
-    const [packed, commit] = yield* Effect.all(
-      [
-        lstamp(`${common}/packed-refs`),
-        ref === undefined ? Effect.succeed("") : read(`${common}/${ref}`, "-"),
-      ],
-      { concurrency: "unbounded" },
-    );
-    return Arr.join([...parts, packed, head, commit], "|");
+    const symbolic = (text: string) => /^ref: (.+)$/m.exec(text)?.[1];
+    const commits = Effect.gen(function* () {
+      const refs: Array<string> = [];
+      for (let ref = symbolic(head); ref !== undefined && refs.length < 5;) {
+        const at = yield* read(`${common}/${ref}`, "-");
+        refs.push(at);
+        ref = symbolic(at);
+      }
+      return refs;
+    });
+    const [packed, chain] = yield* Effect.all([lstamp(`${common}/packed-refs`), commits], {
+      concurrency: "unbounded",
+    });
+    return Arr.join([...parts, packed, head, ...chain], "|");
   });
 
-const rememberedKeep = (kept: KeptVerdicts, target: string, now: number) =>
+const rememberedKeep: (
+  kept: KeptVerdicts,
+  target: string,
+  now: number,
+) => Effect.Effect<string | undefined, never, FileSystem.FileSystem> = (kept, target, now) =>
   Effect.gen(function* () {
     const known = kept.checkouts.get(target);
-    if (known === undefined || now - known.at >= kept.limitMs) {
+    if (
+      known === undefined ||
+      now - known.at >= kept.limitMs ||
+      (yield* checkoutStamp(target)) !== known.stamp
+    ) {
       return undefined;
     }
-    return (yield* checkoutStamp(target)) === known.stamp ? known.reason : undefined;
+    return known.on === undefined || (yield* rememberedKeep(kept, known.on, now)) !== undefined
+      ? known.reason
+      : undefined;
   });
 
 // WARNING: stamped after judging, since judging may itself touch the index; a change it hides only keeps longer.
-const rememberKeep = (kept: KeptVerdicts, target: string, reason: string, now: number) =>
+const rememberKeep = (
+  kept: KeptVerdicts,
+  target: string,
+  keep: { readonly reason: string; readonly on: string | undefined },
+  now: number,
+) =>
   Effect.map(checkoutStamp(target), (stamp) => {
-    kept.checkouts.set(target, { stamp, at: now, reason });
+    kept.checkouts.set(target, { stamp, at: now, ...keep });
   });
 
 export const cleanupLines = (report: CleanupReport, applied: boolean) =>
@@ -596,7 +621,7 @@ export const worktreesSweeper: (opts: {
           continue;
         }
         if (one.why === undefined && one.keep !== undefined && one.keep !== UNASKED) {
-          yield* rememberKeep(kept, one.path, one.keep, now);
+          yield* rememberKeep(kept, one.path, { reason: one.keep, on: undefined }, now);
         } else {
           kept.checkouts.delete(one.path);
         }
@@ -1575,7 +1600,7 @@ export const runCheckoutsSweeper: (opts: {
       }
       return left[0] === undefined
         ? null
-        : { keep: `a worktree of it is kept (${left[0]})`, derived: true as const };
+        : { keep: `a worktree of it is kept (${left[0]})`, on: left[0] };
     });
   const verdictOf = (
     run: RunFacts,
@@ -1592,7 +1617,7 @@ export const runCheckoutsSweeper: (opts: {
       if (Arr.some(launches, (one) => one.terminalId !== undefined && live.has(one.terminalId))) {
         return { keep: `an agent of ${run.id} is still open` };
       }
-      const returned: { keep: string; derived?: true } | { remove: string } | { wait: true } =
+      const returned: { keep: string; on?: string } | { remove: string } | { wait: true } =
         (yield* usedBy(run, target, removing, pending)) ?? {
           remove: `${run.id} has ended and none of its agents is open`,
         };
@@ -1630,7 +1655,7 @@ export const runCheckoutsSweeper: (opts: {
         }
         const found = yield* checkoutsIn(run.dir);
         const pending = new Set(found);
-        const fresh = new Map<string, string>();
+        const fresh = new Map<string, { reason: string; on: string | undefined }>();
         let allKept = true;
         const removing = new Set<string>();
         let decided = true;
@@ -1646,7 +1671,7 @@ export const runCheckoutsSweeper: (opts: {
             const verdict = Option.isSome(inside)
               ? {
                   keep: `a checkout inside it is kept (${inside.value.target})`,
-                  derived: true as const,
+                  on: inside.value.target,
                 }
               : before !== undefined
                 ? { keep: before }
@@ -1658,9 +1683,11 @@ export const runCheckoutsSweeper: (opts: {
             decided = true;
             if ("keep" in verdict) {
               keep.push({ kind, target, reason: verdict.keep });
-              // WARNING: a keep that leans on another checkout's would outlive that one's recheck limit.
-              if (before === undefined && verdict.keep !== UNASKED && !("derived" in verdict)) {
-                fresh.set(target, verdict.keep);
+              if (before === undefined && verdict.keep !== UNASKED) {
+                fresh.set(target, {
+                  reason: verdict.keep,
+                  on: "on" in verdict ? verdict.on : undefined,
+                });
               } else if (before === undefined) {
                 allKept = false;
                 kept?.checkouts.delete(target);
@@ -1679,8 +1706,8 @@ export const runCheckoutsSweeper: (opts: {
           keep.push({ kind, target, reason: "its checkouts wait on each other" });
         }
         if (kept !== undefined) {
-          for (const [target, reason] of fresh) {
-            yield* rememberKeep(kept, target, reason, now);
+          for (const [target, keep] of fresh) {
+            yield* rememberKeep(kept, target, keep, now);
           }
           if (allKept) {
             kept.runs.set(run.dir, { ending, at: now, checkouts: found });

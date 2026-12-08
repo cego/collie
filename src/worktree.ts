@@ -1720,7 +1720,10 @@ const prune = Effect.fn("worktree.prune")(function* (
     const unknown = "could not ask core what is live";
     return {
       lines: [...standing, ...Arr.map(due, (worktree) => `kept ${nameOf(worktree)} · ${unknown}`)],
-      judged: Arr.map(due, (worktree) => ({ path: worktree.path, keep: unknown, removed: false })),
+      judged: [
+        ...judged,
+        ...Arr.map(due, (worktree) => ({ path: worktree.path, keep: unknown, removed: false })),
+      ],
     };
   }
 
@@ -1896,7 +1899,7 @@ const sweep = Effect.fn("worktree.sweep")(function* (opts: PruneOptions) {
     if (!own && (listed.has(cwd) || !(yield* fs.exists(cwd)))) {
       continue;
     }
-    const kept = own ? undefined : yield* rememberedBeforeListing(opts, recorded, cwd);
+    const kept = yield* rememberedBeforeListing(opts, recorded, cwd);
     if (kept !== undefined) {
       served.add(cwd);
       judged.push({ path: cwd, keep: kept, removed: false });
