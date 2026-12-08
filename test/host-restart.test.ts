@@ -132,6 +132,57 @@ test.skipIf(process.platform !== "linux")(
     ),
 );
 
+const gated = (gate: string, collie: ReadonlyArray<string>) =>
+  stringifyJson([
+    "/bin/sh",
+    "-c",
+    'touch "$0.waiting"; until [ -e "$0" ]; do sleep 0.05; done; exec "$@"',
+    gate,
+    ...collie,
+  ]);
+
+test.skipIf(process.platform !== "linux")(
+  "a restart begun while a client's host is starting reports its own host, with its environment",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { home, state, env } = yield* stateDir;
+        const collie = yield* collieCommand;
+        const clientGate = `${home}/client.gate`;
+        const restartGate = `${home}/restart.gate`;
+        const exists = (path: string) =>
+          fs.exists(path).pipe(
+            Effect.flatMap((there) => (there ? Effect.void : Effect.fail("absent"))),
+            Effect.retry(Schedule.spaced("20 millis")),
+          );
+
+        const client = yield* collieJson(["task", "list"], home, {
+          ...env,
+          COLLIE_HOST: gated(clientGate, collie),
+        }).pipe(Effect.forkScoped);
+        yield* exists(`${clientGate}.waiting`).pipe(Effect.timeout("10 seconds"));
+        const restart = yield* collieJson(["host", "restart"], home, {
+          ...env,
+          COLLIE_HOST: gated(restartGate, collie),
+          COLLIE_RESTART_PROBE: "carried",
+        }).pipe(Effect.forkScoped);
+        yield* exists(`${restartGate}.waiting`).pipe(Effect.timeoutOption("2 seconds"));
+        yield* fs.writeFileString(clientGate, "");
+        yield* Fiber.join(client);
+        yield* fs.writeFileString(restartGate, "");
+        const restarted = yield* Fiber.join(restart);
+
+        expect(restarted.said.error?.message).toBeUndefined();
+        const { after } = parseJson(Restarted, restarted.stdout).data;
+        expect((yield* ownerOf(state))?.pid).toBe(after.pid);
+        expect(yield* answeringPid(state)).toBe(after.pid);
+        const environ = Str.split(yield* fs.readFileString(`/proc/${after.pid}/environ`), "\0");
+        expect(environ).toContain("COLLIE_RESTART_PROBE=carried");
+      }).pipe(Effect.scoped),
+    ),
+);
+
 test.skipIf(process.platform !== "linux")(
   "a restart whose host answers under another pid than the one it started says so",
   () =>

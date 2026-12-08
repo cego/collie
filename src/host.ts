@@ -6373,18 +6373,38 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
   if (first._tag === "Success") {
     return first.success;
   }
-  const restarter = yield* restartingElsewhere(dir);
-  if (restarter !== null) {
-    return yield* ask(dir).pipe(
+  const marker = restartingOf(dir);
+  const starter = Effect.flatMap(lockHolder(marker), (holder) =>
+    ask(dir).pipe(
       retryingOnHost("100 millis"),
       Effect.timeout(HOST_START_TIMEOUT),
       Effect.catch(() =>
         unavailable(
           dir,
-          `pid ${restarter.pid} is restarting the host, and none answered within ${HOST_START_TIMEOUT}`,
+          `pid ${holder?.pid ?? "unknown"} is starting the host, and none answered within ${HOST_START_TIMEOUT}`,
         ),
       ),
-    );
+    ),
+  );
+  const fs = yield* FileSystem.FileSystem;
+  // WARNING: The marker is claimed before deciding to spawn, so a restart never races a client's host.
+  return yield* fs.makeDirectory(dir, { recursive: true }).pipe(
+    Effect.andThen(withLock(marker, starter, startRunning(dir, hostEnv, build), 1)),
+    Effect.catchTags({
+      PlatformError: (cause) => Effect.fail(unavailable(dir, String(cause))),
+      SchemaError: (cause) => Effect.fail(unavailable(dir, String(cause))),
+    }),
+  );
+});
+
+const startRunning = Effect.fn("Host.startRunning")(function* (
+  dir: string,
+  hostEnv: Readonly<Record<string, string>>,
+  build: string,
+) {
+  const answered = yield* ask(dir).pipe(Effect.result);
+  if (answered._tag === "Success") {
+    return answered.success;
   }
   const owner = yield* liveOwner(dir);
   const silent = owner === null ? null : yield* recordedOwnerOf(dir, owner);
@@ -6419,14 +6439,6 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
     Effect.timeoutOrElse({ duration: HOST_START_TIMEOUT, orElse: () => diagnose(dir) }),
     Effect.catch(() => diagnose(dir)),
   );
-});
-
-const restartingElsewhere = Effect.fn("Host.restartingElsewhere")(function* (dir: string) {
-  const holder = yield* lockHolder(restartingOf(dir));
-  if (holder === null || holder.pid === (yield* currentPid)) {
-    return null;
-  }
-  return (yield* holderLives(holder)) ? holder : null;
 });
 
 const ask = (dir: string) =>
