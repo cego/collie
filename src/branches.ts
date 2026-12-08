@@ -158,7 +158,7 @@ export interface BranchReader {
   readonly read: (run: BranchRun) => ReturnType<typeof readBranch>;
 }
 
-const stamp = (fs: FileSystem.FileSystem, file: string) =>
+export const stamp = (fs: FileSystem.FileSystem, file: string) =>
   fs.stat(file).pipe(
     Effect.map(
       (info) =>

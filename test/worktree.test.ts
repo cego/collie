@@ -6,6 +6,8 @@ import * as Rec from "effect/Record";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
 import { Clock, DateTime, Effect, FileSystem, Layer, Option, Schema, flow, Result } from "effect";
+import { TestClock } from "effect/testing";
+import { GIT_RECHECK_MS } from "../src/git-reads";
 import { forgeHttpOnPath, forgeOnPath, runOnPath } from "./support/forge";
 import type { FakeMr } from "./support/forge";
 import { Rig, TEST_LOGIN as LOGIN } from "./support/recorder";
@@ -28,6 +30,7 @@ import {
   buildCachesSweeper,
   measurementTreesSweeper,
   renovateClonesSweeper,
+  runCheckoutsSweeper,
   settlingOf,
   sweep,
   worktreesSweeper,
@@ -1060,6 +1063,59 @@ test("a worktree is not re-checked on every refresh", () =>
       expect(
         Arr.filter(yield* asked(), (command) => command !== "worktree list --porcelain"),
       ).toEqual(before);
+    }),
+  ));
+
+const listing = () =>
+  worktreesSweeper({
+    herdr: new Herdr(rig.pluginEnv()),
+    stateDir: rig.stateDir,
+    runs: recorded,
+    registered,
+    cwd: rig.projectDir,
+    settling: Effect.sync(() => settling),
+  }).judge;
+
+const askedSince = (count: number) => Effect.map(asked(), (all) => all.slice(count));
+
+test("a second listing over worktrees whose fingerprint has not moved asks git nothing", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      yield* collieWorktree("wt");
+      yield* settledGit({ "status --porcelain": " M src/main.ts" });
+
+      const first = yield* listing();
+      expect(first.keep).toContainEqual({
+        kind: "worktree",
+        target: listedCheckouts[0]!.path,
+        reason: "uncommitted changes",
+      });
+      const before = (yield* asked()).length;
+      expect(yield* listing()).toEqual(first);
+      expect(yield* askedSince(before)).toEqual([]);
+    }),
+  ));
+
+test("a worktree whose index moved, or whose verdict passed the recheck limit, is judged afresh", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      yield* collieWorktree("wt");
+      yield* settledGit({ "status --porcelain": " M src/main.ts" });
+      yield* listing();
+
+      const gitDir = `${rig.projectDir}/.git/worktrees/wt`;
+      yield* fs.makeDirectory(gitDir, { recursive: true });
+      yield* fs.writeFileString(`${gitDir}/index`, "staged");
+      const moved = (yield* asked()).length;
+      yield* listing();
+      expect(yield* askedSince(moved)).toContain("status --porcelain");
+
+      const clock = yield* TestClock.make();
+      yield* clock.setTime((yield* Clock.currentTimeMillis) + GIT_RECHECK_MS);
+      const expired = (yield* asked()).length;
+      yield* listing().pipe(Effect.provideService(Clock.Clock, clock));
+      expect(yield* askedSince(expired)).toContain("status --porcelain");
     }),
   ));
 
@@ -3936,5 +3992,92 @@ test("a Run that comes to work in the checkout between judging and removing keep
         kept: "run-came still works in this checkout",
       });
       expect(yield* fs.exists(cache)).toBe(true);
+    }),
+  ));
+
+const endedRunsCheckouts = Effect.fn("worktreeTest.endedRunsCheckouts")(function* (count: number) {
+  const fs = yield* FileSystem.FileSystem;
+  const run = runFacts({
+    id: "run-ended",
+    state: "succeeded",
+    finished: "2026-12-01T10:00:00Z",
+    dir: `${rig.stateDir}/runs/run-ended`,
+  });
+  const checkouts = Arr.map(Arr.range(1, count), (at) => `${run.dir}/evaluation/c${at}`);
+  for (const checkout of checkouts) {
+    yield* fs.makeDirectory(`${checkout}/.git`, { recursive: true });
+  }
+  yield* fakeGitAnswering(
+    {},
+    {},
+    {
+      "rev-parse --path-format=absolute": String.raw`printf "%s/.git\n" "$PWD"`,
+      "worktree list --porcelain -z": String.raw`printf 'worktree %s\0' "$PWD"`,
+    },
+  );
+  return { run, checkouts };
+});
+
+const runCheckouts = (run: RunFacts) =>
+  runCheckoutsSweeper({ runs: [run], sessions: [{ herdr: new Herdr(rig.pluginEnv()) }] });
+
+test("a second run-checkout listing over checkouts whose fingerprint has not moved asks git nothing", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const { run, checkouts } = yield* endedRunsCheckouts(2);
+
+      const first = yield* runCheckouts(run).judge;
+      expect(Arr.map(first.remove, (item) => item.target).sort()).toEqual(checkouts);
+      const before = (yield* asked()).length;
+      expect(yield* runCheckouts(run).judge).toEqual(first);
+      expect(yield* askedSince(before)).toEqual([]);
+    }),
+  ));
+
+test("a sweep removing several run checkouts lists core's agents once and asks git each question once", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { run, checkouts } = yield* endedRunsCheckouts(3);
+      const listedBefore = Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.list").length;
+
+      const swept = yield* sweep([runCheckouts(run)], rig.stateDir, "host");
+      expect(Arr.map(swept.remove, (item) => item.target).sort()).toEqual(checkouts);
+      for (const checkout of checkouts) {
+        expect(yield* fs.exists(checkout)).toBe(false);
+      }
+      expect(
+        Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.list").length - listedBefore,
+      ).toBe(1);
+      const questions = Arr.map(yield* askedIn(), (call) => `${call.cwd}\t${call.command}`);
+      expect(questions.length).toBe(3 * checkouts.length);
+      expect(new Set(questions).size).toBe(questions.length);
+    }),
+  ));
+
+test("a settled Run's directory is walked for checkouts once, not on every listing", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { run } = yield* endedRunsCheckouts(2);
+      let walked = 0;
+      const counting: FileSystem.FileSystem = {
+        ...fs,
+        readDirectory: (path, options) => {
+          if (pipe_(path, Str.startsWith(run.dir))) {
+            walked++;
+          }
+          return fs.readDirectory(path, options);
+        },
+      };
+      const judged = runCheckouts(run).judge.pipe(
+        Effect.provideService(FileSystem.FileSystem, counting),
+      );
+
+      yield* judged;
+      expect(walked).toBeGreaterThan(0);
+      walked = 0;
+      yield* judged;
+      expect(walked).toBe(0);
     }),
   ));

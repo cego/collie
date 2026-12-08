@@ -2,6 +2,7 @@ import * as Str from "effect/String";
 import { pipe } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
+import type { Exit } from "effect";
 import {
   Clock,
   Duration,
@@ -34,6 +35,7 @@ import { settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { epochMs, nowIso, took } from "./time";
 import { isDestinationLock, isTheOneMade, judgeWorktrees, onBranch, PRUNE_FILE } from "./worktree";
+import { GIT_RECHECK_MS, gitReads } from "./git-reads";
 import type { Landed, Settling } from "./worktree";
 import { readForge, readMrStates } from "./merges";
 import { latest, readDispositions } from "./disposition";
@@ -107,6 +109,20 @@ export const sizesOf = (paths: ReadonlyArray<string>) =>
 export const sizeOf = (path: string) => sizesOf([path]).pipe(Effect.map(([bytes]) => bytes ?? 0));
 
 export const sweeping = Semaphore.makeUnsafe(1);
+
+// WARNING: a sweeper is made for one sweep, so what it reads once holds for that sweep only.
+const readOnce = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
+  let kept: Exit.Exit<A, E> | undefined;
+  return Effect.suspend(() =>
+    kept !== undefined
+      ? kept
+      : Effect.onExit(effect, (exit) =>
+          Effect.sync(() => {
+            kept = exit;
+          }),
+        ),
+  );
+};
 
 export const cleanupLines = (report: CleanupReport, applied: boolean) =>
   Arr.join(
@@ -496,11 +512,12 @@ export const worktreesSweeper: (opts: {
   settling?: Effect.Effect<Settling, never, PlatformServices | Records>;
 }) => Sweeper = (opts) => {
   const kind = "worktree";
+  const agents = readOnce(opts.herdr.agentList());
   return {
     kind,
     judge: Effect.gen(function* () {
       const settling = opts.settling === undefined ? undefined : yield* opts.settling;
-      const round = yield* judgeWorktrees({ ...opts, settling, dryRun: true });
+      const round = yield* judgeWorktrees({ ...opts, settling, agents, dryRun: true });
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
       if (round.busy) {
@@ -531,6 +548,7 @@ export const worktreesSweeper: (opts: {
         const round = yield* judgeWorktrees({
           ...opts,
           settling,
+          agents,
           only: item.target,
         });
         const one = Option.getOrUndefined(
@@ -1378,6 +1396,11 @@ export const measurementTreesSweeper: (
   };
 };
 
+const walked = new Map<
+  string,
+  { readonly ending: string; readonly at: number; readonly found: ReadonlyArray<string> }
+>();
+
 // WARNING: nothing is judged where core will not list its agents, since a settled Run's agent can still be steered.
 export const runCheckoutsSweeper: (opts: {
   runs: ReadonlyArray<RunFacts>;
@@ -1385,21 +1408,23 @@ export const runCheckoutsSweeper: (opts: {
 }) => Sweeper = (opts) => {
   const kind = "run-checkout";
   const ended = Arr.filter(opts.runs, settled);
-  const open = Effect.gen(function* () {
-    const terminals = new Set<string>();
-    for (const session of opts.sessions) {
-      const agents = yield* session.herdr.agentList().pipe(Effect.option);
-      if (Option.isNone(agents)) {
-        return null;
-      }
-      for (const agent of agents.value) {
-        if (agent.terminalId !== undefined) {
-          terminals.add(agent.terminalId);
+  const open = readOnce(
+    Effect.gen(function* () {
+      const terminals = new Set<string>();
+      for (const session of opts.sessions) {
+        const agents = yield* session.herdr.agentList().pipe(Effect.option);
+        if (Option.isNone(agents)) {
+          return null;
+        }
+        for (const agent of agents.value) {
+          if (agent.terminalId !== undefined) {
+            terminals.add(agent.terminalId);
+          }
         }
       }
-    }
-    return terminals;
-  });
+      return terminals;
+    }),
+  );
   const checkoutsIn: (
     dir: string,
   ) => Effect.Effect<ReadonlyArray<string>, never, PlatformServices> = (dir) =>
@@ -1420,8 +1445,23 @@ export const runCheckoutsSweeper: (opts: {
       }
       return found;
     });
+  const checkoutsOf = (run: RunFacts) =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const now = yield* Clock.currentTimeMillis;
+      const ending = `${run.state}|${run.finished ?? ""}`;
+      const was = walked.get(run.dir);
+      if (was === undefined || was.ending !== ending || now - was.at >= GIT_RECHECK_MS) {
+        walked.set(run.dir, { ending, at: now, found: yield* checkoutsIn(run.dir) });
+      }
+      return yield* Effect.filter(walked.get(run.dir)?.found ?? [], (path) =>
+        fs.exists(path).pipe(Effect.orElseSucceed(() => false)),
+      );
+    });
+  const git = (args: Array<string>, cwd: string) =>
+    Effect.flatMap(gitReads(shell), (reads) => reads("git", args, cwd));
   const gitPathOf = (target: string, which: string) =>
-    Effect.map(shell("git", ["rev-parse", "--path-format=absolute", which], target), (ran) =>
+    Effect.map(git(["rev-parse", "--path-format=absolute", which], target), (ran) =>
       ran.code === 0 && pipe(ran.stdout, Str.endsWith("\n"))
         ? pipe(ran.stdout, Str.slice(0, -1))
         : null,
@@ -1444,7 +1484,7 @@ export const runCheckoutsSweeper: (opts: {
       if (dirs === null || dirs.linked) {
         return null;
       }
-      const listed = yield* shell("git", ["worktree", "list", "--porcelain", "-z"], target);
+      const listed = yield* git(["worktree", "list", "--porcelain", "-z"], target);
       if (listed.code !== 0) {
         return { keep: "git could not list its checkouts" };
       }
@@ -1506,7 +1546,7 @@ export const runCheckoutsSweeper: (opts: {
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
       for (const run of ended) {
-        const pending = new Set(yield* checkoutsIn(run.dir));
+        const pending = new Set(yield* checkoutsOf(run));
         const removing = new Set<string>();
         let decided = true;
         while (pending.size > 0 && decided) {

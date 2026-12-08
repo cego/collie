@@ -20,6 +20,7 @@ import {
   whatItSaid,
 } from "./mr";
 import type { Runner } from "./mr";
+import { gitReads } from "./git-reads";
 import { mrWords, parseMrTarget, readMrRef, readMrUrl } from "./board-model";
 import { FORGES, forgeOf, forgeOfHost } from "./forge/forge";
 import { withLock } from "./lock";
@@ -1290,9 +1291,10 @@ const inUse = Effect.fn("worktree.inUse")(function* (
     paths: ReadonlyMap<string, string>;
     keep?: string | undefined;
     leftovers: ReadonlySet<string>;
+    agents?: ReturnType<Herdr["agentList"]> | undefined;
   },
 ) {
-  const agents = yield* Effect.result(herdr.agentList());
+  const agents = yield* Effect.result(opts.agents ?? herdr.agentList());
   if (agents._tag === "Failure") {
     return null;
   }
@@ -1611,6 +1613,7 @@ interface PruneOptions {
   dryRun?: boolean;
   settling?: Settling;
   ports?: CompactionPorts;
+  agents?: ReturnType<Herdr["agentList"]>;
 }
 
 export interface Judged {
@@ -1629,6 +1632,7 @@ const prune = Effect.fn("worktree.prune")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const run = opts.run ?? shell;
+  const reads = yield* gitReads(run);
   const now = opts.now ?? (yield* Clock.currentTimeMillis);
   const statePath = path.join(opts.stateDir, PRUNE_FILE);
   // WARNING: a branch with a slash nests, so the last path part would read feature/foo as foo.
@@ -1704,6 +1708,7 @@ const prune = Effect.fn("worktree.prune")(function* (
     paths,
     keep: opts.keep,
     leftovers,
+    agents: opts.agents,
   });
   if (!use) {
     const standing = yield* conclude(round);
@@ -1719,7 +1724,7 @@ const prune = Effect.fn("worktree.prune")(function* (
     const verdict = yield* settled(worktree, {
       repo,
       use,
-      run,
+      run: reads,
       settling,
       project: projects.get(worktree.path) ?? "",
     });
@@ -1863,14 +1868,13 @@ const sweep = Effect.fn("worktree.sweep")(function* (opts: PruneOptions) {
   const lines: Array<string> = [];
   const judged: Array<Judged> = [];
   const listed = new Set<string>();
+  const reads = yield* gitReads(opts.run ?? shell);
   for (const cwd of new Set([opts.cwd, ...recorded.mine.keys()])) {
     const own = cwd === opts.cwd;
     if (!own && (listed.has(cwd) || !(yield* fs.exists(cwd)))) {
       continue;
     }
-    const found = yield* gitWorktrees(opts.run ?? shell, cwd).pipe(
-      Effect.orElseSucceed(() => null),
-    );
+    const found = yield* gitWorktrees(reads, cwd).pipe(Effect.orElseSucceed(() => null));
     const listing = found === null ? null : { worktrees: found.checkouts, source: found.repo };
     if (!own && (listing === null || Arr.every(listing.worktrees, (w) => listed.has(w.path)))) {
       continue;

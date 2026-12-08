@@ -144,6 +144,7 @@ Desktop. `harness.ts` owns how those choices launch and reexports the shared int
 | `projects.ts`           | The Projects root, where it came from, and the checkouts under it                                                                     |
 | `route.ts`              | Where a start from the Home goes: a URL's checkout by remote, else one routing call                                                   |
 | `worktree.ts`           | The checkout a mutating Run owns, keyed by its branch, and pruning the settled ones                                                   |
+| `git-reads.ts`          | A sweep's git questions about a checkout, answered again only when its stamps moved or 30 minutes passed                              |
 | `helle.ts`              | Helle as a client, and the gate a Step blocks on until it holds the project                                                           |
 | `mr.ts`                 | What a merge request step needs: assignee, template, the Linear tickets a branch answers                                              |
 | `mr-watch-model.ts`     | What wakes a Run watching a merge request, judged from what the merge watch read: pure                                                |
