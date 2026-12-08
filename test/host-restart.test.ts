@@ -6,7 +6,7 @@ import type { Duration } from "effect";
 import { Config, Effect, Fiber, FileSystem, Option, Schedule, Schema } from "effect";
 import { connect, frontDoor, ownerOf, socketOf } from "../src/host";
 import { parseJson, stringifyJson } from "../src/json";
-import { processStartTime } from "../src/lock";
+import { holderLives, processStartTime } from "../src/lock";
 import { exec, startDetached } from "./support/command";
 import { runEffect, suiteEnv } from "./support/effect";
 import { stopHost } from "./support/host";
@@ -107,27 +107,19 @@ test.skipIf(process.platform !== "linux")(
 );
 
 test.skipIf(process.platform !== "linux")(
-  "a restart reports the host it started, which carries the restart's environment",
+  "a client waiting on a marker whose holder dies starts a host itself",
   () =>
     runEffect(
       Effect.gen(function* () {
-        const fs = yield* FileSystem.FileSystem;
         const { home, state, env } = yield* stateDir;
-        expect((yield* collieJson(["host", "restart"], home, env)).exitCode).toBe(0);
+        const pid = yield* startDetached(["sleep", "4"]);
+        const start = yield* processStartTime(pid);
+        expect(yield* holderLives({ pid, start })).toBe(true);
+        yield* holdMarker(state, pid, start);
 
-        const restarted = yield* collieJson(["host", "restart"], home, {
-          ...env,
-          COLLIE_RESTART_PROBE: "carried",
-        });
-
-        expect(restarted.exitCode).toBe(0);
-        const { before, after } = parseJson(Restarted, restarted.stdout).data;
-        expect(before).not.toBeNull();
-        expect(after.pid).not.toBe(before?.pid);
-        expect((yield* ownerOf(state))?.pid).toBe(after.pid);
-        expect(yield* answeringPid(state)).toBe(after.pid);
-        const environ = Str.split(yield* fs.readFileString(`/proc/${after.pid}/environ`), "\0");
-        expect(environ).toContain("COLLIE_RESTART_PROBE=carried");
+        expect(
+          (yield* collieJson(["task", "list"], home, env)).said.error?.message,
+        ).toBeUndefined();
       }).pipe(Effect.scoped),
     ),
 );

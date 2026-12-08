@@ -6374,26 +6374,46 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
     return first.success;
   }
   const marker = restartingOf(dir);
-  const starter = Effect.flatMap(lockHolder(marker), (holder) =>
-    ask(dir).pipe(
-      retryingOnHost("100 millis"),
-      Effect.timeout(HOST_START_TIMEOUT),
-      Effect.catch(() =>
-        unavailable(
-          dir,
-          `pid ${holder?.pid ?? "unknown"} is starting the host, and none answered within ${HOST_START_TIMEOUT}`,
-        ),
-      ),
-    ),
-  );
   const fs = yield* FileSystem.FileSystem;
   // WARNING: The marker is claimed before deciding to spawn, so a restart never races a client's host.
-  return yield* fs.makeDirectory(dir, { recursive: true }).pipe(
-    Effect.andThen(withLock(marker, starter, startRunning(dir, hostEnv, build), 1)),
-    Effect.catchTags({
-      PlatformError: (cause) => Effect.fail(unavailable(dir, String(cause))),
-      SchemaError: (cause) => Effect.fail(unavailable(dir, String(cause))),
-    }),
+  for (;;) {
+    const started = yield* fs.makeDirectory(dir, { recursive: true }).pipe(
+      Effect.andThen(
+        withLock(
+          marker,
+          awaitStarter(dir, marker),
+          startRunning(dir, hostEnv, build).pipe(Effect.asSome),
+          1,
+        ),
+      ),
+      Effect.catchTags({
+        PlatformError: (cause) => Effect.fail(unavailable(dir, String(cause))),
+        SchemaError: (cause) => Effect.fail(unavailable(dir, String(cause))),
+      }),
+    );
+    if (Option.isSome(started)) {
+      return started.value;
+    }
+  }
+});
+
+const awaitStarter = Effect.fn("Host.awaitStarter")(function* (dir: string, marker: string) {
+  const holder = yield* lockHolder(marker);
+  const held = Effect.flatMap(lockHolder(marker), (now) =>
+    now === null ? Effect.succeed(false) : holderLives(now),
+  );
+  const answered = yield* ask(dir).pipe(
+    retryingOnHost("100 millis", { while: () => held }),
+    Effect.timeoutOption(HOST_START_TIMEOUT),
+    Effect.option,
+    Effect.map(Option.flatten),
+  );
+  if (Option.isSome(answered) || !(yield* held)) {
+    return answered;
+  }
+  return yield* unavailable(
+    dir,
+    `pid ${holder?.pid ?? "unknown"} is starting the host, and none answered within ${HOST_START_TIMEOUT}`,
   );
 });
 
