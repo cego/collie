@@ -3896,7 +3896,15 @@ const makeAgents: (
         const statusNow = Effect.suspend(() => host.herdr.agentStatus(launched.agent)).pipe(
           Effect.orElseSucceed(() => null),
         );
-        const settled = Effect.map(statusNow, (status) => status !== null && isSettled(status));
+        // WARNING: confirmed with core itself: the events view can lag a send that started a turn.
+        const settled = Effect.flatMap(statusNow, (seen) =>
+          seen !== null && isSettled(seen)
+            ? Effect.suspend(() => host.herdr.agentTurn(launched.agent)).pipe(
+                Effect.map((core) => isSettled(core.status)),
+                Effect.orElseSucceed(() => false),
+              )
+            : Effect.succeed(false),
+        );
         let working = turnBegun.delete(launched.agent);
         const next = yield* wakesOf(launched);
         for (;;) {
@@ -3906,13 +3914,14 @@ const makeAgents: (
             working &&
             status !== null &&
             isSettled(status) &&
-            (yield* absent) &&
             (yield* unasked) &&
             (yield* may) &&
             !(yield* holdsBudgetOf(launched.runId, launched.agent)) &&
             (openQuestions.get(launched.agent)?.size ?? 0) === 0 &&
             // WARNING: `unasked` can wait out a delivery of answers, which starts a turn.
-            (yield* settled)
+            (yield* settled) &&
+            // WARNING: read last, after the turn is confirmed ended, or an Output written meanwhile is missed.
+            (yield* absent)
           ) {
             return;
           }

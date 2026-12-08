@@ -10,6 +10,7 @@ import { parseJson, stringifyJson } from "../../src/json";
 import { controlDir } from "../../src/compaction";
 import { recordClaudeEvent } from "../../src/compactors";
 import { MOVED_FACTS, buildTimes, countsIn, syncTimes } from "../../src/costs";
+import type { TaskView } from "../../src/board-model";
 import type { PlatformServices } from "../../src/platform";
 import type { Dump } from "../../src/costs";
 import { runEffect } from "../../test/support/effect";
@@ -19,6 +20,7 @@ import { measuring, refusal, userStateDir } from "../record-open/guards";
 import { boardNow, cloneHistory, followed, mismatches } from "../history-size/seed";
 import type { Expected } from "../history-size/seed";
 import { builtBinary, enter, make, root, waitFilled, worldOf } from "../history-size/world";
+import { settled } from "./settle";
 
 const WORKLOAD_MS = 60_000;
 const SPREAD_MS = 10_000;
@@ -202,7 +204,25 @@ const sample = Effect.gen(function* () {
         Effect.ignore,
       ),
     );
-  yield* following((door) => Effect.flatMap(followed(door), Stream.runDrain));
+  const shown = new Map<string, TaskView>();
+  yield* following((door) =>
+    Effect.flatMap(followed(door), (board) =>
+      Stream.runForEach(board, (message) =>
+        Effect.sync(() => {
+          if (message._tag === "Snapshot") {
+            shown.clear();
+            for (const task of message.tasks) {
+              shown.set(task.id, task);
+            }
+          } else if (message._tag === "Upsert") {
+            shown.set(message.task.id, message.task);
+          } else if (message._tag === "Remove") {
+            shown.delete(message.id);
+          }
+        }),
+      ),
+    ),
+  );
   yield* following((desktop) =>
     Effect.andThen(
       desktop.declare({ frontDoor: "desktop" }),
@@ -303,8 +323,19 @@ const sample = Effect.gen(function* () {
   }
   yield* Effect.sleep(Math.max(0, WORKLOAD_MS - (performance.now() - started)));
   yield* Fiber.joinAll(fibers);
+  const factsIn = (read: typeof before) =>
+    Arr.reduce(MOVED_FACTS, 0, (sum, kind) => sum + read.moved_facts[kind]);
+  // WARNING: an answer's agent events land after the bench's step ends, so the readings wait for the host to settle.
+  const after = yield* settled(
+    Effect.sync(() => ({ counts: counts(), board: [...shown.values()] })),
+    (earlier, later) =>
+      factsIn(earlier.counts) === factsIn(later.counts) &&
+      mismatches(expected, later.board).length === 0,
+  ).pipe(
+    Effect.map((reading) => reading.counts),
+    Effect.catch((why) => Effect.sync(() => (errors.push(why), counts()))),
+  );
   const cpuAfter = cpuMs(pid);
-  const after = counts();
   const dump = yield* builtSince(pid);
   const window = performance.now() - started;
   const builds = buildTimes(dump, window);
@@ -313,11 +344,7 @@ const sample = Effect.gen(function* () {
     onNone: () => ["the final board could not be read"],
     onSome: (tasks) => mismatches(expected, tasks),
   });
-  const facts = Arr.reduce(
-    MOVED_FACTS,
-    0,
-    (sum, kind) => sum + after.moved_facts[kind] - before.moved_facts[kind],
-  );
+  const facts = factsIn(after) - factsIn(before);
   const per = (n: number) => n / facts;
   for (const [series, timed] of [
     ["moved fact", facts > 0 ? [facts] : []],

@@ -180,6 +180,43 @@ test("a publication no reader follows prepares only the board a reader then subs
     }),
   ));
 
+test("a new subscriber gets the last publication while the next one is still being prepared", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const boards = yield* Queue.unbounded<ReadonlyArray<TaskView>>();
+      const preparing = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const { subscribe } = yield* publishBoard({
+        head: Effect.succeed(HEAD),
+        boards: Stream.fromQueue(boards).pipe(
+          Stream.map((tasks) => ({ covers: 0, board: { tasks, projects: [] } })),
+        ),
+        noted: () => 0,
+        bound: 1 << 20,
+        prepare: (board) =>
+          board.tasks[0]?.name === "Two"
+            ? Deferred.succeed(preparing, undefined).pipe(
+                Effect.andThen(Deferred.await(release)),
+                Effect.as(board),
+              )
+            : Effect.succeed(board),
+      });
+      yield* Queue.offer(boards, [task({ id: "a", name: "One" })]);
+      const first = yield* Stream.toPull(subscribe);
+      const before = (yield* first)[0].wire;
+      yield* Queue.offer(boards, [task({ id: "a", name: "Two" })]);
+      yield* Deferred.await(preparing);
+
+      const later = yield* Stream.toPull(subscribe);
+      const sent = yield* later.pipe(Effect.timeout("100 millis"));
+      expect(sent[0].wire).toBe(before);
+
+      yield* Deferred.succeed(release, undefined);
+      const next = decoded((yield* later)[0].wire);
+      expect(next._tag === "Upsert" ? next.task.name : next._tag).toBe("Two");
+    }),
+  ));
+
 test("a reader waiting for its first board does not hold back the build it waits for", () =>
   runEffect(
     Effect.gen(function* () {

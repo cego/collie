@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
-import { Effect, Schema, Stream } from "effect";
+import { Effect, Schema } from "effect";
 import { frontDoor, socketOf } from "../src/host";
 import { stopHost, until } from "./support/host";
 import { collie, proves, save } from "./support/world";
@@ -13,13 +13,15 @@ type Door = Effect.Success<ReturnType<typeof frontDoor>>;
 const hostOf = (world: World) =>
   Effect.andThen(collie(world, ["board"]), frontDoor(socketOf(world.state)));
 const boardOf = (door: Door) =>
-  Stream.runHead(door.board()).pipe(
-    Effect.flatMap((first) =>
-      Option.isSome(first) && first.value._tag === "Snapshot"
-        ? Effect.succeed({ tasks: first.value.tasks, projects: first.value.projects ?? [] })
-        : Effect.die(new Error("the host sent no board")),
-    ),
-  );
+  door
+    .boardFresh()
+    .pipe(
+      Effect.flatMap((first) =>
+        first._tag === "Snapshot"
+          ? Effect.succeed({ tasks: first.tasks, projects: first.projects ?? [] })
+          : Effect.die(new Error("the host sent no board")),
+      ),
+    );
 const made = (door: Door, action: Schema.Json, request: string) =>
   door.act({ actions: [action], request }).pipe(
     Effect.flatMap(([one]) =>

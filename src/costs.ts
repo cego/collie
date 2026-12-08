@@ -8,6 +8,8 @@ import {
   writeFileSync,
   // oxlint-disable-next-line effecttsgo/node-builtin-import -- A signal handler writes its reading synchronously.
 } from "node:fs";
+// oxlint-disable-next-line effecttsgo/node-builtin-import -- a held build waits on a FIFO's writer without blocking the host.
+import { readFile } from "node:fs/promises";
 import { Database } from "bun:sqlite";
 import type { Statement } from "bun:sqlite";
 import { Clock, Config, Duration, Effect, Layer, Option } from "effect";
@@ -39,6 +41,7 @@ export interface SyncRound {
 const syncRounds: Array<SyncRound> = [];
 let planted: Database | undefined;
 let plantedAgents: string | undefined;
+let holdBuilds: string | undefined;
 const building = new Set<Build>();
 
 const add = (at: number, n: number) => {
@@ -262,9 +265,15 @@ export const timedBuild = <A, E, R>(build: Effect.Effect<A, E, R>) =>
       return build;
     }
     planted?.query("SELECT * FROM collie_runs").all();
+    const hold = holdBuilds;
+    // WARNING: a test's hold: while its FIFO exists, a build waits for a writer to open and close it.
+    const held =
+      hold !== undefined && existsSync(hold)
+        ? Effect.promise(() => readFile(hold).catch(() => undefined))
+        : Effect.void;
     const started: Build = { began: monotonicMs() };
     building.add(started);
-    return build.pipe(
+    return Effect.andThen(held, build).pipe(
       Effect.ensuring(
         Effect.sync(() => {
           building.delete(started);
@@ -290,6 +299,9 @@ export const countCosts = Effect.gen(function* () {
   if (yield* Config.Boolean("COLLIE_COSTS_PLANT_LIVE").pipe(Config.withDefault(false))) {
     plantedAgents = yield* Config.String("COLLIE_STATE_DIR");
   }
+  holdBuilds = Option.getOrUndefined(
+    yield* Config.option(Config.String("COLLIE_COSTS_HOLD_BUILDS")),
+  );
   yield* Effect.sync(() =>
     process.on("SIGUSR2", () => {
       writeFileSync(

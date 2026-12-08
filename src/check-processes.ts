@@ -29,7 +29,6 @@ import { KEPT_BYTES, SUPERVISE, checkFiles } from "./check-supervisor";
 import { boundProcesses, groupMembers, groupOf, startedOf, stillRunning } from "./processes";
 import { StepPlace } from "./steps";
 import { FINISHED_CHECK, RUNNING_CHECK, RunRecords } from "./run-records";
-import type { RunRecordsApi } from "./run-records";
 import { epochMs, nowIso } from "./time";
 import { FailedTestSchema, IsolatedSchema, VerificationSchema } from "./verify-model";
 import { processesAgainAfter, retryOnProcesses, untilProcesses } from "./syncers/processes";
@@ -159,6 +158,7 @@ export interface CheckProcessesApi {
   // WARNING: includes a check still being spawned; its record goes only once it is gone.
   readonly killEnded: Effect.Effect<void>;
   readonly collecting: Effect.Effect<ReadonlyArray<string>>;
+  readonly runningCount: () => number;
   readonly left: Effect.Effect<ReadonlyArray<Leftover>>;
   readonly stillRuns: (leftover: Leftover) => Effect.Effect<boolean>;
   readonly endLeftover: (leftover: Leftover) => Effect.Effect<LeftoverEnd>;
@@ -187,29 +187,6 @@ const checkOutputDir = (stateDir: string) => `${stateDir}/check-output`;
 const outputsOf = (stateDir: string, id: string) => checkFiles(checkOutputDir(stateDir), id);
 
 const finishingPath = (stateDir: string, id: string) => `${checkOutputDir(stateDir)}/${id}.json`;
-
-const removeRecord = (
-  fs: FileSystem.FileSystem,
-  records: RunRecordsApi,
-  stateDir: string,
-  record: { readonly id: string; readonly run: string },
-) => {
-  const { id } = record;
-  const outputs = outputsOf(stateDir, id);
-  return Effect.andThen(
-    records
-      .setControl(RUNNING_CHECK, "", null, id, record.run)
-      .pipe(
-        Effect.andThen(records.setControl(FINISHED_CHECK, "", null, id, record.run)),
-        Effect.andThen(slotFreed(stateDir)),
-      ),
-    Effect.forEach(
-      [finishingPath(stateDir, id), outputs.stdout, outputs.stderr, outputs.pid, outputs.exit],
-      (path) => fs.remove(path, { force: true }).pipe(Effect.ignore),
-      { discard: true },
-    ),
-  );
-};
 
 const writeWhole = (fs: FileSystem.FileSystem, path: string, text: string) =>
   fs.writeFileString(`${path}.new`, text).pipe(
@@ -422,6 +399,7 @@ const unrecorded: CheckProcessesApi = {
   endAll: Effect.succeed([]),
   killEnded: Effect.void,
   collecting: Effect.succeed([]),
+  runningCount: () => 0,
   left: Effect.succeed([]),
   stillRuns: () => Effect.succeed(false),
   endLeftover: () => Effect.succeed("already gone"),
@@ -617,6 +595,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
     ),
   );
   const collecting = new Map<string, Collecting>();
+  const runningIds = new Set<string>();
   const kept = new Map<string, Kept>();
   const unclaimed = new Map<
     string,
@@ -630,9 +609,32 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
   const ours = new Set<string>();
   const host = { pid: process.pid, started: (yield* startedOf(process.pid)) ?? "" };
 
+  const setRunning = ({ id, run }: Pick<CheckRecord, "id" | "run">, record: CheckRecord | null) =>
+    records
+      .setControl(RUNNING_CHECK, "", record === null ? null : encodeCheckRecord(record), id, run)
+      .pipe(
+        Effect.tap(() =>
+          Effect.sync(() => (record === null ? runningIds.delete(id) : runningIds.add(id))),
+        ),
+      );
+  const removeRecord = (record: Pick<CheckRecord, "id" | "run">) => {
+    const { id } = record;
+    const outputs = outputsOf(dir, id);
+    return Effect.andThen(
+      setRunning(record, null).pipe(
+        Effect.andThen(records.setControl(FINISHED_CHECK, "", null, id, record.run)),
+        Effect.andThen(slotFreed(dir)),
+      ),
+      Effect.forEach(
+        [finishingPath(dir, id), outputs.stdout, outputs.stderr, outputs.pid, outputs.exit],
+        (path) => fs.remove(path, { force: true }).pipe(Effect.ignore),
+        { discard: true },
+      ),
+    );
+  };
   const untrack = (id: string) => Effect.sync(() => collecting.delete(id));
   const forget = (record: CheckRecord) =>
-    removeRecord(fs, records, dir, record).pipe(Effect.andThen(untrack(record.id)));
+    removeRecord(record).pipe(Effect.andThen(untrack(record.id)));
   const endOwn = (entry: Collecting) =>
     Effect.suspend(() =>
       entry.handed
@@ -645,7 +647,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
                     whole
                       ? forget(entry.record)
                       : untilProcesses(wholeGroupGone(entry.record), Boolean, "250 millis").pipe(
-                          Effect.andThen(removeRecord(fs, records, dir, entry.record)),
+                          Effect.andThen(removeRecord(entry.record)),
                           Effect.ignore,
                           Effect.forkIn(scope),
                           Effect.asVoid,
@@ -744,7 +746,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           ? "ended"
           : "still running";
       if (outcome !== "still running") {
-        yield* removeRecord(fs, records, dir, leftover);
+        yield* removeRecord(leftover);
       }
       const line = saidOf(leftover, outcome);
       yield* Effect.logInfo(line);
@@ -898,14 +900,14 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
             collecting.set(id, entry);
             return { handle, record, entry };
           }).pipe(
-            Effect.onError(() => removeRecord(fs, records, dir, { id, run: check.run })),
+            Effect.onError(() => removeRecord({ id, run: check.run })),
             Effect.ensuring(Effect.sync(() => spawning.delete(id))),
           );
           yield* Effect.addFinalizer(() => endOwn(entry));
           if (entry.ended) {
             yield* signalAll([id], killing ? "SIGKILL" : "SIGTERM");
           }
-          yield* records.setControl(RUNNING_CHECK, "", encodeCheckRecord(record), id, record.run);
+          yield* setRunning(record, record);
           if (slot !== null && slot.recorded === null) {
             slot.recorded = id;
           }
@@ -1190,13 +1192,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
         }
         const taken: CheckRecord = { ...record, host };
         if (hasRow) {
-          yield* records.setControl(
-            RUNNING_CHECK,
-            "",
-            encodeCheckRecord(taken),
-            record.id,
-            record.run,
-          );
+          yield* setRunning(taken, taken);
         } else {
           yield* keepFinished(taken);
         }
@@ -1227,9 +1223,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
               Effect.suspend(() =>
                 stillOurs()
                   ? keepFinished(taken).pipe(
-                      Effect.andThen(
-                        records.setControl(RUNNING_CHECK, "", null, record.id, record.run),
-                      ),
+                      Effect.andThen(setRunning(record, null)),
                       Effect.andThen(slotFreed(dir)),
                       Effect.andThen(
                         Effect.suspend(() =>
@@ -1268,6 +1262,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
     endAll,
     killEnded,
     collecting: Effect.sync(() => [...collecting.keys()]),
+    runningCount: () => runningIds.size,
     left,
     stillRuns,
     endLeftover,
