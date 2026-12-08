@@ -3,7 +3,7 @@ import * as Option from "effect/Option";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, Fiber, FileSystem, Schema, Stream } from "effect";
+import { Effect, Fiber, FileSystem, Order, Schema, Stream } from "effect";
 import { runningChecks } from "../src/check-processes";
 import { writeConfigValue } from "../src/config";
 import { evidenceDir } from "../src/engine";
@@ -13,6 +13,7 @@ import { connect, frontDoor, socketOf } from "../src/host";
 import { holdsBudgetOf, memoryWaitOf, waitLine } from "../src/memory-wait";
 import { readVerifications } from "../src/verify";
 import { VerifySpecSchema } from "../src/verify-spec";
+import { FakeBin } from "./support/bin";
 import { exec } from "./support/command";
 import { root, stopHost, until } from "./support/host";
 import { hostRecords, launchOf, registeredAt } from "./support/records";
@@ -64,6 +65,22 @@ const machineOf = (world: World, allowed: string | null) =>
       yield* fs.writeFileString(`${proc}/self/status`, `Cpus_allowed_list:\t${allowed}\n`);
     }
     return proc;
+  }).pipe(Effect.orDie);
+
+const systemd = (world: World, scopes: boolean) =>
+  Effect.gen(function* () {
+    const bin = yield* Effect.acquireRelease(FakeBin.make(`${world.home}/bin`), (made) =>
+      made.restore(),
+    );
+    yield* bin.add(
+      "systemd-run",
+      scopes
+        ? 'case "$1" in --version) echo "systemd 258"; exit 0;; esac\nwhile [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done\n[ "$#" -eq 0 ] && exit 0\nshift\nexec "$@"'
+        : 'echo "Failed to connect to bus: No medium found" >&2; exit 1',
+    );
+    yield* bin.add("systemctl", "exit 0");
+    yield* bin.add("busctl", "exit 0");
+    return { COLLIE_SYSTEMD_RUN: `${world.home}/bin/systemd-run` };
   }).pipe(Effect.orDie);
 
 const committed = (world: World, checks: ReadonlyArray<typeof VerifySpecSchema.Type>) =>
@@ -209,19 +226,35 @@ test("a Check over the Machine's check_concurrency waits for a slot, pausing onl
     ["attended.workflow.ts", "checking.workflow.ts"],
   ));
 
-test("an agent and a Check start with the thread budget of the Machine's effective cores, replacing what the host inherited and what a role's profile sets", () =>
+test("a Check alone gets every effective core and the third of three a third, while each agent gets the cap share; both replace what the host inherited and what a role's profile sets", () =>
   proves(
     "collie-thread-budget-",
     (world, core) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const seen = `${world.home}/seen-env`;
-        yield* committed(world, []);
+        const held = (name: string) => `${world.home}/${name}`;
+        for (const name of ["held-a", "held-b"]) {
+          yield* fs.makeDirectory(held(name)).pipe(Effect.orDie);
+          yield* Effect.addFinalizer(() =>
+            fs.writeFileString(`${held(name)}/release`, "").pipe(Effect.ignore),
+          );
+        }
+        yield* committed(
+          world,
+          Arr.map(["held-a", "held-b"], (name) => ({
+            name,
+            executable: `${root}test/fixtures/checks/held.sh`,
+            argv: [held(name)],
+            cwd: ".",
+          })),
+        );
         yield* hostEnv({
           COLLIE_STATE_DIR: world.state,
           COLLIE_USER_DIR: world.config,
           COLLIE_PROC: yield* machineOf(world, "0-23"),
+          COLLIE_MEMORY_EVERY: "100 millis",
           GOMAXPROCS: "64",
+          ...(yield* systemd(world, true)),
         });
         yield* writeConfigValue(
           world.config,
@@ -231,6 +264,135 @@ test("an agent and a Check start with the thread budget of the Machine's effecti
           }),
         ).pipe(Effect.orDie);
         const client = yield* connect(world.state).pipe(Effect.orDie);
+        const start = (id: string, input: Readonly<Record<string, string>>) =>
+          client
+            .start({
+              project: world.project,
+              id,
+              request: `start-${id}-${Rec.values(input)[0]}`,
+              input,
+            })
+            .pipe(Effect.orDie);
+        const budgetOf = (threads: string) =>
+          Rec.fromEntries(
+            Arr.map(
+              ["GOMAXPROCS", "RAYON_NUM_THREADS", "UV_THREADPOOL_SIZE", "VITEST_MAX_WORKERS"],
+              (name) => [name, threads] as const,
+            ),
+          );
+        const agentEnvOf = (runId: string) =>
+          Effect.gen(function* () {
+            const launched = (yield* until(
+              () => launchOf(world.state, runId, "build"),
+              (one) => one !== undefined,
+            ))!;
+            const launches = Arr.getSomes(
+              Arr.map(
+                Str.split(yield* fs.readFileString(core.logPath).pipe(Effect.orDie), "\n"),
+                (line) => Schema.decodeOption(Launched)(line),
+              ),
+            );
+            return Option.getOrUndefined(
+              Arr.findFirst(launches, (one) => one.params.name === launched.agent),
+            )?.params.env;
+          });
+        const verifiedEnv = (runId: string, name: string) =>
+          Effect.gen(function* () {
+            const seen = `${world.home}/seen-${name}`;
+            const ran = yield* collie(world, [
+              "verify",
+              "--run",
+              runId,
+              "--cwd",
+              world.project,
+              "--name",
+              name,
+              "--",
+              "/bin/sh",
+              "-c",
+              `env > ${seen}`,
+            ]);
+            expect(ran.exit).toBe(0);
+            const lines = Str.split(yield* fs.readFileString(seen).pipe(Effect.orDie), "\n");
+            return Rec.fromEntries(
+              Arr.map(Rec.keys(budgetOf("")), (variable) => [
+                variable,
+                Arr.filter(lines, Str.startsWith(`${variable}=`)),
+              ]),
+            );
+          });
+        const seenAs = (threads: string) =>
+          Rec.map(budgetOf(threads), (value, variable) => [`${variable}=${value}`]);
+
+        const { runId } = yield* start("attended", { work: "it" });
+        expect(yield* agentEnvOf(runId)).toMatchObject(budgetOf("3"));
+        expect(yield* verifiedEnv(runId, "alone")).toEqual(seenAs("24"));
+
+        for (const [name, running] of [
+          ["held-a", 1],
+          ["held-b", 2],
+        ] as const) {
+          yield* start("checking", { check: name, cwd: world.project });
+          yield* until(
+            () => hostRecords(world.state, runningChecks),
+            (rows) => rows.length === running,
+          );
+        }
+        const rows = yield* hostRecords(world.state, runningChecks);
+        expect(
+          Arr.map(
+            Arr.sort(
+              rows,
+              Order.mapInput(Order.String, (row: { readonly name: string }) => row.name),
+            ),
+            (row) => [row.name, row.threads],
+          ),
+        ).toEqual([
+          ["held-a", 24],
+          ["held-b", 12],
+        ]);
+        const another = yield* start("attended", { work: "more" });
+        expect(yield* agentEnvOf(another.runId)).toMatchObject(budgetOf("3"));
+        expect(yield* verifiedEnv(runId, "third")).toEqual(seenAs("8"));
+
+        const meminfo = `${world.home}/proc/meminfo`;
+        const plenty = yield* fs.readFileString(meminfo).pipe(Effect.orDie);
+        yield* fs
+          .writeFileString(
+            meminfo,
+            `MemTotal: ${100 * 1_048_576} kB\nMemAvailable: ${5 * 1_048_576} kB\n`,
+          )
+          .pipe(Effect.orDie);
+        const short = yield* Effect.forkChild(verifiedEnv(runId, "short"));
+        const wait = yield* until(
+          () =>
+            hostRecords(world.state, memoryWaitOf(runId)).pipe(Effect.orElseSucceed(() => null)),
+          (one) => one !== null,
+        );
+        expect(waitLine(wait!)).toMatch(
+          /^Waiting for memory on .+: 5\.0 of 100\.0 GB available\.$/,
+        );
+        yield* fs.writeFileString(meminfo, plenty).pipe(Effect.orDie);
+        expect(yield* Fiber.join(short)).toEqual(seenAs("8"));
+      }).pipe(Effect.ensuring(stopHost(world.state))),
+    ["attended.workflow.ts", "checking.workflow.ts"],
+  ));
+
+test("where systemd cannot place work, a Check that runs alone keeps the cap share", () =>
+  proves(
+    "collie-thread-budget-unplaced-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const seen = `${world.home}/seen-env`;
+        yield* committed(world, []);
+        yield* hostEnv({
+          COLLIE_STATE_DIR: world.state,
+          COLLIE_USER_DIR: world.config,
+          COLLIE_PROC: yield* machineOf(world, "0-23"),
+          ...(yield* systemd(world, false)),
+        });
+        const client = yield* connect(world.state).pipe(Effect.orDie);
         const { runId } = yield* client
           .start({
             project: world.project,
@@ -239,27 +401,6 @@ test("an agent and a Check start with the thread budget of the Machine's effecti
             input: { work: "it" },
           })
           .pipe(Effect.orDie);
-        const launched = (yield* until(
-          () => launchOf(world.state, runId, "build"),
-          (one) => one !== undefined,
-        ))!;
-        const budget = {
-          GOMAXPROCS: "3",
-          RAYON_NUM_THREADS: "3",
-          UV_THREADPOOL_SIZE: "3",
-          VITEST_MAX_WORKERS: "3",
-        };
-        const launches = Arr.getSomes(
-          Arr.map(
-            Str.split(yield* fs.readFileString(core.logPath).pipe(Effect.orDie), "\n"),
-            (line) => Schema.decodeOption(Launched)(line),
-          ),
-        );
-        const agentEnv = Option.getOrUndefined(
-          Arr.findFirst(launches, (one) => one.params.name === launched.agent),
-        )?.params.env;
-        expect(agentEnv).toMatchObject(budget);
-
         const ran = yield* collie(world, [
           "verify",
           "--run",
@@ -267,7 +408,7 @@ test("an agent and a Check start with the thread budget of the Machine's effecti
           "--cwd",
           world.project,
           "--name",
-          "env",
+          "alone",
           "--",
           "/bin/sh",
           "-c",
@@ -275,9 +416,10 @@ test("an agent and a Check start with the thread budget of the Machine's effecti
         ]);
         expect(ran.exit).toBe(0);
         const lines = Str.split(yield* fs.readFileString(seen).pipe(Effect.orDie), "\n");
-        for (const [name, value] of Rec.toEntries(budget)) {
-          expect(Arr.filter(lines, Str.startsWith(`${name}=`))).toEqual([`${name}=${value}`]);
-        }
+        expect(Arr.filter(lines, Str.startsWith("GOMAXPROCS="))).toEqual(["GOMAXPROCS=3"]);
+        expect(Arr.filter(lines, Str.startsWith("VITEST_MAX_WORKERS="))).toEqual([
+          "VITEST_MAX_WORKERS=3",
+        ]);
       }).pipe(Effect.ensuring(stopHost(world.state))),
     ["attended.workflow.ts"],
   ));

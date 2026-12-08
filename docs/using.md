@@ -4507,10 +4507,23 @@ starts when a Check ends, or at the next read 15 seconds on. Only Checks wait: a
 Runs still start and agents still launch. Nothing waits for load or CPU pressure.
 
 Every Run agent and every Check starts with a **Thread budget**: `GOMAXPROCS`,
-`RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS` set to
-max(2, floor(effective cores / cap)), 3 on 24 cores at `auto`. Collie's value replaces one
-the host inherited and one a role's `agent_profile` env sets. The chats are yours and are
-started without it.
+`RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS` set to the same number.
+A Check gets the effective cores divided by the Checks holding a slot as it starts, itself
+included, and at least 2: on 24 cores a Check alone gets 24, the second of two 12, and the
+third of three 8. It keeps that number when more Checks start after it: each Check runs in
+a scope of its own in the work slice (below), and sibling scopes share the CPU by weight,
+not by thread count, so an early Check gets no more of the Machine than a later one when
+both are busy. A Check the work slice cannot place has no scope to share by, so it gets the
+cap share, max(2, floor(effective cores / cap)), 3 on 24 cores at `auto`. The budget a
+Check started with is kept on its running-Checks row. A new Check still waits for memory as
+it is measured, so a Check's extra workers count against `memory_hold` once they use it.
+
+A Run agent gets the cap share whatever is running. An agent lives for hours, so the Checks
+running when it launched say nothing about the Machine while it works, and agents are not
+capped: twenty agents each sized to a near-idle Machine would oversubscribe it as soon as
+they build at once. Heavy work an agent runs through `collie verify` gets a Check's budget.
+Collie's value replaces one the host inherited and one a role's `agent_profile` env sets.
+The chats are yours and are started without it.
 
 On Linux with a systemd user manager, the host moves itself into a scope of its own in
 `collie.slice` as it starts, however it was started, including `collie host --dir` in a

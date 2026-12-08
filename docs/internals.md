@@ -412,8 +412,11 @@ still hands it on and the next host's replay claims its result instead of runnin
 A claim removes both rows. A slot's
 release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
 control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
-the cap and the Thread budget; `launch` in `src/agents.ts` and `hostCheckProcesses`' `threads`
-put the budget in the environment of every Run agent and Check. `COLLIE_CGROUP` names the
+the cap and the agents' Thread budget, which `launch` in `src/agents.ts` puts in every Run
+agent's environment. A Check's budget is read as it spawns, in `runAnew`: `checksHeld` counts
+the same rows and slots as the wait, plus the Check itself when it holds no slot, and
+`hostCheckProcesses`' `threads` divides the effective cores by it, or gives the cap share when
+`WorkSlice` does not place the Check. The number is kept as the row's `threads`. `COLLIE_CGROUP` names the
 cgroup v2 mount read for `cpu.max`, as `COLLIE_PROC` names `/proc`.
 
 The same wait holds for disk: `waitForMemory` also reads `src/disk.ts`, the `df -Pk` reading

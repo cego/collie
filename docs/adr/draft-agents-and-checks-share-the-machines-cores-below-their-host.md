@@ -30,9 +30,14 @@ seen as a memory wait is seen: the card's sentence names the Machine and how man
 agent's Output budget does not run while its `verify` waits.
 
 **D3. A thread budget.** Every agent Collie launches for a Run and every Check it runs starts with
-`GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS` set to
-max(2, floor(effective cores / check cap)), 3 on vm-mk. Collie's value replaces one the host's
-environment carries.
+`GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS` set to one
+number. A Check placed in the work slice (D4) gets max(2, floor(effective cores / the Checks
+holding a slot as it starts, itself included)): 24 alone on vm-mk, 3 at a full cap of 8. It
+keeps that number as others start, because its scope shares the CPU with theirs by weight,
+not by thread count. A Check that cannot be placed, and every agent, gets the cap share,
+max(2, floor(effective cores / check cap)), 3 on vm-mk: an unplaced Check has no scope to share
+by, and an agent outlives any count of the Checks running at its launch and is not capped.
+Collie's value replaces one the host's environment carries.
 
 **D4. A lighter slice for the work.** On Linux with a systemd user manager, the host runs in a
 scope of its own in `collie.slice`, at systemd's default weight. Agents and Checks run in
@@ -48,7 +53,8 @@ D4; memory and disk are still waited for.
 ## Consequences
 
 - A saturated Machine slows the agents and checks, not the host's answers.
-- A suite that sizes its workers from `VITEST_MAX_WORKERS` runs with fewer threads under Collie than
-  when the human runs it by hand. Collie's own `tools/test.ts` keeps its per-Machine test budget.
+- A suite that sizes its workers from `VITEST_MAX_WORKERS` runs with as many threads as by hand when
+  its Check runs alone, and with fewer as Checks share the Machine. A Check started alone keeps its
+  workers when others join, so it spends more memory and context switches than its share needs. Collie's own `tools/test.ts` keeps its per-Machine test budget.
 - Limits on memory or IO stay the Machine owner's to set on `collie-work.slice`; Collie sets only its
   weight.

@@ -22,7 +22,8 @@ import { systemError } from "effect/PlatformError";
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { Scope } from "effect";
-import { CurrentCheckSlot, slotFreed } from "./check-slot";
+import { CurrentCheckSlot, checksHeld, slotFreed, slotsOf } from "./check-slot";
+import { threadEnv } from "./cores";
 import { WorkSlice } from "./work-slice";
 import { KEPT_BYTES, SUPERVISE, checkFiles } from "./check-supervisor";
 import { boundProcesses, groupMembers, groupOf, startedOf, stillRunning } from "./processes";
@@ -173,6 +174,7 @@ const RecordSchema = Schema.Struct({
   leader: Schema.Struct({ pid: Schema.Finite, started: Schema.String, group: Schema.Finite }),
   host: Schema.Struct({ pid: Schema.Finite, started: Schema.String }),
   started: Schema.String,
+  threads: Schema.optionalKey(Schema.Finite),
 });
 export type CheckRecord = Schema.Schema.Type<typeof RecordSchema>;
 export const encodeCheckRecord = flow(
@@ -599,10 +601,11 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
   readonly sweep: boolean;
   readonly supervisor?: ReadonlyArray<string>;
   readonly handedOver?: HandedOver;
-  readonly threads?: Effect.Effect<Readonly<Record<string, string>>>;
+  readonly threads?: (held: number | null) => Effect.Effect<number | null>;
 }) {
   const { dir, installation, kill = processKill, supervisor } = options;
-  const threads = options.threads ?? Effect.succeed({});
+  const threads = options.threads ?? (() => Effect.succeed(null));
+  const startedWith = new Map<string, number>();
   const slice = yield* WorkSlice;
   const fs = yield* FileSystem.FileSystem;
   const records = yield* RunRecords;
@@ -882,7 +885,9 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
               },
               host,
               started: began,
+              ...(startedWith.has(id) && { threads: startedWith.get(id)! }),
             };
+            startedWith.delete(id);
             const entry: Collecting = {
               check,
               record,
@@ -958,7 +963,25 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
                   command: { ...command, argv: [...command.argv], spec: command.spec },
                 }),
           ),
-          Effect.andThen(threads),
+          Effect.andThen(
+            Effect.gen(function* () {
+              // WARNING: only a placed Check shares CPU by its scope's weight, so an unplaced one keeps the cap share.
+              if (!(yield* slice.placement).placed) {
+                return yield* threads(null);
+              }
+              const rows = new Set(
+                Arr.map(yield* records.everyControl(RUNNING_CHECK), (row) => row.key),
+              );
+              return yield* threads(checksHeld(rows, slotsOf(dir).taken, yield* CurrentCheckSlot));
+            }),
+          ),
+          Effect.map((started) => {
+            if (started === null) {
+              return {};
+            }
+            startedWith.set(id, started);
+            return threadEnv(started);
+          }),
           Effect.flatMap((budget) =>
             supervisor === undefined
               ? Effect.flatMap(

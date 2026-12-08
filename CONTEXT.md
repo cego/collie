@@ -106,8 +106,10 @@ lowered to the lowest cgroup v2 `cpu.max` quota above it. May be fractional
 _Avoid_: CPU admission.
 
 **Thread budget** — The thread count each Run agent and Check is started with, in
-`GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS`:
-max(2, floor(**Effective cores** / **Check cap**)).
+`GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS`. A Check
+placed in the **Work slice** gets max(2, floor(**Effective cores** / the Checks holding a slot
+as it starts, itself included)) and keeps it; a Run agent, and a Check the work slice cannot
+place, gets max(2, floor(**Effective cores** / **Check cap**)).
 
 **Work slice** — `collie-work.slice`, the systemd slice inside the host's `collie.slice`
 where each Run agent and Check runs in a scope of its own, at `CPUWeight=20`. Chats are not
