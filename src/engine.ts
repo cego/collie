@@ -6022,6 +6022,12 @@ export const hostLayer: (options: {
                 return yield* fail("a detached checkout cannot be published");
               }
               const branch = asked.branch ?? ready.branch;
+              if (asked.branch !== undefined) {
+                const on = yield* runShell("git", ["symbolic-ref", "-q", "HEAD"], cwd);
+                if (Str.trim(on.stdout) !== `refs/heads/${asked.branch}`) {
+                  return yield* fail(`the checkout is no longer on ${asked.branch}; publish again`);
+                }
+              }
               if (ready.autoMerge) {
                 return yield* fail(
                   "this branch's merge request merges automatically; turn off auto-merge before publishing",
@@ -6047,23 +6053,32 @@ export const hostLayer: (options: {
               ) {
                 return yield* fail("the existing merge request's target branch could not be read");
               }
+              const named = panel?._tag === "Details" ? panel.targetBranch : asked.onto;
               const target =
-                (panel?._tag === "Details" ? panel.targetBranch : asked.onto) ??
+                named ??
                 Str.trim(
                   (yield* runShell(
                     "git",
-                    ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
+                    ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
                     cwd,
                   )).stdout,
                 );
               if (!target) {
                 return yield* fail("origin's default branch could not be read; name --onto");
               }
-              const remote = `refs/remotes/origin/${target}`;
-              const tracked = yield* runShell("git", ["rev-parse", "--verify", remote], cwd);
+              const remote = named == null ? target : `refs/remotes/origin/${target}`;
+              const tracked =
+                named == null
+                  ? null
+                  : yield* runShell("git", ["rev-parse", "--verify", remote], cwd);
               const base = yield* runShell(
                 "git",
-                ["merge-base", "--", tracked.code === 0 ? remote : target, asked.head ?? "HEAD"],
+                [
+                  "merge-base",
+                  "--",
+                  tracked === null || tracked.code === 0 ? remote : target,
+                  asked.head ?? "HEAD",
+                ],
                 cwd,
               );
               if (base.code !== 0 || !Str.trim(base.stdout)) {

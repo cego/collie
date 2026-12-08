@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
-import { Effect, FileSystem, Schema } from "effect";
+import { Effect, Fiber, FileSystem, Schema } from "effect";
 import { proves, collie } from "./support/world";
 import { until } from "./support/host";
 import type { World } from "./support/world";
@@ -34,7 +34,7 @@ const publishing = (world: World, forge: "github" | "gitlab", commit: ReadonlyAr
     const real = Bun.which("git")!;
     yield* bin.add(
       "git",
-      `echo "$*" >> '${world.home}/git-calls'\nif [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'; exit 0; fi\nexec '${real}' "$@"`,
+      `echo "$*" >> '${world.home}/git-calls'\nif [ "$1" = remote ] && [ -p '${world.home}/hold-remote' ]; then cat '${world.home}/hold-remote' > /dev/null; fi\nif [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'; exit 0; fi\nexec '${real}' "$@"`,
     );
     const fake = yield* forgeOnPath(bin, forge, {
       installed: true,
@@ -78,6 +78,7 @@ const publishing = (world: World, forge: "github" | "gitlab", commit: ReadonlyAr
       push,
       pushes: `${world.home}/pushes`,
       calls: `${world.home}/git-calls`,
+      holdRemote: `${world.home}/hold-remote`,
       pinned: `push origin ${full}^{commit}:refs/heads/fix/cache`,
       earlyLine: `push origin ${full}^{commit}:refs/heads/fix/cache${forge === "gitlab" ? " -o ci.skip" : ""}\n`,
     };
@@ -260,13 +261,21 @@ test.each(["github", "gitlab"] as const)(
     ),
 );
 
+const BRANCH_READ = "rev-parse --verify --quiet fix/cache^{commit}";
+// WARNING: only a push asks Git sync to read fix/cache, and this is that read's last command.
+const readAfterPush = (log: string) =>
+  Arr.some(
+    Arr.dropWhile(Str.split(log, "\n"), (line) => !Str.startsWith("push ")(line)),
+    (line) => line === BRANCH_READ,
+  );
+
 test("a push-only publish runs no Git command before its push that its answer does not need", () =>
   proves(
     "collie-publish-",
     (world) =>
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const { git, push, calls } = yield* publishing(world, "gitlab", [
+        const { git, push, calls, runId } = yield* publishing(world, "gitlab", [
           "-m",
           "Keep cached results",
         ]);
@@ -274,12 +283,10 @@ test("a push-only publish runs no Git command before its push that its answer do
         const base = Str.trim(
           (yield* git(["rev-parse", "--verify", "refs/remotes/origin/main"])).stdout,
         );
+        expect((yield* collie(world, ["run", "wait", runId])).envelope.ok).toBe(true);
+        yield* fs.writeFileString(calls, "");
         expect((yield* push("warm")).envelope.ok).toBe(true);
-        // WARNING: the Run's start and the first push read the branch in the background; the reading waits for the last of them.
-        yield* until(
-          () => fs.readFileString(calls),
-          Str.includes("rev-parse --verify --quiet fix/cache^{commit}"),
-        );
+        yield* until(() => fs.readFileString(calls), readAfterPush);
         yield* fs.writeFileString(calls, "");
         expect((yield* push("read-once")).envelope.ok).toBe(true);
         const ran = Str.split(Str.trim(yield* fs.readFileString(calls)), "\n");
@@ -287,13 +294,37 @@ test("a push-only publish runs no Git command before its push that its answer do
           "symbolic-ref -q HEAD",
           "rev-parse refs/heads/fix/cache",
           `rev-parse --verify -q ${full}^{commit}`,
-          "symbolic-ref -q HEAD",
           "remote get-url origin",
-          "symbolic-ref --quiet --short refs/remotes/origin/HEAD",
-          "rev-parse --verify refs/remotes/origin/origin/main",
-          `merge-base -- origin/main ${full}`,
+          "symbolic-ref -q HEAD",
+          "symbolic-ref --quiet refs/remotes/origin/HEAD",
+          `merge-base -- refs/remotes/origin/main ${full}`,
           `log --format=%h%x00%s%x00%B%x00 ${base}..${full}`,
         ]);
+      }),
+    ["plain.workflow.ts"],
+  ));
+
+test("a publish refuses when the checkout leaves its branch while the forge is looked up", () =>
+  proves(
+    "collie-publish-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { git, push, calls, pushes, holdRemote, runId } = yield* publishing(world, "gitlab", [
+          "-m",
+          "Keep cached results",
+        ]);
+        expect((yield* collie(world, ["run", "wait", runId])).envelope.ok).toBe(true);
+        expect((yield* exec(["mkfifo", holdRemote])).exitCode).toBe(0);
+        yield* fs.writeFileString(calls, "");
+        const pending = yield* Effect.forkChild(push("switched"));
+        yield* until(() => fs.readFileString(calls), Str.includes("remote get-url origin"));
+        expect((yield* git(["checkout", "-q", "-b", "elsewhere"])).exitCode).toBe(0);
+        yield* fs.writeFileString(holdRemote, "go\n");
+        yield* fs.remove(holdRemote);
+        const refused = yield* Fiber.join(pending);
+        expect(refused.envelope.error?.message).toContain("no longer on fix/cache");
+        expect(yield* fs.exists(pushes)).toBe(false);
       }),
     ["plain.workflow.ts"],
   ));

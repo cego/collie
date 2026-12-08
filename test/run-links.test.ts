@@ -1,6 +1,8 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
+import { createConnection, createServer } from "node:net";
+import type { Server, Socket } from "node:net";
 import { Effect, FileSystem, Schema, flow as Schemaflow, Result } from "effect";
 import * as Str from "effect/String";
 import { Flow } from "../src/board-model";
@@ -484,7 +486,7 @@ test("a paired Machine's failed Run is linked, and one settled while its request
     ),
   ));
 
-test("a start asked from a paired Machine answers before the requesting Machine is told", () =>
+test("a start asked from a paired Machine answers while the requesting Machine's notice is held", () =>
   runEffect(
     twoMachines(
       "collie-link-silent-",
@@ -513,21 +515,17 @@ test("a start asked from a paired Machine answers before the requesting Machine 
           expect((yield* start("pair the Machines")).envelope.ok).toBe(true);
           const [requester] = yield* peersOf(second.world.state);
           const relay = relayOf(second.world.state, requester!.name);
-          yield* fs.remove(relay);
+          const real = `${relay}.real`;
+          yield* fs.rename(relay, real);
+          const held: Array<Socket> = [];
           yield* Effect.acquireRelease(
-            Effect.sync(() =>
-              Bun.listen({
-                unix: relay,
-                socket: {
-                  data: (socket) => {
-                    socket.write('{"ok":true}\n');
-                  },
-                },
-              }),
-            ),
-            (listener) => Effect.sync(() => listener.stop(true)),
+            Effect.callback<Server>((resume) => {
+              const server = createServer({ pauseOnConnect: true }, (conn) => held.push(conn));
+              server.listen(relay, () => resume(Effect.succeed(server)));
+            }),
+            (server) => Effect.sync(() => server.close()),
           );
-          const started = yield* start("tell a requester that does not answer");
+          const started = yield* start("tell a requester whose relay is held");
           const { runId } = runIdOf(started.envelope.data);
           const notices = second
             .cli(["run", "show", runId])
@@ -540,12 +538,21 @@ test("a start asked from a paired Machine answers before the requesting Machine 
                   )(shown.envelope.data).run.linkNotices ?? [],
               ),
             );
+          yield* until(
+            () => Effect.sync(() => held.length),
+            (waiting) => waiting > 0,
+          );
           expect(yield* notices).toEqual([]);
+          for (const conn of held) {
+            const through = createConnection(real);
+            conn.pipe(through);
+            through.pipe(conn);
+          }
           yield* until(
             () => notices,
             (told) => told.length > 0,
           );
-          expect(yield* notices).toMatchObject([{ phase: "admitted", state: "undelivered" }]);
+          expect(yield* notices).toMatchObject([{ phase: "admitted", state: "delivered" }]);
         }),
       ["stepped.workflow.ts", "completed-agent.workflow.ts"],
     ),

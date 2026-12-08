@@ -3482,11 +3482,6 @@ export const frontDoorHandlers = (
             if (head !== undefined && !(yield* isCommitIn(cwd, head))) {
               return yield* new HostRefused({ reason: `${head} is not a full commit id` });
             }
-            if (branch !== undefined && (yield* checkedOut(cwd)) !== `refs/heads/${branch}`) {
-              return yield* new HostRefused({
-                reason: `the checkout is no longer on ${branch}; publish again`,
-              });
-            }
             const asked = {
               title,
               file,
@@ -6184,58 +6179,62 @@ const open = (dir: string, pingTimeout?: Duration.Input) =>
 export const frontDoor = (socket: string) => openGroup(socket, FrontDoorRpcs);
 
 export const peerChannel = (stateDir: string, name: string, header: RelayHeader) =>
-  Effect.acquireRelease(
-    Effect.callback<NetSocket, HostUnavailable | MachineUnreachable>((resume) => {
-      const path = relayOf(stateDir, name);
-      const conn = createConnection(path);
-      let seen = Buffer.alloc(0);
-      const take = (chunk: Buffer) => {
-        seen = Buffer.concat([seen, chunk]);
-        const end = seen.indexOf(10);
-        if (end === -1) {
-          return;
-        }
-        conn.off("data", take);
-        conn.pause();
-        const line = seen.subarray(0, end).toString("utf8");
-        const answer = decodeAnswer(line);
-        if (Option.isNone(answer) || (!answer.value.ok && answer.value.unreachable === undefined)) {
-          conn.destroy();
-          const said = Option.isSome(answer) ? (answer.value.refused ?? line) : line;
-          return resume(Effect.fail(unavailable(path, `the relay to ${name} refused: ${said}`)));
-        }
-        if (!answer.value.ok) {
-          conn.destroy();
-          const { unreachable, waits } = answer.value;
-          return resume(
+  Effect.uninterruptibleMask((restore) =>
+    restore(
+      Effect.callback<NetSocket, HostUnavailable | MachineUnreachable>((resume) => {
+        const path = relayOf(stateDir, name);
+        const conn = createConnection(path);
+        let seen = Buffer.alloc(0);
+        const take = (chunk: Buffer) => {
+          seen = Buffer.concat([seen, chunk]);
+          const end = seen.indexOf(10);
+          if (end === -1) {
+            return;
+          }
+          conn.off("data", take);
+          conn.pause();
+          const line = seen.subarray(0, end).toString("utf8");
+          const answer = decodeAnswer(line);
+          if (
+            Option.isNone(answer) ||
+            (!answer.value.ok && answer.value.unreachable === undefined)
+          ) {
+            conn.destroy();
+            const said = Option.isSome(answer) ? (answer.value.refused ?? line) : line;
+            return resume(Effect.fail(unavailable(path, `the relay to ${name} refused: ${said}`)));
+          }
+          if (!answer.value.ok) {
+            conn.destroy();
+            const { unreachable, waits } = answer.value;
+            return resume(
+              Effect.fail(
+                waits === undefined
+                  ? new MachineUnreachable({ machine: name, seen: unreachable! })
+                  : new MachineUnreachable({ machine: name, seen: unreachable!, waits }),
+              ),
+            );
+          }
+          const rest = seen.subarray(end + 1);
+          if (rest.length > 0) {
+            conn.unshift(rest);
+          }
+          resume(Effect.succeed(conn));
+        };
+        conn.on("data", take);
+        conn.once("connect", () => conn.write(`${encodeHeader(header)}\n`));
+        conn.once("error", (cause) =>
+          resume(
             Effect.fail(
-              waits === undefined
-                ? new MachineUnreachable({ machine: name, seen: unreachable! })
-                : new MachineUnreachable({ machine: name, seen: unreachable!, waits }),
+              unavailable(path, `${name} is not paired with this Machine: ${cause.message}`),
             ),
-          );
-        }
-        const rest = seen.subarray(end + 1);
-        if (rest.length > 0) {
-          conn.unshift(rest);
-        }
-        resume(Effect.succeed(conn));
-      };
-      conn.on("data", take);
-      conn.once("connect", () => conn.write(`${encodeHeader(header)}\n`));
-      conn.once("error", (cause) =>
-        resume(
-          Effect.fail(
-            unavailable(path, `${name} is not paired with this Machine: ${cause.message}`),
           ),
-        ),
-      );
-      conn.once("close", () =>
-        resume(Effect.fail(unavailable(path, `the relay to ${name} hung up`))),
-      );
-      return Effect.sync(() => conn.destroy());
-    }),
-    (conn) => Effect.sync(() => conn.destroy()),
+        );
+        conn.once("close", () =>
+          resume(Effect.fail(unavailable(path, `the relay to ${name} hung up`))),
+        );
+        return Effect.sync(() => conn.destroy());
+      }),
+    ).pipe(Effect.tap((conn) => Effect.addFinalizer(() => Effect.sync(() => conn.destroy())))),
   );
 
 const encodeHeader = Schemaflow(Schema.encodeResult(RelayHeaderJson), Result.getOrThrow);
