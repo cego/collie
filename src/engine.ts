@@ -8505,6 +8505,7 @@ export interface RegistryOptions {
   readonly placing?: { readonly herdr: Herdr; readonly env: PluginEnv };
   readonly namesTasks?: boolean;
   readonly supersedeGraceMs?: number | undefined;
+  readonly settleTries?: number | undefined;
   readonly keep?:
     | { readonly revision: (run: string) => number; readonly reading: FileSystem.FileSystem }
     | undefined;
@@ -10251,7 +10252,7 @@ const makeRegistry: (
       (status) => status !== "pending",
       WAKE_INTERVAL,
       undefined,
-      WAKE_TRIES,
+      options?.settleTries ?? WAKE_TRIES,
     ).pipe(Effect.ignore);
 
   const asked = Effect.fn("Engine.asked")(function* (runId: string) {
