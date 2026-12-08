@@ -2208,6 +2208,27 @@ export const github: Forge = {
     ref.project === null
       ? Effect.succeed({ ok: false, message: `${mrWords(ref).label} names no GitHub project` })
       : postReview(LOGIN, ref.project, ref, body, cwd),
+  description: (ref, cwd) =>
+    Effect.map(
+      requestAs(
+        Schema.Struct({ body: Schema.NullOr(Schema.String) }),
+        LOGIN,
+        cwd,
+        `repos/${mrPath(ref)}/pulls/${ref.iid}`,
+      ),
+      (read) => (read.ok ? { ok: true, value: read.value.body ?? "" } : read),
+    ),
+  replaceDescription: (ref, body, cwd) =>
+    Effect.map(
+      request(LOGIN, cwd, "PATCH", `repos/${mrPath(ref)}/pulls/${ref.iid}`, { body }),
+      (replaced) =>
+        replaced.ok
+          ? { ok: true, message: `replaced the description of ${mrWords(ref).label}` }
+          : {
+              ok: false,
+              message: `could not replace the description of ${mrWords(ref).label}: ${replaced.reason}`,
+            },
+    ),
   reviewRequests: (_host, login, cwd) => reviewRequests(login, cwd),
   mine: (project, cwd) =>
     project === null ? Effect.succeed([]) : myMergeRequests(LOGIN, project, cwd),
