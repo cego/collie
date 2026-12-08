@@ -30,6 +30,8 @@ Rules:
   other worktree of it and with whoever is working there. A throwaway
   `git worktree add /tmp/<name> <ref>`, removed after, is the safe way to look at a clean
   tree — yours and theirs.
+- Set `forge: true` on a finding about the merge request's description, which no commit
+  changes, and cite the requirement that asks for the text as its `file` and `line`.
 - Finding nothing is a real answer: an empty findings list with a `clean` verdict.
 
 ## If the skill is missing

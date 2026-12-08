@@ -34,6 +34,8 @@ Rules:
   in full; go beyond them only where the change reaches into code it did not touch or the
   round's criteria require it. A first round, and the final review of the integrated tree,
   read the whole change against its base.
+- Set `forge: true` on a finding about the merge request's description, which no commit
+  changes, and cite the requirement that asks for the text as its `file` and `line`.
 - Finding nothing is a real answer: an empty findings list with a `clean` verdict.
 
 ## Fallback

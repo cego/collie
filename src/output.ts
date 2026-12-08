@@ -70,6 +70,12 @@ export const FindingSchema = Schema.Struct({
   internal: Schema.optionalKey(
     Schema.Boolean.annotate({ description: "true only for a finding about Collie's own process" }),
   ),
+  forge: Schema.optionalKey(
+    Schema.Boolean.annotate({
+      description:
+        "true only for a finding about the merge request's description, which no commit changes",
+    }),
+  ),
   rebuttal: Schema.optionalKey(Schema.String),
   reason: Schema.optionalKey(Schema.String),
 });
@@ -88,6 +94,7 @@ export interface Finding {
   title: string;
   detail?: string;
   internal?: boolean;
+  forge?: boolean;
   rebuttal?: string;
   reason?: string;
 }

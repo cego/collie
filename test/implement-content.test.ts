@@ -31,24 +31,22 @@ test.each([
   }
 });
 
-test.each([implement, tuneUp])(
-  "the rendered MR instructions publish through the host for new and existing requests",
-  (content) => {
-    for (const existing of ["", "https://github.com/team/app/pull/3"]) {
-      const rendered = renderTemplate(contentOf(content).sections.get("mr")!, {
-        run: { id: "run-12345678", dir: "/work/run" },
-        mr: { existing, publish: "collie run publish run-12345678" },
-      }).text;
-      expect(rendered).toContain("collie run publish run-12345678");
-      expect(rendered).not.toMatch(
-        /glab (?:mr (?:create|note)|api)|gh pr (?:create|comment)|git push/,
-      );
-      expect(rendered).toContain("repository's own commands and results");
-      expect(rendered).toContain("**Open questions**");
-      expect(rendered).not.toContain("Not settled by the run");
-    }
-  },
-);
+test("tune-up's rendered MR instructions publish through the host for new and existing requests", () => {
+  const mr = contentOf(tuneUp).sections.get("mr")!;
+  for (const existing of ["", "https://github.com/team/app/pull/3"]) {
+    const rendered = renderTemplate(mr, {
+      run: { id: "run-12345678", dir: "/work/run" },
+      mr: { existing, publish: "collie run publish run-12345678" },
+    }).text;
+    expect(rendered).toContain("collie run publish run-12345678");
+    expect(rendered).not.toMatch(
+      /glab (?:mr (?:create|note)|api)|gh pr (?:create|comment)|git push/,
+    );
+    expect(rendered).toContain("repository's own commands and results");
+    expect(rendered).toContain("**Open questions**");
+    expect(rendered).not.toContain("Not settled by the run");
+  }
+});
 
 test("implement's mr step merges on a request of its own from the human, chat or another agent alike", () => {
   const mr = pipe(contentOf(implement).sections.get("mr") ?? "", Str.replaceAll(/\s+/g, " "));

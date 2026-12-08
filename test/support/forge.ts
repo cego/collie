@@ -265,6 +265,7 @@ export const ForgeModel = Schema.Struct({
     }),
   ),
   refusesNote: Schema.optionalKey(Schema.Finite),
+  refusesDescription: Schema.optionalKey(Schema.Boolean),
   refusesIssueWrite: Schema.optionalKey(Schema.Finite),
   ancestry: Schema.optionalKey(Schema.Record(Schema.String, Schema.Array(Schema.String))),
   gone: Schema.optionalKey(Schema.Array(Schema.String)),
@@ -369,6 +370,7 @@ interface Answer {
     readonly thread: string | null;
     readonly body: string;
   };
+  readonly described?: { readonly mr: FakeMr; readonly body: string };
   readonly enqueued?: { readonly mr: FakeMr; readonly head: string };
   readonly dequeued?: FakeMr;
   readonly failedMerge?: FakeMr;
@@ -903,6 +905,7 @@ function glabMrJson(mr: FakeMr) {
   return {
     iid: Number(mr.iid),
     title: mr.title ?? "",
+    description: mr.body ?? null,
     state: mr.state === "open" ? "opened" : mr.state,
     draft: mr.draft ?? false,
     author: { username: mr.author ?? "" },
@@ -1499,7 +1502,15 @@ function glabOnMr(model: ForgeModel, mr: FakeMr, rest: string, args: ReadonlyArr
     return returned;
   }
   if (rest === "" && method === "GET") {
-    const returned: Answer = json(glabMrJson(mr));
+    const returned: Answer =
+      model.refusesDescription === true
+        ? refused("500 Internal Server Error")
+        : json(glabMrJson(mr));
+    return returned;
+  }
+  if (rest === "" && method === "PUT") {
+    const body = field(args, "description") ?? "";
+    const returned: Answer = { ...json(glabMrJson({ ...mr, body })), described: { mr, body } };
     return returned;
   }
   if (rest === "approval_state") {
@@ -2028,14 +2039,25 @@ function ghApi(model: ForgeModel, route: string, args: ReadonlyArray<string>) {
         (one) => one.project === `github.com/${pullOnly[1]}` && one.iid === pullOnly[2],
       ),
     );
+    if (pull !== undefined && flag(args, "-X") === "PATCH") {
+      const body = field(args, "body") ?? "";
+      const returned: Answer = {
+        ...json({ number: Number(pull.iid), body }),
+        described: { mr: pull, body },
+      };
+      return returned;
+    }
     const returned: Answer =
       pull === undefined
         ? no()
-        : json({
-            number: Number(pull.iid),
-            head: { sha: pull.head ?? "", ref: pull.sourceBranch ?? "" },
-            base: { ref: pull.targetBranch ?? "" },
-          });
+        : model.refusesDescription === true
+          ? refused("500 Internal Server Error")
+          : json({
+              number: Number(pull.iid),
+              body: pull.body ?? null,
+              head: { sha: pull.head ?? "", ref: pull.sourceBranch ?? "" },
+              base: { ref: pull.targetBranch ?? "" },
+            });
     return returned;
   }
   const onPull = /^repos\/([^/]+\/[^/]+)\/(pulls|issues)\/(\d+)\/(.+)$/.exec(route);
@@ -2695,6 +2717,10 @@ export function answer(
         one === mr ? { ...one, comments: [...(one.comments ?? []), comment] } : one,
       ),
     };
+  }
+  if (said.described !== undefined) {
+    const { mr, body } = said.described;
+    after = { ...after, mrs: Arr.map(after.mrs, (one) => (one === mr ? { ...one, body } : one)) };
   }
   if (said.enqueued !== undefined) {
     const { mr, head } = said.enqueued;

@@ -1156,7 +1156,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly onto?: string | undefined;
       readonly branch?: string | undefined;
     }) => Effect.Effect<MrReady>;
-    readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined; readonly head?: string | undefined; readonly branch?: string | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
+    readonly publish: (options: { readonly runId: string; readonly title: string; readonly file: string; readonly onto?: string | undefined; readonly pushOnly?: boolean | undefined; readonly skipCi?: boolean | undefined; readonly replaceDescription?: boolean | undefined; readonly head?: string | undefined; readonly branch?: string | undefined }) => Effect.Effect<{ readonly url: string }, WorkflowError>;
     /**
      * The checkout's branch's open merge request where it merges itself once green, else null.
      * Fails, saying why, where the forge cannot be read: not knowing is not a no.
@@ -1344,6 +1344,11 @@ export const SDK_DECLARATIONS = `declare module "collie" {
       readonly cwd: string;
       readonly head: string;
     }) => Effect.Effect<void, WorkflowError>;
+    /** The merge request \`target\`'s description as the forge holds it now, or null where it cannot be read. Take it inside an Activity. */
+    readonly mrDescription: (options: {
+      readonly target: string;
+      readonly cwd: string;
+    }) => Effect.Effect<string | null>;
     /** The merge request \`target\` as the forge reads it now: what a watch's cursor starts from. Take it inside an Activity. */
     readonly mrReading: (options: {
       readonly target: string;
@@ -2258,6 +2263,7 @@ export const SDK_DECLARATIONS = `declare module "collie" {
     title: string;
     detail?: string;
     internal?: boolean;
+    forge?: boolean;
     /** A reviewer's answer to the implementer's reason for disputing this finding. */
     rebuttal?: string;
     /** Why a synthesis dropped this finding; only a dropped entry carries one. */
@@ -6000,6 +6006,9 @@ export const hostLayer: (options: {
               if (asked.skipCi && !asked.pushOnly) {
                 return yield* fail("--skip-ci requires --push-only");
               }
+              if (asked.replaceDescription && asked.pushOnly) {
+                return yield* fail("--replace-description cannot be used with --push-only");
+              }
               if (!asked.pushOnly && !asked.file) {
                 return yield* fail("a merge request needs --file");
               }
@@ -6082,7 +6091,10 @@ export const hostLayer: (options: {
               }
               const texts = [
                 { where: "title", text: title },
-                { where: ready.existing ? "note" : "description", text: body },
+                {
+                  where: ready.existing && !asked.replaceDescription ? "note" : "description",
+                  text: body,
+                },
               ];
               const parts = Str.split(commits.stdout, "\0");
               for (let i = 0; i + 2 < parts.length; i += 3) {
@@ -6140,7 +6152,9 @@ export const hostLayer: (options: {
                 if (ref === null) {
                   return yield* fail(`cannot read ${ready.existing}`);
                 }
-                const posted = yield* here.forge.post(ref, marked, cwd, runShell);
+                const posted = yield* (
+                  asked.replaceDescription ? here.forge.replaceDescription : here.forge.post
+                )(ref, marked, cwd, runShell);
                 if (!posted.ok) {
                   return yield* fail(posted.message);
                 }
@@ -6527,6 +6541,15 @@ export const hostLayer: (options: {
               head: asked.head,
               moved: read._tag === "Details" ? (read.head ?? "") : "",
             });
+          }),
+        mrDescription: (asked) =>
+          Effect.gen(function* () {
+            const ref = mrRefOf(asked.target);
+            if (ref === null) {
+              return null;
+            }
+            const read = yield* under(forgeOf(ref).description(ref, asked.cwd));
+            return read.ok ? read.value : null;
           }),
         mrReading: (asked) =>
           Effect.gen(function* () {

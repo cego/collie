@@ -161,7 +161,12 @@ no rerun and no baseline. Whatever failed, or a Run that names no Check, goes ba
 same agent as the next round; an Output that does not decode goes back with its problem.
 Once the Checks pass, one fresh reviewer, `<ticket>.r<round>.review-<seat>`, reviews what the
 Slice changed since it started; no reviewer runs while a Check fails. Its blocking findings
-go back to the Slice's agent as the next round. A finding the agent disputes asks you:
+go back to the Slice's agent as the next round, except one about the merge request's
+description, marked `forge: true`: no commit changes that, and only `deliver` may update a
+merge request, so it is carried to `deliver`, once however many reviews raise it, and the
+Run's record says so. The whole-change review at the gate carries such a finding the same
+way, and owes no further review for it; with nothing to land, the carried findings are
+dropped with a line in the record. A finding the agent disputes asks you:
 **Reviewer stands** hands it back, **Builder stands** drops it for the rest of the Run, and **Hold**
 parks the Run until a resume asks again. The Slice is accepted when its Checks pass at its
 pushed head and the review is clean. The Run parks `no-progress` when the same
@@ -173,7 +178,9 @@ request (D4). Collie then waits for the pipeline at the pushed head, reading the
 request every 30 s for up to 2 hours. Forge errors are retried for up to an hour. A missing
 merge request URL, a blocking finding such as a refused wording, an unpushed head or a red
 pipeline goes back to `deliver` as the next round, `mr.round-<n>`, under the same
-no-progress rule. Once the pipeline is green the Run goes on as `then` says: `finish` ends
+no-progress rule, except that a `forge: true` finding `deliver` reports is judged by
+whether the merge request's description, read from the forge each round, changed since the
+round before; a description the forge will not give counts as unchanged. Once the pipeline is green the Run goes on as `then` says: `finish` ends
 at the merge request.
 
 **Outcome.** `--input outcome=bug|refactor|investigation|docs|migration|feature` says what
