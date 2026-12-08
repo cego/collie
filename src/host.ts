@@ -5903,6 +5903,7 @@ export const connect: (
   options?: {
     readonly build?: string;
     readonly hostEnv?: Readonly<Record<string, string>>;
+    readonly pingTimeout?: Duration.Input;
   },
 ) => Effect.Effect<
   HostClient,
@@ -5934,7 +5935,7 @@ export const connect: (
             : `the host for ${dir} serves ${who.root} and this is collie ${build} from ${install}: point COLLIE_STATE_DIR at a directory of its own`,
       });
     }
-    return yield* open(dir);
+    return yield* open(dir, options?.pingTimeout);
   });
 
 export interface HostSeen {
@@ -6071,15 +6072,20 @@ const openGroup = <Rpcs extends Rpc.Any>(
   socket: string,
   group: RpcGroup.RpcGroup<Rpcs>,
   through: Layer.Layer<Socket.Socket, Socket.SocketError> = BunSocket.layerNet({ path: socket }),
+  pingTimeout?: Duration.Input,
 ) =>
   Effect.gen(function* () {
     const context = yield* Layer.build(
-      RpcClient.layerProtocolSocket().pipe(Layer.provide(through), Layer.provide(serialization)),
+      RpcClient.layerProtocolSocket({ pingTimeout }).pipe(
+        Layer.provide(through),
+        Layer.provide(serialization),
+      ),
     );
     return yield* RpcClient.make(group).pipe(Effect.provideContext(context));
   }).pipe(Effect.mapError((cause) => unavailable(socket, String(cause))));
 
-const open = (dir: string) => openGroup(socketOf(dir), AllRpcs);
+const open = (dir: string, pingTimeout?: Duration.Input) =>
+  openGroup(socketOf(dir), AllRpcs, undefined, pingTimeout);
 
 // WARNING: Nothing is started or stopped from here, so a remote client cannot reach a process of its own.
 export const frontDoor = (socket: string) => openGroup(socket, FrontDoorRpcs);

@@ -3419,7 +3419,8 @@ names the reads the functions above were doing. `data` under `--json` is `{ "pat
 "windowMs", "cpu": { "processMs", "mainThreadMs" }, "functions": [{ "name", "location",
 "selfMs", "share" }], "statements": [{ "sql", "calls", "rows", "ms" }] }`. A window over 10
 minutes, or a `--for` that is not a duration, is `invalid_input`; a second profile asked for while
-one runs is `invalid_state`. Neither refusal stops the profile running. See
+one runs is `invalid_state`. Neither refusal stops the profile running. The client waits for the
+window and a minute more, since a host ranking a long profile answers nothing until it is done. See
 [Tracing the host](internals.md#tracing-the-host) for when to use it.
 
 `host rollback` is for going back to an older build. A Run's own records, such as its

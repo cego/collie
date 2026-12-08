@@ -21,7 +21,17 @@ import type { Recorded } from "./report";
 import { metricsOf } from "./metrics";
 import { descendantsOf, usageOf, withChildren } from "./usage-ledger-model";
 import type { OutcomeRecords } from "./outcomes";
-import { Effect, FileSystem, Option, Path, Predicate, Result, Schema, Stream } from "effect";
+import {
+  Duration,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Predicate,
+  Result,
+  Schema,
+  Stream,
+} from "effect";
 import type { Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import type * as RpcClientError from "effect/rpc/RpcClientError";
@@ -366,9 +376,15 @@ const reach: (
   env: PluginEnv,
   machine: string | null,
   door?: Door,
-) => Effect.Effect<HostClient, HostFailure, Client | Scope.Scope> = (env, machine, door?) =>
+  pingTimeout?: Duration.Duration,
+) => Effect.Effect<HostClient, HostFailure, Client | Scope.Scope> = (
+  env,
+  machine,
+  door?,
+  pingTimeout?,
+) =>
   machine === null
-    ? connect(env.stateDir).pipe(
+    ? connect(env.stateDir, { pingTimeout }).pipe(
         Effect.tap((client) =>
           door === undefined ? Effect.void : client.declare(declaring(door, env.hostStamp)),
         ),
@@ -389,13 +405,15 @@ export const asks: <A>(
   env: PluginEnv,
   question: (client: HostClient) => Effect.Effect<A, HostFailure>,
   door?: Door,
+  pingTimeout?: Duration.Duration,
 ) => Effect.Effect<Answered<A> | Failure, never, Client> = <A>(
   env: PluginEnv,
   question: (client: HostClient) => Effect.Effect<A, HostFailure>,
   door?: Door,
+  pingTimeout?: Duration.Duration,
 ) =>
   Effect.scoped(
-    reach(env, env.machine ?? null, door).pipe(
+    reach(env, env.machine ?? null, door, pingTimeout).pipe(
       Effect.flatMap(question),
       Effect.map((value) => ({ ok: true as const, value, machine: env.machine ?? null })),
       Effect.catch((cause: HostFailure) => Effect.succeed(refusal(cause))),
@@ -2103,12 +2121,19 @@ const profileSaid = ({ path, windowMs, cpu, functions, statements }: HostProfile
     ),
   ]);
 
+// WARNING: ranking a long profile keeps the host from answering pings, so the client waits out the window and a margin.
 export const profileHost = (
   env: PluginEnv,
   asked: { readonly forMs: number; readonly top: number },
+  margin = Duration.minutes(1),
 ) =>
   Effect.map(
-    asks(env, (client) => client.profile(asked)),
+    asks(
+      env,
+      (client) => client.profile(asked),
+      undefined,
+      Duration.sum(Duration.millis(asked.forMs), margin),
+    ),
     (answered) => {
       const returned: OpResult = answered.ok
         ? { ok: true, data: answered.value, human: profileSaid(answered.value) }
