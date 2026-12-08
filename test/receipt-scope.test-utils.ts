@@ -797,16 +797,25 @@ if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'
             Effect.map((text) => Str.split(Str.trim(text), "\n").length),
             Effect.orElseSucceed(() => 0),
           );
-          const before = yield* readCount;
-          const pushed = yield* collie(
-            world,
-            ["run", "publish", runA, "--push-only", "--skip-ci", "--request-id", "push-reread"],
-            setup.env(),
+          const push = (request: string) =>
+            collie(
+              world,
+              ["run", "publish", runA, "--push-only", "--skip-ci", "--request-id", request],
+              setup.env(),
+            ).pipe(
+              Effect.map((pushed) =>
+                expect(pushed.envelope).toMatchObject({ ok: true, data: { pushed: true } }),
+              ),
+            );
+          yield* push("push-first");
+          const first = yield* until(
+            () => readCount,
+            (count) => count > 0,
           );
-          expect(pushed.envelope).toMatchObject({ ok: true, data: { pushed: true } });
+          yield* push("push-again");
           yield* until(
             () => readCount,
-            (count) => count > before,
+            (count) => count > first,
           );
         }),
       ["plain.workflow.ts"],
