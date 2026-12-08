@@ -89,6 +89,27 @@ test("a status is asked on every sweep, so a nested file added or removed is see
     }),
   ));
 
+test("an unpushed-work read is asked again once a loose remote-tracking ref is deleted", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { main, one } = yield* repository;
+      yield* git(main, "init", "-q", "--bare", `${main}-remote.git`);
+      yield* git(one, "remote", "add", "origin", `${main}-remote.git`);
+      yield* git(one, "push", "-q", "origin", "one");
+      yield* fs.writeFileString(`${one}/src/kept.ts`, "moved\n");
+      yield* git(one, "commit", "-qam", "moved");
+      yield* git(one, "push", "-q", "origin", "one");
+      const unpushed = Effect.flatMap(gitReads(shell), (reads) =>
+        reads("git", ["rev-list", "HEAD", "--not", "--remotes"], one),
+      );
+
+      expect((yield* unpushed).stdout).toBe("");
+      yield* git(one, "update-ref", "-d", "refs/remotes/origin/one");
+      expect((yield* unpushed).stdout).not.toBe("");
+    }),
+  ));
+
 test("removing one linked worktree leaves its sibling's answers standing, in the sweep and after it", () =>
   runEffect(
     Effect.gen(function* () {

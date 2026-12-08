@@ -35,7 +35,7 @@ import { settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { epochMs, nowIso, took } from "./time";
 import { isDestinationLock, isTheOneMade, judgeWorktrees, onBranch, PRUNE_FILE } from "./worktree";
-import { GIT_RECHECK_MS, gitReads } from "./git-reads";
+import { GIT_RECHECK_MS, gitReads, nominationOf } from "./git-reads";
 import type { Landed, Settling } from "./worktree";
 import { readForge, readMrStates } from "./merges";
 import { latest, readDispositions } from "./disposition";
@@ -123,6 +123,8 @@ const readOnce = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
         ),
   );
 };
+
+const MOVED = "it moved since the sweep judged it";
 
 // WARNING: only for judging; a removal asks core itself, since an agent may have opened after judging.
 export const sweepRoster = () => {
@@ -527,6 +529,7 @@ export const worktreesSweeper: (opts: {
   const kind = "worktree";
   const roster = opts.roster ?? sweepRoster();
   const sweepReads = readOnce(gitReads(shell));
+  const nominated = new Map<string, string>();
   return {
     kind,
     judge: Effect.gen(function* () {
@@ -550,6 +553,7 @@ export const worktreesSweeper: (opts: {
       }
       for (const one of round.judged) {
         if (one.why !== undefined) {
+          nominated.set(one.path, one.nominated ?? "");
           remove.push({
             kind,
             target: one.path,
@@ -564,6 +568,10 @@ export const worktreesSweeper: (opts: {
     }),
     remove: (item) =>
       Effect.gen(function* () {
+        const was = nominated.get(item.target);
+        if (was === undefined) {
+          return { kept: "the sweep did not judge it" };
+        }
         const bytes = yield* sizeOf(item.target);
         const settling = opts.settling === undefined ? undefined : yield* opts.settling;
         const round = yield* judgeWorktrees({
@@ -572,6 +580,7 @@ export const worktreesSweeper: (opts: {
           agents: opts.herdr.agentList(),
           reads: shell,
           only: item.target,
+          nominated: was,
         });
         const one = Option.getOrUndefined(
           Arr.findFirst(round.judged, (judged) => judged.path === item.target),
@@ -1568,6 +1577,7 @@ export const runCheckoutsSweeper: (opts: {
   };
   const judging = asking(sweepReads);
   const removing = asking(Effect.succeed(shell));
+  const nominated = new Map<string, string>();
   return {
     kind,
     judge: Effect.gen(function* () {
@@ -1586,6 +1596,7 @@ export const runCheckoutsSweeper: (opts: {
               continue;
             }
             const inside = Arr.findFirst(keep, (one) => within(one.target));
+            const before = yield* nominationOf(target);
             const verdict = Option.isSome(inside)
               ? { keep: `a checkout inside it is kept (${inside.value.target})` }
               : yield* judging.verdictOf(run, target, live, removing, pending);
@@ -1597,6 +1608,7 @@ export const runCheckoutsSweeper: (opts: {
             if ("keep" in verdict) {
               keep.push({ kind, target, reason: verdict.keep });
             } else {
+              nominated.set(target, before);
               removing.add(target);
               remove.push({ kind, target, bytes: 0, reason: verdict.remove });
             }
@@ -1630,6 +1642,9 @@ export const runCheckoutsSweeper: (opts: {
         const nested = yield* checkoutsIn(item.target);
         if (nested.length > 0) {
           return { kept: `a checkout inside it is still there (${nested[0]})` };
+        }
+        if (nominated.get(item.target) !== (yield* nominationOf(item.target))) {
+          return { kept: MOVED };
         }
         const judged = yield* removing.verdictOf(
           run,

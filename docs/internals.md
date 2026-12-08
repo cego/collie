@@ -623,10 +623,13 @@ when it finishes. `worktrees.json` is rewritten only when something moved.
 
 What a sweep remembers only nominates a checkout for removal. The worktree and run-checkout
 kinds share one read of core's agents to judge, and each removal asks core and git again,
-uncached, just before it acts, keeping the checkout if anything moved since it was judged. A
-git question about a checkout (a worktree, or a checkout inside a settled Run's directory) is
+uncached, just before it acts. It also keeps the checkout when its nomination stamp moved
+since it was judged: its `HEAD`, the branch `HEAD` names, `packed-refs`, `FETCH_HEAD` and the
+remote-tracking refs, read from the file system (`nominationOf` in `src/git-reads.ts`). A
+worktree's branch is deleted only while its tip is still the `HEAD` its checkout had just
+before removal. A git question about a checkout (a worktree, or a checkout inside a settled Run's directory) is
 answered again when judging only once that checkout's stamps moved: its root, `.git`, `HEAD`,
-index, the branch `HEAD` names, `packed-refs` and `FETCH_HEAD`, and for `git worktree list`
+index, the branch `HEAD` names, `packed-refs`, `FETCH_HEAD` and every loose remote-tracking ref, and for `git worktree list`
 every linked worktree's `HEAD` and branch too (`src/git-reads.ts`). `git status` is asked on
 every sweep, since a file added or edited below the root moves no stamp. A settled Run's
 directory is walked for checkouts again only when the Run ends anew, and a path found there is

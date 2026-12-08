@@ -721,6 +721,8 @@ const settledGit = (
       "ls-remote --heads origin": "",
       "worktree remove": "",
       "branch -d": "Deleted branch.",
+      "rev-parse HEAD": "abc1234",
+      "rev-parse --verify --quiet refs/heads/": "abc1234",
       ...overrides,
     },
     refusals,
@@ -3378,6 +3380,8 @@ test("a legacy bare mr: target is settled as the merge request of its checkout's
         "ls-remote --heads origin": "deadbeef refs/heads/wt",
         "worktree remove": "",
         "branch -d": "Deleted branch.",
+        "rev-parse HEAD": "abc1234",
+        "rev-parse --verify --quiet refs/heads/": "abc1234",
       });
       yield* forgeAnswered(
         '{"gitlab.example.com/group/app!42":{"state":"merged","read":"2026-09-14T09:00:00Z"},"gitlab.example.com/group/web!42":{"state":"open","read":"2026-09-14T09:00:00Z"}}',
@@ -3414,6 +3418,7 @@ test("a squash-merged branch goes when its head is the head that merged", () =>
         "rev-parse --abbrev-ref --symbolic-full-name @{u}": "",
         "rev-list HEAD --not": String.raw`c1\nc2`,
         "rev-parse HEAD": "abc123",
+        "rev-parse --verify --quiet refs/heads/": "abc123",
       });
 
       expect(yield* prune()).toEqual(["♻ removed wt · merged in !14"]);
@@ -4239,5 +4244,74 @@ test("a run checkout that gained a worktree outside its Run between judging and 
         kept: `a checkout of it outside run-ended still uses it (${outside})`,
       });
       expect(yield* fs.exists(checkouts[0])).toBe(true);
+    }),
+  ));
+
+test("a run's main checkout that gained a commit between judging and removing is kept", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { run, checkouts } = yield* endedRunsCheckouts(1);
+      const checkout = checkouts[0];
+      yield* fs.makeDirectory(`${checkout}/.git/refs/heads`, { recursive: true });
+      yield* fs.writeFileString(`${checkout}/.git/HEAD`, "ref: refs/heads/main\n");
+      yield* fs.writeFileString(`${checkout}/.git/refs/heads/main`, "1111111\n");
+      const sweeper = runCheckouts(run);
+      const judged = yield* sweeper.judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual(checkouts);
+
+      yield* fs.writeFileString(`${checkout}/.git/refs/heads/main.lock`, "2222222\n");
+      yield* fs.rename(`${checkout}/.git/refs/heads/main.lock`, `${checkout}/.git/refs/heads/main`);
+
+      expect(yield* sweeper.remove(judged.remove[0]!)).toEqual({
+        kept: "it moved since the sweep judged it",
+      });
+      expect(yield* fs.exists(checkout)).toBe(true);
+    }),
+  ));
+
+test("a worktree whose branch gained a commit between judging and removing is kept", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const at = yield* collieWorktree("wt");
+      const own = `${rig.projectDir}/.git/worktrees/wt`;
+      const ref = `${rig.projectDir}/.git/refs/heads/wt`;
+      yield* fs.makeDirectory(own, { recursive: true });
+      yield* fs.makeDirectory(`${rig.projectDir}/.git/refs/heads`, { recursive: true });
+      yield* fs.writeFileString(`${own}/commondir`, "../..\n");
+      yield* fs.writeFileString(`${own}/HEAD`, "ref: refs/heads/wt\n");
+      yield* fs.writeFileString(ref, "1111111\n");
+      yield* settledGit();
+      yield* mergedMr();
+      const sweeper = worktrees();
+      const judged = yield* sweeper.judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual([at]);
+
+      yield* fs.writeFileString(`${ref}.lock`, "2222222\n");
+      yield* fs.rename(`${ref}.lock`, ref);
+
+      expect(yield* sweeper.remove(judged.remove[0]!)).toEqual({
+        kept: "it moved since the sweep judged it",
+      });
+      expect(
+        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("worktree remove"))),
+      ).toBe(false);
+    }),
+  ));
+
+test("a branch that moved on after its checkout was judged is not deleted with it", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      yield* collieWorktree("wt");
+      yield* settledGit({ "rev-parse --verify --quiet refs/heads/": "2222222" });
+      yield* mergedMr();
+
+      expect(yield* prune()).toEqual([
+        "♻ removed wt · branch wt kept: it moved since its checkout was judged",
+      ]);
+      expect(
+        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("branch -d"))),
+      ).toBe(false);
     }),
   ));

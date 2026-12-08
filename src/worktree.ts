@@ -20,7 +20,7 @@ import {
   whatItSaid,
 } from "./mr";
 import type { Runner } from "./mr";
-import { gitReads } from "./git-reads";
+import { gitReads, nominationOf } from "./git-reads";
 import { mrWords, parseMrTarget, readMrRef, readMrUrl } from "./board-model";
 import { FORGES, forgeOf, forgeOfHost } from "./forge/forge";
 import { withLock } from "./lock";
@@ -1617,6 +1617,7 @@ interface PruneOptions {
   ports?: CompactionPorts;
   agents?: ReturnType<Herdr["agentList"]>;
   reads?: Runner<ChildProcessSpawner.ChildProcessSpawner>;
+  nominated?: string;
 }
 
 export interface Judged {
@@ -1624,6 +1625,7 @@ export interface Judged {
   keep?: string;
   why?: string;
   removed: boolean;
+  nominated?: string;
 }
 
 const prune = Effect.fn("worktree.prune")(function* (
@@ -1724,15 +1726,22 @@ const prune = Effect.fn("worktree.prune")(function* (
 
   for (const worktree of due) {
     const name = nameOf(worktree);
-    const verdict = yield* settled(worktree, {
-      repo,
-      use,
-      run: reads,
-      settling,
-      project: projects.get(worktree.path) ?? "",
-    });
+    const nominated =
+      opts.dryRun === true || opts.nominated !== undefined
+        ? yield* nominationOf(worktree.path)
+        : undefined;
+    const verdict =
+      opts.nominated !== undefined && nominated !== opts.nominated
+        ? keepIt("it moved since the sweep judged it")
+        : yield* settled(worktree, {
+            repo,
+            use,
+            run: reads,
+            settling,
+            project: projects.get(worktree.path) ?? "",
+          });
     if (opts.dryRun === true && verdict.keep === undefined) {
-      judged.push({ path: worktree.path, why: verdict.why, removed: false });
+      judged.push({ path: worktree.path, why: verdict.why, removed: false, nominated });
       continue;
     }
     // WARNING: the branch is deleted with -d, which git refuses if unmerged: that refusal is the guard.
@@ -1816,6 +1825,7 @@ const removeWorktree = Effect.fn("worktree.removeWorktree")(function* (
     line: `kept ${opts.name} · ${why}`,
     removed: false,
   });
+  const head = yield* opts.run("git", ["rev-parse", "HEAD"], worktree.path);
   // WARNING: never --force: git's own refusal to drop a dirty or unmerged checkout is the guard.
   const dropped = yield* opts.run("git", ["worktree", "remove", worktree.path], opts.repo);
   if (dropped.code !== 0) {
@@ -1832,12 +1842,24 @@ const removeWorktree = Effect.fn("worktree.removeWorktree")(function* (
   });
 
   // WARNING: the checkout is gone, so this is a removal even if its branch stays; a kept entry would be forgotten.
-  const deleted =
+  const tip =
     worktree.branch === ""
+      ? null
+      : yield* opts.run(
+          "git",
+          ["rev-parse", "--verify", "--quiet", `refs/heads/${worktree.branch}`],
+          opts.repo,
+        );
+  const unmoved =
+    tip === null ||
+    (head.code === 0 && tip.code === 0 && Str.trim(head.stdout) === Str.trim(tip.stdout));
+  const deleted =
+    worktree.branch === "" || !unmoved
       ? { code: 0, stdout: "" }
       : yield* opts.run("git", ["branch", "-d", worktree.branch], opts.repo);
-  const why =
-    deleted.code === 0
+  const why = !unmoved
+    ? `branch ${worktree.branch} kept: it moved since its checkout was judged`
+    : deleted.code === 0
       ? opts.why
       : `branch ${worktree.branch} kept: ${whatItSaid(deleted) || "git would not delete it"}`;
   const agents = running === 0 ? "" : ` · ${running} agent(s) left running`;

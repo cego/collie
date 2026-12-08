@@ -14,7 +14,13 @@ interface Reads {
 
 const known = new Map<string, Reads>();
 
-const stampOf = (fs: FileSystem.FileSystem, path: Path.Path, cwd: string, every: boolean) =>
+const stampOf = (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  cwd: string,
+  every: boolean,
+  checkout = true,
+) =>
   Effect.gen(function* () {
     const text = (file: string) =>
       fs.readFileString(file).pipe(
@@ -42,12 +48,18 @@ const stampOf = (fs: FileSystem.FileSystem, path: Path.Path, cwd: string, every:
         )
       : [];
     const heads = yield* Effect.forEach(every ? [common, ...linked] : [own], headOf);
+    const remotes = Arr.map(
+      yield* fs
+        .readDirectory(`${common}/refs/remotes`, { recursive: true })
+        .pipe(Effect.orElseSucceed(() => [])),
+      (name) => `${common}/refs/remotes/${name}`,
+    );
     const stamps = yield* Effect.forEach(
       [
-        cwd,
-        `${cwd}/.git`,
-        `${own}/index`,
+        ...(checkout ? [cwd, `${cwd}/.git`, `${own}/index`] : []),
         `${common}/packed-refs`,
+        `${common}/refs/remotes`,
+        ...remotes,
         `${common}/FETCH_HEAD`,
         ...Arr.flatMap(heads, (one) => one.files),
         ...(every
@@ -60,6 +72,12 @@ const stampOf = (fs: FileSystem.FileSystem, path: Path.Path, cwd: string, every:
       (file) => stamp(fs, file),
     );
     return Arr.join([...Arr.map(heads, (one) => one.head), ...stamps], "|");
+  });
+
+// WARNING: leaves out the index and the checkout's directories, which a git status may rewrite.
+export const nominationOf = (cwd: string) =>
+  Effect.gen(function* () {
+    return yield* stampOf(yield* FileSystem.FileSystem, yield* Path.Path, cwd, false, false);
   });
 
 // WARNING: only for commands that read; a status is always asked, since a file changed below a checkout's root moves no stamp.
