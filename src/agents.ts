@@ -3914,13 +3914,14 @@ const makeAgents: (
             working &&
             status !== null &&
             isSettled(status) &&
-            (yield* absent) &&
             (yield* unasked) &&
             (yield* may) &&
             !(yield* holdsBudgetOf(launched.runId, launched.agent)) &&
             (openQuestions.get(launched.agent)?.size ?? 0) === 0 &&
             // WARNING: `unasked` can wait out a delivery of answers, which starts a turn.
-            (yield* settled)
+            (yield* settled) &&
+            // WARNING: read last, after the turn is confirmed ended, or an Output written meanwhile is missed.
+            (yield* absent)
           ) {
             return;
           }
