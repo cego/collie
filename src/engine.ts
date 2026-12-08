@@ -10033,6 +10033,16 @@ const makeRegistry: (
     };
   });
 
+  const stillAtPark = Effect.fn("Engine.stillAtPark")(function* (runId: string, healing: string) {
+    const row = yield* store.run(runId);
+    const park = row === null ? undefined : yield* parkNow(row);
+    if (!park?.parked || park.id !== healing) {
+      return yield* new HostRefused({
+        reason: `${runId} has left park ${healing}, the one its Heal was started for`,
+      });
+    }
+  });
+
   // WARNING: return only once the run has settled, or a completion landing mid-wake is lost.
   const wake = Effect.fn("Engine.wake")(function* (
     runId: string,
@@ -10043,7 +10053,11 @@ const makeRegistry: (
     recoveryPark?: string,
     since?: number,
     answerAtEntry = false,
+    healing?: string,
   ) {
+    if (healing !== undefined) {
+      yield* stillAtPark(runId, healing);
+    }
     const claim =
       recoveryPark === undefined
         ? undefined
@@ -10864,13 +10878,7 @@ const makeRegistry: (
           });
         }
       }
-      const row = yield* store.run(runId);
-      const park = row === null ? undefined : yield* parkNow(row);
-      if (!park?.parked || park.id !== healing) {
-        return yield* new HostRefused({
-          reason: `${runId} has left park ${healing}, the one its Heal was started for`,
-        });
-      }
+      yield* stillAtPark(runId, healing);
     }
     // WARNING: the stop is written before anything wakes, so a woken run never finds the request that stopped it.
     const stopped = new Set<string>();
@@ -10902,7 +10910,17 @@ const makeRegistry: (
         continue;
       }
       const found = yield* routed(one).pipe(Effect.option);
-      if (Option.isSome(found) && (yield* wake(one, found.value, undefined, undefined, !set))) {
+      if (
+        Option.isSome(found) &&
+        (yield* wake(
+          one,
+          found.value,
+          undefined,
+          undefined,
+          !set,
+          one === runId ? healing : undefined,
+        ))
+      ) {
         woken.push(one);
       } else if (Option.isSome(found) && control === STOP && set) {
         yield* wakeOnSleep(one, found.value, heard.get(one) ?? 0);
