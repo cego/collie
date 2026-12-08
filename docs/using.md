@@ -4512,7 +4512,9 @@ A Check placed in the work slice divides the effective cores by the Checks holdi
 as it starts, including itself. The result rounds down to a minimum of 2. On 24 cores, a lone
 Check gets 24, the second gets 12, and the third gets 8. Each Check keeps its starting budget.
 Sibling scopes compete for CPU time at equal weight. Actual CPU shares also depend on where
-the scheduler can run their workers and on other work on the Machine.
+the scheduler can run their workers and on other work on the Machine. On vm-mk, three
+overlapping lint Checks each got roughly a third of their combined CPU time. With workers
+that ran continuously, the first Check got about half.
 
 Unplaced Checks and Measurement commands get the cap share, max(2, floor(effective cores / cap)),
 which is 3 on 24 cores at `auto`. Measurements start directly to collect CPU time and peak

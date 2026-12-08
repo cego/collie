@@ -59,5 +59,10 @@ D4; memory and disk are still waited for.
 - A suite that sizes its workers from `VITEST_MAX_WORKERS` runs with as many threads as by hand when
   its Check runs alone, and with fewer as Checks share the Machine. A Check started alone keeps its
   workers when others join, so it spends more memory and context switches than its share needs. Collie's own `tools/test.ts` keeps its per-Machine test budget.
+- On vm-mk, three lint Checks started with budgets of 24, 12, and 8. Across three
+  30-second overlaps, the first Check got 29.4–30.3% of their combined CPU time, the
+  second got 33.0–35.8%, and the third got 33.9–37.4%. With continuously runnable
+  workers at the same budgets and weights, the first Check got 46.6–51.5% and the
+  third got 21.6–22.9% across three samples.
 - Limits on memory or IO stay the Machine owner's to set on `collie-work.slice`; Collie sets only its
   weight.
