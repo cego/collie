@@ -45,11 +45,12 @@ import {
   connectPeer,
   followVerify,
   frontDoor,
+  HostUnavailable,
   restartHost,
   restartSaid,
   socketOf,
 } from "./host";
-import type { HostClient, RunPageAnswer, HostUnavailable, HostVersionMismatch } from "./host";
+import type { HostClient, RunPageAnswer, HostVersionMismatch } from "./host";
 import { Herdr, herdrFailureReason } from "./herdr";
 import type { HerdrError } from "./herdr";
 import { viaCommand } from "./ssh-argv";
@@ -394,7 +395,7 @@ const reach: (
           riding(
             env,
             machine,
-            connectPeer(env.stateDir, machine, relayHeader(door, env.hostStamp)),
+            connectPeer(env.stateDir, machine, relayHeader(door, env.hostStamp), { pingTimeout }),
           ),
         ),
       );
@@ -2121,18 +2122,30 @@ const profileSaid = ({ path, windowMs, cpu, functions, statements }: HostProfile
     ),
   ]);
 
-// WARNING: ranking a long profile keeps the host from answering pings, so the client waits out the window and a margin.
 export const profileHost = (
   env: PluginEnv,
   asked: { readonly forMs: number; readonly top: number },
-  margin = Duration.minutes(1),
-) =>
-  Effect.map(
+) => {
+  const deadline = Duration.sum(Duration.millis(asked.forMs), Duration.minutes(1));
+  // WARNING: ranking a long profile keeps the host from answering pings, so only the deadline bounds the wait.
+  return Effect.map(
     asks(
       env,
-      (client) => client.profile(asked),
+      (client) =>
+        client.profile(asked).pipe(
+          Effect.timeoutOrElse({
+            duration: deadline,
+            orElse: () =>
+              Effect.fail(
+                new HostUnavailable({
+                  dir: env.stateDir,
+                  reason: `no profile within ${Duration.format(deadline)}`,
+                }),
+              ),
+          }),
+        ),
       undefined,
-      Duration.sum(Duration.millis(asked.forMs), margin),
+      deadline,
     ),
     (answered) => {
       const returned: OpResult = answered.ok
@@ -2141,6 +2154,7 @@ export const profileHost = (
       return returned;
     },
   );
+};
 
 export const machineList = (env: PluginEnv) => asks(env, (client) => client.peers());
 

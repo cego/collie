@@ -6151,7 +6151,7 @@ export const connectPeer: (
   stateDir: string,
   name: string,
   header: RelayHeader,
-  options?: { readonly build?: string },
+  options?: { readonly build?: string; readonly pingTimeout?: Duration.Input },
 ) => Effect.Effect<
   HostClient,
   HostUnavailable | HostVersionMismatch | MachineUnreachable,
@@ -6167,6 +6167,7 @@ export const connectPeer: (
       relayOf(stateDir, name),
       AllRpcs,
       Layer.succeed(Socket.Socket, socket),
+      options?.pingTimeout,
     );
     const who = yield* client.identity().pipe(
       Effect.timeoutOrElse({
