@@ -1,6 +1,17 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Context, Effect, Layer, Option, Queue, Result, Schema, Stream, flow } from "effect";
+import {
+  Context,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Queue,
+  Result,
+  Schema,
+  Stream,
+  flow,
+} from "effect";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
 import { readFinalCard } from "./cards";
@@ -137,3 +148,92 @@ export const readBranch = Effect.fn("Branches.read")(function* (run: BranchRun) 
         : { finished, said: yield* branchMovement(run).pipe(Effect.orElseSucceed(() => null)) },
   } satisfies Branch;
 });
+
+type ReadNeeds = Effect.Services<ReturnType<typeof readBranch>>;
+
+export interface BranchReader {
+  readonly fingerprint: (
+    run: BranchRun,
+  ) => Effect.Effect<string | null, never, ReadNeeds | FileSystem.FileSystem>;
+  readonly read: (run: BranchRun) => ReturnType<typeof readBranch>;
+}
+
+const stamp = (fs: FileSystem.FileSystem, file: string) =>
+  fs.stat(file).pipe(
+    Effect.map(
+      (info) =>
+        `${Option.getOrElse(info.ino, () => 0n)}:${Option.match(info.mtime, { onNone: () => 0, onSome: (at) => at.getTime() })}:${info.size}`,
+    ),
+    Effect.orElseSucceed(() => "-"),
+  );
+
+export const gitBranches = () => {
+  const dirs = new Map<string, { readonly own: string; readonly common: string }>();
+  const gitDirs = Effect.fn("Branches.gitDirs")(function* (cwd: string) {
+    const known = dirs.get(cwd);
+    if (known !== undefined) {
+      return known;
+    }
+    const asked = yield* shell(
+      "git",
+      ["rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir"],
+      cwd,
+    );
+    const [own, common = ""] = Str.split(Str.trim(asked.stdout), "\n");
+    if (asked.code !== 0 || own === "" || common === "") {
+      return null;
+    }
+    const found = { own, common };
+    dirs.set(cwd, found);
+    return found;
+  });
+  const packed = new Map<string, { readonly at: string; readonly refs: Map<string, string> }>();
+  const packedRefs = Effect.fn("Branches.packedRefs")(function* (
+    fs: FileSystem.FileSystem,
+    common: string,
+  ) {
+    const file = `${common}/packed-refs`;
+    const at = yield* stamp(fs, file);
+    const known = packed.get(common);
+    if (known?.at === at) {
+      return known.refs;
+    }
+    const text =
+      at === "-" ? "" : yield* fs.readFileString(file).pipe(Effect.orElseSucceed(() => ""));
+    const refs = new Map<string, string>();
+    for (const line of Str.split(text, "\n")) {
+      const [sha, ref = ""] = Str.split(line, " ");
+      if (ref !== "" && !Str.startsWith("#")(sha) && !Str.startsWith("^")(sha)) {
+        refs.set(ref, sha);
+      }
+    }
+    packed.set(common, { at, refs });
+    return refs;
+  });
+  const reader: BranchReader = {
+    read: readBranch,
+    fingerprint: (run) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const at = yield* gitDirs(run.cwd);
+        if (at === null) {
+          return null;
+        }
+        const own = yield* Effect.forEach([`${at.own}/HEAD`, `${at.own}/index`], (file) =>
+          stamp(fs, file),
+        );
+        if (run.branch === null) {
+          return Arr.join([run.dir, run.state, ...own], "|");
+        }
+        const refs = [`refs/heads/${run.branch}`, `refs/remotes/origin/${run.branch}`];
+        const packedNow = yield* packedRefs(fs, at.common);
+        const stamps = yield* Effect.forEach(refs, (ref) =>
+          stamp(fs, `${at.common}/${ref}`).pipe(
+            Effect.map((loose) => (loose === "-" ? (packedNow.get(ref) ?? "-") : loose)),
+          ),
+        );
+        return Arr.join([run.dir, run.state, ...own, ...stamps], "|");
+      }).pipe(Effect.orElseSucceed(() => null)),
+  };
+  return reader;
+};

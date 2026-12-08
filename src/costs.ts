@@ -1,5 +1,13 @@
-// oxlint-disable-next-line effecttsgo/node-builtin-import -- A signal handler writes its reading synchronously.
-import { existsSync, renameSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  truncateSync,
+  writeFileSync,
+  // oxlint-disable-next-line effecttsgo/node-builtin-import -- A signal handler writes its reading synchronously.
+} from "node:fs";
 import { Database } from "bun:sqlite";
 import type { Statement } from "bun:sqlite";
 import { Clock, Config, Duration, Effect, Layer, Option } from "effect";
@@ -24,7 +32,13 @@ export interface Build {
   readonly ended?: number;
 }
 const builds: Array<Build> = [];
+export interface SyncRound {
+  readonly ended: number;
+  readonly ms: number;
+}
+const syncRounds: Array<SyncRound> = [];
 let planted: Database | undefined;
+let plantedAgents: string | undefined;
 const building = new Set<Build>();
 
 const add = (at: number, n: number) => {
@@ -189,17 +203,44 @@ export const countingSpawner = (spawner: ChildProcessSpawner.ChildProcessSpawner
     Effect.tap(spawner.spawn(command), () => Effect.sync(() => add(COMMANDS, 1))),
   );
 
-export const factMoved = (kind: MovedFact) => add(FACTS + MOVED_FACTS.indexOf(kind), 1);
+const walked = (dir: string) => {
+  for (const entry of existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []) {
+    if (entry.isDirectory()) {
+      walked(`${dir}/${entry.name}`);
+    } else if (entry.isFile()) {
+      readFileSync(`${dir}/${entry.name}`);
+      add(FILES, 1);
+    }
+  }
+};
+
+export const factMoved = (kind: MovedFact) => {
+  add(FACTS + MOVED_FACTS.indexOf(kind), 1);
+  if (plantedAgents !== undefined) {
+    walked(`${plantedAgents}/agents`);
+    walked(`${plantedAgents}/compaction`);
+  }
+};
+
+export const gitSyncRead = (ms: number) => {
+  if (counts !== undefined) {
+    syncRounds.push({ ended: monotonicMs(), ms });
+  }
+};
 
 export interface Dump {
   readonly at: number;
   readonly builds: ReadonlyArray<Build>;
+  readonly syncs?: ReadonlyArray<SyncRound>;
 }
 
 export const buildTimes = ({ at, builds: all }: Dump, windowMs: number) =>
   Arr.flatMap(all, ({ began, ended = at }) =>
     began < at && ended > at - windowMs ? [Math.min(ended, at) - began] : [],
   );
+
+export const syncTimes = ({ at, syncs = [] }: Dump, windowMs: number) =>
+  Arr.flatMap(syncs, ({ ended, ms }) => (ended <= at && ended > at - windowMs ? [ms] : []));
 
 const cards = new Set<string>();
 
@@ -245,11 +286,19 @@ export const countCosts = Effect.gen(function* () {
       readonly: true,
     });
   }
+  // WARNING: the live-Runs gate's own proof: a walk of every agent's files on each moved fact, which it must fail.
+  if (yield* Config.Boolean("COLLIE_COSTS_PLANT_LIVE").pipe(Config.withDefault(false))) {
+    plantedAgents = yield* Config.String("COLLIE_STATE_DIR");
+  }
   yield* Effect.sync(() =>
     process.on("SIGUSR2", () => {
       writeFileSync(
         `${file}.part`,
-        stringifyJson({ at: monotonicMs(), builds: [...builds, ...building] }),
+        stringifyJson({
+          at: monotonicMs(),
+          builds: [...builds, ...building],
+          syncs: syncRounds,
+        }),
       );
       renameSync(`${file}.part`, file);
     }),

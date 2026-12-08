@@ -36,12 +36,12 @@ import type { Sweeper } from "./cleanup";
 import { keepDiffs } from "./run-detail";
 import { Artefacts } from "./artefacts";
 import { ModuleRevisions } from "./module-revisions";
-import { Branches, branchKey, readBranch } from "./branches";
-import type { Branch, BranchRun } from "./branches";
+import { Branches, branchKey, gitBranches } from "./branches";
+import type { Branch, BranchReader, BranchRun } from "./branches";
 import { ConnectionRows } from "./connection-rows";
 import { connectionOnMachine } from "./connections";
 import { revisionOf } from "./engine";
-import { syncer } from "./costs";
+import { gitSyncRead, syncer } from "./costs";
 import { everyOnForge } from "./syncers/forge";
 import { BACKSTOP_EVERY, everyOnGit, gitBackstop } from "./syncers/git";
 import { everyOnModules } from "./syncers/modules";
@@ -174,21 +174,50 @@ interface SyncedBoard {
   readonly views: ReadonlyArray<TaskView>;
 }
 
+type BoardRun = BranchRun & { readonly id: string };
+
+interface BranchLookup {
+  readonly run: (id: string) => BoardRun | undefined;
+  readonly onBranch: (branch: string) => ReadonlyArray<BoardRun>;
+}
+
+export const boardLookup = <A extends BoardRun>(runs: ReadonlyArray<A>) => {
+  const byId = new Map(Arr.map(runs, (run) => [run.id, run] as const));
+  return {
+    run: (id: string) => byId.get(id),
+    onBranch: (branch: string) => Arr.filter(runs, (run) => run.branch === branch),
+  };
+};
+
+interface BranchBoard extends BranchLookup {
+  readonly views: ReadonlyArray<Pick<TaskView, "id" | "revision" | "runs">>;
+}
+
 export const gitSync = <E, R>(
-  boards: Stream.Stream<SyncedBoard, E, R>,
+  boards: Stream.Stream<BranchBoard, E, R>,
   recover: (runId: string) => Effect.Effect<void> = () => Effect.void,
+  reader: BranchReader = gitBranches(),
 ) => {
   const seen = new Map<string, string>();
-  let board: SyncedBoard = { runs: [], views: [] };
+  const readAt = new Map<string, string | null>();
+  let board: BranchBoard = { run: () => undefined, onBranch: () => [], views: [] };
   const round = (backstop: boolean) =>
     Effect.gen(function* () {
-      const { runs, views } = board;
+      const { views } = board;
       const start = yield* Clock.currentTimeMillis;
-      const byId = new Map(Arr.map(runs, (run) => [run.id, run] as const));
       const branches = yield* Branches;
       const due = new Map<string, BranchRun>(
-        Arr.map(yield* branches.wanted, (run) => [branchKey(run.cwd, run.branch), run]),
+        Arr.map(yield* branches.wanted, (asked) => {
+          const onBoard =
+            asked.branch === null || asked.state !== ""
+              ? undefined
+              : Option.getOrUndefined(
+                  Arr.findFirst(board.onBranch(asked.branch), (run) => run.dir === asked.dir),
+                );
+          return [branchKey(asked.cwd, asked.branch), onBoard ?? asked] as const;
+        }),
       );
+      const looked = new Map<string, BranchRun>();
       const moved = new Set<string>();
       for (const view of views) {
         const at =
@@ -200,26 +229,44 @@ export const gitSync = <E, R>(
           seen.set(view.id, at);
         }
         for (const id of view.runs) {
-          const run = byId.get(id);
+          const run = board.run(id);
           if (run === undefined) {
             continue;
           }
-          due.set(branchKey(run.cwd, run.branch), run);
+          (backstop ? due : looked).set(branchKey(run.cwd, run.branch), run);
           moved.add(run.id);
         }
       }
-      if (due.size === 0) {
+      if (due.size === 0 && looked.size === 0) {
         return;
       }
-      const read = new Map<string, Branch>();
-      for (const [key, run] of due) {
-        read.set(key, yield* readBranch(run));
+      const stamps = new Map<string, string | null>();
+      for (const [key, run] of looked) {
+        const stamp = yield* reader.fingerprint(run);
+        if (!due.has(key) && (stamp === null || readAt.get(key) !== stamp)) {
+          stamps.set(key, stamp);
+          due.set(key, run);
+        }
       }
+      const read = new Map<string, Branch>();
+      yield* Effect.forEach(
+        due,
+        ([key, run]) =>
+          Effect.gen(function* () {
+            const stamp = stamps.has(key)
+              ? (stamps.get(key) ?? null)
+              : yield* reader.fingerprint(run);
+            read.set(key, yield* reader.read(run));
+            readAt.set(key, stamp);
+          }),
+        { concurrency: 4, discard: true },
+      );
       yield* branches.put(read);
       for (const run of moved) {
         yield* recover(run);
       }
       const took = (yield* Clock.currentTimeMillis) - start;
+      gitSyncRead(took);
       if (took >= GIT_SLOW_MS) {
         yield* Effect.logWarning(`git sync read ${due.size} branches in ${took} ms`);
       }
@@ -397,7 +444,7 @@ export const sideJobs = <E, R>(opts: {
   readonly env: PluginEnv;
   readonly herdr: Herdr;
   readonly board: Effect.Effect<SyncedBoard, E, R>;
-  readonly boards: Stream.Stream<SyncedBoard, E, R>;
+  readonly boards: Stream.Stream<SyncedBoard & BranchLookup, E, R>;
   readonly rows: Effect.Effect<SyncedBoard, E, R>;
   readonly nudges?: Stream.Stream<void>;
   readonly panels: MrPanels;

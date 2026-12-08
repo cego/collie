@@ -1066,6 +1066,24 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   a call short of standard gets the hook's repair as the tool's result. A call repaired
   rather than posted is recorded with `repair` (`in-reply`, or `by-delivery` for a Codex
   call whose repair goes as a Delivery), so the call after it is posted whatever it holds.
+- **Questions reach the host** by a [Moved fact](../CONTEXT.md), and the host tends only
+  what it names (`questionsLayer` in `src/host.ts`): a delivery queued, a decision closed
+  or a Collie Check on the Run's checkout ending names its Run, which covers every agent the
+  Run launched; an agent's turn, start, end or changed status, and a `wrote` notice from a
+  harness hook, name the agent, which covers its Runs' delivery queues. When core's event
+  stream is subscribed again, each agent whose status differs from before it dropped is
+  named too, though not counted as a Moved fact. The decisions and human deliveries a tend
+  reads are selected for the named Runs only, so another Run's history adds nothing to it. One tend reads those agents' `questions.jsonl` and external
+  submits, opens their questions, sets aside one a message typed in the pane has
+  overtaken, and sends those Runs' queued deliveries. A board change names nothing and tends
+  nothing. The hook that records a question, and the one that records a prompt typed into
+  the pane, send `wrote` naming the agent's control directory. A hook that cannot reach the
+  host still writes its file and exits 0; the host's start pass tends every Run once, so a
+  question asked while no host listened opens at the next start. A superseding steer's
+  grace ends on a timer of the layer's own, which names every Run graced to that moment. A step waiting
+  on its agent still looks at its questions on the harness clock, but `questions.jsonl` is
+  only appended to, so it is read again only once its size or mtime has changed; a read
+  that fails is not kept, so the next look reads it again.
 - **Stop** at the Run's end is `terminal.kill`.
 - **Resume.** What each agent was started with, less its credentials and its Run's
   authority, is kept as the Run's relaunch control in `host.db`, one per agent, until it is
@@ -2128,9 +2146,8 @@ its time.
   core-only migration.
   The board's one timer fires at the earliest `due` among its kept cards, the next time
   one shows is due to change: a Finished card's archiving, a running check passing its usual
-  time, a Flow Step passing twice its usual, a quiet line, a proposal expiring. A superseding
-  steer's grace and a core roster that could not be read are deadlines on the same timer, not
-  timers of their own; a roster a core event failed to read rearms it, since that event builds nothing. With the Run model off, the timer fires at the earliest such time the
+  time, a Flow Step passing twice its usual, a quiet line, a proposal expiring. A core roster
+  that could not be read is a deadline on the same timer, not a timer of its own; a roster a core event failed to read rearms it, since that event builds nothing. With the Run model off, the timer fires at the earliest such time the
   last build found. It requests a board refresh without advancing its write coverage. Readers
   wait for writes the host has seen, while an idle timer refresh can finish in the
   background. A write during that refresh still requires a subsequent covering build.
@@ -2447,6 +2464,58 @@ taken exits 2. Its last line is `{ small, large, failures }`.
 `--plant` starts both hosts with `COLLIE_COSTS_PLANT_HISTORY=true`, under which each board build
 also reads every Run in `host.db` (`src/costs.ts`). The gate must fail on that, which shows it
 can see a cost that grows with History.
+
+### Measuring what live Runs cost the host
+
+`bench/live-runs/` measures the host's cost per [Moved fact](../CONTEXT.md) as the number of live
+Runs grows
+([ADR-draft-a-moved-fact-costs-the-same-at-any-number-of-live-runs](adr/draft-a-moved-fact-costs-the-same-at-any-number-of-live-runs.md) D5):
+
+```sh
+bun bench/live-runs/run.ts --live 20
+bun bench/live-runs/gate.ts
+```
+
+`run.ts` builds `bin/collie` when the tree moved, as the History-size bench does, and seeds a
+fresh state directory each time, in a short directory under `TMPDIR`, on the same fake core and
+refusing forge and harness commands. Its History is two finished Runs copied to 20 and moved a
+month back. Each of the `--live` Tasks is one Run of `bench-pair` on a branch of its own (a
+worktree of the bench's project), with two fake agents working. It then plays one 60 s
+workload whose share per live Run is the same at any size, each Run's share starting at its own
+offset in the first 10 s: each agent's turn ends and starts again, the first agent asks a
+question through the Claude `AskUserQuestion` hook and it is answered, a `collie verify` runs
+`true` on the Run, and a commit lands on its branch. A board and a Desktop-shaped subscriber
+follow throughout, and a fresh board subscriber opens at 25 s and 50 s. Its last line is one
+JSON object:
+
+- `live`: the live Tasks; `moved_facts`: the Moved facts the host counted over the workload.
+- `files_read`, `commands_spawned`, `rows_read` and `derivations`: the files the host read,
+  the commands it spawned, the rows it read and the cards it derived over the workload (the
+  counters of `src/costs.ts`); `files_read_per_fact`, `commands_per_fact`, `rows_per_fact`
+  and `derivations_per_fact`: each divided by `moved_facts`.
+- `host_cpu_ms_per_live_run`: the host's utime and stime over the workload, over `live`.
+- `board_build_p50_ms`, `board_build_p90_ms` and `board_build_p99_ms`: whole-board builds in
+  the workload, as the History-size bench times them.
+- `faces_first_ms`: the median of the fresh subscribers' waits for their first board.
+- `verify_first_ms`: the median of the `verify` streams' waits for their first value.
+- `git_sync_round_ms`: the 90th percentile of Git sync rounds that fingerprinted or read a branch.
+- `board_mismatches`: the live cards whose section, Unseen mark or merge request differ from
+  the seeded world, on the board after seeding and at the workload's end.
+
+A workload step that failed or took more than 90 s is printed and exits 1, as is a sample that
+counted no Moved fact or timed no board build, Git sync round, fresh board or `verify` value:
+missing evidence is never a cost of zero.
+
+`gate.ts` takes one sample at 5 and one at 20 and fails when a per-fact count at 20 is above
+5's by more than 10 % plus a floor (1 file, 0.25 commands, 20 rows and 0.5 derivations per
+fact, compared exactly from the counts and `moved_facts`), or when either sample counted no Moved fact or has a board mismatch.
+The timings are reported, not judged. A
+sample that cannot be taken exits 2, and its last line is `{ small, large, failures }`.
+`--report` prints the same judgement and exits 0 whatever it found: today's host fails the
+strict gate, so it is how the bench is read until the passes it measures have moved.
+`--plant` starts both hosts with `COLLIE_COSTS_PLANT_LIVE=true`, under which each Moved fact
+also reads every file of every agent's control directory (`src/costs.ts`). The strict gate
+must fail on that, which shows it can see a pass that walks every live agent.
 
 ### Test-suite measurements, 26 October 2026
 

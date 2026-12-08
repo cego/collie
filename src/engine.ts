@@ -286,7 +286,8 @@ import { SELF, argumentsWithout, inputsFor, offersFrom } from "./offers";
 import type { Declared, Offer } from "./offers";
 import { isOutcome, REQUESTABLE } from "./outcome";
 import { Foreground } from "./foreground";
-import { StoreWrites } from "./store-writes";
+import { MovedFacts, StoreWrites } from "./store-writes";
+import type { Named } from "./store-writes";
 import {
   Store,
   isSetAside,
@@ -364,7 +365,7 @@ import {
   readStepSteering,
   StepNote as SteeringNote,
 } from "./step-steering";
-import { launchesOf, readLaunches } from "./launches";
+import { launchesOf, launchesOfAgents, readLaunches } from "./launches";
 import type { Launched } from "./launches";
 import { steerTarget } from "./steer-target";
 import { CurrentStep, appendStepLine, readStepLines } from "./steps";
@@ -4235,6 +4236,7 @@ export const hostLayer: (options: {
       const services = yield* Effect.context<Collecting>();
       const bun = yield* Effect.context<PlatformServices | Records>();
       const runRecords = yield* RunRecords;
+      const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
       const mergeRequestOf = (runId: string) =>
         recordedMergeRequest(runId).pipe(Effect.provideService(RunRecords, runRecords));
       const under = <A, E>(effect: Effect.Effect<A, E, Collecting>) =>
@@ -4643,7 +4645,14 @@ export const hostLayer: (options: {
                 : verified(null)
               ).pipe(Effect.asSome),
               untilStopped(asked.runId).pipe(Effect.as(Option.none<Verification>())),
-            ).pipe(Effect.ensuring(marker.set(null)));
+            ).pipe(
+              Effect.ensuring(
+                Effect.andThen(
+                  marker.set(null),
+                  Effect.sync(() => facts?.tell({ runs: [asked.runId], agents: [] })),
+                ),
+              ),
+            );
             if (Option.isSome(ran)) {
               return ran.value;
             }
@@ -6109,6 +6118,12 @@ export const hostLayer: (options: {
               if (pushed.code !== 0) {
                 return yield* fail(whatItSaid(pushed));
               }
+              yield* Context.get(bun, Branches).want({
+                cwd,
+                dir: runDir(dir, asked.runId),
+                branch,
+                state: "",
+              });
               if (asked.head !== undefined) {
                 yield* runShell(
                   "git",
@@ -8273,6 +8288,18 @@ export type HostServices =
   | ChildProcessSpawner.ChildProcessSpawner
   | ForgeHttp;
 
+interface TendScope {
+  readonly runs: ReadonlySet<string>;
+  readonly agents: ReadonlySet<string>;
+}
+
+export type Tending = "every" | Named;
+
+export interface Graced {
+  readonly at: number;
+  readonly runs: ReadonlyArray<string>;
+}
+
 export interface RegistryApi {
   readonly load: (entry: string) => Effect.Effect<Generation, EntryError, HostServices>;
   readonly use: (options: {
@@ -8337,7 +8364,7 @@ export interface RegistryApi {
     readonly mode?: AgentsSdk.DeliveryMode;
     readonly actor?: Asker;
   }) => Effect.Effect<typeof Steered.Type, HostRefused, HostServices>;
-  readonly tendQuestions: Effect.Effect<number, never, HostServices>;
+  readonly tendQuestions: (moved: Tending) => Effect.Effect<Graced, never, HostServices>;
   readonly waiting: (runId: string) => Effect.Effect<ReadonlyArray<OpenDecision>>;
   readonly view: (runId: string) => Effect.Effect<RunView | null>;
   readonly forgetClaim: (slug: string) => Effect.Effect<ReadonlyArray<string>>;
@@ -10556,19 +10583,24 @@ const makeRegistry: (
       : Effect.void;
 
   // WARNING: a message typed into a Claude pane is recorded external by its hook, and may already be delivered.
-  const missedMessages = Effect.gen(function* () {
-    const runs = Arr.dedupe(Arr.map(yield* store.supersedable, (row) => row.run));
+  const missedMessages = Effect.fn("Engine.missedMessages")(function* (scope?: TendScope) {
+    const runs = Arr.dedupe(
+      Arr.map(yield* store.supersedable(scope && [...scope.runs]), (row) => row.run),
+    );
     if (runs.length === 0) {
       return;
     }
-    const delivered = yield* humanSubmits;
+    const delivered = yield* humanSubmits(runs);
     const askedOf = yield* store.askedOf(runs);
     const launchesOfRuns = yield* launchesOf(runs);
     for (const runId of runs) {
       let rows = askedOf.get(runId) ?? [];
       const launches = launchesOfRuns.get(runId) ?? [];
       const typed = yield* Effect.forEach(
-        Arr.dedupe(Arr.map(launches, (launch) => launch.agent)),
+        Arr.filter(
+          Arr.dedupe(Arr.map(launches, (launch) => launch.agent)),
+          (agent) => scope === undefined || scope.agents.has(agent),
+        ),
         (agent) =>
           Effect.gen(function* () {
             const ats = yield* externalSubmits(yield* controlDir(placing.env.stateDir, agent)).pipe(
@@ -10601,6 +10633,22 @@ const makeRegistry: (
   });
   const graceMs = options?.supersedeGraceMs ?? SUPERSEDE_GRACE_MS;
 
+  const scopeOf = Effect.fn("Engine.scopeOf")(function* (moved: Named) {
+    const ofAgents = yield* launchesOfAgents(moved.agents);
+    const ofRuns = yield* launchesOf(moved.runs);
+    const live = yield* store.liveOf(
+      Arr.dedupe([...moved.runs, ...Arr.map(ofAgents, (one) => one.runId)]),
+    );
+    const returned: TendScope = {
+      runs: new Set(Arr.map(live, (row) => row.run)),
+      agents: new Set([
+        ...moved.agents,
+        ...Arr.flatMap([...ofRuns.values()], (launches) => Arr.map(launches, (one) => one.agent)),
+      ]),
+    };
+    return returned;
+  });
+
   const awaitsRoot = Effect.fn("Engine.awaitsRoot")(function* (
     runId: string,
     rows: ReadonlyArray<DecisionRow>,
@@ -10621,10 +10669,11 @@ const makeRegistry: (
   });
 
   // WARNING: answers when the earliest grace it waits on ends, since nothing else wakes it then.
-  const reviseQuestions = Effect.gen(function* () {
+  const reviseQuestions = Effect.fn("Engine.reviseQuestions")(function* (scope?: TendScope) {
     let graceEnds = Infinity;
+    const graced = new Set<string>();
     const agents = yield* Agents;
-    const setAside = yield* store.setAside;
+    const setAside = yield* store.setAside(scope && [...scope.runs]);
     const setAsideRuns = Arr.dedupe(Arr.map(setAside, (row) => row.run));
     const askedOf = yield* store.askedOf(setAsideRuns);
     const launchesOfRuns = yield* launchesOf(setAsideRuns);
@@ -10675,6 +10724,7 @@ const makeRegistry: (
           return true;
         }
         graceEnds = Math.min(graceEnds, ends);
+        graced.add(row.run);
         return false;
       });
       const ended = yield* Effect.forEach(messaged, (one) => finished(one.agent, one.at));
@@ -10696,7 +10746,8 @@ const makeRegistry: (
         });
       }
     }
-    return graceEnds;
+    const returned: Graced = { at: graceEnds, runs: [...graced] };
+    return returned;
   });
 
   const agentIn = Effect.fn("Engine.agentIn")(function* (dir: string) {
@@ -12194,37 +12245,40 @@ const makeRegistry: (
       return result;
     }),
 
-    tendQuestions: Effect.gen(function* () {
-      const host = yield* Host;
-      const services = yield* Effect.context<HostServices>();
-      yield* (yield* Agents).tendQuestions(
-        Arr.map(yield* store.runs, (row) => row.run),
-        (runId) => ({
-          ask: (question, asker) => host.asking(runId, question, asker),
-          asked: host.asked(runId),
-          close: (decision, value) => host.close(runId, decision, value),
-        }),
-        (runs) =>
-          Effect.gen(function* () {
-            const rowsOf = yield* store.askedOf(runs);
-            const asked = new Map<string, ReadonlyArray<Sdk.AskedQuestion>>();
-            for (const [runId, rows] of rowsOf) {
-              asked.set(
-                runId,
-                yield* askedQuestions(
-                  rows,
-                  yield* readAudit(runDir(dir, runId)).pipe(Effect.orElseSucceed(() => [])),
-                ),
-              );
-            }
-            return asked;
-          }).pipe(Effect.provideContext(bun)),
-        (queued, sent) =>
-          superseding(queued.runId, queued.actor, sent).pipe(Effect.provideContext(services)),
-      );
-      yield* missedMessages;
-      return yield* reviseQuestions;
-    }),
+    tendQuestions: (moved: Tending) =>
+      Effect.gen(function* () {
+        const host = yield* Host;
+        const services = yield* Effect.context<HostServices>();
+        const scope = moved === "every" ? undefined : yield* scopeOf(moved);
+        yield* (yield* Agents).tendQuestions(
+          scope === undefined ? Arr.map(yield* store.runs, (row) => row.run) : [...scope.runs],
+          (runId) => ({
+            ask: (question, asker) => host.asking(runId, question, asker),
+            asked: host.asked(runId),
+            close: (decision, value) => host.close(runId, decision, value),
+          }),
+          (runs) =>
+            Effect.gen(function* () {
+              const rowsOf = yield* store.askedOf(runs);
+              const asked = new Map<string, ReadonlyArray<Sdk.AskedQuestion>>();
+              for (const [runId, rows] of rowsOf) {
+                asked.set(
+                  runId,
+                  yield* askedQuestions(
+                    rows,
+                    yield* readAudit(runDir(dir, runId)).pipe(Effect.orElseSucceed(() => [])),
+                  ),
+                );
+              }
+              return asked;
+            }).pipe(Effect.provideContext(bun)),
+          (queued, sent) =>
+            superseding(queued.runId, queued.actor, sent).pipe(Effect.provideContext(services)),
+          scope?.agents,
+        );
+        yield* missedMessages(scope);
+        return yield* reviseQuestions(scope);
+      }),
   };
   return returned;
 });

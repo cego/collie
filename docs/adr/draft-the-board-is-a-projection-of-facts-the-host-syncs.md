@@ -54,9 +54,12 @@ world as rows, and each write names what it moved through Reactivity:
   offers read these rows. Taking an offer reads the forge again.
 - **Git sync** keeps `collie_branches`: per checkout and branch, its head, the project its
   checkout pushes to, which resolves a bare or legacy merge request reference, and how the
-  pushed branch moved past the finished record. It reads the branches of each card that moved
-  (a turn, a Step's end, a publish or a push moves it) and every live card's on the 5-minute
-  backstop. It also keeps what a follow-up would enter at, as the Run fact `synced-recovery`.
+  pushed branch moved past the finished record. When a card moves (a turn, a Step's end, a
+  publish or a push moves it) it stats each of the card's branches: its checkout's `HEAD` and
+  index and the branch's local and `origin` refs, a packed ref by its value, with the Run's
+  directory and state. It reads in full only a branch whose fingerprint changed since its last
+  read, one a build asked for or one the host just pushed, and
+  every live card's on the 5-minute backstop, at most 4 at once. It also keeps what a follow-up would enter at, as the Run fact `synced-recovery`.
   A board never reads git itself, wherever it is built: the host's listing, its first board and a
   record's card all read these rows (cego/collie#537). A missing row means "not read yet": the
   card shows no branch movement, no head and no project, and the build asks Git sync for that

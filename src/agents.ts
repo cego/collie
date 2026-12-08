@@ -3,6 +3,7 @@ import * as Cause from "effect/Cause";
 
 // WARNING: launch is external and no Activity is exactly-once, so replay reconciles by the derived agent name rather than launching again (ADR-0020).
 import { Foreground } from "./foreground";
+import { MovedFacts } from "./store-writes";
 import { ParkCause } from "./park-cause";
 import { rememberNotQuiet, rememberStaleHandOver } from "./park-recheck";
 import {
@@ -557,6 +558,7 @@ export interface AgentsApi {
       runs: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<AskedQuestion>>>,
     submitted?: (queued: Queued, sent: Steered) => Effect.Effect<void>,
+    agents?: ReadonlySet<string>,
   ) => Effect.Effect<void>;
   readonly statusOf: (agent: string) => Effect.Effect<AgentStatus | "gone">;
   readonly resumeLost: (runId: string, run: RunNow) => Effect.Effect<void>;
@@ -2093,6 +2095,7 @@ export const agentsLayer: (
           (effect) => Effect.provideContext(effect, services),
           yield* Collecting,
           yield* Effect.scope,
+          Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts)),
         ),
       );
     }),
@@ -2133,8 +2136,17 @@ const makeAgents: (
   under: Under,
   collecting: CollectingApi,
   scope: Scope.Scope,
-) => AgentsApi = (host, under, collecting, scope) => {
+  facts?: MovedFacts["Service"],
+) => AgentsApi = (host, under, collecting, scope, facts) => {
   const dirFor = (runId: string) => launchDir(host.dir, runId);
+  const queueFor = (runId: string, queued: Queued) =>
+    Effect.tap(keepQueued(dirFor(runId), queued), (fresh) =>
+      Effect.sync(() => {
+        if (fresh) {
+          facts?.tell({ runs: [runId], agents: [] });
+        }
+      }),
+    );
   const outputFor = (runId: string, operation: string) => `${dirFor(runId)}/${operation}.json`;
   // WARNING: an admitted recovery finishes before its quota incident is published; after that none may restart the spent agent.
   const withRecoveryGate = keyedGate();
@@ -3650,6 +3662,7 @@ const makeAgents: (
       runs: ReadonlyArray<string>,
     ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<AskedQuestion>>>,
     submitted: (queued: Queued, sent: Steered) => Effect.Effect<void> = () => Effect.void,
+    agents?: ReadonlySet<string>,
   ) =>
     under(
       Effect.gen(function* () {
@@ -3674,9 +3687,11 @@ const makeAgents: (
           ),
         );
         const named = Arr.filter(
-          yield* fs
-            .readDirectory(yield* controlDir(host.env.stateDir, ""))
-            .pipe(Effect.orElseSucceed(() => [])),
+          agents === undefined
+            ? yield* fs
+                .readDirectory(yield* controlDir(host.env.stateDir, ""))
+                .pipe(Effect.orElseSucceed(() => []))
+            : [...agents],
           (agent) => liveAgents.has(agent),
         );
         yield* Effect.forEach(named, (agent) =>
@@ -3701,7 +3716,6 @@ const makeAgents: (
             ([runId, asked]) => [runId, new Map(Arr.map(asked, (one) => [one.name, one] as const))],
           ),
         );
-        const alive = yield* Effect.cached(host.herdr.agentList().pipe(Effect.option));
         for (const agent of asking) {
           const launchesOf = Arr.filter(launches, (one) => one.agent === agent);
           const own = Arr.sortWith(
@@ -3728,9 +3742,11 @@ const makeAgents: (
             if (!(yield* tend(null))) {
               continue;
             }
-            if (
-              Option.exists(yield* alive, (found) => !Arr.some(found, (one) => one.name === agent))
-            ) {
+            const gone = yield* host.herdr.agentStatus(agent).pipe(
+              Effect.as(false),
+              Effect.catch((cause) => Effect.succeed(cause.code === "agent_not_found")),
+            );
+            if (gone) {
               yield* tend(goneAnswer(agent));
             }
           }
@@ -4960,14 +4976,14 @@ const makeAgents: (
               id: taken.id,
               observed: taken.state === "acknowledged" ? "taken when it was first sent" : null,
             });
-            yield* keepQueued(dirFor(options.runId), { ...pending, result }).pipe(Effect.orDie);
+            yield* queueFor(options.runId, { ...pending, result }).pipe(Effect.orDie);
             return result;
           }
           const open = Option.getOrUndefined(
             Arr.findFirst(about, (one) => !Arr.contains(["failed", "superseded"], one.state)),
           );
           if (open !== undefined) {
-            yield* keepQueued(dirFor(options.runId), pending).pipe(Effect.orDie);
+            yield* queueFor(options.runId, pending).pipe(Effect.orDie);
             return {
               agent: open.agent,
               delivered: false,
@@ -4979,7 +4995,7 @@ const makeAgents: (
         // WARNING: held for humans and agents alike; a message landing mid-Check moves the tree it proves.
         const fence = yield* fenceOf(launched);
         if (fence !== null) {
-          yield* keepQueued(dirFor(options.runId), pending).pipe(Effect.orDie);
+          yield* queueFor(options.runId, pending).pipe(Effect.orDie);
           return {
             agent: launched.agent,
             delivered: false,
@@ -4996,7 +5012,7 @@ const makeAgents: (
               gone: found.gone,
             };
           }
-          yield* keepQueued(dirFor(options.runId), pending).pipe(Effect.orDie);
+          yield* queueFor(options.runId, pending).pipe(Effect.orDie);
           const status = yield* host.herdr
             .agentStatus(launched.agent)
             .pipe(Effect.orElseSucceed(() => "unknown" as const));
@@ -5035,7 +5051,7 @@ const makeAgents: (
         if (sent.sent) {
           const result = receipt(launched.agent, sent);
           if (fallback) {
-            yield* keepQueued(dirFor(options.runId), { ...pending, result }).pipe(Effect.orDie);
+            yield* queueFor(options.runId, { ...pending, result }).pipe(Effect.orDie);
           }
           return result;
         }

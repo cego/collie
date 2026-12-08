@@ -430,7 +430,7 @@ test("only questions a human's message can still set aside or extend are superse
       yield* store.revise({ run: "run-a", decision: "old", name: "old.r2", messaged });
       yield* store.settle({ run: "run-a", decision: "old.r2", value: "yes", request: "a-1" });
 
-      expect(Arr.map(yield* store.supersedable, (one) => one.decision).sort()).toEqual([
+      expect(Arr.map(yield* store.supersedable(), (one) => one.decision).sort()).toEqual([
         "aside",
         "open",
       ]);

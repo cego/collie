@@ -29,7 +29,7 @@ import {
   importTasks,
   importRunRecords,
 } from "./records-import";
-import { StoreWrites } from "./store-writes";
+import { MovedFacts, StoreWrites } from "./store-writes";
 import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
@@ -235,8 +235,10 @@ export interface StoreApi {
     readonly name: string;
     readonly messaged: NonNullable<DecisionRow["messaged"]>;
   }) => Effect.Effect<boolean>;
-  readonly setAside: Effect.Effect<ReadonlyArray<DecisionRow>>;
-  readonly supersedable: Effect.Effect<ReadonlyArray<DecisionRow>>;
+  readonly setAside: (runs?: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<DecisionRow>>;
+  readonly supersedable: (
+    runs?: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<DecisionRow>>;
   readonly alsoMessaged: (messaging: {
     readonly run: string;
     readonly decision: string;
@@ -943,6 +945,7 @@ function makeStore(stateDir: string | undefined) {
     let written = 0;
     let dirty: Set<string> | "all" = "all";
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
+    const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
     const wrote = (runs: ReadonlyArray<string>) =>
       Effect.sync(() => {
         written++;
@@ -1071,12 +1074,15 @@ function makeStore(stateDir: string | undefined) {
         sql`SELECT ${decisionColumns} FROM collie_decisions WHERE run = ${key.run} AND decision = ${key.decision}`,
     });
 
+    const amongRuns = (runs: ReadonlyArray<string> | undefined) =>
+      runs === undefined ? sql.literal("") : sql`AND run IN ${sql.in(runs)}`;
+
     const setAsideRows = SqlSchema.findAll({
-      Request: Schema.Void,
+      Request: Schema.UndefinedOr(Schema.Array(Schema.String)),
       Result: Decision,
-      execute: () =>
+      execute: (runs) =>
         sql`SELECT ${decisionColumns} FROM collie_decisions
-          WHERE asker IS NULL AND answer IS NULL AND superseded IS NOT NULL
+          WHERE asker IS NULL AND answer IS NULL AND superseded IS NOT NULL ${amongRuns(runs)}
             AND NOT EXISTS (
               SELECT 1 FROM collie_decisions revision
               WHERE revision.run = collie_decisions.run AND revision.revises = collie_decisions.decision
@@ -1085,11 +1091,11 @@ function makeStore(stateDir: string | undefined) {
     });
 
     const supersedableRows = SqlSchema.findAll({
-      Request: Schema.Void,
+      Request: Schema.UndefinedOr(Schema.Array(Schema.String)),
       Result: Decision,
-      execute: () =>
+      execute: (runs) =>
         sql`SELECT ${decisionColumns} FROM collie_decisions
-          WHERE answer IS NULL AND (superseded IS NULL OR (asker IS NULL AND NOT EXISTS (
+          WHERE answer IS NULL ${amongRuns(runs)} AND (superseded IS NULL OR (asker IS NULL AND NOT EXISTS (
             SELECT 1 FROM collie_decisions revision
             WHERE revision.run = collie_decisions.run AND revision.revises = collie_decisions.decision
           )))
@@ -1335,6 +1341,7 @@ function makeStore(stateDir: string | undefined) {
         }
         if (settled.length > 0) {
           factMoved("decision");
+          facts?.tell({ runs: [answer.run], agents: [] });
           return { _tag: "accepted" as const, row };
         }
         if (row.request === answer.request && row.answer === answer.value) {
@@ -1368,9 +1375,11 @@ function makeStore(stateDir: string | undefined) {
             reason: `run "${superseding.run}" is not waiting on a decision called "${superseding.decision}"`,
           };
         }
-        return written.length > 0
-          ? { _tag: "accepted" as const, row }
-          : { _tag: "refused" as const, reason: yield* whyClosed(row) };
+        if (written.length === 0) {
+          return { _tag: "refused" as const, reason: yield* whyClosed(row) };
+        }
+        facts?.tell({ runs: [superseding.run], agents: [] });
+        return { _tag: "accepted" as const, row };
       }),
 
       revise: Effect.fn("Store.revise")(function* (revising) {
@@ -1396,9 +1405,11 @@ function makeStore(stateDir: string | undefined) {
         return opened.length > 0;
       }),
 
-      setAside: setAsideRows().pipe(Effect.orDie),
+      setAside: (runs) =>
+        runs?.length === 0 ? Effect.succeed([]) : setAsideRows(runs).pipe(Effect.orDie),
 
-      supersedable: supersedableRows().pipe(Effect.orDie),
+      supersedable: (runs) =>
+        runs?.length === 0 ? Effect.succeed([]) : supersedableRows(runs).pipe(Effect.orDie),
 
       alsoMessaged: Effect.fn("Store.alsoMessaged")(function* (messaging) {
         const at = yield* nowIso;

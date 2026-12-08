@@ -1,5 +1,4 @@
-import { deliveredTo, recordsAt, launchOf } from "./support/records";
-import * as Rec from "effect/Record";
+import { recordsAt, launchOf } from "./support/records";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
@@ -7,8 +6,6 @@ import { Database } from "bun:sqlite";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, Option, Schema, flow, Result } from "effect";
 import { connect, ownerOf } from "../src/host";
-import { readEnv } from "../src/env";
-import { resetExecutors } from "../src/executors";
 import { isSettled } from "../src/lifecycle";
 import { carryOutAsked } from "../src/run-actions";
 import { controlDir } from "../src/compaction";
@@ -20,18 +17,7 @@ import { askWith, piTools } from "./support/pi";
 import { stopHost, until } from "./support/host";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
-import type { FakeHc } from "./support/fake-hc";
-
-const encode = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
-
-const asking = (id: string, questions: ReadonlyArray<unknown>) =>
-  encode({
-    session_id: "s-1",
-    hook_event_name: "PreToolUse",
-    tool_name: "AskUserQuestion",
-    tool_use_id: id,
-    tool_input: { questions },
-  });
+import { asking, encode, hostedOver, launchedRun, openOf } from "./agent-questions.test-utils";
 
 const askedTwo = asking("toolu_1", [
   {
@@ -127,53 +113,6 @@ const boardQuestions = (world: World, runId: string) =>
 
 const SHORT_TWICE =
   "The agent gave 2 options and no recommendation; Collie asked for at least three options and exactly one recommended option.";
-
-const hostedOver = Effect.fn("test.hostedOver")(function* (
-  world: World,
-  core: FakeHc,
-  outputs: ReadonlyArray<unknown>,
-) {
-  const fs = yield* FileSystem.FileSystem;
-  const file = `${world.home}/outputs.json`;
-  yield* fs
-    .writeFileString(
-      file,
-      encode(Arr.map(outputs, (one) => one ?? { writes: [], output: null, owed: true })),
-    )
-    .pipe(Effect.orDie);
-  // WARNING: the spawned host inherits this process's environment, so it must own this world's state, never the operator's.
-  const set = {
-    COLLIE_STATE_DIR: world.state,
-    COLLIE_USER_DIR: world.config,
-  };
-  yield* Effect.acquireRelease(
-    Effect.sync(() => {
-      const before = Rec.fromEntries(Arr.map(Rec.keys(set), (key) => [key, Bun.env[key]] as const));
-      Object.assign(Bun.env, set);
-      return before;
-    }),
-    (before) =>
-      Effect.sync(() => {
-        for (const [key, value] of Rec.toEntries(before)) {
-          if (value === undefined) {
-            delete Bun.env[key];
-          } else {
-            Bun.env[key] = value;
-          }
-        }
-      }),
-  );
-  resetExecutors();
-  const env = readEnv({
-    COLLIE_ROOT: world.install,
-    COLLIE_STATE_DIR: world.state,
-    COLLIE_USER_DIR: world.config,
-    HOME: world.home,
-    COLLIE_CWD: world.project,
-    HC_SOCKET: core.socketPath,
-  });
-  return { env, client: yield* connect(world.state).pipe(Effect.orDie) };
-});
 
 test("an agent's questions are answered from the CLI and the card, and each answer reaches it under its own sender", () =>
   proves(
@@ -361,30 +300,6 @@ test("a question from a succeeded Run's agent after a steer is a Choice, and its
       }).pipe(Effect.provide(recordsAt(world.state)), Effect.ensuring(stopHost(world.state))),
     ["told.workflow.ts"],
   ));
-
-const launchedRun = Effect.fn("test.launchedRun")(function* (world: World, client: Client) {
-  const { runId } = yield* client
-    .start({ project: world.project, id: "told", request: "start", input: { work: "it" } })
-    .pipe(Effect.orDie);
-  const launched = (yield* until(
-    () => launchOf(world.state, runId, "build"),
-    (one) => one !== undefined,
-  ))!;
-  yield* until(
-    () => deliveredTo(world.state, runId),
-    (deliveries) =>
-      Arr.some(deliveries, (one) => one.cause.kind === "step" && one.state === "acknowledged"),
-  );
-  return { runId, launched, dir: yield* controlDir(world.state, launched.agent) };
-});
-
-type Client = Effect.Success<ReturnType<typeof connect>>;
-
-const openOf = (client: Client, runId: string) =>
-  until(
-    () => client.run({ runId }).pipe(Effect.orDie),
-    (view) => Arr.some(view?.waiting ?? [], (one) => one.answer === null),
-  ).pipe(Effect.map((view) => Arr.filter(view?.waiting ?? [], (one) => one.answer === null)));
 
 test("a yes/no question is repaired once, and the paths the agent asks next reach the Run recommended first", () =>
   proves(

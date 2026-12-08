@@ -141,7 +141,9 @@ export interface DeliveriesApi {
     incarnation: string,
     causalKey: string,
   ) => Effect.Effect<ReadonlyArray<Delivery>>;
-  readonly humanSubmits: Effect.Effect<ReadonlyArray<HumanSubmit>>;
+  readonly humanSubmits: (
+    runs?: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<HumanSubmit>>;
   readonly overridden: Effect.Effect<ReadonlySet<string>>;
   readonly forget: (runs: ReadonlyArray<string>) => Effect.Effect<void>;
 }
@@ -245,19 +247,21 @@ export const deliveriesLayer = Layer.effect(Deliveries)(
           ) ON seq = last
           ORDER BY first
         `.pipe(Effect.map(deliveriesIn), Effect.orDie),
-      humanSubmits: sql<{ readonly line: string }>`
+      humanSubmits: (runs) =>
+        sql<{ readonly line: string }>`
         SELECT line FROM collie_deliveries WHERE seq IN (
           SELECT MIN(seq) FROM collie_deliveries
-          WHERE human = 1 AND state IN ('submitted', 'acknowledged') GROUP BY id
+          WHERE human = 1 AND state IN ('submitted', 'acknowledged')
+            ${runs === undefined ? sql.literal("") : sql`AND run IN ${sql.in(runs)}`} GROUP BY id
         ) ORDER BY seq
       `.pipe(
-        Effect.map((rows) =>
-          Arr.flatMap(deliveriesIn(rows), (one) =>
-            one.human === undefined ? [] : [{ ...one, human: one.human }],
+          Effect.map((rows) =>
+            Arr.flatMap(deliveriesIn(rows), (one) =>
+              one.human === undefined ? [] : [{ ...one, human: one.human }],
+            ),
           ),
+          Effect.orDie,
         ),
-        Effect.orDie,
-      ),
       overridden: sql<{ readonly run: string }>`
         SELECT DISTINCT run FROM collie_deliveries WHERE run IS NOT NULL AND ledger IN (
           SELECT ledger FROM collie_deliveries WHERE kind = 'manual_override' AND seq IN (
@@ -329,7 +333,8 @@ export const deliveriesOf = Effect.fn("Steering.deliveriesOf")(function* (run: s
 export const deliveriesAbout = (incarnation: string, causalKey: string) =>
   Deliveries.use((ledgers) => ledgers.about(incarnation, causalKey));
 
-export const humanSubmits = Deliveries.use((ledgers) => ledgers.humanSubmits);
+export const humanSubmits = (runs?: ReadonlyArray<string>) =>
+  Deliveries.use((ledgers) => ledgers.humanSubmits(runs));
 
 export const forgetDeliveries = (runs: ReadonlyArray<string>) =>
   Deliveries.use((ledgers) => ledgers.forget(runs));

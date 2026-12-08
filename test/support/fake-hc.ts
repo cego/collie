@@ -37,6 +37,7 @@ export interface FakeHc {
   readonly refuseOnce: (method: string, kind: string, message: string) => void;
   readonly restore: (method: string) => void;
   readonly report: (name: string, state: string) => Effect.Effect<void>;
+  readonly turnEnds: (name: string) => Effect.Effect<void>;
   readonly stallNextSend: () => void;
   readonly reportedOnly: (names: ReadonlyArray<string>) => void;
   readonly startBlocked: () => void;
@@ -850,6 +851,15 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
       Effect.suspend(() => {
         const found = find({ terminal: name });
         return found === undefined ? Effect.void : setStatus(found, state);
+      }),
+    turnEnds: (name) =>
+      Effect.suspend(() => {
+        const found = find({ terminal: name });
+        if (found === undefined) {
+          return Effect.void;
+        }
+        found.turn += 1;
+        return emit(found.address, "turn", { turn: found.turn, state: found.status });
       }),
     stallNextSend: () => {
       stall = true;

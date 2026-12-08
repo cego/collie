@@ -1,4 +1,5 @@
-import { Context } from "effect";
+import { Clock, Context, Effect, Layer, Queue } from "effect";
+import * as Arr from "effect/Array";
 
 export class StoreWrites extends Context.Service<
   StoreWrites,
@@ -28,3 +29,51 @@ export interface Moved {
   readonly all: boolean;
   readonly names: Set<string>;
 }
+
+export interface Named {
+  readonly runs: ReadonlyArray<string>;
+  readonly agents: ReadonlyArray<string>;
+}
+
+export class MovedFacts extends Context.Service<
+  MovedFacts,
+  { readonly tell: (moved: Named) => void; readonly taken: Effect.Effect<Named> }
+>()("collie/MovedFacts") {}
+
+export const movedFactsLayer = Layer.effect(MovedFacts)(
+  Effect.map(Queue.unbounded<Named>(), (queue) => ({
+    tell: (moved: Named) => {
+      Queue.offerUnsafe(queue, moved);
+    },
+    taken: Effect.map(Queue.takeAll(queue), (all) => ({
+      runs: Arr.dedupe(Arr.flatMap(all, (one) => one.runs)),
+      agents: Arr.dedupe(Arr.flatMap(all, (one) => one.agents)),
+    })),
+  })),
+);
+
+export const tellAtGrace = (facts: MovedFacts["Service"]) => {
+  const pending = new Map<number, Set<string>>();
+  return (graced: { readonly at: number; readonly runs: ReadonlyArray<string> }) => {
+    const joined = pending.get(graced.at);
+    if (!Number.isFinite(graced.at) || joined !== undefined) {
+      for (const run of graced.runs) {
+        joined?.add(run);
+      }
+      return Effect.void;
+    }
+    const runs = new Set(graced.runs);
+    pending.set(graced.at, runs);
+    return Clock.currentTimeMillis.pipe(
+      Effect.flatMap((now) => Effect.sleep(Math.max(0, graced.at - now))),
+      Effect.andThen(
+        Effect.sync(() => {
+          pending.delete(graced.at);
+          facts.tell({ runs: [...runs], agents: [] });
+        }),
+      ),
+      Effect.forkScoped,
+      Effect.asVoid,
+    );
+  };
+};

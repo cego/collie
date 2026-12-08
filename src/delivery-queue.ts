@@ -52,7 +52,7 @@ export const keepQueued = (dir: string, queued: Queued) =>
         Arr.findFirst(before, (one) => one.request === queued.request),
       );
       if (old !== undefined && (old.result !== null || queued.result === null)) {
-        return;
+        return false;
       }
       const next =
         old === undefined
@@ -67,5 +67,6 @@ export const keepQueued = (dir: string, queued: Queued) =>
       if (old === undefined) {
         factMoved("delivery");
       }
+      return old === undefined;
     }),
   );

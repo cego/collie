@@ -33,6 +33,7 @@ import {
   flow,
   Result,
 } from "effect";
+import { MovedFacts, movedFactsLayer } from "../src/store-writes";
 import { writeConfigValue } from "../src/config";
 import { TestClock } from "effect/testing";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
@@ -338,7 +339,13 @@ export const register = (share: number) => {
     run: Effect.Effect<
       A,
       E,
-      WorkflowEngine.WorkflowEngine | Agents | Collecting | Store | Host | PlatformServices
+      | WorkflowEngine.WorkflowEngine
+      | Agents
+      | Collecting
+      | Store
+      | Host
+      | MovedFacts
+      | PlatformServices
     >,
     over?: Partial<AgentHost>,
   ) =>
@@ -362,6 +369,7 @@ export const register = (share: number) => {
                 writer,
               }),
             ),
+            Layer.provideMerge(movedFactsLayer),
           ),
         ),
       );
@@ -3355,6 +3363,17 @@ export const register = (share: number) => {
           `closed: ${agentFor("r1")} is gone`,
           `closed: ${agentFor("r1")} is gone`,
         ]);
+      }),
+    ));
+
+  test("a question whose agent is alive is tended without listing core's terminals", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* finishedThenAsked;
+        const before = (yield* rig.cmds()).length;
+        yield* session(tendR1);
+        expect(yield* answersOfR1).toEqual([null, null]);
+        expect((yield* rig.cmds()).slice(before)).not.toContain("terminal.list");
       }),
     ));
 
@@ -8147,16 +8166,21 @@ export const register = (share: number) => {
           yield* session(
             Effect.gen(function* () {
               const running = yield* collieCheckRunning(ends);
+              const facts = yield* MovedFacts;
               const held = yield* say("r1", "stay in src", "steer-held");
               expect(held).toMatchObject({ delivered: false, queued: true });
               expect(held.detail).toContain('Held behind the Check "unit"');
               expect(held.detail).toContain("until it ends");
               yield* tendIdle;
               expect(prompts(yield* rig.calls())).not.toContain("stay in src");
+              yield* facts.taken;
               yield* running.end;
               const checked = yield* Fiber.join(running.check);
               expect(checked._tag).toBe(ends === "exits" ? "Success" : "Failure");
               expect(yield* controlRead(VERIFYING, "r1")).toBeNull();
+              expect(
+                (yield* facts.taken.pipe(Effect.timeout("5 seconds"), Effect.orDie)).runs,
+              ).toEqual(["r1"]);
               yield* tendIdle;
             }),
           );
