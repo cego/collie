@@ -1860,6 +1860,23 @@ export const judgeWorktrees = (opts: PruneOptions) =>
     Effect.map((round) => round ?? { lines: [], judged: [], busy: true }),
   );
 
+const rememberedBeforeListing = Effect.fn("worktree.rememberedBeforeListing")(function* (
+  opts: PruneOptions,
+  recorded: ReturnType<typeof fromRuns>,
+  cwd: string,
+) {
+  const record = recorded.mine.get(cwd);
+  if (
+    opts.remembered === undefined ||
+    record === undefined ||
+    record.made_at === null ||
+    (opts.settling ?? NOTHING_SETTLING).protect.has(cwd)
+  ) {
+    return undefined;
+  }
+  return yield* opts.remembered(cwd);
+});
+
 // WARNING: each repository is asked from its own checkout: the Home is no repository and lists nothing.
 const sweep = Effect.fn("worktree.sweep")(function* (opts: PruneOptions) {
   const fs = yield* FileSystem.FileSystem;
@@ -1873,9 +1890,16 @@ const sweep = Effect.fn("worktree.sweep")(function* (opts: PruneOptions) {
   const lines: Array<string> = [];
   const judged: Array<Judged> = [];
   const listed = new Set<string>();
+  const served = new Set<string>();
   for (const cwd of new Set([opts.cwd, ...recorded.mine.keys()])) {
     const own = cwd === opts.cwd;
     if (!own && (listed.has(cwd) || !(yield* fs.exists(cwd)))) {
+      continue;
+    }
+    const kept = own ? undefined : yield* rememberedBeforeListing(opts, recorded, cwd);
+    if (kept !== undefined) {
+      served.add(cwd);
+      judged.push({ path: cwd, keep: kept, removed: false });
       continue;
     }
     const found = yield* gitWorktrees(opts.run ?? shell, cwd).pipe(
@@ -1890,7 +1914,7 @@ const sweep = Effect.fn("worktree.sweep")(function* (opts: PruneOptions) {
     }
     const round = yield* prune({ ...opts, cwd, recorded, listing });
     lines.push(...round.lines);
-    judged.push(...round.judged);
+    judged.push(...Arr.filter(round.judged, (one) => !served.has(one.path)));
   }
   return { lines, judged, busy: false };
 });

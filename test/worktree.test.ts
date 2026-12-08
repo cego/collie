@@ -700,30 +700,26 @@ const collieWorktree = (
     return worktreePath;
   });
 
+const settledAnswers = (overrides: Record<string, string> = {}) => ({
+  "worktree list --porcelain": porcelain([
+    { path: rig.projectDir, branch: "master" },
+    ...listedCheckouts,
+  ]),
+  "status --porcelain": "",
+  "rev-parse --abbrev-ref --symbolic-full-name @{u}": "origin/wt",
+  "rev-list HEAD --not": "",
+  remote: "origin",
+  "ls-remote --heads origin": "",
+  "worktree remove": "",
+  "branch -d": "Deleted branch.",
+  ...overrides,
+});
+
 const settledGit = (
   overrides: Record<string, string> = {},
   refusals: Record<string, string> = {},
   warning = "",
-) =>
-  fakeGitAnswering(
-    {
-      "worktree list --porcelain": porcelain([
-        { path: rig.projectDir, branch: "master" },
-        ...listedCheckouts,
-      ]),
-      "status --porcelain": "",
-      "rev-parse --abbrev-ref --symbolic-full-name @{u}": "origin/wt",
-      "rev-list HEAD --not": "",
-      remote: "origin",
-      "ls-remote --heads origin": "",
-      "worktree remove": "",
-      "branch -d": "Deleted branch.",
-      ...overrides,
-    },
-    refusals,
-    {},
-    warning,
-  );
+) => fakeGitAnswering(settledAnswers(overrides), refusals, {}, warning);
 
 const mergedMr = (head?: string) =>
   Effect.sync(() => {
@@ -3947,15 +3943,33 @@ const listsAgents = () =>
     (calls) => Arr.filter(calls, (call) => call.cmd === "terminal.list").length,
   );
 
+const home = () => join(rig.root, "home");
+
+const settledGitAwayFromHome = (overrides: Record<string, string> = {}) => {
+  const { "worktree list --porcelain": listing, ...answers } = settledAnswers(overrides);
+  return fakeGitAnswering(
+    answers,
+    {},
+    {
+      "worktree list --porcelain": `[ "$PWD" = "${home()}" ] && exit 128; printf '%b' "${listing}"`,
+    },
+  );
+};
+
 const keptWorktree = Effect.fn("worktreeTest.keptWorktree")(function* () {
   const fs = yield* FileSystem.FileSystem;
   const at = yield* collieWorktree("wt");
   const gitDir = `${rig.projectDir}/.git/worktrees/wt`;
+  const ref = `${rig.projectDir}/.git/refs/heads/wt`;
   yield* fs.makeDirectory(gitDir, { recursive: true });
+  yield* fs.makeDirectory(`${rig.projectDir}/.git/refs/heads`, { recursive: true });
+  yield* fs.makeDirectory(home(), { recursive: true });
   yield* fs.writeFileString(`${gitDir}/HEAD`, "ref: refs/heads/wt\n");
-  yield* settledGit({ "status --porcelain": " M src/a.ts" });
+  yield* fs.writeFileString(`${gitDir}/commondir`, "../..\n");
+  yield* fs.writeFileString(ref, "1111111111111111111111111111111111111111\n");
+  yield* settledGitAwayFromHome({ "status --porcelain": " M src/a.ts" });
   yield* mergedMr();
-  return { at, gitDir };
+  return { at, gitDir, ref };
 });
 
 const judgedAgain = (kept: ReturnType<typeof keptVerdicts>) =>
@@ -3968,13 +3982,13 @@ const judgedAgain = (kept: ReturnType<typeof keptVerdicts>) =>
       stateDir: rig.stateDir,
       runs: recorded,
       registered,
-      cwd: rig.projectDir,
+      cwd: home(),
       settling: Effect.sync(() => settling),
       kept,
     }).judge;
     return {
       judged,
-      git: Arr.filter(yield* asked(), (command) => command !== "worktree list --porcelain"),
+      git: Arr.filter(yield* askedIn(), (call) => call.cwd !== home()),
       agentLists: (yield* listsAgents()) - agentLists,
     };
   });
@@ -4006,7 +4020,7 @@ test("a kept worktree whose HEAD moved, or whose keep is past the recheck limit,
       const kept = keptVerdicts();
       yield* judgedAgain(kept);
       yield* fs.writeFileString(`${gitDir}/HEAD`, "ref: refs/heads/other\n");
-      yield* settledGit();
+      yield* settledGitAwayFromHome();
 
       const moved = yield* judgedAgain(kept);
       expect(moved.judged.remove).toEqual([
@@ -4014,29 +4028,55 @@ test("a kept worktree whose HEAD moved, or whose keep is past the recheck limit,
       ]);
 
       const expiring = keptVerdicts(0);
-      yield* settledGit({ "status --porcelain": " M src/a.ts" });
+      yield* settledGitAwayFromHome({ "status --porcelain": " M src/a.ts" });
       yield* judgedAgain(expiring);
-      yield* settledGit();
+      yield* settledGitAwayFromHome();
       expect((yield* judgedAgain(expiring)).judged.remove).toEqual([
         { kind: "worktree", target: at, bytes: expect.any(Number), reason: "merged in !14" },
       ]);
     }),
   ));
 
-const settledRunWithCheckout = Effect.fn("worktreeTest.settledRunWithCheckout")(function* () {
+test("a kept worktree is judged again when the branch it has checked out moves", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { at, ref } = yield* keptWorktree();
+      const kept = keptVerdicts();
+      yield* judgedAgain(kept);
+      yield* fs.writeFileString(ref, "2222222222222222222222222222222222222222\n");
+      yield* settledGitAwayFromHome();
+
+      expect((yield* judgedAgain(kept)).judged.remove).toEqual([
+        { kind: "worktree", target: at, bytes: expect.any(Number), reason: "merged in !14" },
+      ]);
+    }),
+  ));
+
+const runCheckoutGit = (checkout: string, outside: string | null) =>
+  fakeGitAnswering({
+    "rev-parse --path-format=absolute --git-dir": `${checkout}/.git\\n`,
+    "rev-parse --path-format=absolute --git-common-dir": `${checkout}/.git\\n`,
+    "worktree list --porcelain -z":
+      `worktree ${checkout}\\0HEAD abc\\0\\0` +
+      (outside === null ? "" : `worktree ${outside}\\0HEAD abc\\0\\0`),
+  });
+
+const settledRunWithCheckout = Effect.fn("worktreeTest.settledRunWithCheckout")(function* (
+  nested = "",
+) {
   const fs = yield* FileSystem.FileSystem;
   const dir = join(rig.root, "runs", "run-co");
   const checkout = join(dir, "repo");
   const elsewhere = join(rig.root, "elsewhere");
-  yield* fs.makeDirectory(`${checkout}/.git`, { recursive: true });
+  for (const at of nested === "" ? [checkout] : [checkout, join(checkout, nested)]) {
+    yield* fs.makeDirectory(`${at}/.git`, { recursive: true });
+    yield* fs.writeFileString(`${at}/.git/HEAD`, "ref: refs/heads/main\n");
+  }
   yield* fs.makeDirectory(elsewhere, { recursive: true });
-  yield* fakeGitAnswering({
-    "rev-parse --path-format=absolute --git-dir": `${checkout}/.git\\n`,
-    "rev-parse --path-format=absolute --git-common-dir": `${checkout}/.git\\n`,
-    "worktree list --porcelain -z": `worktree ${checkout}\\0HEAD abc\\0\\0worktree ${elsewhere}\\0HEAD abc\\0\\0`,
-  });
+  yield* runCheckoutGit(checkout, elsewhere);
   const run = runFacts({ id: "run-co", dir, state: "succeeded", finished: "2026-09-14T11:00:00Z" });
-  return { run, checkout, dir };
+  return { run, checkout, dir, elsewhere };
 });
 
 const judgeRunCheckouts = (run: RunFacts, kept: ReturnType<typeof keptVerdicts>) =>
@@ -4077,5 +4117,61 @@ test("a settled Run's checkouts kept last time are neither walked nor judged aga
       expect(Arr.map(rechecked.judged.keep, (one) => one.target).sort()).toEqual(
         [checkout, `${dir}/later`].sort(),
       );
+    }),
+  ));
+
+test("a Run checkout once judged removable is not kept again when its old stamp comes back", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { run, checkout } = yield* settledRunWithCheckout();
+      const kept = keptVerdicts();
+      yield* judgeRunCheckouts(run, kept);
+      yield* fs.writeFileString(`${checkout}/.git/HEAD`, "ref: refs/heads/gone\n");
+      yield* runCheckoutGit(checkout, null);
+      const removable = [
+        {
+          kind: "run-checkout",
+          target: checkout,
+          bytes: expect.any(Number),
+          reason: "run-co has ended and none of its agents is open",
+        },
+      ];
+      expect((yield* judgeRunCheckouts(run, kept)).judged.remove).toEqual(removable);
+
+      yield* fs.writeFileString(`${checkout}/.git/HEAD`, "ref: refs/heads/main\n");
+      expect((yield* judgeRunCheckouts(run, kept)).judged.remove).toEqual(removable);
+    }),
+  ));
+
+test("a Run checkout kept for a checkout inside it is kept no longer than that one", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { run, checkout } = yield* settledRunWithCheckout("inner");
+      const inner = join(checkout, "inner");
+      const kept = keptVerdicts();
+      const aged = (by: number) =>
+        Effect.map(Clock.currentTimeMillis, (now) => {
+          const entry = kept.checkouts.get(inner)!;
+          kept.checkouts.set(inner, { ...entry, at: now - kept.limitMs + by });
+        });
+      yield* judgeRunCheckouts(run, kept);
+      yield* aged(60_000);
+      yield* fs.writeFileString(`${checkout}/.git/HEAD`, "ref: refs/heads/moved\n");
+      expect((yield* judgeRunCheckouts(run, kept)).judged.keep).toEqual([
+        { kind: "run-checkout", target: inner, reason: expect.any(String) },
+        {
+          kind: "run-checkout",
+          target: checkout,
+          reason: `a checkout inside it is kept (${inner})`,
+        },
+      ]);
+
+      yield* aged(-1);
+      yield* runCheckoutGit(checkout, null);
+      expect(
+        Arr.map((yield* judgeRunCheckouts(run, kept)).judged.remove, (one) => one.target),
+      ).toEqual([inner, checkout]);
     }),
   ));
