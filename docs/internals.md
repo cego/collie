@@ -2501,17 +2501,18 @@ JSON object:
 - `git_sync_round_ms`: the 90th percentile of Git sync rounds that fingerprinted or read a branch.
 - `board_mismatches`: the live cards whose section, Unseen mark or merge request differ from
   the seeded world, on the board after seeding and at the workload's end.
-- After the workload, so they move none of the counts above, it times the RPCs a person waits
-  on, each as the client sees it: `task_runs_p50_ms` and `task_runs_p90_ms` over three rounds
-  of six `taskRuns` asked together for the live Tasks in turn; `control_p50_ms` and
-  `control_p90_ms` over a hold and a release of three Runs; `start_p50_ms` and `start_p90_ms`
-  over three starts of a Run that ends at once; `cleanup_listing_first_ms` and
-  `cleanup_listing_second_ms`, a `cleanup` listing taken twice in a row;
-  `task_runs_during_cleanup_ms`, a `taskRuns` asked while the first listing runs; and, last
-  because it changes the board, `resume_p50_ms` and `resume_p90_ms` over three Runs stopped
-  and resumed.
+- In the workload it also times the RPCs a person waits on, each as the client sees it:
+  `task_runs_p50_ms` and `task_runs_p90_ms` over six `taskRuns` asked together for six
+  distinct Tasks (a finished Task seeded beside the live ones, then live ones) at 14, 26 and 44 s, where a Task not found
+  fails the sample; `control_p50_ms` and `control_p90_ms` over a hold and a release of the
+  first live Run at 20 s; `cleanup_listing_first_ms` and `cleanup_listing_second_ms`, a
+  `cleanup` listing taken twice in a row at 33 s, and `task_runs_during_cleanup_ms`, a
+  `taskRuns` sent right after the first listing; and at 52 s `start_p50_ms` and
+  `start_p90_ms` over one start of a further `bench-pair` Task, and `resume_p50_ms` and
+  `resume_p90_ms` over that Run stopped and resumed. That Task is left out of the final board
+  check. With one start and one resume a sample, their percentiles come from several samples.
 
-`--profile <dir>` then profiles the host while each of those waits repeats for 20 s, and
+`--profile <dir>` then, after the workload, profiles the host while each of those waits repeats for 20 s, and
 writes each `collie host profile` answer, statements included, to
 `<dir>/live<N>-<wait>.json`. Those repeats are not timed.
 
