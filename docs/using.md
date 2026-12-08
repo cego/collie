@@ -4508,15 +4508,17 @@ Runs still start and agents still launch. Nothing waits for load or CPU pressure
 
 Every Run agent and every Check starts with a **Thread budget**: `GOMAXPROCS`,
 `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS` set to the same number.
-A Check gets the effective cores divided by the Checks holding a slot as it starts, itself
-included, and at least 2: on 24 cores a Check alone gets 24, the second of two 12, and the
-third of three 8. It keeps that number when more Checks start after it: each Check runs in
-a scope of its own in the work slice (below), and sibling scopes share the CPU by weight,
-not by thread count, so an early Check gets no more of the Machine than a later one when
-both are busy. A Check the work slice cannot place has no scope to share by, so it gets the
-cap share, max(2, floor(effective cores / cap)), 3 on 24 cores at `auto`. The budget a
-Check started with is kept on its running-Checks row. A new Check still waits for memory as
-it is measured, so a Check's extra workers count against `memory_hold` once they use it.
+A Check placed in the work slice divides the effective cores by the Checks holding a slot
+as it starts, including itself. The result rounds down to a minimum of 2. On 24 cores, a lone
+Check gets 24, the second gets 12, and the third gets 8. Each Check keeps its starting budget.
+Sibling scopes compete for CPU time at equal weight. Actual CPU shares also depend on where
+the scheduler can run their workers and on other work on the Machine.
+
+Unplaced Checks and Measurement commands get the cap share, max(2, floor(effective cores / cap)),
+which is 3 on 24 cores at `auto`. Measurements start directly to collect CPU time and peak
+memory from the command. They skip the cap when starting, and their running rows count toward
+it. The running-Checks row records the starting budget. A new Check waits for memory based on
+measured availability, so a Check's extra workers count against `memory_hold` as they use it.
 
 A Run agent gets the cap share whatever is running. An agent lives for hours, so the Checks
 running when it launched say nothing about the Machine while it works, and agents are not
@@ -4527,15 +4529,16 @@ The chats are yours and are started without it.
 
 On Linux with a systemd user manager, the host moves itself into a scope of its own in
 `collie.slice` as it starts, however it was started, including `collie host --dir` in a
-terminal, at systemd's default weight; every Run agent's pane command and every Check, a
-supervised one through its supervisor, runs in a scope of its own in the **Work slice**,
-`collie-work.slice`, inside it. Collie sets the work slice's `CPUWeight=20` once per host,
+terminal, at systemd's default weight; each Run agent's pane command and each Check pass or
+`collie verify` command runs in a scope of its own in the **Work slice**. A supervised Check
+enters its scope through its supervisor. The work slice is `collie-work.slice` inside
+`collie.slice`. Collie sets the work slice's `CPUWeight=20` once per host,
 with `systemctl --user set-property --runtime`: when the Machine is saturated the host gets
 five times the CPU of all its work together, and the work still has every core the host
 leaves. Each scope is started with `CPUWeight=100`, systemd's default made explicit, because
-systemd turns on CPU weighting below a slice only for a child that sets a CPU property: without
-it every process in the work slice competes on its own, and a Check with 24 workers takes three
-times the CPU of one with 8. The chats are yours and are not placed in it. Collie finds the user manager by
+systemd turns on CPU weighting below a slice when a child sets a CPU property. Without a
+scope weight, individual processes compete for CPU time and more workers can earn a Check
+a larger share. The chats are yours and are not placed in it. Collie finds the user manager by
 running `systemd-run --user --scope true`. On systemd 254 and later, as `systemd-run --version`
 reports it or when it reports none, it passes `--expand-environment=no` to the probe and every scope so a `$` in a command reaches it as written; older
 systemd has no such flag and never expands. Where the probe fails, the weight cannot be

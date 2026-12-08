@@ -413,11 +413,13 @@ A claim removes both rows. A slot's
 release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
 control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
 the cap and the agents' Thread budget, which `launch` in `src/agents.ts` puts in every Run
-agent's environment. A Check's budget is read as it spawns, in `runAnew`: `checksHeld` counts
-the same rows and slots as the wait, plus the Check itself when it holds no slot, and
-`hostCheckProcesses`' `threads` divides the effective cores by it, or gives the cap share when
-`WorkSlice` does not place the Check. The number is kept as the row's `threads`. `COLLIE_CGROUP` names the
-cgroup v2 mount read for `cpu.max`, as `COLLIE_PROC` names `/proc`.
+agent's environment. Agents are uncapped and can outlive the Checks running at their launch.
+For a Check placed by `WorkSlice`, `runAnew` sizes its budget at spawn. `checksHeld` counts the
+same rows and slots as the wait, including the Check starting. The budget divides effective
+cores by that count. Unplaced Checks use the cap share. So do Measurement commands, which
+`adopt` starts directly for process resource accounting. Their rows count toward the cap once
+they start. Successful spawns carry the budget to the row's `threads` field. `COLLIE_CGROUP`
+names the cgroup v2 mount read for `cpu.max`, as `COLLIE_PROC` names `/proc`.
 
 The same wait holds for disk: `waitForMemory` also reads `src/disk.ts`, the `df -Pk` reading
 `collie doctor`'s `disk` check uses, for the state directory and the `checkout` its caller

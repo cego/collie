@@ -108,13 +108,14 @@ _Avoid_: CPU admission.
 **Thread budget** — The thread count each Run agent and Check is started with, in
 `GOMAXPROCS`, `RAYON_NUM_THREADS`, `UV_THREADPOOL_SIZE` and `VITEST_MAX_WORKERS`. A Check
 placed in the **Work slice** gets max(2, floor(**Effective cores** / the Checks holding a slot
-as it starts, itself included)) and keeps it; a Run agent, and a Check the work slice cannot
-place, gets max(2, floor(**Effective cores** / **Check cap**)).
+as it starts, itself included)) and keeps it. Unplaced Checks, **Measurement** commands, and
+Run agents get max(2, floor(**Effective cores** / **Check cap**)). Agents keep the cap share
+because they are uncapped and can outlive the Checks running at their launch.
 
 **Work slice** — `collie-work.slice`, the systemd slice inside the host's `collie.slice`
-where each Run agent and Check runs in a scope of its own, at `CPUWeight=20`; each scope is
-weighed 100 against its siblings. Chats are not
-in it; without a systemd user manager, or on macOS, nothing is.
+where each Run agent, Check pass, and `collie verify` command runs in a scope of its own.
+The slice has `CPUWeight=20` and each scope weighs 100 against its siblings. Placement
+requires a systemd user manager. Chats and Measurement commands run outside the slice.
 
 **Installation** — What a Machine runs Collie from, which `identity` calls `root`. A
 **release** is placed in the Collie directory's `release/` by the runner that carries it,

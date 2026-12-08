@@ -148,7 +148,7 @@ export interface CheckProcessesApi {
   readonly finished: (id: string) => Effect.Effect<FinishedCheck | null, PlatformError>;
   readonly adopt: <H extends { readonly pid: number }>(
     check: CheckOf,
-    spawn: (markers: Readonly<Record<string, string>>) => Effect.Effect<H>,
+    spawn: (env: Readonly<Record<string, string>>) => Effect.Effect<H>,
     say?: (line: string) => Effect.Effect<void>,
   ) => Effect.Effect<AdoptedCheck<H> | null, CheckRefused, Scope.Scope>;
   // WARNING: a handed-over check is neither ended nor collected by this host from now on.
@@ -605,7 +605,6 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
 }) {
   const { dir, installation, kill = processKill, supervisor } = options;
   const threads = options.threads ?? (() => Effect.succeed(null));
-  const startedWith = new Map<string, number>();
   const slice = yield* WorkSlice;
   const fs = yield* FileSystem.FileSystem;
   const records = yield* RunRecords;
@@ -842,7 +841,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
     spawn: (
       markers: Readonly<Record<string, string>>,
       id: string,
-    ) => Effect.Effect<H, E, Scope.Scope>,
+    ) => Effect.Effect<{ readonly handle: H; readonly budget: number | null }, E, Scope.Scope>,
     say: (line: string) => Effect.Effect<void>,
     supervised = false,
   ) =>
@@ -864,7 +863,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           }
           spawning.set(id, { check, ended: false, settled: false });
           const { handle, record, entry } = yield* Effect.gen(function* () {
-            const handle = yield* spawn(
+            const { handle, budget } = yield* spawn(
               {
                 [CHECK_INSTALLATION]: installation,
                 [CHECK_ID]: id,
@@ -885,9 +884,8 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
               },
               host,
               started: began,
-              ...(startedWith.has(id) && { threads: startedWith.get(id)! }),
+              ...(budget !== null && { threads: budget }),
             };
-            startedWith.delete(id);
             const entry: Collecting = {
               check,
               record,
@@ -975,24 +973,20 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
               return yield* threads(checksHeld(rows, slotsOf(dir).taken, yield* CurrentCheckSlot));
             }),
           ),
-          Effect.map((started) => {
-            if (started === null) {
-              return {};
-            }
-            startedWith.set(id, started);
-            return threadEnv(started);
+          Effect.flatMap((budget) => {
+            const env = budget === null ? markers : { ...threadEnv(budget), ...markers };
+            const spawned =
+              supervisor === undefined
+                ? Effect.flatMap(
+                    slice.work([command.executable, ...command.argv]),
+                    ([executable = command.executable, ...argv]) =>
+                      spawnCheck({ ...command, executable, argv }, env),
+                  )
+                : Effect.flatMap(slice.work(supervisor), (placed) =>
+                    spawnSupervised(placed, dir, id, command, env),
+                  );
+            return Effect.map(spawned, (handle) => ({ handle, budget }));
           }),
-          Effect.flatMap((budget) =>
-            supervisor === undefined
-              ? Effect.flatMap(
-                  slice.work([command.executable, ...command.argv]),
-                  ([executable = command.executable, ...argv]) =>
-                    spawnCheck({ ...command, executable, argv }, { ...budget, ...markers }),
-                )
-              : Effect.flatMap(slice.work(supervisor), (placed) =>
-                  spawnSupervised(placed, dir, id, command, { ...budget, ...markers }),
-                ),
-          ),
           Effect.provideContext(services),
         ),
       say,
@@ -1074,7 +1068,17 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
     });
 
   const adopt: CheckProcessesApi["adopt"] = (check, spawn, say = () => Effect.void) =>
-    begin(check, spawn, say).pipe(
+    begin(
+      check,
+      (markers) =>
+        Effect.gen(function* () {
+          const budget = yield* threads(null);
+          const env = budget === null ? markers : { ...threadEnv(budget), ...markers };
+          const handle = yield* spawn(env);
+          return { handle, budget };
+        }),
+      say,
+    ).pipe(
       Effect.map((begun) =>
         begun === null ? null : { handle: begun.handle, collected: collectedOf(begun.entry) },
       ),
