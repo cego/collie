@@ -21,7 +21,7 @@ import type { Expected } from "../history-size/seed";
 import { sectionOf } from "../../src/board-model";
 import type { Controlled, TaskView } from "../../src/board-model";
 import { builtBinary, enter, make, root, waitFilled, worldOf } from "../history-size/world";
-import { duringListing, unapplied, unobserved } from "./gate";
+import { duringListing, overlapping, unapplied, unobserved } from "./gate";
 
 const WORKLOAD_MS = 60_000;
 const SPREAD_MS = 10_000;
@@ -189,6 +189,7 @@ const seeded = Effect.gen(function* () {
 });
 
 const TOGETHER = 6;
+const CLEANUP_TRIES = 3;
 const timed = <A, E, R>(into: Array<number>, act: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     const began = performance.now();
@@ -402,24 +403,29 @@ const sample = Effect.gen(function* () {
       ),
     { discard: true },
   );
-  const firstListing = { sent: Number.NaN, answered: Number.NaN };
-  const readDuring = { sent: Number.NaN, answered: Number.NaN };
-  const listed = Effect.gen(function* () {
+  const listingAndRead = Effect.gen(function* () {
+    const listing = { sent: Number.NaN, answered: Number.NaN };
+    const read = { sent: Number.NaN, answered: Number.NaN };
     const dispatched = yield* Deferred.make<void>();
-    const listing = yield* Effect.forkChild(
+    const listed = yield* Effect.forkChild(
       Effect.gen(function* () {
-        firstListing.sent = performance.now();
+        listing.sent = performance.now();
         yield* Deferred.succeed(dispatched, undefined);
         yield* client.cleanup();
-        firstListing.answered = performance.now();
-        waits.listings.push(firstListing.answered - firstListing.sent);
+        listing.answered = performance.now();
       }),
     );
     yield* Deferred.await(dispatched);
-    readDuring.sent = performance.now();
+    read.sent = performance.now();
     yield* runsOf(held[0]!.task);
-    readDuring.answered = performance.now();
-    yield* Fiber.join(listing);
+    read.answered = performance.now();
+    yield* Fiber.join(listed);
+    return [listing, read] as const;
+  });
+  let during: Effect.Success<ReturnType<typeof overlapping>> | undefined;
+  const listed = Effect.gen(function* () {
+    during = yield* overlapping(listingAndRead, CLEANUP_TRIES);
+    waits.listings.push(during.listing.answered - during.listing.sent);
     yield* timed(waits.listings, client.cleanup());
   });
   let extra: string | undefined;
@@ -579,7 +585,15 @@ const sample = Effect.gen(function* () {
     resume_p90_ms: Math.round(nearest(waits.resume, 0.9)),
     cleanup_listing_first_ms: Math.round(waits.listings[0] ?? Number.NaN),
     cleanup_listing_second_ms: Math.round(waits.listings[1] ?? Number.NaN),
-    ...duringListing(firstListing, readDuring),
+    ...(during === undefined
+      ? {
+          task_runs_during_cleanup_ms: null,
+          task_runs_during_cleanup_sent_ms: Number.NaN,
+          task_runs_during_cleanup_answered_ms: Number.NaN,
+          task_runs_overlapped_cleanup: false,
+        }
+      : duringListing(during.listing, during.read)),
+    cleanup_tries: during?.tried ?? CLEANUP_TRIES,
     board_mismatches: seededWrong.length + endedWrong.length,
     workload_errors: errors.length,
   };

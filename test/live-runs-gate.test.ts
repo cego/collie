@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { duringListing, judged, unapplied, unobserved } from "../bench/live-runs/gate";
+import { Effect } from "effect";
+import { duringListing, judged, overlapping, unapplied, unobserved } from "../bench/live-runs/gate";
 import type { Sample } from "../bench/live-runs/gate";
 
 interface Counts {
@@ -39,6 +40,7 @@ const at = (live: number, moved_facts: number, counts: Counts, over: Partial<Sam
     task_runs_during_cleanup_sent_ms: 0,
     task_runs_during_cleanup_answered_ms: 70,
     task_runs_overlapped_cleanup: true,
+    cleanup_tries: 1,
     board_mismatches: 0,
     ...over,
   };
@@ -164,3 +166,28 @@ test("a taskRuns answered before the listing it was sent during counts as during
     task_runs_overlapped_cleanup: false,
   });
 });
+
+const late = [
+  { sent: 0, answered: 6000 },
+  { sent: 0, answered: 10_900 },
+] as const;
+const inside = [
+  { sent: 0, answered: 9000 },
+  { sent: 0, answered: 3000 },
+] as const;
+const attempts = (...pairs: ReadonlyArray<typeof late | typeof inside>) => {
+  let next = 0;
+  return Effect.sync(() => pairs[next++]!);
+};
+
+test("a listing whose taskRuns answered late is taken again, and the pair that overlapped is kept with its try", () =>
+  expect(Effect.runSync(overlapping(attempts(late, inside), 3))).toEqual({
+    listing: inside[0],
+    read: inside[1],
+    tried: 2,
+  }));
+
+test("a sample whose taskRuns never answered inside a listing fails as incomplete", () =>
+  expect(Effect.runSync(Effect.flip(overlapping(attempts(late, late, late), 3)))).toBe(
+    "no taskRuns answered during a cleanup listing in 3 tries",
+  ));

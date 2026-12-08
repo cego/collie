@@ -1,5 +1,5 @@
 import { parseArgs } from "node:util";
-import { Schema } from "effect";
+import { Effect, Schema } from "effect";
 import * as Arr from "effect/Array";
 import { leftSaid } from "../../src/board-model";
 import type { Controlled } from "../../src/board-model";
@@ -38,6 +38,7 @@ export const Sample = Schema.Struct({
   task_runs_during_cleanup_sent_ms: Schema.Finite,
   task_runs_during_cleanup_answered_ms: Schema.Finite,
   task_runs_overlapped_cleanup: Schema.Boolean,
+  cleanup_tries: Schema.Int,
   board_mismatches: Schema.Finite,
 });
 export type Sample = typeof Sample.Type;
@@ -60,6 +61,20 @@ export const duringListing = (listing: Span, read: Span) => {
     task_runs_overlapped_cleanup: overlapped,
   };
 };
+
+export const overlapping = <E, R>(
+  attempt: Effect.Effect<readonly [Span, Span], E, R>,
+  tries: number,
+) =>
+  Effect.gen(function* () {
+    for (let tried = 1; tried <= tries; tried++) {
+      const [listing, read] = yield* attempt;
+      if (duringListing(listing, read).task_runs_overlapped_cleanup) {
+        return { listing, read, tried };
+      }
+    }
+    return yield* Effect.fail(`no taskRuns answered during a cleanup listing in ${tries} tries`);
+  });
 
 export const unobserved = (series: ReadonlyArray<readonly [string, ReadonlyArray<number>]>) =>
   Arr.flatMap(series, ([name, timed]) => (timed.length === 0 ? [`no ${name} was observed`] : []));
