@@ -6,6 +6,8 @@ import { shell, whatItSaid } from "./mr";
 export const HOST_SLICE = "collie.slice";
 export const WORK_SLICE = "collie-work.slice";
 export const WORK_WEIGHT = 20;
+// WARNING: systemd enables the cpu controller below a slice only for a child with a CPU setting; without it every process in the work slice competes alone.
+const SCOPE_WEIGHT = "--property=CPUWeight=100";
 export const SYSTEMD_RUN_ENV = "COLLIE_SYSTEMD_RUN";
 
 export type Placement =
@@ -131,6 +133,7 @@ export const makeWorkSlice = Effect.fn("WorkSlice.make")(function* (
               "--quiet",
               ...found.flags,
               `--slice=${WORK_SLICE}`,
+              SCOPE_WEIGHT,
               "--",
               ...argv,
             ]

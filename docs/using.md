@@ -4532,7 +4532,10 @@ supervised one through its supervisor, runs in a scope of its own in the **Work 
 `collie-work.slice`, inside it. Collie sets the work slice's `CPUWeight=20` once per host,
 with `systemctl --user set-property --runtime`: when the Machine is saturated the host gets
 five times the CPU of all its work together, and the work still has every core the host
-leaves. The chats are yours and are not placed in it. Collie finds the user manager by
+leaves. Each scope is started with `CPUWeight=100`, systemd's default made explicit, because
+systemd turns on CPU weighting below a slice only for a child that sets a CPU property: without
+it every process in the work slice competes on its own, and a Check with 24 workers takes three
+times the CPU of one with 8. The chats are yours and are not placed in it. Collie finds the user manager by
 running `systemd-run --user --scope true`. On systemd 254 and later, as `systemd-run --version`
 reports it or when it reports none, it passes `--expand-environment=no` to the probe and every scope so a `$` in a command reaches it as written; older
 systemd has no such flag and never expands. Where the probe fails, the weight cannot be

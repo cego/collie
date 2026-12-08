@@ -43,7 +43,8 @@ Collie's value replaces one the host's environment carries.
 scope of its own in `collie.slice`, at systemd's default weight. Agents and Checks run in
 `collie-work.slice`, inside `collie.slice` beside the host, at `CPUWeight=20`: when the Machine is
 saturated the host gets five times the CPU all its work gets together, and the work still has every
-core the host does not want. Each agent and each Check runs in a scope of its own in that slice. With
+core the host does not want. Each agent and each Check runs in a scope of its own in that slice, started with `CPUWeight=100` so
+systemd weighs the scopes against each other rather than their processes. With
 no systemd user manager, or on macOS, everything runs at normal weight and `collie doctor` says so
 and why. The chats are the human's and are not placed in the work slice.
 

@@ -36,6 +36,7 @@ const IN_WORK_SLICE = [
   "--quiet",
   "--expand-environment=no",
   "--slice=collie-work.slice",
+  "--property=CPUWeight=100",
   "--",
 ];
 const IN_OLD_WORK_SLICE = Arr.filter(IN_WORK_SLICE, (word) => word !== "--expand-environment=no");
@@ -324,7 +325,7 @@ for (const [systemd, prefix] of [
         expect(systemdCalls(seen.recorded, "busctl")).toEqual([ENTERED]);
         expect(systemdCalls(seen.recorded, "systemd-run").slice(0, 2)).toEqual([
           ["systemd-run", "--version"],
-          [...Arr.filter(prefix.slice(0, -2), (word) => word !== "--quiet"), "true"],
+          [...Arr.filter(prefix.slice(0, -3), (word) => word !== "--quiet"), "true"],
         ]);
 
         expect(seen.launched).toBe("Success");

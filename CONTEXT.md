@@ -112,7 +112,8 @@ as it starts, itself included)) and keeps it; a Run agent, and a Check the work 
 place, gets max(2, floor(**Effective cores** / **Check cap**)).
 
 **Work slice** — `collie-work.slice`, the systemd slice inside the host's `collie.slice`
-where each Run agent and Check runs in a scope of its own, at `CPUWeight=20`. Chats are not
+where each Run agent and Check runs in a scope of its own, at `CPUWeight=20`; each scope is
+weighed 100 against its siblings. Chats are not
 in it; without a systemd user manager, or on macOS, nothing is.
 
 **Installation** — What a Machine runs Collie from, which `identity` calls `root`. A
