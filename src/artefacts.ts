@@ -801,6 +801,11 @@ const make = Effect.gen(function* () {
             prior !== undefined &&
             (yield* encode({ ...item, observedAt: prior.observedAt })) === (yield* encode(prior))
           ) {
+            if (prior.observedAt !== observedAt) {
+              yield* sql`UPDATE collie_artefacts SET data = json_set(data, '$.observedAt', ${observedAt}) WHERE run = ${run.id} AND id = ${item.id}`.pipe(
+                Effect.orDie,
+              );
+            }
             return false;
           }
           yield* sql

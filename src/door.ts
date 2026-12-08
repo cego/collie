@@ -11,6 +11,7 @@ import {
   Layer,
   PubSub,
   Queue,
+  Scheduler,
   Scope,
   Stream,
 } from "effect";
@@ -280,10 +281,11 @@ export interface EngineModel {
 
 export const engineEnd = (port: Port<ToDoor, FromDoor>) =>
   Effect.gen(function* () {
+    const intake = new Scheduler.MixedScheduler("sync");
     const requests = yield* Queue.unbounded<{
       readonly conn: number;
       readonly frame: RpcMessage.FromClientEncoded;
-    }>();
+    }>().pipe(Effect.provideService(Scheduler.Scheduler, intake));
     const disconnects = yield* Queue.unbounded<number>();
     const asks = yield* Queue.unbounded<{ readonly ask: number; readonly asked: Asked }>();
     const wants = yield* Queue.unbounded<BranchRun>();
@@ -320,7 +322,10 @@ export const engineEnd = (port: Port<ToDoor, FromDoor>) =>
     });
     const protocol = RpcServer.Protocol.make((writeRequest) =>
       Effect.gen(function* () {
-        yield* passFrames(requests, writeRequest).pipe(Effect.forkScoped);
+        yield* passFrames(requests, writeRequest).pipe(
+          Effect.provideService(Scheduler.Scheduler, intake),
+          Effect.forkScoped,
+        );
         yield* Deferred.await(listening);
         return {
           disconnects,

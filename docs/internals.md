@@ -117,10 +117,12 @@ start, since renaming a file the process still writes to would not move its writ
 
 ### Tracing the host
 
-Every front-door answer is served before background passes, through the shared RPC handler
-wrapper. A stream's lease ends on its first value, termination or after 250 ms, whichever
-comes first. Its producer then loses foreground priority and continues with the same values
-and errors. Idle notifications and ongoing Measurements stay background.
+The engine dispatches incoming RPC frames through a microtask queue. This lets a burst reach
+the handlers while background work waits for a turn. The shared RPC handler wrapper serves
+front-door answers before background passes. A stream's lease ends on its first value,
+termination or after 250 ms, whichever comes first. Its producer then loses foreground
+priority and continues with the same values and errors. Idle notifications and ongoing
+Measurements stay background.
 
 A read awaiting a fresh board temporarily suspends only its own lease, so the build can
 advance. The lease is restored only while live, including after errors or cancellation.
@@ -3235,6 +3237,7 @@ Discovery fills the catalogue in the side jobs' pass over Live Runs and on a cat
 or refresh. Discovery processes at most eight source entries per Run per attempt. It saves
 its SQLite cursor after a catalogue change or when it reaches the discovery budget.
 An interrupted attempt can safely revisit entries since the last saved cursor.
+An unchanged file advances its last observation without writing a content revision or rebuilding its search entry.
 Receipts, ids, and provenance remain in the existing catalogue.
 Cold catalogue reads return cached metadata immediately and schedule discovery through the existing bounded refresh jobs.
 Explicit refresh has a five-second deadline, including the wait for that Run's permit, and returns retained metadata if it expires.

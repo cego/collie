@@ -1,22 +1,11 @@
 import { expect, test } from "bun:test";
-import {
-  Clock,
-  Context,
-  Deferred,
-  Effect,
-  FileSystem,
-  Layer,
-  Schema,
-  Option,
-  Path,
-  Stream,
-} from "effect";
+import { Clock, Context, Effect, FileSystem, Layer, Schema, Option, Path, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Arr from "effect/Array";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { stopHost, until } from "./support/host";
-import { Artefacts, ProviderReaders } from "../src/artefacts";
+import { Artefacts } from "../src/artefacts";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import { hostRecords, madeRun, recordsAt, registeredAt } from "./support/records";
@@ -297,89 +286,7 @@ test("unchanged reconciliation keeps the record revision and answers Unchanged",
     ["plain.workflow.ts"],
   ));
 
-const agent = { origin: "agent", requestId: "r" } as const;
-const providedRun = (stateDir: string, id: string) =>
-  Effect.gen(function* () {
-    const run = yield* madeRun(stateDir, { id });
-    yield* (yield* Artefacts).register(
-      run,
-      "inst",
-      { provider: { name: "acme", resource: id } },
-      `register-${id}`,
-      agent,
-    );
-    return run;
-  });
-
-test("a Run whose reconcile is held does not hold another Run's", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const rig = yield* Rig.scoped();
-      const fs = yield* FileSystem.FileSystem;
-      const catalogue = yield* Artefacts;
-      const held = yield* providedRun(rig.stateDir, "run-held");
-      const other = yield* madeRun(rig.stateDir, { id: "run-other" });
-      yield* fs.writeFileString(`${other.evidence}/audit.md`, "# Audit\n");
-      const entered = yield* Deferred.make<void>();
-      const readers = new Map([
-        ["acme", () => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))],
-      ]);
-      // WARNING: a frozen clock keeps the held read from timing out and freeing its Run.
-      yield* catalogue
-        .reconcile(held)
-        .pipe(
-          Effect.provideService(ProviderReaders, readers),
-          Effect.provideService(Clock.Clock, yield* TestClock.make()),
-          Effect.forkScoped,
-        );
-      yield* Deferred.await(entered);
-      const read = yield* catalogue.reconcile(other);
-      expect(Arr.map(read.items, (one) => one.ref)).toEqual(["evidence:audit.md"]);
-    }),
-  ));
-
-test("six Runs reconcile together, not one after another", () =>
-  runEffect(
-    Effect.gen(function* () {
-      const rig = yield* Rig.scoped();
-      const catalogue = yield* Artefacts;
-      const runs = yield* Effect.forEach(["a", "b", "c", "d", "e", "f"], (id) =>
-        providedRun(rig.stateDir, `run-${id}`),
-      );
-      const all = yield* Deferred.make<void>();
-      let entered = 0;
-      const readers = new Map([
-        [
-          "acme",
-          () =>
-            Effect.sync(() => ++entered).pipe(
-              Effect.tap((count) =>
-                count === runs.length ? Deferred.succeed(all, undefined) : Effect.void,
-              ),
-              Effect.andThen(Deferred.await(all)),
-              Effect.as({ version: "v1", url: null, created: null, updated: null }),
-            ),
-        ],
-      ]);
-      const frozen = yield* TestClock.make();
-      yield* Effect.forEach(runs, (run) =>
-        catalogue
-          .reconcile(run)
-          .pipe(
-            Effect.provideService(ProviderReaders, readers),
-            Effect.provideService(Clock.Clock, frozen),
-            Effect.forkScoped,
-          ),
-      );
-      const together = yield* Deferred.await(all).pipe(Effect.timeoutOption("10 seconds"));
-      expect({ together: Option.isSome(together), entered }).toEqual({
-        together: true,
-        entered: 6,
-      });
-    }),
-  ));
-
-test("reconciling an unchanged Run writes nothing", () =>
+test("an unchanged Run writes only each file's newer observation", () =>
   runEffect(
     Effect.gen(function* () {
       const rig = yield* Rig.scoped();
@@ -391,15 +298,20 @@ test("reconciling an unchanged Run writes nothing", () =>
       for (const name of ["a.md", "b.md", "c.md"]) {
         yield* fs.writeFileString(`${run.evidence}/${name}`, `# ${name}\n`);
       }
-      const first = yield* catalogue.reconcile(run);
+      const clock = yield* TestClock.make();
+      const refresh = catalogue.reconcile(run).pipe(Effect.provideService(Clock.Clock, clock));
+      const first = yield* refresh;
       const changes = sql<{ changes: number }>`SELECT total_changes() AS changes`.pipe(
         Effect.map((rows) => rows[0]?.changes ?? 0),
       );
       const before = yield* changes;
-      const again = yield* catalogue.reconcile(run);
+      const again = yield* refresh;
       expect({ written: (yield* changes) - before, items: again.items }).toEqual({
         written: 0,
         items: first.items,
       });
+      yield* clock.adjust("1 minute");
+      yield* refresh;
+      expect((yield* changes) - before).toBe(3);
     }),
   ));

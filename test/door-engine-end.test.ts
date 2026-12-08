@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
-import { Effect, Layer, Schema, Stream } from "effect";
+import { Effect, Layer, Scheduler, Schema, Stream } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import type * as RpcMessage from "effect/rpc/RpcMessage";
@@ -70,5 +70,40 @@ test("a client that half-closed and still writes leaves every other client answe
       request(3, "b", "ping");
       yield* until(() => answered(3, "b"));
       expect(answered(3, "b")).toBe(true);
+    }),
+  ));
+
+test("the engine answers a request while background continuations wait for a turn", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const background: Array<() => void> = [];
+      let held = false;
+      const scheduler = new Scheduler.MixedScheduler("async", (task) => {
+        if (held) {
+          background.push(task);
+        } else {
+          queueMicrotask(task);
+        }
+        return () => {};
+      });
+      const { request, answered } = yield* served.pipe(
+        Effect.provideService(Scheduler.Scheduler, scheduler),
+      );
+      request(1, "ready", "ping");
+      yield* until(() => answered(1, "ready"));
+      yield* Effect.yieldNow;
+
+      const dispatcher = scheduler.makeDispatcher();
+      held = true;
+      let ran = false;
+      dispatcher.scheduleTask(() => {
+        ran = true;
+      }, 0);
+      request(1, "during", "ping");
+      yield* Effect.yieldNow;
+      expect({ replied: answered(1, "during"), backgroundRan: ran }).toEqual({
+        replied: true,
+        backgroundRan: false,
+      });
     }),
   ));

@@ -1,6 +1,8 @@
 import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Option } from "effect";
+import { Deferred, Effect, Fiber, FileSystem, Option } from "effect";
+import { ProviderReaders } from "../src/artefacts";
+import type { ProviderReader } from "../src/artefacts";
 import { evidenceDir } from "../src/engine";
 import { frontDoor, socketOf } from "../src/host";
 import { hostInstallation } from "../src/project";
@@ -21,6 +23,27 @@ const plant = (dir: string, name: string, text: string) =>
     yield* fs.writeFileString(`${dir}/${name}`, text);
   });
 
+const taskWithRun = (project: string, run: string) =>
+  Effect.gen(function* () {
+    const task = yield* newTask({ cwd: project, label: run, workspace: null, herd: null });
+    yield* writeTask(task);
+    const store = yield* Store;
+    yield* store.admit({
+      request: `admit-${run}`,
+      run,
+      workflow: "plain",
+      project,
+      input: {},
+      provenance: {},
+      options: {},
+      generation: "plain-1",
+      execution: run,
+      task: task.id,
+      parent: null,
+    });
+    return task.id;
+  });
+
 test("the Task Runs front door reads its own registry without a socket", () =>
   runEffect(
     Effect.gen(function* () {
@@ -31,41 +54,106 @@ test("the Task Runs front door reads its own registry without a socket", () =>
       yield* host.session(
         forge,
         Effect.gen(function* () {
-          const task = yield* newTask({
-            cwd: rig.projectDir,
-            label: "Read a Run on its host",
-            workspace: null,
-            herd: null,
-          });
-          yield* writeTask(task);
-          const store = yield* Store;
-          yield* store.admit({
-            request: "task-runs-1",
-            run: "run-local",
-            workflow: "plain",
-            project: rig.projectDir,
-            input: {},
-            provenance: {},
-            options: {},
-            generation: "plain-1",
-            execution: "run-local",
-            task: task.id,
-            parent: null,
-          });
+          const task = yield* taskWithRun(rig.projectDir, "run-local");
           yield* plant(evidenceDir(host.dir(), "run-local"), "audit.md", "# Local audit\n");
 
           const door = yield* host.door;
-          const read = yield* door.taskRuns({ task: task.id });
+          const read = yield* door.taskRuns({ task });
           expect(
             Arr.map(read?.runs ?? [], ({ run, evidence }) => [
               run,
               Arr.map(evidence, ({ ref }) => ref),
             ]),
           ).toEqual([["run-local", ["evidence:audit.md"]]]);
-        }),
+        }).pipe(Effect.scoped),
       );
     }),
   ));
+
+const tasksAtProvider = (runs: ReadonlyArray<string>, together: boolean) =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const host = watching(rig);
+      yield* rig.startCore();
+      const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const first = yield* Deferred.make<void>();
+          const all = yield* Deferred.make<void>();
+          const entered = new Set<string | null>();
+          const reader: ProviderReader = ({ resource }) =>
+            Effect.gen(function* () {
+              entered.add(resource);
+              yield* Deferred.succeed(first, undefined);
+              if (entered.size === runs.length) {
+                yield* Deferred.succeed(all, undefined);
+              }
+              if (together) {
+                yield* Deferred.await(all);
+              } else if (resource === runs[0]) {
+                return yield* Effect.never;
+              }
+              return { version: `observed-${resource}`, url: null, created: null, updated: null };
+            });
+          const door = yield* host.door.pipe(
+            Effect.provideService(ProviderReaders, new Map([["acme", reader]])),
+          );
+          const tasks = yield* Effect.forEach(runs, (run) =>
+            Effect.gen(function* () {
+              const task = yield* taskWithRun(rig.projectDir, run);
+              yield* door.artefactRegister({
+                runId: run,
+                request: `register-${run}`,
+                provider: { name: "acme", resource: run },
+              });
+              return task;
+            }),
+          );
+          const held = together
+            ? undefined
+            : yield* door.taskRuns({ task: tasks[0]! }).pipe(Effect.forkScoped);
+          if (held !== undefined) {
+            const started = yield* Deferred.await(first).pipe(Effect.timeoutOption("95 millis"));
+            expect(Option.isSome(started)).toBe(true);
+          }
+          const read = yield* Effect.forEach(
+            together ? tasks : Arr.drop(tasks, 1),
+            (task) => door.taskRuns({ task }),
+            { concurrency: "unbounded" },
+          ).pipe(Effect.forkScoped);
+          const ready = yield* Deferred.await(all).pipe(Effect.timeoutOption("95 millis"));
+          expect({ entered, ready: Option.isSome(ready) }).toEqual({
+            entered: new Set(runs),
+            ready: true,
+          });
+          expect(Arr.flatMap(yield* Fiber.join(read), (page) => page?.runs ?? [])).toEqual(
+            Arr.map(together ? runs : Arr.drop(runs, 1), (run) =>
+              expect.objectContaining({
+                run,
+                evidence: [
+                  expect.objectContaining({
+                    provider: expect.objectContaining({ version: `observed-${run}` }),
+                  }),
+                ],
+              }),
+            ),
+          );
+          if (held !== undefined) {
+            expect(held.pollUnsafe()).toBeUndefined();
+            yield* Fiber.interrupt(held);
+          }
+        }).pipe(Effect.scoped),
+      );
+    }),
+  );
+
+test("taskRuns for another Task answers while one Run's provider is held", () =>
+  tasksAtProvider(["run-held", "run-other"], false));
+
+test("six taskRuns answer after one shared provider barrier", () =>
+  tasksAtProvider(["run-a", "run-b", "run-c", "run-d", "run-e", "run-f"], true));
 
 test("a Task's Runs come newest first, paged, each on its installation with its own evidence, same names kept apart", () =>
   proves(
