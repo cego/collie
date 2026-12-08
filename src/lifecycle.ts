@@ -21,7 +21,17 @@ import type { Recorded } from "./report";
 import { metricsOf } from "./metrics";
 import { descendantsOf, usageOf, withChildren } from "./usage-ledger-model";
 import type { OutcomeRecords } from "./outcomes";
-import { Effect, FileSystem, Option, Path, Predicate, Result, Schema, Stream } from "effect";
+import {
+  Duration,
+  Effect,
+  FileSystem,
+  Option,
+  Path,
+  Predicate,
+  Result,
+  Schema,
+  Stream,
+} from "effect";
 import type { Scope } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import type * as RpcClientError from "effect/rpc/RpcClientError";
@@ -35,11 +45,12 @@ import {
   connectPeer,
   followVerify,
   frontDoor,
+  HostUnavailable,
   restartHost,
   restartSaid,
   socketOf,
 } from "./host";
-import type { HostClient, RunPageAnswer, HostUnavailable, HostVersionMismatch } from "./host";
+import type { HostClient, RunPageAnswer, HostVersionMismatch } from "./host";
 import { Herdr, herdrFailureReason } from "./herdr";
 import type { HerdrError } from "./herdr";
 import { viaCommand } from "./ssh-argv";
@@ -366,9 +377,15 @@ const reach: (
   env: PluginEnv,
   machine: string | null,
   door?: Door,
-) => Effect.Effect<HostClient, HostFailure, Client | Scope.Scope> = (env, machine, door?) =>
+  pingTimeout?: Duration.Duration,
+) => Effect.Effect<HostClient, HostFailure, Client | Scope.Scope> = (
+  env,
+  machine,
+  door?,
+  pingTimeout?,
+) =>
   machine === null
-    ? connect(env.stateDir).pipe(
+    ? connect(env.stateDir, { pingTimeout }).pipe(
         Effect.tap((client) =>
           door === undefined ? Effect.void : client.declare(declaring(door, env.hostStamp)),
         ),
@@ -378,7 +395,7 @@ const reach: (
           riding(
             env,
             machine,
-            connectPeer(env.stateDir, machine, relayHeader(door, env.hostStamp)),
+            connectPeer(env.stateDir, machine, relayHeader(door, env.hostStamp), { pingTimeout }),
           ),
         ),
       );
@@ -389,13 +406,15 @@ export const asks: <A>(
   env: PluginEnv,
   question: (client: HostClient) => Effect.Effect<A, HostFailure>,
   door?: Door,
+  pingTimeout?: Duration.Duration,
 ) => Effect.Effect<Answered<A> | Failure, never, Client> = <A>(
   env: PluginEnv,
   question: (client: HostClient) => Effect.Effect<A, HostFailure>,
   door?: Door,
+  pingTimeout?: Duration.Duration,
 ) =>
   Effect.scoped(
-    reach(env, env.machine ?? null, door).pipe(
+    reach(env, env.machine ?? null, door, pingTimeout).pipe(
       Effect.flatMap(question),
       Effect.map((value) => ({ ok: true as const, value, machine: env.machine ?? null })),
       Effect.catch((cause: HostFailure) => Effect.succeed(refusal(cause))),
@@ -2106,9 +2125,28 @@ const profileSaid = ({ path, windowMs, cpu, functions, statements }: HostProfile
 export const profileHost = (
   env: PluginEnv,
   asked: { readonly forMs: number; readonly top: number },
-) =>
-  Effect.map(
-    asks(env, (client) => client.profile(asked)),
+) => {
+  const deadline = Duration.sum(Duration.millis(asked.forMs), Duration.minutes(1));
+  // WARNING: ranking a long profile keeps the host from answering pings, so only the deadline bounds the wait.
+  return Effect.map(
+    asks(
+      env,
+      (client) =>
+        client.profile(asked).pipe(
+          Effect.timeoutOrElse({
+            duration: deadline,
+            orElse: () =>
+              Effect.fail(
+                new HostUnavailable({
+                  dir: env.stateDir,
+                  reason: `no profile within ${Duration.format(deadline)}`,
+                }),
+              ),
+          }),
+        ),
+      undefined,
+      deadline,
+    ),
     (answered) => {
       const returned: OpResult = answered.ok
         ? { ok: true, data: answered.value, human: profileSaid(answered.value) }
@@ -2116,6 +2154,7 @@ export const profileHost = (
       return returned;
     },
   );
+};
 
 export const machineList = (env: PluginEnv) => asks(env, (client) => client.peers());
 
