@@ -230,9 +230,8 @@ export const publishBoard = <R>(options: {
       Effect.flatMap(Foreground, ({ wait }) => wait(effect));
     const subscribe = Stream.unwrap(
       Effect.gen(function* () {
-        const since = options.noted();
         yield* SubscriptionRef.changes(moved).pipe(
-          Stream.filter(() => latest !== null && latest.covers >= since),
+          Stream.filter(() => latest !== null),
           Stream.runHead,
           waiting,
         );
@@ -264,5 +263,16 @@ export const publishBoard = <R>(options: {
         );
       }),
     );
-    return { subscribe };
+    const fresh = Effect.gen(function* () {
+      const since = options.noted();
+      yield* SubscriptionRef.changes(moved).pipe(
+        Stream.filter(() => latest !== null && latest.covers >= since),
+        Stream.runHead,
+        waiting,
+      );
+      yield* waiting(caughtUp);
+      const wired: Wired = { wire: snapshotOf(yield* options.head).wire };
+      return wired;
+    });
+    return { subscribe, fresh };
   });

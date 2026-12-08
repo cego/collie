@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema, Stream } from "effect";
+import { Effect, FileSystem, Schema } from "effect";
 import { frontDoor, socketOf } from "../src/host";
 import { openHost, stopHost } from "./support/host";
 import { answerLinear, standIn } from "./support/linear-standin";
@@ -209,8 +209,8 @@ test("delivery, blocker and decision events each reach the linked issue once, th
         expect(Arr.filter(linear.seen, (one) => one.authorization !== linear.key)).toEqual([]);
 
         const reopened = yield* frontDoor(socketOf(world.state));
-        const board = Option.getOrUndefined(yield* Stream.runHead(reopened.board()));
-        const snapshot = board?._tag === "Snapshot" ? board : undefined;
+        const board = yield* reopened.boardFresh();
+        const snapshot = board._tag === "Snapshot" ? board : undefined;
         const card = Arr.findFirst(snapshot?.tasks ?? [], (one) => one.id === task);
         expect(Option.getOrUndefined(card)?.linear).toEqual({
           identifier: "PAY-1",

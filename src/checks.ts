@@ -7,7 +7,14 @@ import { Buffer } from "node:buffer";
 import type { RunFacts } from "./runs";
 import { said, saidAt } from "./board-model";
 import type { RunningCheck, Text } from "./board-model";
-import { decodeVerifying, readProofsOf, readVerifications, VERIFYING, verifyingOf } from "./verify";
+import {
+  decodeVerifying,
+  readProofsOf,
+  readVerifications,
+  usualSecondsOf,
+  VERIFYING,
+  verifyingOf,
+} from "./verify";
 import type { Pass, Verification, Verifying } from "./verify";
 import { RunRecords } from "./run-records";
 import { epochMs, spanned } from "./time";
@@ -280,6 +287,16 @@ function timing(elapsed: number, usual: number | null, ranFor?: Text) {
     ? said`${ran}, longer than the usual ${usually}`
     : said`${ran} of a usual ${usually}`;
 }
+
+export const verifyAsked = (name: string, running: number, machine: string) => {
+  const seconds = usualSecondsOf(name);
+  const usual =
+    seconds === null
+      ? "no usual time yet"
+      : `usually ${amount(seconds * 1000)} ${unit(seconds * 1000)}`;
+  const others = running === 0 ? "no other" : `${running} other`;
+  return `"${name}": ${usual}; ${others} ${running === 1 ? "Check" : "Checks"} running on ${machine}\n`;
+};
 
 type CheckSaid = Pick<
   RunningCheck,

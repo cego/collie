@@ -969,13 +969,13 @@ export const watchRun: <R>(
     );
   });
 
-const boardStream = (env: PluginEnv) =>
+const boardClient = (env: PluginEnv) =>
   Effect.gen(function* () {
     if (env.machine !== undefined) {
-      return (yield* reach(env, env.machine)).board();
+      return yield* reach(env, env.machine);
     }
     yield* connect(env.stateDir);
-    return (yield* frontDoor(socketOf(env.stateDir))).board();
+    return yield* frontDoor(socketOf(env.stateDir));
   });
 
 export const boardSnapshot: (
@@ -987,7 +987,12 @@ export const boardSnapshot: (
 > = (env) =>
   Effect.scoped(
     Effect.gen(function* () {
-      const first = yield* Stream.runHead(yield* boardStream(env));
+      const client = yield* boardClient(env);
+      // WARNING: a host older than boardFresh answers only the stream, whose first value may predate this caller's writes.
+      const first = yield* client.boardFresh().pipe(
+        Effect.asSome,
+        Effect.catchCause(() => Stream.runHead(client.board())),
+      );
       if (first._tag === "Some" && first.value._tag === "Snapshot") {
         return { ok: true as const, value: first.value };
       }

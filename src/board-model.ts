@@ -1650,6 +1650,7 @@ export const FrontDoorRpcs = RpcGroup.make(
   }),
   Rpc.make("board", { success: BoardMessage, stream: true }),
   Rpc.make("faces", { success: BoardMessage, stream: true }),
+  Rpc.make("boardFresh", { success: BoardMessage }),
   Rpc.make("cardDetail", {
     payload: { task: Schema.String, held: Schema.optionalKey(Schema.String) },
     success: Schema.Union([CardDetail, CardUnchanged, Schema.Null]),

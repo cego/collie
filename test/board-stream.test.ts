@@ -56,8 +56,8 @@ const firstSnapshot = (state: string) =>
   Effect.scoped(
     Effect.gen(function* () {
       const door = yield* frontDoor(socketOf(state));
-      const first = yield* Stream.runHead(door.board());
-      return first._tag === "Some" && first.value._tag === "Snapshot" ? first.value : null;
+      const first = yield* door.boardFresh();
+      return first._tag === "Snapshot" ? first : null;
     }),
   ).pipe(Effect.orDie);
 
@@ -93,6 +93,7 @@ test("a client reads a snapshot, then keyed changes as a Run is recorded, then a
           message._tag === "Upsert" && message.task.disposition === kind;
         const merged = disposed("merged");
         const door = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+        yield* door.boardFresh().pipe(Effect.orDie);
         const opened = yield* Deferred.make<BoardSnapshot>();
         const reading = yield* door.board().pipe(
           Stream.tap((message) =>
