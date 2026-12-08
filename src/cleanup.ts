@@ -124,28 +124,20 @@ const readOnce = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
   );
 };
 
-// WARNING: one read of core's agents serves every kind of a sweep, and is read again once `moved` says core's roster changed, so no checkout is removed under an agent that opened after it.
-export const sweepRoster = (moved: Effect.Effect<string> = Effect.succeed("")) => {
-  const read = new Map<
-    Pick<Herdr, "agentList">,
-    {
-      readonly at: string;
-      readonly exit: Exit.Exit<
-        Effect.Success<ReturnType<Herdr["agentList"]>>,
-        Effect.Error<ReturnType<Herdr["agentList"]>>
-      >;
-    }
-  >();
-  const returned: (herdr: Pick<Herdr, "agentList">) => ReturnType<Herdr["agentList"]> = (herdr) =>
-    Effect.gen(function* () {
-      const at = yield* moved;
-      const was = read.get(herdr);
-      const exit =
-        was !== undefined && was.at === at ? was.exit : yield* Effect.exit(herdr.agentList());
-      read.set(herdr, { at, exit });
-      return yield* exit;
-    });
-  return returned;
+// WARNING: removing reads core afresh, since an agent may have opened in a checkout after it was judged.
+export const sweepRoster = () => {
+  const onceEach = () => {
+    const read = new Map<Pick<Herdr, "agentList">, ReturnType<Herdr["agentList"]>>();
+    const returned: (herdr: Pick<Herdr, "agentList">) => ReturnType<Herdr["agentList"]> = (
+      herdr,
+    ) => {
+      const kept = read.get(herdr) ?? readOnce(herdr.agentList());
+      read.set(herdr, kept);
+      return kept;
+    };
+    return returned;
+  };
+  return { judging: onceEach(), removing: onceEach() };
 };
 export type SweepRoster = ReturnType<typeof sweepRoster>;
 
@@ -538,14 +530,20 @@ export const worktreesSweeper: (opts: {
   roster?: SweepRoster | undefined;
 }) => Sweeper = (opts) => {
   const kind = "worktree";
-  const agents = (opts.roster ?? sweepRoster())(opts.herdr);
+  const roster = opts.roster ?? sweepRoster();
   const sweepReads = readOnce(gitReads(shell));
   return {
     kind,
     judge: Effect.gen(function* () {
       const settling = opts.settling === undefined ? undefined : yield* opts.settling;
       const reads = yield* sweepReads;
-      const round = yield* judgeWorktrees({ ...opts, settling, agents, reads, dryRun: true });
+      const round = yield* judgeWorktrees({
+        ...opts,
+        settling,
+        agents: roster.judging(opts.herdr),
+        reads,
+        dryRun: true,
+      });
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
       if (round.busy) {
@@ -576,7 +574,7 @@ export const worktreesSweeper: (opts: {
         const round = yield* judgeWorktrees({
           ...opts,
           settling,
-          agents,
+          agents: roster.removing(opts.herdr),
           reads: yield* sweepReads,
           only: item.target,
         });
@@ -1439,21 +1437,22 @@ export const runCheckoutsSweeper: (opts: {
   const kind = "run-checkout";
   const ended = Arr.filter(opts.runs, settled);
   const roster = opts.roster ?? sweepRoster();
-  const open = Effect.gen(function* () {
-    const terminals = new Set<string>();
-    for (const session of opts.sessions) {
-      const agents = yield* roster(session.herdr).pipe(Effect.option);
-      if (Option.isNone(agents)) {
-        return null;
-      }
-      for (const agent of agents.value) {
-        if (agent.terminalId !== undefined) {
-          terminals.add(agent.terminalId);
+  const open = (read: SweepRoster["judging"]) =>
+    Effect.gen(function* () {
+      const terminals = new Set<string>();
+      for (const session of opts.sessions) {
+        const agents = yield* read(session.herdr).pipe(Effect.option);
+        if (Option.isNone(agents)) {
+          return null;
+        }
+        for (const agent of agents.value) {
+          if (agent.terminalId !== undefined) {
+            terminals.add(agent.terminalId);
+          }
         }
       }
-    }
-    return terminals;
-  });
+      return terminals;
+    });
   const checkoutsIn: (
     dir: string,
   ) => Effect.Effect<ReadonlyArray<string>, never, PlatformServices> = (dir) =>
@@ -1572,7 +1571,7 @@ export const runCheckoutsSweeper: (opts: {
   return {
     kind,
     judge: Effect.gen(function* () {
-      const live = yield* open;
+      const live = yield* open(roster.judging);
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
       for (const run of ended) {
@@ -1632,7 +1631,13 @@ export const runCheckoutsSweeper: (opts: {
         if (nested.length > 0) {
           return { kept: `a checkout inside it is still there (${nested[0]})` };
         }
-        const judged = yield* verdictOf(run, item.target, yield* open, new Set(), new Set());
+        const judged = yield* verdictOf(
+          run,
+          item.target,
+          yield* open(roster.removing),
+          new Set(),
+          new Set(),
+        );
         const verdict = "wait" in judged ? { keep: "a worktree of it is still there" } : judged;
         const dirs = yield* gitDirsOf(item.target);
         if ("keep" in verdict || dirs === null || !dirs.linked) {

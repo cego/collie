@@ -6,7 +6,6 @@ import { Artefact } from "./artefact-model";
 import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
-import * as Order from "effect/Order";
 import { branchMovement } from "./recovery";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
@@ -2030,20 +2029,7 @@ const hostBoard = (dir: string) =>
         const all = yield* board.runs;
         const tasks = yield* listTasks;
         const views = yield* board.views(herds).pipe(Effect.option);
-        const roster = sweepRoster(
-          Effect.sync(() =>
-            Arr.join(
-              Arr.sort(
-                Arr.map(
-                  agentsRead?.alive ?? [],
-                  (agent) => `${agent.terminalId} ${agent.cwd} ${agent.foregroundCwd ?? ""}`,
-                ),
-                Order.String,
-              ),
-              "\n",
-            ),
-          ),
-        );
+        const roster = sweepRoster();
         return [
           idleAgentsSweeper({
             stateDir: env.stateDir,

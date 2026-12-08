@@ -4046,7 +4046,7 @@ test("a second run-checkout listing over checkouts whose fingerprint has not mov
     }),
   ));
 
-test("a sweep removing several run checkouts lists core's agents once and asks git each question once", () =>
+test("a sweep removing several run checkouts lists core's agents once to judge and once to remove, and asks git each question once", () =>
   runOnPath(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -4060,7 +4060,7 @@ test("a sweep removing several run checkouts lists core's agents once and asks g
       }
       expect(
         Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.list").length - listedBefore,
-      ).toBe(1);
+      ).toBe(2);
       const questions = Arr.map(yield* askedIn(), (call) => `${call.cwd}\t${call.command}`);
       expect(questions.length).toBe(3 * checkouts.length);
       expect(new Set(questions).size).toBe(questions.length);
@@ -4076,7 +4076,7 @@ test("a settled Run's directory is walked for checkouts once, not on every listi
       const counting: FileSystem.FileSystem = {
         ...fs,
         readDirectory: (path, options) => {
-          if (pipe_(path, Str.startsWith(run.dir))) {
+          if (pipe_(path, Str.startsWith(run.dir)) && !pipe_(path, Str.includes("/.git/"))) {
             walked++;
           }
           return fs.readDirectory(path, options);
@@ -4116,8 +4116,7 @@ test("a run checkout is kept when one of its Run's agents opened after the sweep
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const { run, checkouts } = yield* endedRunsCheckouts(1);
-      let roster = "before";
-      const sweeper = runCheckouts(run, sweepRoster(Effect.sync(() => roster)));
+      const sweeper = runCheckouts(run);
       const judged = yield* sweeper.judge;
       expect(Arr.map(judged.remove, (item) => item.target)).toEqual(checkouts);
 
@@ -4134,7 +4133,6 @@ test("a run checkout is kept when one of its Run's agents opened after the sweep
         harness: "claude",
         terminalId,
       });
-      roster = "after";
 
       expect(yield* sweeper.remove(judged.remove[0]!)).toEqual({
         kept: "an agent of run-ended is still open",
@@ -4143,7 +4141,7 @@ test("a run checkout is kept when one of its Run's agents opened after the sweep
     }),
   ));
 
-test("one sweep over worktrees and run checkouts lists core's agents once", () =>
+test("one sweep over worktrees and run checkouts lists core's agents once to judge and once to remove", () =>
   runOnPath(
     Effect.gen(function* () {
       yield* collieWorktree("wt");
@@ -4172,6 +4170,25 @@ test("one sweep over worktrees and run checkouts lists core's agents once", () =
         rig.stateDir,
         "host",
       );
-      expect((yield* coreLists()) - before).toBe(1);
+      expect((yield* coreLists()) - before).toBe(2);
+    }),
+  ));
+
+test("a worktree is kept when an agent opened in it after the sweep judged it", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const at = yield* collieWorktree("wt");
+      yield* settledGit();
+      yield* mergedMr();
+      const sweeper = worktrees();
+      const judged = yield* sweeper.judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual([at]);
+
+      yield* liveAgent("9-9", at);
+
+      expect(yield* sweeper.remove(judged.remove[0]!)).toHaveProperty("kept");
+      expect(
+        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("worktree remove"))),
+      ).toBe(false);
     }),
   ));

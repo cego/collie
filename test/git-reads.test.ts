@@ -52,7 +52,39 @@ test("a repository's checkouts are listed again once a linked worktree's HEAD mo
     }),
   ));
 
-test("a clean working tree is asked again on the next sweep, so a file added below its root is seen", () =>
+test("within one sweep, a repository's checkouts are listed again once a worktree switches branch or is added", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { main, one } = yield* repository;
+      const { asked, run } = counting();
+      const sweepReads = yield* gitReads(run);
+      const list = sweepReads("git", ["worktree", "list", "--porcelain"], main);
+
+      yield* list;
+      yield* git(one, "switch", "-q", "-c", "other");
+      expect((yield* list).stdout).toContain("branch refs/heads/other");
+      yield* git(main, "worktree", "add", "-q", "-b", "outside", `${main}-outside`);
+      expect((yield* list).stdout).toContain(`worktree ${main}-outside`);
+      expect(asked.length).toBe(3);
+    }),
+  ));
+
+test("an unchanged clean working tree is asked nothing on the next sweep", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { one } = yield* repository;
+      const { asked, run } = counting();
+      const status = Effect.flatMap(gitReads(run), (reads) =>
+        reads("git", ["status", "--porcelain"], one),
+      );
+
+      expect((yield* status).stdout).toBe("");
+      expect((yield* status).stdout).toBe("");
+      expect(asked.length).toBe(1);
+    }),
+  ));
+
+test("a status naming a nested file is asked again once that file is gone", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -61,11 +93,13 @@ test("a clean working tree is asked again on the next sweep, so a file added bel
       const status = Effect.flatMap(gitReads(run), (reads) =>
         reads("git", ["status", "--porcelain"], one),
       );
+      yield* fs.makeDirectory(`${one}/src/deep`);
+      yield* fs.writeFileString(`${one}/src/deep/new-file`, "new\n");
 
+      expect((yield* status).stdout).toBe("?? src/deep/\n");
+      expect((yield* status).stdout).toBe("?? src/deep/\n");
+      yield* fs.remove(`${one}/src/deep/new-file`);
       expect((yield* status).stdout).toBe("");
-      yield* fs.writeFileString(`${one}/src/new-file`, "new\n");
-      expect((yield* status).stdout).toBe("?? src/new-file\n");
-      expect((yield* status).stdout).toBe("?? src/new-file\n");
       expect(asked.length).toBe(2);
     }),
   ));
