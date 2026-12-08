@@ -19,7 +19,7 @@ import {
   shell,
   whatItSaid,
 } from "./mr";
-import type { Runner } from "./mr";
+import type { Ran, Runner } from "./mr";
 import { gitReads, nominationOf } from "./git-reads";
 import { mrWords, parseMrTarget, readMrRef, readMrUrl } from "./board-model";
 import { FORGES, forgeOf, forgeOfHost } from "./forge/forge";
@@ -1726,20 +1726,14 @@ const prune = Effect.fn("worktree.prune")(function* (
 
   for (const worktree of due) {
     const name = nameOf(worktree);
-    const nominated =
-      opts.dryRun === true || opts.nominated !== undefined
-        ? yield* nominationOf(worktree.path)
-        : undefined;
-    const verdict =
-      opts.nominated !== undefined && nominated !== opts.nominated
-        ? keepIt("it moved since the sweep judged it")
-        : yield* settled(worktree, {
-            repo,
-            use,
-            run: reads,
-            settling,
-            project: projects.get(worktree.path) ?? "",
-          });
+    const nominated = opts.dryRun === true ? yield* nominationOf(worktree.path) : undefined;
+    const verdict = yield* settled(worktree, {
+      repo,
+      use,
+      run: reads,
+      settling,
+      project: projects.get(worktree.path) ?? "",
+    });
     if (opts.dryRun === true && verdict.keep === undefined) {
       judged.push({ path: worktree.path, why: verdict.why, removed: false, nominated });
       continue;
@@ -1757,6 +1751,7 @@ const prune = Effect.fn("worktree.prune")(function* (
             stateDir: opts.stateDir,
             ports: opts.ports ?? COMPACTION_PORTS,
             registered: opts.registered,
+            nominated: opts.nominated,
           })
         : { line: `kept ${name} · ${verdict.keep}`, removed: false };
     state[worktree.path] = { checked_at: now, repo, ...outcome };
@@ -1806,6 +1801,49 @@ interface Removal {
   removed: boolean;
 }
 
+const deleteBranch = Effect.fn("worktree.deleteBranch")(function* (
+  branch: string,
+  removed: string,
+  head: Ran,
+  opts: { repo: string; run: Runner<ChildProcessSpawner.ChildProcessSpawner> },
+) {
+  const moved = `branch ${branch} kept: it moved since its checkout was judged`;
+  const sha = Str.trim(head.stdout);
+  const listed = yield* opts.run("git", ["worktree", "list", "--porcelain"], opts.repo);
+  const tip = yield* opts.run(
+    "git",
+    ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`],
+    opts.repo,
+  );
+  if (
+    head.code !== 0 ||
+    listed.code !== 0 ||
+    tip.code !== 0 ||
+    Str.trim(tip.stdout) !== sha ||
+    Arr.some(Str.split(listed.stdout, "\n\n"), (block) => {
+      const lines = Arr.map(Str.split(block, "\n"), Str.trim);
+      return (
+        Arr.contains(lines, `branch refs/heads/${branch}`) &&
+        !Arr.contains(lines, `worktree ${removed}`)
+      );
+    })
+  ) {
+    return moved;
+  }
+  const deleted = yield* opts.run("git", ["branch", "-d", branch], opts.repo);
+  if (deleted.code !== 0) {
+    return `branch ${branch} kept: ${whatItSaid(deleted) || "git would not delete it"}`;
+  }
+  const was = Option.flatMap(pipe_(deleted.stdout, Str.match(/\(was ([0-9a-f]+)\)/)), (found) =>
+    Option.fromNullishOr(found[1]),
+  );
+  if (Option.isSome(was) && !pipe_(sha, Str.startsWith(was.value))) {
+    yield* opts.run("git", ["branch", branch, was.value], opts.repo);
+    return moved;
+  }
+  return null;
+});
+
 const removeWorktree = Effect.fn("worktree.removeWorktree")(function* (
   herdr: Herdr,
   worktree: Listed & { branch: string },
@@ -1819,6 +1857,7 @@ const removeWorktree = Effect.fn("worktree.removeWorktree")(function* (
     stateDir: string;
     ports: CompactionPorts;
     registered: ReadonlyArray<AgentEntry>;
+    nominated: string | undefined;
   },
 ) {
   const kept: (why: string) => Removal = (why) => ({
@@ -1826,6 +1865,9 @@ const removeWorktree = Effect.fn("worktree.removeWorktree")(function* (
     removed: false,
   });
   const head = yield* opts.run("git", ["rev-parse", "HEAD"], worktree.path);
+  if (opts.nominated !== undefined && (yield* nominationOf(worktree.path)) !== opts.nominated) {
+    return kept("it moved since the sweep judged it");
+  }
   // WARNING: never --force: git's own refusal to drop a dirty or unmerged checkout is the guard.
   const dropped = yield* opts.run("git", ["worktree", "remove", worktree.path], opts.repo);
   if (dropped.code !== 0) {
@@ -1842,26 +1884,10 @@ const removeWorktree = Effect.fn("worktree.removeWorktree")(function* (
   });
 
   // WARNING: the checkout is gone, so this is a removal even if its branch stays; a kept entry would be forgotten.
-  const tip =
+  const why =
     worktree.branch === ""
-      ? null
-      : yield* opts.run(
-          "git",
-          ["rev-parse", "--verify", "--quiet", `refs/heads/${worktree.branch}`],
-          opts.repo,
-        );
-  const unmoved =
-    tip === null ||
-    (head.code === 0 && tip.code === 0 && Str.trim(head.stdout) === Str.trim(tip.stdout));
-  const deleted =
-    worktree.branch === "" || !unmoved
-      ? { code: 0, stdout: "" }
-      : yield* opts.run("git", ["branch", "-d", worktree.branch], opts.repo);
-  const why = !unmoved
-    ? `branch ${worktree.branch} kept: it moved since its checkout was judged`
-    : deleted.code === 0
       ? opts.why
-      : `branch ${worktree.branch} kept: ${whatItSaid(deleted) || "git would not delete it"}`;
+      : ((yield* deleteBranch(worktree.branch, worktree.path, head, opts)) ?? opts.why);
   const agents = running === 0 ? "" : ` · ${running} agent(s) left running`;
   return { line: `♻ removed ${opts.name} · ${why}${agents}`, removed: true } satisfies Removal;
 });

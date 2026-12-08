@@ -4,7 +4,7 @@ import { Clock, Effect, FileSystem, Path, pipe } from "effect";
 import { stamp } from "./branches";
 import type { Ran, Runner } from "./mr";
 
-export const GIT_RECHECK_MS = 30 * 60_000;
+export const GIT_RECHECK_MS = 3 * 60_000;
 
 interface Reads {
   readonly stamp: string;
@@ -57,6 +57,7 @@ const stampOf = (
     const stamps = yield* Effect.forEach(
       [
         ...(checkout ? [cwd, `${cwd}/.git`, `${own}/index`] : []),
+        `${own}/locked`,
         `${common}/packed-refs`,
         `${common}/refs/remotes`,
         ...remotes,

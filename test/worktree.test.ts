@@ -7,7 +7,6 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
 import { Clock, DateTime, Effect, FileSystem, Layer, Option, Schema, flow, Result } from "effect";
 import { TestClock } from "effect/testing";
-import { GIT_RECHECK_MS } from "../src/git-reads";
 import { forgeHttpOnPath, forgeOnPath, runOnPath } from "./support/forge";
 import type { FakeMr } from "./support/forge";
 import { Rig, TEST_LOGIN as LOGIN } from "./support/recorder";
@@ -720,7 +719,7 @@ const settledGit = (
       remote: "origin",
       "ls-remote --heads origin": "",
       "worktree remove": "",
-      "branch -d": "Deleted branch.",
+      "branch -d": "Deleted branch wt (was abc1234).",
       "rev-parse HEAD": "abc1234",
       "rev-parse --verify --quiet refs/heads/": "abc1234",
       ...overrides,
@@ -1116,7 +1115,7 @@ test("a worktree whose index moved, or whose verdict passed the recheck limit, i
       expect(yield* askedSince(moved)).toContain(upstream);
 
       const clock = yield* TestClock.make();
-      yield* clock.setTime((yield* Clock.currentTimeMillis) + GIT_RECHECK_MS);
+      yield* clock.setTime((yield* Clock.currentTimeMillis) + 3 * 60_000);
       const expired = (yield* asked()).length;
       yield* listing().pipe(Effect.provideService(Clock.Clock, clock));
       expect(yield* askedSince(expired)).toContain(upstream);
@@ -3379,7 +3378,7 @@ test("a legacy bare mr: target is settled as the merge request of its checkout's
         remote: "origin",
         "ls-remote --heads origin": "deadbeef refs/heads/wt",
         "worktree remove": "",
-        "branch -d": "Deleted branch.",
+        "branch -d": "Deleted branch wt (was abc1234).",
         "rev-parse HEAD": "abc1234",
         "rev-parse --verify --quiet refs/heads/": "abc1234",
       });
@@ -3419,6 +3418,7 @@ test("a squash-merged branch goes when its head is the head that merged", () =>
         "rev-list HEAD --not": String.raw`c1\nc2`,
         "rev-parse HEAD": "abc123",
         "rev-parse --verify --quiet refs/heads/": "abc123",
+        "branch -d": "Deleted branch wt (was abc123).",
       });
 
       expect(yield* prune()).toEqual(["♻ removed wt · merged in !14"]);
@@ -4035,7 +4035,7 @@ const runCheckouts = (run: RunFacts, roster?: SweepRoster, herdr = new Herdr(rig
 const coreLists = () =>
   Effect.map(rig.cmds(), (cmds) => Arr.filter(cmds, (cmd) => cmd === "terminal.list").length);
 
-test("a second run-checkout listing over checkouts whose fingerprint has not moved asks git nothing", () =>
+test("a second run-checkout listing over checkouts whose fingerprint has not moved asks git only their status", () =>
   runOnPath(
     Effect.gen(function* () {
       const { run, checkouts } = yield* endedRunsCheckouts(2);
@@ -4044,7 +4044,7 @@ test("a second run-checkout listing over checkouts whose fingerprint has not mov
       expect(Arr.map(first.remove, (item) => item.target).sort()).toEqual(checkouts);
       const before = (yield* asked()).length;
       expect(yield* runCheckouts(run).judge).toEqual(first);
-      expect(yield* askedSince(before)).toEqual([]);
+      expect(yield* askedSince(before)).toEqual(["status --porcelain", "status --porcelain"]);
     }),
   ));
 
@@ -4064,8 +4064,8 @@ test("a sweep removing several run checkouts lists core's agents once to judge a
         Arr.filter(yield* rig.cmds(), (cmd) => cmd === "terminal.list").length - listedBefore,
       ).toBe(1 + checkouts.length);
       const questions = Arr.map(yield* askedIn(), (call) => `${call.cwd}\t${call.command}`);
-      expect(questions.length).toBe((3 + 5) * checkouts.length);
-      expect(new Set(questions).size).toBe(3 * checkouts.length);
+      expect(questions.length).toBe((4 + 6) * checkouts.length);
+      expect(new Set(questions).size).toBe(4 * checkouts.length);
     }),
   ));
 
@@ -4313,5 +4313,209 @@ test("a branch that moved on after its checkout was judged is not deleted with i
       expect(
         Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("branch -d"))),
       ).toBe(false);
+    }),
+  ));
+
+const committing = (ref: string, marker: string) =>
+  `if [ -e '${marker}' ]; then printf '2222222\\n' > '${ref}.lock' && mv '${ref}.lock' '${ref}'; fi`;
+
+test("a run checkout that gained a commit while its removal re-read core and git is kept", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { run, checkouts } = yield* endedRunsCheckouts(1);
+      const checkout = checkouts[0];
+      const ref = `${checkout}/.git/refs/heads/main`;
+      const marker = `${rig.root}/committing`;
+      yield* fs.makeDirectory(`${checkout}/.git/refs/heads`, { recursive: true });
+      yield* fs.writeFileString(`${checkout}/.git/HEAD`, "ref: refs/heads/main\n");
+      yield* fs.writeFileString(ref, "1111111\n");
+      yield* fakeGitAnswering(
+        {},
+        {},
+        {
+          "rev-parse --path-format=absolute": String.raw`printf "%s/.git\n" "$PWD"`,
+          "worktree list --porcelain -z": `${committing(ref, marker)}; printf 'worktree %s\\0' "$PWD"`,
+        },
+      );
+      const sweeper = runCheckouts(run);
+      const judged = yield* sweeper.judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual(checkouts);
+
+      yield* fs.writeFileString(marker, "");
+
+      expect(yield* sweeper.remove(judged.remove[0]!)).toEqual({
+        kept: "it moved since the sweep judged it",
+      });
+      expect(yield* fs.exists(checkout)).toBe(true);
+    }),
+  ));
+
+test("a run checkout with an edit made after judging is kept", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { run, checkouts } = yield* endedRunsCheckouts(1);
+      const scripts = (status: string) =>
+        fakeGitAnswering(
+          { "status --porcelain": status },
+          {},
+          {
+            "rev-parse --path-format=absolute": String.raw`printf "%s/.git\n" "$PWD"`,
+            "worktree list --porcelain -z": String.raw`printf 'worktree %s\0' "$PWD"`,
+          },
+        );
+      yield* scripts("");
+      const sweeper = runCheckouts(run);
+      const judged = yield* sweeper.judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual(checkouts);
+
+      yield* scripts(" M src/main.ts");
+
+      expect(yield* sweeper.remove(judged.remove[0]!)).toEqual({
+        kept: "it moved since the sweep judged it",
+      });
+      expect(yield* fs.exists(checkouts[0])).toBe(true);
+    }),
+  ));
+
+test("a linked run checkout locked after judging is kept", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const run = runFacts({
+        id: "run-ended",
+        state: "succeeded",
+        finished: "2026-12-01T10:00:00Z",
+        dir: `${rig.stateDir}/runs/run-ended`,
+      });
+      const checkout = `${run.dir}/evaluation/linked`;
+      const common = `${rig.root}/origin-repo/.git`;
+      const own = `${common}/worktrees/linked`;
+      yield* fs.makeDirectory(checkout, { recursive: true });
+      yield* fs.makeDirectory(own, { recursive: true });
+      yield* fs.writeFileString(`${checkout}/.git`, `gitdir: ${own}\n`);
+      yield* fs.writeFileString(`${own}/commondir`, "../..\n");
+      yield* fs.writeFileString(`${own}/HEAD`, "ref: refs/heads/linked\n");
+      yield* fakeGitAnswering(
+        { "status --porcelain": "", "worktree remove": "" },
+        {},
+        {
+          "rev-parse --path-format=absolute --git-dir": `printf '%s\\n' '${own}'`,
+          "rev-parse --path-format=absolute --git-common-dir": `printf '%s\\n' '${common}'`,
+        },
+      );
+      const sweeper = runCheckouts(run);
+      const judged = yield* sweeper.judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual([checkout]);
+
+      yield* fs.writeFileString(`${own}/locked`, "kept by hand");
+
+      expect(yield* sweeper.remove(judged.remove[0]!)).toEqual({
+        kept: "it moved since the sweep judged it",
+      });
+      expect(
+        Arr.some(yield* asked(), (command) => pipe_(command, Str.includes("worktree remove"))),
+      ).toBe(false);
+    }),
+  ));
+
+test("a worktree whose branch gained a commit while its removal re-read git is kept", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const at = yield* collieWorktree("wt");
+      const own = `${rig.projectDir}/.git/worktrees/wt`;
+      const ref = `${rig.projectDir}/.git/refs/heads/wt`;
+      const marker = `${rig.root}/committing`;
+      yield* fs.makeDirectory(own, { recursive: true });
+      yield* fs.makeDirectory(`${rig.projectDir}/.git/refs/heads`, { recursive: true });
+      yield* fs.writeFileString(`${own}/commondir`, "../..\n");
+      yield* fs.writeFileString(`${own}/HEAD`, "ref: refs/heads/wt\n");
+      yield* fs.writeFileString(ref, "1111111\n");
+      yield* fakeGitAnswering(
+        {
+          "worktree list --porcelain": porcelain([
+            { path: rig.projectDir, branch: "master" },
+            ...listedCheckouts,
+          ]),
+          "rev-parse --abbrev-ref --symbolic-full-name @{u}": "origin/wt",
+          "rev-list HEAD --not": "",
+          remote: "origin",
+          "ls-remote --heads origin": "",
+          "worktree remove": "",
+          "branch -d": "Deleted branch wt (was abc1234).",
+          "rev-parse HEAD": "abc1234",
+          "rev-parse --verify --quiet refs/heads/": "abc1234",
+        },
+        {},
+        { "status --porcelain": committing(ref, marker) },
+      );
+      yield* mergedMr();
+      const sweeper = worktrees();
+      const judged = yield* sweeper.judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual([at]);
+
+      yield* fs.writeFileString(marker, "");
+
+      expect(yield* sweeper.remove(judged.remove[0]!)).toEqual({
+        kept: "it moved since the sweep judged it",
+      });
+      expect(
+        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("worktree remove"))),
+      ).toBe(false);
+    }),
+  ));
+
+test("a branch that moved while git deleted it is put back", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      yield* collieWorktree("wt");
+      yield* settledGit({ "branch -d": "Deleted branch wt (was 2222222)." });
+      yield* mergedMr();
+
+      expect(yield* prune()).toEqual([
+        "♻ removed wt · branch wt kept: it moved since its checkout was judged",
+      ]);
+      expect(yield* asked()).toContain("branch wt 2222222");
+    }),
+  ));
+
+test("a branch another checkout took up after its own checkout was removed is not deleted", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const at = yield* collieWorktree("wt");
+      const marker = `${rig.root}/removed`;
+      const before = porcelain([{ path: rig.projectDir, branch: "master" }, ...listedCheckouts]);
+      const after = porcelain([
+        { path: rig.projectDir, branch: "master" },
+        { path: `${rig.root}/elsewhere`, branch: "wt" },
+      ]);
+      yield* fakeGitAnswering(
+        {
+          "status --porcelain": "",
+          "rev-parse --abbrev-ref --symbolic-full-name @{u}": "origin/wt",
+          "rev-list HEAD --not": "",
+          remote: "origin",
+          "ls-remote --heads origin": "",
+          "branch -d": "Deleted branch wt (was abc1234).",
+          "rev-parse HEAD": "abc1234",
+          "rev-parse --verify --quiet refs/heads/": "abc1234",
+        },
+        {},
+        {
+          "worktree list --porcelain": `if [ -e '${marker}' ]; then printf '%b' "${after}"; else printf '%b' "${before}"; fi`,
+          "worktree remove": `: > '${marker}'`,
+        },
+      );
+      yield* mergedMr();
+
+      expect(yield* prune()).toEqual([
+        "♻ removed wt · branch wt kept: it moved since its checkout was judged",
+      ]);
+      expect(
+        Arr.some(yield* asked(), (command) => pipe_(command, Str.startsWith("branch -d"))),
+      ).toBe(false);
+      expect(at).toBeTruthy();
     }),
   ));

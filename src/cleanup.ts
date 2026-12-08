@@ -35,7 +35,7 @@ import { settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { epochMs, nowIso, took } from "./time";
 import { isDestinationLock, isTheOneMade, judgeWorktrees, onBranch, PRUNE_FILE } from "./worktree";
-import { GIT_RECHECK_MS, gitReads, nominationOf } from "./git-reads";
+import { gitReads, nominationOf } from "./git-reads";
 import type { Landed, Settling } from "./worktree";
 import { readForge, readMrStates } from "./merges";
 import { latest, readDispositions } from "./disposition";
@@ -125,6 +125,13 @@ const readOnce = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
 };
 
 const MOVED = "it moved since the sweep judged it";
+const WALK_RECHECK_MS = 30 * 60_000;
+
+const withStatus = (target: string, stamp: string) =>
+  Effect.map(
+    shell("git", ["status", "--porcelain"], target),
+    (status) => `${stamp}\n${status.code}\n${status.stdout}`,
+  );
 
 // WARNING: only for judging; a removal asks core itself, since an agent may have opened after judging.
 export const sweepRoster = () => {
@@ -1483,7 +1490,7 @@ export const runCheckoutsSweeper: (opts: {
       const now = yield* Clock.currentTimeMillis;
       const ending = `${run.state}|${run.finished ?? ""}`;
       const was = walked.get(run.dir);
-      if (was === undefined || was.ending !== ending || now - was.at >= GIT_RECHECK_MS) {
+      if (was === undefined || was.ending !== ending || now - was.at >= WALK_RECHECK_MS) {
         walked.set(run.dir, { ending, at: now, found: yield* checkoutsIn(run.dir) });
       }
       return yield* Effect.filter(walked.get(run.dir)?.found ?? [], (path) =>
@@ -1608,7 +1615,7 @@ export const runCheckoutsSweeper: (opts: {
             if ("keep" in verdict) {
               keep.push({ kind, target, reason: verdict.keep });
             } else {
-              nominated.set(target, before);
+              nominated.set(target, yield* withStatus(target, before));
               removing.add(target);
               remove.push({ kind, target, bytes: 0, reason: verdict.remove });
             }
@@ -1643,9 +1650,6 @@ export const runCheckoutsSweeper: (opts: {
         if (nested.length > 0) {
           return { kept: `a checkout inside it is still there (${nested[0]})` };
         }
-        if (nominated.get(item.target) !== (yield* nominationOf(item.target))) {
-          return { kept: MOVED };
-        }
         const judged = yield* removing.verdictOf(
           run,
           item.target,
@@ -1654,14 +1658,24 @@ export const runCheckoutsSweeper: (opts: {
           new Set(),
         );
         const verdict = "wait" in judged ? { keep: "a worktree of it is still there" } : judged;
-        const dirs = yield* removing.gitDirsOf(item.target);
-        if ("keep" in verdict || dirs === null || !dirs.linked) {
-          return yield* removeIf(item.target, Effect.succeed(verdict));
+        if ("keep" in verdict) {
+          return { kept: verdict.keep };
         }
+        const dirs = yield* removing.gitDirsOf(item.target);
         const bytes = yield* sizeOf(item.target);
+        if (
+          nominated.get(item.target) !==
+          (yield* withStatus(item.target, yield* nominationOf(item.target)))
+        ) {
+          return { kept: MOVED };
+        }
+        if (dirs === null || !dirs.linked) {
+          const gone = yield* fs.remove(item.target, { recursive: true }).pipe(Effect.result);
+          return gone._tag === "Success" ? { freed: bytes } : { kept: String(gone.failure) };
+        }
         const removed = yield* shell(
           "git",
-          ["--git-dir", dirs.common, "worktree", "remove", "--force", "--force", item.target],
+          ["--git-dir", dirs.common, "worktree", "remove", "--force", item.target],
           "/",
         );
         return removed.code === 0

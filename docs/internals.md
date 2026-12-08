@@ -623,18 +623,23 @@ when it finishes. `worktrees.json` is rewritten only when something moved.
 
 What a sweep remembers only nominates a checkout for removal. The worktree and run-checkout
 kinds share one read of core's agents to judge, and each removal asks core and git again,
-uncached, just before it acts. It also keeps the checkout when its nomination stamp moved
-since it was judged: its `HEAD`, the branch `HEAD` names, `packed-refs`, `FETCH_HEAD` and the
-remote-tracking refs, read from the file system (`nominationOf` in `src/git-reads.ts`). A
-worktree's branch is deleted only while its tip is still the `HEAD` its checkout had just
-before removal. A git question about a checkout (a worktree, or a checkout inside a settled Run's directory) is
-answered again when judging only once that checkout's stamps moved: its root, `.git`, `HEAD`,
-index, the branch `HEAD` names, `packed-refs`, `FETCH_HEAD` and every loose remote-tracking ref, and for `git worktree list`
-every linked worktree's `HEAD` and branch too (`src/git-reads.ts`). `git status` is asked on
-every sweep, since a file added or edited below the root moves no stamp. A settled Run's
-directory is walked for checkouts again only when the Run ends anew, and a path found there is
-judged only while it still holds a `.git`. All of these are redone after 30 minutes, past the
-ten-minute period, so the remote and the periodic sweep are covered.
+uncached. As its last read before it acts, a removal compares the checkout's nomination stamp
+with the one taken when it was judged, and keeps the checkout if it moved. The stamp covers its
+`HEAD`, the branch `HEAD` names, its `locked` file, `packed-refs`, `FETCH_HEAD` and the
+remote-tracking refs, read from the file system (`nominationOf` in `src/git-reads.ts`). For a
+checkout in a settled Run's directory, it also covers `git status`. A linked Run checkout is
+removed with a single `--force`, so git still refuses one that is locked. A worktree's branch
+is deleted only after a fresh `git worktree list` shows no other checkout on it and its tip is
+still the `HEAD` its checkout had. If `git branch -d` then reports a different tip, the branch
+is put back. A git question about a checkout (a worktree, or a checkout inside a settled Run's
+directory) is answered again when judging only once that checkout's stamps moved: its root,
+`.git`, `HEAD`, index, `locked` file, the branch `HEAD` names, `packed-refs`, `FETCH_HEAD` and
+every loose remote-tracking ref. For `git worktree list`, every linked worktree's `HEAD` and
+branch count too (`src/git-reads.ts`). `git status` is asked on every sweep, since a file added
+or edited below the root moves no stamp. These answers are asked again after three minutes, the
+worktree sweep's own recheck limit, because a remote's branches and `git status` are not seen by
+a local stamp. A settled Run's directory is walked for checkouts again when the Run ends anew,
+or after 30 minutes. A path found there is judged only while it still holds a `.git`.
 
 A Renovate clone under `renovate-repositories/` is its own kind of the same sweep: it goes
 once no Run with a row cut a checkout from it and no checkout cut from it is left on disk.
