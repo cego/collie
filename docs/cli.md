@@ -2227,7 +2227,8 @@ a stop of the Run that asked first, the waiting request runs the command itself.
 The first line `collie verify` prints comes before the host reads anything of the Run:
 `"<name>": usually <n> s; <k> other Checks running on <Machine>`, the usual being how long
 the last Check of that name took on this host, or `no usual time yet` where none has finished
-since the host started.
+since the host started. The count comes from the host's running Checks. Requests waiting
+for a slot or sharing an in-flight Check add nothing to it.
 
 While the Machine is [Short of memory](using.md#short-of-memory), the host holds the
 command before it runs, reading again every 15 seconds: `collie verify` first prints

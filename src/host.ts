@@ -159,7 +159,7 @@ import { detailOf, faceOf, fullOf } from "./card-face";
 import { startCheckout } from "./agent-start";
 import { Agents, configuredAgents } from "./agents";
 import { Collecting } from "./collecting";
-import { CurrentCheckSlot, slotsOf } from "./check-slot";
+import { CurrentCheckSlot } from "./check-slot";
 import type { CheckSlot } from "./check-slot";
 import { memoryWaitOf, waitForMemory, waitLine } from "./memory-wait";
 import { machineShare, threadEnv } from "./cores";
@@ -2602,6 +2602,7 @@ export const frontDoorHandlers = (
     Effect.gen(function* () {
       const registry = yield* Registry;
       const layerScope = yield* Effect.scope;
+      const checks = yield* CheckProcesses;
       const offerShared = Effect.asVoid(Effect.forkIn(userDirMoved, layerScope));
       const hosted = yield* Effect.context<HostServices>();
       const reliance = yield* Reliance;
@@ -4214,7 +4215,7 @@ export const frontDoorHandlers = (
             Stream.sync(() => ({
               _tag: "Output" as const,
               stream: "stderr" as const,
-              text: verifyAsked(name, slotsOf(env.stateDir).taken.size, machineName()),
+              text: verifyAsked(name, checks.runningCount(), machineName()),
             })),
             Stream.unwrap(
               Effect.gen(function* () {

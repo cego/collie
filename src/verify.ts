@@ -938,7 +938,7 @@ const settleCheck = Effect.fn("Verify.settleCheck")(function* (
     joined.length === 0
       ? stepped
       : { ...stepped, answered: [askerOf({ by: check.by, pass: passOf(check.pass) }), ...joined] };
-  checkFinished(kept.name, kept.seconds);
+  usualSeconds.set(kept.name, kept.seconds);
   yield* appendVerification(spec.evidence, kept).pipe(
     Effect.catchDefect((defect) =>
       Effect.fail(
@@ -955,9 +955,6 @@ const settleCheck = Effect.fn("Verify.settleCheck")(function* (
 
 // WARNING: kept in memory only, so a verify's first value reads no Run's records; a restarted host knows none until a Check finishes.
 const usualSeconds = new Map<string, number>();
-export const checkFinished = (name: string, seconds: number) => {
-  usualSeconds.set(name, seconds);
-};
 export const usualSecondsOf = (name: string) => usualSeconds.get(name) ?? null;
 
 export const collect = Effect.fn("Verify.collect")(function* (
