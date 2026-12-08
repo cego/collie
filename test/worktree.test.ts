@@ -26,8 +26,10 @@ import type { RunFacts } from "../src/runs";
 import { madeRun, runFacts } from "./support/records";
 import {
   buildCachesSweeper,
+  keptVerdicts,
   measurementTreesSweeper,
   renovateClonesSweeper,
+  runCheckoutsSweeper,
   settlingOf,
   sweep,
   worktreesSweeper,
@@ -3936,5 +3938,144 @@ test("a Run that comes to work in the checkout between judging and removing keep
         kept: "run-came still works in this checkout",
       });
       expect(yield* fs.exists(cache)).toBe(true);
+    }),
+  ));
+
+const listsAgents = () =>
+  Effect.map(
+    rig.calls(),
+    (calls) => Arr.filter(calls, (call) => call.cmd === "terminal.list").length,
+  );
+
+const keptWorktree = Effect.fn("worktreeTest.keptWorktree")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const at = yield* collieWorktree("wt");
+  const gitDir = `${rig.projectDir}/.git/worktrees/wt`;
+  yield* fs.makeDirectory(gitDir, { recursive: true });
+  yield* fs.writeFileString(`${gitDir}/HEAD`, "ref: refs/heads/wt\n");
+  yield* settledGit({ "status --porcelain": " M src/a.ts" });
+  yield* mergedMr();
+  return { at, gitDir };
+});
+
+const judgedAgain = (kept: ReturnType<typeof keptVerdicts>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.remove(gitLog(), { force: true });
+    const agentLists = yield* listsAgents();
+    const judged = yield* worktreesSweeper({
+      herdr: new Herdr(rig.pluginEnv()),
+      stateDir: rig.stateDir,
+      runs: recorded,
+      registered,
+      cwd: rig.projectDir,
+      settling: Effect.sync(() => settling),
+      kept,
+    }).judge;
+    return {
+      judged,
+      git: Arr.filter(yield* asked(), (command) => command !== "worktree list --porcelain"),
+      agentLists: (yield* listsAgents()) - agentLists,
+    };
+  });
+
+test("a worktree kept last time whose stamp has not moved is not judged again", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const { at } = yield* keptWorktree();
+      const kept = keptVerdicts();
+
+      const first = yield* judgedAgain(kept);
+      expect(first.judged.keep).toEqual([
+        { kind: "worktree", target: at, reason: "uncommitted changes" },
+      ]);
+      expect(first.git.length).toBeGreaterThan(0);
+
+      const second = yield* judgedAgain(kept);
+      expect(second.judged).toEqual(first.judged);
+      expect(second.git).toEqual([]);
+      expect(second.agentLists).toBe(0);
+    }),
+  ));
+
+test("a kept worktree whose HEAD moved, or whose keep is past the recheck limit, is judged again", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { at, gitDir } = yield* keptWorktree();
+      const kept = keptVerdicts();
+      yield* judgedAgain(kept);
+      yield* fs.writeFileString(`${gitDir}/HEAD`, "ref: refs/heads/other\n");
+      yield* settledGit();
+
+      const moved = yield* judgedAgain(kept);
+      expect(moved.judged.remove).toEqual([
+        { kind: "worktree", target: at, bytes: expect.any(Number), reason: "merged in !14" },
+      ]);
+
+      const expiring = keptVerdicts(0);
+      yield* settledGit({ "status --porcelain": " M src/a.ts" });
+      yield* judgedAgain(expiring);
+      yield* settledGit();
+      expect((yield* judgedAgain(expiring)).judged.remove).toEqual([
+        { kind: "worktree", target: at, bytes: expect.any(Number), reason: "merged in !14" },
+      ]);
+    }),
+  ));
+
+const settledRunWithCheckout = Effect.fn("worktreeTest.settledRunWithCheckout")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const dir = join(rig.root, "runs", "run-co");
+  const checkout = join(dir, "repo");
+  const elsewhere = join(rig.root, "elsewhere");
+  yield* fs.makeDirectory(`${checkout}/.git`, { recursive: true });
+  yield* fs.makeDirectory(elsewhere, { recursive: true });
+  yield* fakeGitAnswering({
+    "rev-parse --path-format=absolute --git-dir": `${checkout}/.git\\n`,
+    "rev-parse --path-format=absolute --git-common-dir": `${checkout}/.git\\n`,
+    "worktree list --porcelain -z": `worktree ${checkout}\\0HEAD abc\\0\\0worktree ${elsewhere}\\0HEAD abc\\0\\0`,
+  });
+  const run = runFacts({ id: "run-co", dir, state: "succeeded", finished: "2026-09-14T11:00:00Z" });
+  return { run, checkout, dir };
+});
+
+const judgeRunCheckouts = (run: RunFacts, kept: ReturnType<typeof keptVerdicts>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    yield* fs.remove(gitLog(), { force: true });
+    const agentLists = yield* listsAgents();
+    const judged = yield* runCheckoutsSweeper({
+      runs: [run],
+      sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+      kept,
+    }).judge;
+    return { judged, git: yield* asked(), agentLists: (yield* listsAgents()) - agentLists };
+  });
+
+test("a settled Run's checkouts kept last time are neither walked nor judged again while unmoved", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { run, checkout, dir } = yield* settledRunWithCheckout();
+      const kept = keptVerdicts();
+      const reason = `a checkout of it outside run-co still uses it (${join(rig.root, "elsewhere")})`;
+
+      const first = yield* judgeRunCheckouts(run, kept);
+      expect(first.judged).toEqual({
+        remove: [],
+        keep: [{ kind: "run-checkout", target: checkout, reason }],
+      });
+      expect(first.git.length).toBeGreaterThan(0);
+
+      yield* fs.makeDirectory(`${dir}/later/.git`, { recursive: true });
+      const second = yield* judgeRunCheckouts(run, kept);
+      expect(second.judged).toEqual(first.judged);
+      expect(second.git).toEqual([]);
+      expect(second.agentLists).toBe(0);
+
+      const rechecked = yield* judgeRunCheckouts(run, keptVerdicts(0));
+      expect(Arr.map(rechecked.judged.keep, (one) => one.target).sort()).toEqual(
+        [checkout, `${dir}/later`].sort(),
+      );
     }),
   ));

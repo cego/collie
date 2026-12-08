@@ -1611,6 +1611,7 @@ interface PruneOptions {
   dryRun?: boolean;
   settling?: Settling;
   ports?: CompactionPorts;
+  remembered?: (path: string) => Effect.Effect<string | undefined, never, FileSystem.FileSystem>;
 }
 
 export interface Judged {
@@ -1688,11 +1689,20 @@ const prune = Effect.fn("worktree.prune")(function* (
   }
 
   const fresh = opts.dryRun === true || opts.only !== undefined;
-  const due = Arr.filter(candidates, (worktree) => {
-    const entry = state[worktree.path];
-    return fresh || !entry || entry.removed || now - entry.checked_at >= RECHECK_MS;
-  });
   const judged: Array<Judged> = [];
+  const due: Array<Listed & { branch: string }> = [];
+  for (const worktree of candidates) {
+    const entry = state[worktree.path];
+    if (!(fresh || !entry || entry.removed || now - entry.checked_at >= RECHECK_MS)) {
+      continue;
+    }
+    const kept = opts.remembered === undefined ? undefined : yield* opts.remembered(worktree.path);
+    if (kept === undefined) {
+      due.push(worktree);
+    } else {
+      judged.push({ path: worktree.path, keep: kept, removed: false });
+    }
+  }
   if (due.length === 0) {
     return { lines: yield* conclude(round), judged };
   }
