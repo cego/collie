@@ -230,14 +230,17 @@ export const publishBoard = <R>(options: {
       Effect.flatMap(Foreground, ({ wait }) => wait(effect));
     const subscribe = Stream.unwrap(
       Effect.gen(function* () {
-        const since = options.noted();
-        yield* SubscriptionRef.changes(moved).pipe(
-          Stream.filter(() => latest !== null && latest.covers >= since),
-          Stream.runHead,
-          waiting,
-        );
-        const box: Outbox = { pending: [], bytes: 0, behind: true, wake: null };
+        if (latest === null) {
+          yield* SubscriptionRef.changes(moved).pipe(
+            Stream.filter(() => latest !== null),
+            Stream.runHead,
+            waiting,
+          );
+        }
+        const head = current === null ? null : yield* options.head;
+        const box: Outbox = { pending: [], bytes: 0, behind: current === null, wake: null };
         outboxes.add(box);
+        const last = head === null ? [] : [snapshotOf(head)];
         const next = Effect.gen(function* () {
           for (;;) {
             if (box.behind) {
@@ -253,16 +256,31 @@ export const publishBoard = <R>(options: {
               box.bytes -= one.bytes;
               return one;
             }
-            const wake = yield* Deferred.make<void>();
+            if (current?.from !== latest) {
+              yield* waiting(caughtUp);
+              continue;
+            }
+            const wake = Deferred.makeUnsafe<void>();
             box.wake = wake;
             yield* waiting(Deferred.await(wake));
           }
         });
-        return Stream.fromEffectRepeat(next).pipe(
+        return Stream.concat(Stream.fromIterable(last), Stream.fromEffectRepeat(next)).pipe(
           Stream.map((one) => ({ wire: one.wire })),
           Stream.ensuring(Effect.sync(() => outboxes.delete(box))),
         );
       }),
     );
-    return { subscribe };
+    const fresh = Effect.gen(function* () {
+      const since = options.noted();
+      yield* SubscriptionRef.changes(moved).pipe(
+        Stream.filter(() => latest !== null && latest.covers >= since),
+        Stream.runHead,
+        waiting,
+      );
+      yield* waiting(caughtUp);
+      const wired: Wired = { wire: snapshotOf(yield* options.head).wire };
+      return wired;
+    });
+    return { subscribe, fresh };
   });

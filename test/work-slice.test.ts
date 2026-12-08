@@ -26,7 +26,7 @@ import { CHAT_TERMINAL, startChat } from "../src/chat";
 import { Agents, configuredAgents } from "../src/agents";
 import { foundationLayer } from "../src/engine";
 import { hostCheckProcesses } from "../src/check-processes";
-import { THREAD_VARIABLES, threadEnv } from "../src/cores";
+import { THREAD_VARIABLES } from "../src/cores";
 import { WorkSlice, makeWorkSlice } from "../src/work-slice";
 
 const IN_WORK_SLICE = [
@@ -36,6 +36,7 @@ const IN_WORK_SLICE = [
   "--quiet",
   "--expand-environment=no",
   "--slice=collie-work.slice",
+  "--property=CPUWeight=100",
   "--",
 ];
 const IN_OLD_WORK_SLICE = Arr.filter(IN_WORK_SLICE, (word) => word !== "--expand-environment=no");
@@ -248,7 +249,7 @@ const launchedEverything = (
               dir,
               installation: `work-slice-test-${process.pid}`,
               sweep: false,
-              threads: Effect.succeed(threadEnv(3)),
+              threads: () => Effect.succeed(3),
               ...(supervisor !== undefined && { supervisor }),
             });
             const running = yield* checks.run(
@@ -324,7 +325,7 @@ for (const [systemd, prefix] of [
         expect(systemdCalls(seen.recorded, "busctl")).toEqual([ENTERED]);
         expect(systemdCalls(seen.recorded, "systemd-run").slice(0, 2)).toEqual([
           ["systemd-run", "--version"],
-          [...Arr.filter(prefix.slice(0, -2), (word) => word !== "--quiet"), "true"],
+          [...Arr.filter(prefix.slice(0, -3), (word) => word !== "--quiet"), "true"],
         ]);
 
         expect(seen.launched).toBe("Success");

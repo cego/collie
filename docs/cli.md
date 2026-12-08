@@ -2226,6 +2226,12 @@ request that differs in any of these runs its own process. Where the tree cannot
 measured or the environment read, nothing is shared. Where the run waited on is ended, as by
 a stop of the Run that asked first, the waiting request runs the command itself.
 
+The first line `collie verify` prints comes before the host reads anything of the Run:
+`"<name>": usually <n> s; <k> other Checks running on <Machine>`, the usual being how long
+the last Check of that name took on this host, or `no usual time yet` where none has finished
+since the host started. The count comes from the host's running Checks. Requests waiting
+for a slot or sharing an in-flight Check add nothing to it.
+
 While the Machine is [Short of memory](using.md#short-of-memory), the host holds the
 command before it runs, reading again every 15 seconds: `collie verify` first prints
 `waiting for memory on <Machine>: <a> of <t> GB available`, then runs it once the Machine
@@ -3494,9 +3500,11 @@ development checkout — `protocol`, the `herds` — this Machine's core Herd, b
 optional `name` — and every TaskView), then an `Upsert` or a `Remove` keyed by Task
 id for each change, each with a `seq` higher than the last. A client that reconnects gets a
 fresh snapshot. The host builds one board, from when it starts, for every client and for
-its own merge watch and News. A client that subscribes is told the latest board that
-covers every change seen before it subscribed, so it reads its own writes: at once when no
-build is owed, or once the build under way or owed is done. It builds again when a Run is recorded, from any door, when
+its own merge watch and News. A client that subscribes is sent the last board published at once, without waiting for a build
+under way; what changed since reaches it as the changes that follow. `boardFresh` answers one
+snapshot that covers every change seen before it was asked, so a caller reads its own writes:
+at once when no build is owed, or once the build under way or owed is done. `collie board`,
+chat and Collie's tools read it that way. It builds again when a Run is recorded, from any door, when
 one of its records in `host.db` is written, when a file under one of a Run's own directories is
 written (`runs/<id>`, `agents/<id>` or `evidence/<id>`), when a
 file anywhere else under its state directory is written that a build or a Run's record read,

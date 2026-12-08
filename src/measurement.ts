@@ -210,11 +210,11 @@ const runOnce = (
       ),
     );
     const adopted = yield* checks
-      .adopt(check, (markers) =>
+      .adopt(check, (env) =>
         Effect.sync(() => {
           const spawned = Bun.spawn([command.executable, ...command.argv], {
             cwd,
-            env: { ...process.env, ...markers },
+            env: { ...process.env, ...env },
             stdin: "ignore",
             stdout: "pipe",
             stderr: "pipe",

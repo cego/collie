@@ -22,13 +22,13 @@ import { systemError } from "effect/PlatformError";
 import type { PlatformError } from "effect/PlatformError";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 import type { Scope } from "effect";
-import { CurrentCheckSlot, slotFreed } from "./check-slot";
+import { CurrentCheckSlot, checksHeld, slotFreed, slotsOf } from "./check-slot";
+import { threadEnv } from "./cores";
 import { WorkSlice } from "./work-slice";
 import { KEPT_BYTES, SUPERVISE, checkFiles } from "./check-supervisor";
 import { boundProcesses, groupMembers, groupOf, startedOf, stillRunning } from "./processes";
 import { StepPlace } from "./steps";
 import { FINISHED_CHECK, RUNNING_CHECK, RunRecords } from "./run-records";
-import type { RunRecordsApi } from "./run-records";
 import { epochMs, nowIso } from "./time";
 import { FailedTestSchema, IsolatedSchema, VerificationSchema } from "./verify-model";
 import { processesAgainAfter, retryOnProcesses, untilProcesses } from "./syncers/processes";
@@ -147,7 +147,7 @@ export interface CheckProcessesApi {
   readonly finished: (id: string) => Effect.Effect<FinishedCheck | null, PlatformError>;
   readonly adopt: <H extends { readonly pid: number }>(
     check: CheckOf,
-    spawn: (markers: Readonly<Record<string, string>>) => Effect.Effect<H>,
+    spawn: (env: Readonly<Record<string, string>>) => Effect.Effect<H>,
     say?: (line: string) => Effect.Effect<void>,
   ) => Effect.Effect<AdoptedCheck<H> | null, CheckRefused, Scope.Scope>;
   // WARNING: a handed-over check is neither ended nor collected by this host from now on.
@@ -158,6 +158,7 @@ export interface CheckProcessesApi {
   // WARNING: includes a check still being spawned; its record goes only once it is gone.
   readonly killEnded: Effect.Effect<void>;
   readonly collecting: Effect.Effect<ReadonlyArray<string>>;
+  readonly runningCount: () => number;
   readonly left: Effect.Effect<ReadonlyArray<Leftover>>;
   readonly stillRuns: (leftover: Leftover) => Effect.Effect<boolean>;
   readonly endLeftover: (leftover: Leftover) => Effect.Effect<LeftoverEnd>;
@@ -173,6 +174,7 @@ const RecordSchema = Schema.Struct({
   leader: Schema.Struct({ pid: Schema.Finite, started: Schema.String, group: Schema.Finite }),
   host: Schema.Struct({ pid: Schema.Finite, started: Schema.String }),
   started: Schema.String,
+  threads: Schema.optionalKey(Schema.Finite),
 });
 export type CheckRecord = Schema.Schema.Type<typeof RecordSchema>;
 export const encodeCheckRecord = flow(
@@ -185,29 +187,6 @@ const checkOutputDir = (stateDir: string) => `${stateDir}/check-output`;
 const outputsOf = (stateDir: string, id: string) => checkFiles(checkOutputDir(stateDir), id);
 
 const finishingPath = (stateDir: string, id: string) => `${checkOutputDir(stateDir)}/${id}.json`;
-
-const removeRecord = (
-  fs: FileSystem.FileSystem,
-  records: RunRecordsApi,
-  stateDir: string,
-  record: { readonly id: string; readonly run: string },
-) => {
-  const { id } = record;
-  const outputs = outputsOf(stateDir, id);
-  return Effect.andThen(
-    records
-      .setControl(RUNNING_CHECK, "", null, id, record.run)
-      .pipe(
-        Effect.andThen(records.setControl(FINISHED_CHECK, "", null, id, record.run)),
-        Effect.andThen(slotFreed(stateDir)),
-      ),
-    Effect.forEach(
-      [finishingPath(stateDir, id), outputs.stdout, outputs.stderr, outputs.pid, outputs.exit],
-      (path) => fs.remove(path, { force: true }).pipe(Effect.ignore),
-      { discard: true },
-    ),
-  );
-};
 
 const writeWhole = (fs: FileSystem.FileSystem, path: string, text: string) =>
   fs.writeFileString(`${path}.new`, text).pipe(
@@ -420,6 +399,7 @@ const unrecorded: CheckProcessesApi = {
   endAll: Effect.succeed([]),
   killEnded: Effect.void,
   collecting: Effect.succeed([]),
+  runningCount: () => 0,
   left: Effect.succeed([]),
   stillRuns: () => Effect.succeed(false),
   endLeftover: () => Effect.succeed("already gone"),
@@ -599,10 +579,10 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
   readonly sweep: boolean;
   readonly supervisor?: ReadonlyArray<string>;
   readonly handedOver?: HandedOver;
-  readonly threads?: Effect.Effect<Readonly<Record<string, string>>>;
+  readonly threads?: (held: number | null) => Effect.Effect<number | null>;
 }) {
   const { dir, installation, kill = processKill, supervisor } = options;
-  const threads = options.threads ?? Effect.succeed({});
+  const threads = options.threads ?? (() => Effect.succeed(null));
   const slice = yield* WorkSlice;
   const fs = yield* FileSystem.FileSystem;
   const records = yield* RunRecords;
@@ -615,6 +595,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
     ),
   );
   const collecting = new Map<string, Collecting>();
+  const runningIds = new Set<string>();
   const kept = new Map<string, Kept>();
   const unclaimed = new Map<
     string,
@@ -628,9 +609,32 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
   const ours = new Set<string>();
   const host = { pid: process.pid, started: (yield* startedOf(process.pid)) ?? "" };
 
+  const setRunning = ({ id, run }: Pick<CheckRecord, "id" | "run">, record: CheckRecord | null) =>
+    records
+      .setControl(RUNNING_CHECK, "", record === null ? null : encodeCheckRecord(record), id, run)
+      .pipe(
+        Effect.tap(() =>
+          Effect.sync(() => (record === null ? runningIds.delete(id) : runningIds.add(id))),
+        ),
+      );
+  const removeRecord = (record: Pick<CheckRecord, "id" | "run">) => {
+    const { id } = record;
+    const outputs = outputsOf(dir, id);
+    return Effect.andThen(
+      setRunning(record, null).pipe(
+        Effect.andThen(records.setControl(FINISHED_CHECK, "", null, id, record.run)),
+        Effect.andThen(slotFreed(dir)),
+      ),
+      Effect.forEach(
+        [finishingPath(dir, id), outputs.stdout, outputs.stderr, outputs.pid, outputs.exit],
+        (path) => fs.remove(path, { force: true }).pipe(Effect.ignore),
+        { discard: true },
+      ),
+    );
+  };
   const untrack = (id: string) => Effect.sync(() => collecting.delete(id));
   const forget = (record: CheckRecord) =>
-    removeRecord(fs, records, dir, record).pipe(Effect.andThen(untrack(record.id)));
+    removeRecord(record).pipe(Effect.andThen(untrack(record.id)));
   const endOwn = (entry: Collecting) =>
     Effect.suspend(() =>
       entry.handed
@@ -643,7 +647,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
                     whole
                       ? forget(entry.record)
                       : untilProcesses(wholeGroupGone(entry.record), Boolean, "250 millis").pipe(
-                          Effect.andThen(removeRecord(fs, records, dir, entry.record)),
+                          Effect.andThen(removeRecord(entry.record)),
                           Effect.ignore,
                           Effect.forkIn(scope),
                           Effect.asVoid,
@@ -742,7 +746,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           ? "ended"
           : "still running";
       if (outcome !== "still running") {
-        yield* removeRecord(fs, records, dir, leftover);
+        yield* removeRecord(leftover);
       }
       const line = saidOf(leftover, outcome);
       yield* Effect.logInfo(line);
@@ -839,7 +843,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
     spawn: (
       markers: Readonly<Record<string, string>>,
       id: string,
-    ) => Effect.Effect<H, E, Scope.Scope>,
+    ) => Effect.Effect<{ readonly handle: H; readonly budget: number | null }, E, Scope.Scope>,
     say: (line: string) => Effect.Effect<void>,
     supervised = false,
   ) =>
@@ -861,7 +865,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
           }
           spawning.set(id, { check, ended: false, settled: false });
           const { handle, record, entry } = yield* Effect.gen(function* () {
-            const handle = yield* spawn(
+            const { handle, budget } = yield* spawn(
               {
                 [CHECK_INSTALLATION]: installation,
                 [CHECK_ID]: id,
@@ -882,6 +886,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
               },
               host,
               started: began,
+              ...(budget !== null && { threads: budget }),
             };
             const entry: Collecting = {
               check,
@@ -895,14 +900,14 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
             collecting.set(id, entry);
             return { handle, record, entry };
           }).pipe(
-            Effect.onError(() => removeRecord(fs, records, dir, { id, run: check.run })),
+            Effect.onError(() => removeRecord({ id, run: check.run })),
             Effect.ensuring(Effect.sync(() => spawning.delete(id))),
           );
           yield* Effect.addFinalizer(() => endOwn(entry));
           if (entry.ended) {
             yield* signalAll([id], killing ? "SIGKILL" : "SIGTERM");
           }
-          yield* records.setControl(RUNNING_CHECK, "", encodeCheckRecord(record), id, record.run);
+          yield* setRunning(record, record);
           if (slot !== null && slot.recorded === null) {
             slot.recorded = id;
           }
@@ -958,18 +963,32 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
                   command: { ...command, argv: [...command.argv], spec: command.spec },
                 }),
           ),
-          Effect.andThen(threads),
-          Effect.flatMap((budget) =>
-            supervisor === undefined
-              ? Effect.flatMap(
-                  slice.work([command.executable, ...command.argv]),
-                  ([executable = command.executable, ...argv]) =>
-                    spawnCheck({ ...command, executable, argv }, { ...budget, ...markers }),
-                )
-              : Effect.flatMap(slice.work(supervisor), (placed) =>
-                  spawnSupervised(placed, dir, id, command, { ...budget, ...markers }),
-                ),
+          Effect.andThen(
+            Effect.gen(function* () {
+              // WARNING: only a placed Check shares CPU by its scope's weight, so an unplaced one keeps the cap share.
+              if (!(yield* slice.placement).placed) {
+                return yield* threads(null);
+              }
+              const rows = new Set(
+                Arr.map(yield* records.everyControl(RUNNING_CHECK), (row) => row.key),
+              );
+              return yield* threads(checksHeld(rows, slotsOf(dir).taken, yield* CurrentCheckSlot));
+            }),
           ),
+          Effect.flatMap((budget) => {
+            const env = budget === null ? markers : { ...threadEnv(budget), ...markers };
+            const spawned =
+              supervisor === undefined
+                ? Effect.flatMap(
+                    slice.work([command.executable, ...command.argv]),
+                    ([executable = command.executable, ...argv]) =>
+                      spawnCheck({ ...command, executable, argv }, env),
+                  )
+                : Effect.flatMap(slice.work(supervisor), (placed) =>
+                    spawnSupervised(placed, dir, id, command, env),
+                  );
+            return Effect.map(spawned, (handle) => ({ handle, budget }));
+          }),
           Effect.provideContext(services),
         ),
       say,
@@ -1051,7 +1070,17 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
     });
 
   const adopt: CheckProcessesApi["adopt"] = (check, spawn, say = () => Effect.void) =>
-    begin(check, spawn, say).pipe(
+    begin(
+      check,
+      (markers) =>
+        Effect.gen(function* () {
+          const budget = yield* threads(null);
+          const env = budget === null ? markers : { ...threadEnv(budget), ...markers };
+          const handle = yield* spawn(env);
+          return { handle, budget };
+        }),
+      say,
+    ).pipe(
       Effect.map((begun) =>
         begun === null ? null : { handle: begun.handle, collected: collectedOf(begun.entry) },
       ),
@@ -1163,13 +1192,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
         }
         const taken: CheckRecord = { ...record, host };
         if (hasRow) {
-          yield* records.setControl(
-            RUNNING_CHECK,
-            "",
-            encodeCheckRecord(taken),
-            record.id,
-            record.run,
-          );
+          yield* setRunning(taken, taken);
         } else {
           yield* keepFinished(taken);
         }
@@ -1200,9 +1223,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
               Effect.suspend(() =>
                 stillOurs()
                   ? keepFinished(taken).pipe(
-                      Effect.andThen(
-                        records.setControl(RUNNING_CHECK, "", null, record.id, record.run),
-                      ),
+                      Effect.andThen(setRunning(record, null)),
                       Effect.andThen(slotFreed(dir)),
                       Effect.andThen(
                         Effect.suspend(() =>
@@ -1241,6 +1262,7 @@ export const hostCheckProcesses = Effect.fn("CheckProcesses.host")(function* (op
     endAll,
     killEnded,
     collecting: Effect.sync(() => [...collecting.keys()]),
+    runningCount: () => runningIds.size,
     left,
     stillRuns,
     endLeftover,

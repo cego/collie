@@ -247,7 +247,7 @@ const UNMODELLED = new Set(["identity", "capabilities"]);
 // WARNING: a client that stops reading is ended at this limit, or it holds the host's memory for as long as it lives.
 const OUTBOX_LIMIT = 4096;
 const WARMING = 10;
-const WIRED_REPLIES = new Set(["runPage", "shown"]);
+const WIRED_REPLIES = new Set(["runPage", "shown", "boardFresh"]);
 type BoardTag = "board" | "faces";
 const isBoard = (tag: string): tag is BoardTag => tag === "board" || tag === "faces";
 

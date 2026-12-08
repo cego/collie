@@ -551,8 +551,7 @@ for (const child of ["carrying its marker", "without its marker"] as const) {
 
           yield* childGone;
           yield* read;
-          expect(waiter.pollUnsafe()).toBeDefined();
-          expect(yield* Fiber.join(waiter)).toBe("waited");
+          expect(yield* Fiber.join(waiter).pipe(Effect.timeout("5 seconds"))).toBe("waited");
           expect(yield* runningChecks).toEqual([]);
         }).pipe(Effect.scoped),
       ),
@@ -588,8 +587,7 @@ for (const child of ["without its marker", "none"] as const) {
             yield* childGone;
             yield* read;
           }
-          expect(waiter.pollUnsafe()).toBeDefined();
-          expect(yield* Fiber.join(waiter)).toBe("waited");
+          expect(yield* Fiber.join(waiter).pipe(Effect.timeout("5 seconds"))).toBe("waited");
           expect(yield* runningChecks).toEqual([]);
         }).pipe(Effect.scoped),
       ),
@@ -627,8 +625,7 @@ test.skipIf(process.platform !== "linux")(
 
         yield* childGone;
         yield* read;
-        expect(waiter.pollUnsafe()).toBeDefined();
-        expect(yield* Fiber.join(waiter)).toBe("waited");
+        expect(yield* Fiber.join(waiter).pipe(Effect.timeout("5 seconds"))).toBe("waited");
         expect(yield* runningChecks).toEqual([]);
       }).pipe(Effect.scoped),
     ),

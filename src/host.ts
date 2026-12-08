@@ -154,7 +154,7 @@ import {
   propagate as propagateIntent,
 } from "./intent";
 import { ChangedIntent } from "./intent-model";
-import { donePasses, lastLinesOf, markersOf, runningCheck, followLog } from "./checks";
+import { donePasses, lastLinesOf, markersOf, runningCheck, followLog, verifyAsked } from "./checks";
 import { detailOf, faceOf, fullOf } from "./card-face";
 import { startCheckout } from "./agent-start";
 import { Agents, configuredAgents } from "./agents";
@@ -162,7 +162,7 @@ import { Collecting } from "./collecting";
 import { CurrentCheckSlot } from "./check-slot";
 import type { CheckSlot } from "./check-slot";
 import { memoryWaitOf, waitForMemory, waitLine } from "./memory-wait";
-import { machineShare, threadEnv } from "./cores";
+import { machineShare, threadBudget } from "./cores";
 import { runLog } from "./agent-end";
 import { hostLogger, rotateInPlace } from "./host-log";
 import { handoffsDir, handoffsIn } from "./handoffs";
@@ -713,9 +713,10 @@ export const HostRpcs = RpcGroup.make(
 
 // WARNING: A client of another build uses FrontDoorRpcs alone.
 const BOARD_OUTBOX_BYTES = 4 * 1024 * 1024;
-const ServedFrontDoorRpcs = FrontDoorRpcs.omit("board", "faces").add(
+const ServedFrontDoorRpcs = FrontDoorRpcs.omit("board", "faces", "boardFresh").add(
   Rpc.make("board", { success: Wired, stream: true }),
   Rpc.make("faces", { success: Wired, stream: true }),
+  Rpc.make("boardFresh", { success: Wired }),
 );
 const ServedHostRpcs = HostRpcs.omit("runPage", "shown").add(
   Rpc.make("runPage", { payload: RunPageAsked, success: Wired }),
@@ -796,6 +797,7 @@ const HEALER_READS = new Set([
   "identity",
   "runDetail",
   "board",
+  "boardFresh",
   "toasts",
   "progress",
   "runFile",
@@ -2600,6 +2602,7 @@ export const frontDoorHandlers = (
     Effect.gen(function* () {
       const registry = yield* Registry;
       const layerScope = yield* Effect.scope;
+      const checks = yield* CheckProcesses;
       const offerShared = Effect.asVoid(Effect.forkIn(userDirMoved, layerScope));
       const hosted = yield* Effect.context<HostServices>();
       const reliance = yield* Reliance;
@@ -4209,204 +4212,213 @@ export const frontDoorHandlers = (
           { runId, name, executable, argv, cwd, expect, again, isolated, prepare },
           { client },
         ) =>
-          Stream.unwrap(
-            Effect.gen(function* () {
-              const view = yield* known(runId);
-              const { collect, insideRun, missSaid } = yield* Effect.promise(
-                () => import("./verify"),
-              );
-              const { baseTreesDir } = yield* Effect.promise(() => import("./base-tree"));
-              const isolation =
-                isolated === true || prepare !== undefined ? { prepare } : undefined;
-              const { noteVerification } = yield* Effect.promise(() => import("./metrics"));
-              const where = cwd ?? view.cwd;
-              if (!(yield* insideRun(where, { cwd: view.cwd, worktree: null }))) {
-                return yield* new HostRefused({
-                  reason: `${REFUSED_INPUT}: "${where}" is not inside run ${runId}; a verification names the tree it ran on.`,
-                });
-              }
-              const check = yield* reliance.relied(runId, { executable, argv, cwd: where });
-              if (check !== null) {
-                const { record } = check;
-                if (record === null) {
+          Stream.concat(
+            Stream.sync(() => ({
+              _tag: "Output" as const,
+              stream: "stderr" as const,
+              text: verifyAsked(name, checks.runningCount(), machineName()),
+            })),
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const view = yield* known(runId);
+                const { collect, insideRun, missSaid } = yield* Effect.promise(
+                  () => import("./verify"),
+                );
+                const { baseTreesDir } = yield* Effect.promise(() => import("./base-tree"));
+                const isolation =
+                  isolated === true || prepare !== undefined ? { prepare } : undefined;
+                const { noteVerification } = yield* Effect.promise(() => import("./metrics"));
+                const where = cwd ?? view.cwd;
+                if (!(yield* insideRun(where, { cwd: view.cwd, worktree: null }))) {
                   return yield* new HostRefused({
-                    reason: `invalid_state: "${check.check}" is one of this Run's Checks and no record answers for it (${missSaid(check.miss)}); Collie's gate runs it itself, on the final tree.`,
+                    reason: `${REFUSED_INPUT}: "${where}" is not inside run ${runId}; a verification names the tree it ran on.`,
                   });
                 }
-                const log = record.log === undefined ? "" : `; its log is ${record.log}`;
-                return Stream.make(
-                  {
-                    _tag: "Output" as const,
-                    stream: "stderr" as const,
-                    text: `not run again: verification ${record.id} of "${check.check}" ${record.result === "pass" ? "passed" : "failed"} on this tree${log}\n`,
-                  },
-                  { _tag: "Result" as const, verification: record, ran: false },
-                );
-              }
-              const found =
-                again === true
-                  ? null
-                  : yield* reliance.recorded(runId, {
-                      name,
-                      executable,
-                      argv,
-                      cwd: where,
-                      expect,
-                      ...(isolation !== undefined && { isolated: isolation }),
+                const check = yield* reliance.relied(runId, { executable, argv, cwd: where });
+                if (check !== null) {
+                  const { record } = check;
+                  if (record === null) {
+                    return yield* new HostRefused({
+                      reason: `invalid_state: "${check.check}" is one of this Run's Checks and no record answers for it (${missSaid(check.miss)}); Collie's gate runs it itself, on the final tree.`,
                     });
-              const recorded = found?.record ?? null;
-              if (recorded !== null) {
-                const log = recorded.log === undefined ? "" : `; its log is ${recorded.log}`;
-                return Stream.make(
-                  {
-                    _tag: "Output" as const,
-                    stream: "stderr" as const,
-                    text: `not run again: verification ${recorded.id} of "${name}" ${recorded.result === "pass" ? "passed" : "failed"} on this tree${log}; --again runs it anyway\n`,
-                  },
-                  { _tag: "Result" as const, verification: recorded, ran: false },
-                );
-              }
-              return Stream.callback<typeof VerifyEvent.Type, HostRefused>(
-                (queue) =>
-                  Effect.gen(function* () {
-                    const echo = (stream: "stdout" | "stderr") => (text: string) =>
-                      Queue.offer(queue, { _tag: "Output", stream, text }).pipe(Effect.asVoid);
-                    if (found?.miss) {
-                      yield* echo("stderr")(`running it: ${missSaid(found.miss)}\n`);
-                    }
-                    const from = whoOf(client).from;
-                    const step =
-                      from?.run === runId
-                        ? Option.getOrUndefined(
-                            Arr.findLast(
-                              yield* readLaunches(runId),
-                              (one) => one.agent === from.agent,
+                  }
+                  const log = record.log === undefined ? "" : `; its log is ${record.log}`;
+                  return Stream.make(
+                    {
+                      _tag: "Output" as const,
+                      stream: "stderr" as const,
+                      text: `not run again: verification ${record.id} of "${check.check}" ${record.result === "pass" ? "passed" : "failed"} on this tree${log}\n`,
+                    },
+                    { _tag: "Result" as const, verification: record, ran: false },
+                  );
+                }
+                const found =
+                  again === true
+                    ? null
+                    : yield* reliance.recorded(runId, {
+                        name,
+                        executable,
+                        argv,
+                        cwd: where,
+                        expect,
+                        ...(isolation !== undefined && { isolated: isolation }),
+                      });
+                const recorded = found?.record ?? null;
+                if (recorded !== null) {
+                  const log = recorded.log === undefined ? "" : `; its log is ${recorded.log}`;
+                  return Stream.make(
+                    {
+                      _tag: "Output" as const,
+                      stream: "stderr" as const,
+                      text: `not run again: verification ${recorded.id} of "${name}" ${recorded.result === "pass" ? "passed" : "failed"} on this tree${log}; --again runs it anyway\n`,
+                    },
+                    { _tag: "Result" as const, verification: recorded, ran: false },
+                  );
+                }
+                return Stream.callback<typeof VerifyEvent.Type, HostRefused>(
+                  (queue) =>
+                    Effect.gen(function* () {
+                      const echo = (stream: "stdout" | "stderr") => (text: string) =>
+                        Queue.offer(queue, { _tag: "Output", stream, text }).pipe(Effect.asVoid);
+                      if (found?.miss) {
+                        yield* echo("stderr")(`running it: ${missSaid(found.miss)}\n`);
+                      }
+                      const from = whoOf(client).from;
+                      const step =
+                        from?.run === runId
+                          ? Option.getOrUndefined(
+                              Arr.findLast(
+                                yield* readLaunches(runId),
+                                (one) => one.agent === from.agent,
+                              ),
+                            )?.step
+                          : undefined;
+                      const fs = yield* FileSystem.FileSystem;
+                      const runRecords = yield* RunRecords;
+                      const stopped = controlSet(runId, STOP).pipe(
+                        Effect.provideService(RunRecords, runRecords),
+                      );
+                      const untilStopped = untilControlSet(runId, STOP).pipe(
+                        Effect.provideService(RunRecords, runRecords),
+                      );
+                      // WARNING: the slot needs a scope of its own: the stream's outlives the verify, so it would never be freed.
+                      const collected = yield* Effect.scoped(
+                        Effect.gen(function* () {
+                          const slot: CheckSlot = { recorded: null, admit: null };
+                          const memory = yield* waitForMemory({
+                            env,
+                            stateDir: env.stateDir,
+                            runId,
+                            what: `collie verify "${name}"`,
+                            checkout: where,
+                            reserve: "disk-intensive",
+                            asker:
+                              whoOf(client).origin === "agent" && from?.run === runId
+                                ? (from.agent ?? null)
+                                : null,
+                            stopped,
+                            untilStopped,
+                            say: (sentence) => echo("stderr")(`${sentence}\n`),
+                            checkSlot: { scope: yield* Effect.scope, slot },
+                          });
+                          if (memory === "stopped") {
+                            return "stopped" as const;
+                          }
+                          const started = pipe(yield* nowIso, Str.replaceAll(/[:.]/g, "-"));
+                          const log = `${evidenceDir(env.stateDir, runId)}/verify/${started}-${pipe(name, Str.replaceAll(/[^\w.-]/g, "_"))}.log`;
+                          return yield* Effect.raceFirst(
+                            collect(
+                              evidenceDir(env.stateDir, runId),
+                              {
+                                run: runId,
+                                name,
+                                executable,
+                                argv,
+                                cwd: where,
+                                by: "agent",
+                                expect,
+                                log,
+                                step: step?.step,
+                                place: step?.place,
+                                ...(isolation !== undefined && {
+                                  isolated: {
+                                    ...isolation,
+                                    checkouts: baseTreesDir(env.stateDir, runId),
+                                  },
+                                }),
+                              },
+                              {
+                                stdout: echo("stdout"),
+                                stderr: echo("stderr"),
+                                started: (check) =>
+                                  Queue.offer(queue, { _tag: "Started", check }).pipe(
+                                    Effect.asVoid,
+                                  ),
+                                said: (line) =>
+                                  echo("stderr")(`${line}\n`).pipe(
+                                    Effect.andThen(appendLog(runDir(env.stateDir, runId), line)),
+                                    Effect.ignore({ log: "Warn" }),
+                                    Effect.provideService(RunRecords, runRecords),
+                                    Effect.provideService(FileSystem.FileSystem, fs),
+                                  ),
+                              },
+                            ).pipe(
+                              Effect.mapError(
+                                (cause) =>
+                                  new HostRefused({
+                                    reason: `${cause.state ? "invalid_state" : REFUSED_INPUT}: ${cause.why}`,
+                                  }),
+                              ),
+                              Effect.result,
+                              Effect.provideService(CurrentCheckSlot, slot),
                             ),
-                          )?.step
-                        : undefined;
-                    const fs = yield* FileSystem.FileSystem;
-                    const runRecords = yield* RunRecords;
-                    const stopped = controlSet(runId, STOP).pipe(
-                      Effect.provideService(RunRecords, runRecords),
-                    );
-                    const untilStopped = untilControlSet(runId, STOP).pipe(
-                      Effect.provideService(RunRecords, runRecords),
-                    );
-                    // WARNING: the slot needs a scope of its own: the stream's outlives the verify, so it would never be freed.
-                    const collected = yield* Effect.scoped(
-                      Effect.gen(function* () {
-                        const slot: CheckSlot = { recorded: null, admit: null };
-                        const memory = yield* waitForMemory({
-                          env,
-                          stateDir: env.stateDir,
-                          runId,
-                          what: `collie verify "${name}"`,
-                          checkout: where,
-                          reserve: "disk-intensive",
-                          asker:
-                            whoOf(client).origin === "agent" && from?.run === runId
-                              ? (from.agent ?? null)
-                              : null,
-                          stopped,
-                          untilStopped,
-                          say: (sentence) => echo("stderr")(`${sentence}\n`),
-                          checkSlot: { scope: yield* Effect.scope, slot },
-                        });
-                        if (memory === "stopped") {
-                          return "stopped" as const;
-                        }
-                        const started = pipe(yield* nowIso, Str.replaceAll(/[:.]/g, "-"));
-                        const log = `${evidenceDir(env.stateDir, runId)}/verify/${started}-${pipe(name, Str.replaceAll(/[^\w.-]/g, "_"))}.log`;
-                        return yield* Effect.raceFirst(
-                          collect(
-                            evidenceDir(env.stateDir, runId),
-                            {
-                              run: runId,
-                              name,
-                              executable,
-                              argv,
-                              cwd: where,
-                              by: "agent",
-                              expect,
-                              log,
-                              step: step?.step,
-                              place: step?.place,
-                              ...(isolation !== undefined && {
-                                isolated: {
-                                  ...isolation,
-                                  checkouts: baseTreesDir(env.stateDir, runId),
-                                },
-                              }),
-                            },
-                            {
-                              stdout: echo("stdout"),
-                              stderr: echo("stderr"),
-                              started: (check) =>
-                                Queue.offer(queue, { _tag: "Started", check }).pipe(Effect.asVoid),
-                              said: (line) =>
-                                echo("stderr")(`${line}\n`).pipe(
-                                  Effect.andThen(appendLog(runDir(env.stateDir, runId), line)),
-                                  Effect.ignore({ log: "Warn" }),
-                                  Effect.provideService(RunRecords, runRecords),
-                                  Effect.provideService(FileSystem.FileSystem, fs),
+                            // WARNING: Ending the race ends the command's process group with its scope.
+                            untilStopped.pipe(
+                              Effect.as(
+                                Result.fail(
+                                  new HostRefused({
+                                    reason: `invalid_state: run ${runId} was stopped while "${name}" ran, so it was ended and recorded nothing.`,
+                                  }),
                                 ),
-                            },
-                          ).pipe(
-                            Effect.mapError(
-                              (cause) =>
-                                new HostRefused({
-                                  reason: `${cause.state ? "invalid_state" : REFUSED_INPUT}: ${cause.why}`,
-                                }),
-                            ),
-                            Effect.result,
-                            Effect.provideService(CurrentCheckSlot, slot),
-                          ),
-                          // WARNING: Ending the race ends the command's process group with its scope.
-                          untilStopped.pipe(
-                            Effect.as(
-                              Result.fail(
-                                new HostRefused({
-                                  reason: `invalid_state: run ${runId} was stopped while "${name}" ran, so it was ended and recorded nothing.`,
-                                }),
                               ),
                             ),
-                          ),
-                        );
-                      }),
-                    );
-                    if (collected === "stopped") {
-                      yield* Queue.fail(
-                        queue,
-                        new HostRefused({
-                          reason: `invalid_state: run ${runId} was stopped while "${name}" waited for memory, so it did not run.`,
+                          );
                         }),
                       );
-                      return;
-                    }
-                    if (collected._tag === "Failure") {
-                      yield* Queue.fail(queue, collected.failure);
-                      return;
-                    }
-                    yield* noteVerification(evidenceDir(env.stateDir, runId), collected.success);
-                    yield* recordAudit(trail(runId), {
-                      operation: "verify",
-                      request: collected.success.id,
-                      ...whoOf(client),
-                      asked: { name, executable, argv, cwd: where, expect },
-                      result: Schema.Json,
-                      value: fromText(toText(collected.success)),
-                    }).pipe(Effect.orDie);
-                    yield* Queue.offer(queue, {
-                      _tag: "Result",
-                      verification: collected.success,
-                      ran: true,
-                    });
-                    yield* toldVerifyEnded(client, collected.success);
-                    yield* Queue.end(queue);
-                  }).pipe(Effect.provideContext(hosted)),
-                { bufferSize: 16 },
-              );
-            }),
+                      if (collected === "stopped") {
+                        yield* Queue.fail(
+                          queue,
+                          new HostRefused({
+                            reason: `invalid_state: run ${runId} was stopped while "${name}" waited for memory, so it did not run.`,
+                          }),
+                        );
+                        return;
+                      }
+                      if (collected._tag === "Failure") {
+                        yield* Queue.fail(queue, collected.failure);
+                        return;
+                      }
+                      yield* noteVerification(evidenceDir(env.stateDir, runId), collected.success);
+                      yield* recordAudit(trail(runId), {
+                        operation: "verify",
+                        request: collected.success.id,
+                        ...whoOf(client),
+                        asked: { name, executable, argv, cwd: where, expect },
+                        result: Schema.Json,
+                        value: fromText(toText(collected.success)),
+                      }).pipe(Effect.orDie);
+                      yield* Queue.offer(queue, {
+                        _tag: "Result",
+                        verification: collected.success,
+                        ran: true,
+                      });
+                      yield* toldVerifyEnded(client, collected.success);
+                      yield* Queue.end(queue);
+                    }).pipe(Effect.provideContext(hosted)),
+                  { bufferSize: 16 },
+                );
+              }),
+            ),
           ),
         verifyFollow: ({ check }) => {
           const done = followed.get(check);
@@ -5268,6 +5280,7 @@ export const frontDoorHandlers = (
             told(paths),
           ).pipe(Effect.provideContext(bun)),
         board: () => published.subscribe,
+        boardFresh: () => published.fresh,
         faces: () => faces.subscribe,
         capabilities: () => Effect.succeed(OFFERED),
         cardDetail: ({ task, held }) =>
@@ -5363,12 +5376,13 @@ export const hostFoundation = (
 const checkThreads = Effect.gen(function* () {
   const env = yield* currentEnv.pipe(Effect.option);
   const services = yield* Effect.context<FileSystem.FileSystem | Path.Path>();
-  const threads: Effect.Effect<Readonly<Record<string, string>>> = Option.isNone(env)
-    ? Effect.succeed({})
-    : machineShare(env.value).pipe(
-        Effect.map((share) => threadEnv(share.budget)),
-        Effect.provideContext(services),
-      );
+  const threads: (held: number | null) => Effect.Effect<number | null> = (held) =>
+    Option.isNone(env)
+      ? Effect.succeed(null)
+      : machineShare(env.value).pipe(
+          Effect.map((share) => (held === null ? share.budget : threadBudget(share.cores, held))),
+          Effect.provideContext(services),
+        );
   return { threads };
 });
 

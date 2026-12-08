@@ -414,9 +414,14 @@ still hands it on and the next host's replay claims its result instead of runnin
 A claim removes both rows. A slot's
 release wakes the waiters at once; otherwise they read again each period. The `memory-wait`
 control carries `slot: true` so the lane says it waits for a Check slot. `machineShare` gives
-the cap and the Thread budget; `launch` in `src/agents.ts` and `hostCheckProcesses`' `threads`
-put the budget in the environment of every Run agent and Check. `COLLIE_CGROUP` names the
-cgroup v2 mount read for `cpu.max`, as `COLLIE_PROC` names `/proc`.
+the cap and the agents' Thread budget, which `launch` in `src/agents.ts` puts in every Run
+agent's environment. Agents are uncapped and can outlive the Checks running at their launch.
+For a Check placed by `WorkSlice`, `runAnew` sizes its budget at spawn. `checksHeld` counts the
+same rows and slots as the wait, including the Check starting. The budget divides effective
+cores by that count. Unplaced Checks use the cap share. So do Measurement commands, which
+`adopt` starts directly for process resource accounting. Their rows count toward the cap once
+they start. Successful spawns carry the budget to the row's `threads` field. `COLLIE_CGROUP`
+names the cgroup v2 mount read for `cpu.max`, as `COLLIE_PROC` names `/proc`.
 
 The same wait holds for disk: `waitForMemory` also reads `src/disk.ts`, the `df -Pk` reading
 `collie doctor`'s `disk` check uses, for the state directory and the `checkout` its caller
@@ -2502,7 +2507,11 @@ JSON object:
 - `verify_first_ms`: the median of the `verify` streams' waits for their first value.
 - `git_sync_round_ms`: the 90th percentile of Git sync rounds that fingerprinted or read a branch.
 - `board_mismatches`: the live cards whose section, Unseen mark or merge request differ from
-  the seeded world, on the board after seeding and at the workload's end.
+  the seeded world, on the board after seeding and at the workload's end. The readings at the
+  end wait, up to 30 s, until the Moved-fact count holds for a second and the board the
+  workload's own subscriber holds is as seeded: the agent events an answer causes land after
+  the bench's own step has ended. The wait opens no subscriber of its own, so it adds no board
+  request to the counts.
 - In the workload it also times the RPCs a person waits on, each as the client sees it:
   `task_runs_p50_ms` and `task_runs_p90_ms` over six `taskRuns` asked together for six
   distinct Tasks (a finished Task seeded beside the live ones, then live ones) at 14, 26 and 44 s, where a Task not found
@@ -2529,8 +2538,8 @@ writes each `collie host profile` answer, statements included, to
 `<dir>/live<N>-<wait>.json`. Those repeats are not timed.
 
 A workload step that failed or took more than 90 s is printed and exits 1, as is a sample that
-counted no Moved fact or timed no board build, Git sync round, fresh board, `verify` value or
-one of the RPC waits above:
+did not settle within those 30 s or counted no Moved fact or timed no board build, Git sync round,
+fresh board, `verify` value or one of the RPC waits above:
 missing evidence is never a cost of zero.
 
 `gate.ts` takes one sample at 5 and one at 20 and fails when a per-fact count at 20 is above
@@ -2543,6 +2552,33 @@ strict gate, so it is how the bench is read until the passes it measures have mo
 `--plant` starts both hosts with `COLLIE_COSTS_PLANT_LIVE=true`, under which each Moved fact
 also reads every file of every agent's control directory (`src/costs.ts`). The strict gate
 must fail on that, which shows it can see a pass that walks every live agent.
+
+A [Measurement](cli.md#measure) of `run.ts --live 20` needs 15 `samples` and an `absolute` on
+each timing and on two counts to hold its guardrails between identical trees (#740): with 6
+samples and only percents, the base against itself read `board_build_p90_ms` 2.0× and 1.36×
+and left `derivations_per_fact` inconclusive. One sample's board build p90 runs from 160 to
+1100 ms on the same tree, while a single build on a quiet host takes about 10 ms: the p90 is
+time a build waits behind the host's other work, and so moves with the Machine's load. The
+absolutes, each the slack within which 15 samples of one tree agree:
+
+| Metric                 | `absolute` |
+| ---------------------- | ---------- |
+| `board_build_p90_ms`   | 450        |
+| `verify_first_ms`      | 600        |
+| `faces_first_ms`       | 6          |
+| `derivations_per_fact` | 0.12       |
+| `rows_per_fact`        | 30         |
+
+`files_read_per_fact`, `commands_per_fact` and `host_cpu_ms_per_live_run` hold within a 5 %
+tolerance, and `board_mismatches` is `exact`. A gain on a timing therefore has to move its
+median by more than its absolute.
+
+The 450 ms absolute is only for `board_build_p90_ms` as a guardrail: as a primary it would
+hide every gain, since a base median can be under 450 ms (307 ms on ad48edd5). A plan that
+must show a gain on it takes 20 `samples` and gives it a `threshold` of 60 and a
+`tolerance` of 150 instead of an absolute, which scale with the base: in resampled
+identical-tree comparisons that reads no-change about 95 % of the time, and a gain whenever
+the candidate's p90 is a fifth of the base's (about half the time at 40 %).
 
 ### Test-suite measurements, 26 October 2026
 

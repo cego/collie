@@ -2811,6 +2811,47 @@ export const register = (share: number) => {
       }),
     ));
 
+  class Behind extends Herdr {
+    caughtUp = false;
+    asked = 0;
+    constructor() {
+      super(rig.pluginEnv());
+    }
+    override agentStatus(target: string) {
+      return this.caughtUp ? super.agentStatus(target) : Effect.succeed("idle" as const);
+    }
+    override agentTurn(target: string) {
+      return super.agentTurn(target).pipe(Effect.tap(() => Effect.sync(() => this.asked++)));
+    }
+  }
+
+  test("an agent core still reports working is not reminded while the host's view of core's events shows it idle", () =>
+    runEffect(
+      Effect.gen(function* () {
+        yield* rig.queueOutputs([{ writes: [], output: null, status: "working" }]);
+        const view = new Behind();
+        const result = yield* session(
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(started("r1"));
+            yield* until(Effect.map(rig.calls(), (calls) => prompts(calls).length > 0));
+            yield* until(Effect.map(reminders, (sent) => sent.length > 0 || view.asked >= 3));
+            expect(yield* reminders).toEqual([]);
+            view.caughtUp = true;
+            const fs = yield* FileSystem.FileSystem;
+            yield* fs.writeFileString(
+              outputPath("r1"),
+              '{"verdict":"clean","note":"its own turn"}',
+            );
+            yield* core.report(agentFor("r1"), "idle");
+            return yield* Fiber.join(fiber);
+          }),
+          { herdr: view, collectMs: 60_000 },
+        );
+        expect(result._tag === "Success" && result.success.note).toBe("its own turn");
+        expect(yield* reminders).toEqual([]);
+      }),
+    ));
+
   test("an agent that writes no Output after two reminders parks its step as output-absent, and is not reminded again", () =>
     runEffect(
       Effect.gen(function* () {

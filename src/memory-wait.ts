@@ -13,7 +13,7 @@ import {
   Schema,
   Scope,
 } from "effect";
-import { slotFreed, slotsOf } from "./check-slot";
+import { slotFreed, slotsHeld, slotsOf } from "./check-slot";
 import type { CheckSlot } from "./check-slot";
 import { machineShare } from "./cores";
 import type { PluginEnv } from "./env";
@@ -86,10 +86,7 @@ const takeSlot = (env: PluginEnv, stateDir: string, asked: AskedSlot) =>
       ),
     );
     const own = slotsOf(stateDir);
-    const running =
-      recorded.size +
-      Arr.filter([...own.taken], (one) => one.recorded === null || !recorded.has(one.recorded))
-        .length;
+    const running = slotsHeld(recorded, own.taken);
     if (running >= cap) {
       return running;
     }
