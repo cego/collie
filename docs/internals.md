@@ -621,15 +621,18 @@ after judging it again on its own. A board shows what the last sweep said, read 
 `worktrees.json`, and never sweeps itself. One sweep runs at a time, and its clock starts
 when it finishes. `worktrees.json` is rewritten only when something moved.
 
-A sweep asks core for its agents once, and asks git a question about a checkout (a
-worktree, or a checkout inside a settled Run's directory) only when that checkout's stamps
-moved since the last answer: its root, `.git`, `HEAD`, index, the branch `HEAD` names,
-`packed-refs`, `FETCH_HEAD` and the repository's `worktrees/` (`src/git-reads.ts`). A settled
-Run's directory is walked for checkouts again only when the Run ends anew. Both are redone
-after 30 minutes whatever the stamps say, since `git status`, the remote and a file edited in
-place move none of them; the limit is past the ten-minute period so the periodic sweep, not
-only a second listing, is spared. A stale answer can only keep a checkout: a removal still
-meets git's own refusals.
+A sweep asks core for its agents once, for every kind it judges, and asks again only when
+core's roster has moved since, so a checkout is never removed under an agent that opened
+during the sweep. Within one sweep each git question about a checkout (a worktree, or a
+checkout inside a settled Run's directory) is asked once, its removals included. A later
+sweep asks again only when that checkout's stamps moved: its root, `.git`, `HEAD`, index,
+the branch `HEAD` names, `packed-refs` and `FETCH_HEAD`, and for `git worktree list` every
+linked worktree's `HEAD` and branch too (`src/git-reads.ts`). A clean `git status` is never
+carried to a later sweep, since a file added or edited below the root moves no stamp, so only
+a status that keeps the checkout is reused. A settled Run's directory is walked for
+checkouts again only when the Run ends anew, and a path found there is judged only while it
+still holds a `.git`. All of these are redone after 30 minutes, past the ten-minute period, so
+the remote and the periodic sweep are covered.
 
 A Renovate clone under `renovate-repositories/` is its own kind of the same sweep: it goes
 once no Run with a row cut a checkout from it and no checkout cut from it is left on disk.

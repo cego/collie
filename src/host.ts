@@ -6,6 +6,7 @@ import { Artefact } from "./artefact-model";
 import { answerIntake, requestedOver } from "./review-requests";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
+import * as Order from "effect/Order";
 import { branchMovement } from "./recovery";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
@@ -193,6 +194,7 @@ import {
   renovateClonesSweeper,
   measurementTreesSweeper,
   runCheckoutsSweeper,
+  sweepRoster,
   buildCachesSweeper,
   retentionSweeper,
   runnersSweeper,
@@ -2028,6 +2030,20 @@ const hostBoard = (dir: string) =>
         const all = yield* board.runs;
         const tasks = yield* listTasks;
         const views = yield* board.views(herds).pipe(Effect.option);
+        const roster = sweepRoster(
+          Effect.sync(() =>
+            Arr.join(
+              Arr.sort(
+                Arr.map(
+                  agentsRead?.alive ?? [],
+                  (agent) => `${agent.terminalId} ${agent.cwd} ${agent.foregroundCwd ?? ""}`,
+                ),
+                Order.String,
+              ),
+              "\n",
+            ),
+          ),
+        );
         return [
           idleAgentsSweeper({
             stateDir: env.stateDir,
@@ -2043,6 +2059,7 @@ const hostBoard = (dir: string) =>
           }),
           worktreesSweeper({
             herdr,
+            roster,
             stateDir: env.stateDir,
             runs: all,
             registered: yield* registeredForRuns(Arr.map(all, (run) => run.id)),
@@ -2065,7 +2082,7 @@ const hostBoard = (dir: string) =>
           agentLeftoversSweeper({ stateDir: env.stateDir, runs: all, sessions: herds }),
           renovateClonesSweeper(env.stateDir, all),
           measurementTreesSweeper(env.stateDir, all),
-          runCheckoutsSweeper({ runs: all, sessions: herds }),
+          runCheckoutsSweeper({ runs: all, sessions: herds, roster }),
           buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => []))),
           desktopSweeper(
             desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"])),

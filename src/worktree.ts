@@ -1311,7 +1311,9 @@ const inUse = Effect.fn("worktree.inUse")(function* (
       }
     }
   }
-  const servers = yield* unlistedServers(opts.stateDir, [herdr]);
+  const servers = yield* unlistedServers(opts.stateDir, [
+    opts.agents === undefined ? herdr : { agentList: () => opts.agents ?? herdr.agentList() },
+  ]);
   if (servers === null) {
     return null;
   }
@@ -1614,6 +1616,7 @@ interface PruneOptions {
   settling?: Settling;
   ports?: CompactionPorts;
   agents?: ReturnType<Herdr["agentList"]>;
+  reads?: Runner<ChildProcessSpawner.ChildProcessSpawner>;
 }
 
 export interface Judged {
@@ -1632,7 +1635,7 @@ const prune = Effect.fn("worktree.prune")(function* (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const run = opts.run ?? shell;
-  const reads = yield* gitReads(run);
+  const reads = opts.reads ?? (yield* gitReads(run));
   const now = opts.now ?? (yield* Clock.currentTimeMillis);
   const statePath = path.join(opts.stateDir, PRUNE_FILE);
   // WARNING: a branch with a slash nests, so the last path part would read feature/foo as foo.
@@ -1868,7 +1871,7 @@ const sweep = Effect.fn("worktree.sweep")(function* (opts: PruneOptions) {
   const lines: Array<string> = [];
   const judged: Array<Judged> = [];
   const listed = new Set<string>();
-  const reads = yield* gitReads(opts.run ?? shell);
+  const reads = opts.reads ?? (yield* gitReads(opts.run ?? shell));
   for (const cwd of new Set([opts.cwd, ...recorded.mine.keys()])) {
     const own = cwd === opts.cwd;
     if (!own && (listed.has(cwd) || !(yield* fs.exists(cwd)))) {
@@ -1882,7 +1885,7 @@ const sweep = Effect.fn("worktree.sweep")(function* (opts: PruneOptions) {
     for (const worktree of listing?.worktrees ?? []) {
       listed.add(worktree.path);
     }
-    const round = yield* prune({ ...opts, cwd, recorded, listing });
+    const round = yield* prune({ ...opts, reads, cwd, recorded, listing });
     lines.push(...round.lines);
     judged.push(...round.judged);
   }

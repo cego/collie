@@ -33,8 +33,10 @@ import {
   runCheckoutsSweeper,
   settlingOf,
   sweep,
+  sweepRoster,
   worktreesSweeper,
 } from "../src/cleanup";
+import type { SweepRoster } from "../src/cleanup";
 import { buildBoard } from "../src/board";
 import { Branches, branchKey } from "../src/branches";
 import { readEnv } from "../src/env";
@@ -1066,15 +1068,18 @@ test("a worktree is not re-checked on every refresh", () =>
     }),
   ));
 
-const listing = () =>
+const worktrees = (roster?: SweepRoster, herdr = new Herdr(rig.pluginEnv())) =>
   worktreesSweeper({
-    herdr: new Herdr(rig.pluginEnv()),
+    herdr,
     stateDir: rig.stateDir,
     runs: recorded,
     registered,
     cwd: rig.projectDir,
     settling: Effect.sync(() => settling),
-  }).judge;
+    roster,
+  });
+
+const listing = () => worktrees().judge;
 
 const askedSince = (count: number) => Effect.map(asked(), (all) => all.slice(count));
 
@@ -4018,8 +4023,15 @@ const endedRunsCheckouts = Effect.fn("worktreeTest.endedRunsCheckouts")(function
   return { run, checkouts };
 });
 
-const runCheckouts = (run: RunFacts) =>
-  runCheckoutsSweeper({ runs: [run], sessions: [{ herdr: new Herdr(rig.pluginEnv()) }] });
+const runCheckouts = (run: RunFacts, roster?: SweepRoster, herdr = new Herdr(rig.pluginEnv())) =>
+  runCheckoutsSweeper({
+    runs: [run],
+    sessions: [{ herdr }],
+    roster,
+  });
+
+const coreLists = () =>
+  Effect.map(rig.cmds(), (cmds) => Arr.filter(cmds, (cmd) => cmd === "terminal.list").length);
 
 test("a second run-checkout listing over checkouts whose fingerprint has not moved asks git nothing", () =>
   runOnPath(
@@ -4079,5 +4091,87 @@ test("a settled Run's directory is walked for checkouts once, not on every listi
       walked = 0;
       yield* judged;
       expect(walked).toBe(0);
+    }),
+  ));
+
+test("a cached run checkout that is now a plain directory is neither listed nor removed", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { run, checkouts } = yield* endedRunsCheckouts(1);
+      const checkout = checkouts[0];
+      yield* runCheckouts(run).judge;
+      yield* fs.remove(checkout, { recursive: true });
+      yield* fs.makeDirectory(checkout);
+      yield* fs.writeFileString(`${checkout}/notes.md`, "mine");
+
+      const swept = yield* sweep([runCheckouts(run)], rig.stateDir, "host");
+      expect(swept.remove).toEqual([]);
+      expect(yield* fs.readFileString(`${checkout}/notes.md`)).toBe("mine");
+    }),
+  ));
+
+test("a run checkout is kept when one of its Run's agents opened after the sweep judged it", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { run, checkouts } = yield* endedRunsCheckouts(1);
+      let roster = "before";
+      const sweeper = runCheckouts(run, sweepRoster(Effect.sync(() => roster)));
+      const judged = yield* sweeper.judge;
+      expect(Arr.map(judged.remove, (item) => item.target)).toEqual(checkouts);
+
+      const terminalId = yield* liveAgent("9-9", checkouts[0]);
+      yield* fs.makeDirectory(`${rig.stateDir}/agents/run-ended`, { recursive: true });
+      yield* recordLaunch({
+        agent: "impl-9-9",
+        output: `${rig.stateDir}/agents/run-ended/implement.json`,
+        reused: false,
+        runId: "run-ended",
+        operation: "implement",
+        role: "implementer",
+        workflow: "implement",
+        harness: "claude",
+        terminalId,
+      });
+      roster = "after";
+
+      expect(yield* sweeper.remove(judged.remove[0]!)).toEqual({
+        kept: "an agent of run-ended is still open",
+      });
+      expect(yield* fs.exists(checkouts[0])).toBe(true);
+    }),
+  ));
+
+test("one sweep over worktrees and run checkouts lists core's agents once", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      yield* collieWorktree("wt");
+      const { run } = yield* endedRunsCheckouts(2);
+      yield* fakeGitAnswering(
+        {
+          "status --porcelain": " M src/main.ts",
+          "rev-parse --abbrev-ref --symbolic-full-name @{u}": "origin/wt",
+          "rev-list HEAD --not": "",
+          remote: "origin",
+          "ls-remote --heads origin": "",
+        },
+        {},
+        {
+          "rev-parse --path-format=absolute": String.raw`printf "%s/.git\n" "$PWD"`,
+          "worktree list --porcelain -z": String.raw`printf 'worktree %s\0' "$PWD"`,
+          "worktree list --porcelain": `printf '%b' "${porcelain([{ path: rig.projectDir, branch: "master" }, ...listedCheckouts])}"`,
+        },
+      );
+      const herdr = new Herdr(rig.pluginEnv());
+      const roster = sweepRoster();
+      const before = yield* coreLists();
+
+      yield* sweep(
+        [worktrees(roster, herdr), runCheckouts(run, roster, herdr)],
+        rig.stateDir,
+        "host",
+      );
+      expect((yield* coreLists()) - before).toBe(1);
     }),
   ));

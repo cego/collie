@@ -124,6 +124,31 @@ const readOnce = <A, E, R>(effect: Effect.Effect<A, E, R>) => {
   );
 };
 
+// WARNING: one read of core's agents serves every kind of a sweep, and is read again once `moved` says core's roster changed, so no checkout is removed under an agent that opened after it.
+export const sweepRoster = (moved: Effect.Effect<string> = Effect.succeed("")) => {
+  const read = new Map<
+    Pick<Herdr, "agentList">,
+    {
+      readonly at: string;
+      readonly exit: Exit.Exit<
+        Effect.Success<ReturnType<Herdr["agentList"]>>,
+        Effect.Error<ReturnType<Herdr["agentList"]>>
+      >;
+    }
+  >();
+  const returned: (herdr: Pick<Herdr, "agentList">) => ReturnType<Herdr["agentList"]> = (herdr) =>
+    Effect.gen(function* () {
+      const at = yield* moved;
+      const was = read.get(herdr);
+      const exit =
+        was !== undefined && was.at === at ? was.exit : yield* Effect.exit(herdr.agentList());
+      read.set(herdr, { at, exit });
+      return yield* exit;
+    });
+  return returned;
+};
+export type SweepRoster = ReturnType<typeof sweepRoster>;
+
 export const cleanupLines = (report: CleanupReport, applied: boolean) =>
   Arr.join(
     [
@@ -510,14 +535,17 @@ export const worktreesSweeper: (opts: {
   cwd: string;
   // WARNING: read when judging, so a Task closed earlier in the same sweep counts as closed.
   settling?: Effect.Effect<Settling, never, PlatformServices | Records>;
+  roster?: SweepRoster | undefined;
 }) => Sweeper = (opts) => {
   const kind = "worktree";
-  const agents = readOnce(opts.herdr.agentList());
+  const agents = (opts.roster ?? sweepRoster())(opts.herdr);
+  const sweepReads = readOnce(gitReads(shell));
   return {
     kind,
     judge: Effect.gen(function* () {
       const settling = opts.settling === undefined ? undefined : yield* opts.settling;
-      const round = yield* judgeWorktrees({ ...opts, settling, agents, dryRun: true });
+      const reads = yield* sweepReads;
+      const round = yield* judgeWorktrees({ ...opts, settling, agents, reads, dryRun: true });
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
       if (round.busy) {
@@ -549,6 +577,7 @@ export const worktreesSweeper: (opts: {
           ...opts,
           settling,
           agents,
+          reads: yield* sweepReads,
           only: item.target,
         });
         const one = Option.getOrUndefined(
@@ -1405,26 +1434,26 @@ const walked = new Map<
 export const runCheckoutsSweeper: (opts: {
   runs: ReadonlyArray<RunFacts>;
   sessions: ReadonlyArray<{ readonly herdr: Pick<Herdr, "agentList"> }>;
+  roster?: SweepRoster | undefined;
 }) => Sweeper = (opts) => {
   const kind = "run-checkout";
   const ended = Arr.filter(opts.runs, settled);
-  const open = readOnce(
-    Effect.gen(function* () {
-      const terminals = new Set<string>();
-      for (const session of opts.sessions) {
-        const agents = yield* session.herdr.agentList().pipe(Effect.option);
-        if (Option.isNone(agents)) {
-          return null;
-        }
-        for (const agent of agents.value) {
-          if (agent.terminalId !== undefined) {
-            terminals.add(agent.terminalId);
-          }
+  const roster = opts.roster ?? sweepRoster();
+  const open = Effect.gen(function* () {
+    const terminals = new Set<string>();
+    for (const session of opts.sessions) {
+      const agents = yield* roster(session.herdr).pipe(Effect.option);
+      if (Option.isNone(agents)) {
+        return null;
+      }
+      for (const agent of agents.value) {
+        if (agent.terminalId !== undefined) {
+          terminals.add(agent.terminalId);
         }
       }
-      return terminals;
-    }),
-  );
+    }
+    return terminals;
+  });
   const checkoutsIn: (
     dir: string,
   ) => Effect.Effect<ReadonlyArray<string>, never, PlatformServices> = (dir) =>
@@ -1455,11 +1484,12 @@ export const runCheckoutsSweeper: (opts: {
         walked.set(run.dir, { ending, at: now, found: yield* checkoutsIn(run.dir) });
       }
       return yield* Effect.filter(walked.get(run.dir)?.found ?? [], (path) =>
-        fs.exists(path).pipe(Effect.orElseSucceed(() => false)),
+        fs.exists(`${path}/.git`).pipe(Effect.orElseSucceed(() => false)),
       );
     });
+  const sweepReads = readOnce(gitReads(shell));
   const git = (args: Array<string>, cwd: string) =>
-    Effect.flatMap(gitReads(shell), (reads) => reads("git", args, cwd));
+    Effect.flatMap(sweepReads, (reads) => reads("git", args, cwd));
   const gitPathOf = (target: string, which: string) =>
     Effect.map(git(["rev-parse", "--path-format=absolute", which], target), (ran) =>
       ran.code === 0 && pipe(ran.stdout, Str.endsWith("\n"))
@@ -1594,6 +1624,9 @@ export const runCheckoutsSweeper: (opts: {
         const fs = yield* FileSystem.FileSystem;
         if (!(yield* fs.exists(item.target).pipe(Effect.orElseSucceed(() => false)))) {
           return { kept: "nothing to remove any more" };
+        }
+        if (!(yield* fs.exists(`${item.target}/.git`).pipe(Effect.orElseSucceed(() => false)))) {
+          return { kept: "it is no longer a checkout" };
         }
         const nested = yield* checkoutsIn(item.target);
         if (nested.length > 0) {
