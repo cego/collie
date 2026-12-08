@@ -1,0 +1,216 @@
+import * as Arr from "effect/Array";
+import * as Rec from "effect/Record";
+import * as Str from "effect/String";
+import { expect, test } from "bun:test";
+import type { Duration } from "effect";
+import { Config, Effect, Fiber, FileSystem, Option, Schedule, Schema } from "effect";
+import { connect, frontDoor, ownerOf, socketOf } from "../src/host";
+import { parseJson, stringifyJson } from "../src/json";
+import { holderLives, processStartTime } from "../src/lock";
+import { exec, startDetached } from "./support/command";
+import { runEffect, suiteEnv } from "./support/effect";
+import { stopHost } from "./support/host";
+import { collieCommand } from "./support/world";
+
+const ROOT = new URL("../", import.meta.url).pathname;
+
+const answers = (state: string, within: Duration.Input) =>
+  Effect.scoped(
+    frontDoor(socketOf(state)).pipe(Effect.flatMap((door) => door.declare({ frontDoor: "cli" }))),
+  ).pipe(
+    Effect.retry(Schedule.spaced("50 millis")),
+    Effect.timeoutOption(within),
+    Effect.map(Option.isSome),
+  );
+
+const answeringPid = (state: string) =>
+  Effect.scoped(connect(state).pipe(Effect.flatMap((client) => client.identity()))).pipe(
+    Effect.map((who) => who.pid),
+  );
+
+const stateDir = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const home = yield* fs.makeTempDirectoryScoped({ prefix: "collie-host-restart-" });
+  const state = `${home}/state`;
+  yield* fs.makeDirectory(state);
+  yield* Effect.addFinalizer(() => stopHost(state).pipe(Effect.ignore));
+  const env = {
+    PATH: yield* Config.String("PATH").pipe(Config.withDefault("/usr/bin:/bin")),
+    HOME: home,
+    ...(yield* suiteEnv),
+    COLLIE_ROOT: ROOT,
+    COLLIE_STATE_DIR: state,
+  };
+  return { home, state, env };
+});
+
+const holdMarker = (state: string, pid: number, start: string | null) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs.writeFileString(`${state}/host.restarting`, `${stringifyJson({ pid, start })}\n`),
+  );
+
+const Said = Schema.Struct({
+  ok: Schema.Boolean,
+  error: Schema.optionalKey(Schema.Struct({ message: Schema.String })),
+});
+const Seen = Schema.Struct({ pid: Schema.Int });
+const Restarted = Schema.Struct({
+  data: Schema.Struct({ before: Schema.NullOr(Seen), after: Seen }),
+});
+
+const collieJson = (
+  args: ReadonlyArray<string>,
+  home: string,
+  env: Readonly<Record<string, string>>,
+) =>
+  Effect.gen(function* () {
+    const ran = yield* exec([...(yield* collieCommand), "--json", ...args], { cwd: home, env });
+    return { exitCode: ran.exitCode, said: parseJson(Said, ran.stdout), stdout: ran.stdout };
+  });
+
+test.skipIf(process.platform !== "linux")(
+  "a client that finds a restart's marker held starts no host and is answered by the host started after",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { home, state, env } = yield* stateDir;
+        yield* holdMarker(state, process.pid, yield* processStartTime(process.pid));
+        const client = yield* collieJson(["task", "list"], home, env).pipe(Effect.forkScoped);
+
+        expect(yield* answers(state, "8 seconds")).toBe(false);
+
+        const host = yield* startDetached([
+          "env",
+          ...Arr.map(Rec.toEntries(env), ([name, value]) => `${name}=${value}`),
+          ...(yield* collieCommand),
+          "host",
+          "--dir",
+          state,
+        ]);
+        expect((yield* Fiber.join(client)).said.ok).toBe(true);
+        expect((yield* ownerOf(state))?.pid).toBe(host);
+      }).pipe(Effect.scoped),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a marker whose holder is dead does not hold a client off",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { home, state, env } = yield* stateDir;
+        yield* holdMarker(state, process.pid, "not this process's start");
+
+        expect((yield* collieJson(["task", "list"], home, env)).said.ok).toBe(true);
+      }).pipe(Effect.scoped),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a client waiting on a marker whose holder dies starts a host itself",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { home, state, env } = yield* stateDir;
+        const pid = yield* startDetached(["sleep", "4"]);
+        const start = yield* processStartTime(pid);
+        expect(yield* holderLives({ pid, start })).toBe(true);
+        yield* holdMarker(state, pid, start);
+
+        expect(
+          (yield* collieJson(["task", "list"], home, env)).said.error?.message,
+        ).toBeUndefined();
+      }).pipe(Effect.scoped),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a client that finds the marker unreadable says so instead of waiting",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { home, state, env } = yield* stateDir;
+        yield* holdMarker(state, process.pid, yield* processStartTime(process.pid));
+        yield* fs.chmod(`${state}/host.restarting`, 0o000);
+
+        const listed = yield* collieJson(["task", "list"], home, env);
+
+        expect(listed.said.error?.message).toContain(`${state}/host.restarting cannot be read`);
+      }).pipe(Effect.scoped),
+    ),
+);
+
+const gated = (gate: string, collie: ReadonlyArray<string>) =>
+  stringifyJson([
+    "/bin/sh",
+    "-c",
+    'touch "$0.waiting"; until [ -e "$0" ]; do sleep 0.05; done; exec "$@"',
+    gate,
+    ...collie,
+  ]);
+
+test.skipIf(process.platform !== "linux")(
+  "a restart begun while a client's host is starting reports its own host, with its environment",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { home, state, env } = yield* stateDir;
+        const collie = yield* collieCommand;
+        const clientGate = `${home}/client.gate`;
+        const restartGate = `${home}/restart.gate`;
+        const exists = (path: string) =>
+          fs.exists(path).pipe(
+            Effect.flatMap((there) => (there ? Effect.void : Effect.fail("absent"))),
+            Effect.retry(Schedule.spaced("20 millis")),
+          );
+
+        const client = yield* collieJson(["task", "list"], home, {
+          ...env,
+          COLLIE_HOST: gated(clientGate, collie),
+        }).pipe(Effect.forkScoped);
+        yield* exists(`${clientGate}.waiting`).pipe(Effect.timeout("10 seconds"));
+        const restart = yield* collieJson(["host", "restart"], home, {
+          ...env,
+          COLLIE_HOST: gated(restartGate, collie),
+          COLLIE_RESTART_PROBE: "carried",
+        }).pipe(Effect.forkScoped);
+        yield* exists(`${restartGate}.waiting`).pipe(Effect.timeoutOption("2 seconds"));
+        yield* fs.writeFileString(clientGate, "");
+        yield* Fiber.join(client);
+        yield* fs.writeFileString(restartGate, "");
+        const restarted = yield* Fiber.join(restart);
+
+        expect(restarted.said.error?.message).toBeUndefined();
+        const { after } = parseJson(Restarted, restarted.stdout).data;
+        expect((yield* ownerOf(state))?.pid).toBe(after.pid);
+        expect(yield* answeringPid(state)).toBe(after.pid);
+        const environ = Str.split(yield* fs.readFileString(`/proc/${after.pid}/environ`), "\0");
+        expect(environ).toContain("COLLIE_RESTART_PROBE=carried");
+      }).pipe(Effect.scoped),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a restart whose host answers under another pid than the one it started says so",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { home, state, env } = yield* stateDir;
+        const wrapped = ["/bin/sh", "-c", '"$@" & wait', "sh", ...(yield* collieCommand)];
+
+        const restarted = yield* collieJson(["host", "restart"], home, {
+          ...env,
+          COLLIE_HOST: stringifyJson(wrapped),
+        });
+
+        expect(restarted.exitCode).not.toBe(0);
+        const owner = yield* ownerOf(state);
+        expect(owner).not.toBeNull();
+        expect(restarted.said.error?.message).toContain(
+          `pid ${owner?.pid} answers for ${state} but did not start with this restart's environment`,
+        );
+      }).pipe(Effect.scoped),
+    ),
+);

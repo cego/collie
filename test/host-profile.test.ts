@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { Deferred, Effect, Fiber, FileSystem, Schema } from "effect";
+import { Clock, Deferred, Effect, Fiber, FileSystem, Schema } from "effect";
+import { TestClock } from "effect/testing";
 import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { connect } from "../src/host";
+import { BUILD, connect, socketOf } from "../src/host";
+import { relayOf } from "../src/peers";
+import { PeersFile } from "../src/peers-model";
+import { readEnv } from "../src/env";
 import { profileHost } from "../src/lifecycle";
 import { CpuProfile, HostProfile, profilerOf } from "../src/cpu-profile";
 import { runEffect } from "./support/effect";
@@ -101,5 +105,125 @@ test("a profile of the host while it runs a busy function ranks that function fi
       expect(profile.cpu.mainThreadMs).toBeLessThanOrEqual(profile.windowMs);
       expect(profile.cpu.processMs).toBeGreaterThanOrEqual(profile.cpu.mainThreadMs);
       expect(profile.functions[0]!.selfMs).toBeLessThanOrEqual(2 * profile.cpu.mainThreadMs);
+    }),
+  ));
+
+const Frame = Schema.fromJsonString(
+  Schema.Struct({
+    _tag: Schema.String,
+    id: Schema.optionalKey(Schema.Union([Schema.String, Schema.Finite])),
+    tag: Schema.optionalKey(Schema.String),
+  }),
+);
+const decodeFrame = Schema.decodeUnknownOption(Frame);
+interface IdentityAnswer {
+  readonly build: string;
+  readonly pid: number;
+  readonly dir: string;
+}
+const pong = `${JSON.stringify({ _tag: "Pong" })}\n`;
+const exitLine = (requestId: string | number | undefined, value: IdentityAnswer | HostProfile) =>
+  `${JSON.stringify({ _tag: "Exit", requestId, exit: { _tag: "Success", value } })}\n`;
+const ranked: HostProfile = {
+  path: "/stand-in.cpuprofile",
+  windowMs: 500,
+  cpu: { processMs: 1, mainThreadMs: 1 },
+  functions: [],
+  statements: [],
+};
+
+// WARNING: a host ranking a long profile answers no ping until its answer is sent; this one does the same until the test answers.
+const silentWhileProfiling = (dir: string, peer?: string) =>
+  Effect.gen(function* () {
+    const run = Effect.runForkWith(yield* Effect.context<never>());
+    const profiled = yield* Deferred.make<() => void>();
+    yield* Effect.acquireRelease(
+      Effect.sync(() => {
+        let pending = "";
+        let silent = false;
+        let relayed = peer === undefined;
+        return Bun.listen({
+          unix: peer === undefined ? socketOf(dir) : relayOf(dir, peer),
+          socket: {
+            data: (socket, chunk) => {
+              pending += chunk.toString();
+              const lines = Str.split(pending, "\n");
+              pending = lines.pop() ?? "";
+              if (!relayed && lines.length > 0) {
+                relayed = true;
+                lines.shift();
+                socket.write(`${JSON.stringify({ ok: true })}\n`);
+              }
+              for (const frame of Arr.getSomes(Arr.map(lines, (line) => decodeFrame(line)))) {
+                const exit = (value: IdentityAnswer | HostProfile) =>
+                  socket.write(exitLine(frame.id, value));
+                if (frame._tag === "Ping" && !silent) {
+                  socket.write(pong);
+                } else if (frame.tag === "identity") {
+                  exit({ build: BUILD, pid: process.pid, dir });
+                } else if (frame.tag === "profile") {
+                  silent = true;
+                  run(
+                    Deferred.succeed(profiled, () => {
+                      silent = false;
+                      exit(ranked);
+                    }),
+                  );
+                }
+              }
+            },
+          },
+        });
+      }),
+      (listener) => Effect.sync(() => listener.stop(true)),
+    );
+    return profiled;
+  });
+
+test("a profile's client waits out a host silent past the default ping timeout, and no later than the window and a minute, on this Machine or a paired one", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const answeredAfter = (silentMs: number, peer?: string) =>
+        Effect.gen(function* () {
+          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-profile-wait-" });
+          if (peer !== undefined) {
+            yield* fs.makeDirectory(`${dir}/peers`);
+            yield* fs.writeFileString(
+              `${dir}/peers.json`,
+              yield* Schema.encodeEffect(PeersFile)([
+                { installation: "far", name: peer, dials: "out", secret: "s" },
+              ]),
+            );
+          }
+          const profiled = yield* silentWhileProfiling(dir, peer);
+          const clock = yield* TestClock.make();
+          yield* clock.setTime(yield* Clock.currentTimeMillis);
+          const asked = yield* Effect.forkChild(
+            profileHost(
+              { ...readEnv({ HOME: dir, COLLIE_STATE_DIR: dir }), machine: peer },
+              { forMs: 500, top: 5 },
+            ).pipe(Effect.provideService(Clock.Clock, clock)),
+          );
+          const answer = yield* Deferred.await(profiled);
+          yield* clock.adjust(silentMs);
+          answer();
+          return yield* Fiber.join(asked);
+        });
+      const answers = yield* Effect.all(
+        Arr.flatMap([undefined, "far"], (peer) => [
+          answeredAfter(59_000, peer),
+          answeredAfter(61_000, peer),
+        ]),
+        { concurrency: "unbounded" },
+      );
+      expect(
+        Arr.map(answers, (answered) => (answered.ok ? answered.data : answered.error.message)),
+      ).toEqual([
+        ranked,
+        expect.stringContaining("no profile within 1m 500ms"),
+        ranked,
+        expect.stringContaining("no profile within 1m 500ms"),
+      ]);
     }),
   ));
