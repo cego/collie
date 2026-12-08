@@ -1,0 +1,156 @@
+import * as Arr from "effect/Array";
+import * as Rec from "effect/Record";
+import * as Str from "effect/String";
+import { expect, test } from "bun:test";
+import type { Duration } from "effect";
+import { Config, Effect, Fiber, FileSystem, Option, Schedule, Schema } from "effect";
+import { connect, frontDoor, ownerOf, socketOf } from "../src/host";
+import { parseJson, stringifyJson } from "../src/json";
+import { processStartTime } from "../src/lock";
+import { exec, startDetached } from "./support/command";
+import { runEffect, suiteEnv } from "./support/effect";
+import { stopHost } from "./support/host";
+import { collieCommand } from "./support/world";
+
+const ROOT = new URL("../", import.meta.url).pathname;
+
+const answers = (state: string, within: Duration.Input) =>
+  Effect.scoped(
+    frontDoor(socketOf(state)).pipe(Effect.flatMap((door) => door.declare({ frontDoor: "cli" }))),
+  ).pipe(
+    Effect.retry(Schedule.spaced("50 millis")),
+    Effect.timeoutOption(within),
+    Effect.map(Option.isSome),
+  );
+
+const answeringPid = (state: string) =>
+  Effect.scoped(connect(state).pipe(Effect.flatMap((client) => client.identity()))).pipe(
+    Effect.map((who) => who.pid),
+  );
+
+const stateDir = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const home = yield* fs.makeTempDirectoryScoped({ prefix: "collie-host-restart-" });
+  const state = `${home}/state`;
+  yield* fs.makeDirectory(state);
+  yield* Effect.addFinalizer(() => stopHost(state).pipe(Effect.ignore));
+  const env = {
+    PATH: yield* Config.String("PATH").pipe(Config.withDefault("/usr/bin:/bin")),
+    HOME: home,
+    ...(yield* suiteEnv),
+    COLLIE_ROOT: ROOT,
+    COLLIE_STATE_DIR: state,
+  };
+  return { home, state, env };
+});
+
+const holdMarker = (state: string, pid: number, start: string | null) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs.writeFileString(`${state}/host.restarting`, `${stringifyJson({ pid, start })}\n`),
+  );
+
+const Said = Schema.Struct({
+  ok: Schema.Boolean,
+  error: Schema.optionalKey(Schema.Struct({ message: Schema.String })),
+});
+const Seen = Schema.Struct({ pid: Schema.Int });
+const Restarted = Schema.Struct({
+  data: Schema.Struct({ before: Schema.NullOr(Seen), after: Seen }),
+});
+
+const collieJson = (
+  args: ReadonlyArray<string>,
+  home: string,
+  env: Readonly<Record<string, string>>,
+) =>
+  Effect.gen(function* () {
+    const ran = yield* exec([...(yield* collieCommand), "--json", ...args], { cwd: home, env });
+    return { exitCode: ran.exitCode, said: parseJson(Said, ran.stdout), stdout: ran.stdout };
+  });
+
+test.skipIf(process.platform !== "linux")(
+  "a client that finds a restart's marker held starts no host and is answered by the host started after",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { home, state, env } = yield* stateDir;
+        yield* holdMarker(state, process.pid, yield* processStartTime(process.pid));
+        const client = yield* collieJson(["task", "list"], home, env).pipe(Effect.forkScoped);
+
+        expect(yield* answers(state, "8 seconds")).toBe(false);
+
+        const host = yield* startDetached([
+          "env",
+          ...Arr.map(Rec.toEntries(env), ([name, value]) => `${name}=${value}`),
+          ...(yield* collieCommand),
+          "host",
+          "--dir",
+          state,
+        ]);
+        expect((yield* Fiber.join(client)).said.ok).toBe(true);
+        expect((yield* ownerOf(state))?.pid).toBe(host);
+      }).pipe(Effect.scoped),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a marker whose holder is dead does not hold a client off",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { home, state, env } = yield* stateDir;
+        yield* holdMarker(state, process.pid, "not this process's start");
+
+        expect((yield* collieJson(["task", "list"], home, env)).said.ok).toBe(true);
+      }).pipe(Effect.scoped),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a restart reports the host it started, which carries the restart's environment",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { home, state, env } = yield* stateDir;
+        expect((yield* collieJson(["host", "restart"], home, env)).exitCode).toBe(0);
+
+        const restarted = yield* collieJson(["host", "restart"], home, {
+          ...env,
+          COLLIE_RESTART_PROBE: "carried",
+        });
+
+        expect(restarted.exitCode).toBe(0);
+        const { before, after } = parseJson(Restarted, restarted.stdout).data;
+        expect(before).not.toBeNull();
+        expect(after.pid).not.toBe(before?.pid);
+        expect((yield* ownerOf(state))?.pid).toBe(after.pid);
+        expect(yield* answeringPid(state)).toBe(after.pid);
+        const environ = Str.split(yield* fs.readFileString(`/proc/${after.pid}/environ`), "\0");
+        expect(environ).toContain("COLLIE_RESTART_PROBE=carried");
+      }).pipe(Effect.scoped),
+    ),
+);
+
+test.skipIf(process.platform !== "linux")(
+  "a restart whose host answers under another pid than the one it started says so",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { home, state, env } = yield* stateDir;
+        const wrapped = ["/bin/sh", "-c", '"$@" & wait', "sh", ...(yield* collieCommand)];
+
+        const restarted = yield* collieJson(["host", "restart"], home, {
+          ...env,
+          COLLIE_HOST: stringifyJson(wrapped),
+        });
+
+        expect(restarted.exitCode).not.toBe(0);
+        const owner = yield* ownerOf(state);
+        expect(owner).not.toBeNull();
+        expect(restarted.said.error?.message).toContain(
+          `pid ${owner?.pid} answers for ${state} but did not start with this restart's environment`,
+        );
+      }).pipe(Effect.scoped),
+    ),
+);

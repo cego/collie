@@ -5943,10 +5943,39 @@ export interface HostSeen {
   readonly build: string | null;
 }
 
+const restartingOf = (dir: string) => `${dir}/host.restarting`;
+const RESTART_TURN = Duration.minutes(2);
+
+type RestartOptions = {
+  readonly build?: string;
+  readonly hostEnv?: Readonly<Record<string, string>>;
+};
+
+// WARNING: Held until the started host answers, so no other client spawns a host in the gap.
 export const restartHost = Effect.fn("Host.restart")(function* (
   dir: string,
-  options?: { readonly build?: string; readonly hostEnv?: Readonly<Record<string, string>> },
+  options?: RestartOptions,
 ) {
+  const marker = restartingOf(dir);
+  const busy = Effect.flatMap(lockHolder(marker), (holder) =>
+    Effect.fail(
+      unavailable(
+        dir,
+        `pid ${holder?.pid ?? "unknown"} is restarting the host and did not finish within ${Duration.format(RESTART_TURN)}`,
+      ),
+    ),
+  );
+  const fs = yield* FileSystem.FileSystem;
+  return yield* fs.makeDirectory(dir, { recursive: true }).pipe(
+    Effect.andThen(withLock(marker, busy, restarting(dir, options), RESTART_TURN)),
+    Effect.catchTags({
+      PlatformError: (cause) => Effect.fail(unavailable(dir, String(cause))),
+      SchemaError: (cause) => Effect.fail(unavailable(dir, String(cause))),
+    }),
+  );
+});
+
+const restarting = Effect.fn("Host.restarting")(function* (dir: string, options?: RestartOptions) {
   const owner = yield* liveOwner(dir);
   const build = options?.build ?? BUILD;
   let before: HostSeen | null = null;
@@ -5982,8 +6011,49 @@ export const restartHost = Effect.fn("Host.restart")(function* (
       yield* stopOwner(dir, owner.pid);
     }
   }
-  const who = yield* ensureRunning(dir, options?.hostEnv ?? {}, build);
+  const who = yield* startOwn(dir, options?.hostEnv ?? {});
   return { before, after: { pid: who.pid, build: who.build } };
+});
+
+const answeringOwner = Effect.fn("Host.answeringOwner")(function* (dir: string) {
+  const who = yield* ask(dir);
+  const owner = yield* liveOwner(dir);
+  if (owner?.pid !== who.pid) {
+    return yield* unavailable(
+      dir,
+      `pid ${who.pid} answers on ${socketOf(dir)} but does not own the directory`,
+    );
+  }
+  return who;
+});
+
+const startOwn = Effect.fn("Host.startOwn")(function* (
+  dir: string,
+  hostEnv: Readonly<Record<string, string>>,
+) {
+  const { spawned, who } = yield* Effect.scoped(
+    Effect.gen(function* () {
+      const host = yield* spawnHost(dir, hostEnv);
+      const coming = Effect.all([
+        host.isRunning.pipe(Effect.orElseSucceed(() => true)),
+        liveOwner(dir),
+      ]).pipe(Effect.map(([running, owner]) => running || owner !== null));
+      const who = yield* answeringOwner(dir).pipe(
+        retryingOnHost("20 millis", { while: () => coming }),
+      );
+      return { spawned: host.pid, who };
+    }),
+  ).pipe(
+    Effect.timeoutOrElse({ duration: HOST_START_TIMEOUT, orElse: () => diagnose(dir) }),
+    Effect.catch(() => diagnose(dir)),
+  );
+  if (who.pid !== spawned) {
+    return yield* unavailable(
+      dir,
+      `pid ${who.pid} answers for ${dir} but did not start with this restart's environment: this restart started pid ${spawned}`,
+    );
+  }
+  return who;
 });
 
 export const restartSaid = (
@@ -6303,6 +6373,19 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
   if (first._tag === "Success") {
     return first.success;
   }
+  const restarter = yield* restartingElsewhere(dir);
+  if (restarter !== null) {
+    return yield* ask(dir).pipe(
+      retryingOnHost("100 millis"),
+      Effect.timeout(HOST_START_TIMEOUT),
+      Effect.catch(() =>
+        unavailable(
+          dir,
+          `pid ${restarter.pid} is restarting the host, and none answered within ${HOST_START_TIMEOUT}`,
+        ),
+      ),
+    );
+  }
   const owner = yield* liveOwner(dir);
   const silent = owner === null ? null : yield* recordedOwnerOf(dir, owner);
   if (owner !== null && silent !== null) {
@@ -6336,6 +6419,14 @@ const ensureRunning = Effect.fn("Host.ensureRunning")(function* (
     Effect.timeoutOrElse({ duration: HOST_START_TIMEOUT, orElse: () => diagnose(dir) }),
     Effect.catch(() => diagnose(dir)),
   );
+});
+
+const restartingElsewhere = Effect.fn("Host.restartingElsewhere")(function* (dir: string) {
+  const holder = yield* lockHolder(restartingOf(dir));
+  if (holder === null || holder.pid === (yield* currentPid)) {
+    return null;
+  }
+  return (yield* holderLives(holder)) ? holder : null;
 });
 
 const ask = (dir: string) =>

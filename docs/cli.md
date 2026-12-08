@@ -3387,8 +3387,16 @@ terminal.
 `host restart` replaces the host that owns the state directory (this installation's by
 default) with this install's: it asks the owner to hand its running checks over and to stop,
 kills it if it is still there five seconds past its stop grace, starts a host, and waits until
-that one answers. It prints the old and new pid and build, `data.before` and `data.after` under
-`--json`; with no host running, `before` is null and it says it started one. A host it
+that one answers. From before it signals the owner until its host answers it holds
+`<state-dir>/host.restarting` (its pid and process start): any other client that finds no
+host answering while a live process holds it starts none and waits up to 30 seconds for one
+to answer, so the host that comes up is the restart's, with the restart's environment. A
+second restart waits its turn; a marker whose holder has died is ignored. It prints the old
+and new pid and build, `data.before` and `data.after` under `--json`; `after` is the
+process that owns `host.lock` and answers on the socket. If that is not the process the
+restart started, such as a host started by hand or by an older client, the restart fails with
+that pid and says it did not start with this restart's environment. With no host running,
+`before` is null and it says it started one. A host it
 stopped is named with its pid and the build it answered with or recorded. Nothing about a
 Run is touched: the
 new host recovers what the old one was doing, exactly as on any start, so a parked Run is
