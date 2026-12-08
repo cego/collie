@@ -303,6 +303,23 @@ const sample = Effect.gen(function* () {
   }
   yield* Effect.sleep(Math.max(0, WORKLOAD_MS - (performance.now() - started)));
   yield* Fiber.joinAll(fibers);
+  const factsSoFar = () =>
+    Arr.reduce(MOVED_FACTS, 0, (sum, kind) => sum + counts().moved_facts[kind]);
+  // WARNING: an answer's agent events land after the bench's step ends, so the readings wait for the host to settle.
+  yield* Effect.gen(function* () {
+    const seen = factsSoFar();
+    yield* Effect.sleep("1 second");
+    const board = yield* Effect.option(boardNow(world.state));
+    return (
+      factsSoFar() === seen &&
+      Option.isSome(board) &&
+      mismatches(expected, board.value).length === 0
+    );
+  }).pipe(
+    Effect.repeat({ until: (settled) => settled }),
+    Effect.timeout("30 seconds"),
+    Effect.ignore,
+  );
   const cpuAfter = cpuMs(pid);
   const after = counts();
   const dump = yield* builtSince(pid);

@@ -2500,7 +2500,9 @@ JSON object:
 - `verify_first_ms`: the median of the `verify` streams' waits for their first value.
 - `git_sync_round_ms`: the 90th percentile of Git sync rounds that fingerprinted or read a branch.
 - `board_mismatches`: the live cards whose section, Unseen mark or merge request differ from
-  the seeded world, on the board after seeding and at the workload's end.
+  the seeded world, on the board after seeding and at the workload's end. The readings at the
+  end wait, up to 30 s, until the Moved-fact count holds for a second and the board is as
+  seeded: the agent events an answer causes land after the bench's own step has ended.
 
 A workload step that failed or took more than 90 s is printed and exits 1, as is a sample that
 counted no Moved fact or timed no board build, Git sync round, fresh board or `verify` value:
