@@ -5261,6 +5261,58 @@ export const hostLayer: (options: {
             landings,
           });
         });
+      const mergeRequestHere = (asked: Parameters<Sdk.HostApi["mr"]>[0], describing: boolean) =>
+        Effect.gen(function* () {
+          const { env } = yield* placing;
+          const gitlabHost = (yield* loadDefaults(options.userDir ?? dir)).gitlabHost;
+          const ref = asked.target === undefined ? null : parseMrTarget(asked.target);
+          const here = yield* forgeHere(asked.cwd, runShell, gitlabHost);
+          const provider =
+            ref?.project != null ? forgeOfRef(ref) : here.ok ? here.forge.name : null;
+          if (provider !== null) {
+            const reading = yield* connectionOnMachine({ ...env, cwd: asked.cwd }, provider);
+            if (reading.state !== "ok") {
+              const refused: Sdk.MrReady = {
+                ok: false,
+                provider,
+                cause:
+                  reading.state === "absent"
+                    ? ("login-missing" as const)
+                    : ("forge-unavailable" as const),
+                reason: `${reading.detail}. Fix: ${reading.fix}`,
+                assignee: "",
+                template: "",
+                issues: [],
+              };
+              return { here, ready: refused };
+            }
+          }
+          const ready = yield* prepareMergeRequest(
+            {
+              ...asked,
+              here,
+              describing,
+              assignees: {
+                gitlab: configValue(yield* readConfig(options.userDir ?? dir), "gitlab.assignee"),
+                github: configValue(yield* readConfig(options.userDir ?? dir), "github.assignee"),
+              },
+              gitlabHost,
+            },
+            runShell,
+          );
+          return { here, ready };
+        }).pipe(
+          Effect.orElseSucceed(() => ({
+            here: null,
+            ready: {
+              ok: false,
+              reason: "this checkout could not be read",
+              assignee: "",
+              template: "",
+              issues: [],
+            } satisfies Sdk.MrReady,
+          })),
+        );
       const host = Host.of({
         reviewFix: (runId, target) =>
           under(
@@ -5845,59 +5897,7 @@ export const hostLayer: (options: {
               })),
             ),
           ),
-        mr: (asked) =>
-          under(
-            Effect.gen(function* () {
-              const { env } = yield* placing;
-              const gitlabHost = (yield* loadDefaults(options.userDir ?? dir)).gitlabHost;
-              const ref = asked.target === undefined ? null : parseMrTarget(asked.target);
-              const here = yield* forgeHere(asked.cwd, runShell, gitlabHost);
-              const provider =
-                ref?.project != null ? forgeOfRef(ref) : here.ok ? here.forge.name : null;
-              if (provider !== null) {
-                const reading = yield* connectionOnMachine({ ...env, cwd: asked.cwd }, provider);
-                if (reading.state !== "ok") {
-                  return {
-                    ok: false,
-                    provider,
-                    cause:
-                      reading.state === "absent"
-                        ? ("login-missing" as const)
-                        : ("forge-unavailable" as const),
-                    reason: `${reading.detail}. Fix: ${reading.fix}`,
-                    assignee: "",
-                    template: "",
-                    issues: [],
-                  };
-                }
-              }
-              return yield* prepareMergeRequest(
-                {
-                  ...asked,
-                  assignees: {
-                    gitlab: configValue(
-                      yield* readConfig(options.userDir ?? dir),
-                      "gitlab.assignee",
-                    ),
-                    github: configValue(
-                      yield* readConfig(options.userDir ?? dir),
-                      "github.assignee",
-                    ),
-                  },
-                  gitlabHost,
-                },
-                runShell,
-              );
-            }).pipe(
-              Effect.orElseSucceed(() => ({
-                ok: false,
-                reason: "this checkout could not be read",
-                assignee: "",
-                template: "",
-                issues: [],
-              })),
-            ),
-          ),
+        mr: (asked) => under(Effect.map(mergeRequestHere(asked, true), (found) => found.ready)),
         autoMerging: (cwd) =>
           under(
             Effect.gen(function* () {
@@ -6001,7 +6001,10 @@ export const hostLayer: (options: {
             Effect.gen(function* () {
               const place = yield* host.place(asked.runId);
               const cwd = place.cwd;
-              const ready = yield* host.mr({ cwd, onto: asked.onto, branch: asked.branch });
+              const { ready, here } = yield* mergeRequestHere(
+                { cwd, onto: asked.onto, branch: asked.branch },
+                false,
+              );
               const fail = (reason: string) => new WorkflowError({ reason });
               if (asked.skipCi && !asked.pushOnly) {
                 return yield* fail("--skip-ci requires --push-only");
@@ -6019,24 +6022,13 @@ export const hostLayer: (options: {
                 return yield* fail("a detached checkout cannot be published");
               }
               const branch = asked.branch ?? ready.branch;
-              if (asked.branch !== undefined) {
-                const on = yield* runShell("git", ["symbolic-ref", "-q", "HEAD"], cwd);
-                if (Str.trim(on.stdout) !== `refs/heads/${asked.branch}`) {
-                  return yield* fail(`the checkout is no longer on ${asked.branch}; publish again`);
-                }
-              }
               if (ready.autoMerge) {
                 return yield* fail(
                   "this branch's merge request merges automatically; turn off auto-merge before publishing",
                 );
               }
-              const here = yield* forgeHere(
-                cwd,
-                runShell,
-                (yield* loadDefaults(options.userDir ?? dir)).gitlabHost,
-              );
-              if (!here.ok) {
-                return yield* fail(here.reason);
+              if (here === null || !here.ok) {
+                return yield* fail(here?.reason ?? ready.reason);
               }
               const path = yield* Path.Path;
               const file = asked.pushOnly

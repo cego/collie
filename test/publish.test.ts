@@ -4,6 +4,7 @@ import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { Effect, FileSystem, Schema } from "effect";
 import { proves, collie } from "./support/world";
+import { until } from "./support/host";
 import type { World } from "./support/world";
 import { exec } from "./support/command";
 import { FakeBin } from "./support/bin";
@@ -33,7 +34,7 @@ const publishing = (world: World, forge: "github" | "gitlab", commit: ReadonlyAr
     const real = Bun.which("git")!;
     yield* bin.add(
       "git",
-      `if [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'; exit 0; fi\nexec '${real}' "$@"`,
+      `echo "$*" >> '${world.home}/git-calls'\nif [ "$1" = push ]; then echo "$*" >> '${world.home}/pushes'; exit 0; fi\nexec '${real}' "$@"`,
     );
     const fake = yield* forgeOnPath(bin, forge, {
       installed: true,
@@ -76,6 +77,7 @@ const publishing = (world: World, forge: "github" | "gitlab", commit: ReadonlyAr
       publish,
       push,
       pushes: `${world.home}/pushes`,
+      calls: `${world.home}/git-calls`,
       pinned: `push origin ${full}^{commit}:refs/heads/fix/cache`,
       earlyLine: `push origin ${full}^{commit}:refs/heads/fix/cache${forge === "gitlab" ? " -o ci.skip" : ""}\n`,
     };
@@ -257,3 +259,41 @@ test.each(["github", "gitlab"] as const)(
       ["plain.workflow.ts"],
     ),
 );
+
+test("a push-only publish runs no Git command before its push that its answer does not need", () =>
+  proves(
+    "collie-publish-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { git, push, calls } = yield* publishing(world, "gitlab", [
+          "-m",
+          "Keep cached results",
+        ]);
+        const full = Str.trim((yield* git(["rev-parse", "HEAD"])).stdout);
+        const base = Str.trim(
+          (yield* git(["rev-parse", "--verify", "refs/remotes/origin/main"])).stdout,
+        );
+        expect((yield* push("warm")).envelope.ok).toBe(true);
+        // WARNING: the Run's start and the first push read the branch in the background; the reading waits for the last of them.
+        yield* until(
+          () => fs.readFileString(calls),
+          Str.includes("rev-parse --verify --quiet fix/cache^{commit}"),
+        );
+        yield* fs.writeFileString(calls, "");
+        expect((yield* push("read-once")).envelope.ok).toBe(true);
+        const ran = Str.split(Str.trim(yield* fs.readFileString(calls)), "\n");
+        expect(Arr.takeWhile(ran, (line) => !Str.startsWith("push ")(line))).toEqual([
+          "symbolic-ref -q HEAD",
+          "rev-parse refs/heads/fix/cache",
+          `rev-parse --verify -q ${full}^{commit}`,
+          "symbolic-ref -q HEAD",
+          "remote get-url origin",
+          "symbolic-ref --quiet --short refs/remotes/origin/HEAD",
+          "rev-parse --verify refs/remotes/origin/origin/main",
+          `merge-base -- origin/main ${full}`,
+          `log --format=%h%x00%s%x00%B%x00 ${base}..${full}`,
+        ]);
+      }),
+    ["plain.workflow.ts"],
+  ));

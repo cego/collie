@@ -512,10 +512,14 @@ const outcomeSaying: (removed: ReadonlyArray<string>, outcome: SteerOutcome) => 
     : { ...outcome, human: `${outcome.human}\n${notice}`, redacted: [...removed] };
 };
 
+const checkedOut = (cwd: string) =>
+  Effect.map(shell("git", ["symbolic-ref", "-q", "HEAD"], cwd), (named) =>
+    named.code === 0 ? Str.trim(named.stdout) : "HEAD",
+  );
+
 const pinOf = (cwd: string) =>
   Effect.gen(function* () {
-    const named = yield* shell("git", ["symbolic-ref", "-q", "HEAD"], cwd);
-    const ref = named.code === 0 ? Str.trim(named.stdout) : "HEAD";
+    const ref = yield* checkedOut(cwd);
     const read = yield* shell("git", ["rev-parse", ref], cwd);
     return read.code === 0
       ? {
@@ -527,11 +531,10 @@ const pinOf = (cwd: string) =>
 
 const isCommitIn = (cwd: string, head: string) =>
   Effect.gen(function* () {
-    const format = yield* shell("git", ["rev-parse", "--show-object-format"], cwd);
-    const length = Str.trim(format.stdout) === "sha256" ? 64 : 40;
-    if (head.length !== length || !/^[0-9a-f]+$/.test(head)) {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(head)) {
       return false;
     }
+    // WARNING: an abbreviated or other-format id resolves to a different full id, so equality proves it full.
     const read = yield* shell("git", ["rev-parse", "--verify", "-q", `${head}^{commit}`], cwd);
     return read.code === 0 && Str.trim(read.stdout) === head;
   });
@@ -3476,8 +3479,13 @@ export const frontDoorHandlers = (
                 reason: "the commit this Run's checkout is at could not be read",
               });
             }
-            if (!(yield* isCommitIn(cwd, pin.head))) {
-              return yield* new HostRefused({ reason: `${pin.head} is not a full commit id` });
+            if (head !== undefined && !(yield* isCommitIn(cwd, head))) {
+              return yield* new HostRefused({ reason: `${head} is not a full commit id` });
+            }
+            if (branch !== undefined && (yield* checkedOut(cwd)) !== `refs/heads/${branch}`) {
+              return yield* new HostRefused({
+                reason: `the checkout is no longer on ${branch}; publish again`,
+              });
             }
             const asked = {
               title,
