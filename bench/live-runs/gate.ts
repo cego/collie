@@ -34,7 +34,10 @@ export const Sample = Schema.Struct({
   resume_p90_ms: Schema.Finite,
   cleanup_listing_first_ms: Schema.Finite,
   cleanup_listing_second_ms: Schema.Finite,
-  task_runs_during_cleanup_ms: Schema.Finite,
+  task_runs_during_cleanup_ms: Schema.NullOr(Schema.Finite),
+  task_runs_during_cleanup_sent_ms: Schema.Finite,
+  task_runs_during_cleanup_answered_ms: Schema.Finite,
+  task_runs_overlapped_cleanup: Schema.Boolean,
   board_mismatches: Schema.Finite,
 });
 export type Sample = typeof Sample.Type;
@@ -43,6 +46,20 @@ export const unapplied = (done: typeof Controlled.Type) =>
   done.applied
     ? leftSaid(done)
     : `${done.control} on ${done.runId} was not applied: ${done.detail}`;
+
+interface Span {
+  readonly sent: number;
+  readonly answered: number;
+}
+export const duringListing = (listing: Span, read: Span) => {
+  const overlapped = read.sent >= listing.sent && read.answered < listing.answered;
+  return {
+    task_runs_during_cleanup_ms: overlapped ? Math.round(read.answered - read.sent) : null,
+    task_runs_during_cleanup_sent_ms: Math.round(read.sent - listing.sent),
+    task_runs_during_cleanup_answered_ms: Math.round(read.answered - listing.sent),
+    task_runs_overlapped_cleanup: overlapped,
+  };
+};
 
 export const unobserved = (series: ReadonlyArray<readonly [string, ReadonlyArray<number>]>) =>
   Arr.flatMap(series, ([name, timed]) => (timed.length === 0 ? [`no ${name} was observed`] : []));

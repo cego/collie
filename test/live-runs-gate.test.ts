@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { judged, unapplied, unobserved } from "../bench/live-runs/gate";
+import { duringListing, judged, unapplied, unobserved } from "../bench/live-runs/gate";
 import type { Sample } from "../bench/live-runs/gate";
 
 interface Counts {
@@ -36,6 +36,9 @@ const at = (live: number, moved_facts: number, counts: Counts, over: Partial<Sam
     cleanup_listing_first_ms: 900,
     cleanup_listing_second_ms: 800,
     task_runs_during_cleanup_ms: 70,
+    task_runs_during_cleanup_sent_ms: 0,
+    task_runs_during_cleanup_answered_ms: 70,
+    task_runs_overlapped_cleanup: true,
     board_mismatches: 0,
     ...over,
   };
@@ -145,4 +148,19 @@ test("a control the host recorded without telling the Run, or that left an agent
   expect(unapplied({ ...done, left: ["builder is still working"] })).toBe(
     "Recorded stop run-1, but builder is still working.",
   );
+});
+
+test("a taskRuns answered before the listing it was sent during counts as during it, and one answered after is kept apart with its times", () => {
+  expect(duringListing({ sent: 1000, answered: 9000 }, { sent: 1000, answered: 4000 })).toEqual({
+    task_runs_during_cleanup_ms: 3000,
+    task_runs_during_cleanup_sent_ms: 0,
+    task_runs_during_cleanup_answered_ms: 3000,
+    task_runs_overlapped_cleanup: true,
+  });
+  expect(duringListing({ sent: 1000, answered: 5200 }, { sent: 1000, answered: 5800 })).toEqual({
+    task_runs_during_cleanup_ms: null,
+    task_runs_during_cleanup_sent_ms: 0,
+    task_runs_during_cleanup_answered_ms: 4800,
+    task_runs_overlapped_cleanup: false,
+  });
 });

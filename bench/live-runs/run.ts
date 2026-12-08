@@ -21,7 +21,7 @@ import type { Expected } from "../history-size/seed";
 import { sectionOf } from "../../src/board-model";
 import type { Controlled, TaskView } from "../../src/board-model";
 import { builtBinary, enter, make, root, waitFilled, worldOf } from "../history-size/world";
-import { unapplied, unobserved } from "./gate";
+import { duringListing, unapplied, unobserved } from "./gate";
 
 const WORKLOAD_MS = 60_000;
 const SPREAD_MS = 10_000;
@@ -378,7 +378,6 @@ const sample = Effect.gen(function* () {
     start: Array<number>(),
     resume: Array<number>(),
     listings: Array<number>(),
-    duringCleanup: Array<number>(),
   };
   const runsOf = (task: string) =>
     Effect.flatMap(client.taskRuns({ task }), (read) =>
@@ -403,20 +402,23 @@ const sample = Effect.gen(function* () {
       ),
     { discard: true },
   );
-  const overlap = { sent: Number.NaN, answered: Number.NaN };
+  const firstListing = { sent: Number.NaN, answered: Number.NaN };
+  const readDuring = { sent: Number.NaN, answered: Number.NaN };
   const listed = Effect.gen(function* () {
-    const dispatched = yield* Deferred.make<number>();
+    const dispatched = yield* Deferred.make<void>();
     const listing = yield* Effect.forkChild(
-      Effect.andThen(
-        Effect.suspend(() => Deferred.succeed(dispatched, performance.now())),
-        timed(waits.listings, client.cleanup()),
-      ),
+      Effect.gen(function* () {
+        firstListing.sent = performance.now();
+        yield* Deferred.succeed(dispatched, undefined);
+        yield* client.cleanup();
+        firstListing.answered = performance.now();
+        waits.listings.push(firstListing.answered - firstListing.sent);
+      }),
     );
-    const listingSent = yield* Deferred.await(dispatched);
-    const readSent = performance.now();
-    yield* timed(waits.duringCleanup, runsOf(held[0]!.task));
-    overlap.sent = readSent - listingSent;
-    overlap.answered = performance.now() - listingSent;
+    yield* Deferred.await(dispatched);
+    readDuring.sent = performance.now();
+    yield* runsOf(held[0]!.task);
+    readDuring.answered = performance.now();
     yield* Fiber.join(listing);
     yield* timed(waits.listings, client.cleanup());
   });
@@ -522,7 +524,6 @@ const sample = Effect.gen(function* () {
       ["start answer", waits.start],
       ["resume answer", waits.resume],
       ["cleanup listing", waits.listings],
-      ["taskRuns answer during a cleanup listing", waits.duringCleanup],
     ]),
   );
   yield* say(`waits, ms: ${stringifyJson(waits)}`);
@@ -578,9 +579,7 @@ const sample = Effect.gen(function* () {
     resume_p90_ms: Math.round(nearest(waits.resume, 0.9)),
     cleanup_listing_first_ms: Math.round(waits.listings[0] ?? Number.NaN),
     cleanup_listing_second_ms: Math.round(waits.listings[1] ?? Number.NaN),
-    task_runs_during_cleanup_ms: Math.round(nearest(waits.duringCleanup, 0.5)),
-    task_runs_during_cleanup_sent_ms: Math.round(overlap.sent),
-    task_runs_during_cleanup_answered_ms: Math.round(overlap.answered),
+    ...duringListing(firstListing, readDuring),
     board_mismatches: seededWrong.length + endedWrong.length,
     workload_errors: errors.length,
   };

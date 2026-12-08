@@ -2506,10 +2506,12 @@ JSON object:
   distinct Tasks (a finished Task seeded beside the live ones, then live ones) at 14, 26 and 44 s, where a Task not found
   fails the sample; `control_p50_ms` and `control_p90_ms` over a hold and a release of the
   first live Run at 20 s; `cleanup_listing_first_ms` and `cleanup_listing_second_ms`, a
-  `cleanup` listing taken twice in a row at 33 s, and `task_runs_during_cleanup_ms`, a
-  `taskRuns` sent once the first listing is dispatched, with `task_runs_during_cleanup_sent_ms`
-  and `task_runs_during_cleanup_answered_ms` saying when it was sent and answered after that
-  dispatch, so it overlapped the listing only where they are below `cleanup_listing_first_ms`;
+  `cleanup` listing taken twice in a row at 33 s, and a `taskRuns` sent once the first listing
+  is dispatched: `task_runs_during_cleanup_sent_ms` and `task_runs_during_cleanup_answered_ms`
+  say when it was sent and answered after that dispatch, `task_runs_overlapped_cleanup` whether
+  it answered before the listing did, and `task_runs_during_cleanup_ms` is its wait when it
+  did and `null` when it answered late (a late read does not fail the sample, so no listing has
+  to be slow);
   and at 52 s `start_p50_ms` and `start_p90_ms` over one start of a further `bench-pair` Task,
   and `resume_p50_ms` and `resume_p90_ms` over that Run stopped and resumed, after which it is
   stopped again so the profiles see only the live Tasks. That Task is left out of the final board
