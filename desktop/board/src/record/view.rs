@@ -3504,17 +3504,26 @@ fn pane_frame(
             .color(k.c.text_muted)
     });
     let link = pane_link(held);
-    // WARNING: a narrow record gives where input goes a line of its own, a row of the pane, so it is never cut away.
+    // WARNING: a narrow record moves all but whose pane it is and its actions to a line of its own, so the actions are never cut away.
     let narrow = record.width > 0.0 && record.width < NARROW_RECORD;
     let (said, state) = pane_facts(app, held, &link, k, narrow);
-    let place = held
-        .and_then(|held| held.place())
-        .filter(|_| !narrow)
-        .unwrap_or_else(|| record.machine.clone());
-    let (inline, under) = if narrow {
-        (Vec::new(), said)
+    let wheres = held.and_then(|held| held.place());
+    let place = (!narrow || wheres.is_none()).then(|| {
+        wheres
+            .filter(|_| !narrow)
+            .unwrap_or_else(|| record.machine.clone())
+    });
+    let (runs, inline, state, under) = if narrow {
+        let runs = runs.map(|runs| runs.truncate().shrink().min_w(0.0));
+        let under = said.into_iter().chain(runs).chain(state).collect();
+        (None, Vec::new(), Vec::new(), under)
     } else {
-        (said, Vec::new())
+        (runs, said, state, Vec::new())
+    };
+    let lead = if narrow {
+        lead.truncate().shrink().min_w(0.0)
+    } else {
+        lead
     };
     let split = record.split.is_some();
     let menu_open = record.pane_menu == Some(side);
@@ -3540,7 +3549,7 @@ fn pane_frame(
         .build(k, layer);
     let head = row()
         .key("pane-head")
-        .gap(10.0)
+        .gap(if narrow { 4.0 } else { 10.0 })
         .center_y()
         .w_full()
         .h(36.0)
@@ -3556,15 +3565,15 @@ fn pane_frame(
                 .gap(6.0)
                 .center_y()
                 .child(crate::flow::glyph::glyph(&glyph, 12.0, k))
-                .child(
+                .children((!narrow).then(|| {
                     text(status)
                         .font(k.ty.text_xsmall)
                         .color(k.c.text_muted)
-                        .a11y_hidden(),
-                ),
+                        .a11y_hidden()
+                })),
         )
         .children(runs)
-        .child(
+        .children(place.map(|place| {
             text(place.clone())
                 .key("pane-machine")
                 .label(format!("Machine: {}", record.machine))
@@ -3573,8 +3582,8 @@ fn pane_frame(
                 .color(k.c.text_muted)
                 .truncate()
                 .shrink()
-                .min_w(0.0),
-        )
+                .min_w(0.0)
+        }))
         .children(inline)
         .child(rune::spacer())
         .children(state)

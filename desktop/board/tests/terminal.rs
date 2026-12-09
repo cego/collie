@@ -1103,6 +1103,48 @@ fn a_panes_run_read_that_hears_a_bad_record_is_stopped_and_read_again() {
 }
 
 #[test]
+fn a_record_queued_behind_a_bad_one_on_a_panes_run_read_is_not_heard() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    harness.fake.push("runDetail", Ok(json!("not a record")));
+    harness.fake.push("runDetail", Ok(relaunched("opus-5.6")));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        builder_model(&runtime).as_deref(),
+        Some("opus-5.5"),
+        "a record the stopped read had queued was heard"
+    );
+}
+
+#[test]
+fn at_720_points_with_the_chat_open_each_pane_keeps_its_split_and_actions_in_its_frame() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    runtime.state.nav.chat.set_open(true);
+    runtime.set_viewport((720.0, 480.0), 1.0);
+    runtime.frame(1.0);
+    runtime.frame(1.1);
+    for pane in ["pane-shown", "pane-beside"] {
+        let frame = element(&runtime, pane).unwrap().rect;
+        for key in ["pane-split", "pane-menu"] {
+            let drawn = in_pane(&runtime, pane, key)
+                .unwrap_or_else(|| panic!("{pane} has no {key}"))
+                .rect;
+            assert!(
+                drawn[0] >= frame[0] && drawn[0] + drawn[2] <= frame[0] + frame[2],
+                "{pane}'s {key} at {drawn:?} is outside its frame {frame:?}"
+            );
+        }
+        assert!(
+            header_of(&runtime, pane)
+                .iter()
+                .any(|n| n.starts_with("Harness and model: ")),
+            "{pane} lost its harness and model"
+        );
+    }
+}
+
+#[test]
 fn a_panes_run_is_read_only_while_one_of_its_panes_is_drawn() {
     let harness = Harness::new();
     let (mut runtime, _) = split(&harness);

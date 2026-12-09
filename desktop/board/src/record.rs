@@ -1174,7 +1174,7 @@ impl App {
         let (Some(record), Some(core)) = (&self.record.open, self.core.clone()) else {
             return;
         };
-        let (serial, installation) = (record.serial, record.installation.clone());
+        let installation = record.installation.clone();
         for run in wanted {
             if self.launch_reads.contains_key(&run) {
                 continue;
@@ -1190,7 +1190,7 @@ impl App {
                 "runDetail",
                 payload,
                 move |app: &mut App, heard: Result<KeptRecord, _>| match heard {
-                    Ok(kept) => app.launches_heard(serial, &heard_run, kept),
+                    Ok(kept) => app.launches_heard(read, &heard_run, kept),
                     Err(_) => app.launch_read_ended(&heard_run, read),
                 },
                 move |app: &mut App| app.launch_read_ended(&ended_run, read),
@@ -1212,11 +1212,20 @@ impl App {
         }
     }
 
-    fn launches_heard(&mut self, serial: u64, run: &str, kept: KeptRecord) {
+    /// Takes `kept` only from the read of `run` still current, never from one stopped with
+    /// records it had already queued.
+    fn launches_heard(&mut self, read: u64, run: &str, kept: KeptRecord) {
+        if !self
+            .launch_reads
+            .get(run)
+            .is_some_and(|(at, _)| *at == read)
+        {
+            return;
+        }
         let Some(detail) = kept.detail.filter(|detail| detail.id == run) else {
             return;
         };
-        let Some(record) = self.record.open.as_mut().filter(|r| r.serial == serial) else {
+        let Some(record) = self.record.open.as_mut() else {
             return;
         };
         let agents = detail.agents.flatten().unwrap_or_default();
