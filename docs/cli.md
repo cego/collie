@@ -330,6 +330,7 @@ collie --json run start <workflow> --inputs-json '{"goal":"ship it"}'
 | `--inputs-json`   | Every input at once, as one JSON object.                                    |
 | `--decide s=t`    | Refused: a Run asks its questions when it reaches them.                     |
 | `--task <id>`     | Continue that Task instead of starting a new one, as `task list` prints it. |
+| `--onto <branch>` | The branch its merge request merges into, as `--input onto=`; see below.    |
 | `--title <t>`     | What a new Task is called, instead of a name inferred from the work.        |
 | `--verify <json>` | Repeatable. A check Collie may run to prove it, as one `verify.json` entry. |
 | `--harness <h>`   | The harness this Run's agents run on, over the workflow's own preference.   |
@@ -596,6 +597,14 @@ One `--request-id` is one Task, and the same start request is one Run, whichever
 A create answered once answers the same Task after its Project is archived, and the same
 request naming another Project is refused, so neither a retry nor a reuse files a second
 Task.
+
+`--onto <branch>` on `run start` or `task create` names the branch the work merges into,
+in place of the default branch, for a Workflow that takes one (`plan` and `implement`).
+The Run's branch is cut from that branch's head, Integration merges it, the review reads the
+diff against it and its merge request targets it. A Task created with `--onto` gives it to
+every Run started into it that names none. A branch origin does not have is refused at
+admission, naming it, and no Run is admitted; where origin cannot be listed, its last fetch
+is asked.
 
 `task list` gives the Task id, label and its Runs. Historical `workspace` fields remain
 readable; no external workspace is created.

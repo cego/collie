@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
-import { Effect, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 import { mrRefOf } from "./board-model";
 import { forgeOf } from "./forge/forge";
 import { appendRunJournal, readRunJournal, runJournal } from "./journal";
@@ -27,6 +27,8 @@ const CiTarget = Schema.fromJsonString(
     cwd: Schema.String,
   }),
 );
+
+const isText = Schema.is(Schema.String);
 
 export const rememberCiTarget = (dir: string, target: typeof CiTarget.Type) =>
   appendRunJournal(runJournal(dir, "ci-rechecks.jsonl"), CiTarget, target);
@@ -361,7 +363,12 @@ export const recheckPark = (
           : reply(true, `delivery ${held.delivery} is ${now.state}`);
       }
       case "remote-unavailable": {
-        const branch = yield* defaultBase(shell, view.cwd);
+        const named = Arr.findFirst(Rec.toEntries(view.input ?? {}), ([name, value]) =>
+          view.strategies?.[name] === "target-branch" && isText(value) && value !== ""
+            ? Option.some(value)
+            : Option.none(),
+        );
+        const branch = Option.isSome(named) ? named.value : yield* defaultBase(shell, view.cwd);
         if (branch === null) {
           return reply(false, "no default branch found");
         }

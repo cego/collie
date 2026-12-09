@@ -12,7 +12,12 @@ import { forgeOnPath, serveForges, PROJECT, FORGE_HOST } from "./support/forge";
 
 const Started = Schema.Struct({ runId: Schema.String });
 
-const publishing = (world: World, forge: "github" | "gitlab", commit: ReadonlyArray<string>) =>
+const publishing = (
+  world: World,
+  forge: "github" | "gitlab",
+  commit: ReadonlyArray<string>,
+  onto?: string,
+) =>
   Effect.gen(function* () {
     const git = (args: Array<string>) => exec(["git", ...args], { cwd: world.project });
     for (const args of [
@@ -22,6 +27,7 @@ const publishing = (world: World, forge: "github" | "gitlab", commit: ReadonlyAr
       ["commit", "--allow-empty", "-m", "Initial"],
       ["update-ref", "refs/remotes/origin/main", "HEAD"],
       ["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"],
+      ...(onto === undefined ? [] : [["update-ref", `refs/remotes/origin/${onto}`, "HEAD"]]),
       ["checkout", "-b", "fix/cache"],
       ["remote", "add", "origin", `https://${PROJECT[forge]}.git`],
       ["commit", "--allow-empty", ...commit],
@@ -43,10 +49,16 @@ const publishing = (world: World, forge: "github" | "gitlab", commit: ReadonlyAr
       mrs: [],
     });
     const api = yield* serveForges(fake);
-    const started = yield* collie(world, ["run", "start", "plain", "--input", "note=cache"], {
-      COLLIE_FORGE_API: api,
-      PATH: Bun.env.PATH!,
-    });
+    const started = yield* collie(
+      world,
+      onto === undefined
+        ? ["run", "start", "plain", "--input", "note=cache"]
+        : ["run", "start", "targets", "--input", "note=cache", "--onto", onto],
+      {
+        COLLIE_FORGE_API: api,
+        PATH: Bun.env.PATH!,
+      },
+    );
     const { runId } = yield* Schema.decodeUnknownEffect(Started)(started.envelope.data);
     const file = `${world.home}/description.md`;
     yield* (yield* FileSystem.FileSystem).writeFileString(
@@ -190,6 +202,28 @@ test.each(["github", "gitlab"] as const)(
           expect(yield* fs.readFileString(pushes)).toBe(`${pinned}\n${earlyLine}${pinned}\n`);
         }),
       ["plain.workflow.ts"],
+    ),
+);
+
+test.each(["github", "gitlab"] as const)(
+  "%s publishing a Run started onto a branch opens its request onto that branch",
+  (forge) =>
+    proves(
+      "collie-onto-",
+      (world) =>
+        Effect.gen(function* () {
+          const { fake, publish } = yield* publishing(
+            world,
+            forge,
+            ["-m", "Keep cached results"],
+            "feature/x",
+          );
+          expect((yield* publish("onto")).envelope).toMatchObject({ ok: true });
+          expect(Arr.map((yield* fake.model()).mrs, (mr) => mr.targetBranch)).toEqual([
+            "feature/x",
+          ]);
+        }),
+      ["targets.workflow.ts"],
     ),
 );
 

@@ -253,6 +253,12 @@ const runStart = Command.make(
       Flag.withDescription("Continue this Task instead of starting a new one, by its id"),
       Flag.optional,
     ),
+    onto: Flag.String("onto").pipe(
+      Flag.withDescription(
+        "The branch its merge request merges into, for a Workflow that takes one; the default branch otherwise",
+      ),
+      Flag.optional,
+    ),
     verify: Flag.String("verify").pipe(
       Flag.withDescription(
         'A check Collie may run to prove this Run, repeatable: one verify.json entry, {"name","executable","argv","cwd"}',
@@ -284,6 +290,7 @@ const runStart = Command.make(
     constraint,
     severity,
     task: taskId,
+    onto,
     verify,
     harness,
     model,
@@ -305,7 +312,10 @@ const runStart = Command.make(
           if (resolved._tag === "ContextFailure") {
             return withId(resolved.result);
           }
-          const explicit = yield* parseInput(input, inputsJson);
+          const explicit = yield* parseInput(
+            Option.isSome(onto) ? [...input, `onto=${onto.value}`] : input,
+            inputsJson,
+          );
           if (!explicit.ok) {
             return withId(explicit.error);
           }

@@ -33,13 +33,14 @@ export const integratedLine = (done: Integration) => {
 export const integrateDefault = (
   run: Runner<ChildProcessSpawner.ChildProcessSpawner>,
   cwd: string,
+  target?: string | null,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const git = (...args: Array<string>) => run("git", args, cwd);
     const none = { branch: "", ref: "", sha: "", files: [], reason: "" };
-    const branch = yield* defaultBase(run, cwd);
+    const branch = target === undefined ? yield* defaultBase(run, cwd) : target;
     if (branch === null) {
       return { ...none, status: "unavailable", reason: "no default branch" } satisfies Integration;
     }

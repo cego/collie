@@ -494,6 +494,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         label: action.label ?? null,
         cwd: env.cwd,
         project: action.project ?? null,
+        onto: action.onto ?? null,
       };
       const made = yield* once(
         env.stateDir,
@@ -516,7 +517,12 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             return { refused: `no Project ${action.project} here, or it is archived` };
           }
           if (project === null) {
-            const task = yield* newQueuedTask({ instruction, label: action.label, cwd: env.cwd });
+            const task = yield* newQueuedTask({
+              instruction,
+              label: action.label,
+              cwd: env.cwd,
+              onto: action.onto,
+            });
             return { task: (yield* writeTask(task)).id };
           }
           // WARNING: the same outcome asked again in its Project is the Task already there, so a retried delegation opens no second one.
@@ -533,7 +539,12 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
               if (Option.isSome(same)) {
                 return { task: same.value.id, reused: true };
               }
-              const task = yield* newQueuedTask({ instruction, label: action.label, cwd: env.cwd });
+              const task = yield* newQueuedTask({
+                instruction,
+                label: action.label,
+                cwd: env.cwd,
+                onto: action.onto,
+              });
               const written = yield* writeTask({
                 ...task,
                 project: { installation: installation ?? "", id: project.id },

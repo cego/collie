@@ -90,6 +90,11 @@ export default defineWorkflow({
         description: "The finished Run whose existing work this explicit follow-up recovers",
       }),
     ),
+    onto: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The branch its merge request merges into; empty is the default branch",
+      }),
+    ),
     // oxlint-disable-next-line unicorn/no-thenable -- The workflow input selects the next step using string values.
     then: Schema.optionalKey(
       Schema.Union([
@@ -110,7 +115,7 @@ export default defineWorkflow({
     },
   },
   // oxlint-disable-next-line unicorn/no-thenable -- the Input is named `then`
-  hints: { plan: "work-source", then: "reach" },
+  hints: { plan: "work-source", then: "reach", onto: "target-branch" },
   path: [...delivery, next],
   // WARNING: the branch is built on a worktree of its own, so two Runs never share an index.
   checkout: "branch",
@@ -158,7 +163,7 @@ export default defineWorkflow({
       title: "Keep going on this",
       workflow: "self",
       when: "always",
-      inputs: { plan: "started-with", recovery: "run-dir" },
+      inputs: { plan: "started-with", recovery: "run-dir", onto: "started-with" },
       eligible: (facts) => facts.branch !== null && facts.nothingToLand !== true,
     },
   ],
@@ -226,6 +231,7 @@ export default defineWorkflow({
           );
           return yield* buildEach({
             plan: source.value,
+            onto: asked.onto,
             root: cwd,
             waves: plan.waves,
             changes: plan.changes ?? [],
@@ -371,8 +377,15 @@ const releasing = (delivered: {
     return `${mr}; ${String(yield* children.result(child))}`;
   });
 
+type ShareInput = {
+  readonly plan: string;
+  readonly then: "finish";
+  onto?: string;
+};
+
 const buildEach = (fan: {
   readonly plan: string;
+  readonly onto: string | undefined;
   readonly root: string;
   readonly waves: ReadonlyArray<ReadonlyArray<string>>;
   readonly changes: ReadonlyArray<typeof ChangeReading.Type>;
@@ -409,12 +422,19 @@ const buildEach = (fan: {
         };
         const begun = yield* Deferred.make<void>();
         const share = Effect.gen(function* () {
+          const input: ShareInput = {
+            plan: fan.plan,
+            // oxlint-disable-next-line unicorn/no-thenable -- Nobody attends a Change's share, so it ends at its merge request. implement's Input is named `then`
+            then: "finish",
+          };
+          if (fan.onto !== undefined) {
+            input.onto = fan.onto;
+          }
           const child = yield* children
             .start({
               invocation: invocation(key),
               workflow: "self",
-              // oxlint-disable-next-line unicorn/no-thenable -- Nobody attends a Change's share, so it ends at its merge request. implement's Input is named `then`
-              input: { plan: fan.plan, then: "finish" },
+              input,
               options,
             })
             .pipe(Effect.result, Effect.ensuring(Deferred.succeed(begun, undefined)));

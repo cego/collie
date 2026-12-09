@@ -82,6 +82,7 @@ export interface Watched {
   readonly family: ReadonlyArray<string>;
   readonly dirOf: (runId: string) => string;
   readonly cwdOf: (runId: string) => Effect.Effect<string>;
+  readonly targetOf: (runId: string, cwd: string) => Effect.Effect<string | null>;
   readonly herd: string | null;
 }
 
@@ -91,9 +92,14 @@ type Services =
   | ChildProcessSpawner.ChildProcessSpawner
   | Records;
 
-export const baseOf = Effect.fn("Oversight.baseOf")(function* (cwd: string, rev = "HEAD") {
+export const baseOf = Effect.fn("Oversight.baseOf")(function* (
+  cwd: string,
+  target: string | null,
+  rev = "HEAD",
+) {
   const head = yield* shell("git", ["symbolic-ref", "refs/remotes/origin/HEAD", "--short"], cwd);
-  const upstream = head.code === 0 ? Str.trim(head.stdout) : "origin/main";
+  const upstream =
+    target !== null ? `origin/${target}` : head.code === 0 ? Str.trim(head.stdout) : "origin/main";
   const merged = yield* shell("git", ["merge-base", upstream, rev], cwd);
   return merged.code === 0 && Str.trim(merged.stdout) !== "" ? Str.trim(merged.stdout) : rev;
 });
@@ -133,7 +139,9 @@ export const writeCard = Effect.fn("Oversight.writeCard")(function* (
     readonly report?: Card["report"];
   },
 ) {
-  const facts = baseOf(at.cwd).pipe(
+  const facts = Effect.flatMap(at.targetOf(at.runId, at.cwd), (target) =>
+    baseOf(at.cwd, target),
+  ).pipe(
     Effect.flatMap((base) =>
       Effect.all(
         [
@@ -256,7 +264,14 @@ export const ruleFacts = Effect.fn("Oversight.ruleFacts")(function* (at: Watched
     ? yield* gitOutput(["diff", "--name-only", "MERGE_HEAD"], at.cwd)
     : Arr.join(
         [
-          yield* gitOutput(["diff", "--name-only", `${yield* baseOf(at.cwd)}..HEAD`], at.cwd),
+          yield* gitOutput(
+            [
+              "diff",
+              "--name-only",
+              `${yield* baseOf(at.cwd, yield* at.targetOf(at.runId, at.cwd))}..HEAD`,
+            ],
+            at.cwd,
+          ),
           yield* gitOutput(["diff", "--name-only", "HEAD"], at.cwd),
         ],
         "\n",
@@ -348,7 +363,7 @@ const judgeDrift = Effect.fn("Oversight.judgeDrift")(function* (
     runDir: at.runDir,
     worktree: at.cwd,
     agentsDir: at.agentsDir,
-    base: yield* baseOf(at.cwd),
+    base: yield* baseOf(at.cwd, yield* at.targetOf(at.runId, at.cwd)),
     at: judgedAt,
     ...(judging === "boundary" && { boundary: where }),
   }).pipe(
@@ -586,21 +601,28 @@ interface CrossRunTarget {
   readonly line: string;
 }
 
-const committedWork: (cwd: string, head: string) => Effect.Effect<CrossRunDiff, never, Services> =
-  Effect.fn("Oversight.committedWork")(function* (cwd: string, head: string) {
-    if (head === "") {
-      return { kind: "unread", why: "its card names no commit" };
-    }
-    const base = yield* baseOf(cwd, head);
-    const ran = yield* shell("git", ["diff", `${base}..${head}`, "--unified=3"], cwd);
-    if (ran.code !== 0) {
-      return {
-        kind: "unread",
-        why: Str.split(Str.trim(ran.stderr ?? ""), "\n")[0] || `git diff exited ${ran.code}`,
-      };
-    }
-    return { kind: "shown", blocks: splitDiff(ran.stdout) };
-  });
+const committedWork: (
+  cwd: string,
+  head: string,
+  target: string | null,
+) => Effect.Effect<CrossRunDiff, never, Services> = Effect.fn("Oversight.committedWork")(function* (
+  cwd: string,
+  head: string,
+  target: string | null,
+) {
+  if (head === "") {
+    return { kind: "unread", why: "its card names no commit" };
+  }
+  const base = yield* baseOf(cwd, target, head);
+  const ran = yield* shell("git", ["diff", `${base}..${head}`, "--unified=3"], cwd);
+  if (ran.code !== 0) {
+    return {
+      kind: "unread",
+      why: Str.split(Str.trim(ran.stderr ?? ""), "\n")[0] || `git diff exited ${ran.code}`,
+    };
+  }
+  return { kind: "shown", blocks: splitDiff(ran.stdout) };
+});
 
 export { MERGE_REQUEST } from "./run-records";
 
@@ -677,7 +699,7 @@ const versionVector = Effect.fn("Oversight.versionVector")(function* (
     const read =
       card === undefined
         ? ({ kind: "no card" } as const)
-        : yield* committedWork(cwd, card.revision.head_sha);
+        : yield* committedWork(cwd, card.revision.head_sha, yield* at.targetOf(id, cwd));
     const diff =
       read.kind === "shown" ? { ...read, blocks: read.blocks.slice(0, MAX_FILES) } : read;
     const outputs = yield* outputsIn(`${at.stateDir}/agents/${id}`);

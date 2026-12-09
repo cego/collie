@@ -80,6 +80,8 @@ export const planRunOf = (value: string) =>
 
 export const diffTargetOf = (where: Settled) => settledBy(where, "diff-target");
 
+export const ontoOf = (where: Settled) => settledBy(where, "target-branch")?.value || null;
+
 // WARNING: a recorded Run still carries the old name, so it is still read.
 const OLD_NAMES = new Map<InputStrategy, InputStrategy>([["gitlab-repository", "repository"]]);
 
@@ -158,6 +160,7 @@ const STRATEGY_MEANINGS = new Map<InputStrategy, string>([
     "gitlab-repository",
     "A GitLab or GitHub repository URL, or the absolute path of a local checkout",
   ],
+  ["target-branch", "The branch the Run's merge request merges into; empty is the default branch"],
   ["flag", "true or false"],
   ["optional", "Anything, or empty"],
   ["reach", "How far the Run goes before it asks; empty asks"],

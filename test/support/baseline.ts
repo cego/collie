@@ -3450,6 +3450,56 @@ scenario(
     ),
 );
 
+scenario(
+  "an onto Run's Keep going and its plan's Implement now carry its onto, and a plan chained into implement passes it on",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const facts: ActionFacts = {
+          outcome: "feature",
+          succeeded: false,
+          branch: "feature",
+          mrUrl: null,
+          planIssues: 2,
+          disposed: false,
+          openFindings: 0,
+          diffTarget: null,
+          claim: null,
+        };
+        const carried = (entry: string, id: string, input: Readonly<Record<string, string>>) =>
+          Effect.gen(function* () {
+            const declared = yield* loadEntry(entry).pipe(
+              Effect.map((described) => declaredByModule(described.metadata)),
+              Effect.orDie,
+            );
+            const offer = Option.getOrUndefined(
+              Arr.findFirst(offersFrom(declared, facts), (one) => one.id === id),
+            )!;
+            return inputsFor(offer, { runId: "r", runDir: "/r", facts, input }).onto;
+          });
+        expect(
+          yield* carried(shipped("implement"), "follow-up", { plan: "/p", onto: "feature/x" }),
+        ).toBe("feature/x");
+        expect(
+          yield* carried(shipped("plan"), "implement-now", { goal: "g", onto: "feature/x" }),
+        ).toBe("feature/x");
+        expect(yield* carried(shipped("implement"), "follow-up", { plan: "/p" })).toBeUndefined();
+
+        yield* sharedBranch();
+        yield* rig.queueOutputs([SPEC, TICKETS]);
+        yield* ran({
+          entry: shipped("plan"),
+          runId: "r-plan-onto",
+          // oxlint-disable-next-line unicorn/no-thenable -- Workflow input selects the next workflow; its value is a string.
+          input: { ...GOAL, then: "implement", onto: "feature/x" },
+        });
+        expect(Arr.map(started, (one) => one.input)).toEqual([
+          { plan: `${runDir(dir, "r-plan-onto")}/plan`, ...FINISH, onto: "feature/x" },
+        ]);
+      }),
+    ),
+);
+
 scenario("implement offers Stage as a follow-up on a succeeded Run with its merge request", () =>
   runEffect(
     Effect.gen(function* () {
@@ -5137,6 +5187,72 @@ scenario(
     ),
 );
 
+const mergedOnlyInto = (runId: string, onto: Readonly<Record<string, string>>) =>
+  Effect.gen(function* () {
+    const { git, bin, forge, open, other, run } = yield* awaitingPrerequisite(runId);
+    const upstream = `${rig.root}/upstream`;
+    yield* git(upstream, "branch", "feature/x");
+    yield* git(upstream, "push", "-q", "origin", "feature/x");
+    const waiting = yield* Effect.forkChild(ran({ ...run, input: { ...run.input, ...onto } }));
+    const line = `${other}'s Change to merge`;
+    yield* until(
+      () => awaitingOn(runId),
+      (on) => on === line,
+    );
+    yield* git(upstream, "switch", "-qc", "side");
+    yield* (yield* FileSystem.FileSystem)
+      .writeFileString(`${upstream}/side.txt`, "side\n")
+      .pipe(Effect.orDie);
+    yield* git(upstream, "add", "side.txt");
+    yield* git(upstream, "commit", "-qm", "the other Run's Change");
+    const merged = yield* git(upstream, "rev-parse", "HEAD");
+    const into = (branch: string) =>
+      Effect.gen(function* () {
+        yield* git(upstream, "switch", "-q", branch);
+        yield* git(upstream, "merge", "-q", "--no-edit", "side");
+        yield* git(upstream, "push", "-q", "origin", branch);
+      });
+    yield* into(onto.onto === undefined ? "feature/x" : "master");
+    yield* forge.set({ ...open, mrs: [{ ...open.mrs[0]!, state: "merged", mergedSha: merged }] });
+    const asked = forge.requests().length;
+    yield* until(
+      () => Effect.sync(() => forge.requests().length),
+      (now) => now >= asked + 2,
+    );
+    return { bin, line, waiting, into };
+  });
+
+scenario(
+  "a ticket onto a shared branch waits through its prerequisite's merge into master, and lands once the shared branch has it",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-prerequisite-onto";
+        const { bin, line, waiting, into } = yield* mergedOnlyInto(runId, { onto: "feature/x" });
+        expect(yield* awaitingOn(runId)).toBe(line);
+
+        yield* into("feature/x");
+        const result = yield* Fiber.join(waiting);
+        yield* bin.restore();
+        expect(said(result)).toBe("Landed");
+      }),
+    ),
+);
+
+scenario(
+  "a default-branch ticket waits on while its prerequisite is merged only into a shared branch",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-prerequisite-shared-only";
+        const { bin, line, waiting } = yield* mergedOnlyInto(runId, {});
+        expect(yield* awaitingOn(runId)).toBe(line);
+        yield* Fiber.interrupt(waiting);
+        yield* bin.restore();
+      }),
+    ),
+);
+
 scenario("a hold ends a ticket's wait on another Run's Change, and clears what it awaited", () =>
   runEffect(
     Effect.gen(function* () {
@@ -5330,6 +5446,7 @@ const builtUntilDelivering = (
   tickets: ReadonlyArray<string>,
   outputs: ReadonlyArray<Schema.Json | null>,
   hands: ReadonlyArray<{ readonly operation: string; readonly step: Step }>,
+  given: Readonly<Record<string, string>> = {},
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -5345,7 +5462,7 @@ const builtUntilDelivering = (
     // WARNING: a Slice pushes its branch, which must not be the default branch that moves under it.
     yield* exec(["git", "checkout", "-q", "-b", "feature"], { cwd: rig.projectDir });
     const running = yield* Effect.forkChild(
-      ran({ entry: shipped("implement"), runId, input: { plan, ...FINISH } }),
+      ran({ entry: shipped("implement"), runId, input: { plan, ...FINISH, ...given } }),
     );
     const agents = `${dir}/agents/${runId}`;
     for (const { operation, step } of hands) {
@@ -5399,6 +5516,91 @@ scenario("implement merges a moved default branch before the next Slice", () =>
       expect(yield* asked("r-drift", "02-second.md")).not.toContain("conflicts in");
     }),
   ),
+);
+
+const sharedBranch = () =>
+  Effect.gen(function* () {
+    const origin = yield* withOrigin();
+    const upstream = `${rig.root}/upstream`;
+    const fs = yield* FileSystem.FileSystem;
+    const moveShared = (file: string, body: string) =>
+      Effect.gen(function* () {
+        yield* origin.git(upstream, "checkout", "-q", "feature/x");
+        yield* fs.writeFileString(`${upstream}/${file}`, body);
+        yield* origin.git(upstream, "add", file);
+        yield* origin.git(upstream, "commit", "-qm", `change ${file}`);
+        yield* origin.git(upstream, "push", "-q", "origin", "feature/x");
+        const sha = yield* origin.git(upstream, "rev-parse", "HEAD");
+        yield* origin.git(upstream, "checkout", "-q", "master");
+        return sha;
+      }).pipe(Effect.orDie);
+    yield* origin.git(upstream, "branch", "feature/x");
+    const shared = yield* moveShared("shared.txt", "shared\n");
+    yield* origin.git(rig.projectDir, "fetch", "-q", "origin");
+    yield* origin.git(rig.projectDir, "checkout", "-q", "-B", "start", "origin/feature/x");
+    return { ...origin, shared, moveShared };
+  });
+
+scenario(
+  "implement onto a shared branch integrates that branch and never the moved default branch",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const { git, moveMaster, moveShared } = yield* sharedBranch();
+        let master = "";
+        let shared = "";
+        const { log } = yield* builtUntilDelivering(
+          "r-onto-drift",
+          TWO_TICKETS,
+          [null, CLEAN_SYNTHESIS, slicedAs("made the second"), CLEAN_SYNTHESIS],
+          [
+            {
+              operation: "01-first.md",
+              step: Effect.gen(function* () {
+                master = yield* moveMaster("upstream.txt", "theirs\n");
+                shared = yield* moveShared("feature.txt", "shared\n");
+              }),
+            },
+          ],
+          { onto: "feature/x" },
+        );
+
+        expect(log).toContain(`integrated feature/x@${shared}`);
+        expect(log).not.toContain("integrated master@");
+        yield* git(rig.projectDir, "merge-base", "--is-ancestor", shared, "HEAD");
+        const carried = yield* exec(["git", "merge-base", "--is-ancestor", master, "HEAD"], {
+          cwd: rig.projectDir,
+        });
+        expect(carried.exitCode).toBe(1);
+      }),
+    ),
+);
+
+scenario(
+  "implement onto a shared branch with no commits over it has nothing to land, though the default branch differs",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-onto-nothing";
+        const { bin } = yield* onSlices(runId, ["unit"], () =>
+          Effect.gen(function* () {
+            const { moveMaster } = yield* sharedBranch();
+            yield* moveMaster("upstream.txt", "theirs\n");
+          }),
+        );
+        const plan = yield* planOf(ONE_SLICE);
+        yield* rig.queueOutputs([slicedAs("found it already met"), CLEAN_SYNTHESIS]);
+        const result = yield* ran({
+          entry: shipped("implement"),
+          runId,
+          input: { plan, onto: "feature/x", ...FINISH },
+        });
+        yield* bin.restore();
+
+        expect(said(result)).toStartWith("nothing to land: no commits over ");
+        expect(said(result)).toContain("where this branch leaves feature/x");
+      }),
+    ),
 );
 
 scenario("a conflict with the moved default branch is the next Slice's first work", () =>

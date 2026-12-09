@@ -3751,3 +3751,122 @@ test("a start on the branch of an archived Task joins it and makes it Live again
       expect(yield* archivedAt(first)).toBeNull();
     }).pipe(Effect.provide(recordsAt(dir()))),
   ));
+
+const sharedBranchCut = Effect.gen(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  yield* withOrigin;
+  const commitOn = (branch: string, body: string) =>
+    Effect.gen(function* () {
+      yield* committing(rig.projectDir, "checkout", "--quiet", branch);
+      yield* fs.writeFileString(`${rig.projectDir}/shared.txt`, body);
+      yield* committing(rig.projectDir, "add", "shared.txt");
+      yield* committing(rig.projectDir, "commit", "--quiet", "-m", `${branch}: ${body}`);
+      yield* committing(rig.projectDir, "push", "--quiet", "origin", branch);
+      return yield* headOf(rig.projectDir);
+    });
+  yield* committing(rig.projectDir, "branch", "feature/x");
+  const shared = yield* commitOn("feature/x", "the shared branch's\n");
+  const master = yield* commitOn("master", "the default branch's\n");
+  return { shared, master };
+});
+
+const onePlan = (name: string) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const plan = `${rig.root}/${name}`;
+    yield* fs.makeDirectory(`${plan}/issues`, { recursive: true });
+    yield* fs.writeFileString(`${plan}/SPEC.md`, "# The spec\n");
+    yield* fs.writeFileString(`${plan}/issues/01-only.md`, "# The only one\n");
+    return plan;
+  });
+
+test("implement started onto a branch cuts its branch from that branch's head, and one started without onto from the default branch's", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const heads = yield* sharedBranchCut;
+      const onto = yield* onePlan("onto");
+      const plain = yield* onePlan("plain");
+      const seen = yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const [implement] = yield* loaded(registry, [shipped("implement")]);
+          const placed = (request: string, text: Readonly<Record<string, string>>) =>
+            Effect.gen(function* () {
+              const started = yield* start(implement!, { request, text });
+              if (started._tag === "Failure") {
+                return yield* Effect.die(started.failure);
+              }
+              const view = yield* until(
+                () => registry.view(started.success.runId),
+                (view) => view?.worktree?.path != null,
+              );
+              return yield* headOf(view!.worktree!.path);
+            });
+          return {
+            onto: yield* placed("r1", { plan: onto, onto: "feature/x" }),
+            plain: yield* placed("r2", { plan: plain }),
+          };
+        }),
+      );
+      expect(seen).toEqual({ onto: heads.shared, plain: heads.master });
+    }),
+  ));
+
+test("a start onto a branch origin does not have is refused at admission, naming the branch, and admits no Run", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* sharedBranchCut;
+      const plan = yield* onePlan("gone");
+      const seen = yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const [implement] = yield* loaded(registry, [shipped("implement")]);
+          const started = yield* start(implement!, {
+            request: "r1",
+            text: { plan, onto: "feature/gone" },
+          });
+          return { refused: refusedWith(started), runs: yield* (yield* Store).runs };
+        }),
+      );
+      expect(seen.refused).toContain("feature/gone");
+      expect(seen.runs).toEqual([]);
+    }),
+  ));
+
+test("the first Run of a Task queued onto a branch is cut from that branch and keeps it as its onto", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const heads = yield* sharedBranchCut;
+      const plan = yield* onePlan("queued");
+      const seen = yield* hosted(
+        Effect.gen(function* () {
+          yield* writeTask({
+            id: "task-1",
+            workspace: null,
+            label: "Project | Picker",
+            cwd: rig.projectDir,
+            created_at: "2026-09-23T00:00:00.000Z",
+            instruction: "Build the picker",
+            queued_at: "2026-09-23T00:00:00.000Z",
+            onto: "feature/x",
+          });
+          const registry = yield* Registry;
+          const [implement] = yield* loaded(registry, [shipped("implement")]);
+          const started = yield* start(implement!, {
+            request: "r1",
+            text: { plan },
+            task: "task-1",
+          });
+          if (started._tag === "Failure") {
+            return yield* Effect.die(started.failure);
+          }
+          const view = yield* until(
+            () => registry.view(started.success.runId),
+            (view) => view?.worktree?.path != null,
+          );
+          return { head: yield* headOf(view!.worktree!.path), onto: view!.input.onto };
+        }),
+      );
+      expect(seen).toEqual({ head: heads.shared, onto: "feature/x" });
+    }),
+  ));

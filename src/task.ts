@@ -26,6 +26,8 @@ export const TaskSchema = Schema.Struct({
   instruction: Schema.optionalKey(Schema.String),
   // WARNING: a queued Task has no Run; this is what tells it from one whose Runs are all gone.
   queued_at: Schema.optionalKey(Schema.String),
+  // WARNING: the branch its Runs merge into when they name none; absent is the default branch.
+  onto: Schema.optionalKey(Schema.String),
   // WARNING: absent means unassigned, and older records are all unassigned.
   project: Schema.optionalKey(Schema.NullOr(ProjectRefSchema)),
   // WARNING: bumped by every filing or move, so a stale one is refused rather than applied.
@@ -317,9 +319,10 @@ export const newQueuedTask = Effect.fn("task.newQueuedTask")(function* (opts: {
   readonly label?: string | undefined;
   readonly cwd: string;
   readonly herd?: string | null;
+  readonly onto?: string | undefined;
 }) {
   const now = yield* nowIso;
-  return {
+  const queued: TaskRecord = {
     id: `task-${pipe_(yield* (yield* SecureRandom.SecureRandom).uuidV4(), Str.slice(0, 8))}`,
     workspace: null,
     label: opts.label ?? queuedLabel(opts.instruction),
@@ -329,5 +332,6 @@ export const newQueuedTask = Effect.fn("task.newQueuedTask")(function* (opts: {
     created_at: now,
     instruction: opts.instruction,
     queued_at: now,
-  } satisfies TaskRecord;
+  };
+  return opts.onto === undefined || opts.onto === "" ? queued : { ...queued, onto: opts.onto };
 });
