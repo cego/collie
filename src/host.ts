@@ -167,7 +167,7 @@ import { runLog } from "./agent-end";
 import { hostLogger, rotateInPlace } from "./host-log";
 import { handoffsDir, handoffsIn } from "./handoffs";
 import { Catalogue, discover, searchPath } from "./discovery";
-import { readFinishedTasks, readTaskContext, readTaskRuns } from "./task-record";
+import { readFinishedTasks, readTaskContext, readTaskRuns, taskEvidence } from "./task-record";
 import { readTaskChanges } from "./task-changes";
 import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
@@ -3198,10 +3198,7 @@ export const frontDoorHandlers = (
           if (view === null) {
             return null;
           }
-          const board = Option.match(yield* Stream.runHead(shared.boards), {
-            onNone: () => [],
-            onSome: (built) => built.views,
-          });
+          const board = (yield* shared.latest).views;
           const card = Option.getOrUndefined(
             Arr.findFirst(board, (one) => one.runs.includes(runId)),
           );
@@ -3637,19 +3634,52 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         taskRuns: ({ task, before, limit }) =>
-          readTaskRuns({
-            installation,
-            runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
-            evidence: (run) => Effect.map(artefacts.reconcile(run), (read) => read.items),
-            task,
-            before,
-            limit,
+          Effect.gen(function* () {
+            const read = yield* readTaskRuns({
+              installation,
+              runs: registry
+                .scoped({ _tag: "task", task })
+                .pipe(Effect.map(Arr.map(shared.factsOf))),
+              evidence: (run) => Effect.map(artefacts.cached(run), (read) => read.items),
+              task,
+              before,
+              limit,
+            });
+            if (read === null) {
+              return null;
+            }
+            if (read.page.length > 0) {
+              const archive = yield* CardRows.use((rows) => rows.archiveOf([task]));
+              if (archive.get(task)?.archived != null) {
+                yield* artefacts.scheduleDiscovery(read.page).pipe(Effect.forkIn(controls));
+              }
+            }
+            return read.record;
           }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
+        taskRunEvidence: ({ runs }) =>
+          artefacts.changed(runs).pipe(
+            Stream.debounce("100 millis"),
+            Stream.mapEffect(() =>
+              Effect.forEach(
+                runs,
+                (run) =>
+                  Effect.map(artefacts.cached({ id: run }), ({ items }) => ({
+                    run,
+                    evidence: taskEvidence(items),
+                  })),
+                { concurrency: 4 },
+              ),
+            ),
+          ),
         taskChanges: ({ task }) =>
-          readTaskChanges({ env, installation, task }).pipe(
+          readTaskChanges({
+            installation,
+            runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
+            task,
+          }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
