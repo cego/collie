@@ -122,6 +122,9 @@ fn main() {
         .arg(out.join("zig-out"))
         .arg("--cache-dir")
         .arg(&cache)
+        // Zig 0.17.1 aborts unpacking package tarballs another build left in ~/.cache/zig/p.
+        // `zig build` has no --global-cache-dir, so the variable it reads is set instead.
+        .env("ZIG_GLOBAL_CACHE_DIR", cache.join("global"))
         .arg("--system")
         .arg(&packages)
         .status()

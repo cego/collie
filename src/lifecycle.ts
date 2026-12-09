@@ -2119,11 +2119,13 @@ const profileSaid = ({ path, windowMs, cpu, functions, statements }: HostProfile
       (one) =>
         `  ${Str.padStart(9, " ")(one.selfMs.toFixed(1))} ms  ${Str.padStart(5, " ")((one.share * 100).toFixed(1))}%  ${one.name}${one.location === null ? "" : `  ${one.location}`}`,
     ),
-    ...(statements.length === 0 ? [] : ["SQL statements by time (ms, calls, rows):"]),
+    ...(statements.length === 0
+      ? []
+      : ["SQL statements by time, per issuing span (ms, calls, rows, span):"]),
     ...Arr.map(
       statements,
       (one) =>
-        `  ${Str.padStart(9, " ")(one.ms.toFixed(1))} ms  ${Str.padStart(7, " ")(String(one.calls))}  ${Str.padStart(9, " ")(String(one.rows))}  ${Str.replaceAll(/\s+/g, " ")(one.sql)}`,
+        `  ${Str.padStart(9, " ")(one.ms.toFixed(1))} ms  ${Str.padStart(7, " ")(String(one.calls))}  ${Str.padStart(9, " ")(String(one.rows))}  ${one.span}  ${Str.replaceAll(/\s+/g, " ")(one.sql)}`,
     ),
   ]);
 

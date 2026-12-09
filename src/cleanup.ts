@@ -10,6 +10,7 @@ import {
   Exit,
   FileSystem,
   Option,
+  Order,
   Path,
   Schema,
   Semaphore,
@@ -120,15 +121,16 @@ export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
     string,
     {
       readonly stamp: string;
-      readonly at: number;
+      readonly until: number;
       readonly reason: string;
       readonly on: string | undefined;
     }
   >(),
   runs: new Map<
     string,
-    { readonly ending: string; readonly at: number; readonly checkouts: ReadonlyArray<string> }
+    { readonly ending: string; readonly until: number; readonly checkouts: ReadonlyArray<string> }
   >(),
+  firstLapses: { checkouts: new Array<number>(), runs: new Array<number>() },
 });
 export type KeptVerdicts = ReturnType<typeof keptVerdicts>;
 
@@ -169,7 +171,13 @@ const checkoutStamp = (target: string) =>
     const commits = Effect.gen(function* () {
       const refs: Array<string> = [];
       for (let ref = symbolic(head); ref !== undefined && refs.length < 5;) {
-        const at = yield* read(`${perWorktree.test(ref) ? gitDir : common}/${ref}`, "-");
+        const main = /^main-worktree\/(.+)$/.exec(ref)?.[1];
+        const at = yield* read(
+          main !== undefined
+            ? `${common}/${main}`
+            : `${perWorktree.test(ref) ? gitDir : common}/${ref}`,
+          "-",
+        );
         refs.push(at);
         ref = symbolic(at);
       }
@@ -190,7 +198,7 @@ const rememberedKeep: (
     const known = kept.checkouts.get(target);
     if (
       known === undefined ||
-      now - known.at >= kept.limitMs ||
+      now >= known.until ||
       (yield* checkoutStamp(target)) !== known.stamp
     ) {
       return undefined;
@@ -200,15 +208,87 @@ const rememberedKeep: (
       : undefined;
   });
 
+type FirstKeep = { readonly key: string; readonly settle: (until: number) => void };
+
+const settleIn =
+  <V extends { readonly until: number }>(map: Map<string, V>, key: string) =>
+  (until: number) => {
+    const entry = map.get(key);
+    if (entry !== undefined) {
+      map.set(key, { ...entry, until });
+    }
+  };
+
+const SWEEP_SHARE = 0.4;
+const FEW_KEEPS = 8;
+
+const fullestAround = (lapsing: ReadonlyArray<number>, at: number, span: number) => {
+  const near = Arr.sort(
+    Arr.filter(lapsing, (one) => Math.abs(one - at) <= span),
+    Order.Number,
+  );
+  let fullest = Arr.filter(near, (one) => one >= at).length;
+  let to = 0;
+  for (const [from, start] of near.entries()) {
+    if (start > at) {
+      break;
+    }
+    while ((near[to] ?? Infinity) <= start + span) {
+      to++;
+    }
+    fullest = Math.max(fullest, to - from);
+  }
+  return fullest;
+};
+
+const spreadFirstLapses = (
+  limitMs: number,
+  firsts: ReadonlyArray<FirstKeep>,
+  now: number,
+  lapsing: Array<number>,
+) => {
+  if (limitMs <= 0) {
+    return;
+  }
+  const waiting = Arr.filter(lapsing, (at) => at > now);
+  const half = Math.max(Math.ceil((waiting.length + firsts.length) / 2), FEW_KEEPS);
+  const phased = Arr.sort(
+    Arr.map(firsts, (one) => {
+      const phase = Number(BigInt(Bun.hash(one.key)) % BigInt(limitMs));
+      return { ...one, after: (((phase - now) % limitMs) + limitMs) % limitMs || limitMs };
+    }),
+    Order.mapInput(Order.Number, (one: { readonly after: number }) => one.after),
+  );
+  for (const one of phased) {
+    const thirds = Arr.map(Arr.make(0, 1, 2), (third) => {
+      const after = one.after + (third * limitMs) / 3;
+      const at = now + (after > limitMs ? after - limitMs : after);
+      return {
+        at,
+        over: Math.max(0, fullestAround(waiting, at, limitMs * SWEEP_SHARE) + 1 - half),
+      };
+    });
+    const { at } = Arr.headNonEmpty(
+      Arr.sort(
+        thirds,
+        Order.mapInput(Order.Number, (one: { readonly over: number }) => one.over),
+      ),
+    );
+    waiting.push(at);
+    one.settle(at);
+  }
+  lapsing.splice(0, lapsing.length, ...waiting);
+};
+
 // WARNING: stamped after judging, since judging may itself touch the index; a change it hides only keeps longer.
 const rememberKeep = (
   kept: KeptVerdicts,
   target: string,
   keep: { readonly reason: string; readonly on: string | undefined },
-  now: number,
+  until: number,
 ) =>
   Effect.map(checkoutStamp(target), (stamp) => {
-    kept.checkouts.set(target, { stamp, at: now, ...keep });
+    kept.checkouts.set(target, { stamp, until, ...keep });
   });
 
 export const cleanupLines = (report: CleanupReport, applied: boolean) =>
@@ -668,15 +748,27 @@ export const worktreesSweeper: (opts: {
                 return reason;
               }),
       });
+      const firsts: Array<FirstKeep> = [];
       for (const one of round.judged) {
         if (kept === undefined || served.has(one.path)) {
           continue;
         }
         if (one.why === undefined && one.keep !== undefined && one.keep !== UNASKED) {
-          yield* rememberKeep(kept, one.path, { reason: one.keep, on: undefined }, now);
+          if (!kept.checkouts.has(one.path)) {
+            firsts.push({ key: one.path, settle: settleIn(kept.checkouts, one.path) });
+          }
+          yield* rememberKeep(
+            kept,
+            one.path,
+            { reason: one.keep, on: undefined },
+            now + kept.limitMs,
+          );
         } else {
           kept.checkouts.delete(one.path);
         }
+      }
+      if (kept !== undefined) {
+        spreadFirstLapses(kept.limitMs, firsts, now, kept.firstLapses.checkouts);
       }
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
@@ -1679,21 +1771,28 @@ export const runCheckoutsSweeper: (opts: {
     kind,
     judge: Effect.gen(function* () {
       const liveOnce = yield* Effect.cached(open);
+      const fs = yield* FileSystem.FileSystem;
+      const stillCheckouts = (paths: ReadonlyArray<string>) =>
+        Effect.map(
+          Effect.forEach(paths, (path) =>
+            fs.exists(`${path}/.git`).pipe(Effect.orElseSucceed(() => false)),
+          ),
+          Arr.every(Boolean),
+        );
       const kept = opts.kept;
       const now = yield* Clock.currentTimeMillis;
       const remembered = (target: string) =>
         kept === undefined ? Effect.undefined : rememberedKeep(kept, target, now);
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
+      const firstWalks: Array<FirstKeep> = [];
+      const firstKeeps: Array<FirstKeep> = [];
       for (const run of ended) {
         const ending = `${run.state}|${run.finished}`;
-        const walked = kept?.runs.get(run.dir);
-        if (
-          kept !== undefined &&
-          walked !== undefined &&
-          walked.ending === ending &&
-          now - walked.at < kept.limitMs
-        ) {
+        const known = kept?.runs.get(run.dir);
+        const walked =
+          known !== undefined && known.ending === ending && now < known.until ? known : undefined;
+        if (walked !== undefined) {
           const still = yield* Effect.forEach(walked.checkouts, (target) =>
             Effect.map(remembered(target), (reason) =>
               reason === undefined ? undefined : { kind, target, reason },
@@ -1705,7 +1804,11 @@ export const runCheckoutsSweeper: (opts: {
             continue;
           }
         }
-        const found = yield* checkoutsIn(run.dir);
+        const reused =
+          walked !== undefined && (yield* stillCheckouts(walked.checkouts))
+            ? walked.checkouts
+            : undefined;
+        const found = reused ?? (yield* checkoutsIn(run.dir));
         const pending = new Set(found);
         const fresh = new Map<string, { reason: string; on: string | undefined }>();
         let allKept = true;
@@ -1759,14 +1862,24 @@ export const runCheckoutsSweeper: (opts: {
         }
         if (kept !== undefined) {
           for (const [target, keep] of fresh) {
-            yield* rememberKeep(kept, target, keep, now);
+            if (!kept.checkouts.has(target)) {
+              firstKeeps.push({ key: target, settle: settleIn(kept.checkouts, target) });
+            }
+            yield* rememberKeep(kept, target, keep, now + kept.limitMs);
           }
-          if (allKept) {
-            kept.runs.set(run.dir, { ending, at: now, checkouts: found });
-          } else {
+          if (!allKept) {
             kept.runs.delete(run.dir);
+          } else if (reused === undefined) {
+            if (!kept.runs.has(run.dir)) {
+              firstWalks.push({ key: run.dir, settle: settleIn(kept.runs, run.dir) });
+            }
+            kept.runs.set(run.dir, { ending, until: now + kept.limitMs, checkouts: found });
           }
         }
+      }
+      if (kept !== undefined) {
+        spreadFirstLapses(kept.limitMs, firstWalks, now, kept.firstLapses.runs);
+        spreadFirstLapses(kept.limitMs, firstKeeps, now, kept.firstLapses.checkouts);
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
       return {
@@ -1785,6 +1898,9 @@ export const runCheckoutsSweeper: (opts: {
         const fs = yield* FileSystem.FileSystem;
         if (!(yield* fs.exists(item.target).pipe(Effect.orElseSucceed(() => false)))) {
           return { kept: "nothing to remove any more" };
+        }
+        if (!(yield* fs.exists(`${item.target}/.git`).pipe(Effect.orElseSucceed(() => false)))) {
+          return { kept: "it is not a checkout any more" };
         }
         const nested = yield* checkoutsIn(item.target);
         if (nested.length > 0) {
