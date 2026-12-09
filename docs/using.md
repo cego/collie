@@ -2560,8 +2560,9 @@ Its threads run with no approval prompts and
 no sandbox, so its shell and file edits reach this computer without asking first, as on the
 other harnesses, and Collie's system prompt goes in as developer instructions. The Flock
 chat's thread instead runs in Codex's `read-only` sandbox with `features.shell_tool = false`:
-with no shell it reads files only on a Machine, through `collie_read`, `collie_glob` and
-`collie_grep`, and cannot read a PDF by the path Desktop lists. Collie's tools,
+with no shell it still views a local image with Codex's own `view_image`, reads other files
+only on a Machine, through `collie_read`, `collie_glob` and `collie_grep`, and cannot read a
+PDF by the path Desktop lists. Collie's tools,
 the Machine file tools and AskUserQuestion reach it through the same loopback MCP endpoint
 as Pi's, under the private server name `collie_desktop`, given to each thread with the others, with the token in the child's
 environment and the 24-hour tool timeout. Unset, the model is Codex's own configured one, at
@@ -2575,9 +2576,9 @@ ends the session with what it printed. A question Codex's App Server asks the cl
 such as an elicitation, is refused, so the turn goes on.
 
 What Codex cannot take is said here rather than dropped: it has no PDF input, so a PDF goes by
-the path Desktop lists in the message, which Codex reads with its shell; claude.ai connectors
-do not reach it; and nothing stops its
-shell reading your agents' session stores (`~/.claude/projects`, `~/.codex/sessions` and the
+the path Desktop lists in the message, which a Project or Task chat's Codex reads with its
+shell and the Flock chat's cannot; claude.ai connectors do not reach it; and nothing stops a
+Project or Task chat's shell reading your agents' session stores (`~/.claude/projects`, `~/.codex/sessions` and the
 like), which Claude Code's and Pi's chats refuse. Codex could refuse them only with its
 sandbox, which needs user namespaces this computer may not give it.
 
