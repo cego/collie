@@ -1510,6 +1510,7 @@ const collieAction = (
     | Extract<DesktopAction, { _tag: "TaskFile" }>
     | Extract<DesktopAction, { _tag: "Start" }>
     | Extract<DesktopAction, { _tag: "TaskFollow" }>
+    | Extract<DesktopAction, { _tag: "CriterionTick" }>
     | Extract<DesktopAction, { _tag: "TaskUnfollow" }>,
 ) => {
   const returned: Action = (() => {
@@ -1537,6 +1538,14 @@ const collieAction = (
         return { kind: "task_follow", task: action.task };
       case "TaskUnfollow":
         return { kind: "task_unfollow", task: action.task };
+      case "CriterionTick":
+        return {
+          kind: "criterion_tick",
+          task: action.task,
+          ticket: action.ticket,
+          criterion: action.criterion,
+          ticked: action.ticked,
+        };
     }
   })();
   return returned;
@@ -1583,6 +1592,8 @@ const aboutOf = (action: DesktopAction) => {
       return { about: action.task, what: `${Str.toLowerCase(action._tag)} ${action.task}` };
     case "TaskPost":
       return { about: action.task, what: `a post to ${action.task}` };
+    case "CriterionTick":
+      return { about: action.task, what: `a criterion tick on ${action.task}` };
     default:
       return {
         about: action.runId,
@@ -1749,6 +1760,7 @@ export const act = (
       case "ProjectRestore":
       case "TaskFollow":
       case "TaskUnfollow":
+      case "CriterionTick":
         return door.act({ actions: [collieAction(action)], request }).pipe(
           Effect.flatMap(([done]) =>
             done?.state === "applied"

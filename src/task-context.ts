@@ -120,6 +120,15 @@ const decodePost = Schema.decodeOption(PostJson);
 
 export const TASK_CONTEXT = "collie/task-context";
 
+interface CriterionTickRow {
+  readonly ticket: string;
+  readonly key: string;
+  readonly ticked: 0 | 1;
+  readonly name: string;
+  readonly origin: string;
+  readonly at: string;
+}
+
 export interface ContextApi {
   readonly revisions: (task: string) => Effect.Effect<ReadonlyArray<TaskSpec>>;
   readonly revision: (task: string, revision: number) => Effect.Effect<TaskSpec | null>;
@@ -132,6 +141,14 @@ export interface ContextApi {
     before: number | null,
   ) => Effect.Effect<ReadonlyArray<TaskPost>>;
   readonly add: (post: TaskPost) => Effect.Effect<TaskPost | null>;
+  readonly ticks: (task: string) => Effect.Effect<ReadonlyArray<CriterionTickRow>>;
+  readonly tick: (
+    row: CriterionTickRow & {
+      readonly task: string;
+      readonly request: string;
+      readonly criterion: string;
+    },
+  ) => Effect.Effect<void>;
   readonly mark: (task: string) => Effect.Effect<number>;
 }
 
@@ -204,10 +221,25 @@ export const taskContextLayer = Layer.effect(TaskContext)(
           ),
           Effect.orDie,
         ),
+      ticks: (task) =>
+        sql<CriterionTickRow>`
+          SELECT ticket, key, ticked, name, origin, at FROM collie_criterion_ticks
+          WHERE seq IN (
+            SELECT MAX(seq) FROM collie_criterion_ticks WHERE task = ${task} GROUP BY ticket, key
+          )
+        `.pipe(Effect.orDie),
+      tick: (row) =>
+        sql`
+          INSERT INTO collie_criterion_ticks (task, request, ticket, criterion, key, ticked, name, origin, at)
+          VALUES (${row.task}, ${row.request}, ${row.ticket}, ${row.criterion}, ${row.key},
+                  ${row.ticked}, ${row.name}, ${row.origin}, ${row.at})
+          ON CONFLICT (task, request) DO NOTHING
+        `.pipe(Effect.andThen(changed(row.task)), Effect.orDie),
       mark: (task) =>
         sql<{ readonly mark: number }>`
           SELECT (SELECT COALESCE(MAX(seq), 0) FROM collie_task_posts WHERE task = ${task})
-            + (SELECT COALESCE(MAX(revision), 0) FROM collie_task_specs WHERE task = ${task}) AS mark
+            + (SELECT COALESCE(MAX(revision), 0) FROM collie_task_specs WHERE task = ${task})
+            + (SELECT COALESCE(MAX(seq), 0) FROM collie_criterion_ticks WHERE task = ${task}) AS mark
         `.pipe(
           Effect.map((rows) => rows[0]?.mark ?? 0),
           Effect.orDie,

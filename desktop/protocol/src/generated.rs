@@ -2907,6 +2907,7 @@ pub enum ActPayloadAction {
     TaskFollow(TaskFollow),
     TaskUnfollow(TaskUnfollow),
     TaskPost(TaskPost),
+    CriterionTick(CriterionTick),
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3259,6 +3260,22 @@ pub struct TaskPost {
 pub enum TaskPostTag {
     #[serde(rename = "TaskPost")]
     TaskPost,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CriterionTick {
+    #[serde(rename = "_tag")]
+    pub tag: CriterionTickTag,
+    pub task: String,
+    pub ticket: String,
+    pub criterion: String,
+    pub ticked: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum CriterionTickTag {
+    #[serde(rename = "CriterionTick")]
+    CriterionTick,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4782,6 +4799,8 @@ pub struct TaskContextSuccess {
     pub current: Option<TaskContextSuccessCurrent>,
     pub spec: Option<TaskContextSuccessCurrent>,
     pub revisions: Vec<TaskContextSuccessCurrent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub criteria: Option<Vec<CriteriaItem>>,
     pub comparison: Option<Comparison>,
     pub activity: Activity,
     pub decisions: Vec<String>,
@@ -4822,6 +4841,27 @@ pub struct TaskContextSuccessCurrentSource {
     pub plan: Option<String>,
     #[serde(rename = "planDigest")]
     pub plan_digest: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CriteriaItem {
+    pub ticket: String,
+    pub criterion: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tick: Option<Tick>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Tick {
+    pub ticked: bool,
+    pub by: TickBy,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TickBy {
+    pub name: String,
+    pub origin: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

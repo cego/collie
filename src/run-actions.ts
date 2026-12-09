@@ -23,7 +23,7 @@ import { latest, readDispositions } from "./disposition";
 import { hostname } from "node:os";
 import type { PlatformError } from "effect/PlatformError";
 import { reason } from "./naming";
-import { once } from "./audit";
+import { actorOf, once, whoActed } from "./audit";
 import type { PlatformServices } from "./platform";
 import type { Records } from "./records";
 import { executorFor, registerExecutor, registeredKinds } from "./executors";
@@ -70,6 +70,7 @@ import { isString } from "./schema";
 import type { Filing } from "./task";
 import { FilingSchema } from "./task";
 import { adoptPlan, appendEvent, editSpec, postTo, resolvePost, TaskContext } from "./task-context";
+import { criterionKey } from "./output";
 import { commitmentsOf, writeCommitment } from "./commitments";
 import type { Commitment } from "./commitments";
 import type { Mutable } from "effect/Types";
@@ -1413,6 +1414,46 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   followChange("task_follow");
   followChange("task_unfollow");
   const taskMissing = (task: string) => `no Task ${task} on this Machine`;
+  registerExecutor("criterion_tick", (action, by, env) =>
+    Effect.gen(function* () {
+      const { task, ticket, criterion, ticked } = action;
+      const key = criterionKey(criterion);
+      if (Str.trim(ticket) === "" || key === "") {
+        return failed("a criterion tick needs a ticket and criterion words");
+      }
+      if ((yield* readTask(task)) === null) {
+        return failed(taskMissing(task));
+      }
+      yield* once(
+        env.stateDir,
+        {
+          ...by,
+          operation: action.kind,
+          request: by.requestId,
+          asked: { task, ticket, criterion, ticked },
+          result: Schema.Boolean,
+        },
+        Effect.gen(function* () {
+          const at = yield* nowIso;
+          yield* TaskContext.use((context) =>
+            context.tick({
+              task,
+              ticket,
+              criterion,
+              key,
+              request: by.requestId,
+              ticked: ticked ? 1 : 0,
+              name: whoActed(actorOf(by, by.requestId)),
+              origin: by.origin,
+              at,
+            }),
+          );
+          return true;
+        }),
+      );
+      return { state: "applied" as const, task };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
+  );
   // WARNING: an amendment reaches agents already at work only at their next boundary; none is interrupted.
   const tellWorkingAgents = (env: PluginEnv, by: Actor, task: string, revision: number) =>
     Effect.gen(function* () {

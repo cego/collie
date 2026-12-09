@@ -163,6 +163,13 @@ export const ActionSchema = Schema.Union([
     rationale: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
+    kind: Schema.Literal("criterion_tick"),
+    task: Schema.NonEmptyString,
+    ticket: Schema.NonEmptyString,
+    criterion: Schema.NonEmptyString,
+    ticked: Schema.Boolean,
+  }),
+  Schema.Struct({
     kind: Schema.Literal("task_post"),
     task: Schema.String,
     text: Schema.String,

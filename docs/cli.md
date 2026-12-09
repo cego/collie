@@ -3582,9 +3582,9 @@ So are the ones that write anything else: `confirm` (a proposal's id and content
 what became of a Run's work; `steerAbout`, which has the evaluator turn free words about a
 Run into actions and carries them out; `followUp`, which starts the follow-up the Run's
 Workflow declares; `propose`, which records what chat was asked for as a proposal and
-carries it out; `act`, which carries out the board's own actions on a Run (`stop`, `resume`,
-`release`, `hold`, `answer`, `deliver`, `followup`, `take_offer`, `start`) with no proposal, anything else
-being refused as `propose`'s; `reconcile`, which settles a proposal step nobody can account
+carries it out; `act`, which carries out board actions without a proposal, including Run
+actions (`stop`, `resume`, `release`, `hold`, `answer`, `deliver`, `followup`, `take_offer`, `start`)
+and Task actions such as `criterion_tick`; `reconcile`, which settles a proposal step nobody can account
 for; `settleDelivery`, which does the same for a message to an agent; `focus`, which
 selects a Run's newest live agent, or only the `agent` it names, and returns its core
 terminal address as `core` and `pane`, with its agent name. A Run with no live core agent
@@ -3609,6 +3609,15 @@ JSON and the host decodes them. `collie confirm`, `decline`, `steer`, `run dispo
 `run seen`, `proposal reconcile`, `run deliveries --reconcile` and `chat news --sent`, the board and
 chat's tools all go through these, so the host is the only writer of what they record
 ([ADR-0040](adr/0040-the-host-is-the-only-writer.md)).
+
+`collie act '<action-json>'` sends one board action. To tick an acceptance criterion, use
+`{"kind":"criterion_tick","task":"<task id>","ticket":"<ticket id>","criterion":"<criterion words>","ticked":true}`.
+Set `ticked` to `false` to untick it. Humans and agents use the same action, and the host
+records who acted and when. The Task context shows the current spec's criteria or, if
+there is no spec, the criteria from the newest Run that has a plan. It matches the newest tick to
+each criterion by its words, ignoring changes in case or spacing. Checks and gates
+ignore ticks when evaluating proof. See
+[the acceptance criterion ADR](adr/draft-a-criterion-is-what-the-run-can-show-before-its-merge-request.md).
 
 `read` answers `collie_run`, `collie_receipts`, `collie_workspaces`, `collie_handover`,
 `collie_task_changes` or `collie_change_diff` — and no other tool —

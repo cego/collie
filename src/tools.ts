@@ -579,6 +579,7 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "task_unfollow",
     "task_edit_spec",
     "task_adopt_plan",
+    "criterion_tick",
     "task_post",
     "task_decision",
     "task_challenge",

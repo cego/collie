@@ -1641,6 +1641,7 @@ const ACTED_KINDS = new Set<string>([
   "task_unfollow",
   "task_edit_spec",
   "task_adopt_plan",
+  "criterion_tick",
   "task_post",
   "task_decision",
   "task_challenge",
@@ -3631,7 +3632,14 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         taskContext: ({ task, revision, before, limit, compare }) =>
-          readTaskContext({ task, revision, before, limit, compare }).pipe(
+          readTaskContext({
+            task,
+            revision,
+            before,
+            limit,
+            runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
+            compare,
+          }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),

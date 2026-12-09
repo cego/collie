@@ -1,16 +1,20 @@
-// WARNING: a Task's record is read from its own revisions and posts, never from a Run's files.
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Str from "effect/String";
-import { Cause, Effect, Exit } from "effect";
+import { Cause, Effect, Exit, FileSystem, Path } from "effect";
 import type { Schema } from "effect";
+import type { Mutable } from "effect/Types";
 import type { Artefact } from "./artefact-model";
 import { newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { compareSpecs, doneIn, objectiveIn } from "./task-spec";
 import type { SpecTicket } from "./task-spec";
-import { activityOf, contextOf } from "./task-context";
+import { activityOf, contextOf, TaskContext } from "./task-context";
 import type { TaskPost, TaskSpec } from "./task-context";
+import { criterionKey } from "./output";
+import { orderedTicketsOf } from "./plan";
+import { planDirOf } from "./run-detail";
+import { stringifyJson } from "./json";
 import { Tasks, decodeTaskOption, readTask } from "./task";
 import { LinearIndex } from "./linear-index";
 import type {
@@ -73,8 +77,29 @@ const postView = (post: TaskPost) => {
   return returned;
 };
 
+const planTickets = Effect.fn("TaskContext.planTickets")(function* (runs: ReadonlyArray<RunFacts>) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  for (const run of newestFirst(runs)) {
+    const plan = yield* planDirOf(run).pipe(Effect.orElseSucceed(() => null));
+    if (
+      plan !== null &&
+      (yield* fs.exists(path.join(plan, "SPEC.md")).pipe(Effect.orElseSucceed(() => false)))
+    ) {
+      return Arr.map(yield* orderedTicketsOf(plan), ({ number, criteria }) => ({
+        id: number,
+        criteria,
+      }));
+    }
+  }
+  return null;
+});
+
+const criterionRef = (ticket: string, key: string) => stringifyJson([ticket, key]);
+
 export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
   readonly task: string;
+  readonly runs: Effect.Effect<ReadonlyArray<RunFacts>>;
   readonly revision?: number | undefined;
   readonly before?: number | undefined;
   readonly limit?: number | undefined;
@@ -85,6 +110,30 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
     return null;
   }
   const context = yield* contextOf(input.task);
+  const tickets = context.current?.tickets ?? (yield* Effect.flatMap(input.runs, planTickets));
+  const ticks = tickets === null ? [] : yield* TaskContext.use((data) => data.ticks(input.task));
+  const byCriterion = new Map(
+    Arr.map(ticks, (tick) => [criterionRef(tick.ticket, tick.key), tick] as const),
+  );
+  const criteria =
+    tickets === null
+      ? null
+      : Arr.flatMap(tickets, ({ id: ticket, criteria }) =>
+          Arr.map(criteria, (criterion) => {
+            const tick = byCriterion.get(criterionRef(ticket, criterionKey(criterion)));
+            return tick === undefined
+              ? { ticket, criterion }
+              : {
+                  ticket,
+                  criterion,
+                  tick: {
+                    ticked: tick.ticked === 1,
+                    by: { name: tick.name, origin: tick.origin },
+                    at: tick.at,
+                  },
+                };
+          }),
+        );
   const activity = yield* activityOf(input.task, {
     limit: input.limit ?? 50,
     before: input.before,
@@ -99,7 +148,7 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
     linked === undefined
       ? null
       : yield* LinearIndex.use((index) => index.journal(linked.issue, task.id));
-  const read: TaskContextRead = {
+  const read: Mutable<TaskContextRead> = {
     task: task.id,
     label: task.label,
     instruction: task.instruction ?? null,
@@ -134,6 +183,9 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
     decisions: activity.decisions,
     unresolved: activity.unresolved,
   };
+  if (criteria !== null) {
+    read.criteria = criteria;
+  }
   return linked === undefined || journal === null
     ? read
     : {
