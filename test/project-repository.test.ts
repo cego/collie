@@ -479,6 +479,49 @@ test("the CLI replays Project repository remotes across directories despite a ma
     [],
   ));
 
+test("the CLI follows a symlink before resolving its parent in a home-relative checkout", () =>
+  proves(
+    "collie-project-repository-home-checkout-",
+    (world) =>
+      Effect.gen(function* () {
+        const homeCheckout = yield* checkout(
+          `${world.home}/work/app`,
+          "https://github.com/group/lexical",
+        );
+        yield* checkout(`${world.project}/app`, "https://gitlab.example.com/group/actual");
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.makeDirectory(`${world.project}/child`);
+        yield* fs.symlink(`${world.project}/child`, `${world.home}/work/alias`);
+        const repository = "~/work/alias/../app";
+        const create = (name: string, given: string) =>
+          Effect.flatMap(
+            collie(world, ["project", "create", "--name", name, "--repository", given]),
+            (created) =>
+              Schema.decodeUnknownEffect(Schema.Struct({ project: Schema.String }))(
+                created.envelope.data,
+              ).pipe(Effect.orDie),
+          );
+        const { project: first } = yield* create("Home", repository);
+        const { project: second } = yield* create("Other", homeCheckout);
+        const changed = yield* collie(world, [
+          "project",
+          "repository",
+          "--project",
+          second,
+          repository,
+        ]);
+        expect(changed.envelope.ok).toBe(true);
+        const door = yield* frontDoor(socketOf(world.state));
+        const made = yield* viewOf(door, first);
+        const set = yield* viewOf(door, second);
+        expect([made?.repository, set?.repository]).toEqual([
+          "gitlab.example.com/group/actual",
+          "gitlab.example.com/group/actual",
+        ]);
+      }),
+    [],
+  ));
+
 test("the CLI keeps distinct checkout directories in Project receipts after both checkouts move", () =>
   proves(
     "collie-project-repository-colon-checkout-",

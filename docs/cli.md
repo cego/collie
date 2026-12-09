@@ -665,7 +665,8 @@ collie --json project repositories
 
 A repository is given as an HTTPS or SSH remote URL, as `host/path`, or as the path of a
 checkout (absolute, `~/`, or relative to where you run the command), which is read through
-its `origin` remote. The forge identity uses the lower-case host and path. Collie drops the
+its `origin` remote. If `..` follows a symlink, it refers to the target's parent directory.
+The forge identity uses the lower-case host and path. Collie drops the
 URL's port and the `.git` suffix, so `https://GitHub.com/Cego/Collie.git` and
 `git@github.com:cego/collie` are both `github.com/cego/collie`. Use HTTPS URLs with an
 empty username and SSH URLs with an optional login name. Collie refuses remote URLs with

@@ -156,7 +156,6 @@ export const forgeIdentity = Effect.fn("Projects.forgeIdentity")(function* (
   env: PluginEnv,
   given: string,
 ) {
-  const path = yield* Path.Path;
   const named = pipe_(Str.trim(given), Str.replace(/\/+$/, ""));
   const url = URL.parse(named);
   if (
@@ -169,7 +168,7 @@ export const forgeIdentity = Effect.fn("Projects.forgeIdentity")(function* (
   const gitlabHost = yield* gitlabHostOf(env);
   if (pipe_(named, Str.startsWith("/")) || pipe_(named, Str.startsWith("~"))) {
     const checkout = pipe_(named, Str.startsWith("~/"))
-      ? path.join(env.home, pipe_(named, Str.slice(2)))
+      ? `${env.home}/${pipe_(named, Str.slice(2))}`
       : named;
     const origin = yield* originOf(checkout);
     return origin === null
