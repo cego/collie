@@ -6,6 +6,9 @@ const CLIENT_INFO = { name: "collie", version: "0", title: "Collie" };
 const CALL_MS = 10_000;
 const REPLAY_MS = 3000;
 
+export const codexCodeModeArgs = (env: Readonly<Record<string, string | undefined>>) =>
+  env.COLLIE_CODE_MODE === "0" ? [] : ["-c", "features.code_mode=true"];
+
 export class CodexError extends Data.TaggedError("CodexError")<{
   readonly message: string;
   readonly code?: number;

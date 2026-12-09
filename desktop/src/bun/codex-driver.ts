@@ -22,8 +22,7 @@ import type { Cause } from "effect";
 import type { AguiEvent } from "../shared/agui";
 import { ends } from "../shared/agui";
 import { CodexModelList, codexEntries } from "../../../src/catalogue-model";
-import { CodexError } from "../../../src/codex";
-import { codeModeArgs, HARNESSES } from "../../../src/harness";
+import { CodexError, codexCodeModeArgs } from "../../../src/codex";
 import { isNumber, isString } from "../../../src/schema";
 import type { JsonObject } from "../../../src/schema";
 import { standingDirectionContext } from "../../../src/standing-direction";
@@ -845,10 +844,11 @@ export const codexDriver: (
           return yield* new CodexError({ message: NOT_INSTALLED });
         }
         const { url, token } = yield* endpoint.start;
+        const env = childEnv();
         const servers = codexServers(
           yield* Effect.tryPromise(userServers).pipe(Effect.orElseSucceed(() => ({}))),
           yield* Effect.promise(() => readCodexOwnServers(context.dir)),
-          Rec.keys(childEnv()),
+          Rec.keys(env),
         );
         const setting = {
           cwd: context.cwd(),
@@ -862,16 +862,11 @@ export const codexDriver: (
             },
           },
         };
-        const server = yield* appServer(
-          command,
-          context.dir,
-          codeModeArgs(HARNESSES.codex!, childEnv()),
-          {
-            ...childEnv(),
-            ...servers.env,
-            [TOKEN_ENV]: token,
-          },
-        );
+        const server = yield* appServer(command, context.dir, codexCodeModeArgs(env), {
+          ...env,
+          ...servers.env,
+          [TOKEN_ENV]: token,
+        });
         kill = server.kill;
         const startups = new Map(
           Arr.map(servers.given, (name) => [name, Deferred.makeUnsafe<void>()] as const),

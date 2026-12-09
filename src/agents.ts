@@ -150,7 +150,6 @@ import {
   permissionsAsWritten,
   personaPrefix,
   ceilingIn,
-  codeModeArgs,
   DEFAULT_MODEL,
   pinned,
   preferencesIn,
@@ -2920,7 +2919,10 @@ const makeAgents: (
       settings,
       effort: ask.effort,
     });
-    const mcp = { ...served, args: [...served.args, ...codeModeArgs(adapter, profileEnv)] };
+    const mcp = {
+      ...served,
+      args: [...served.args, ...(adapter.codeModeArgs?.(profileEnv) ?? [])],
+    };
     return yield* withControlLock(
       host.env.stateDir,
       agent,

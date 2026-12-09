@@ -15,6 +15,7 @@ import { DEFAULT_MODEL, HARNESS_MODELS } from "./harness-choice";
 import type { HarnessModels } from "./harness-choice";
 import type { YamlValue } from "./yaml";
 import { stringifyJson } from "./json";
+import { codexCodeModeArgs } from "./codex";
 
 export {
   DEFAULT_MODEL,
@@ -114,7 +115,7 @@ export interface HarnessAdapter extends HarnessModels {
   autoCompactFlag?: string;
   // WARNING: an agent_profile env value overrides these.
   env?: Readonly<Record<string, string>>;
-  codeModeArgs?: ReadonlyArray<string>;
+  codeModeArgs?(env: Readonly<Record<string, string | undefined>>): ReadonlyArray<string>;
   trust?(home: string, backupDir: string): Trust;
   mcp(launch: McpLaunch): {
     readonly args: Array<string>;
@@ -128,13 +129,6 @@ export interface HarnessAdapter extends HarnessModels {
 export interface Harnesses {
   readonly [name: string]: HarnessAdapter;
 }
-
-export const CODE_MODE_OFF = "COLLIE_CODE_MODE";
-
-export const codeModeArgs = (
-  adapter: HarnessAdapter,
-  env: Readonly<Record<string, string | undefined>>,
-) => (env[CODE_MODE_OFF] === "0" ? [] : (adapter.codeModeArgs ?? []));
 
 export const HARNESSES: Harnesses = {
   claude: {
@@ -177,7 +171,7 @@ export const HARNESSES: Harnesses = {
     }),
     skillCommand: (name) => `the ${stringifyJson(name)} skill`,
     modelArgs: (model) => ["-m", model],
-    codeModeArgs: ["-c", "features.code_mode=true"],
+    codeModeArgs: codexCodeModeArgs,
     permissionArgs: {
       auto: ["--approve-for-me"],
       bypass: ["--dangerously-bypass-approvals-and-sandbox"],
