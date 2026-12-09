@@ -34,9 +34,11 @@ the human's words, is refused, and the refusal names the route it may take: D3.
 
 **D3. An agent's edit is a Proposal.** It is made with `collie_propose` and one
 `project_description` action holding the whole new text and the revision it was written
-against, with a rationale. It is answered as **Guidance** is: it waits for the operator,
-never expires, and only an Actor that speaks for the human answers it. The human accepts it,
-accepts it in their own edited text, or declines it. Proposing writes nothing.
+against, with a rationale. It waits for the operator and never expires, as **Guidance**
+does. Only an Actor that speaks for the human accepts it, as proposed or in their own edited
+text: the existing `operator_only` refusal on confirm. Declining is the existing decline,
+open to any Actor: a decline writes nothing, so it names no harm only an agent could cause,
+and an agent may withdraw its own proposal. Proposing writes nothing.
 
 **D4. A write that names a revision that is no longer current is refused.** A proposal
 always names its base, and Desktop always sends one; the CLI and chat may leave it out. A
