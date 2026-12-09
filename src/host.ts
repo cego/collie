@@ -2086,7 +2086,7 @@ const hostBoard = (dir: string) =>
           renovateClonesSweeper(env.stateDir, all),
           measurementTreesSweeper(env.stateDir, all),
           runCheckoutsSweeper({ runs: all, sessions: herds, kept: keptCheckouts }),
-          buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => []))),
+          buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => [])), keptCheckouts),
           desktopSweeper(
             desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"])),
             `${env.raw["XDG_STATE_HOME"] || `${env.home}/.local/state`}/collie-desktop`,
@@ -2108,6 +2108,7 @@ const hostBoard = (dir: string) =>
             ),
             retire: (ids, still) =>
               registry.retire(ids, still).pipe(Effect.provideContext(storage)),
+            kept: keptCheckouts,
           }),
         ];
       }).pipe(
