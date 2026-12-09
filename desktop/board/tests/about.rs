@@ -22,16 +22,38 @@ fn vm(message: Value) -> FlockItem {
     .unwrap()
 }
 
-fn payments(described_at: Option<&str>) -> FlockItem {
-    let mut project = json!({ "installation": "i-vm", "id": "pay", "name": "Payments",
-        "starred": false, "archived": false, "tasks": 0.0, "needs": 0.0 });
-    if let Some(at) = described_at {
-        project["described_at"] = json!(at);
-    }
+fn project(id: &str, name: &str) -> Value {
+    json!({ "installation": "i-vm", "id": id, "name": name,
+        "starred": false, "archived": false, "tasks": 0.0, "needs": 0.0 })
+}
+
+fn board(projects: Vec<Value>) -> FlockItem {
     vm(
         json!({ "_tag": "Snapshot", "installation": "i-vm", "build": "0.35.0",
-        "protocol": 5, "herds": [], "tasks": [], "seq": 1, "projects": [project] }),
+        "protocol": 5, "herds": [], "tasks": [], "seq": 1, "projects": projects }),
     )
+}
+
+fn payments(described_at: Option<&str>) -> FlockItem {
+    let mut pay = project("pay", "Payments");
+    if let Some(at) = described_at {
+        pay["described_at"] = json!(at);
+    }
+    board(vec![pay, project("ref", "Refunds")])
+}
+
+fn scope(id: &str) -> collie_desktop_board::board::model::Scope {
+    collie_desktop_board::board::model::Scope {
+        installation: "i-vm".into(),
+        id: id.into(),
+    }
+}
+
+/// Times are said on a UTC clock, whatever this computer's zone.
+fn utc() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    // SAFETY: set once, before any test reads the clock's zone.
+    ONCE.call_once(|| unsafe { std::env::set_var("TZ", "UTC") });
 }
 
 const NOW: &str = "Refunds over 500 EUR need one approver.";
@@ -54,18 +76,11 @@ fn capable() -> Value {
 
 /// Payments open on the vm, its About opened from the board's toolbar and answered.
 fn opened(harness: &Harness<App>, read: Value) -> (Runtime<App>, f64) {
+    utc();
     let mut app = flock_app(harness);
     app.apply(payments(None));
     let mut runtime = runtime(app);
-    runtime.update(|app, tx| {
-        app.open_scope(
-            Some(collie_desktop_board::board::model::Scope {
-                installation: "i-vm".into(),
-                id: "pay".into(),
-            }),
-            tx,
-        )
-    });
+    runtime.update(|app, tx| app.open_scope(Some(scope("pay")), tx));
     let mut at = 2000.0;
     runtime.frame_at(at);
     tap(&mut runtime, "project-about", &mut at);
@@ -97,7 +112,6 @@ fn shows(runtime: &Runtime<App>, key: &str) -> bool {
 fn ctrl_enter(runtime: &mut Runtime<App>) {
     let ctrl = Mods {
         ctrl: true,
-        cmd: true,
         ..Mods::default()
     };
     runtime.key(KeyEvent {
@@ -230,7 +244,7 @@ fn a_stale_save_keeps_the_typed_text_and_names_who_changed_it_and_when() {
     );
     settle(&harness, &mut runtime);
     let moved = json!({ "text": "# Payments\n\nRobin's words.", "revision": 3,
-        "at": "2026-12-01T10:45:00.000Z", "by": "Robin" });
+        "at": "2025-12-01T10:45:00.000Z", "by": "Robin" });
     harness
         .fake
         .answer("projectAbout", Ok(about(json!({ "description": moved }))));
@@ -245,7 +259,10 @@ fn a_stale_save_keeps_the_typed_text_and_names_who_changed_it_and_when() {
         .as_ref()
         .expect("still open");
     assert_eq!(editor.text.text, "# Payments\n\nMy words.");
-    assert!(said(&runtime, "Robin changed the description 1 Dec,"));
+    assert!(said(
+        &runtime,
+        "Robin changed the description 1 Dec 2025, 10:45 while you edited"
+    ));
     assert!(said(&runtime, "nothing was written"));
 
     tap(&mut runtime, "about-save", &mut at);
@@ -311,11 +328,37 @@ fn a_pending_proposal_shows_its_diff_and_reason_above_the_description_and_is_ans
         .fake
         .answer("act", Err(CallError("stale_base".into())));
     settle(&harness, &mut runtime);
-    runtime.state.pages.about.editor = None;
+    let moved = json!({ "text": format!("# Payments\n\n{NOW}\nRobin's line.\n"), "revision": 3,
+        "at": "2025-12-01T10:45:00.000Z", "by": "Robin" });
+    harness.fake.answer(
+        "projectAbout",
+        Ok(about(
+            json!({ "description": moved, "proposals": [proposal] }),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(at);
+    assert!(said(&runtime, "The proposal stays open"));
+    tap(&mut runtime, "about-save", &mut at);
+    assert_eq!(
+        acted(&harness)[2],
+        json!({ "_tag": "ProjectDescribe", "project": "pay", "base": 3,
+            "text": "# Payments\n\nRefunds over 500 EUR need two approvers from Finance." }),
+        "a stale proposal's edit is saved as the description, on the revision that moved"
+    );
+    harness.fake.answer("act", Ok(json!("described")));
+    settle(&harness, &mut runtime);
+    harness.fake.answer(
+        "projectAbout",
+        Ok(about(
+            json!({ "description": moved, "proposals": [proposal] }),
+        )),
+    );
+    settle(&harness, &mut runtime);
 
     tap(&mut runtime, "about-dismiss", &mut at);
     assert_eq!(
-        acted(&harness)[2],
+        acted(&harness)[3],
         json!({ "_tag": "Decline", "proposal": "dp-1", "hash": "h-1" })
     );
 }
@@ -407,4 +450,170 @@ fn a_line_diff_keeps_what_both_share_and_says_what_went_and_came() {
             Line::Added("e".into()),
         ]
     );
+}
+
+#[test]
+fn a_read_answered_late_is_not_shown_on_another_projects_about() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.apply(payments(None));
+    let mut runtime = runtime(app);
+    runtime.update(|app, tx| app.open_scope(Some(scope("pay")), tx));
+    runtime.update(|app, _| app.open_page(Page::About));
+    harness.fake.answer("capabilities", Ok(capable()));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, tx| app.open_scope(Some(scope("ref")), tx));
+    runtime.update(|app, _| app.open_page(Page::About));
+    harness.fake.answer("capabilities", Ok(capable()));
+    settle(&harness, &mut runtime);
+    assert_eq!(harness.fake.asked_of("projectAbout").len(), 2);
+
+    harness.fake.answer("projectAbout", Ok(about(json!({}))));
+    settle(&harness, &mut runtime);
+    assert!(
+        runtime.state.pages.about.read.is_none(),
+        "Payments' description is not Refunds'"
+    );
+    let refunds =
+        json!({ "text": "# Refunds", "revision": 7, "at": "2025-12-01T09:30:00.000Z", "by": "mk" });
+    harness.fake.answer(
+        "projectAbout",
+        Ok(about(
+            json!({ "project": "ref", "name": "Refunds", "description": refunds }),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    let read = runtime
+        .state
+        .pages
+        .about
+        .read
+        .as_ref()
+        .expect("Refunds' own");
+    assert_eq!(read.project, "ref");
+}
+
+#[test]
+fn a_save_answered_after_the_editor_was_reopened_leaves_the_new_editor_open() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = opened(&harness, about(json!({})));
+    let reopened = |runtime: &mut Runtime<App>, at: &mut f64, words: &str| {
+        tap(runtime, "about-edit", at);
+        typed(runtime, words);
+        tap(runtime, "about-save", at);
+        tap(runtime, "about-cancel", at);
+        tap(runtime, "about-edit", at);
+        typed(runtime, "# Payments\n\nNewer words.");
+    };
+    reopened(&mut runtime, &mut at, "# Payments\n\nFirst words.");
+    assert!(harness.fake.answer("act", Ok(json!("described"))));
+    settle(&harness, &mut runtime);
+    let editor = runtime.state.pages.about.editor.as_ref();
+    assert_eq!(
+        editor
+            .expect("an earlier save's answer leaves it open")
+            .text
+            .text,
+        "# Payments\n\nNewer words."
+    );
+
+    tap(&mut runtime, "about-cancel", &mut at);
+    reopened(&mut runtime, &mut at, "# Payments\n\nSecond words.");
+    assert!(
+        harness
+            .fake
+            .answer("act", Err(CallError("stale_base".into())))
+    );
+    settle(&harness, &mut runtime);
+    let editor = runtime
+        .state
+        .pages
+        .about
+        .editor
+        .as_ref()
+        .expect("still open");
+    assert!(
+        editor.refused.is_none(),
+        "an earlier save's refusal is not this editor's"
+    );
+}
+
+#[test]
+fn an_about_whose_project_is_archived_while_open_stops_offering_edits() {
+    let harness = Harness::<App>::new();
+    let proposal = json!({ "id": "dp-1", "hash": "h-1", "text": PROPOSED, "base": 2,
+        "rationale": "why", "proposed_by": "chat", "proposed_at": "2025-12-01T11:00:00.000Z" });
+    let (mut runtime, mut at) = opened(&harness, about(json!({ "proposals": [proposal] })));
+    assert!(shows(&runtime, "about-accept"));
+    tap(&mut runtime, "about-edit", &mut at);
+    typed(&mut runtime, "# Payments\n\nTyped before the archive.");
+
+    let mut archived = project("pay", "Payments");
+    archived["archived"] = json!(true);
+    runtime.state.apply(vm(
+        json!({ "_tag": "Snapshot", "installation": "i-vm", "build": "0.35.0",
+        "protocol": 5, "herds": [], "tasks": [], "seq": 2, "projects": [archived] }),
+    ));
+    runtime.invalidate();
+    runtime.frame_at(at);
+    for key in ["about-text", "about-save", "about-edit", "about-accept"] {
+        assert!(!shows(&runtime, key), "{key} is not offered");
+    }
+    assert!(said(&runtime, NOW));
+    runtime.update(|app, _| app.save_description());
+    assert!(
+        acted(&harness).is_empty(),
+        "nothing is saved to an archived Project"
+    );
+}
+
+#[test]
+fn a_folded_description_keeps_its_reference_links() {
+    let harness = Harness::<App>::new();
+    let text = format!(
+        "See [the roadmap][roadmap].\n\n{}\n[roadmap]: https://example.com/roadmap\n",
+        blocks(22)
+    );
+    let long = json!({ "text": text, "revision": 1, "at": "2025-12-01T09:30:00.000Z", "by": "mk" });
+    let (runtime, _) = opened(&harness, about(json!({ "description": long })));
+    assert!(said(&runtime, "Show all —"));
+    assert!(said(&runtime, "the roadmap"));
+    assert!(
+        !said(&runtime, "[the roadmap]"),
+        "the link is drawn as a link"
+    );
+}
+
+#[test]
+fn a_capabilities_read_that_fails_says_why_and_not_to_upgrade() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.apply(payments(None));
+    app.nav.scope = Some(scope("pay"));
+    app.open_page(Page::About);
+    let mut runtime = runtime(app);
+    harness.fake.answer(
+        "capabilities",
+        Err(CallError("vm's connection closed".into())),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    runtime.frame_at(5000.0);
+    assert!(said(&runtime, "vm's connection closed"));
+    assert!(!said(&runtime, UPGRADE_SAID));
+    assert!(!said(&runtime, "Reading the description"));
+}
+
+#[test]
+fn a_diff_too_large_to_compare_line_by_line_is_shown_replaced_whole() {
+    let lines = |first: &str, last: &str| {
+        let mut all = vec![first.to_string()];
+        all.extend((0..1000).map(|n| format!("line {n}")));
+        all.push(last.into());
+        all.join("\n")
+    };
+    let diff = line_diff(&lines("was", "was"), &lines("now", "now"));
+    assert_eq!(diff.len(), 2004);
+    assert!(diff[..1002].iter().all(|l| matches!(l, Line::Removed(_))));
+    assert!(diff[1002..].iter().all(|l| matches!(l, Line::Added(_))));
 }

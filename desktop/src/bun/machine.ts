@@ -1891,13 +1891,28 @@ export const taskChangesOn = (door: Reached, task: string) =>
 
 export const projectAboutOn = (door: Reached, project: string) =>
   over(door, door.desktop.projectAbout({ project }));
-// WARNING: a host from before the capabilities read has none of them.
 export const capabilitiesOn = (door: Reached) =>
-  door.desktop
-    .capabilities()
-    .pipe(
-      Effect.catchCause(() => Effect.succeed({ files: false, artefacts: false, faces: false })),
-    );
+  door.desktop.capabilities().pipe(
+    Effect.catchCause((cause) => {
+      if (Cause.hasInterruptsOnly(cause)) {
+        return Effect.interrupt;
+      }
+      const failed = Cause.findErrorOption(cause);
+      const defect = Cause.findDefect(cause);
+      // WARNING: a host from before the capabilities read has none of them.
+      return Option.isNone(failed) &&
+        defect._tag === "Success" &&
+        pipe_(String(defect.success), Str.startsWith("Unknown request tag"))
+        ? Effect.succeed({ files: false, artefacts: false, faces: false })
+        : Effect.fail(
+            new ActionFailed({
+              reason: Option.isSome(failed)
+                ? `${door.machine.name}: ${failed.value.message}`
+                : Str.split(Cause.pretty(cause), "\n")[0],
+            }),
+          );
+    }),
+  );
 export const finishedTasksOn = (
   door: Reached,
   project: { readonly installation: string; readonly id: string } | undefined,

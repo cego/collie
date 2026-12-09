@@ -1244,11 +1244,16 @@ When the Project chat proposes a change, About shows it above the description as
 removes and adds, with its reason. **Accept** takes it as proposed, **Edit first…** opens the
 editor on the proposed text and saving accepts it in your words, and **Dismiss** declines it.
 The proposal itself never changes the description. A proposal made against an older revision
-is refused when you accept it.
+is refused when you accept it. If you had edited it first, your words stay in the editor, and
+saving again writes them as the description; the proposal stays open until you answer it.
+A proposal's lines are compared one by one up to a size; a larger rewrite is shown as all its
+old lines removed and all its new ones added.
 
 An archived Project's About is read-only: the description is still shown, with no Edit and no
-answers to a proposal. A Machine whose Collie host does not keep descriptions says
-"Upgrade this Machine's Collie host to use About" instead of an empty page.
+answers to a proposal, even when the Project is archived while About is open; an unsaved edit
+waits there until the Project is restored. A Machine whose Collie host does not keep descriptions says
+"Upgrade this Machine's Collie host to use About" instead of an empty page; one that cannot be
+reached says why instead.
 
 ### A Project's Linear project
 
