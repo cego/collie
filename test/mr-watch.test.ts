@@ -373,6 +373,7 @@ test("a host killed while a Run waits leaves it waiting, and the next host wakes
             target: WATCHED,
             head: H1,
             cwd: rig.projectDir,
+            review: 3,
           });
           yield* until(
             () => watchOf(runId),
@@ -398,9 +399,14 @@ test("a host killed while a Run waits leaves it waiting, and the next host wakes
             () => status(runId),
             (view) => view?.status.status === "complete",
           );
-          const resumedAt = yield* Clock.currentTimeMillis;
-          // WARNING: measured from the first host's sighting, not this host's own first read.
-          expect(resumedAt - since).toBeLessThan(QUIET_MS + 2 * MERGE_SYNC_MS);
+          const wakes = Arr.filter(
+            tagged(yield* readWatchJournal(host.dir()), "woke"),
+            (event) => event.run === runId,
+          );
+          expect(Arr.map(wakes, (event) => event.head)).toEqual([H2]);
+          const waited = epochMs(wakes[0]!.at) - since;
+          expect(waited).toBeGreaterThanOrEqual(QUIET_MS);
+          expect(waited).toBeLessThan(QUIET_MS + 2 * MERGE_SYNC_MS);
           const value = done?.status.status === "complete" ? done.status.value : null;
           expect((yield* decodeWoke(value))._tag).toBe("Changed");
           expect(yield* agentStarts).toEqual([]);
