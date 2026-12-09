@@ -18,8 +18,11 @@ sent them, so checking that the comments landed means reading the whole plan aga
 ## Decision
 
 **D1. A diff draft goes to the Run's live builder by default.** The recipient list puts
-the builder first when one is live. With no live agent on a finished Run that declares a
-Follow-up, the default is **a follow-up Run**. Otherwise the list is today's. A plan draft
+the builder first when one is live. With no live agent on a finished Run whose host offers
+its Follow-up, the default is **a follow-up Run**. A declared Follow-up the host does not
+offer, such as one on a Run whose work is disposed of
+([ADR-0025](0025-a-card-is-facts-and-an-offer-is-a-declaration.md)), does not count.
+Otherwise the list is today's. A plan draft
 still goes to the planner first. The human can pick any listed recipient, as before.
 
 **D2. Sending to a follow-up Run is Send back.** It opens one form with a note Desktop
@@ -33,11 +36,14 @@ host has started the Run, as a Delivery's are.
 **D3. A draft comments, suggests a replacement, or marks the quoted text for deletion.**
 All three go in the same one Delivery, word for word: a replacement says "Replace it with:"
 followed by the new text, and a deletion says "Delete this.", each followed by the human's
-reason when they gave one. They apply to the plan and the diff alike. Desktop never applies
+reason when they gave one. They apply to the plan and the diff alike. Desktop composes the
+Delivery text in two places, the board's Rust `compose` and
+`desktop/src/shared/review-comments.ts`; they change together and give the same text for
+the same drafts, held to one shared fixture of drafts and the text each composes. Desktop never applies
 them itself: only the Run's agents change the plan (ADR-0051 D4) or the code.
 
-**D4. A diff draft names its merge request when the Task has more than one.** The draft and
-the tray say "on !609". The composed text already names a merge request's diff with its head.
+**D4. A diff draft names its merge request when the Task has more than one.** The draft, the
+tray and the composed anchor line say "on !609". With one merge request, none of them adds it.
 
 **D5. Sending plan drafts records the plan as it was.** The `deliver` that carries plan
 drafts says so. When the host has taken it, it records on the plan's Run the Artefact
@@ -57,7 +63,8 @@ are. A `deliver` without the mark records nothing.
 
 ## Consequences
 
-- A review sent to a finished Run starts work instead of failing.
+- A review sent to a finished Run whose host offers a Follow-up starts work instead of
+  failing.
 - Older hosts ignore the plan-send mark, so their Plan view shows no comparison.
 - A plan-send record is a Run's own record and goes with the Run.
 - Slice 9's Task chat can be added to the recipient list as another choice; nothing here

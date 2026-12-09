@@ -122,7 +122,9 @@ Its options:
 environment carries the head, the Run registers it as a link Artefact with the role
 `stage`, at the address the forge gives the environment, or with no address where the
 forge gives none. The link stays after a rollback; a reader says the Run's state beside it,
-so a link is never read as "on stage now".
+so a link is never read as "on stage now". Desktop shows the newest `stage` link among the
+Task's Runs, read from the evidence `taskRuns` already serves, with that Run's state; no
+new read serves it.
 
 **D6. Its words are staging words.** Its title, card, question and ending say what it
 does: staging a merge request for testing, unmerged. None of them say release, approval,

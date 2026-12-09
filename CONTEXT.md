@@ -303,8 +303,8 @@ Steer, because no model reads them first (ADR-0051). On a merge request's lines,
 can post one as a forge thread instead, or post one on the Task's Activity
 (ADR-draft-a-review-comment-goes-where-the-human-sends-it). A draft comments, suggests a
 replacement, or marks the quoted text for deletion. Diff comments go to the Run's live
-builder by default; with no live agent on a finished Run they start its **Follow-up Run**
-(Send back). Sending plan comments records the plan as it was, so the Plan view shows what
+builder by default; with no live agent on a finished Run whose host offers a Follow-up, they
+start its **Follow-up Run** (Send back). Sending plan comments records the plan as it was, so the Plan view shows what
 changed since (ADR-draft-review-comments-go-to-the-builder-or-start-a-follow-up). Not a
 finding, which is an agent's.
 
