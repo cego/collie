@@ -468,7 +468,6 @@ fn payments() -> collie_desktop_board::board::model::Scope {
     }
 }
 
-/// mk-pc's board: Payments, and its Task `t1`.
 fn payments_with_a_task() -> Value {
     json!({"machine": {"installation": "inst-pc", "profile": "p-pc", "name": "mk-pc"}, "message": {
         "_tag": "Snapshot", "installation": "inst-pc", "build": "0.118.0", "protocol": 7,

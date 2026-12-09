@@ -96,8 +96,7 @@ const CHAT_MAX: f32 = 820.0;
 /// The window the chat leaves to the sidebar and the board: 224 and stable's `boardMin`, 480.
 const CHAT_BESIDE: f32 = 224.0 + 480.0;
 
-/// How one scope of the board is left: whether it shows followed Tasks only, and whether its
-/// chat is open beside the board. The chat's width is the window's, not a scope's.
+/// The chat's width is the window's, not a scope's.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScopeView {
     pub following: bool,
