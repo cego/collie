@@ -521,7 +521,21 @@ plain sentence about what is happening, its age, drift, hold, pending **Decision
 children, branch, merge request and disposition. Built by one function from the Runs the
 host reports, the live agents and what each Run left in its directory, so the Home's cards, `collie board` and
 `collie --json board` are the same model rather than three readings of it. A Run belonging
-to no Task is a TaskView of its own.
+to no Task is a TaskView of its own. It carries its **Phase** and whether it **needs you**,
+both optional so an older Desktop reads it unchanged.
+
+**Phase** — Where a Task is in the loop, and its column on Desktop's board: **Planning**,
+**Building**, **Review & test** or **Done**. Derived once by the host from facts it has: Done
+is **Finished**; Planning is a Task with no branch and no merge request that is queued, has a
+plan ready or whose leading Run's Outcome is `plan`; Review & test is a Task with a branch or
+merge request that nothing is working on; Building is the rest. Not a section: the sections
+are what Collie wants of you, the phase is where the work is
+([ADR-draft-the-board-is-the-loop](docs/adr/draft-the-board-is-the-loop.md)).
+
+**Needs you** — A Task with a **Decision** open or **Stalled**, or one whose gate failed
+before its shipping go: the human has to act before its work goes on. On Desktop it is a mark
+on the card, a count on its Phase's column and a filter, never a place; in `collie board` it
+is still the first section.
 
 **Decision** — What a Task is waiting on a human for, and one of the two things that put
 it in **Needs you**: a **question** a Run asked, or a **Proposal** Collie made (an
