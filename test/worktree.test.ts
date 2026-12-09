@@ -5,6 +5,7 @@ import { pipe as pipe_ } from "effect/Function";
 import * as Rec from "effect/Record";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
+import { TestClock } from "effect/testing";
 import { Clock, DateTime, Effect, FileSystem, Layer, Option, Schema, flow, Result } from "effect";
 import { forgeHttpOnPath, forgeOnPath, runOnPath } from "./support/forge";
 import type { FakeMr } from "./support/forge";
@@ -4259,7 +4260,7 @@ test("a Run checkout kept for a checkout inside it is kept no longer than that o
       const aged = (by: number) =>
         Effect.map(Clock.currentTimeMillis, (now) => {
           const entry = kept.checkouts.get(inner)!;
-          kept.checkouts.set(inner, { ...entry, at: now - kept.limitMs + by });
+          kept.checkouts.set(inner, { ...entry, until: now + by });
         });
       yield* judgeRunCheckouts(run, kept);
       yield* aged(60_000);
@@ -4279,4 +4280,57 @@ test("a Run checkout kept for a checkout inside it is kept no longer than that o
         Arr.map((yield* judgeRunCheckouts(run, kept)).judged.remove, (one) => one.target),
       ).toEqual([inner, checkout]);
     }),
+  ));
+
+test("sixty keeps remembered in one pass are rechecked over the next three sweeps, at most half in any", () =>
+  runOnPath(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const elsewhere = join(rig.root, "elsewhere");
+        yield* fs.makeDirectory(elsewhere, { recursive: true });
+        const runs = yield* Effect.forEach(Arr.range(1, 60), (n) =>
+          Effect.gen(function* () {
+            const dir = join(rig.root, "runs", `run-${n}`);
+            yield* fs.makeDirectory(`${dir}/repo/.git`, { recursive: true });
+            yield* fs.writeFileString(`${dir}/repo/.git/HEAD`, "ref: refs/heads/main\n");
+            return runFacts({
+              id: `run-${n}`,
+              dir,
+              state: "succeeded",
+              finished: "2026-09-14T11:00:00Z",
+            });
+          }),
+        );
+        yield* fakeGitAnswering({
+          "rev-parse --path-format=absolute --git-dir": String.raw`$PWD/.git\n`,
+          "rev-parse --path-format=absolute --git-common-dir": String.raw`$PWD/.git\n`,
+          "worktree list --porcelain -z": `worktree $PWD\\0HEAD abc\\0\\0worktree ${elsewhere}\\0HEAD abc\\0\\0`,
+        });
+        const clock = yield* TestClock.make();
+        const kept = keptVerdicts();
+        const sweep = Effect.gen(function* () {
+          yield* fs.remove(gitLog(), { force: true });
+          const judged = yield* runCheckoutsSweeper({
+            runs,
+            sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+            kept,
+          }).judge;
+          expect(judged.keep.length).toBe(60);
+          const listed = Arr.filter(yield* askedIn(), (call) =>
+            pipe_(call.command, Str.startsWith("worktree list")),
+          );
+          return Arr.dedupe(Arr.map(listed, (call) => call.cwd));
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+
+        expect((yield* sweep).length).toBe(60);
+        const rechecked: Array<ReadonlyArray<string>> = [];
+        for (const _ of Arr.range(1, 3)) {
+          yield* clock.adjust(10 * 60_000);
+          rechecked.push(yield* sweep);
+        }
+        expect(Math.max(...Arr.map(rechecked, (one) => one.length))).toBeLessThanOrEqual(30);
+        expect(new Set(rechecked.flat()).size).toBe(60);
+      }),
+    ),
   ));

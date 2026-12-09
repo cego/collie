@@ -9,6 +9,7 @@ import {
   Effect,
   Exit,
   FileSystem,
+  Hash,
   Option,
   Path,
   Schema,
@@ -120,14 +121,14 @@ export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
     string,
     {
       readonly stamp: string;
-      readonly at: number;
+      readonly until: number;
       readonly reason: string;
       readonly on: string | undefined;
     }
   >(),
   runs: new Map<
     string,
-    { readonly ending: string; readonly at: number; readonly checkouts: ReadonlyArray<string> }
+    { readonly ending: string; readonly until: number; readonly checkouts: ReadonlyArray<string> }
   >(),
 });
 export type KeptVerdicts = ReturnType<typeof keptVerdicts>;
@@ -190,7 +191,7 @@ const rememberedKeep: (
     const known = kept.checkouts.get(target);
     if (
       known === undefined ||
-      now - known.at >= kept.limitMs ||
+      now >= known.until ||
       (yield* checkoutStamp(target)) !== known.stamp
     ) {
       return undefined;
@@ -200,6 +201,16 @@ const rememberedKeep: (
       : undefined;
   });
 
+// WARNING: each path lapses at its own phase of the limit, so keeps remembered together are not all rechecked in one sweep.
+const lapseAt = (kept: KeptVerdicts, path: string, now: number) => {
+  const limit = kept.limitMs;
+  if (limit <= 0) {
+    return now;
+  }
+  const wait = (((Hash.string(path) - now) % limit) + limit) % limit;
+  return now + (wait === 0 ? limit : wait);
+};
+
 // WARNING: stamped after judging, since judging may itself touch the index; a change it hides only keeps longer.
 const rememberKeep = (
   kept: KeptVerdicts,
@@ -208,7 +219,7 @@ const rememberKeep = (
   now: number,
 ) =>
   Effect.map(checkoutStamp(target), (stamp) => {
-    kept.checkouts.set(target, { stamp, at: now, ...keep });
+    kept.checkouts.set(target, { stamp, until: lapseAt(kept, target, now), ...keep });
   });
 
 export const cleanupLines = (report: CleanupReport, applied: boolean) =>
@@ -1692,7 +1703,7 @@ export const runCheckoutsSweeper: (opts: {
           kept !== undefined &&
           walked !== undefined &&
           walked.ending === ending &&
-          now - walked.at < kept.limitMs
+          now < walked.until
         ) {
           const still = yield* Effect.forEach(walked.checkouts, (target) =>
             Effect.map(remembered(target), (reason) =>
@@ -1762,7 +1773,11 @@ export const runCheckoutsSweeper: (opts: {
             yield* rememberKeep(kept, target, keep, now);
           }
           if (allKept) {
-            kept.runs.set(run.dir, { ending, at: now, checkouts: found });
+            kept.runs.set(run.dir, {
+              ending,
+              until: lapseAt(kept, run.dir, now),
+              checkouts: found,
+            });
           } else {
             kept.runs.delete(run.dir);
           }
