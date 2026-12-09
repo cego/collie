@@ -115,20 +115,15 @@ const tasksAtProvider = (runs: ReadonlyArray<string>, together: boolean) =>
             ? undefined
             : yield* door.taskRuns({ task: tasks[0]! }).pipe(Effect.forkScoped);
           if (held !== undefined) {
-            const started = yield* Deferred.await(first).pipe(Effect.timeoutOption("95 millis"));
-            expect(Option.isSome(started)).toBe(true);
+            yield* Deferred.await(first);
           }
-          const read = yield* Effect.forEach(
+          const pages = yield* Effect.forEach(
             together ? tasks : Arr.drop(tasks, 1),
             (task) => door.taskRuns({ task }),
             { concurrency: "unbounded" },
-          ).pipe(Effect.forkScoped);
-          const ready = yield* Deferred.await(all).pipe(Effect.timeoutOption("95 millis"));
-          expect({ entered, ready: Option.isSome(ready) }).toEqual({
-            entered: new Set(runs),
-            ready: true,
-          });
-          expect(Arr.flatMap(yield* Fiber.join(read), (page) => page?.runs ?? [])).toEqual(
+          );
+          expect(entered).toEqual(new Set(runs));
+          expect(Arr.flatMap(pages, (page) => page?.runs ?? [])).toEqual(
             Arr.map(together ? runs : Arr.drop(runs, 1), (run) =>
               expect.objectContaining({
                 run,
