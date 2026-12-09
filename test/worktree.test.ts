@@ -4107,6 +4107,48 @@ test("a kept worktree is judged again when the worktree's own ref its branch poi
     }),
   ));
 
+test("a kept worktree is judged again when the main worktree's ref its branch points to through the alias moves", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { at, ref } = yield* keptWorktree();
+      const main = `${rig.projectDir}/.git/refs/worktree/base`;
+      yield* fs.makeDirectory(`${rig.projectDir}/.git/refs/worktree`, { recursive: true });
+      yield* fs.writeFileString(ref, "ref: main-worktree/refs/worktree/base\n");
+      yield* fs.writeFileString(main, "1111111111111111111111111111111111111111\n");
+      const kept = keptVerdicts();
+      yield* judgedAgain(kept);
+      yield* fs.writeFileString(main, "2222222222222222222222222222222222222222\n");
+      yield* settledGitAwayFromHome();
+
+      expect((yield* judgedAgain(kept)).judged.remove).toEqual([
+        { kind: "worktree", target: at, bytes: expect.any(Number), reason: "merged in !14" },
+      ]);
+    }),
+  ));
+
+test("a kept worktree is judged again when another worktree's own ref its branch points to through the alias moves", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { at, ref } = yield* keptWorktree();
+      const other = `${rig.projectDir}/.git/worktrees/other/refs/worktree/base`;
+      yield* fs.makeDirectory(`${rig.projectDir}/.git/worktrees/other/refs/worktree`, {
+        recursive: true,
+      });
+      yield* fs.writeFileString(ref, "ref: worktrees/other/refs/worktree/base\n");
+      yield* fs.writeFileString(other, "1111111111111111111111111111111111111111\n");
+      const kept = keptVerdicts();
+      yield* judgedAgain(kept);
+      yield* fs.writeFileString(other, "2222222222222222222222222222222222222222\n");
+      yield* settledGitAwayFromHome();
+
+      expect((yield* judgedAgain(kept)).judged.remove).toEqual([
+        { kind: "worktree", target: at, bytes: expect.any(Number), reason: "merged in !14" },
+      ]);
+    }),
+  ));
+
 test("a kept worktree the host itself runs in is not listed again while unmoved", () =>
   runOnPath(
     Effect.gen(function* () {

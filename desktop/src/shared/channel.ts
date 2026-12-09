@@ -1,8 +1,11 @@
-import { Effect, Queue, Schema } from "effect";
+import { Effect, Layer, Queue, Schema } from "effect";
 import * as RpcClient from "effect/rpc/RpcClient";
+import type * as Rpc from "effect/rpc/Rpc";
+import type * as RpcGroup from "effect/rpc/RpcGroup";
 import type * as RpcMessage from "effect/rpc/RpcMessage";
 import * as RpcServer from "effect/rpc/RpcServer";
 import type * as RpcSerialization from "effect/rpc/RpcSerialization";
+import { rpcServer } from "../../../src/rpc-server";
 
 export interface Channel<Out, In> {
   readonly send: (frame: Out) => void;
@@ -99,3 +102,9 @@ export const serverProtocol = (channel: Channel<ToView, ToMain>) =>
       };
     }),
   );
+
+export const servedOver = <Rpcs extends Rpc.Any>(
+  group: RpcGroup.RpcGroup<Rpcs>,
+  channel: Channel<ToView, ToMain>,
+) =>
+  rpcServer(group).pipe(Layer.provide(Layer.effect(RpcServer.Protocol, serverProtocol(channel))));
