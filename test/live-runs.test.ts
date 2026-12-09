@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array";
+import * as Rec from "effect/Record";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Context, Effect, FileSystem, Layer, Stream } from "effect";
 import * as Statement from "effect/sql/Statement";
@@ -373,15 +374,15 @@ const stored = (run: string) =>
       lines: sql<{ readonly journal: string; readonly line: string }>`
         SELECT journal, line FROM collie_run_lines WHERE run = ${run} ORDER BY journal, seq
       `,
-      decisions: sql<{
-        readonly decision: string;
-        readonly answer: string | null;
-        readonly superseded: string | null;
-      }>`
-        SELECT decision, answer, superseded FROM collie_decisions WHERE run = ${run} ORDER BY asked, decision
+      decisions: sql<Record<string, string | null>>`
+        SELECT run, decision, prompt, options, answer, request, asker, answerer, asked, answered,
+          superseded, cause, superseder, messaged, revises, reached, shortfall, shipping
+        FROM collie_decisions WHERE run = ${run} ORDER BY asked, decision
       `,
     }),
   ).pipe(Effect.orDie);
+
+const JSON_COLUMNS = new Set(["answerer", "superseder", "messaged", "shipping"]);
 
 const routedAs = (
   records: RunRecordsApi,
@@ -496,13 +497,20 @@ test("a Run the door and the engine's decisions read what SQLite holds while Liv
               expect(again.value).toEqual(asStored(run, rows));
               expect(again.statements === 0).toBe(live);
               expect(rows.decisions.length).toBeGreaterThan(0);
-              const asked = Effect.map(
-                Effect.flatMap(Store, (store) => store.asked(run)),
-                Arr.map(({ decision, answer, superseded }) => ({ decision, answer, superseded })),
+              const decisions = Arr.map(rows.decisions, (row) => ({
+                ...row,
+                ...Rec.map(
+                  Rec.filter(row, (_, column) => JSON_COLUMNS.has(column)),
+                  (value) => (value === null ? null : JSON.parse(value)),
+                ),
+              }));
+              const asked: Effect.Effect<ReadonlyArray<unknown>, never, Store> = Effect.flatMap(
+                Store,
+                (store) => store.asked(run),
               );
-              expect(yield* asked).toEqual([...rows.decisions]);
+              expect(yield* asked).toEqual(decisions);
               const askedAgain = yield* statementsOf(asked);
-              expect(askedAgain.value).toEqual([...rows.decisions]);
+              expect(askedAgain.value).toEqual(decisions);
               expect(askedAgain.statements === 0).toBe(live);
             });
           const echo = yield* loaded("echo");
