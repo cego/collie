@@ -1,7 +1,6 @@
 import * as Str from "effect/String";
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect } from "effect";
-import type { Scope } from "effect";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
+import { Effect, Exit, Scope } from "effect";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { FileSystem } from "effect";
@@ -11,6 +10,7 @@ import type { ForgeModel } from "./support/forge";
 import { Rig } from "./support/recorder";
 import { watching } from "./support/watching";
 import { twoMachines } from "./support/peers";
+import type { Side } from "./support/peers";
 import { runEffect } from "./support/effect";
 import { stopHost } from "./support/host";
 import { collie, collieAtTerminal, proves } from "./support/world";
@@ -316,32 +316,53 @@ test("the board says when a description changed, and its reads and the CLI say w
     [],
   ));
 
-test("an agent on one Machine reads the description of a Project another Machine keeps", () =>
-  runEffect(
-    twoMachines(
-      "collie-describe-away-",
-      (first, second) =>
-        Effect.gen(function* () {
-          yield* first.lists([second]);
-          // WARNING: a command that reaches the far Machine is what pairs the two.
-          expect((yield* first.cli(["--machine", "second", "board"])).envelope.ok).toBe(true);
-          const far = yield* connect(second.world.state);
-          yield* far.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
-          const [made] = yield* far.act({
-            actions: [{ kind: "project_create" as const, name: "Payments" }],
-            request: "project-1",
-          });
-          const payments = made?.project ?? "";
-          yield* far.act(described("Refunds settle once.", "d-1", payments));
+describe("a Project another Machine keeps", () => {
+  let held: Scope.Closeable;
+  let first: Side;
+  let payments: string;
 
-          const door = yield* frontDoor(socketOf(first.world.state));
-          const away = yield* door.read({
-            tool: "collie_project",
-            input: { project: `second:${payments}` },
-          });
-          expect(away).toContain("Refunds settle once.");
-          expect(away).toContain("revision 1");
-        }).pipe(Effect.orDie),
-      [],
-    ),
-  ));
+  beforeAll(
+    () =>
+      runEffect(
+        Effect.gen(function* () {
+          held = yield* Scope.make();
+          yield* twoMachines(
+            "collie-describe-away-",
+            (one, second) =>
+              Effect.gen(function* () {
+                first = one;
+                yield* first.lists([second]);
+                // WARNING: a command that reaches the far Machine is what pairs the two.
+                expect((yield* first.cli(["--machine", "second", "board"])).envelope.ok).toBe(true);
+                const far = yield* connect(second.world.state);
+                yield* far.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
+                const [made] = yield* far.act({
+                  actions: [{ kind: "project_create" as const, name: "Payments" }],
+                  request: "project-1",
+                });
+                payments = made?.project ?? "";
+                yield* far.act(described("Refunds settle once.", "d-1", payments));
+              }),
+            [],
+          ).pipe(Scope.provide(held));
+        }),
+      ),
+    // WARNING: two hosts starting on a loaded machine is readiness, not the read under test.
+    120_000,
+  );
+
+  afterAll(() => runEffect(Scope.close(held, Exit.void)));
+
+  test("an agent on one Machine reads its description", () =>
+    runEffect(
+      Effect.gen(function* () {
+        const door = yield* frontDoor(socketOf(first.world.state));
+        const away = yield* door.read({
+          tool: "collie_project",
+          input: { project: `second:${payments}` },
+        });
+        expect(away).toContain("Refunds settle once.");
+        expect(away).toContain("revision 1");
+      }),
+    ));
+});
