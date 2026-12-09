@@ -36,6 +36,7 @@ pub struct Found {
     pub found: FoundArtefact,
     /// Kept from an earlier search because its Machine could not be searched this time.
     pub stale: bool,
+    search_serial: u64,
 }
 
 #[derive(Default)]
@@ -58,6 +59,7 @@ pub struct Artefacts {
     task_searches: usize,
     task_notes: BTreeSet<String>,
     asks: u64,
+    search_serial: u64,
     /// The previewed result, as its installation, Run, id and revision.
     pub selected: Option<(String, String, String, i64)>,
     pub peek: Peek,
@@ -99,10 +101,12 @@ impl Artefacts {
     }
 
     fn keep_found(&mut self, found: FoundArtefact) {
+        self.search_serial += 1;
         let prior = self.found.iter_mut().find(|row| same(&row.found, &found));
         let current = Found {
             found,
             stale: false,
+            search_serial: self.search_serial,
         };
         match prior {
             Some(row) => *row = current,
@@ -537,6 +541,7 @@ impl App {
         let Some(core) = self.core.clone() else {
             return;
         };
+        let sent_after = self.pages.artefacts.search_serial;
         core.request(
             "artefactSeen",
             ArtefactSeenPayload {
@@ -551,7 +556,9 @@ impl App {
                 match answer {
                     Ok(item) => {
                         if let Some(row) = state.found.iter_mut().find(|one| {
-                            same(&one.found, &found) && one.found.item.revision <= item.revision
+                            same(&one.found, &found)
+                                && one.search_serial <= sent_after
+                                && one.found.item.revision <= item.revision
                         }) {
                             row.found.item = item;
                         }
