@@ -61,9 +61,12 @@ export interface TasksApi {
   readonly ofWorkspace: (workspace: string) => Effect.Effect<TaskRecord | null>;
   readonly put: (task: TaskRecord) => Effect.Effect<TaskRecord>;
   readonly remove: (id: string) => Effect.Effect<void>;
+  readonly unsorted: Effect.Effect<ReadonlyArray<TaskRecord>>;
   readonly checkouts: (
     ids: ReadonlyArray<string>,
-  ) => Effect.Effect<ReadonlyArray<{ readonly task: string; readonly path: string }>>;
+  ) => Effect.Effect<
+    ReadonlyArray<{ readonly task: string; readonly run: string; readonly path: string }>
+  >;
   // WARNING: keyset-paged on (archived_at, task), so a Task revived between pages shifts none after it.
   readonly archived: (opts: {
     readonly project?: ProjectRef | undefined;
@@ -163,14 +166,19 @@ export const tasksLayer = Layer.effect(Tasks)(
             ),
           )
           .pipe(Effect.andThen(changed(id)), Effect.orDie),
+      unsorted: sql<TaskRow>`
+        SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+        WHERE archived_at IS NULL AND json_extract(record, '$.project') IS NULL
+        ORDER BY created_at DESC
+      `.pipe(Effect.map(decoded), Effect.orDie),
       checkouts: (ids) =>
         ids.length === 0
           ? Effect.succeed([])
-          : sql<{ readonly task: string; readonly path: string }>`
-              SELECT task, json_extract(checkout, '$.cwd') AS path FROM collie_runs
+          : sql<{ readonly task: string; readonly run: string; readonly path: string }>`
+              SELECT task, run, json_extract(checkout, '$.cwd') AS path FROM collie_runs
               WHERE task IN ${sql.in(ids)} AND json_valid(checkout) AND path IS NOT NULL
               UNION
-              SELECT task, json_extract(checkout, '$.worktree.path') AS path FROM collie_runs
+              SELECT task, run, json_extract(checkout, '$.worktree.path') AS path FROM collie_runs
               WHERE task IN ${sql.in(ids)} AND json_valid(checkout) AND path IS NOT NULL
             `.pipe(Effect.orDie),
       archived: ({ project, after, limit }) =>
@@ -205,6 +213,8 @@ export const tasksLayer = Layer.effect(Tasks)(
 export const readTask = (id: string) => Tasks.use((tasks) => tasks.get(id));
 
 export const listTasks = Tasks.use((tasks) => tasks.list);
+
+export const unsortedTasks = Tasks.use((tasks) => tasks.unsorted);
 
 export const checkoutsOfTasks = (ids: ReadonlyArray<string>) =>
   Tasks.use((tasks) => tasks.checkouts(ids));

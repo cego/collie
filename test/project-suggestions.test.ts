@@ -1,23 +1,87 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import * as Order from "effect/Order";
-import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema, Stream } from "effect";
-import type { BoardMessage, BoardSnapshot } from "../src/board-model";
+import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
+import { Config, Effect, Fiber, FileSystem, Schema, Stream } from "effect";
+import { http, passthrough } from "msw";
+import { setupServer } from "msw/node";
+import { BoardMessage } from "../src/board-model";
+import type { BoardSnapshot } from "../src/board-model";
 import { readAudit } from "../src/audit";
 import { writeConfigValue } from "../src/config";
+import { readEnv } from "../src/env";
 import { frontDoor, socketOf } from "../src/host";
+import { registerAgent } from "../src/registry";
+import { Store } from "../src/store";
+import { newQueuedTask, writeTask } from "../src/task";
+import { toolNamed } from "../src/tools";
 import { exec } from "./support/command";
+import { runEffect as runLive, memoryRecords } from "./support/effect";
+import type { ForgeModel } from "./support/forge";
 import { until } from "./support/host";
-import { memoryRecords } from "./support/effect";
 import { answerLinear, standIn } from "./support/linear-standin";
+import { Rig } from "./support/recorder";
+import { watching } from "./support/watching";
 import { collie, collieAtTerminal, proves } from "./support/world";
 import type { World } from "./support/world";
-type Door = Effect.Success<ReturnType<typeof frontDoor>>;
-const hostOf = (world: World) =>
-  Effect.andThen(collie(world, ["board"]), frontDoor(socketOf(world.state)));
+
+const LINEAR = "https://linear.standin/graphql";
+let linear = standIn();
+let held: ((operation: string) => Promise<void>) | undefined;
+const answer = (request: Request) =>
+  answerLinear(linear)(request).then((response) => {
+    const operation = linear.seen.at(-1)?.operation ?? "";
+    return held === undefined ? response : held(operation).then(() => response);
+  });
+const network = setupServer(
+  http.post(LINEAR, ({ request }) => answer(request)),
+  http.all(/^http:\/\/(127\.0\.0\.1|localhost)[:/]/, () => passthrough()),
+);
+network.listen({ onUnhandledRequest: "error" });
+afterAll(() => network.close());
+
+const NO_FORGE: ForgeModel = { installed: true, loggedIn: [], login: "mk", mrs: [] };
+let rig: Rig;
+beforeEach(() =>
+  runLive(
+    Effect.gen(function* () {
+      rig = yield* Rig.make();
+      linear = standIn();
+      held = undefined;
+      yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.makeDirectory(rig.projectDir, { recursive: true })),
+      );
+    }),
+  ),
+);
+afterEach(() => runLive(rig.close()));
+
+type Host = ReturnType<typeof watching>;
+type Door = Effect.Success<Host["door"]>;
+type Hosted =
+  Parameters<Host["session"]>[1] extends Effect.Effect<unknown, unknown, infer R> ? R : never;
+const hosting = <A, E>(work: (host: Host, root: string) => Effect.Effect<A, E, Hosted>) => {
+  const host = watching(rig);
+  const root = `${rig.root}/work`;
+  return host.runEffect(
+    Effect.gen(function* () {
+      const forge = yield* host.gitlab(NO_FORGE);
+      yield* writeConfigValue(rig.userDir, "projects.root", root);
+      yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) => fs.writeFileString(`${host.dir()}/installation`, "test-install")),
+      );
+      return yield* host.session(forge, work(host, root));
+    }),
+  );
+};
+const boardMessage = Schema.decodeUnknownEffect(Schema.fromJsonString(BoardMessage));
+// WARNING: the in-process door hands on each publication as encoded once, whatever its type says.
+const unwired = (sent: BoardMessage | { readonly wire: string }) =>
+  "wire" in sent ? boardMessage(sent.wire).pipe(Effect.orDie) : Effect.succeed(sent);
 const snapshotOf = (door: Door) =>
   door.boardFresh().pipe(
+    Effect.orDie,
+    Effect.flatMap(unwired),
     Effect.filterOrElse(
       (first): first is BoardSnapshot => first._tag === "Snapshot",
       () => Effect.die(new Error("the host sent no board")),
@@ -25,43 +89,474 @@ const snapshotOf = (door: Door) =>
   );
 const suggestionsOf = (door: Door) =>
   Effect.map(snapshotOf(door), (board) => board.suggestions ?? []);
+const viewOf = (door: Door, id: string) =>
+  until(
+    () =>
+      Effect.map(snapshotOf(door), (board) =>
+        Option.getOrNull(Arr.findFirst(board.projects ?? [], (one) => one.id === id)),
+      ),
+    (view) => view?.origin !== undefined,
+  );
+const suggestedNow = (door: Door, keys: ReadonlyArray<string>) =>
+  until(
+    () => suggestionsOf(door),
+    (suggestions) =>
+      Arr.join(
+        Arr.map(suggestions, (one) => one.key),
+        " ",
+      ) === Arr.join(keys, " "),
+  );
+const projectOfTask = (door: Door, id: string, wanted: string | null) =>
+  until(
+    () =>
+      Effect.map(snapshotOf(door), (board) =>
+        Option.getOrNull(
+          Arr.findFirst(
+            Arr.flatMap(board.tasks, (one) => (one.id === id ? [one.projectId?.id ?? null] : [])),
+            () => true,
+          ),
+        ),
+      ),
+    (project) => project === wanted,
+  );
 const acted = (door: Door, action: Schema.Json, request: string) =>
   door.act({ actions: [action], request }).pipe(
     Effect.map(([one]) => one),
     Effect.orDie,
   );
-const checkout = Effect.fn("test.checkout")(function* (dir: string, origin: string) {
+const declared = (host: Host, declaration: Parameters<Door["declare"]>[0]) =>
+  Effect.tap(host.door, (door) => door.declare(declaration).pipe(Effect.orDie));
+const checkout = Effect.fn("test.checkout")(function* (
+  dir: string,
+  origin: string | null,
+  meta?: string,
+) {
   const fs = yield* FileSystem.FileSystem;
   yield* fs.makeDirectory(dir, { recursive: true }).pipe(Effect.orDie);
-  yield* exec(["git", "init", "-q"], { cwd: dir });
-  yield* exec(["git", "remote", "add", "origin", origin], { cwd: dir });
+  yield* fs.makeDirectory(meta ?? dir, { recursive: true }).pipe(Effect.orDie);
+  yield* exec(["git", "init", "-q", ...(meta === undefined ? [] : ["--separate-git-dir", meta])], {
+    cwd: dir,
+  });
+  if (origin !== null) {
+    yield* exec(["git", "remote", "add", "origin", origin], { cwd: dir });
+  }
   return dir;
 });
-const Started = Schema.Struct({ runId: Schema.String });
-const runIn = Effect.fn("test.runIn")(function* (
-  world: World,
-  door: Door,
-  at: string,
-  task?: string,
-) {
-  const started = yield* collie(
-    world,
-    [
-      "run",
-      "start",
-      "hello",
-      "--input",
-      "name=mk",
-      ...(task === undefined ? [] : ["--task", task]),
-    ],
-    { COLLIE_CWD: at },
+const unsorted = Effect.fn("test.unsorted")(function* (cwd: string) {
+  const task = yield* newQueuedTask({ instruction: `work in ${cwd}`, cwd });
+  return (yield* writeTask(task)).id;
+});
+const placed = Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown));
+let runs = 0;
+const ranAt = Effect.fn("test.ranAt")(function* (task: string, cwd: string) {
+  const store = yield* Store;
+  runs += 1;
+  const run = `run-${runs}`;
+  yield* store
+    .admit({
+      request: run,
+      run,
+      workflow: "hello",
+      project: cwd,
+      input: {},
+      provenance: {},
+      options: {},
+      generation: "hello-1",
+      execution: run,
+      task,
+      parent: null,
+    })
+    .pipe(Effect.orDie);
+  yield* store.place(run, {
+    checkout: yield* placed({ cwd, branch: null, workspace: null, worktree: null }).pipe(
+      Effect.orDie,
+    ),
+    task,
+  });
+});
+
+test("an unsorted Task working under the Projects root suggests its repository's Project, and one outside it, one a Project names or one with two repositories does not", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const content = yield* checkout(
+        `${root}/spilnu/content`,
+        "git@github.com:Spilnu/Content.git",
+      );
+      const named = yield* checkout(`${root}/cego/collie`, "https://github.com/cego/collie.git");
+      const alpha = yield* checkout(`${root}/cego/alpha`, "https://github.com/cego/alpha.git");
+      const beta = yield* checkout(`${root}/cego/beta`, "https://github.com/cego/beta.git");
+      const outside = yield* checkout(
+        `${rig.root}/elsewhere/herdr`,
+        "https://github.com/cego/herdr.git",
+      );
+      const door = yield* host.door;
+      expect(
+        (yield* acted(
+          door,
+          { kind: "project_create", name: "Collie", repository: named },
+          "collie",
+        ))?.state,
+      ).toBe("applied");
+      const task = yield* unsorted(content);
+      yield* unsorted(named);
+      yield* unsorted(outside);
+      const both = yield* unsorted(alpha);
+      yield* ranAt(both, beta);
+      expect(yield* suggestedNow(door, ["repo:github.com/spilnu/content"])).toEqual([
+        {
+          key: "repo:github.com/spilnu/content",
+          name: "Content",
+          repository: "github.com/spilnu/content",
+          forge: "github",
+          tasks: [task],
+        },
+      ]);
+    }),
+  ));
+
+test("a checkout whose Git metadata is kept outside the Projects root counts by its working tree under it", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const kept = yield* checkout(
+        `${root}/cego/kept`,
+        "https://github.com/cego/kept.git",
+        `${rig.root}/meta/kept.git`,
+      );
+      const task = yield* unsorted(kept);
+      expect(
+        Arr.map(yield* suggestedNow(yield* host.door, ["repo:github.com/cego/kept"]), (one) => [
+          one.key,
+          one.tasks,
+        ]),
+      ).toEqual([["repo:github.com/cego/kept", [task]]]);
+    }),
+  ));
+
+test("a board subscriber is sent the suggestion a Run's checkout under the Projects root makes, without asking again", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const content = yield* checkout(
+        `${root}/spilnu/content`,
+        "https://github.com/spilnu/content",
+      );
+      const door = yield* host.door;
+      expect(yield* door.capabilities()).toMatchObject({ projectSuggestions: true });
+      const task = yield* unsorted(rig.projectDir);
+      const heard: Array<BoardMessage> = [];
+      yield* door.board().pipe(
+        Stream.mapEffect(unwired),
+        Stream.runForEach((message) => Effect.sync(() => void heard.push(message))),
+        Effect.forkScoped,
+      );
+      yield* until(
+        () => Effect.sync(() => heard.length),
+        (count) => count > 0,
+      );
+      yield* ranAt(task, content);
+      const pushed = yield* until(
+        () =>
+          Effect.sync(() =>
+            Arr.findFirst(
+              heard,
+              (message) => message._tag === "Projects" && (message.suggestions ?? []).length > 0,
+            ),
+          ),
+        Option.isSome,
+      );
+      expect(Option.getOrThrow(pushed)).toMatchObject({
+        _tag: "Projects",
+        suggestions: [{ key: "repo:github.com/spilnu/content", name: "Content", tasks: [task] }],
+      });
+    }),
+  ));
+
+test("a checkout given its origin after the host first read it is suggested once a Run is recorded there", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const fresh = yield* checkout(`${root}/cego/fresh`, null);
+      const door = yield* host.door;
+      const task = yield* unsorted(fresh);
+      expect(yield* suggestionsOf(door)).toEqual([]);
+      yield* exec(["git", "remote", "add", "origin", "https://github.com/cego/fresh.git"], {
+        cwd: fresh,
+      });
+      yield* ranAt(task, fresh);
+      yield* suggestedNow(door, ["repo:github.com/cego/fresh"]);
+    }),
+  ));
+
+test("a Project created from a suggestion takes its name and repository, moves its Tasks in and records where it came from, and the key is then refused", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const content = yield* checkout(
+        `${root}/spilnu/content`,
+        "https://github.com/spilnu/content",
+      );
+      const door = yield* host.door;
+      const desktop = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      const task = yield* unsorted(content);
+      const key = "repo:github.com/spilnu/content";
+      const made = yield* acted(desktop, { kind: "project_create", suggestion: key }, "create-1");
+      expect(made).toMatchObject({
+        state: "applied",
+        note: expect.stringContaining("moving 1 Task in"),
+      });
+      expect(yield* viewOf(door, made?.project ?? "")).toMatchObject({
+        name: "Content",
+        repository: "github.com/spilnu/content",
+        forge: "github",
+        tasks: 1,
+        origin: { suggestion: key, by: "desktop", auto: false, moved: [task] },
+      });
+      yield* projectOfTask(door, task, made?.project ?? null);
+      yield* suggestedNow(door, []);
+      const again = yield* acted(desktop, { kind: "project_create", suggestion: key }, "create-2");
+      expect(again).toMatchObject({
+        state: "failed",
+        note: expect.stringContaining("not suggested now"),
+      });
+      const audit = yield* readAudit(host.dir()).pipe(Effect.provide(memoryRecords));
+      expect(
+        Arr.map(
+          Arr.filter(audit, (line) => line.operation === "project_create"),
+          (line) => line.actor.origin,
+        ),
+      ).toContain("desktop");
+    }),
+  ));
+
+test("under ask me an agent's create from a suggestion and its dismissal are refused and leave it served, while chat in the human's words dismisses one and creates another as itself", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const alpha = yield* checkout(`${root}/cego/alpha`, "https://github.com/cego/alpha.git");
+      const beta = yield* checkout(`${root}/cego/beta`, "https://github.com/cego/beta.git");
+      yield* registerAgent(
+        { session: null, workspaceId: null, cwd: rig.projectDir },
+        {
+          role: "implementer",
+          agent: "build-1",
+          paneId: "p-1",
+          workspaceId: null,
+          runId: "run-1",
+          workflow: "implement",
+          at: "2026-11-04T09:00:00.000Z",
+        },
+      );
+      const door = yield* host.door;
+      const agent = yield* declared(host, { frontDoor: "agent", from: { agent: "build-1" } });
+      const chat = yield* declared(host, {
+        frontDoor: "chat",
+        conversation: "flock@mk-pc",
+        said: "make those Projects",
+      });
+      yield* unsorted(alpha);
+      const task = yield* unsorted(beta);
+      const [alphaKey, betaKey] = ["repo:github.com/cego/alpha", "repo:github.com/cego/beta"];
+      yield* suggestedNow(door, [alphaKey, betaKey]);
+      const refused = [
+        yield* acted(agent, { kind: "project_create", suggestion: betaKey }, "agent-create"),
+        yield* acted(agent, { kind: "project_suggestion_dismiss", key: alphaKey }, "agent-dismiss"),
+      ];
+      for (const one of refused) {
+        expect(one).toMatchObject({ state: "failed", note: expect.stringContaining('"ask me"') });
+      }
+      yield* suggestedNow(door, [alphaKey, betaKey]);
+
+      const dismissed = yield* acted(
+        chat,
+        { kind: "project_suggestion_dismiss", key: alphaKey },
+        "chat-dismiss",
+      );
+      expect(dismissed?.state).toBe("applied");
+      yield* suggestedNow(door, [betaKey]);
+      const made = yield* acted(
+        chat,
+        { kind: "project_create", suggestion: betaKey },
+        "chat-create",
+      );
+      expect(made?.state).toBe("applied");
+      expect(yield* viewOf(door, made?.project ?? "")).toMatchObject({
+        name: "Beta",
+        repository: "github.com/cego/beta",
+        tasks: 1,
+        origin: { suggestion: betaKey, by: "chat", auto: false, moved: [task] },
+      });
+      yield* suggestedNow(door, []);
+
+      const audit = yield* readAudit(host.dir()).pipe(Effect.provide(memoryRecords));
+      const by = (operation: string) =>
+        Arr.map(
+          Arr.filter(audit, (line) => line.operation === operation),
+          (line) => line.actor.origin,
+        );
+      expect(by("project_suggestion_dismiss")).toEqual(["chat"]);
+      expect(by("project_create")).toEqual(["chat"]);
+    }),
+  ));
+
+const linearKeyed = Effect.fn("test.linearKeyed")(function* () {
+  const fs = yield* FileSystem.FileSystem;
+  const home = yield* Config.String("HOME");
+  yield* fs.makeDirectory(`${home}/.config/linear`, { recursive: true }).pipe(Effect.orDie);
+  yield* fs
+    .writeFileString(
+      `${home}/.config/linear/env`,
+      `LINEAR_API_KEY=${linear.key}\nLINEAR_API_URL=${LINEAR}\n`,
+    )
+    .pipe(Effect.orDie);
+});
+const takenIn = (door: Door, action: Schema.Json, request: string) =>
+  acted(door, action, request).pipe(
+    Effect.filterOrElse(
+      (made) => made?.task !== undefined,
+      (made) => Effect.die(new Error(`not taken in: ${made?.note}`)),
+    ),
+    Effect.map((made) => made?.task ?? ""),
   );
+
+test("an issue taken in keeps its Linear project: Tasks outside any repository suggest it, a repository whose issues share one carries it, and a Task moved while the Project is made is skipped", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      yield* linearKeyed();
+      const payments = yield* checkout(
+        `${root}/cego/payments`,
+        "https://github.com/cego/payments.git",
+      );
+      const door = yield* host.door;
+      const desktop = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      const inRepository = yield* takenIn(door, { kind: "linear_intake", issue: "PAY-1" }, "pay-1");
+      yield* ranAt(inRepository, payments);
+      const first = yield* takenIn(door, { kind: "linear_intake", issue: "PAY-60" }, "pay-60");
+      const second = yield* takenIn(
+        door,
+        { kind: "linear_intake", issue: "PAY-60", distinct: true },
+        "pay-60-again",
+      );
+      const [v2, ops] = Arr.map(linear.projects, ({ id, name, url }) => ({ id, name, url }));
+      const opsKey = `linear:${ops?.id}`;
+      expect(yield* suggestedNow(door, [opsKey, "repo:github.com/cego/payments"])).toEqual([
+        {
+          key: opsKey,
+          name: "Payments ops",
+          linear: ops,
+          tasks: Arr.sort([first, second], Order.String),
+        },
+        {
+          key: "repo:github.com/cego/payments",
+          name: "Payments v2",
+          repository: "github.com/cego/payments",
+          forge: "github",
+          linear: v2,
+          tasks: [inRepository],
+        },
+      ]);
+
+      const elsewhere = yield* acted(
+        desktop,
+        { kind: "project_create", name: "Elsewhere" },
+        "elsewhere",
+      );
+      const run = Effect.runPromiseWith(yield* Effect.context<never>());
+      const installation = (yield* snapshotOf(door)).installation;
+      held = (operation) => {
+        if (operation !== "LinkProject") {
+          return Promise.resolve();
+        }
+        held = undefined;
+        return run(
+          acted(
+            door,
+            {
+              kind: "task_file",
+              filings: [{ task: second, project: { installation, id: elsewhere?.project ?? "" } }],
+            },
+            "moved-meanwhile",
+          ).pipe(Effect.asVoid),
+        );
+      };
+      const made = yield* acted(
+        desktop,
+        { kind: "project_create", suggestion: opsKey },
+        "from-ops",
+      );
+      expect(made).toMatchObject({
+        state: "applied",
+        note: expect.stringContaining(`skipped ${second}`),
+      });
+      expect(yield* viewOf(door, made?.project ?? "")).toMatchObject({
+        name: "Payments ops",
+        linear: { name: "Payments ops", url: ops?.url },
+        tasks: 1,
+        origin: { suggestion: opsKey, by: "desktop", auto: false, moved: [first] },
+      });
+      yield* projectOfTask(door, second, elsewhere?.project ?? null);
+    }),
+  ));
+
+test("two accepts of one suggestion at once make one Project, and the later is refused", () =>
+  hosting((host) =>
+    Effect.gen(function* () {
+      yield* linearKeyed();
+      const desktop = yield* declared(host, { frontDoor: "desktop", from: { client: "mk-pc" } });
+      yield* takenIn(desktop, { kind: "linear_intake", issue: "PAY-60" }, "pay-60");
+      const key = `linear:${linear.projects[1]?.id}`;
+      const gate = Promise.withResolvers<void>();
+      let links = 0;
+      held = (operation) => {
+        if (operation !== "LinkProject") {
+          return Promise.resolve();
+        }
+        links += 1;
+        if (links === 1) {
+          return gate.promise;
+        }
+        gate.resolve();
+        return Promise.resolve();
+      };
+      const accept = (request: string) =>
+        Effect.forkChild(acted(desktop, { kind: "project_create", suggestion: key }, request));
+      const first = yield* accept("accept-1");
+      yield* until(
+        () => Effect.sync(() => links),
+        (count) => count > 0,
+      );
+      const second = yield* accept("accept-2");
+      yield* Effect.promise(() => gate.promise).pipe(
+        Effect.timeoutOrElse({ duration: "8 seconds", orElse: () => Effect.void }),
+      );
+      gate.resolve();
+      const answers = [yield* Fiber.join(first), yield* Fiber.join(second)];
+      expect(Arr.map(answers, (one) => one?.state)).toEqual(["applied", "failed"]);
+      expect(answers[1]?.note).toContain("not suggested now");
+      const made = Arr.filter(
+        (yield* snapshotOf(desktop)).projects ?? [],
+        (one) => one.name === "Payments ops",
+      );
+      expect(made.length).toBe(1);
+    }),
+  ));
+
+type HostDoor = Effect.Success<ReturnType<typeof frontDoor>>;
+const hostOf = (world: World) =>
+  Effect.andThen(collie(world, ["board"]), frontDoor(socketOf(world.state)));
+const hostSnapshot = (door: HostDoor) =>
+  door.boardFresh().pipe(
+    Effect.filterOrElse(
+      (first): first is BoardSnapshot => first._tag === "Snapshot",
+      () => Effect.die(new Error("the host sent no board")),
+    ),
+  );
+const Started = Schema.Struct({ runId: Schema.String });
+const runIn = Effect.fn("test.runIn")(function* (world: World, door: HostDoor, at: string) {
+  const started = yield* collie(world, ["run", "start", "hello", "--input", "name=mk"], {
+    COLLIE_CWD: at,
+  });
   const { runId } = yield* Schema.decodeUnknownEffect(Started)(started.envelope.data).pipe(
     Effect.orDie,
   );
   return yield* until(
     () =>
-      Effect.map(snapshotOf(door), (board) =>
+      Effect.map(hostSnapshot(door), (board) =>
         Option.map(
           Arr.findFirst(board.tasks, (one) => one.runs.includes(runId)),
           (one) => one.id,
@@ -70,365 +565,14 @@ const runIn = Effect.fn("test.runIn")(function* (
     Option.isSome,
   ).pipe(Effect.map(Option.getOrThrow));
 });
-const projectsRootIn = (world: World) =>
-  Effect.as(
-    writeConfigValue(world.config, "projects.root", `${world.home}/work`),
-    `${world.home}/work`,
-  );
 
-test("an unsorted Task working under the Projects root suggests its repository's Project, and one outside it, one a Project names or one with two repositories does not", () =>
-  proves(
-    "collie-suggested-repository-",
-    (world) =>
-      Effect.gen(function* () {
-        const root = yield* projectsRootIn(world);
-        const content = yield* checkout(
-          `${root}/spilnu/content`,
-          "git@github.com:Spilnu/Content.git",
-        );
-        const named = yield* checkout(`${root}/cego/collie`, "https://github.com/cego/collie.git");
-        const alpha = yield* checkout(`${root}/cego/alpha`, "https://github.com/cego/alpha.git");
-        const beta = yield* checkout(`${root}/cego/beta`, "https://github.com/cego/beta.git");
-        const outside = yield* checkout(
-          `${world.home}/elsewhere/herdr`,
-          "https://github.com/cego/herdr.git",
-        );
-        const door = yield* hostOf(world);
-        expect(
-          (yield* acted(
-            door,
-            { kind: "project_create", name: "Collie", repository: named },
-            "collie",
-          ))?.state,
-        ).toBe("applied");
-        const task = yield* runIn(world, door, content);
-        yield* runIn(world, door, named);
-        yield* runIn(world, door, outside);
-        const both = yield* runIn(world, door, alpha);
-        yield* runIn(world, door, beta, both);
-        expect(yield* suggestionsOf(door)).toEqual([
-          {
-            key: "repo:github.com/spilnu/content",
-            name: "Content",
-            repository: "github.com/spilnu/content",
-            forge: "github",
-            tasks: [task],
-          },
-        ]);
-      }),
-    ["hello.workflow.ts"],
-  ));
-
-test("a board subscriber is sent the suggestion a Run's checkout under the Projects root makes, without asking again", () =>
-  proves(
-    "collie-suggested-pushed-",
-    (world) =>
-      Effect.gen(function* () {
-        const root = yield* projectsRootIn(world);
-        const content = yield* checkout(
-          `${root}/spilnu/content`,
-          "https://github.com/spilnu/content",
-        );
-        const door = yield* hostOf(world);
-        expect(yield* door.capabilities()).toMatchObject({ projectSuggestions: true });
-        const heard: Array<BoardMessage> = [];
-        yield* door.board().pipe(
-          Stream.runForEach((message) => Effect.sync(() => void heard.push(message))),
-          Effect.forkScoped,
-        );
-        yield* until(
-          () => Effect.sync(() => heard.length),
-          (count) => count > 0,
-        );
-        const task = yield* runIn(world, door, content);
-        const pushed = yield* until(
-          () =>
-            Effect.sync(() =>
-              Arr.findFirst(
-                heard,
-                (message) => message._tag === "Projects" && (message.suggestions ?? []).length > 0,
-              ),
-            ),
-          Option.isSome,
-        );
-        expect(Option.getOrThrow(pushed)).toMatchObject({
-          _tag: "Projects",
-          suggestions: [{ key: "repo:github.com/spilnu/content", name: "Content", tasks: [task] }],
-        });
-      }),
-    ["hello.workflow.ts"],
-  ));
-
-const viewOf = (door: Door, id: string) =>
-  Effect.map(snapshotOf(door), (board) =>
-    Option.getOrNull(Arr.findFirst(board.projects ?? [], (one) => one.id === id)),
-  );
-const cardOf = (door: Door, id: string) =>
-  Effect.map(snapshotOf(door), (board) =>
-    Option.getOrNull(Arr.findFirst(board.tasks, (one) => one.id === id)),
-  );
-
-test("a Project created from a suggestion takes its name and repository, moves its Tasks in and records where it came from, and the key is then refused", () =>
-  proves(
-    "collie-suggested-create-",
-    (world) =>
-      Effect.gen(function* () {
-        const root = yield* projectsRootIn(world);
-        const content = yield* checkout(
-          `${root}/spilnu/content`,
-          "https://github.com/spilnu/content",
-        );
-        const door = yield* hostOf(world);
-        const desktop = yield* frontDoor(socketOf(world.state));
-        yield* desktop.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
-        const task = yield* runIn(world, door, content);
-        const key = "repo:github.com/spilnu/content";
-        const made = yield* acted(desktop, { kind: "project_create", suggestion: key }, "create-1");
-        expect(made).toMatchObject({
-          state: "applied",
-          note: expect.stringContaining("moving 1 Task in"),
-        });
-        expect(yield* viewOf(door, made?.project ?? "")).toMatchObject({
-          name: "Content",
-          repository: "github.com/spilnu/content",
-          forge: "github",
-          tasks: 1,
-          origin: { suggestion: key, by: "desktop", auto: false, moved: [task] },
-        });
-        expect((yield* cardOf(door, task))?.projectId?.id).toBe(made?.project);
-        expect(yield* suggestionsOf(door)).toEqual([]);
-        const again = yield* acted(
-          desktop,
-          { kind: "project_create", suggestion: key },
-          "create-2",
-        );
-        expect(again).toMatchObject({
-          state: "failed",
-          note: expect.stringContaining("not suggested now"),
-        });
-        const audit = yield* readAudit(world.state).pipe(Effect.provide(memoryRecords));
-        expect(
-          Arr.map(
-            Arr.filter(audit, (line) => line.operation === "project_create"),
-            (line) => line.actor.origin,
-          ),
-        ).toContain("desktop");
-      }),
-    ["hello.workflow.ts"],
-  ));
-
-test("under ask me an agent's create from a suggestion and its dismissal are refused and leave it served, while chat in the human's words dismisses one and creates another as itself", () =>
-  proves(
-    "collie-suggested-authority-",
-    (world) =>
-      Effect.gen(function* () {
-        const root = yield* projectsRootIn(world);
-        const alpha = yield* checkout(`${root}/cego/alpha`, "https://github.com/cego/alpha.git");
-        const beta = yield* checkout(`${root}/cego/beta`, "https://github.com/cego/beta.git");
-        const fs = yield* FileSystem.FileSystem;
-        yield* fs.makeDirectory(`${world.state}/agents`, { recursive: true }).pipe(Effect.orDie);
-        yield* fs
-          .writeFileString(
-            `${world.state}/agents/test.json`,
-            yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))([
-              {
-                role: "implementer",
-                agent: "build-1",
-                paneId: "p-1",
-                workspaceId: null,
-                runId: "run-1",
-                workflow: "implement",
-                at: "2026-11-04T09:00:00.000Z",
-              },
-            ]),
-          )
-          .pipe(Effect.orDie);
-        const door = yield* hostOf(world);
-        const agent = yield* frontDoor(socketOf(world.state));
-        yield* agent.declare({ frontDoor: "agent", from: { agent: "build-1" } });
-        const chat = yield* frontDoor(socketOf(world.state));
-        yield* chat.declare({
-          frontDoor: "chat",
-          conversation: "flock@mk-pc",
-          said: "make those Projects",
-        });
-        yield* runIn(world, door, alpha);
-        const task = yield* runIn(world, door, beta);
-        const [alphaKey, betaKey] = ["repo:github.com/cego/alpha", "repo:github.com/cego/beta"];
-        const refused = [
-          yield* acted(agent, { kind: "project_create", suggestion: betaKey }, "agent-create"),
-          yield* acted(
-            agent,
-            { kind: "project_suggestion_dismiss", key: alphaKey },
-            "agent-dismiss",
-          ),
-        ];
-        for (const one of refused) {
-          expect(one).toMatchObject({ state: "failed", note: expect.stringContaining('"ask me"') });
-        }
-        expect(Arr.map(yield* suggestionsOf(door), (one) => one.key)).toEqual([alphaKey, betaKey]);
-
-        const dismissed = yield* acted(
-          chat,
-          { kind: "project_suggestion_dismiss", key: alphaKey },
-          "chat-dismiss",
-        );
-        expect(dismissed?.state).toBe("applied");
-        expect(Arr.map(yield* suggestionsOf(door), (one) => one.key)).toEqual([betaKey]);
-        const made = yield* acted(
-          chat,
-          { kind: "project_create", suggestion: betaKey },
-          "chat-create",
-        );
-        expect(made?.state).toBe("applied");
-        expect(yield* viewOf(door, made?.project ?? "")).toMatchObject({
-          name: "Beta",
-          repository: "github.com/cego/beta",
-          tasks: 1,
-          origin: { suggestion: betaKey, by: "chat", auto: false, moved: [task] },
-        });
-        expect(yield* suggestionsOf(door)).toEqual([]);
-
-        const audit = yield* readAudit(world.state).pipe(Effect.provide(memoryRecords));
-        const by = (operation: string) =>
-          Arr.map(
-            Arr.filter(audit, (line) => line.operation === operation),
-            (line) => line.actor.origin,
-          );
-        expect(by("project_suggestion_dismiss")).toEqual(["chat"]);
-        expect(by("project_create")).toEqual(["chat"]);
-      }),
-    ["hello.workflow.ts"],
-  ));
-
-const Receipt = Schema.Struct({ installation: Schema.String, task: Schema.String });
-
-test("an issue taken in keeps its Linear project: Tasks outside any repository suggest it, a repository whose issues share one carries it, and a Task moved while the Project is made is skipped", () => {
-  const linear = standIn();
-  let meanwhile: (() => Promise<void>) | undefined;
-  const answer = answerLinear(linear);
-  return proves(
-    "collie-suggested-linear-",
-    (world) =>
-      Effect.gen(function* () {
-        const server = yield* Effect.acquireRelease(
-          Effect.sync(() =>
-            Bun.serve({
-              port: 0,
-              fetch: (request) =>
-                answer(request).then((response) => {
-                  const move = meanwhile;
-                  if (linear.seen.at(-1)?.operation !== "LinkProject" || move === undefined) {
-                    return response;
-                  }
-                  meanwhile = undefined;
-                  return move().then(() => response);
-                }),
-            }),
-          ),
-          (one) => Effect.promise(() => one.stop(true)),
-        );
-        const fs = yield* FileSystem.FileSystem;
-        yield* fs
-          .makeDirectory(`${world.home}/.config/linear`, { recursive: true })
-          .pipe(Effect.orDie);
-        yield* fs
-          .writeFileString(
-            `${world.home}/.config/linear/env`,
-            `LINEAR_API_KEY=${linear.key}\nLINEAR_API_URL=http://127.0.0.1:${server.port}/graphql\n`,
-          )
-          .pipe(Effect.orDie);
-        const root = yield* projectsRootIn(world);
-        const payments = yield* checkout(
-          `${root}/cego/payments`,
-          "https://github.com/cego/payments.git",
-        );
-        const door = yield* hostOf(world);
-        const intake = (issue: string, extra: ReadonlyArray<string> = []) =>
-          collie(world, ["task", "intake", "--issue", issue, ...extra]).pipe(
-            Effect.flatMap((done) => Schema.decodeUnknownEffect(Receipt)(done.envelope.data)),
-            Effect.orDie,
-          );
-        const inRepository = yield* intake("PAY-1");
-        yield* runIn(world, door, payments, inRepository.task);
-        const first = yield* intake("PAY-60");
-        const second = yield* intake("PAY-60", ["--distinct", "--request-id", "pay-60-again"]);
-        const [v2, ops] = Arr.map(linear.projects, ({ id, name, url }) => ({ id, name, url }));
-        const opsKey = `linear:${ops?.id}`;
-        expect(yield* suggestionsOf(door)).toEqual([
-          {
-            key: opsKey,
-            name: "Payments ops",
-            linear: ops,
-            tasks: Arr.sort([first.task, second.task], Order.String),
-          },
-          {
-            key: "repo:github.com/cego/payments",
-            name: "Payments v2",
-            repository: "github.com/cego/payments",
-            forge: "github",
-            linear: v2,
-            tasks: [inRepository.task],
-          },
-        ]);
-
-        const desktop = yield* frontDoor(socketOf(world.state));
-        yield* desktop.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
-        const elsewhere = yield* acted(
-          desktop,
-          { kind: "project_create", name: "Elsewhere" },
-          "elsewhere",
-        );
-        const run = Effect.runPromiseWith(yield* Effect.context<never>());
-        meanwhile = () =>
-          run(
-            door
-              .act({
-                actions: [
-                  {
-                    kind: "task_file",
-                    filings: [
-                      {
-                        task: second.task,
-                        project: {
-                          installation: second.installation,
-                          id: elsewhere?.project ?? "",
-                        },
-                      },
-                    ],
-                  },
-                ],
-                request: "moved-meanwhile",
-              })
-              .pipe(Effect.asVoid),
-          );
-        const made = yield* acted(
-          desktop,
-          { kind: "project_create", suggestion: opsKey },
-          "from-ops",
-        );
-        expect(made).toMatchObject({
-          state: "applied",
-          note: expect.stringContaining(`skipped ${second.task}`),
-        });
-        expect(yield* viewOf(door, made?.project ?? "")).toMatchObject({
-          name: "Payments ops",
-          linear: { name: "Payments ops", url: ops?.url },
-          tasks: 1,
-          origin: { suggestion: opsKey, by: "desktop", auto: false, moved: [first.task] },
-        });
-        expect((yield* cardOf(door, second.task))?.projectId?.id).toBe(elsewhere?.project);
-      }),
-    ["hello.workflow.ts"],
-  );
-});
-
-test("the CLI lists the suggestions, a terminal dismisses one and creates a Project from another, and a script's create is refused under ask me", () =>
+test("the CLI and chat's board read list the suggestions, a terminal dismisses one and creates a Project from another, and a script's create is refused under ask me", () =>
   proves(
     "collie-suggested-cli-",
     (world) =>
       Effect.gen(function* () {
-        const root = yield* projectsRootIn(world);
+        const root = `${world.home}/work`;
+        yield* writeConfigValue(world.config, "projects.root", root);
         const alpha = yield* checkout(`${root}/cego/alpha`, "https://github.com/cego/alpha.git");
         const beta = yield* checkout(`${root}/cego/beta`, "https://github.com/cego/beta.git");
         const door = yield* hostOf(world);
@@ -445,6 +589,16 @@ test("the CLI lists the suggestions, a terminal dismisses one and creates a Proj
             ],
           },
         });
+        const env = readEnv({
+          COLLIE_STATE_DIR: world.state,
+          COLLIE_USER_DIR: world.config,
+          HOME: world.home,
+          COLLIE_CWD: world.project,
+        });
+        const herd = yield* toolNamed("collie_herd")!.call(env, {});
+        expect(herd).toContain(
+          `- ${betaKey}: "Beta", repository github.com/cego/beta, Tasks ${task}`,
+        );
         const scripted = yield* collie(world, ["project", "create", "--suggestion", betaKey]);
         expect(scripted.envelope).toMatchObject({
           ok: false,
@@ -460,7 +614,7 @@ test("the CLI lists the suggestions, a terminal dismisses one and creates a Proj
         expect(made).toMatchObject({ exit: 0, output: expect.stringContaining('"Beta"') });
         const after = yield* collie(world, ["project", "suggestions"]);
         expect(after.envelope).toMatchObject({ ok: true, data: { suggestions: [] } });
-        const projects = yield* snapshotOf(door);
+        const projects = yield* hostSnapshot(door);
         expect(Arr.map(projects.projects ?? [], (one) => [one.name, one.origin?.by])).toEqual([
           ["Beta", "cli-tty"],
         ]);

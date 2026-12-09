@@ -110,6 +110,7 @@ import {
   refused,
   refusedActions,
   searchesArtefacts,
+  suggestionLines,
   SETTLE_KINDS,
   SubmitInput,
   SubmitTool,
@@ -842,7 +843,12 @@ const boardFacts = Effect.fn("Tools.boardFacts")(function* (env: PluginEnv, afte
   }
   const views = read.value.tasks;
   const now = yield* Clock.currentTimeMillis;
-  return herdLines(views, now, skip);
+  const suggested =
+    skip === 0
+      ? suggestionLines(Arr.map(read.value.suggestions ?? [], (suggestion) => ({ suggestion })))
+      : "";
+  const herd = herdLines(views, now, skip);
+  return suggested === "" ? herd : `${herd}\n\n${suggested}`;
 });
 
 const LIST_FILTERS = ["all", "status", "limit", "fields", "after", "since"] as const;

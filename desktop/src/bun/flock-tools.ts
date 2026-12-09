@@ -44,6 +44,7 @@ import {
   herdLines,
   refusedActions,
   searchesArtefacts,
+  suggestionLines,
   TAKES,
 } from "../../../src/toolkit";
 import { TURN_COMMITMENTS } from "../../../src/commitments";
@@ -635,10 +636,16 @@ const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
   const now = yield* Clock.currentTimeMillis;
   const prefixed = herdOf(known);
   const lost = Arr.flatMap(known, ({ unread }) => (unread === null ? [] : [`- (${unread})`]));
+  const suggested = suggestionLines(
+    Arr.flatMap(known, ({ machine, board }) =>
+      Arr.map(board?.suggestions ?? [], (suggestion) => ({ machine: machine.name, suggestion })),
+    ),
+  );
+  const offered = suggested === "" ? [] : [suggested];
   const scope = flock.scope;
   // WARNING: a Task's chat lists the Flock as it is; its Task is in its turn's context.
   if (scope === undefined || scope.kind === "task") {
-    return Arr.join([herdLines(prefixed, now), ...lost], "\n");
+    return Arr.join([herdLines(prefixed, now), ...lost, ...offered], "\n");
   }
   const here = Arr.filter(prefixed, (task) => inProject(scope, task));
   const elsewhere = Arr.filter(prefixed, (task) => !inProject(scope, task));
@@ -647,6 +654,7 @@ const herd = Effect.fn("FlockTools.herd")(function* (flock: FlockChat) {
       `# This Project's Tasks\n\n${herdLines(here, now)}`,
       `# Elsewhere in the Flock\n\n${herdLines(elsewhere, now)}`,
       ...lost,
+      ...offered,
     ],
     "\n\n",
   );

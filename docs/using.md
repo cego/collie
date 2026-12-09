@@ -1227,16 +1227,20 @@ sidebar offers it; nothing is made or moved until you accept it. A Task's reposi
 suggested when its Tasks worked in a checkout under the [Projects root](../CONTEXT.md)
 and no unarchived Project names it; it is called after the repository's last path segment,
 `cego/payments` as **Payments**. When every Linear issue among those Tasks is in one Linear
-project no Project links yet, the suggestion takes that project's name and links it. A Task
-that worked in two repositories is not suggested. Tasks with no repository under the root
+project no Project links yet, the suggestion takes that project's name and links it. A
+checkout counts by its working tree, wherever its Git metadata is kept, and an `origin` added
+to it later is read once another Run is recorded there. A Task that worked in two repositories
+is not suggested. Tasks with no repository under the root
 that were taken in from Linear suggest their issues' Linear project, when no Project links it.
 The list is worked out again when the Machine is told something, such as a Run placing a
 checkout, never on a timer.
 
 Accepting a suggestion makes the Project and moves its Tasks in at once; a Task you moved
 elsewhere in the meantime stays where you put it, and the answer says so. Dismissing one stops
-it being suggested. While the setting is "ask me", only you accept or dismiss one, whether on
-Desktop, at a terminal or in chat; an agent asking is told the setting asks you. An issue taken
+it being suggested. Two accepts of one suggestion at once make one Project; the later is told
+it is no longer suggested. While the setting is "ask me", only you accept or dismiss one, whether on
+Desktop, at a terminal or in chat; an agent asking is told the setting asks you. Chat reads the
+suggestions, with the keys its actions take, in its board read. An issue taken
 in from Linear keeps its Linear project from then on, for suggestions; Tasks taken in earlier
 are not read again.
 

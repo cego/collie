@@ -8,7 +8,7 @@ import type { PluginEnv } from "./env";
 import { forgeOfProject, projectFromRemote, shell } from "./mr";
 import { dismissedSuggestions, isArchived, listProjects } from "./project";
 import { projectsRoot } from "./projects";
-import { checkoutsOfTasks, listTasks, membershipOf } from "./task";
+import { checkoutsOfTasks, membershipOf, unsortedTasks } from "./task";
 import type { TaskRecord } from "./task";
 
 interface Checkout {
@@ -17,35 +17,49 @@ interface Checkout {
   readonly main: string;
 }
 
-// WARNING: read once per path for the host's life, so an origin changed in place is seen after a restart.
-const known = new Map<string, Checkout | null>();
+// WARNING: read again only when another Run is recorded at the path, so an origin changed in place waits for one.
+const known = new Map<string, { readonly runs: number; readonly read: Checkout | null }>();
 
 const realPath = (path: string) =>
   Effect.flatMap(FileSystem.FileSystem, (fs) =>
     fs.realPath(path).pipe(Effect.orElseSucceed(() => path)),
   );
 
-const checkoutAt = (path: string, gitlabHost: string) =>
+const mainTree = (revParsed: string) => {
+  const [top = "", own = "", common = ""] = Str.split(Str.trim(revParsed), "\n");
+  return own === common ? top : pipe(common, Str.replace(/\/\.git\/?$/, ""));
+};
+
+const checkoutAt = (path: string, gitlabHost: string, runs: number) =>
   Effect.gen(function* () {
     const key = `${gitlabHost}:${path}`;
-    if (known.has(key)) {
-      return known.get(key) ?? null;
+    const cached = known.get(key);
+    if (cached !== undefined && cached.runs === runs) {
+      return cached.read;
     }
-    const [origin, common] = yield* Effect.all([
+    const [origin, parsed] = yield* Effect.all([
       shell("git", ["-C", path, "remote", "get-url", "origin"]),
-      shell("git", ["-C", path, "rev-parse", "--path-format=absolute", "--git-common-dir"]),
+      shell("git", [
+        "-C",
+        path,
+        "rev-parse",
+        "--path-format=absolute",
+        "--show-toplevel",
+        "--git-dir",
+        "--git-common-dir",
+      ]),
     ]);
     const remote = origin.code === 0 ? projectFromRemote(origin.stdout) : null;
     const forge = remote === null ? null : forgeOfProject(Str.toLowerCase(remote), gitlabHost);
     const read: Checkout | null =
-      forge === null || !forge.ok || common.code !== 0
+      forge === null || !forge.ok || parsed.code !== 0
         ? null
         : {
             repository: forge.project,
             forge: forge.forge.name,
-            main: yield* realPath(pipe(Str.trim(common.stdout), Str.replace(/\/\.git\/?$/, ""))),
+            main: yield* realPath(mainTree(parsed.stdout)),
           };
-    known.set(key, read);
+    known.set(key, { runs, read });
     return read;
   });
 
@@ -62,10 +76,7 @@ const byTasks = Order.mapInput(
 );
 
 export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (env: PluginEnv) {
-  const unsorted = Arr.filter(
-    yield* listTasks,
-    (task) => (task.project ?? null) === null && task.archived_at === undefined,
-  );
+  const unsorted = yield* unsortedTasks;
   if (unsorted.length === 0) {
     return [];
   }
@@ -88,13 +99,19 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (env:
     { readonly forge: "github" | "gitlab"; readonly tasks: Array<TaskRecord> }
   >();
   const byLinear = new Map<string, Array<TaskRecord>>();
+  const runsAt = new Map<string, number>();
+  for (const one of ran) {
+    runsAt.set(one.path, (runsAt.get(one.path) ?? 0) + 1);
+  }
   for (const task of unsorted) {
     const paths = Arr.dedupe([
       task.cwd,
       ...Arr.flatMap(ran, (one) => (one.task === task.id ? [one.path] : [])),
     ]);
     const checkouts = Arr.flatMap(
-      yield* Effect.forEach(paths, (path) => checkoutAt(path, gitlabHost), { concurrency: 8 }),
+      yield* Effect.forEach(paths, (path) => checkoutAt(path, gitlabHost, runsAt.get(path) ?? 0), {
+        concurrency: 8,
+      }),
       (one) => (one === null ? [] : [one]),
     );
     if (Arr.dedupe(Arr.map(checkouts, (one) => one.repository)).length > 1) {

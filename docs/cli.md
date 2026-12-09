@@ -706,7 +706,9 @@ A Task moved elsewhere meanwhile stays there and the answer names it as skipped.
 keeps `origin` (`suggestion`, `by`, `auto: false`, `moved`: the Tasks it took in), and the
 board's Project carries it. `project dismiss-suggestion <key>` stops suggesting that key; the
 dismissal is kept with who asked and when. A key no longer suggested is refused
-`operation_failed` by both, and nothing changes.
+`operation_failed` by both, and nothing changes. Creates and dismissals of one key are carried
+out one at a time, so of two at once only the first acts. Chat's `collie_herd` lists the
+suggestions after the board's cards.
 While the Suggested Projects setting is "ask me", both are carried out only for the human:
 Desktop, the CLI on a terminal, or chat carrying the human's words. An agent, or the CLI in a
 script, is refused `operation_failed` with that reason.

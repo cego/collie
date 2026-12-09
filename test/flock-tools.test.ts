@@ -2089,6 +2089,40 @@ const flockOn = (asked: Array<Asked>, machines: ReadonlyArray<ChatMachine>) => (
   machines: () => machines,
 });
 
+test("collie_herd lists each Machine's suggested Projects with the Machine that takes them", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const offering: ChatMachine = {
+        ...machine("vm-mk", [], asked),
+        board: {
+          _tag: "Live",
+          herds: [{ id: "h1" }],
+          tasks: [],
+          protocol: PROTOCOL,
+          files: true,
+          suggestions: [
+            {
+              key: "repo:github.com/cego/alpha",
+              name: "Alpha",
+              repository: "github.com/cego/alpha",
+              forge: "github",
+              tasks: ["task-1"],
+            },
+          ],
+        },
+      };
+      const said = yield* callFlockTool(
+        flockOn(asked, [machine("mk-pc", [], asked), offering]),
+        "collie_herd",
+        {},
+      ).pipe(Effect.provide(platformLayer));
+      expect(said).toContain(
+        '- repo:github.com/cego/alpha on vm-mk: "Alpha", repository github.com/cego/alpha, Tasks task-1',
+      );
+    }),
+  ));
+
 test("a bare id no board lists yet is read on the one Machine whose host has it", () =>
   Effect.runPromise(
     Effect.gen(function* () {

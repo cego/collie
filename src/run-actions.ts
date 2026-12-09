@@ -582,6 +582,8 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         ? count
         : `${count}; skipped ${Arr.join(skipped, ", ")}, moved elsewhere meanwhile`;
     });
+  const bySuggestion = <A, E, R>(key: string | undefined, effect: Effect.Effect<A, E, R>) =>
+    key === undefined ? effect : withProjectLock(`suggestion:${key}`, effect);
   const projectRefusal = (cause: unknown) =>
     Effect.succeed(failed(Schema.is(RequestConflict)(cause) ? cause.reason : reason(cause)));
   registerExecutor("project_create", (action, by, env) =>
@@ -607,55 +609,58 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             workspace: Schema.optionalKey(Schema.String),
           }),
         },
-        Effect.gen(function* () {
-          const suggested =
-            action.suggestion === undefined
-              ? undefined
-              : Arr.findFirst(
-                  yield* deriveSuggestions(env),
-                  (one) => one.suggestion.key === action.suggestion,
-                );
-          if (suggested !== undefined && suggested._tag === "None") {
-            return yield* Effect.fail(
-              `${action.suggestion} is not suggested now: it was created, dismissed or its Tasks were moved; nothing was created`,
+        bySuggestion(
+          action.suggestion,
+          Effect.gen(function* () {
+            const suggested =
+              action.suggestion === undefined
+                ? undefined
+                : Arr.findFirst(
+                    yield* deriveSuggestions(env),
+                    (one) => one.suggestion.key === action.suggestion,
+                  );
+            if (suggested !== undefined && suggested._tag === "None") {
+              return yield* Effect.fail(
+                `${action.suggestion} is not suggested now: it was created, dismissed or its Tasks were moved; nothing was created`,
+              );
+            }
+            const from = suggested?._tag === "Some" ? suggested.value : undefined;
+            const named = name === "" ? (from?.suggestion.name ?? "") : name;
+            const repository = yield* repositoryOf(
+              env,
+              action.repository ?? from?.suggestion.repository,
             );
-          }
-          const from = suggested?._tag === "Some" ? suggested.value : undefined;
-          const named = name === "" ? (from?.suggestion.name ?? "") : name;
-          const repository = yield* repositoryOf(
-            env,
-            action.repository ?? from?.suggestion.repository,
-          );
-          if (repository !== undefined && "error" in repository) {
-            return yield* Effect.fail(`${repository.error}; nothing was created`);
-          }
-          const linearAsked = action.linear ?? from?.suggestion.linear?.id;
-          const link =
-            linearAsked === undefined ? undefined : yield* linearProject(env, linearAsked);
-          if (link !== undefined && Result.isFailure(link)) {
-            return yield* Effect.fail(
-              `${link.failure.message}; nothing was created. Fix: ${link.failure.fix}`,
-            );
-          }
-          const linked = link?.success;
-          let project: ProjectRecord = yield* newProject({ name: named });
-          if (repository !== undefined) {
-            project = { ...project, ...repository };
-          }
-          if (linked !== undefined) {
-            project = { ...project, linear: linked };
-          }
-          const written = yield* writeProject(project);
-          const naming = repository === undefined ? "" : `, naming ${repository.repository}`;
-          const linkedTo =
-            linked === undefined ? "" : `, linked to Linear project "${linked.name}"`;
-          const movedIn = from === undefined ? "" : yield* moveIn(env, written, from, by.origin);
-          const receipt = {
-            project: written.id,
-            note: `${written.id} "${named}"${naming}${linkedTo}${movedIn}`,
-          };
-          return linked === undefined ? receipt : { ...receipt, workspace: linked.workspace };
-        }),
+            if (repository !== undefined && "error" in repository) {
+              return yield* Effect.fail(`${repository.error}; nothing was created`);
+            }
+            const linearAsked = action.linear ?? from?.suggestion.linear?.id;
+            const link =
+              linearAsked === undefined ? undefined : yield* linearProject(env, linearAsked);
+            if (link !== undefined && Result.isFailure(link)) {
+              return yield* Effect.fail(
+                `${link.failure.message}; nothing was created. Fix: ${link.failure.fix}`,
+              );
+            }
+            const linked = link?.success;
+            let project: ProjectRecord = yield* newProject({ name: named });
+            if (repository !== undefined) {
+              project = { ...project, ...repository };
+            }
+            if (linked !== undefined) {
+              project = { ...project, linear: linked };
+            }
+            const written = yield* writeProject(project);
+            const naming = repository === undefined ? "" : `, naming ${repository.repository}`;
+            const linkedTo =
+              linked === undefined ? "" : `, linked to Linear project "${linked.name}"`;
+            const movedIn = from === undefined ? "" : yield* moveIn(env, written, from, by.origin);
+            const receipt = {
+              project: written.id,
+              note: `${written.id} "${named}"${naming}${linkedTo}${movedIn}`,
+            };
+            return linked === undefined ? receipt : { ...receipt, workspace: linked.workspace };
+          }),
+        ),
       );
       if (made.workspace !== undefined) {
         yield* learnClaims(env, made.workspace);
@@ -682,14 +687,19 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           asked: { key: action.key },
           result: Schema.Struct({ note: Schema.String }),
         },
-        Effect.gen(function* () {
-          const served = yield* deriveSuggestions(env);
-          if (!Arr.some(served, (one) => one.suggestion.key === action.key)) {
-            return yield* Effect.fail(`${action.key} is not suggested now; nothing was dismissed`);
-          }
-          yield* dismissSuggestion(action.key, by.origin, yield* nowIso);
-          return { note: `${action.key} is no longer suggested` };
-        }),
+        bySuggestion(
+          action.key,
+          Effect.gen(function* () {
+            const served = yield* deriveSuggestions(env);
+            if (!Arr.some(served, (one) => one.suggestion.key === action.key)) {
+              return yield* Effect.fail(
+                `${action.key} is not suggested now; nothing was dismissed`,
+              );
+            }
+            yield* dismissSuggestion(action.key, by.origin, yield* nowIso);
+            return { note: `${action.key} is no longer suggested` };
+          }),
+        ),
       );
       return { state: "applied" as const, note: done.note };
     }).pipe(Effect.catch(projectRefusal)),

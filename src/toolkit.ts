@@ -22,7 +22,7 @@ import {
   mrNounOf,
   sentenceAt,
 } from "./board-model";
-import type { TaskView } from "./board-model";
+import type { ProjectSuggestion, TaskView } from "./board-model";
 import { isString } from "./schema";
 import type { JsonObject } from "./schema";
 import { stringifyJson } from "./json";
@@ -714,6 +714,30 @@ export function cardLine(view: TaskView, now: number) {
   );
   return `- run ${view.run}: ${view.name}${project}, ${view.state}${where}${agents}. ${shippingLabel(view)}${sentenceAt(view, now)}${view.drift === null ? "" : ` ${view.drift}`}${offers.length === 0 ? "" : ` Offers: ${Arr.join(offers, "; ")}.`}`;
 }
+
+export const suggestionLines = (
+  suggestions: ReadonlyArray<{
+    readonly machine?: string;
+    readonly suggestion: ProjectSuggestion;
+  }>,
+) =>
+  suggestions.length === 0
+    ? ""
+    : Arr.join(
+        [
+          `## Suggested Projects · ${suggestions.length}`,
+          "collie_do project_create {suggestion: <key>} makes one and moves its Tasks in; project_suggestion_dismiss {key} stops suggesting it.",
+          ...Arr.map(suggestions, ({ machine, suggestion }) => {
+            const on = machine === undefined ? "" : ` on ${machine}`;
+            const repository =
+              suggestion.repository === undefined ? "" : `, repository ${suggestion.repository}`;
+            const linear =
+              suggestion.linear === undefined ? "" : `, Linear project "${suggestion.linear.name}"`;
+            return `- ${suggestion.key}${on}: "${suggestion.name}"${repository}${linear}, Tasks ${Arr.join(suggestion.tasks, ", ")}`;
+          }),
+        ],
+        "\n",
+      );
 
 export function herdLines(views: ReadonlyArray<TaskView>, now: number, after = 0) {
   if (views.length === 0) {
