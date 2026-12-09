@@ -182,6 +182,7 @@ import { readingOf } from "./mr-watch";
 import {
   autoMergingHere,
   branchTargetHead,
+  fetchOriginBranch,
   whatItSaid,
   forgeHere,
   forgeOfProject,
@@ -5292,10 +5293,14 @@ export const hostLayer: (options: {
               const returned: MrLanding = { _tag: "Merged", onTarget: false };
               return returned;
             }
-            yield* runShell("git", ["fetch", "-q", "origin", branch], cwd);
+            const fetched = yield* fetchOriginBranch(runShell, cwd, branch);
+            if (fetched.code !== 0) {
+              const returned: MrLanding = { _tag: "Merged", onTarget: false };
+              return returned;
+            }
             const carried = yield* runShell(
               "git",
-              ["merge-base", "--is-ancestor", sha, `origin/${branch}`],
+              ["merge-base", "--is-ancestor", sha, `refs/remotes/origin/${branch}`],
               cwd,
             );
             const returned: MrLanding = { _tag: "Merged", onTarget: carried.code === 0 };
@@ -9279,7 +9284,13 @@ const makeRegistry: (
       (yield* fanOutOf(generation, ask.input, ask.options, ask.from)) === null
     ) {
       const plan = yield* branchAskOf(ask).pipe(
-        Effect.flatMap((asked) => branchFor({ ...asked, fetches: false })),
+        Effect.flatMap((asked) =>
+          branchFor({
+            ...asked,
+            fetches:
+              asked.stackedOn === undefined && (ontoOf(asked) !== null || asked.target !== null),
+          }),
+        ),
         Effect.option,
       );
       if (Option.isSome(plan) && plan.value.refused === null) {
@@ -9709,7 +9720,7 @@ const makeRegistry: (
       input: ask.input,
       parent: parent.run,
       task: ask.ownTask === true ? null : parent.task,
-    });
+    }).pipe(Effect.mapError((failure) => refused(failure.reason)));
     const settled = yield* settleInput(generation.fields, {
       json: Rec.filter(ask.input, (_, name) => !(name in parentTarget)),
       text: parentTarget,
@@ -11594,15 +11605,24 @@ const makeRegistry: (
     const recovers = fieldWith(generation.hints, "recovers");
     const named =
       recovers === undefined ? undefined : (options.text?.[recovers] ?? options.input[recovers]);
-    const recovered =
-      isText(named) && Str.trim(named) !== ""
-        ? yield* runRecords.control(TARGET_BRANCH, runOfDir(Str.trim(named)))
-        : null;
-    const predecessor =
-      recovered ??
-      (options.parent == null ? null : yield* runRecords.control(TARGET_BRANCH, options.parent));
-    if (predecessor !== null) {
-      return { [field]: predecessor };
+    const recovered = isText(named) && Str.trim(named) !== "" ? runOfDir(Str.trim(named)) : null;
+    for (const id of new Set([recovered, options.parent ?? null])) {
+      const predecessor = id === null ? null : yield* store.run(id);
+      if (predecessor === null) {
+        continue;
+      }
+      const target = yield* chosenTarget(
+        store,
+        predecessor.run,
+        placedOf(predecessor, {}).cwd,
+      ).pipe(
+        Effect.provideService(RunRecords, runRecords),
+        Effect.provideContext(hostServices),
+        Effect.mapError((failure) => new HostRefused({ reason: failure.reason })),
+      );
+      if (target !== null) {
+        return { [field]: target };
+      }
     }
     const onto =
       options.task == null

@@ -4,7 +4,7 @@ import { Effect, FileSystem, Path, Schema } from "effect";
 import type { ChildProcessSpawner } from "effect/process";
 import { installDependencies } from "./dependencies";
 import { defaultBase } from "./inputs";
-import { whatItSaid } from "./mr";
+import { fetchOriginBranch, whatItSaid } from "./mr";
 import type { Runner } from "./mr";
 
 // WARNING: Unavailable also covers a failed install: the next integration installs again before it reports merged.
@@ -46,7 +46,7 @@ export const integrateDefault = (
     }
     const remote = (yield* git("remote", "get-url", "origin")).code === 0;
     if (remote) {
-      const fetched = yield* git("fetch", "-q", "origin", branch);
+      const fetched = yield* fetchOriginBranch(run, cwd, branch);
       if (fetched.code !== 0) {
         return {
           ...none,
@@ -57,9 +57,9 @@ export const integrateDefault = (
         } satisfies Integration;
       }
     }
-    const tracked = (yield* git("rev-parse", "--verify", "-q", `origin/${branch}^{commit}`)).code;
-    const ref = remote && tracked === 0 ? `origin/${branch}` : branch;
-    const resolved = yield* git("rev-parse", "--verify", "-q", `${ref}^{commit}`);
+    const ref = remote ? `origin/${branch}` : branch;
+    const source = remote ? `refs/remotes/${ref}` : ref;
+    const resolved = yield* git("rev-parse", "--verify", "-q", `${source}^{commit}`);
     if (resolved.code !== 0) {
       return {
         ...none,
@@ -105,7 +105,7 @@ export const integrateDefault = (
           reason: `could not mark the dependencies owed at ${owing}: ${owed.failure.message}`,
         } satisfies Integration;
       }
-      const merged = yield* git("merge", "--no-ff", "--no-edit", ref);
+      const merged = yield* git("merge", "--no-ff", "--no-edit", source);
       if (merged.code !== 0) {
         yield* fs.remove(owing).pipe(Effect.ignore);
         const files = yield* unmerged;

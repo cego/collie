@@ -13,6 +13,7 @@ import { runningChecks } from "./check-processes";
 import { defaultBase, linearIssueOf } from "./inputs";
 import {
   branchTargetHead,
+  fetchOriginBranch,
   projectFromRemote,
   forgeHere,
   projectHere,
@@ -350,7 +351,10 @@ const baseFor = Effect.fn("worktree.baseFor")(function* (
     return { refused: `${branch} is not on the remote, so there is no reviewed work to fix` };
   }
   if (opts.onto !== null && opts.fetches) {
-    yield* run("git", ["fetch", "--quiet", "origin", opts.onto], cwd);
+    const fetched = yield* fetchOriginBranch(run, cwd, opts.onto);
+    return fetched.code === 0
+      ? { base: `refs/remotes/origin/${opts.onto}` }
+      : { refused: `could not fetch ${opts.onto} from origin: ${whatItSaid(fetched)}` };
   }
   return { base: yield* defaultStart(cwd, run, opts.onto) };
 });

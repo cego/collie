@@ -123,6 +123,7 @@ export const watching = (
       Layer.provideMerge(
         foundationLayer({
           dir: dir(),
+          messagePoll: "20 millis",
           slack,
           userDir: rig.userDir,
           placing: { herdr: new Herdr(env()), env: env() },

@@ -600,11 +600,13 @@ Task.
 
 `--onto <branch>` on `run start` or `task create` names the branch the work merges into,
 in place of the default branch, for a Workflow that takes one (`plan` and `implement`).
-The Run's branch is cut from that branch's head, Integration merges it, the review reads the
-diff against it and its merge request targets it. A Task created with `--onto` gives it to
-every Run started into it that names none, and the same Task asked of a Project onto another
-branch is a Task of its own. A Run started to recover another, or as another's child, takes
-that Run's when it names none. Admission requires an exact branch name that origin lists.
+The Run's branch is cut from the target branch's head on origin. Integration merges it, the
+review reads the diff against it and its merge request targets it. A Task created with
+`--onto` gives it to every Run started into it that names none, and the same Task asked of
+a Project onto another branch is a Task of its own. A recovery or child start that names
+no target inherits the preceding Run's target, including one read from its merge request.
+Admission is refused if the forge cannot supply that target. Admission requires an exact
+branch name that origin lists.
 If the branch is missing or origin cannot be read, the refusal names the branch.
 A Run without `onto` uses the target of its merge request when it has one. Integration
 waits as `remote-unavailable` while the forge cannot supply that target.

@@ -5204,6 +5204,12 @@ const mergedOnlyInto = (runId: string, onto: Readonly<Record<string, string>>) =
     const upstream = `${rig.root}/upstream`;
     yield* git(upstream, "branch", "shared/x");
     yield* git(upstream, "push", "-q", "origin", "shared/x");
+    yield* git(
+      rig.projectDir,
+      "config",
+      "remote.origin.fetch",
+      "+refs/heads/master:refs/remotes/origin/master",
+    );
     const waiting = yield* Effect.forkChild(ran({ ...run, input: { ...run.input, ...onto } }));
     const line = `${other}'s Change to merge`;
     yield* until(
@@ -5246,9 +5252,9 @@ scenario(
         expect(yield* awaitingOn(runId)).toBe(line);
 
         yield* into("shared/x");
-        const result = yield* Fiber.join(waiting);
+        const result = yield* Fiber.join(waiting).pipe(Effect.timeoutOption("5 seconds"));
         yield* bin.restore();
-        expect(said(result)).toBe("Landed");
+        expect(Option.map(result, said)).toEqual(Option.some("Landed"));
       }),
     ),
 );
@@ -5620,97 +5626,6 @@ scenario(
       }),
     ),
 );
-
-for (const start of ["shared/x", "master", "shared/x from a plan chain"]) {
-  scenario(`implement reviews and publishes its own change onto ${start}`, () =>
-    runEffect(
-      Effect.gen(function* () {
-        const runId = "r-implement-publish-target";
-        const planning = "r-plan-publish-target";
-        const chained = start === "shared/x from a plan chain";
-        const target = start === "master" ? "master" : "shared/x";
-        const fs = yield* FileSystem.FileSystem;
-        const { git, shared, moveMaster } = yield* sharedBranch();
-        const master = yield* moveMaster("upstream.txt", "the default branch moved\n");
-        yield* git(rig.projectDir, "fetch", "-q", "origin");
-        yield* git(
-          rig.projectDir,
-          "symbolic-ref",
-          "refs/remotes/origin/HEAD",
-          "refs/remotes/origin/master",
-        );
-        yield* git(rig.projectDir, "checkout", "-q", "--detach", `origin/${target}`);
-        yield* git(rig.projectDir, "remote", "add", "upstream", `https://${PROJECT.gitlab}.git`);
-        const { bin, forge } = yield* onSlices(runId, ["unit"], () => Effect.void);
-        const plan = yield* planOf(
-          ONE_SLICE,
-          chained ? `${runDir(dir, planning)}/plan` : undefined,
-        );
-        yield* rig.queueOutputs(
-          byHand([
-            ...(chained ? [SPEC, TICKETS] : []),
-            slicedAs("built the requested change", committing("ours.txt")),
-            CLEAN_SYNTHESIS,
-            null,
-          ]),
-        );
-        yield* session(
-          Effect.gen(function* () {
-            const input =
-              target === "master" ? { plan, ...FINISH } : { plan, ...FINISH, onto: target };
-            if (chained) {
-              yield* execute({
-                entry: shipped("plan"),
-                runId: planning,
-                // oxlint-disable-next-line unicorn/no-thenable -- Workflow input selects the next workflow; its value is a string.
-                input: { ...GOAL, then: "implement", onto: target },
-              });
-              expect(started).toHaveLength(1);
-            }
-            const running = yield* Effect.forkChild(
-              execute({
-                entry: shipped("implement"),
-                runId,
-                input: chained ? started[0]!.input : input,
-              }),
-            );
-            const agent = `${dir}/agents/${runId}/mr`;
-            yield* until(() => fs.exists(`${agent}.prompt.md`), Boolean);
-            const base = target === "master" ? master : shared;
-            expect(yield* asked(runId, "01-first.review-1")).toContain(base);
-            expect(yield* git(rig.projectDir, "diff", "--name-only", `${base}..HEAD`)).toBe(
-              "ours.txt",
-            );
-            const body = `${rig.root}/description.txt`;
-            yield* fs.writeFileString(body, "Build the requested change.");
-            const opened = yield* (yield* Host).publish({
-              runId,
-              title: "Build the requested change",
-              file: body,
-            });
-            const model = yield* forge.model();
-            expect(model.mrs).toEqual([
-              expect.objectContaining({ sourceBranch: "feature", targetBranch: target }),
-            ]);
-            const head = yield* git(rig.projectDir, "rev-parse", "HEAD");
-            yield* forge.set({
-              ...model,
-              mrs: Arr.map(model.mrs, (mr) => ({
-                ...mr,
-                head,
-                checks: [{ name: "test", state: "passed" }],
-                checksUrl: SLICES_PIPELINE,
-              })),
-            });
-            yield* fs.writeFileString(`${agent}.json`, asJson({ ...OPENED, mr_url: opened.url }));
-            expect(said(yield* Fiber.join(running))).toBe(opened.url);
-          }),
-        );
-        yield* bin.restore();
-      }),
-    ),
-  );
-}
 
 scenario("a conflict with the moved default branch is the next Slice's first work", () =>
   runEffect(

@@ -33,6 +33,20 @@ export interface Ran {
   readonly stderr?: string;
 }
 
+export const fetchOriginBranch = <R>(run: Runner<R>, cwd: string, branch: string) =>
+  Effect.gen(function* () {
+    const source = `refs/heads/${branch}`;
+    const legal = yield* run("git", ["check-ref-format", source], cwd);
+    if (legal.code !== 0) {
+      return { code: legal.code, stdout: "", stderr: `${branch} is not a branch name` };
+    }
+    return yield* run(
+      "git",
+      ["fetch", "--quiet", "origin", `+${source}:refs/remotes/origin/${branch}`],
+      cwd,
+    );
+  });
+
 export function whatItSaid(result: Ran) {
   return Arr.join(
     Arr.filter(

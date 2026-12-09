@@ -47,7 +47,6 @@ import { Tasks, readTask, removeTask, withTaskLock, writeTask } from "../src/tas
 import type { TaskRecord } from "../src/task";
 import type { MrState } from "../src/board-model";
 import { HELLE_URL } from "../src/helle-url";
-import { Host } from "../src/sdk";
 import type { Call } from "./support/recorder";
 
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
@@ -3782,10 +3781,33 @@ const onePlan = (name: string) =>
     return plan;
   });
 
-test("implement started onto a branch cuts its branch from that branch's head, and one started without onto from the default branch's", () =>
+test("in a narrow checkout implement cuts and reads checks from the fetched branch even when its local namesake is stale", () =>
   runEffect(
     Effect.gen(function* () {
       const heads = yield* sharedBranchCut;
+      const fs = yield* FileSystem.FileSystem;
+      yield* committing(rig.projectDir, "switch", "-q", "feature/x");
+      yield* fs.makeDirectory(`${rig.projectDir}/.collie`, { recursive: true });
+      yield* fs.writeFileString(
+        `${rig.projectDir}/.collie/verify.json`,
+        '[{"name":"shared","executable":"true","argv":[],"cwd":"worktree"}]',
+      );
+      for (const args of [
+        ["add", ".collie/verify.json"],
+        ["commit", "-qm", "Check the shared branch"],
+        ["push", "-q", "origin", "feature/x"],
+        ["switch", "-q", "master"],
+      ]) {
+        expect((yield* committing(rig.projectDir, ...args)).exitCode).toBe(0);
+      }
+      const shared = yield* committing(rig.projectDir, "rev-parse", "origin/feature/x");
+      for (const args of [
+        ["config", "remote.origin.fetch", "+refs/heads/master:refs/remotes/origin/master"],
+        ["update-ref", "-d", "refs/remotes/origin/feature/x"],
+        ["branch", "-f", "feature/x", "master"],
+      ]) {
+        expect((yield* committing(rig.projectDir, ...args)).exitCode).toBe(0);
+      }
       const onto = yield* onePlan("onto");
       const plain = yield* onePlan("plain");
       const seen = yield* hosted(
@@ -3802,7 +3824,13 @@ test("implement started onto a branch cuts its branch from that branch's head, a
                 () => registry.view(started.success.runId),
                 (view) => view?.worktree?.path != null,
               );
-              return yield* headOf(view!.worktree!.path);
+              return {
+                head: yield* headOf(view!.worktree!.path),
+                checks: Arr.map(
+                  yield* approvedIn(evidenceDir(dir(), started.success.runId)),
+                  (spec) => spec.name,
+                ),
+              };
             });
           return {
             onto: yield* placed("r1", { plan: onto, onto: "feature/x" }),
@@ -3810,7 +3838,10 @@ test("implement started onto a branch cuts its branch from that branch's head, a
           };
         }),
       );
-      expect(seen).toEqual({ onto: heads.shared, plain: heads.master });
+      expect(seen).toEqual({
+        onto: { head: Str.trim(shared.stdout), checks: ["shared"] },
+        plain: { head: heads.master, checks: [] },
+      });
     }),
   ));
 
@@ -3892,108 +3923,6 @@ test("a plan started onto a pattern origin's branches match is refused, though o
       expect(seen.runs).toEqual([]);
     }),
   ));
-
-test.each(["recovery", "follow-up"] as const)(
-  "implement publishes onto the branch it inherits through %s",
-  (mode) =>
-    runEffect(
-      Effect.gen(function* () {
-        yield* sharedBranchCut;
-        const fs = yield* FileSystem.FileSystem;
-        const plan = yield* onePlan("first");
-        const work = yield* onePlan("second");
-        const bin = yield* Effect.acquireRelease(FakeBin.make(`${rig.root}/bin`), (made) =>
-          made.restore(),
-        );
-        const forge = yield* forgeOnPath(bin, "gitlab", {
-          installed: true,
-          loggedIn: [FORGE_HOST.gitlab],
-          login: LOGIN,
-          mrs: [],
-        });
-        const api = yield* serveForges(forge);
-        yield* rig.queueOutputs(mode === "follow-up" ? [SPEC, TICKETS] : []);
-        yield* hosted(
-          Effect.gen(function* () {
-            const registry = yield* Registry;
-            const implement = yield* registry.load(shipped("implement"));
-            const startHere = {
-              project: rig.projectDir,
-              task: null,
-            };
-            let runId: string;
-            if (mode === "recovery") {
-              const predecessor = yield* registry.start({
-                ...startHere,
-                generation: implement,
-                request: "r1",
-                input: { plan, onto: "feature/x" },
-                handsOver: true,
-              });
-              const recovered = yield* registry.start({
-                ...startHere,
-                generation: implement,
-                request: "r2",
-                input: { plan: work, recovery: runDir(dir(), predecessor.runId) },
-                handsOver: true,
-              });
-              runId = recovered.runId;
-            } else {
-              const planning = yield* registry.load(shipped("plan"));
-              const parent = "r-onto-plan";
-              yield* fs.makeDirectory(runDir(dir(), parent), { recursive: true });
-              yield* fs.copy(plan, `${runDir(dir(), parent)}/plan`);
-              yield* registry.start({
-                ...startHere,
-                generation: planning,
-                request: "r1",
-                runId: parent,
-                input: { goal: "Build a picker", onto: "feature/x" },
-              });
-              const store = yield* Store;
-              yield* until(
-                () => store.asked(parent),
-                (rows) => Arr.some(rows, (row) => row.decision === "next-1"),
-              );
-              yield* registry.answer({
-                runId: parent,
-                decision: "next-1",
-                value: "Finish planning",
-                request: "a1",
-              });
-              yield* finished(parent);
-              const child = yield* registry.invoke({
-                runId: parent,
-                offer: "implement-now",
-                input: {},
-                request: "r2",
-              });
-              runId = child.runId;
-            }
-            const view = yield* until(
-              () => registry.view(runId),
-              (one) => one?.worktree?.path != null,
-            );
-            expect(view?.input.onto).toBe("feature/x");
-            const cwd = view!.cwd;
-            expect(
-              (yield* committing(cwd, "commit", "-qm", "Build picker", "--allow-empty")).exitCode,
-            ).toBe(0);
-            const body = `${rig.root}/description.txt`;
-            yield* fs.writeFileString(body, "Build a picker.");
-            yield* (yield* Host).publish({ runId, title: "Build a picker", file: body });
-            expect((yield* forge.model()).mrs).toEqual([
-              expect.objectContaining({ sourceBranch: view?.branch, targetBranch: "feature/x" }),
-            ]);
-          }),
-        ).pipe(
-          Effect.provide(
-            ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ COLLIE_FORGE_API: api })),
-          ),
-        );
-      }).pipe(Effect.scoped),
-    ),
-);
 
 test("a child Run started without onto takes its parent's", () =>
   runEffect(

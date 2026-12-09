@@ -106,6 +106,29 @@ test("a moved default branch is merged with a merge commit, never a rebase", () 
     }),
   ));
 
+test("integration follows the fetched target in a narrow checkout with a stale local branch", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { run, upstream } = yield* repositories;
+      const built = yield* git(run, "rev-parse", "HEAD");
+      yield* git(
+        run,
+        "config",
+        "remote.origin.fetch",
+        "+refs/heads/master:refs/remotes/origin/master",
+      );
+      yield* git(run, "branch", "shared/x", "master");
+      yield* git(upstream, "switch", "-qc", "shared/x");
+      yield* commit(upstream, "from-target.txt", "shared work\n");
+      yield* git(upstream, "push", "-q", "origin", "shared/x");
+      const head = yield* git(upstream, "rev-parse", "HEAD");
+
+      const integrated = yield* integrateDefault(shell, run, "shared/x");
+      expect(integrated).toMatchObject({ status: "merged", branch: "shared/x", sha: head });
+      expect(yield* parents(run)).toEqual([built, head]);
+    }),
+  ));
+
 test("a conflict is left for the builder to finish, naming the conflicted files", () =>
   runEffect(
     Effect.gen(function* () {
