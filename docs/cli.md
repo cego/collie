@@ -669,8 +669,10 @@ its `origin` remote. The forge identity uses the lower-case host and path. Colli
 URL's port and the `.git` suffix, so `https://GitHub.com/Cego/Collie.git` and
 `git@github.com:cego/collie` are both `github.com/cego/collie`. Use HTTPS URLs with an
 empty username and SSH URLs with an optional login name. Collie refuses remote URLs with
-passwords, query strings, or fragments. You can retry the same remote URL with the same
-request ID from another directory. Retry a relative checkout path from the same directory.
+passwords, query strings, or fragments. A matching local directory takes precedence over
+`host/path` or an SSH remote written as `host:path` or `user@host:path`. You can retry a
+remote URL with the same request ID from another directory when the argument still resolves
+as that remote. Retry a relative checkout path from the same directory.
 A host that is neither GitHub nor GitLab (`github.com`, a
 host with `gitlab` in its name, or the configured GitLab host) is refused `operation_failed`
 with that reason, and nothing changes. The board's Project carries `repository` and its `forge`

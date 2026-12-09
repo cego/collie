@@ -4,7 +4,10 @@ import { Effect, FileSystem, Option, Path, Result } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { hostProjectRepositories, hostProjects } from "../lifecycle";
 import { actAsked } from "../lifecycle";
+import { mutation } from "../envelope";
+import type { Call, CollieError, Result as CommandResult } from "../envelope";
 import type { PluginEnv } from "../env";
+import type { PlatformServices } from "../platform";
 import { isArchived, isStarred } from "../project";
 import type { ProjectRecord } from "../project";
 import { err } from "../operations";
@@ -36,22 +39,48 @@ const list = Command.make("list", {}, () =>
 const nameFlag = Flag.String("name").pipe(Flag.withDescription("What the sidebar calls it"));
 const REPOSITORY_FORMS =
   "A remote URL (HTTPS or SSH), host/path, or a checkout whose origin names it";
-const isRepositoryUrl = (given: string) =>
-  /^(?:(?:https?|ssh):\/\/|(?:[^@:/\s]+@)?[^@:/\s]+\.[^@:/\s]+:)/i.test(Str.trim(given));
-const repositoryUsesCwd = (repository: Option.Option<string>) =>
-  Option.exists(repository, (given) => !/^~?\//.test(given) && !isRepositoryUrl(given));
 // WARNING: the host resolves a checkout path itself, so one relative to this shell is made absolute here.
-const repositoryGiven = (env: PluginEnv, repository: string) =>
+const repositoryGiven = (env: PluginEnv, repository: string | null) =>
   Effect.gen(function* () {
-    if (isRepositoryUrl(repository) || Str.startsWith("~/")(repository)) {
-      return repository;
+    if (
+      repository === null ||
+      /^(?:https?|ssh):\/\//i.test(Str.trim(repository)) ||
+      Str.startsWith("~/")(repository)
+    ) {
+      return { repository, usesCwd: false };
     }
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const local = path.resolve(env.cwd, repository);
     const info = yield* fs.stat(local).pipe(Effect.result);
-    return Result.isSuccess(info) && info.success.type === "Directory" ? local : repository;
+    const directory = Result.isSuccess(info) && info.success.type === "Directory";
+    const scp = /^(?:[^@:/\s]+@)?[^@:/\s]+\.[^@:/\s]+:/.test(Str.trim(repository));
+    return {
+      repository: directory ? local : repository,
+      usesCwd: !path.isAbsolute(repository) && (directory || !scp),
+    };
   });
+const mutatingRepository = (
+  operation: "project_create" | "project_set_repository",
+  args: Call["args"] & { readonly repository: string | null },
+  requestId: Option.Option<string>,
+  apply: (
+    env: PluginEnv,
+    id: string,
+    repository: string | null,
+  ) => Effect.Effect<CommandResult, CollieError, PlatformServices>,
+) =>
+  answering((env) =>
+    Effect.gen(function* () {
+      const { repository, usesCwd } = yield* repositoryGiven(env, args.repository);
+      return yield* mutation(
+        env,
+        { operation, run: null, destination: usesCwd ? "cwd" : undefined, args },
+        requestId,
+        (id) => apply(env, id, repository),
+      );
+    }),
+  );
 const create = Command.make(
   "create",
   {
@@ -67,19 +96,13 @@ const create = Command.make(
     requestId: requestIdFlag,
   },
   ({ name, repository, linear, requestId }) =>
-    mutating(
-      {
-        operation: "project_create",
-        run: null,
-        destination: repositoryUsesCwd(repository) ? "cwd" : undefined,
-        args: { name, repository: Option.getOrNull(repository), linear: Option.getOrNull(linear) },
-      },
+    mutatingRepository(
+      "project_create",
+      { name, repository: Option.getOrNull(repository), linear: Option.getOrNull(linear) },
       requestId,
-      (env, id) =>
+      (env, id, repository) =>
         Effect.gen(function* () {
-          const named = Option.isSome(repository)
-            ? { repository: yield* repositoryGiven(env, repository.value) }
-            : {};
+          const named = repository === null ? {} : { repository };
           const linked = Option.isSome(linear) ? { linear: linear.value } : {};
           const [done] = yield* actAsked(env, {
             door: yield* cliDoor(env),
@@ -220,26 +243,19 @@ const repository = Command.make(
     requestId: requestIdFlag,
   },
   (asked) =>
-    mutating(
+    mutatingRepository(
+      "project_set_repository",
       {
-        operation: "project_set_repository",
-        run: null,
-        destination: repositoryUsesCwd(asked.repository) ? "cwd" : undefined,
-        args: {
-          project: asked.project,
-          repository: Option.getOrNull(asked.repository),
-          clear: asked.clear,
-        },
+        project: asked.project,
+        repository: Option.getOrNull(asked.repository),
+        clear: asked.clear,
       },
       asked.requestId,
-      (env, id) =>
+      (env, id, repository) =>
         Effect.gen(function* () {
           if (asked.clear === Option.isSome(asked.repository)) {
             return err("invalid_input", "Give a repository, or --clear, and not both.");
           }
-          const repository = Option.isSome(asked.repository)
-            ? yield* repositoryGiven(env, asked.repository.value)
-            : null;
           const [done] = yield* actAsked(env, {
             door: yield* cliDoor(env),
             actions: [

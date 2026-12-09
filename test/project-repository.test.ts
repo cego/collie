@@ -484,3 +484,47 @@ test("the CLI replays Project repository URLs from a different working directory
       }),
     [],
   ));
+
+test("the CLI reads the origin of a relative checkout whose name looks like an SSH remote", () =>
+  proves(
+    "collie-project-repository-colon-checkout-",
+    (world) =>
+      Effect.gen(function* () {
+        const repository = "github.com:local-checkout";
+        yield* checkout(
+          `${world.project}/${repository}`,
+          "https://gitlab.example.com/group/actual",
+        );
+        yield* checkout(`${world.home}/${repository}`, "https://github.com/group/second");
+        const create = [
+          "project",
+          "create",
+          "--name",
+          "Collie",
+          "--repository",
+          repository,
+          "--request-id",
+          "create",
+        ];
+        const created = yield* collie(world, create);
+        const { project: id } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ project: Schema.String }),
+        )(created.envelope.data).pipe(Effect.orDie);
+        const door = yield* frontDoor(socketOf(world.state));
+        const first = yield* viewOf(door, id);
+        const set = ["project", "repository", "--project", id, repository, "--request-id", "set"];
+        const elsewhere = { COLLIE_CWD: world.home };
+        const changed = yield* collie(world, set, elsewhere);
+        expect(changed.envelope.ok).toBe(true);
+        const second = yield* viewOf(door, id);
+        expect([first?.repository, second?.repository]).toEqual([
+          "gitlab.example.com/group/actual",
+          "github.com/group/second",
+        ]);
+        expect((yield* collie(world, create, elsewhere)).envelope.error?.code).toBe(
+          "invalid_input",
+        );
+        expect((yield* collie(world, set)).envelope.error?.code).toBe("invalid_input");
+      }),
+    [],
+  ));
