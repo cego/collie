@@ -27,7 +27,7 @@ import { HeldRecords, StoreWrites } from "../src/store-writes";
 import { makeRunModel } from "../src/run-model";
 import { boardTableWrites } from "../src/host";
 import { runEffect } from "./support/effect";
-import { recordsAt } from "./support/records";
+import { isVersionProbe, recordsAt } from "./support/records";
 import { recordsReadLayer } from "../src/records";
 
 let stateDir: string;
@@ -228,15 +228,20 @@ test("a launch written moves the board", () =>
 const issued = <A, E, R>(read: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     let statements = 0;
+    let probes = 0;
     const value = yield* read.pipe(
       Effect.provideService(Statement.CurrentTransformer, (statement) =>
         Effect.sync(() => {
-          statements++;
+          if (isVersionProbe(statement)) {
+            probes++;
+          } else {
+            statements++;
+          }
           return statement;
         }),
       ),
     );
-    return { value, statements };
+    return { value, statements, probes };
   });
 
 test("a held Run's launches are read from SQLite once until one is recorded, ordered or given a session; any other Run's every time", () =>
@@ -252,17 +257,18 @@ test("a held Run's launches are read from SQLite once until one is recorded, ord
               one.agentSession?.value ?? null,
             ]),
             statements: read.statements,
+            probes: read.probes,
           }));
         yield* recordLaunch(launch({ operation: "plan" }));
         expect((yield* shown("run-a")).launches).toEqual([["plan", null]]);
-        expect((yield* shown("run-a")).statements).toBe(0);
+        expect(yield* shown("run-a")).toMatchObject({ statements: 0, probes: 1 });
 
         yield* recordLaunch(launch());
         expect((yield* shown("run-a")).launches).toEqual([
           ["implement", null],
           ["plan", null],
         ]);
-        expect((yield* shown("run-a")).statements).toBe(0);
+        expect(yield* shown("run-a")).toMatchObject({ statements: 0, probes: 1 });
 
         yield* orderLaunch(launch({ operation: "plan" }));
         yield* orderLaunch(launch());
@@ -270,14 +276,14 @@ test("a held Run's launches are read from SQLite once until one is recorded, ord
           ["plan", null],
           ["implement", null],
         ]);
-        expect((yield* shown("run-a")).statements).toBe(0);
+        expect(yield* shown("run-a")).toMatchObject({ statements: 0, probes: 1 });
 
         yield* recordSession(launch(), { kind: "claude", value: "s-1" });
         expect((yield* shown("run-a")).launches).toEqual([
           ["plan", null],
           ["implement", "s-1"],
         ]);
-        expect((yield* shown("run-a")).statements).toBe(0);
+        expect(yield* shown("run-a")).toMatchObject({ statements: 0, probes: 1 });
 
         yield* recordLaunch(launch({ runId: "run-b" }));
         for (const _ of [1, 2]) {
@@ -328,6 +334,7 @@ test("a launch the engine records is read by the door's very next read of a held
       const shown = Effect.map(issued(door.of(["run-a"])), (read) => ({
         launches: launchesOf(read.value),
         statements: read.statements,
+        probes: read.probes,
       }));
       const seenWhenTold: Array<ReturnType<typeof launchesOf>> = [];
       const runSync = Effect.runSyncWith(yield* Effect.context<never>());
@@ -335,7 +342,7 @@ test("a launch the engine records is read by the door's very next read of a held
         seenWhenTold.push(launchesOf(runSync(door.of(["run-a"]))));
       };
       expect((yield* shown).launches).toEqual([["plan", null]]);
-      expect((yield* shown).statements).toBe(0);
+      expect(yield* shown).toMatchObject({ statements: 0, probes: 1 });
 
       yield* engine.record(launch());
       yield* engine.order(launch({ operation: "plan" }));
@@ -365,6 +372,7 @@ test("a launch the engine records is read by the door's very next read of a held
           ["implement", "s-1"],
         ],
         statements: 0,
+        probes: 1,
       });
     }).pipe(Effect.scoped),
   ));

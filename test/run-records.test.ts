@@ -15,7 +15,7 @@ import { makeRunModel } from "../src/run-model";
 import type { RunModelApi } from "../src/run-model";
 import { HeldRecords, StoreWrites } from "../src/store-writes";
 import { runEffect } from "./support/effect";
-import { recordsAt, runFacts } from "./support/records";
+import { isVersionProbe, recordsAt, runFacts } from "./support/records";
 import { LAST_KNOWN_MIGRATION_ID, rollbackAt } from "../src/records-import";
 import { Store } from "../src/store";
 import { encodeStepLine, STEPS_FILE } from "../src/steps";
@@ -586,13 +586,18 @@ const builtBy = (model: RunModelApi) =>
 const issued = <A, E, R>(read: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     let statements = 0;
+    let probes = 0;
     const counting: Statement.Transformer = (self) =>
       Effect.sync(() => {
-        statements++;
+        if (isVersionProbe(self)) {
+          probes++;
+        } else {
+          statements++;
+        }
         return self;
       });
     const value = yield* read.pipe(Effect.provideService(Statement.CurrentTransformer, counting));
-    return { value, statements };
+    return { value, statements, probes };
   });
 
 const everyRead = (one: RunRecordsApi, run: string) =>
@@ -654,11 +659,13 @@ test("a held Run's facts, controls and journal lines are read from SQLite once u
           expect(yield* issued(everyRead(one, "run-a"))).toEqual({
             value: asWritten("run-a"),
             statements: 0,
+            probes: 6,
           });
           for (const _ of [1, 2]) {
             expect(yield* issued(everyRead(one, "run-b"))).toEqual({
               value: asWritten("run-b"),
               statements: 6,
+              probes: 0,
             });
           }
           yield* model.disable;
@@ -752,7 +759,10 @@ test("a Run that leaves the Live set and comes back reads what was written while
           const back = yield* issued(everyRead(one, "run-a"));
           expect(back.value[0]).toBe('{"v":2}');
           expect(back.value[5]).toEqual(["1", "2"]);
-          expect((yield* issued(everyRead(one, "run-a"))).statements).toBe(0);
+          expect(yield* issued(everyRead(one, "run-a"))).toMatchObject({
+            statements: 0,
+            probes: 6,
+          });
         }),
       );
     }),
@@ -833,7 +843,7 @@ test("a read made while its Run was History is read from the model once the Run 
       yield* model.observe([runFacts({ id: "run-a" }), runFacts({ id: "run-b" })]);
       const batch = one.controlsIn(["run-a", "run-b"]);
       yield* reads;
-      expect(yield* issued(reads)).toEqual({ value: asWritten("run-a"), statements: 0 });
+      expect(yield* issued(reads)).toEqual({ value: asWritten("run-a"), statements: 0, probes: 6 });
       yield* model.observe([]);
       expect((yield* issued(batch)).statements).toBe(1);
     }).pipe(Effect.scoped),

@@ -52,7 +52,7 @@ export const narrativeReports = (
     const sql = yield* SqlClient.SqlClient;
     const kept = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords))?.kept<
       ReadonlyArray<NarrativeReport>
-    >();
+    >(sql);
     const reports = (run: string) => {
       const read = sql<{
         data: string;
@@ -260,15 +260,19 @@ export const narrativeReports = (
               ? { ...base, state: "ready", address: result.success }
               : { ...base, state: "failed", reason: String(result.failure) };
         const data = yield* Schema.encodeEffect(json)(report).pipe(Effect.orDie);
-        if (previous?.data !== data) {
+        const changed = previous?.data !== data;
+        if (changed) {
           yield* sql`INSERT INTO collie_narratives (run, key, ordinal, fingerprint, data) VALUES (${run.id}, ${source.key}, ${ordinal}, ${result._tag === "Success" || source.linked !== undefined ? fingerprint : ""}, ${data}) ON CONFLICT(run, key) DO UPDATE SET ordinal = excluded.ordinal, fingerprint = excluded.fingerprint, data = excluded.data`.pipe(
             Effect.orDie,
           );
-          yield* notify(run.id);
         }
         yield* sql`INSERT INTO collie_narrative_work (run, cursor) VALUES (${run.id}, ${source.key}) ON CONFLICT(run) DO UPDATE SET cursor = excluded.cursor`.pipe(
           Effect.orDie,
         );
+        // WARNING: told after the cursor's commit too, so a reader on another connection keeps what it reads when told.
+        if (changed) {
+          yield* notify(run.id);
+        }
       }
     });
     return { reports, reconcile };

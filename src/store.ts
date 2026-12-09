@@ -960,7 +960,7 @@ function makeStore(stateDir: string | undefined) {
     const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
     const keptDecisions = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords))?.kept<
       ReadonlyArray<DecisionRow>
-    >();
+    >(sql);
     const wrote = (runs: ReadonlyArray<string>) =>
       Effect.sync(() => {
         written++;

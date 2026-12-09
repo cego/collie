@@ -30,6 +30,7 @@ import { factsOfView } from "../src/runs";
 import { fastForward, runEffect as runLive } from "./support/effect";
 import { installFakeSkills } from "./support/defs";
 import { fixtures, until } from "./support/host";
+import { isVersionProbe } from "./support/records";
 
 const ROOT = new URL("../", import.meta.url).pathname;
 
@@ -433,13 +434,18 @@ const asStored = (run: string, rows: Effect.Success<ReturnType<typeof stored>>) 
 const statementsOf = <A, E, R>(read: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     let statements = 0;
+    let probes = 0;
     const counting: Statement.Transformer = (self) =>
       Effect.sync(() => {
-        statements++;
+        if (isVersionProbe(self)) {
+          probes++;
+        } else {
+          statements++;
+        }
         return self;
       });
     const value = yield* read.pipe(Effect.provideService(Statement.CurrentTransformer, counting));
-    return { value, statements };
+    return { value, statements, probes };
   });
 
 test("a Run the door and the engine's decisions read what SQLite holds while Live, settled, archived and resumed, and from their models only while the host lists it Live", () =>
@@ -502,7 +508,16 @@ test("a Run the door and the engine's decisions read what SQLite holds while Liv
               expect(yield* routedAs(records, run, rows)).toEqual(asStored(run, rows));
               const again = yield* statementsOf(routedAs(records, run, rows));
               expect(again.value).toEqual(asStored(run, rows));
-              expect(again.statements === 0).toBe(live);
+              const kept =
+                rows.facts.length +
+                rows.controls.length +
+                Arr.dedupe(Arr.map(rows.controls, (row) => row.control)).length +
+                Arr.dedupe(Arr.map(rows.lines, (row) => row.journal)).length +
+                2;
+              expect({ none: again.statements === 0, probes: again.probes }).toEqual({
+                none: live,
+                probes: live ? kept : 0,
+              });
               expect(rows.decisions.length).toBeGreaterThan(0);
               const decisions = yield* Effect.forEach(rows.decisions, (row) =>
                 Effect.map(
@@ -524,7 +539,10 @@ test("a Run the door and the engine's decisions read what SQLite holds while Liv
               expect(yield* asked).toEqual(decisions);
               const askedAgain = yield* statementsOf(asked);
               expect(askedAgain.value).toEqual(decisions);
-              expect(askedAgain.statements === 0).toBe(live);
+              expect({ none: askedAgain.statements === 0, probes: askedAgain.probes }).toEqual({
+                none: live,
+                probes: live ? 1 : 0,
+              });
 
               const sql = yield* SqlClient.SqlClient;
               const narratives = yield* sql<{ readonly data: string }>`
@@ -561,7 +579,10 @@ test("a Run the door and the engine's decisions read what SQLite holds while Liv
               expect(yield* read).toEqual({ engine: expected, door: expected });
               const readAgain = yield* statementsOf(read);
               expect(readAgain.value).toEqual({ engine: expected, door: expected });
-              expect(readAgain.statements === 0).toBe(live);
+              expect({ none: readAgain.statements === 0, probes: readAgain.probes }).toEqual({
+                none: live,
+                probes: live ? 4 : 0,
+              });
             });
           const launched = (runId: string, operation: string) =>
             recordLaunch({

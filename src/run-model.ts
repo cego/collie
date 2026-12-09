@@ -14,6 +14,7 @@ import {
 } from "effect";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as PlatformError from "effect/PlatformError";
+import type * as SqlClient from "effect/sql/SqlClient";
 import type { TaskView } from "./board-model";
 import type { PlanCache } from "./views";
 import type { RunFacts } from "./runs";
@@ -708,35 +709,51 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   };
   const heldRecords: HeldRecordsApi = {
     keeps: (run) => enabled && holds(run),
-    kept: <A>() => {
+    kept: <A>(sql?: SqlClient.SqlClient) => {
       const byRun = new Map<string, Map<string, { readonly at: number; readonly value: A }>>();
       keptRecords.push(byRun);
+      // WARNING: another connection's commit names no Run, so it drops every answer kept through this one.
+      let version = Number.NaN;
+      const versionNow =
+        sql === undefined
+          ? Effect.succeed(0)
+          : sql<{ readonly data_version: number }>`PRAGMA data_version`.pipe(
+              Effect.map(([row]) => row?.data_version ?? Number.NaN),
+              Effect.orDie,
+            );
       return (run: string, key: string, read: Effect.Effect<A>) =>
         Effect.suspend(() => {
           if (!heldRecords.keeps(run)) {
             return read;
           }
-          const at = revisions.get(run) ?? 0;
-          const hit = byRun.get(run)?.get(key);
-          if (hit?.at === at) {
-            return Effect.succeed(hit.value);
-          }
-          return Effect.scoped(
-            Effect.flatMap(readingFrom(run), (since) =>
-              Effect.tap(read, (value) =>
-                Effect.sync(() => {
-                  if (
-                    heldRecords.keeps(run) &&
-                    cleared <= since &&
-                    (fences.get(run) ?? 0) <= since &&
-                    (revisions.get(run) ?? 0) === at
-                  ) {
-                    byRun.set(run, (byRun.get(run) ?? new Map()).set(key, { at, value }));
-                  }
-                }),
+          return Effect.flatMap(versionNow, (now) => {
+            if (now !== version) {
+              byRun.clear();
+              version = now;
+            }
+            const at = revisions.get(run) ?? 0;
+            const hit = byRun.get(run)?.get(key);
+            if (hit?.at === at) {
+              return Effect.succeed(hit.value);
+            }
+            return Effect.scoped(
+              Effect.flatMap(readingFrom(run), (since) =>
+                Effect.tap(read, (value) =>
+                  Effect.sync(() => {
+                    if (
+                      heldRecords.keeps(run) &&
+                      version === now &&
+                      cleared <= since &&
+                      (fences.get(run) ?? 0) <= since &&
+                      (revisions.get(run) ?? 0) === at
+                    ) {
+                      byRun.set(run, (byRun.get(run) ?? new Map()).set(key, { at, value }));
+                    }
+                  }),
+                ),
               ),
-            ),
-          );
+            );
+          });
         });
     },
   };

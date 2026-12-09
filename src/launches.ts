@@ -152,7 +152,7 @@ export const launchesLayer = Layer.effect(Launches)(
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
     const kept = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords))?.kept<
       ReadonlyMap<string, ReadonlyArray<Launched>>
-    >();
+    >(sql);
     const moved = (run: string) =>
       Effect.andThen(
         Effect.sync(() => told?.([run])),

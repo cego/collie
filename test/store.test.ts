@@ -13,6 +13,7 @@ import { RunModel, runModelLayer } from "../src/run-model";
 import { Store, migrate, storeLayer } from "../src/store";
 import { RunReport } from "../src/board-model";
 import { runEffect } from "./support/effect";
+import { isVersionProbe } from "./support/records";
 
 const ReportJson = Schema.fromJsonString(RunReport);
 
@@ -689,15 +690,20 @@ test("a write to a Run's row moves that Run's revision in the host's Run model, 
 const counted = <A, E, R>(read: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     let statements = 0;
+    let probes = 0;
     const value = yield* read.pipe(
       Effect.provideService(Statement.CurrentTransformer, (statement) =>
         Effect.sync(() => {
-          statements++;
+          if (isVersionProbe(statement)) {
+            probes++;
+          } else {
+            statements++;
+          }
           return statement;
         }),
       ),
     );
-    return { value, statements };
+    return { value, statements, probes };
   });
 
 test("a held Run's decisions are read from SQLite once until one is asked, answered, superseded or revised; any other Run's every time", () =>
@@ -714,26 +720,29 @@ test("a held Run's decisions are read from SQLite once until one is asked, answe
         const shown = Effect.map(store.asked("run-a"), (rows) =>
           Arr.map(rows, (row) => [row.decision, row.answer, row.superseded !== null, row.revises]),
         );
-        const again = Effect.map(counted(shown), (read) => read.statements);
+        const again = Effect.map(counted(shown), (read) => ({
+          statements: read.statements,
+          probes: read.probes,
+        }));
 
         expect(yield* shown).toEqual([]);
-        expect(yield* again).toBe(0);
+        expect(yield* again).toEqual({ statements: 0, probes: 1 });
         yield* store.asking({ run: "run-a", decision: "go", prompt: "Go?", options: ["yes"] });
         expect(yield* shown).toEqual([["go", null, false, null]]);
-        expect(yield* again).toBe(0);
+        expect(yield* again).toEqual({ statements: 0, probes: 1 });
         yield* store.asking({ run: "run-a", decision: "stay", prompt: "Stay?", options: ["yes"] });
         expect(yield* shown).toEqual([
           ["go", null, false, null],
           ["stay", null, false, null],
         ]);
-        expect(yield* again).toBe(0);
+        expect(yield* again).toEqual({ statements: 0, probes: 1 });
 
         yield* store.settle({ run: "run-a", decision: "go", value: "yes", request: "answer-go" });
         expect(yield* shown).toEqual([
           ["go", "yes", false, null],
           ["stay", null, false, null],
         ]);
-        expect(yield* again).toBe(0);
+        expect(yield* again).toEqual({ statements: 0, probes: 1 });
 
         const superseded = yield* store.supersede({
           run: "run-a",
@@ -746,7 +755,7 @@ test("a held Run's decisions are read from SQLite once until one is asked, answe
           ["go", "yes", false, null],
           ["stay", null, true, null],
         ]);
-        expect(yield* again).toBe(0);
+        expect(yield* again).toEqual({ statements: 0, probes: 1 });
 
         yield* store.revise({
           run: "run-a",
@@ -759,7 +768,7 @@ test("a held Run's decisions are read from SQLite once until one is asked, answe
           ["stay", null],
           ["stay-2", "stay"],
         ]);
-        expect(yield* again).toBe(0);
+        expect(yield* again).toEqual({ statements: 0, probes: 1 });
 
         yield* store.asking({ run: "run-b", decision: "go", prompt: "Go?", options: ["yes"] });
         for (const _ of [1, 2]) {

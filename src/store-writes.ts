@@ -1,5 +1,6 @@
 import { Clock, Context, Effect, Layer, Queue } from "effect";
 import * as Arr from "effect/Array";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 export class StoreWrites extends Context.Service<
   StoreWrites,
@@ -16,10 +17,12 @@ export class FactWrites extends Context.Service<
   (names: ReadonlyArray<string>) => void
 >()("collie/FactWrites") {}
 
-// WARNING: a kept answer is current only while its Run's facts revision has not moved since its read began.
+// WARNING: a kept answer is current only while its Run's facts revision and its connection's data_version have not moved since its read began.
 export interface HeldRecordsApi {
   readonly keeps: (run: string) => boolean;
-  readonly kept: <A>() => (run: string, key: string, read: Effect.Effect<A>) => Effect.Effect<A>;
+  readonly kept: <A>(
+    sql?: SqlClient.SqlClient,
+  ) => (run: string, key: string, read: Effect.Effect<A>) => Effect.Effect<A>;
 }
 
 export class HeldRecords extends Context.Service<HeldRecords, HeldRecordsApi>()(

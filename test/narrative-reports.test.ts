@@ -14,7 +14,7 @@ import type { Card } from "../src/cards";
 import * as PlatformError from "effect/PlatformError";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
-import { madeRun, recordsAt } from "./support/records";
+import { isVersionProbe, madeRun, recordsAt } from "./support/records";
 import { RunRecords } from "../src/run-records";
 
 let rig: Rig;
@@ -343,15 +343,20 @@ test("bounded background migration rotates past eight failed reports and leaves 
 const issued = <A, E, R>(read: Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
     let statements = 0;
+    let probes = 0;
     const value = yield* read.pipe(
       Effect.provideService(Statement.CurrentTransformer, (statement) =>
         Effect.sync(() => {
-          statements++;
+          if (isVersionProbe(statement)) {
+            probes++;
+          } else {
+            statements++;
+          }
           return statement;
         }),
       ),
     );
-    return { value, statements };
+    return { value, statements, probes };
   });
 
 test("a held Run's narratives are read from SQLite once until one is reconciled; any other Run's every time", () =>
@@ -369,17 +374,22 @@ test("a held Run's narratives are read from SQLite once until one is reconciled;
           Effect.map(issued(catalogue.reports(run)), (read) => ({
             keys: Arr.map(read.value, (report) => report.key),
             statements: read.statements,
+            probes: read.probes,
           }));
 
         yield* appendCard(held.dir, legacyCard(held.id, "first-finding"));
         yield* catalogue.reconcile(held);
         expect((yield* keys(held.id)).keys).toEqual(["card:first-finding"]);
-        expect(yield* keys(held.id)).toEqual({ keys: ["card:first-finding"], statements: 0 });
+        expect(yield* keys(held.id)).toEqual({
+          keys: ["card:first-finding"],
+          statements: 0,
+          probes: 1,
+        });
 
         yield* appendCard(held.dir, legacyCard(held.id, "second-finding"));
         yield* catalogue.reconcile(held);
         expect((yield* keys(held.id)).keys).toEqual(["card:first-finding", "card:second-finding"]);
-        expect((yield* keys(held.id)).statements).toBe(0);
+        expect(yield* keys(held.id)).toMatchObject({ statements: 0, probes: 1 });
 
         yield* appendCard(other.dir, legacyCard(other.id, "first-finding"));
         yield* catalogue.reconcile(other);
@@ -433,9 +443,10 @@ test("a narrative the engine reconciles is read by the door's very next read of 
       const shown = Effect.map(issued(door.reports(run.id)), (read) => ({
         keys: Arr.map(read.value, (report) => report.key),
         statements: read.statements,
+        probes: read.probes,
       }));
       expect((yield* shown).keys).toEqual(["card:first-finding"]);
-      expect((yield* shown).statements).toBe(0);
+      expect(yield* shown).toMatchObject({ statements: 0, probes: 1 });
 
       const seenWhenTold: Array<ReadonlyArray<string>> = [];
       const runSync = Effect.runSyncWith(yield* Effect.context<never>());
@@ -448,6 +459,7 @@ test("a narrative the engine reconciles is read by the door's very next read of 
       expect(yield* shown).toEqual({
         keys: ["card:first-finding", "card:second-finding"],
         statements: 0,
+        probes: 1,
       });
     }).pipe(Effect.scoped),
   ));

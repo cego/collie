@@ -290,9 +290,10 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     const held = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords));
     // WARNING: "" owns rows written for another Run, and no write names it.
     const keeps = (run: string) => run !== "" && (held?.keeps(run) ?? false);
-    const keptLines = held?.kept<ReadonlyArray<string>>();
-    const keptFacts = held?.kept<ReadonlyArray<{ readonly name: string; readonly data: string }>>();
-    const keptControls = held?.kept<ReadonlyArray<ControlRow>>();
+    const keptLines = held?.kept<ReadonlyArray<string>>(sql);
+    const keptFacts =
+      held?.kept<ReadonlyArray<{ readonly name: string; readonly data: string }>>(sql);
+    const keptControls = held?.kept<ReadonlyArray<ControlRow>>(sql);
     const routed = <A>(run: string, kept: Effect.Effect<A>, plain: Effect.Effect<A>) =>
       Effect.suspend(() => (keeps(run) ? kept : plain));
     const factsOfRun = (run: string) => {
@@ -578,7 +579,14 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           Effect.flatMap((rows) =>
             rows.length === 0
               ? Effect.void
-              : Effect.andThen(moved(moves), run === moves ? Effect.void : moved(run)),
+              : Effect.andThen(
+                  moved(moves),
+                  run === moves
+                    ? Effect.void
+                    : run === ""
+                      ? reactivity.invalidate({ [RUN_MOVED]: [run] })
+                      : moved(run),
+                ),
           ),
           Effect.orDie,
         ),
