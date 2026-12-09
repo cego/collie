@@ -6,10 +6,11 @@ use collie_desktop_board::board::{Dialog, model};
 use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::shell::Page;
+use collie_desktop_board::status::{self, Status};
 use collie_desktop_board::{App, view};
-use collie_desktop_protocol::generated::{ActPayload, TerminalPayload};
+use collie_desktop_protocol::generated::{ActPayload, GlyphState, Task, TerminalPayload};
 use collie_desktop_terminal::view::Tab;
-use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit};
+use rune::{Env, Key, KeyEvent, Mods, Runtime, TextEdit, row};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
@@ -3350,7 +3351,7 @@ fn a_detail_read_for_one_round_that_answers_with_the_next_shows_no_tail_under_th
 
 /// A glyph as greyscale shows it, pixel by pixel: 0 where nothing is drawn, 1 in the mark's own
 /// ink, 2 where the mark is cut out in another shade.
-fn greyscale_shape(runtime: &mut Runtime<App>, key: &str) -> Vec<u8> {
+fn greyscale_shape<S: 'static>(runtime: &mut Runtime<S>, key: &str) -> Vec<u8> {
     let pixels = runtime
         .capture_subtree_pixels(key)
         .unwrap_or_else(|e| panic!("no {key} to capture: {e}"));
@@ -3483,6 +3484,58 @@ fn each_state_a_card_is_in_has_a_glyph_shape_of_its_own_named_by_the_state() {
             );
         }
     }
+}
+
+#[test]
+fn quiet_and_abandoned_tasks_read_differently_in_greyscale() {
+    let harness = Harness::new();
+    let cards = vec![
+        task("quiet", "Quiet Run", "quiet", json!({})),
+        task("abandoned", "Abandoned Run", "abandoned", json!({})),
+    ];
+    let mut runtime = runtime_of(&harness, vec![snapshot(&pc(), cards)]);
+    let quiet = greyscale_shape(&mut runtime, "card-quiet-state");
+    let abandoned = greyscale_shape(&mut runtime, "card-abandoned-state");
+    let differ = quiet.iter().zip(&abandoned).filter(|(x, y)| x != y).count();
+    assert!(
+        differ * 20 > quiet.len(),
+        "quiet and abandoned differ in {differ} of {} pixels in greyscale",
+        quiet.len()
+    );
+}
+
+#[test]
+fn a_waiting_step_and_a_queued_task_read_differently_in_greyscale() {
+    let queued: Task = serde_json::from_value(task(
+        "t-queued",
+        "Later",
+        "quiet",
+        json!({"queued": true, "run": "", "runs": []}),
+    ))
+    .unwrap();
+    let mut runtime = Runtime::new(
+        queued,
+        |task, cx| {
+            let k = collie_desktop_theme::kit(cx.system_dark());
+            row()
+                .child(status::glyph(Status::of_task(task), 13.0, k).key("queued"))
+                .child(status::glyph(Status::of_step(&GlyphState::Waiting), 13.0, k).key("waiting"))
+        },
+        (100.0, 40.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    runtime.frame(0.0);
+    let queued = greyscale_shape(&mut runtime, "queued");
+    let waiting = greyscale_shape(&mut runtime, "waiting");
+    let differ = queued.iter().zip(&waiting).filter(|(x, y)| x != y).count();
+    assert!(
+        differ * 20 > queued.len(),
+        "queued and waiting differ in {differ} of {} pixels in greyscale",
+        queued.len()
+    );
 }
 
 #[test]

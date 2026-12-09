@@ -15,6 +15,7 @@ pub enum Status {
     Failed,
     Parked,
     Quiet,
+    Abandoned,
     Todo,
     Ready,
     Held,
@@ -48,6 +49,7 @@ impl Status {
             Status::Failed => "Failed",
             Status::Parked => "Parked",
             Status::Quiet => "Quiet",
+            Status::Abandoned => "Abandoned",
             Status::Todo => "Not started",
             Status::Ready => "Ready to ship",
             Status::Held => "Held",
@@ -67,9 +69,12 @@ impl Status {
             Status::Running => Tone::Work,
             Status::Ask | Status::Parked | Status::Held | Status::Unstable => Tone::Needs,
             Status::Failed => Tone::Bad,
-            Status::Quiet | Status::Idle | Status::Queued | Status::Waiting | Status::Stopped => {
-                Tone::Quiet
-            }
+            Status::Quiet
+            | Status::Abandoned
+            | Status::Idle
+            | Status::Queued
+            | Status::Waiting
+            | Status::Stopped => Tone::Quiet,
             Status::Todo | Status::Skipped => Tone::Todo,
             Status::Ready => Tone::Ready,
             Status::Live => Tone::Iris,
@@ -93,7 +98,8 @@ impl Status {
                 State::Failed => Status::Failed,
                 State::Done => Status::Done,
                 State::Stopped => Status::Stopped,
-                State::Quiet | State::Abandoned => Status::Quiet,
+                State::Quiet => Status::Quiet,
+                State::Abandoned => Status::Abandoned,
             }
         }
     }
@@ -124,7 +130,6 @@ pub fn color(k: &Kit, tone: Tone) -> Color {
     }
 }
 
-/// A tone's soft wash and text, where it has a hue of its own.
 pub fn soft(k: &Kit, tone: Tone) -> Option<&StateColors> {
     match tone {
         Tone::Needs => Some(&k.c.warning),
@@ -135,7 +140,6 @@ pub fn soft(k: &Kit, tone: Tone) -> Option<&StateColors> {
     }
 }
 
-/// How close a usage window is to running out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
     Ok,
@@ -244,6 +248,14 @@ fn shape(status: Status, hue: Color, ink: Color) -> Shape {
                 )
             })
             .line([8.5, 12.0], [15.5, 12.0], 2.4, round, hue),
+        Status::Abandoned => Shape::new()
+            .stroke(
+                vec![[12.0, 4.0], [4.0, 4.0], [4.0, 20.0], [12.0, 20.0]],
+                2.2,
+                hue,
+            )
+            .line([9.0, 12.0], [21.0, 12.0], 2.2, round, hue)
+            .stroke(vec![[16.5, 7.5], [21.0, 12.0], [16.5, 16.5]], 2.2, hue),
         Status::Todo => ring(2.0),
         Status::Ready => disc()
             .line([12.0, 16.5], [12.0, 7.5], 2.4, round, ink)
@@ -259,15 +271,25 @@ fn shape(status: Status, hue: Color, ink: Color) -> Shape {
             .stroke_path(&circle(c, 9.0), 2.0, round, hue.alpha(0.35))
             .fill_path(&circle(c, 4.6), hue),
         Status::Idle => ring(2.2).fill_path(&circle(c, 2.4), hue),
-        Status::Queued | Status::Waiting => {
-            ring(2.2).stroke(vec![[12.0, 7.5], [12.0, 12.0], [15.0, 14.0]], 2.2, hue)
-        }
+        Status::Queued => ring(2.2).stroke(vec![[12.0, 7.5], [12.0, 12.0], [15.0, 14.0]], 2.2, hue),
+        Status::Waiting => Shape::new().stroke(
+            vec![
+                [5.0, 4.0],
+                [19.0, 4.0],
+                [12.0, 12.0],
+                [19.0, 20.0],
+                [5.0, 20.0],
+                [12.0, 12.0],
+                [5.0, 4.0],
+            ],
+            2.2,
+            hue,
+        ),
         Status::Stopped => ring(2.2).fill_path(&rounded_square(8.0, 8.0, 1.5), hue),
         Status::Skipped => ring(2.0).line([6.0, 18.0], [18.0, 6.0], 2.2, round, hue),
     }
 }
 
-/// The glyph for `status` in its tone, `size` points square, named by the status.
 pub fn glyph(status: Status, size: f32, k: &Kit) -> El {
     canvas(shape(status, color(k, status.tone()), k.c.bg_base).view_box(24.0, 24.0))
         .size(size, size)

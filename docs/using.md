@@ -962,13 +962,16 @@ The sentence is the step's own words where its workflow gives it a `summary`
 (the module says what it is doing), and the step kind's own verb where it does not. A
 step id never reaches it.
 
-A glyph says where the Task is, by its shape alone, so the board reads in greyscale: a disc
-with a tick for done, a ring with a turning arc for working, a diamond with "!" for needs
-you, a disc with a cross for failed, a disc with an up arrow for ready to ship, a rounded
-square with a pause for parked, a ring with a pause for held, a ring with clock hands for
-queued, a plain ring for not yet, a ring with a square for stopped, a struck-through ring for
-a Step that never ran, and a dashed ring for quiet. A card's Flow strip names each Step's state
-for a screen reader. Healthy states are grey; colour is kept for what needs you. A card whose state is worth interrupting you for carries a coloured edge — amber
+Each state has its own glyph shape, so you can read the board in greyscale.
+Done uses a disc with a tick, working a ring with a fixed arc, and needs you a diamond with "!".
+Failed uses a disc with a cross, and ready to ship a disc with an up arrow.
+Parked uses a rounded square with a pause, held a ring with a pause, and stopped a ring with a square.
+Queued uses a clock, waiting an hourglass, and not started a plain ring.
+A Step that never ran uses a struck-through ring. Quiet uses a dashed ring, and abandoned a door with an exit arrow.
+
+A card's Flow strip announces each displayed glyph's state for a screen reader and counts any
+folded Done Steps. Healthy states are grey. Colour is kept for what needs you.
+A card whose state is worth interrupting you for carries a coloured edge — amber
 for a question or a gate, red for a proposal or a failure, purple for one that has gone
 quiet. A [plan that spans repositories](workflows.md#plans-that-span-repositories) is one
 card, whose sentence names the wave and which repository is next.

@@ -129,7 +129,6 @@ pub enum Tone {
     Quiet,
 }
 
-/// A state as its glyph and its word, read as the word.
 pub fn status(k: &Kit, word: &str, state: Status) -> El {
     row()
         .role("status")

@@ -1,5 +1,3 @@
-//! A Step's state drawn in the status language.
-
 use crate::status::{self, Status};
 use collie_desktop_protocol::generated::GlyphState;
 use rune::{Color, El};

@@ -647,7 +647,6 @@ pub fn state_label(state: &State) -> &'static str {
     }
 }
 
-/// A queued, parked or held Task's own word, before how its Run stands.
 pub fn card_state_label(task: &Task) -> &'static str {
     match Status::of_task(task) {
         status @ (Status::Queued | Status::Parked | Status::Held | Status::Ready) => status.label(),
