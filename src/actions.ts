@@ -45,6 +45,7 @@ export const ActionSchema = Schema.Union([
       Schema.withDecodingDefaultKey(Effect.succeed("now" as const)),
     ),
     attachments: Schema.optionalKey(Attachments),
+    plan: Schema.optionalKey(Schema.Boolean),
   }),
   Schema.Struct({
     kind: Schema.Literal("hold"),

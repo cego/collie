@@ -1824,6 +1824,8 @@ pub struct Plan {
     #[serde(rename = "specStamp", default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub spec_stamp: Option<Option<String>>,
     pub tickets: Vec<Ticket>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<PlanSent>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1833,6 +1835,28 @@ pub struct Ticket {
     pub done: bool,
     #[serde(default, skip_serializing_if = "Option::is_none", with = "crate::double_option")]
     pub stamp: Option<Option<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanSent {
+    pub at: String,
+    pub by: ActedBy,
+    pub added: Vec<String>,
+    pub revised: Vec<PlanFileChange>,
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ActedBy {
+    pub name: String,
+    pub origin: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlanFileChange {
+    pub file: String,
+    pub added: Vec<String>,
+    pub removed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4854,14 +4878,8 @@ pub struct CriteriaItem {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Tick {
     pub ticked: bool,
-    pub by: TickBy,
+    pub by: ActedBy,
     pub at: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TickBy {
-    pub name: String,
-    pub origin: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

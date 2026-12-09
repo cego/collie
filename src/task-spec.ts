@@ -179,6 +179,12 @@ const difference = (before: ReadonlyArray<string>, after: ReadonlyArray<string>)
   return { added, removed: Arr.flatten(repeated) };
 };
 
+export const linesChanged = (before: string, after: string) => {
+  const kept = (text: string) =>
+    Arr.filter(Arr.map(Str.split(text, "\n"), Str.trim), (line) => line !== "");
+  return difference(kept(before), kept(after));
+};
+
 export const compareSpecs = (before: SpecRevision, after: SpecRevision) => {
   const was = new Map(Arr.map(sectionsOf(before.text), (one) => [one.heading, one.lines] as const));
   const now = sectionsOf(after.text);

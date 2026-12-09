@@ -49,6 +49,7 @@ import {
 } from "./lifecycle";
 import type { ScheduleChange } from "./schedule-model";
 import { listRuns } from "./runs";
+import { recordPlanSent } from "./plan-sent";
 import { humanBytes } from "./bytes";
 import { agentStartRefusal, CHAT_CHECKOUT_FIX } from "./agent-start";
 import { RESERVED_INPUTS } from "./sdk";
@@ -272,6 +273,17 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           attachments: action.attachments,
           door: by,
         }),
+      ),
+    ).pipe(
+      Effect.tap((result) =>
+        action.plan === true && result.state === "applied"
+          ? findRun(env, action.run).pipe(
+              Effect.flatMap((run) => (run === null ? Effect.void : recordPlanSent(run, by))),
+              Effect.catchCause((cause) =>
+                Effect.logWarning(`the plan of ${action.run} was not kept as sent`, cause),
+              ),
+            )
+          : Effect.void,
       ),
     ),
   );

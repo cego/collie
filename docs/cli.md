@@ -3620,6 +3620,17 @@ criterion words when recording and reading ticks, ignoring changes in case or sp
 Checks and gates ignore ticks when evaluating proof. See
 [the acceptance criterion ADR](adr/draft-a-criterion-is-what-the-run-can-show-before-its-merge-request.md).
 
+A `deliver` action with `"plan":true` sends comments on a Run's plan. Desktop sets this
+when the drafts it sends are on the plan. When the host takes the delivery, it records the
+Artefact revision of each plan file (`SPEC.md` and `issues/*.md` under the Run's `plan/`)
+on that Run, along with who sent it and when. A later marked send replaces this record. A
+`deliver` without the mark records nothing, and an older host ignores the field. After a
+marked send, the Run's plan panel in `runDetail` includes `sent`: `at`, `by` (`name` and
+`origin`), `added` and `removed` plan files, and `revised` files, each with the lines
+`added` and `removed` since the send. Lines are compared the same way as Task spec
+revisions: trimmed, blank lines ignored, and moved lines unchanged. A Run with no marked send
+has no `sent`.
+
 `read` answers `collie_run`, `collie_receipts`, `collie_workspaces`, `collie_handover`,
 `collie_task_changes` or `collie_change_diff` — and no other tool —
 for the asking channel exactly as the Machine's Native chat would, with no board selection
