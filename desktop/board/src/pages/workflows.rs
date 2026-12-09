@@ -5,13 +5,11 @@
 use super::common::{Tone, code, heading, muted, related_tasks, toned};
 use crate::App;
 use collie_desktop_protocol::generated::{
-    DefinitionsPayload, DefinitionsSuccess, Layer, Persona, PersonaLayer, Workflow,
+    ConnectionUse, Connections, DefinitionsPayload, DefinitionsSuccess, Layer, Persona,
+    PersonaLayer, Workflow, WorkflowInput,
 };
 use rune::{El, col, el, row, text};
-use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Divider, Kit, Markdown, Tree,
-    TreeItem, TreeModel,
-};
+use rune_kit::{Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Divider, Kit, Markdown};
 use serde_json::Value;
 
 /// A follow-up or card action a module's metadata declares.
@@ -90,27 +88,17 @@ pub fn is_markdown(path: &str) -> bool {
     path.ends_with(".md")
 }
 
-/// A tree row: a section or a Workflow, Persona or problem in it.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Entry {
-    pub label: String,
-    pub badge: Option<String>,
-    pub broken: bool,
-}
-
-fn label(entry: &Entry) -> &str {
-    &entry.label
-}
-
 #[derive(Default)]
 pub struct Workflows {
     /// The installation read from and its Machine's name.
     pub from: Option<(String, String)>,
     pub read: Option<DefinitionsSuccess>,
     pub failed: Option<String>,
-    pub tree: TreeModel<Entry>,
+    /// The entry read in full: `workflow:<id>`, `persona:<name>` or `problem:<index>`.
+    pub chosen: Option<String>,
     /// Whether a Workflow's raw metadata is shown, as today's `<details>` opens it.
     pub metadata_open: bool,
+    pub schema_open: bool,
 }
 
 fn layer_of(layer: &Layer) -> &'static str {
@@ -127,82 +115,6 @@ fn persona_layer(layer: &PersonaLayer) -> &'static str {
         PersonaLayer::User => "user",
         PersonaLayer::Project => "project",
     }
-}
-
-/// The tree of what a host read: its Workflows, what would not load, and its Personas.
-pub fn tree_of(read: &DefinitionsSuccess) -> TreeModel<Entry> {
-    let mut tree = TreeModel::new().key("definitions");
-    let section = |label: String| Entry {
-        label,
-        badge: None,
-        broken: false,
-    };
-    tree.insert(
-        None,
-        "workflows",
-        section(format!("Workflows · {}", read.workflows.len())),
-    );
-    for one in &read.workflows {
-        tree.insert(
-            Some("workflows"),
-            format!("workflow:{}", one.id),
-            Entry {
-                label: one.title.clone(),
-                badge: Some(layer_of(&one.layer).into()),
-                broken: one.broken.is_some(),
-            },
-        );
-    }
-    if !read.problems.is_empty() {
-        tree.insert(None, "problems", section("Would not load".into()));
-        for (i, problem) in read.problems.iter().enumerate() {
-            tree.insert(
-                Some("problems"),
-                format!("problem:{i}"),
-                Entry {
-                    label: problem.path.clone(),
-                    badge: None,
-                    broken: true,
-                },
-            );
-        }
-    }
-    tree.insert(
-        None,
-        "personas",
-        section(format!("Personas · {}", read.personas.len())),
-    );
-    for one in &read.personas {
-        tree.insert(
-            Some("personas"),
-            format!("persona:{}", one.name),
-            Entry {
-                label: one.name.clone(),
-                badge: Some(persona_layer(&one.layer).into()),
-                broken: false,
-            },
-        );
-    }
-    if !read.errors.is_empty() {
-        tree.insert(
-            None,
-            "errors",
-            section("Personas that would not load".into()),
-        );
-        for (i, error) in read.errors.iter().enumerate() {
-            tree.insert(
-                Some("errors"),
-                format!("error:{i}"),
-                Entry {
-                    label: error.clone(),
-                    badge: None,
-                    broken: true,
-                },
-            );
-        }
-    }
-    tree.expand_all();
-    tree
 }
 
 impl Workflows {
@@ -228,10 +140,7 @@ impl Workflows {
             |app: &mut App, read: Result<DefinitionsSuccess, _>| {
                 let state = &mut app.pages.workflows;
                 match read {
-                    Ok(read) => {
-                        state.tree = tree_of(&read);
-                        state.read = Some(read);
-                    }
+                    Ok(read) => state.read = Some(read),
                     Err(why) => state.failed = Some(why.0),
                 }
             },
@@ -240,7 +149,7 @@ impl Workflows {
 
     fn chosen(&self) -> Option<Chosen<'_>> {
         let read = self.read.as_ref()?;
-        let id = self.tree.cursor()?;
+        let id = self.chosen.as_deref()?;
         if let Some(id) = id.strip_prefix("workflow:") {
             return read
                 .workflows
@@ -303,23 +212,32 @@ fn fence(path: &str, source: &str) -> String {
 }
 
 /// A Workflow's or Persona's title, what it is for, and where it was read, over a rule.
-fn header(k: &Kit, title: &str, description: &str, facts: El) -> El {
+fn header(k: &Kit, title: &str, description: &str, facts: El, action: Option<El>) -> El {
     col()
         .w_full()
         .gap(10.0)
         .child(
-            text(title.to_string())
-                .role("heading")
-                .font(
-                    rune::TextStyle {
-                        size: 22.0,
-                        ..k.ty.ui_medium
-                    }
-                    .lh(28.0),
+            row()
+                .w_full()
+                .gap(12.0)
+                .items_start()
+                .child(
+                    text(title.to_string())
+                        .role("heading")
+                        .font(
+                            rune::TextStyle {
+                                size: 22.0,
+                                ..k.ty.ui_medium
+                            }
+                            .lh(28.0),
+                        )
+                        .color(k.c.text_strong)
+                        .wrap()
+                        .grow(1.0)
+                        .shrink()
+                        .min_w(0.0),
                 )
-                .color(k.c.text_strong)
-                .wrap()
-                .w_full(),
+                .children(action),
         )
         .child(
             text(description.to_string())
@@ -342,7 +260,226 @@ fn path_text(k: &Kit, path: &str) -> El {
         .selection_color(k.selection())
 }
 
-fn workflow(k: &Kit, one: &Workflow, metadata_open: bool) -> El {
+/// What an Input's schema says it takes, in words.
+pub fn kind_of(schema: Option<&Value>) -> String {
+    let declared = schema.and_then(|s| s.get("type"));
+    match declared {
+        Some(Value::String(one)) => one.clone(),
+        Some(Value::Array(many)) => many
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(" or "),
+        _ if schema.is_some_and(|s| s.get("enum").is_some()) => "one of these".into(),
+        _ => "anything".into(),
+    }
+}
+
+/// The values an Input's schema allows, as they are written.
+pub fn allowed_of(schema: Option<&Value>) -> Vec<String> {
+    let Some(Value::Array(values)) = schema.and_then(|s| s.get("enum")) else {
+        return vec![];
+    };
+    values
+        .iter()
+        .map(|v| match v.as_str() {
+            Some(one) if !one.is_empty() => one.to_string(),
+            _ => v.to_string(),
+        })
+        .collect()
+}
+
+fn inputs(k: &Kit, declared: &[WorkflowInput], schema_open: bool) -> El {
+    let mut section = col().w_full().gap(10.0).child(heading(k, "Inputs"));
+    if declared.is_empty() {
+        return section.child(muted(k, "None"));
+    }
+    for input in declared {
+        let schema = input.schema.as_ref();
+        let needed = if input.required {
+            Badge::new("required")
+                .variant(BadgeVariant::Accent)
+                .build(k)
+        } else {
+            muted_word(k, "optional")
+        };
+        let inferred = match &input.strategy {
+            Some(strategy) => format!("inferred by {strategy}"),
+            None => "never inferred".into(),
+        };
+        let line = row()
+            .w_full()
+            .flex_wrap()
+            .gap(8.0)
+            .center_y()
+            .child(
+                text(input.name.clone())
+                    .font(k.ty.mono)
+                    .color(k.c.text_strong),
+            )
+            .child(needed)
+            .child(muted_word(k, &kind_of(schema)))
+            .child(muted_word(k, &inferred));
+        let about = schema
+            .and_then(|s| s.get("description"))
+            .and_then(Value::as_str)
+            .map(|d| {
+                text(d.to_string())
+                    .font(k.ty.text_small)
+                    .color(k.c.text_base)
+                    .wrap()
+                    .w_full()
+            });
+        let allowed = allowed_of(schema);
+        let values = (!allowed.is_empty()).then(|| {
+            row()
+                .w_full()
+                .flex_wrap()
+                .gap(6.0)
+                .children(allowed.into_iter().map(|value| badge(k, &value)))
+        });
+        section = section.child(
+            col()
+                .key(format!("input-{}", input.name))
+                .role("group")
+                .label(input.name.clone())
+                .w_full()
+                .gap(6.0)
+                .py(4.0)
+                .child(line)
+                .children(about)
+                .children(values)
+                .children(input.limits.iter().map(|limit| muted(k, limit.clone()))),
+        );
+    }
+    let toggle = if schema_open { "Hide" } else { "Show" };
+    let whole: serde_json::Map<String, Value> = declared
+        .iter()
+        .map(|input| {
+            (
+                input.name.clone(),
+                input.schema.clone().unwrap_or(Value::Null),
+            )
+        })
+        .collect();
+    section
+        .child(
+            row().w_full().child(
+                Button::new(format!("{toggle} the JSON Schema behind these inputs"))
+                    .variant(ButtonVariant::GhostMuted)
+                    .control_size(ControlSize::Small)
+                    .expanded(schema_open)
+                    .on_press(|app: &mut App| {
+                        let state = &mut app.pages.workflows;
+                        state.schema_open = !state.schema_open;
+                    })
+                    .build(k)
+                    .key("schema-toggle")
+                    .label(format!("{toggle} the JSON Schema behind these inputs")),
+            ),
+        )
+        .children(schema_open.then(|| schema(k, &Some(Value::Object(whole)))))
+}
+
+fn muted_word(k: &Kit, word: &str) -> El {
+    text(word.to_string())
+        .font(k.ty.text_small)
+        .color(k.c.text_muted)
+}
+
+/// A Connection a Workflow declares: its name, what it does with it, and what happens without.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Uses {
+    pub name: String,
+    pub with: String,
+    pub without: String,
+}
+
+fn connection_name(id: &str) -> String {
+    match id {
+        "gitlab" => "GitLab",
+        "github" => "GitHub",
+        "linear" => "Linear",
+        "helle" => "Helle",
+        "slack" => "Slack",
+        other => other,
+    }
+    .to_string()
+}
+
+/// The Connections a Workflow uses, from its host's `connectionUses` and its own metadata.
+pub fn connections_of(uses: &[ConnectionUse], one: &Workflow) -> Vec<Uses> {
+    let declared = one
+        .metadata
+        .get("connections")
+        .and_then(|c| serde_json::from_value::<Connections>(c.clone()).ok());
+    uses.iter()
+        .filter(|u| u.id == one.id)
+        .map(|u| u.connections.clone())
+        .chain(declared)
+        .flat_map(|c| {
+            let needs = c
+                .needs
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(id, need)| Uses {
+                    name: connection_name(&id),
+                    with: need.with,
+                    without: "Does not start without it".into(),
+                });
+            let used = c
+                .uses
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(id, used)| Uses {
+                    name: connection_name(&id),
+                    with: used.with,
+                    without: format!("Without it: {}", used.without),
+                });
+            needs.chain(used).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+fn connections(k: &Kit, uses: &[Uses]) -> El {
+    let mut section = col()
+        .key("connections")
+        .w_full()
+        .gap(8.0)
+        .child(heading(k, "Connections it uses"));
+    if uses.is_empty() {
+        return section.child(muted(k, "None"));
+    }
+    for one in uses {
+        section = section.child(
+            col()
+                .w_full()
+                .gap(2.0)
+                .child(
+                    text(one.name.clone())
+                        .font(k.ty.text_small_medium)
+                        .color(k.c.text_base),
+                )
+                .child(muted(k, one.with.clone()))
+                .child(muted(k, one.without.clone())),
+        );
+    }
+    section
+}
+
+fn workflow(k: &Kit, one: &Workflow, state: &Workflows, uses: &[ConnectionUse]) -> El {
+    let metadata_open = state.metadata_open;
+    let start = state.from.as_ref().map(|(installation, _)| {
+        let (installation, id) = (installation.clone(), one.id.clone());
+        Button::new("Start a Run…")
+            .variant(ButtonVariant::Contrast)
+            .control_size(ControlSize::Small)
+            .disabled(one.broken.is_some())
+            .on_press(move |app: &mut App| app.start_workflow(&installation, &id))
+            .build(k)
+            .key("start-run")
+            .label("Start a Run…")
+    });
     let facts = row()
         .w_full()
         .flex_wrap()
@@ -357,6 +494,7 @@ fn workflow(k: &Kit, one: &Workflow, metadata_open: bool) -> El {
         &one.title,
         &one.description,
         facts,
+        start,
     ));
     if let Some(broken) = &one.broken {
         article = article.child(
@@ -376,55 +514,7 @@ fn workflow(k: &Kit, one: &Workflow, metadata_open: bool) -> El {
                 .child(toned(k, broken.clone(), Tone::Bad)),
         );
     }
-    let mut inputs = col().w_full().gap(10.0).child(heading(k, "Inputs"));
-    if one.inputs.is_empty() {
-        inputs = inputs.child(muted(k, "None"));
-    }
-    for input in &one.inputs {
-        let mut line = row()
-            .gap(8.0)
-            .center_y()
-            .child(
-                text(input.name.clone())
-                    .font(k.ty.mono)
-                    .color(k.c.text_strong),
-            )
-            .child(
-                Badge::new(if input.required {
-                    "required"
-                } else {
-                    "optional"
-                })
-                .variant(if input.required {
-                    BadgeVariant::Accent
-                } else {
-                    BadgeVariant::Neutral
-                })
-                .build(k),
-            );
-        if let Some(strategy) = &input.strategy {
-            line = line.child(
-                text(format!("inferred by {strategy}"))
-                    .font(k.ty.text_small)
-                    .color(k.c.text_muted),
-            );
-        }
-        let about = input
-            .schema
-            .as_ref()
-            .and_then(|s| s.get("description"))
-            .and_then(Value::as_str)
-            .map(|d| muted(k, d.to_string()));
-        let mut card = super::common::panel(k, format!("input-{}", input.name), input.name.clone())
-            .child(line)
-            .children(about)
-            .child(schema(k, &input.schema));
-        for limit in &input.limits {
-            card = card.child(muted(k, limit.clone()));
-        }
-        inputs = inputs.child(card);
-    }
-    article = article.child(inputs);
+    article = article.child(inputs(k, &one.inputs, state.schema_open));
     let offers = offers_of(&one.metadata);
     let mut offered = col()
         .key("offers")
@@ -453,7 +543,9 @@ fn workflow(k: &Kit, one: &Workflow, metadata_open: bool) -> El {
                 ),
         );
     }
-    article = article.child(offered);
+    article = article
+        .child(offered)
+        .child(connections(k, &connections_of(uses, one)));
     for (title, drawn) in [("Result", &one.success), ("Failure", &one.error)] {
         let mut part = col()
             .w_full()
@@ -566,11 +658,74 @@ fn persona(k: &Kit, one: &Persona) -> El {
         .w_full()
         .max_w(760.0)
         .gap(20.0)
-        .child(header(k, &one.name, &one.description, facts))
+        .child(header(k, &one.name, &one.description, facts, None))
         .child(Markdown::new(one.body.clone()).build(k))
 }
 
-pub fn view(app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
+fn list_heading(k: &Kit, title: &str) -> El {
+    heading(k, title).px(10.0).pt(12.0).pb(4.0)
+}
+
+/// A Workflow, Persona or problem in the list, its name wrapped rather than cut.
+fn entry(
+    k: &Kit,
+    state: &Workflows,
+    id: String,
+    name: &str,
+    layer: Option<&str>,
+    about: Option<&str>,
+    broken: bool,
+) -> El {
+    let chosen = state.chosen.as_deref() == Some(id.as_str());
+    let named = row()
+        .w_full()
+        .gap(6.0)
+        .items_start()
+        .child(
+            text(name.to_string())
+                .font(k.ty.text_small_medium)
+                .color(if broken { k.c.danger.fg } else { k.c.text_base })
+                .wrap()
+                .grow(1.0)
+                .shrink()
+                .min_w(0.0),
+        )
+        .children(layer.map(|layer| muted_word(k, layer)));
+    let item = col()
+        .key(format!("entry-{id}"))
+        .role("button")
+        .label(name.to_string())
+        .focusable(true)
+        .focus_selected(chosen)
+        .w_full()
+        .px(10.0)
+        .py(7.0)
+        .gap(2.0)
+        .radius(k.radius.sm)
+        .hover_fill(k.c.layer_01)
+        .on_press(move |app: &mut App| app.pages.workflows.chosen = Some(id.clone()))
+        .child(named)
+        .children(about.filter(|a| !a.is_empty()).map(|a| {
+            text(a.to_string())
+                .font(k.ty.text_small)
+                .color(k.c.text_muted)
+                .wrap()
+                .w_full()
+        }));
+    if chosen {
+        item.fill(k.c.layer_02)
+    } else {
+        item
+    }
+}
+
+pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    if matches!(
+        app.board.dialog,
+        Some(crate::board::Dialog::Queued { card: None, .. })
+    ) {
+        crate::board::dialog(app, k, layer);
+    }
     let state = &app.pages.workflows;
     let from = state.from.as_ref().map(|(_, name)| name.as_str());
     let Some(read) = &state.read else {
@@ -580,29 +735,56 @@ pub fn view(app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
         };
         return col().key("workflows-page").padding(20.0).child(said);
     };
-    let tree = Tree::new(
-        |app: &App| &app.pages.workflows.tree,
-        |app: &mut App| &mut app.pages.workflows.tree,
-        label,
-    )
-    .name("Workflows and Personas")
-    .row({
-        let (faint, bad) = (k.c.text_faint, k.c.danger.icon);
-        move |entry: &Entry, _| {
-            let mut item = TreeItem::new(entry.label.clone());
-            if entry.broken {
-                item = item.dot(bad);
-            }
-            match &entry.badge {
-                Some(layer) => item.badge(layer.clone()),
-                None if !entry.broken => item.label_color(faint),
-                None => item,
-            }
+    let mut items = col().w_full().gap(2.0).child(list_heading(
+        k,
+        &format!("Workflows · {}", read.workflows.len()),
+    ));
+    for one in &read.workflows {
+        items = items.child(entry(
+            k,
+            state,
+            format!("workflow:{}", one.id),
+            &one.title,
+            Some(layer_of(&one.layer)),
+            Some(&one.description),
+            one.broken.is_some(),
+        ));
+    }
+    if !read.problems.is_empty() {
+        items = items.child(list_heading(k, "Would not load"));
+        for (i, problem) in read.problems.iter().enumerate() {
+            items = items.child(entry(
+                k,
+                state,
+                format!("problem:{i}"),
+                &problem.path,
+                None,
+                None,
+                true,
+            ));
         }
-    })
-    .build(app, k)
-    .grow(1.0)
-    .min_h(0.0);
+    }
+    items = items.child(list_heading(
+        k,
+        &format!("Personas · {}", read.personas.len()),
+    ));
+    for one in &read.personas {
+        items = items.child(entry(
+            k,
+            state,
+            format!("persona:{}", one.name),
+            &one.name,
+            Some(persona_layer(&one.layer)),
+            None,
+            false,
+        ));
+    }
+    if !read.errors.is_empty() {
+        items = items.child(list_heading(k, "Personas that would not load"));
+        for error in &read.errors {
+            items = items.child(toned(k, error.clone(), Tone::Bad).px(10.0));
+        }
+    }
     let list = col()
         .key("definitions-list")
         .w(300.0)
@@ -618,9 +800,26 @@ pub fn view(app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
                 .px(8.0)
                 .pt(4.0),
         )
-        .child(tree);
+        .child(
+            col()
+                .key("definitions")
+                .role("list")
+                .label("Workflows and Personas")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(rune::ScrollSpec {
+                    stick_bottom: false,
+                })
+                .child(items),
+        );
     let detail = match state.chosen() {
-        Some(Chosen::Workflow(one)) => workflow(k, one, state.metadata_open),
+        Some(Chosen::Workflow(one)) => workflow(
+            k,
+            one,
+            state,
+            read.connection_uses.as_deref().unwrap_or_default(),
+        ),
         Some(Chosen::Persona(one)) => persona(k, one),
         Some(Chosen::Problem(path, message)) => col()
             .key("problem")

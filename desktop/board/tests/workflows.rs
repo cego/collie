@@ -9,7 +9,7 @@ use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::pages::workflows::{Offer, is_markdown, offers_of};
 use collie_desktop_board::shell::Page;
 use serde_json::{Value, json};
-use support::{flock_app, runtime, said, settle, tap_label};
+use support::{flock_app, path_of, runtime, said, settle, tap, tap_label};
 
 #[test]
 fn a_modules_follow_ups_and_actions_are_its_offers_each_saying_what_it_starts() {
@@ -148,4 +148,187 @@ fn a_workflows_metadata_is_folded_until_asked_for() {
     );
     tap_label(&mut runtime, "Show metadata", &mut at);
     assert!(said(&runtime, "\"followUps\""), "and then shows");
+}
+
+fn shown(harness: &Harness<App>, read: Value) -> rune::Runtime<App> {
+    let mut app = flock_app(harness);
+    app.open_page(Page::Workflows);
+    let mut runtime = runtime(app);
+    harness.fake.answer("definitions", Ok(read));
+    settle(harness, &mut runtime);
+    runtime
+}
+
+/// Every text and label drawn inside the element keyed `key`.
+fn said_in(runtime: &rune::Runtime<App>, key: &str) -> Vec<String> {
+    let path = path_of(runtime, key).unwrap_or_else(|| panic!("no {key}"));
+    runtime
+        .elements()
+        .into_iter()
+        .filter(|e| e.path.starts_with(&format!("{path}/")))
+        .flat_map(|e| [e.text, e.label])
+        .flatten()
+        .collect()
+}
+
+fn one_workflow(id: &str, title: &str, inputs: Value, metadata: Value) -> Value {
+    let drawn = json!({ "schema": null, "limits": [] });
+    json!({
+        "id": id, "title": title, "description": format!("{title}, described."),
+        "layer": "shipped", "path": format!("/x/workflows/{id}.workflow.ts"),
+        "inputs": inputs, "options": [], "success": drawn, "error": drawn,
+        "metadata": metadata, "broken": null, "files": [],
+    })
+}
+
+fn read_of(workflows: Vec<Value>, connection_uses: Value) -> Value {
+    json!({
+        "connectionUses": connection_uses,
+        "workflows": workflows, "problems": [], "personas": [], "errors": [],
+    })
+}
+
+#[test]
+fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits_in_a_fold() {
+    let harness = Harness::<App>::new();
+    let inputs = json!([{
+        "name": "then", "required": true, "strategy": "follow-up", "limits": [],
+        "schema": { "type": "string", "enum": ["finish", "release"],
+            "description": "What happens once the change is merged" },
+    }]);
+    let mut runtime = shown(
+        &harness,
+        read_of(
+            vec![one_workflow("plan", "Plan", inputs, json!({}))],
+            json!([]),
+        ),
+    );
+    let mut at = 200.0;
+    tap_label(&mut runtime, "Plan", &mut at);
+    let row = said_in(&runtime, "input-then");
+    for expected in [
+        "then",
+        "required",
+        "follow-up",
+        "What happens once the change is merged",
+        "finish",
+        "release",
+    ] {
+        assert!(
+            row.iter().any(|s| s.contains(expected)),
+            "the row says {expected}: {row:?}"
+        );
+    }
+    assert!(
+        !said(&runtime, "\"enum\""),
+        "no JSON Schema text before its fold is opened"
+    );
+    tap_label(
+        &mut runtime,
+        "Show the JSON Schema behind these inputs",
+        &mut at,
+    );
+    assert!(said(&runtime, "\"enum\""), "the fold shows the schema");
+}
+
+#[test]
+fn a_workflows_offers_and_connections_are_said_and_start_a_run_opens_its_start() {
+    let harness = Harness::<App>::new();
+    let metadata = json!({
+        "followUps": [{ "id": "build", "title": "Build it", "workflow": "implement", "when": "succeeded" }],
+        "connections": {
+            "needs": { "gitlab": { "with": "Opens the merge request" } },
+            "uses": { "slack": { "with": "Posts when it ends", "without": "Says nothing" } },
+        },
+    });
+    let hosted = json!([{ "id": "plan",
+        "connections": { "uses": { "linear": { "with": "Links the issue", "without": "Links nothing" } } } }]);
+    let mut runtime = shown(
+        &harness,
+        read_of(
+            vec![one_workflow("plan", "Plan", json!([]), metadata)],
+            hosted,
+        ),
+    );
+    let mut at = 200.0;
+    tap_label(&mut runtime, "Plan", &mut at);
+    let offers = said_in(&runtime, "offers");
+    for expected in ["Build it", "implement", "after it succeeds"] {
+        assert!(
+            offers.iter().any(|s| s.contains(expected)),
+            "{expected}: {offers:?}"
+        );
+    }
+    let connections = said_in(&runtime, "connections");
+    for expected in [
+        "GitLab",
+        "Opens the merge request",
+        "Does not start without it",
+        "Slack",
+        "Posts when it ends",
+        "Says nothing",
+        "Linear",
+        "Links the issue",
+    ] {
+        assert!(
+            connections.iter().any(|s| s.contains(expected)),
+            "{expected}: {connections:?}"
+        );
+    }
+    harness.fake.will_answer(
+        "workflows",
+        Ok(json!([{ "id": "plan", "title": "Plan", "description": "", "inputs": [] }])),
+    );
+    harness.fake.will_answer("act", Ok(json!("started r-1")));
+    tap_label(&mut runtime, "Start a Run…", &mut at);
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("workflows"),
+        [json!({ "installation": "i-pc", "project": "projects-root" })],
+        "the start reads the Workflows of the Machine it was read from"
+    );
+    tap(&mut runtime, "queued-start", &mut at);
+    settle(&harness, &mut runtime);
+    let sent = harness.fake.asked_of("act");
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["installation"], "i-pc");
+    assert_eq!(
+        sent[0]["action"],
+        json!({ "_tag": "Start", "workflow": "plan", "input": { "workspace": "projects-root" } }),
+        "a start from the page names no Task, so the host opens one"
+    );
+    serde_json::from_value::<collie_desktop_protocol::generated::ActPayload>(sent[0].clone())
+        .expect("an act the core's protocol takes");
+}
+
+#[test]
+fn at_1180_points_wide_every_workflow_name_is_read_whole() {
+    let harness = Harness::<App>::new();
+    let names = [
+        "Self-improve: file and fix what Collie's own runs show",
+        "Architecture review of a proposed module boundary",
+        "Renovate",
+    ];
+    let workflows = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| one_workflow(&format!("w{i}"), name, json!([]), json!({})))
+        .collect();
+    let mut runtime = shown(&harness, read_of(workflows, json!([])));
+    runtime.set_viewport((1180.0, 860.0), 1.0);
+    runtime.invalidate();
+    runtime.frame_at(300.0);
+    let elements = runtime.elements();
+    for name in names {
+        let drawn = elements
+            .iter()
+            .find(|e| e.text.as_deref() == Some(name))
+            .unwrap_or_else(|| panic!("{name} is drawn"));
+        assert!(!drawn.text_cut, "{name} is cut");
+        assert!(
+            drawn.rect[2] <= 1180.0,
+            "{name} fits the window: {:?}",
+            drawn.rect
+        );
+    }
 }

@@ -156,7 +156,8 @@ pub enum Dialog {
     /// A queued Task's own view: the instruction as it was given, and what its first Run is
     /// started with. A queued Task has no Run to open a record on.
     Queued {
-        card: String,
+        /// None for a start from the Workflows page, which opens a Task of its own.
+        card: Option<String>,
         instruction: String,
         installation: String,
         /// The Workflows the Machine has, once they are read.
@@ -168,6 +169,8 @@ pub enum Dialog {
         /// Which read of this checkout's Workflows is the one that counts.
         opened: u64,
         read_for: Option<String>,
+        /// The Workflow chosen again whenever this checkout's Workflows are read.
+        preset: Option<String>,
     },
     Proposal {
         card: String,
@@ -855,7 +858,7 @@ impl App {
         let mut checkout = TextEdit::new(PROJECTS_ROOT_OPTION);
         checkout.focused = false;
         self.board.dialog = Some(Dialog::Queued {
-            card: key.into(),
+            card: Some(key.into()),
             instruction,
             installation,
             workflows: None,
@@ -865,6 +868,27 @@ impl App {
             why: None,
             opened: 0,
             read_for: None,
+            preset: None,
+        });
+        self.read_workflows();
+    }
+
+    /// A Workflow's start outside any Task, as a queued Task's is made.
+    pub fn start_workflow(&mut self, installation: &str, workflow: &str) {
+        let mut checkout = TextEdit::new(PROJECTS_ROOT_OPTION);
+        checkout.focused = false;
+        self.board.dialog = Some(Dialog::Queued {
+            card: None,
+            instruction: String::new(),
+            installation: installation.into(),
+            workflows: None,
+            chosen: None,
+            checkout,
+            inputs: Vec::new(),
+            why: None,
+            opened: 0,
+            read_for: None,
+            preset: Some(workflow.into()),
         });
         self.read_workflows();
     }
@@ -910,6 +934,7 @@ impl App {
                     opened,
                     workflows,
                     why,
+                    preset,
                     ..
                 }) = &mut app.board.dialog
                 else {
@@ -918,6 +943,7 @@ impl App {
                 if *opened != asked {
                     return;
                 }
+                let preset = preset.clone();
                 match read {
                     Ok(wanted) => {
                         let startable: Vec<Startable> = wanted
@@ -936,7 +962,11 @@ impl App {
                         if startable.is_empty() {
                             *why = Some(format!("{named} has no Workflow to start"));
                         }
+                        let offered = preset.filter(|id| startable.iter().any(|one| one.id == *id));
                         *workflows = Some(startable);
+                        if let Some(id) = offered {
+                            app.choose_workflow(&id);
+                        }
                     }
                     Err(failed) => *why = Some(failed.0),
                 }
@@ -1027,24 +1057,27 @@ impl App {
             return;
         }
         let (card, installation) = (card.clone(), installation.clone());
-        let Some(task) = self.placed_by(&card).map(|one| one.task.id.clone()) else {
-            return;
+        let task = match &card {
+            Some(card) => match self.placed_by(card) {
+                Some(one) => Some(one.task.id.clone()),
+                None => return,
+            },
+            None => None,
         };
         self.board.dialog = None;
         let mut input = json!({ "workspace": checkout });
         for (name, text) in asked {
             input[name] = json!(text);
         }
-        self.act(
-            &installation,
-            json!({
-                "_tag": "Start",
-                "workflow": workflow,
-                "task": task,
-                "input": input,
-            }),
-            None,
-        );
+        let mut action = json!({
+            "_tag": "Start",
+            "workflow": workflow,
+            "input": input,
+        });
+        if let Some(task) = task {
+            action["task"] = json!(task);
+        }
+        self.act(&installation, action, None);
     }
 
     /// A card's action, as this board does it.

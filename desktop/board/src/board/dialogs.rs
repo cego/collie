@@ -200,14 +200,14 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .gap(12.0)
                 .padding(16.0)
                 .pt(0.0)
-                .child(
+                .children((!instruction.is_empty()).then(|| {
                     text(instruction.clone())
                         .key("queued-instruction")
                         .font(k.ty.body)
                         .color(k.c.text_base)
                         .wrap()
-                        .w_full(),
-                )
+                        .w_full()
+                }))
                 .child(
                     offered
                         .key("queued-offered")
@@ -246,18 +246,26 @@ pub fn dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 && inputs.iter().all(|(_, edit)| !edit.text.trim().is_empty());
             let body = body.child(
                 row().w_full().justify_end().child(
-                    Button::new("Start in Task")
-                        .variant(ButtonVariant::Contrast)
-                        .disabled(!ready)
-                        .on_press(App::start_queued)
-                        .build(k)
-                        .key("queued-start"),
+                    Button::new(if card.is_some() {
+                        "Start in Task"
+                    } else {
+                        "Start"
+                    })
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(!ready)
+                    .on_press(App::start_queued)
+                    .build(k)
+                    .key("queued-start"),
                 ),
             );
-            Modal::new("queued-task", "Queued Task".to_string())
+            let (title, body) = match card {
+                Some(card) => ("Queued Task", returns_to(app, card, body)),
+                None => ("Start a Run", body),
+            };
+            Modal::new("queued-task", title.to_string())
                 .open(true)
                 .fit()
-                .child(returns_to(app, card, body))
+                .child(body)
                 .on_close(close)
                 .build(collie_desktop_theme::dialog(k.dark), layer);
         }
