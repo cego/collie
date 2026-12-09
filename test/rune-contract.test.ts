@@ -156,9 +156,10 @@ describe.skipIf(cargo === null)("DesktopRpcs between the main process and the Ru
     () =>
       runEffect(
         Effect.gen(function* () {
+          // WARNING: the Cargo cache wrapper's automatic GC detaches from the build's process group.
           const built = yield* exec(
             [cargo!, "build", "--quiet", "-p", "collie-desktop-protocol", "--bin", "roundtrip"],
-            { cwd: WORKSPACE, env: toolchainEnv() },
+            { cwd: WORKSPACE, env: { ...toolchainEnv(), MBX_GC_AUTO: "0" } },
           );
           if (built.exitCode !== 0) {
             throw new Error(`cargo could not build the roundtrip binary: ${built.stderr}`);
