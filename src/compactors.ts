@@ -169,6 +169,12 @@ const lostSince = Effect.fn("Compactors.lostSince")(function* (dir: string, sinc
   });
 });
 
+// WARNING: keyed by the file's identity, not by the host's own writes: hooks and status lines in other processes write it too.
+const readEventsCache = new Map<
+  string,
+  { readonly identity: string; readonly events: ReadonlyArray<TelemetryEvent> }
+>();
+
 // WARNING: the newest session line binds; an older session's samples and outcomes are stale, not merely old.
 const readEvents = Effect.fn("Compactors.readEvents")(function* (dir: string) {
   const fs = yield* FileSystem.FileSystem;
@@ -177,20 +183,19 @@ const readEvents = Effect.fn("Compactors.readEvents")(function* (dir: string) {
   if (!(yield* fs.exists(file))) {
     return [];
   }
-  const lines = yield* fs
-    .readFileString(file)
-    .pipe(Effect.map((text) => Arr.filter(Str.split(text, "\n"), (line) => Str.trim(line) !== "")));
-  const bound = boundSession(lines);
-  if (bound === undefined) {
-    return [];
+  const info = yield* fs.stat(file);
+  const identity = `${Option.getOrUndefined(info.ino)}:${Option.getOrUndefined(Option.map(info.mtime, (at) => at.getTime()))}:${info.size}`;
+  const known = readEventsCache.get(dir);
+  if (known?.identity === identity) {
+    return known.events;
   }
-  const events: Array<TelemetryEvent> = [];
-  for (const line of lines) {
-    const decoded = decodeEvent(line);
-    if (decoded._tag === "Some" && decoded.value.session === bound) {
-      events.push(decoded.value);
-    }
-  }
+  const decoded = Arr.getSomes(
+    Arr.map(Str.split(yield* fs.readFileString(file), "\n"), (line) => decodeEvent(line)),
+  );
+  const bound = Option.getOrUndefined(Arr.findLast(decoded, (event) => event.kind === "session"));
+  const events: ReadonlyArray<TelemetryEvent> =
+    bound === undefined ? [] : Arr.filter(decoded, (event) => event.session === bound.session);
+  readEventsCache.set(dir, { identity, events });
   return events;
 });
 

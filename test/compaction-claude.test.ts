@@ -1,3 +1,4 @@
+import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
 import { afterEach, beforeEach, expect, test } from "bun:test";
@@ -657,6 +658,69 @@ test("a submitted turn is settled once its Stop or StopFailure hook runs", () =>
       yield* recordClaudeEvent(dir, stopFailure("authentication_failed"));
       expect(yield* turnSettled(dir, "claude")).toBe(true);
       expect(yield* turnSettled(dir, "codex")).toBe(true);
+    }),
+  ));
+
+const telemetryLine = (session: string, kind: string, at = 1) => asJson({ at, session, kind });
+
+test("ten waits on unchanged telemetry read the file once", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const file = path.join(dir, "events.jsonl");
+      yield* fs.writeFileString(
+        file,
+        `${telemetryLine("s-1", "session")}\n${telemetryLine("s-1", "submit")}\n`,
+      );
+      let reads = 0;
+      const counting: FileSystem.FileSystem = {
+        ...fs,
+        readFileString: (read, encoding) => {
+          if (read === file) {
+            reads += 1;
+          }
+          return fs.readFileString(read, encoding);
+        },
+      };
+      for (let wait = 0; wait < 10; wait += 1) {
+        expect(
+          yield* turnSettled(dir, "claude").pipe(
+            Effect.provideService(FileSystem.FileSystem, counting),
+          ),
+        ).toBe(false);
+      }
+      expect(reads).toBe(1);
+    }),
+  ));
+
+test("telemetry another process appends to, caps or rebinds is seen on the next wait", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const file = path.join(dir, "events.jsonl");
+      yield* fs.writeFileString(
+        file,
+        `${telemetryLine("s-1", "session")}\n${telemetryLine("s-1", "submit")}\n`,
+      );
+      expect(yield* turnSettled(dir, "claude")).toBe(false);
+
+      yield* fs.writeFileString(file, `${telemetryLine("s-1", "settled")}\n`, { flag: "a" });
+      expect(yield* turnSettled(dir, "claude")).toBe(true);
+
+      const capped = [
+        telemetryLine("s-1", "session"),
+        ...Array.from({ length: 198 }, (_, at) => telemetryLine("s-1", "usage", at + 2)),
+        telemetryLine("s-1", "submit", 300),
+      ];
+      yield* fs.writeFileString(file, `${Arr.join(capped, "\n")}\n`);
+      expect(yield* turnSettled(dir, "claude")).toBe(false);
+
+      yield* fs.writeFileString(file, `${telemetryLine("s-1", "settled", 301)}\n`, {
+        flag: "a",
+      });
+      expect(yield* turnSettled(dir, "claude")).toBe(true);
+      yield* fs.writeFileString(file, `${telemetryLine("s-2", "session", 302)}\n`, {
+        flag: "a",
+      });
+      expect(yield* turnSettled(dir, "claude")).toBe(false);
     }),
   ));
 
