@@ -5,7 +5,18 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import * as Struct from "effect/Struct";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Deferred, Effect, Fiber, FileSystem, Layer, Result, Schema, flow, pipe } from "effect";
+import {
+  Clock,
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Result,
+  Schema,
+  flow,
+  pipe,
+} from "effect";
 import type * as MessageStorage from "effect/cluster/MessageStorage";
 import type { SqlClient } from "effect/sql";
 import type { PlatformServices } from "../src/platform";
@@ -92,7 +103,9 @@ const until = <A, E, R>(read: () => Effect.Effect<A, E, R>, wanted: (value: A) =
       if (tries === 3000) {
         return yield* Effect.die(new Error(`never got there: ${Bun.inspect(value)}`));
       }
-      yield* TestClock.withLive(Effect.sleep("20 millis"));
+      yield* Effect.sleep("20 millis").pipe(
+        Effect.provideService(Clock.Clock, Clock.Clock.defaultValue()),
+      );
     }
   });
 
@@ -263,7 +276,7 @@ const claudeWrote = (session: string) =>
   ).pipe(Effect.orDie);
 
 test("a dead owned server on core resumes its conversation once despite competing recovery, and later stop reaches its replacement", () =>
-  runEffect(
+  runLive(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       yield* rig.startCore();
