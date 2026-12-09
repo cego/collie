@@ -1,6 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import * as SqlClient from "effect/sql/SqlClient";
 import { Clock, Effect, FileSystem, Result, Schema, flow } from "effect";
 import { BoardMessage, sectionOf, stillOwes } from "../src/board-model";
 import type { TaskView } from "../src/board-model";
@@ -90,6 +91,15 @@ const acted = (door: Door, action: Asked, request: string) =>
   Effect.map(door.act({ actions: [action], request }), (done) => done[0]);
 const refusal = (door: Door, action: Asked, request: string) =>
   door.act({ actions: [action], request }).pipe(Effect.flip);
+
+const outran = (task: string) =>
+  Effect.flatMap(
+    SqlClient.SqlClient,
+    (
+      sql,
+    ) => sql`INSERT INTO collie_archive (task, moved) VALUES (${task}, ${Number.MAX_SAFE_INTEGER})
+      ON CONFLICT (task) DO UPDATE SET moved = excluded.moved`,
+  ).pipe(Effect.orDie);
 
 const startedIn = (task: string, workflow: string, input: Record<string, Schema.Json>) =>
   Effect.gen(function* () {
@@ -182,13 +192,41 @@ test("an archive the Task outran after act checked it is refused with a HostRefu
       const door = yield* host.door;
       yield* door.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
       const task = yield* finishedTask(door, "Tidy the ledger");
-      yield* CardRows.use((rows) => rows.write([], [], [], 0));
+      yield* outran(task);
 
       expect(yield* refusal(door, { kind: "task_archive", task }, "archive-outrun")).toMatchObject({
         _tag: "HostRefused",
         reason: expect.stringContaining("changed since the board last drew it"),
       });
       expect(yield* archivedIds(door)).not.toContain(task);
+    }),
+  ));
+
+test("a batch whose archive fails says which earlier action was skipped, not carried out", () =>
+  inHost(
+    Effect.gen(function* () {
+      const door = yield* host.door;
+      yield* door.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
+      const task = yield* taskOf("Sort the invoices");
+      const run = yield* startedIn(task, "plain", { note: "invoices" });
+      yield* settled(() => cardOf(door, task), finished);
+      yield* outran(task);
+
+      const refused = yield* door
+        .act({
+          actions: [
+            { kind: "hold", run },
+            { kind: "task_archive", task },
+          ],
+          request: "hold-then-archive",
+        })
+        .pipe(Effect.flip);
+
+      expect(refused).toMatchObject({
+        _tag: "HostRefused",
+        reason: expect.stringContaining("hold was skipped ("),
+      });
+      expect(refused).not.toMatchObject({ reason: expect.stringContaining("carried out") });
     }),
   ));
 

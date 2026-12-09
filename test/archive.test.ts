@@ -330,6 +330,41 @@ test("a Finished Task whose Run a steer reopened since the board drew it is arch
     ),
   ));
 
+test("a Finished Task whose agent turned since the board drew it is archived by hand only once the board draws it again", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const { dir, env } = yield* scratch();
+        yield* (yield* Store).admit(admission({}));
+        yield* writeTask({
+          id: "task-1",
+          workspace: null,
+          label: "Handle duplicate refunds",
+          cwd: "/project",
+          herd: null,
+          created_at: "2026-09-14T08:00:00Z",
+          project: null,
+        });
+        const run = yield* finishedRun(dir);
+        const board = projector(env);
+        yield* board.pass([run], epochMs(FINISHED) + HOUR_MS);
+        yield* CardRows.use((rows) => rows.agentTurned);
+        yield* registerRunExecutors();
+        const archive = executorFor("task_archive")!(
+          { kind: "task_archive", task: "task-1" },
+          { origin: "cli", requestId: "q-archive" },
+          env,
+        );
+
+        expect(yield* archive).toMatchObject({ state: "failed" });
+        expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
+
+        yield* board.pass([run], epochMs(FINISHED) + 2 * HOUR_MS);
+        expect(yield* archive).toMatchObject({ state: "applied" });
+      }),
+    ),
+  ));
+
 test("a steer delivered to an archived Task's agent puts its Runs back in the Store's Live set", () =>
   runEffect(
     inStore(

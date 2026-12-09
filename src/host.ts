@@ -1743,11 +1743,18 @@ const hostBoard = (dir: string) =>
     // WARNING: Told synchronously, so a record opened after aliveNow draws it.
     const agentsSeen = new Set<(alive: ReadonlyArray<AgentInfo>) => void>();
     const rosterTold = (alive: ReadonlyArray<AgentInfo>) =>
-      Effect.sync(() => {
+      Effect.suspend(() => {
+        const was = new Map(
+          Arr.map(agentsRead?.alive ?? [], (agent) => [agent.name, agent.status]),
+        );
         agentsRead = { alive };
         for (const told of agentsSeen) {
           told(alive);
         }
+        return alive.length === was.size &&
+          Arr.every(alive, (agent) => was.get(agent.name) === agent.status)
+          ? Effect.void
+          : CardRows.use((rows) => rows.agentTurned).pipe(Effect.provideContext(bun));
       });
     // WARNING: core's event stream keeps the roster; it is listed only once, for a board built before the stream's first snapshot.
     const agentsNow = Effect.suspend(() =>
@@ -1867,8 +1874,8 @@ const hostBoard = (dir: string) =>
         return kept === undefined ? [] : [[row.task, { view: row.view, kept }] as const];
       }),
     );
-    const project = (views: ReadonlyArray<TaskView>, moved: number) =>
-      (cards === undefined ? Effect.void : writeCards(cards, written)(views, moved)).pipe(
+    const project = (views: ReadonlyArray<TaskView>, moved: number, turns: number) =>
+      (cards === undefined ? Effect.void : writeCards(cards, written)(views, moved, turns)).pipe(
         Effect.provideContext(bun),
         Effect.catchCause((cause) =>
           Effect.logWarning("the board's cards were not written", cause),
@@ -2020,13 +2027,15 @@ const hostBoard = (dir: string) =>
     let filled = false;
     const listing = Effect.gen(function* () {
       const started = yield* Clock.currentTimeMillis;
-      const moved = yield* CardRows.use((rows) => rows.moved).pipe(Effect.provideContext(bun));
+      const { moved, turns } = yield* CardRows.use((rows) =>
+        Effect.all({ moved: rows.moved, turns: rows.agentTurns }),
+      ).pipe(Effect.provideContext(bun));
       const built = yield* listingOf(agentsNow);
       if (model === undefined) {
         return built;
       }
       const views = model.stamp(built.views);
-      yield* project(views, moved);
+      yield* project(views, moved, turns);
       if (!filled) {
         filled = true;
         projected = null;
@@ -4201,7 +4210,14 @@ export const frontDoorHandlers = (
                                         reason:
                                           index === 0
                                             ? results[index]!.note
-                                            : `${results[index]!.note} The ${index} action(s) before it were carried out.`,
+                                            : `${results[index]!.note} Before it, ${Arr.join(
+                                                Arr.map(
+                                                  results.slice(0, index),
+                                                  (one) =>
+                                                    `${one.kind} was ${one.state === "applied" ? "carried out" : one.state}${one.note === "" ? "" : ` (${one.note})`}`,
+                                                ),
+                                                "; ",
+                                              )}.`,
                                       }),
                                     ),
                                 },

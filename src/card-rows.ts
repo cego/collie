@@ -48,9 +48,13 @@ export interface CardRowsApi {
     drop: ReadonlyArray<string>,
     archive?: ReadonlyArray<Archiving>,
     drew?: number,
+    turns?: number,
   ) => Effect.Effect<void>;
   // WARNING: the `moved` the last pass read before its facts; archiving with it loses to any steer or admission since that pass.
-  readonly drawn: Effect.Effect<number | null>;
+  readonly drawn: Effect.Effect<{ readonly moved: number; readonly current: boolean } | null>;
+  // WARNING: an agent's status is drawn, never written, so only this tells an archive the card it checked is stale.
+  readonly agentTurned: Effect.Effect<void>;
+  readonly agentTurns: Effect.Effect<number>;
   readonly archive: Effect.Effect<ReadonlyMap<string, Archived>>;
   readonly archiveOf: (
     cards: ReadonlyArray<string>,
@@ -71,15 +75,22 @@ export const cardRowsLayer = Layer.effect(CardRows)(
       reactivity === undefined
         ? effect
         : Effect.provideService(effect, Reactivity.Reactivity, reactivity);
-    let drawn: number | null = null;
-    const drew = (moved: number | undefined) =>
+    let turned = 0;
+    let drawn: { readonly moved: number; readonly turns: number } | null = null;
+    const drew = (moved: number | undefined, turns: number | undefined) =>
       Effect.sync(() => {
         if (moved !== undefined) {
-          drawn = moved;
+          drawn = { moved, turns: turns ?? turned };
         }
       });
     return {
-      drawn: Effect.sync(() => drawn),
+      drawn: Effect.sync(() =>
+        drawn === null ? null : { moved: drawn.moved, current: drawn.turns === turned },
+      ),
+      agentTurned: Effect.sync(() => {
+        turned++;
+      }),
+      agentTurns: Effect.sync(() => turned),
       all: sql<Stored>`SELECT task, view, digest, due, at FROM collie_cards`.pipe(
         Effect.map(
           Arr.flatMap((row) => {
@@ -100,9 +111,9 @@ export const cardRowsLayer = Layer.effect(CardRows)(
         ),
         Effect.orDie,
       ),
-      write: (put, drop, archive = [], moved) =>
+      write: (put, drop, archive = [], moved, turns) =>
         put.length === 0 && drop.length === 0 && archive.length === 0
-          ? drew(moved)
+          ? drew(moved, turns)
           : sql
               .withTransaction(
                 Effect.gen(function* () {
@@ -142,7 +153,7 @@ export const cardRowsLayer = Layer.effect(CardRows)(
               .pipe(
                 Effect.andThen(archive.length === 0 ? Effect.void : withReactivity(archiveFlipped)),
                 Effect.orDie,
-                Effect.andThen(drew(moved)),
+                Effect.andThen(drew(moved, turns)),
               ),
       archive: sql<{
         readonly task: string;
@@ -203,7 +214,8 @@ export const cardRowsLayer = Layer.effect(CardRows)(
 export type Written = Map<string, { readonly view: TaskView; readonly kept: KeptCard }>;
 
 export const writeCards =
-  (cards: KeptCards, written: Written) => (views: ReadonlyArray<TaskView>, moved: number) =>
+  (cards: KeptCards, written: Written) =>
+  (views: ReadonlyArray<TaskView>, moved: number, turns?: number) =>
     Effect.gen(function* () {
       const { put, drop, archive } = cardWrites(
         cards,
@@ -212,7 +224,7 @@ export const writeCards =
         yield* Clock.currentTimeMillis,
         moved,
       );
-      yield* CardRows.use((rows) => rows.write(put, drop, archive, moved));
+      yield* CardRows.use((rows) => rows.write(put, drop, archive, moved, turns));
     });
 
 export const cardWrites = (
