@@ -448,6 +448,19 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         launch.workspace = named;
       }
       const saved = yield* moduleFor(rooted, action.workflow);
+      const onto = Str.trim(action.onto ?? "");
+      if (onto !== "") {
+        const field =
+          saved !== null && "inputs" in saved
+            ? Arr.findFirst(saved.inputs, (one) => one.strategy === "target-branch")
+            : Option.none();
+        if (Option.isNone(field)) {
+          return failed(
+            `${action.workflow} has no input for the branch its merge request merges into`,
+          );
+        }
+        input.text[field.value.name] = onto;
+      }
       if (saved !== null && "inputs" in saved) {
         const refused = yield* agentStartRefusal(rooted, saved, input, {
           named: atRoot ? (yield* projectsRoot(env)).path : (where?.found.cwd ?? null),
@@ -521,7 +534,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
               instruction,
               label: action.label,
               cwd: env.cwd,
-              onto: action.onto,
+              onto: Str.trim(action.onto ?? "") || undefined,
             });
             return { task: (yield* writeTask(task)).id };
           }
@@ -534,7 +547,8 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
                 (one) =>
                   one.archived_at === undefined &&
                   one.project?.id === project.id &&
-                  one.instruction === instruction,
+                  one.instruction === instruction &&
+                  (one.onto ?? "") === Str.trim(action.onto ?? ""),
               );
               if (Option.isSome(same)) {
                 return { task: same.value.id, reused: true };
@@ -543,7 +557,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
                 instruction,
                 label: action.label,
                 cwd: env.cwd,
-                onto: action.onto,
+                onto: Str.trim(action.onto ?? "") || undefined,
               });
               const written = yield* writeTask({
                 ...task,

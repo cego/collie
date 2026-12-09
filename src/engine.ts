@@ -230,7 +230,9 @@ import { MergeRequests } from "./merge-requests";
 import { COLLIE_REPOSITORY, FORGES, forgeOf } from "./forge/forge";
 import { links } from "./forge/review";
 import { integrateDefault, integratedLine } from "./integrate";
+import type { Integration } from "./integrate";
 import { ontoOf, planRunOf, strategyNamed, workSourceOf } from "./strategies";
+import { forgeTargetOf } from "./target-branch";
 import { Notifier, SOUND, notificationTitle, openedSubject, wanted } from "./notify";
 import type { Sound } from "./notify";
 import {
@@ -252,7 +254,7 @@ import { budgetPath, herdOf, humanSubmits, machineHerd } from "./steering";
 import { hostDatabase, recordsLayer } from "./records";
 import type { Records } from "./records";
 import { ModuleRevisions, RevisionRows, onSyncedRevisions } from "./module-revisions";
-import { addressOf, RunRecords } from "./run-records";
+import { addressOf, RunRecords, runOfDir } from "./run-records";
 import { featuresOf, recordFeatures } from "./run-features";
 import { Steered } from "./delivery-queue";
 import type { JudgementDeps } from "./drift";
@@ -3689,6 +3691,7 @@ const NOTIFIED = "notified";
 // WARNING: the round the workflow said it began is kept here; a wake is only the offer, so it is never read back from the journal.
 const STARTED_ROUND = "started-round";
 const TARGET_BRANCH = "target-branch";
+const GIVEN_MERGE_REQUEST = "given-merge-request";
 const BeganRound = Schema.Struct({ name: Schema.String, head: Schema.String });
 const BeganRoundJson = Schema.fromJsonString(BeganRound);
 
@@ -4084,8 +4087,13 @@ export const keepTarget = (
       ),
       strategies,
     });
+    const records = yield* RunRecords;
     if (onto !== null) {
-      yield* (yield* RunRecords).setControl(TARGET_BRANCH, runId, onto);
+      yield* records.setControl(TARGET_BRANCH, runId, onto);
+    }
+    const given = pointedAt({ hints: strategies ?? {} }, input);
+    if (given !== null && mrRefsIn(given).length > 0) {
+      yield* records.setControl(GIVEN_MERGE_REQUEST, runId, given);
     }
   });
 
@@ -4103,8 +4111,9 @@ const chosenTarget = (store: StoreApi, runId: string, cwd: string) =>
       if (onto !== null) {
         return onto;
       }
-      const mr: string | null = yield* recordedMergeRequest(at);
-      const target: string | null = mr === null ? null : yield* forgeTargetOf(mr, cwd);
+      const given: string | null = yield* records.control(GIVEN_MERGE_REQUEST, at);
+      const mr: string | null = (yield* recordedMergeRequest(at)) ?? (yield* mrIdOf(given, cwd));
+      const target: string | null = mr === null ? null : yield* forgeTargetOf(mr, cwd, runShell);
       if (target === null) {
         return null;
       }
@@ -4115,15 +4124,6 @@ const chosenTarget = (store: StoreApi, runId: string, cwd: string) =>
       at = blocker;
     }
     const returned: string | null = null;
-    return returned;
-  });
-
-const forgeTargetOf = (mr: string, cwd: string) =>
-  Effect.gen(function* () {
-    const ref = mrRefOf(mr);
-    const panel = ref === null ? null : yield* forgeOf(ref).details(ref, cwd, runShell);
-    const named = panel?._tag === "Details" ? Str.trim(panel.targetBranch ?? "") : "";
-    const returned: string | null = named === "" ? null : named;
     return returned;
   });
 
@@ -4292,7 +4292,9 @@ const recoveryFor = Effect.fn("Engine.recoveryFor")(function* (
   const cwd = own === null ? dir : workingPlace(own).cwd;
   return yield* recoveryFrom({
     cwd,
-    target: yield* targetBranchOf(store, runId, cwd),
+    target: yield* targetBranchOf(store, runId, cwd).pipe(
+      Effect.catchTag("TargetUnreadable", () => Effect.succeed(null)),
+    ),
     dir: runDir(dir, runId),
     parent: runDir(dir, id),
     candidates: from === null ? [] : Arr.map(candidates, (row) => runDir(dir, row.run)),
@@ -4342,6 +4344,9 @@ export const hostLayer: (options: {
         under(
           targetBranchOf(store, runId, cwd).pipe(Effect.provideService(RunRecords, runRecords)),
         );
+      // WARNING: null where the target cannot be read, which every caller but Integration treats as nothing to judge against.
+      const knownTargetOf = (runId: string, cwd: string) =>
+        targetOf(runId, cwd).pipe(Effect.catchTag("TargetUnreadable", () => Effect.succeed(null)));
       const journalWatch = (event: WatchEvent) => under(recordWatchEvent(dir)(event));
       const beganRoundOf = (runId: string) =>
         Effect.flatMap(runRecords.control(STARTED_ROUND, runId), (text) =>
@@ -4737,7 +4742,7 @@ export const hostLayer: (options: {
                               own: yield* branchOwns(
                                 asked.cwd,
                                 rerun,
-                                yield* targetOf(asked.runId, asked.cwd),
+                                yield* knownTargetOf(asked.runId, asked.cwd),
                               ),
                             },
                         log,
@@ -4749,7 +4754,12 @@ export const hostLayer: (options: {
               });
             const ran = yield* Effect.raceFirst(
               (asked.at === "default-base"
-                ? atDefaultBase(asked.cwd, yield* targetOf(asked.runId, asked.cwd), away, verified)
+                ? atDefaultBase(
+                    asked.cwd,
+                    yield* knownTargetOf(asked.runId, asked.cwd),
+                    away,
+                    verified,
+                  )
                 : verified(null)
               ).pipe(Effect.asSome),
               untilStopped(asked.runId).pipe(Effect.as(Option.none<Verification>())),
@@ -5348,7 +5358,7 @@ export const hostLayer: (options: {
           }
           const repo = (yield* optionsOf(asked.runId)).repo || ".";
           const landings = new Map<string, MrLanding>();
-          const target = yield* targetOf(asked.runId, asked.cwd);
+          const target = yield* knownTargetOf(asked.runId, asked.cwd);
           for (const prerequisite of prerequisites) {
             const mr = mergeRequestFor(prerequisite, repo, rows, details);
             if (mr !== null && !landings.has(mr)) {
@@ -5610,7 +5620,7 @@ export const hostLayer: (options: {
                 source,
                 outcome,
                 risks,
-                yield* targetOf(runId, cwd),
+                yield* knownTargetOf(runId, cwd),
               );
             }),
           ),
@@ -5625,7 +5635,7 @@ export const hostLayer: (options: {
                 scope,
                 base,
                 review,
-                yield* targetOf(runId, cwd),
+                yield* knownTargetOf(runId, cwd),
               );
             }),
           ).pipe(Effect.orDie, Effect.andThen(store.announce)),
@@ -5935,7 +5945,9 @@ export const hostLayer: (options: {
                   }),
                 ),
                 mergeBase: Effect.map(
-                  Effect.flatMap(targetOf(runId, cwd), (branch) => targetMergeBase(cwd, branch)),
+                  Effect.flatMap(knownTargetOf(runId, cwd), (branch) =>
+                    targetMergeBase(cwd, branch),
+                  ),
                   (found) => (found.found ? found.base : null),
                 ),
                 content: contentOf(cwd),
@@ -6500,9 +6512,19 @@ export const hostLayer: (options: {
           ),
         integrate: (runId, cwd) =>
           under(
-            Effect.flatMap(targetOf(runId, cwd), (branch) =>
-              integrateDefault(runShell, cwd, branch),
-            ).pipe(
+            targetOf(runId, cwd).pipe(
+              Effect.flatMap((branch) => integrateDefault(runShell, cwd, branch)),
+              Effect.catchTag("TargetUnreadable", (failure) =>
+                Effect.succeed({
+                  status: "unavailable",
+                  branch: "",
+                  ref: "",
+                  sha: "",
+                  files: [],
+                  reason: failure.reason,
+                  cause: "remote-unavailable",
+                } satisfies Integration),
+              ),
               Effect.tap((done) => {
                 const line = integratedLine(done);
                 return line === null ? Effect.void : appendLog(runDir(dir, runId), line);
@@ -6527,7 +6549,7 @@ export const hostLayer: (options: {
           under(
             Effect.gen(function* () {
               const git = (...args: Array<string>) => runShell("git", args, cwd);
-              const found = yield* targetMergeBase(cwd, yield* targetOf(runId, cwd));
+              const found = yield* targetMergeBase(cwd, yield* knownTargetOf(runId, cwd));
               if (!found.found) {
                 return null;
               }
@@ -7406,7 +7428,7 @@ export const hostLayer: (options: {
                 Effect.flatMap(checkoutOf),
                 Effect.map((one) => one.cwd),
               ),
-            targetOf,
+            targetOf: knownTargetOf,
             herd: task?.herd ?? (yield* hostHerd),
           };
         });
@@ -8774,23 +8796,21 @@ const makeRegistry: (
     const named = Str.trim(value);
     const git = (...args: Array<string>) =>
       runShell("git", args, cwd).pipe(
-        Effect.map((said) => said.code),
-        Effect.orElseSucceed(() => 1),
+        Effect.orElseSucceed(() => ({ code: 1, stdout: "" })),
         Effect.provideContext(bun),
       );
-    const listed = yield* git(
-      "ls-remote",
-      "--exit-code",
-      "--heads",
-      "origin",
-      `refs/heads/${named}`,
-    );
-    if (listed === 0) {
+    if ((yield* git("check-ref-format", "--branch", named)).code !== 0) {
+      return yield* refusedInput(`"${field}" names ${named}, which is not a branch name`);
+    }
+    const ref = `refs/heads/${named}`;
+    const listed = yield* git("ls-remote", "--exit-code", "--heads", "origin", ref);
+    if (listed.code === 0 && Arr.some(Str.split(listed.stdout, "\n"), Str.endsWith(`\t${ref}`))) {
       return;
     }
     if (
-      listed !== 2 &&
-      (yield* git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${named}`)) === 0
+      listed.code !== 0 &&
+      listed.code !== 2 &&
+      (yield* git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${named}`)).code === 0
     ) {
       return;
     }
@@ -9204,6 +9224,21 @@ const makeRegistry: (
     }
     const planRun = planRunOf(workSourceOf({ inputs, strategies: generation.hints })?.value ?? "");
     const taskBranch = planRun === null ? null : yield* plannedOn(planRun, ask.runId);
+    const given =
+      ontoOf({ inputs, strategies: generation.hints }) === null
+        ? yield* mrIdOf(pointedAt(generation, ask.input), ask.from)
+        : null;
+    const target =
+      given === null
+        ? null
+        : yield* forgeTargetOf(given, ask.from, runShell).pipe(
+            Effect.mapError(
+              (failure) =>
+                new HostRefused({
+                  reason: `"${generation.id}" could not be given a checkout: ${failure.reason}`,
+                }),
+            ),
+          );
     return {
       cwd: ask.from,
       name: ask.runId,
@@ -9213,6 +9248,7 @@ const makeRegistry: (
       sources: ask.provenance,
       explicit: ask.options.branch ?? null,
       taskBranch,
+      target,
       change: ask.options.change,
       stackedOn:
         ask.options.stacked === undefined
@@ -9240,7 +9276,8 @@ const makeRegistry: (
       ask.from === ask.project &&
       (yield* fanOutOf(generation, ask.input, ask.options, ask.from)) === null
     ) {
-      const plan = yield* branchFor({ ...(yield* branchAskOf(ask)), fetches: false }).pipe(
+      const plan = yield* branchAskOf(ask).pipe(
+        Effect.flatMap((asked) => branchFor({ ...asked, fetches: false })),
         Effect.option,
       );
       if (Option.isSome(plan) && plan.value.refused === null) {
@@ -9501,6 +9538,13 @@ const makeRegistry: (
   // WARNING: a claim found already made may have placed something, so it is kept on refusal.
   const placeClaimed = Effect.fn("Engine.placeClaimed")(function* (row: RunRow, fresh: boolean) {
     const generation = live.get(row.generation);
+    if (generation !== undefined) {
+      yield* keepTarget(
+        row.run,
+        generation.hints,
+        yield* decodeInput(row.input).pipe(Effect.orElseSucceed(() => ({}))),
+      ).pipe(Effect.provideService(RunRecords, runRecords));
+    }
     const placing = decodePlacing(row.placing ?? "");
     if (!unplaced(row) || generation === undefined || Option.isNone(placing)) {
       return row;
@@ -9659,7 +9703,16 @@ const makeRegistry: (
       Effect.mapError((failure) => refused(failure.reason)),
     );
     const from = request.kind === "existing" ? request.path : placedOf(parent, parentOptions).cwd;
-    const settled = yield* settleInput(generation.fields, { json: ask.input, text: {} }).pipe(
+    const targetField = fieldWith(generation.hints, "target-branch");
+    const parentTarget =
+      targetField === undefined || targetField in ask.input
+        ? null
+        : yield* runRecords.control(TARGET_BRANCH, parent.run);
+    const settled = yield* settleInput(generation.fields, {
+      json: ask.input,
+      text:
+        targetField === undefined || parentTarget === null ? {} : { [targetField]: parentTarget },
+    }).pipe(
       Effect.flatMap((given) => settleTargets(generation, given, from)),
       Effect.mapError((failure) => refused(failure.reason)),
     );
@@ -9698,9 +9751,6 @@ const makeRegistry: (
       task: ask.ownTask === true ? null : parent.task,
       parent: ask.runId,
     }).pipe(Effect.mapError((failure) => refused(failure.reason)));
-    yield* keepTarget(claimed.row.run, generation.hints, settled.input).pipe(
-      Effect.provideService(RunRecords, runRecords),
-    );
     // WARNING: a child's checks are frozen from its parent, grants included, never read when it asks.
     const parentChecks = request.kind === "existing" ? [] : yield* approvedOf(dir, parent.run);
     yield* freezeApproved({
@@ -11525,21 +11575,35 @@ const makeRegistry: (
     ];
   });
 
-  const taskTarget = Effect.fn("Engine.Registry.taskTarget")(function* (
+  // WARNING: a start naming no target takes the one of the Run it recovers, else its Task's.
+  const inheritedTarget = Effect.fn("Engine.Registry.inheritedTarget")(function* (
     generation: Generation,
     options: StartOptions,
   ) {
     const field = fieldWith(generation.hints, "target-branch");
     const none: Record<string, string> = {};
+    const given = field === undefined ? undefined : (options.text?.[field] ?? options.input[field]);
+    // WARNING: an agent's start gives every Input, so an empty one names no branch and still inherits.
     if (
       field === undefined ||
-      options.task == null ||
-      field in options.input ||
-      (options.text !== undefined && field in options.text)
+      (given !== undefined && !(isText(given) && Str.trim(given) === ""))
     ) {
       return none;
     }
-    const onto = (yield* readTask(options.task).pipe(Effect.orElseSucceed(() => null)))?.onto ?? "";
+    const recovers = fieldWith(generation.hints, "recovers");
+    const named =
+      recovers === undefined ? undefined : (options.text?.[recovers] ?? options.input[recovers]);
+    const recovered =
+      isText(named) && Str.trim(named) !== ""
+        ? yield* runRecords.control(TARGET_BRANCH, runOfDir(Str.trim(named)))
+        : null;
+    if (recovered !== null) {
+      return { [field]: recovered };
+    }
+    const onto =
+      options.task == null
+        ? ""
+        : ((yield* readTask(options.task).pipe(Effect.orElseSucceed(() => null)))?.onto ?? "");
     return onto === "" ? none : { [field]: onto };
   });
 
@@ -11561,10 +11625,11 @@ const makeRegistry: (
     const launch = launchOptions(generation, asked);
     // WARNING: an empty set counts as none, so the project's verify.json still applies.
     const verify = options.verify?.length ? options.verify : undefined;
-    const text = { ...options.text, ...(yield* taskTarget(generation, options)) };
+    const inherited = yield* inheritedTarget(generation, options);
+    const text = { ...options.text, ...inherited };
     // WARNING: inputs are settled before any row, claim or execution exists, so a refusal leaves nothing behind.
     const settled = yield* settleInput(generation.fields, {
-      json: options.input,
+      json: Rec.filter(options.input, (_, name) => !(name in inherited)),
       text,
       inferred: options.inferred ?? [],
     }).pipe(
@@ -11703,9 +11768,6 @@ const makeRegistry: (
       parent: options.parent ?? null,
       attachments: options.attachments,
     });
-    yield* keepTarget(claimed.row.run, generation.hints, settled.input).pipe(
-      Effect.provideService(RunRecords, runRecords),
-    );
     yield* freezeApproved({
       dir,
       runId: claimed.row.run,

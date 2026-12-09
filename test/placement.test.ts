@@ -34,6 +34,7 @@ import type { AgentHost } from "../src/agents";
 import { Registry, evidenceDir, foundationLayer, registryLayer, runDir } from "../src/engine";
 import type { Generation, HostServices } from "../src/engine";
 import { Store, migrate } from "../src/store";
+import { RunRecords } from "../src/run-records";
 import { readLaunches, recordLaunch } from "../src/launches";
 import { sweep, worktreesSweeper } from "../src/cleanup";
 import { CardRows } from "../src/card-rows";
@@ -3868,5 +3869,109 @@ test("the first Run of a Task queued onto a branch is cut from that branch and k
         }),
       );
       expect(seen).toEqual({ head: heads.shared, onto: "feature/x" });
+    }),
+  ));
+
+test("a plan started onto a pattern origin's branches match is refused, though origin has a branch it matches", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* sharedBranchCut;
+      const seen = yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const [plan] = yield* loaded(registry, [shipped("plan")]);
+          const started = yield* start(plan!, {
+            request: "r1",
+            text: { goal: "Build the picker", onto: "feature/*" },
+          });
+          return { refused: refusedWith(started), runs: yield* (yield* Store).runs };
+        }),
+      );
+      expect(seen.refused).toContain("feature/*");
+      expect(seen.runs).toEqual([]);
+    }),
+  ));
+
+test("implement started to recover a Run onto a branch, naming none of its own, takes that Run's onto", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* sharedBranchCut;
+      const first = yield* onePlan("first");
+      const second = yield* onePlan("second");
+      const onto = yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const [implement] = yield* loaded(registry, [shipped("implement")]);
+          const recovered = yield* start(implement!, {
+            request: "r1",
+            text: { plan: first, onto: "feature/x" },
+          });
+          if (recovered._tag === "Failure") {
+            return yield* Effect.die(recovered.failure);
+          }
+          const recovering = yield* start(implement!, {
+            request: "r2",
+            text: { plan: second, recovery: runDir(dir(), recovered.success.runId) },
+          });
+          if (recovering._tag === "Failure") {
+            return yield* Effect.die(recovering.failure);
+          }
+          return (yield* registry.view(recovering.success.runId))?.input.onto;
+        }),
+      );
+      expect(onto).toBe("feature/x");
+    }),
+  ));
+
+test("a child Run started without onto takes its parent's", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* sharedBranchCut;
+      const onto = yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const [targets] = yield* loaded(registry, [`${fixtures}/targets.workflow.ts`]);
+          const started = yield* start(targets!, {
+            request: "r1",
+            text: { note: "chain", onto: "feature/x" },
+          });
+          if (started._tag === "Failure") {
+            return yield* Effect.die(started.failure);
+          }
+          yield* finished(started.success.runId);
+          return (yield* registry.view(`${started.success.runId}.child`))?.input.onto;
+        }),
+      );
+      expect(onto).toBe("feature/x");
+    }),
+  ));
+
+test("a Run admitted onto a branch and recovered by a host before it was placed still targets that branch", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* sharedBranchCut;
+      const plan = yield* onePlan("recovered");
+      const target = yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const [implement] = yield* loaded(registry, [shipped("implement")]);
+          yield* (yield* Store).admit({
+            request: "r1",
+            run: "run-recovered",
+            workflow: "implement",
+            project: rig.projectDir,
+            input: { plan, onto: "feature/x" },
+            provenance: {},
+            options: {},
+            generation: implement!.name,
+            execution: "run-recovered",
+            task: null,
+            parent: null,
+          });
+          yield* registry.recover;
+          return yield* (yield* RunRecords).control("target-branch", "run-recovered");
+        }),
+      );
+      expect(target).toBe("feature/x");
     }),
   ));

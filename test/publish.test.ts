@@ -17,6 +17,7 @@ const publishing = (
   forge: "github" | "gitlab",
   commit: ReadonlyArray<string>,
   onto?: string,
+  start?: (world: World, env: Record<string, string>) => Effect.Effect<ReadonlyArray<string>>,
 ) =>
   Effect.gen(function* () {
     const git = (args: Array<string>) => exec(["git", ...args], { cwd: world.project });
@@ -49,16 +50,17 @@ const publishing = (
       mrs: [],
     });
     const api = yield* serveForges(fake);
+    const env = { COLLIE_FORGE_API: api, PATH: Bun.env.PATH! };
     const started = yield* collie(
       world,
-      onto === undefined
-        ? ["run", "start", "plain", "--input", "note=cache"]
-        : ["run", "start", "targets", "--input", "note=cache", "--onto", onto],
-      {
-        COLLIE_FORGE_API: api,
-        PATH: Bun.env.PATH!,
-      },
+      start !== undefined
+        ? yield* start(world, env)
+        : onto === undefined
+          ? ["run", "start", "plain", "--input", "note=cache"]
+          : ["run", "start", "targets", "--input", "note=cache", "--onto", onto],
+      env,
     );
+    expect(started.envelope.error).toBeUndefined();
     const { runId } = yield* Schema.decodeUnknownEffect(Started)(started.envelope.data);
     const file = `${world.home}/description.md`;
     yield* (yield* FileSystem.FileSystem).writeFileString(
@@ -222,6 +224,80 @@ test.each(["github", "gitlab"] as const)(
           expect(Arr.map((yield* fake.model()).mrs, (mr) => mr.targetBranch)).toEqual([
             "feature/x",
           ]);
+        }),
+      ["targets.workflow.ts"],
+    ),
+);
+
+test.each(["github", "gitlab"] as const)(
+  "%s publishing a Run started into a Task queued onto a branch, naming none, opens its request onto that branch",
+  (forge) =>
+    proves(
+      "collie-task-onto-",
+      (world) =>
+        Effect.gen(function* () {
+          const { fake, publish } = yield* publishing(
+            world,
+            forge,
+            ["-m", "Keep cached results"],
+            "feature/x",
+            (at, env) =>
+              collie(
+                at,
+                ["task", "create", "--instruction", "Keep cached results", "--onto", "feature/x"],
+                env,
+              ).pipe(
+                Effect.flatMap(({ envelope }) =>
+                  Schema.decodeUnknownEffect(Schema.Struct({ task: Schema.String }))(envelope.data),
+                ),
+                Effect.map(({ task }) => [
+                  "run",
+                  "start",
+                  "targets",
+                  "--task",
+                  task,
+                  "--input",
+                  "note=cache",
+                  "--input",
+                  "onto=",
+                ]),
+                Effect.orDie,
+              ),
+          );
+          expect((yield* publish("task-onto")).envelope).toMatchObject({ ok: true });
+          expect(Arr.map((yield* fake.model()).mrs, (mr) => mr.targetBranch)).toEqual([
+            "feature/x",
+          ]);
+        }),
+      ["targets.workflow.ts"],
+    ),
+);
+
+test.each(["github", "gitlab"] as const)(
+  "%s publishing a Run that takes a target branch but names none opens its request onto the default branch",
+  (forge) =>
+    proves(
+      "collie-no-onto-",
+      (world) =>
+        Effect.gen(function* () {
+          const { fake, publish } = yield* publishing(
+            world,
+            forge,
+            ["-m", "Keep cached results"],
+            "feature/x",
+            () =>
+              Effect.succeed([
+                "run",
+                "start",
+                "targets",
+                "--input",
+                "note=cache",
+                "--input",
+                "onto=",
+              ]),
+          );
+          expect((yield* publish("no-onto")).envelope).toMatchObject({ ok: true });
+          expect(Arr.map((yield* fake.model()).mrs, (mr) => mr.targetBranch)).toEqual(["main"]);
         }),
       ["targets.workflow.ts"],
     ),

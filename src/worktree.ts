@@ -70,6 +70,8 @@ export interface BranchAsk {
   taskBranch?: string | null | undefined;
   change?: string | undefined;
   stackedOn?: string | undefined;
+  // WARNING: the target a merge request the Run was given merges into, where the Run names no onto.
+  target?: string | null | undefined;
   login?: string | null | undefined;
   githubLogin?: string | null | undefined;
   gitlabHost?: string | undefined;
@@ -172,7 +174,7 @@ export const branchFor = Effect.fn("worktree.branchFor")(function* (opts: Branch
       ? yield* baseFor(branch, opts.cwd, run, {
           reviewed: asked.reviewed,
           fetches,
-          onto: ontoOf(opts),
+          onto: ontoOf(opts) ?? opts.target ?? null,
         })
       : yield* stackedBase(branch, changeBranch(plan, opts.stackedOn), opts.cwd, run, fetches);
   if (base.refused !== undefined) {

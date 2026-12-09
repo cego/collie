@@ -80,6 +80,7 @@ export const ActionSchema = Schema.Union([
     title: Schema.optionalKey(Schema.String),
     verify: Schema.optionalKey(Schema.Array(VerifySpecSchema)),
     attachments: Schema.optionalKey(Attachments),
+    onto: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     kind: Schema.Literal("create_task"),

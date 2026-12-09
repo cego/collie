@@ -3,7 +3,7 @@ import * as Arr from "effect/Array";
 import { pipe as pipe_ } from "effect/Function";
 import { Effect, FileSystem, Option, Path, Schema, Stream, flow, Result } from "effect";
 import * as Base64 from "effect/encoding/Base64";
-import { HostRefused, PART_BYTES, RunDiff } from "./board-model";
+import { HostRefused, PART_BYTES, RunDiff, mrId } from "./board-model";
 import type { DiffFile, RunFile } from "./board-model";
 import { attachmentsDir } from "./attachments";
 import { handoffsDir } from "./handoffs";
@@ -14,6 +14,8 @@ import { REVIEW_FILE } from "./output";
 import { settled } from "./runs";
 import type { RunFacts } from "./runs";
 import { ontoOf, workSourceOf } from "./strategies";
+import { chosenTargetOf } from "./target-branch";
+import { readForge } from "./merges";
 import { readVerifications } from "./verify";
 
 export const PLAN_DIR = "plan";
@@ -206,11 +208,14 @@ export const diffOf = Effect.fn("RunDetail.diffOf")(function* (run: RunFacts) {
       return kept.value.diff;
     }
   }
+  const target = yield* chosenTargetOf({ onto: ontoOf(run.settled), mr: run.mr }, (mr) =>
+    Effect.map(readForge("", [mrId(mr) ?? mr]), (kept) => kept.get(mrId(mr) ?? mr)?.target ?? null),
+  );
   const diff = yield* runDiff({
     cwd: run.cwd,
     branch: run.branch,
     live: !final,
-    onto: ontoOf(run.settled),
+    onto: target,
   });
   if (head !== null && diff !== null) {
     const root = (yield* rootOf(run.cwd)) ?? run.cwd;

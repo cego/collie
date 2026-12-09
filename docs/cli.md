@@ -602,9 +602,13 @@ Task.
 in place of the default branch, for a Workflow that takes one (`plan` and `implement`).
 The Run's branch is cut from that branch's head, Integration merges it, the review reads the
 diff against it and its merge request targets it. A Task created with `--onto` gives it to
-every Run started into it that names none. A branch origin does not have is refused at
-admission, naming it, and no Run is admitted; where origin cannot be listed, its last fetch
-is asked.
+every Run started into it that names none, and the same Task asked of a Project onto another
+branch is a Task of its own. A Run started to recover another, or as another's child, takes
+that Run's when it names none. A name that is not a branch, such as a pattern, or a branch
+origin does not have is refused at admission, naming it, and no Run is admitted; where
+origin cannot be listed, its last fetch is asked. A Run with no `onto` merges into its
+merge request's target where it has one; where the forge cannot say which, Integration
+waits as `remote-unavailable` rather than merging the default branch.
 
 `task list` gives the Task id, label and its Runs. Historical `workspace` fields remain
 readable; no external workspace is created.

@@ -115,7 +115,7 @@ export default defineWorkflow({
     },
   },
   // oxlint-disable-next-line unicorn/no-thenable -- the Input is named `then`
-  hints: { plan: "work-source", then: "reach", onto: "target-branch" },
+  hints: { plan: "work-source", then: "reach", onto: "target-branch", recovery: "recovers" },
   path: [...delivery, next],
   // WARNING: the branch is built on a worktree of its own, so two Runs never share an index.
   checkout: "branch",

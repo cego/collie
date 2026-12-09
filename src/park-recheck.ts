@@ -18,6 +18,7 @@ import { keptFor, readControl } from "./compaction";
 import { stillRunning } from "./processes";
 import { planRevision } from "./hand-over";
 import { defaultBase } from "./inputs";
+import { chosenTargetOf, forgeTargetOf } from "./target-branch";
 
 const CiTarget = Schema.fromJsonString(
   Schema.Struct({
@@ -368,7 +369,14 @@ export const recheckPark = (
             ? Option.some(value)
             : Option.none(),
         );
-        const branch = Option.isSome(named) ? named.value : yield* defaultBase(shell, view.cwd);
+        const chosen = yield* chosenTargetOf(
+          { onto: Option.isSome(named) ? named.value : null, mr: view.mr ?? null },
+          (mr) => forgeTargetOf(mr, view.cwd, shell),
+        ).pipe(Effect.result);
+        if (chosen._tag === "Failure") {
+          return reply(false, chosen.failure.reason, true);
+        }
+        const branch = chosen.success ?? (yield* defaultBase(shell, view.cwd));
         if (branch === null) {
           return reply(false, "no default branch found");
         }

@@ -131,7 +131,7 @@ export function launchInputProblem(
 
 export function exclusiveClashes(given: Readonly<Record<string, InputStrategy>>) {
   const inputs = named(given);
-  return Arr.flatMap(EXCLUSIVE_STRATEGIES, (strategy) => {
+  return Arr.flatMap([...EXCLUSIVE_STRATEGIES, "target-branch"], (strategy) => {
     const owners = fieldsWithStrategy(inputs, strategy);
     return owners.length > 1
       ? [
@@ -161,6 +161,7 @@ const STRATEGY_MEANINGS = new Map<InputStrategy, string>([
     "A GitLab or GitHub repository URL, or the absolute path of a local checkout",
   ],
   ["target-branch", "The branch the Run's merge request merges into; empty is the default branch"],
+  ["recovers", "The finished Run whose work this one recovers"],
   ["flag", "true or false"],
   ["optional", "Anything, or empty"],
   ["reach", "How far the Run goes before it asks; empty asks"],

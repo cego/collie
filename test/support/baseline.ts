@@ -6601,6 +6601,7 @@ const outcomeChangedAtChecks = (
   how: {
     readonly recovery?: boolean;
     readonly stacked?: boolean;
+    readonly onto?: boolean;
     readonly slices?: ReadonlyArray<Schema.Json>;
     readonly first?: Readonly<Record<string, string>>;
     readonly last?: Readonly<Record<string, string>>;
@@ -6624,6 +6625,11 @@ const outcomeChangedAtChecks = (
       yield* committed("blocker");
       yield* exec(["git", "push", "-q", "origin", "HEAD:mk/one-registry"], { cwd: rig.projectDir });
     }
+    if (how.onto === true) {
+      yield* committed("shared");
+      yield* exec(["git", "push", "-q", "origin", "HEAD:shared/x"], { cwd: rig.projectDir });
+      yield* committed("ours");
+    }
     // WARNING: the default branch moves on origin, so the first Slice integrates it.
     if (how.masterMoves === true) {
       yield* exec(["git", "checkout", "-q", "-b", "mover", "master"], { cwd: rig.projectDir });
@@ -6643,6 +6649,7 @@ const outcomeChangedAtChecks = (
                 body: how.stacked === true ? "\n**Repo:** .\n\n**Change:** schema\n" : "",
               },
             ]),
+            onto: how.onto === true ? "shared/x" : "",
             ...FINISH,
           };
     const host = how.stacked === true ? placedOn("mk/one-registry--schema") : undefined;
@@ -6856,6 +6863,32 @@ scenario(
         ]);
         expect(yield* shaOf(["git", "rev-list", `${base}..feature`])).not.toContain(moved);
         expect(reviewing).toContain(`git diff ${base} HEAD`);
+      }),
+    ),
+);
+
+scenario(
+  "slice path: an onto Run's whole-change review reads from its shared branch, never the moved default branch",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const runId = "r-slices-whole-onto";
+        const { said: result } = yield* outcomeChangedAtChecks(
+          runId,
+          (forge) => [
+            { ...CLEAN_SYNTHESIS, behavior_preserved: true },
+            deliveredAs(forge, "passed"),
+          ],
+          { onto: true, masterMoves: true },
+        );
+
+        expect(result).toBe(SLICES_MR);
+        const shaOf = (argv: ReadonlyArray<string>) =>
+          exec(argv, { cwd: rig.projectDir }).pipe(Effect.map((got) => Str.trim(got.stdout)));
+        const shared = yield* shaOf(["git", "rev-parse", "origin/shared/x"]);
+        const reviewing = yield* asked(runId, "gate.review-3.review-1");
+        expect(reviewing).toContain(`the whole change since ${shared}`);
+        expect(yield* shaOf(["git", "diff", "--name-only", `${shared}..feature`])).toBe("ours");
       }),
     ),
 );
