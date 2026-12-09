@@ -176,3 +176,15 @@ test("a Task post from the Overview reaches its host as the operator's words on 
       expect(decoded).toEqual([{ kind: "task_post", task: "t-1", text }]);
     }),
   ));
+
+test("an About save reaches its host as the edited description on the revision it opened on", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const text = "# Payments\n\nRefunds settle in 3 days.";
+      const { decoded } = yield* sent(
+        { _tag: "ProjectDescribe", project: "pay", text, base: 2 },
+        { kind: "project_describe", state: "applied", note: "revision 3" },
+      );
+      expect(decoded).toEqual([{ kind: "project_describe", project: "pay", text, base: 2 }]);
+    }),
+  ));

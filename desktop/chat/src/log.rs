@@ -51,6 +51,11 @@ fn markdown<S: Host>(k: &Kit, said: &str, live: bool) -> El {
         .build(k)
 }
 
+/// Markdown drawn as the chat draws a finished message, for a page that shows a human's own.
+pub fn rendered<S: Host>(k: &Kit, said: &str) -> El {
+    markdown::<S>(k, said, false)
+}
+
 /// The log's entries, oldest first, and what stands under the last message.
 pub(crate) fn entries<S: Host>(chat: &Chat, k: &Kit) -> Vec<El> {
     let mut entries = Vec::new();

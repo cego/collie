@@ -12,6 +12,7 @@ collie-desktop-chat = { path = "../chat" }
 collie-desktop-update = { path = "../update" }
 collie-desktop-theme = { path = "../theme" }
 base64 = "0.23"
+pulldown-cmark = { version = "0.13", default-features = false }
 rune = { workspace = true, features = ["native-file-dialog", "tooling"] }
 rune-mac.workspace = true
 rune-kit.workspace = true

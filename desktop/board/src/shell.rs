@@ -33,6 +33,8 @@ pub enum Page {
     Proposals,
     Guidance,
     Settings,
+    /// A Project's own page, opened from its board's toolbar.
+    About,
 }
 
 impl Page {
@@ -59,6 +61,7 @@ impl Page {
             Page::Proposals => "Proposals",
             Page::Guidance => "Guidance",
             Page::Settings => "Settings",
+            Page::About => "About",
         }
     }
 
@@ -73,6 +76,7 @@ impl Page {
             Page::Proposals => "nav-proposals",
             Page::Guidance => "nav-guidance",
             Page::Settings => "nav-settings",
+            Page::About => "nav-about",
         }
     }
 
@@ -87,6 +91,7 @@ impl Page {
             Page::Proposals => &icons::PROPOSALS,
             Page::Guidance => &icons::GUIDANCE,
             Page::Settings => &icons::SETTINGS,
+            Page::About => &icons::INFO,
         }
     }
 }
@@ -238,7 +243,7 @@ impl App {
     pub fn title(&self) -> String {
         match (self.nav.page, self.scoped_project()) {
             (Page::Board, Some((_, project))) => project.name.clone(),
-            (Page::Proposals | Page::Guidance, Some((_, project))) => {
+            (Page::Proposals | Page::Guidance | Page::About, Some((_, project))) => {
                 format!("{} {}", project.name, self.nav.page.title())
             }
             (page, _) => page.title().to_string(),
@@ -265,6 +270,7 @@ impl App {
             Page::Artefacts => pages::artefacts::Artefacts::opened(self),
             Page::Proposals | Page::Guidance => pages::guidance::Guidance::opened(self),
             Page::Settings => pages::settings::Settings::opened(self),
+            Page::About => pages::about::About::opened(self),
         }
     }
 
@@ -436,6 +442,16 @@ fn project_controls(app: &App, k: &Kit) -> Vec<El> {
             .build(k)
             .key("archive-project"),
     );
+    controls.push(
+        Button::new("About")
+            .icon(&icons::INFO)
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .help("What this Project is, in your words; its Manager and Runs read it")
+            .on_press(|app: &mut App| app.open_page(Page::About))
+            .build(k)
+            .key("project-about"),
+    );
     if let Some(linear) = app
         .scoped_project()
         .and_then(|(_, project)| project.linear.clone())
@@ -503,6 +519,7 @@ fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         Page::Proposals => pages::guidance::view(app, k, layer, pages::guidance::Kind::Proposals),
         Page::Guidance => pages::guidance::view(app, k, layer, pages::guidance::Kind::Guidance),
         Page::Settings => pages::settings::view(app, k, layer),
+        Page::About => pages::about::view(app, k, layer),
     }
 }
 

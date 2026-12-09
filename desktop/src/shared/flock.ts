@@ -37,6 +37,7 @@ import { ProjectRef } from "../../../src/project";
 import { keepOwn, OwnReading } from "./machine-own";
 import {
   BoardMessage,
+  Capabilities,
   CardDetail,
   ChangeDiffRead,
   ChangeThreadsRead,
@@ -55,6 +56,7 @@ import {
   TaskView,
 } from "../../../src/board-model";
 import type { ProjectView } from "../../../src/board-model";
+import { ProjectAbout } from "../../../src/project-model";
 import { HostDefinitions } from "../../../src/definitions-model";
 import {
   FinishedTasksRead,
@@ -283,7 +285,7 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("Confirm", {
     proposal: Schema.String,
     hash: Schema.String,
-    // WARNING: guidance only: the operator's own wording, accepted instead of the proposed one.
+    // WARNING: guidance or a project_description only: the operator's own wording, accepted instead of the proposed one.
     text: Schema.optionalKey(Schema.String),
   }),
   Schema.TaggedStruct("Decline", { proposal: Schema.String, hash: Schema.String }),
@@ -316,6 +318,12 @@ export const DesktopAction = Schema.Union([
   Schema.TaggedStruct("ProjectUnstar", { project: Schema.String }),
   Schema.TaggedStruct("ProjectArchive", { project: Schema.String }),
   Schema.TaggedStruct("ProjectRestore", { project: Schema.String }),
+  Schema.TaggedStruct("ProjectDescribe", {
+    project: Schema.String,
+    text: Schema.String,
+    base: Schema.Int,
+    source: Schema.optionalKey(Schema.String),
+  }),
   Schema.TaggedStruct("TaskFile", {
     filings: Schema.Array(
       Schema.Struct({
@@ -604,6 +612,16 @@ export const DesktopRpcs = RpcGroup.make(
   Rpc.make("pasteGitlab", { success: Schema.String, error: ActionFailed }),
   Rpc.make("schedules", { success: Schema.Array(MachineSchedules) }),
   Rpc.make("guidance", { success: Schema.Array(MachineGuidance) }),
+  Rpc.make("capabilities", {
+    payload: { installation: Schema.String },
+    success: Capabilities,
+    error: ActionFailed,
+  }),
+  Rpc.make("projectAbout", {
+    payload: { installation: Schema.String, project: Schema.String },
+    success: ProjectAbout,
+    error: ActionFailed,
+  }),
   Rpc.make("cleanup", {
     payload: { profile: Schema.String },
     success: CleanupListing,
