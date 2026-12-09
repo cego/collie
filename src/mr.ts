@@ -182,24 +182,16 @@ export { mrTarget, targetKind };
 
 export function projectFromRemote(url: string) {
   const text = Str.trim(url);
-  if (text === "") {
-    const returned: string | null = null;
-    return returned;
-  }
-  const ssh = /^(?:ssh:\/\/)?(?:[^@\s]+@)?([^:/\s]+)[:/](.+?)(?:\.git)?$/.exec(
-    pipe_(text, Str.replace(/^https?:\/\//, "")),
+  const remote = /^(?:https?|ssh):\/\//i.test(text) ? URL.parse(text) : null;
+  const scp = remote === null ? /^(?:[^@:/\s]+@)?([^@:/\s]+)[:/](.+)$/.exec(text) : null;
+  const host = remote?.hostname ?? scp?.[1] ?? "";
+  const path = pipe_(
+    remote?.pathname ?? scp?.[2] ?? "",
+    Str.replaceAll(/^\/+|\/+$/g, ""),
+    Str.replace(/\.git$/, ""),
   );
-  if (!ssh) {
-    const returned: string | null = null;
-    return returned;
-  }
-  const [, host = "", path = ""] = ssh;
-  if (!pipe_(host, Str.includes(".")) || path === "") {
-    const returned: string | null = null;
-    return returned;
-  }
   const returned: string | null =
-    `${host}/${pipe_(path, Str.replace(/^\/+/, ""), Str.replace(/\.git$/, ""))}`;
+    pipe_(host, Str.includes(".")) && path !== "" ? `${host}/${path}` : null;
   return returned;
 }
 

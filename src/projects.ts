@@ -158,6 +158,14 @@ export const forgeIdentity = Effect.fn("Projects.forgeIdentity")(function* (
 ) {
   const path = yield* Path.Path;
   const named = pipe_(Str.trim(given), Str.replace(/\/+$/, ""));
+  const url = URL.parse(named);
+  if (
+    url !== null &&
+    (url.password !== "" ||
+      ((url.protocol === "https:" || url.protocol === "http:") && url.username !== ""))
+  ) {
+    return { error: "Use a repository URL without credentials" };
+  }
   const gitlabHost = yield* gitlabHostOf(env);
   if (pipe_(named, Str.startsWith("/")) || pipe_(named, Str.startsWith("~"))) {
     const checkout = pipe_(named, Str.startsWith("~/"))
@@ -170,7 +178,7 @@ export const forgeIdentity = Effect.fn("Projects.forgeIdentity")(function* (
   }
   const remote = projectFromRemote(named);
   return remote === null
-    ? { error: `"${named}" is neither a remote URL, host/path nor a checkout path` }
+    ? { error: "Give a remote URL, host/path or a checkout path" }
     : onForge(remote, gitlabHost);
 });
 

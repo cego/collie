@@ -1249,7 +1249,18 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
       action: { ...action, project: owner.project },
     }));
   }
-  if (kind === "cleanup" || kind === "home_cleanup") {
+  if (kind === "project_set_repository") {
+    const owners = Arr.map(known, ({ machine, board, unread }) => ({
+      machine,
+      ids: board === null ? null : new Set(Arr.map(board.projects ?? [], ({ id }) => id)),
+      unread,
+    }));
+    return Result.map(place(textAt(action, "project"), owners, "Project"), ({ machine, id }) => ({
+      machine,
+      action: { ...action, project: id },
+    }));
+  }
+  if (kind === "cleanup" || kind === "home_cleanup" || kind === "project_create") {
     const named = machineField(action, known);
     if (Result.isFailure(named)) {
       return Result.fail(named.failure);

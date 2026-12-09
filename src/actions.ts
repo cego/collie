@@ -96,6 +96,11 @@ export const ActionSchema = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("project_create"),
     name: Schema.String,
+    machine: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "The Machine that will own the Project in Flock chat",
+      }),
+    ),
     repository: Schema.optionalKey(Repository),
     linear: Schema.optionalKey(
       Schema.String.annotate({
@@ -105,7 +110,9 @@ export const ActionSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("project_set_repository"),
-    project: Schema.String,
+    project: Schema.String.annotate({
+      description: "The Project's id, or <machine>:<project> in Flock chat",
+    }),
     repository: Schema.NullOr(Repository),
   }),
   ...Arr.map(

@@ -59,26 +59,34 @@ const create = Command.make(
     requestId: requestIdFlag,
   },
   ({ name, repository, linear, requestId }) =>
-    mutating({ operation: "project_create", run: null, args: { name } }, requestId, (env, id) =>
-      Effect.gen(function* () {
-        const named = Option.isSome(repository)
-          ? { repository: yield* repositoryGiven(env, repository.value) }
-          : {};
-        const linked = Option.isSome(linear) ? { linear: linear.value } : {};
-        const [done] = yield* actAsked(env, {
-          door: yield* cliDoor(env),
-          actions: [{ kind: "project_create" as const, name, ...named, ...linked }],
-          request: id,
-        });
-        if (done === undefined || done.state !== "applied" || done.project === undefined) {
-          return err("operation_failed", done?.note || "The host did not create a Project.");
-        }
-        return {
-          ok: true as const,
-          data: { project: done.project },
-          human: `Created ${done.note}`,
-        };
-      }),
+    mutating(
+      {
+        operation: "project_create",
+        run: null,
+        destination: Option.isSome(repository) ? "cwd" : undefined,
+        args: { name, repository: Option.getOrNull(repository), linear: Option.getOrNull(linear) },
+      },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const named = Option.isSome(repository)
+            ? { repository: yield* repositoryGiven(env, repository.value) }
+            : {};
+          const linked = Option.isSome(linear) ? { linear: linear.value } : {};
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [{ kind: "project_create" as const, name, ...named, ...linked }],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied" || done.project === undefined) {
+            return err("operation_failed", done?.note || "The host did not create a Project.");
+          }
+          return {
+            ok: true as const,
+            data: { project: done.project },
+            human: `Created ${done.note}`,
+          };
+        }),
     ),
 ).pipe(Command.withDescription("Create a Project this Machine owns"));
 const change = (
@@ -205,7 +213,16 @@ const repository = Command.make(
   },
   (asked) =>
     mutating(
-      { operation: "project_set_repository", run: null, args: { project: asked.project } },
+      {
+        operation: "project_set_repository",
+        run: null,
+        destination: Option.isSome(asked.repository) ? "cwd" : undefined,
+        args: {
+          project: asked.project,
+          repository: Option.getOrNull(asked.repository),
+          clear: asked.clear,
+        },
+      },
       asked.requestId,
       (env, id) =>
         Effect.gen(function* () {

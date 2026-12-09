@@ -1204,6 +1204,7 @@ export type ChatBoard =
       readonly _tag: "Live";
       readonly herds: ReadonlyArray<Herd>;
       readonly tasks: ReadonlyArray<TaskView>;
+      readonly projects?: ReadonlyArray<ProjectView>;
       readonly protocol: number;
       readonly files: boolean;
     }
@@ -1225,17 +1226,21 @@ export const chatBoards = (flock: Flock, since: ReadonlyMap<string, number>) => 
       [...flock.machines.values()],
       (other) => other.machine.profile === profile && other.asOf === null,
     );
+    const liveBoard = (protocol: number) => {
+      const live = {
+        _tag: "Live" as const,
+        herds: known.herds,
+        tasks: [...known.tasks.values()],
+        protocol,
+        files: known.files,
+      };
+      return known.projects.length === 0 ? live : { ...live, projects: known.projects };
+    };
     const board: ChatBoard =
       known.asOf === null
         ? known.protocol === null
           ? waiting(profile)
-          : {
-              _tag: "Live",
-              herds: known.herds,
-              tasks: [...known.tasks.values()],
-              protocol: known.protocol,
-              files: known.files,
-            }
+          : liveBoard(known.protocol)
         : liveThere || !flock.routes.has(profile)
           ? { _tag: "Saved", at: known.asOf }
           : waiting(profile);

@@ -2583,6 +2583,58 @@ test("collie_helle says what Helle answered when it refuses, and how to give Des
 
 const PAYMENTS = { installation: "i-vm-mk", id: "payments" };
 
+test("Flock chat creates a Project on the named Machine and changes a repository on the Project's owner", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const pc = machine("mk-pc", [], asked);
+      const vm = machine("vm-mk", [], asked);
+      const payments = {
+        ...PAYMENTS,
+        name: "Payments",
+        archived: false,
+        starred: false,
+        tasks: 0,
+        needs: 0,
+      };
+      const flock = {
+        ...flockOf(asked),
+        machines: () => [pc, { ...vm, board: { ...vm.board, projects: [payments] } }],
+      };
+      const repository = "github.com/cego/payments";
+      const said = yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "project_create",
+            name: "Collie",
+            machine: "mk-pc",
+            repository: "github.com/cego/collie",
+          },
+          { kind: "project_set_repository", project: PAYMENTS.id, repository },
+        ],
+      }).pipe(Effect.provide(platformLayer));
+      expect(said).toBe("project_create: applied\nproject_set_repository: applied");
+      const actions = Arr.filter(asked, ({ op }) => op === "act");
+      expect(actions).toMatchObject([
+        {
+          machine: "mk-pc",
+          payload: {
+            actions: [
+              { kind: "project_create", name: "Collie", repository: "github.com/cego/collie" },
+            ],
+          },
+        },
+        {
+          machine: "vm-mk",
+          payload: {
+            actions: [{ kind: "project_set_repository", project: PAYMENTS.id, repository }],
+          },
+        },
+      ]);
+      expect(actions[0]?.payload).not.toHaveProperty("actions.0.machine");
+    }),
+  ));
+
 const projectFlock = (asked: Array<Asked>) => ({
   ...flockOf(asked),
   scope: PAYMENTS,

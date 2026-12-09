@@ -60,10 +60,16 @@ test("a repository given as an HTTPS or SSH remote, host/path or a checkout is t
         const door = yield* hostOf(world);
         const infra = yield* checkout(
           `${world.home}/work/infra`,
-          "ssh://git@gitlab.example.com/Platform/Infra.git",
+          "ssh://git@gitlab.example.com:2222/Platform/Infra.git",
         );
         const given = [
           ["Collie", "https://GitHub.com/Cego/Collie.git", "github.com/cego/collie", "github"],
+          [
+            "SSH",
+            "ssh://git@gitlab.example.com:2222/Group/SSH.git",
+            "gitlab.example.com/group/ssh",
+            "gitlab",
+          ],
           ["App", "git@gitlab.example.com:Group/App.git", "gitlab.example.com/group/app", "gitlab"],
           ["Herdr", "github.com/Cego/herdr", "github.com/cego/herdr", "github"],
           ["Infra", infra, "gitlab.example.com/platform/infra", "gitlab"],
@@ -131,7 +137,7 @@ test("a Project is given a repository, changed to another and cleared, and the a
           {
             kind: "project_set_repository",
             project: payments,
-            repository: "https://gitlab.example.com/cego/payments.git",
+            repository: "https://gitlab.example.com:8443/cego/payments.git",
           },
           "set-2",
         );
@@ -164,6 +170,65 @@ test("a Project is given a repository, changed to another and cleared, and the a
     [],
   ));
 
+test("Project actions refuse URL credentials without recording or echoing them", () =>
+  proves(
+    "collie-project-repository-credentials-",
+    (world) =>
+      Effect.gen(function* () {
+        const door = yield* hostOf(world);
+        const named = yield* acted(door, { kind: "project_create", name: "Payments" }, "create");
+        const repository = "https://forge-user:rosebud42@github.com/cego/payments.git";
+        const created = yield* acted(
+          door,
+          { kind: "project_create", name: "Credentialed", repository },
+          "with-credentials",
+        );
+        const changed = yield* acted(
+          door,
+          { kind: "project_set_repository", project: named?.project ?? "", repository },
+          "set-with-credentials",
+        );
+        const audit = yield* readAudit(world.state).pipe(Effect.provide(memoryRecords));
+        const recorded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
+          audit,
+          created,
+          changed,
+        }).pipe(Effect.orDie);
+        expect(recorded).not.toContain("rosebud42");
+        expect(created).toMatchObject({ state: "failed" });
+        expect(changed).toMatchObject({ state: "failed" });
+        expect(Arr.map(yield* projectsOn(door), (one) => one.name)).toEqual(["Payments"]);
+        expect((yield* viewOf(door, named?.project ?? ""))?.repository).toBeUndefined();
+      }),
+    [],
+  ));
+
+test("Project actions replay their answers after a checkout loses its origin", () =>
+  proves(
+    "collie-project-repository-retry-",
+    (world) =>
+      Effect.gen(function* () {
+        const door = yield* hostOf(world);
+        const repository = yield* checkout(`${world.home}/work/app`, "https://github.com/cego/app");
+        const create = { kind: "project_create", name: "Payments", repository };
+        const created = yield* acted(door, create, "create");
+        expect(created?.state).toBe("applied");
+        const set = { kind: "project_set_repository", project: created?.project ?? "", repository };
+        const changed = yield* acted(door, set, "set");
+        expect(changed?.state).toBe("applied");
+        yield* exec(["git", "remote", "remove", "origin"], { cwd: repository });
+        expect(yield* acted(door, create, "create")).toEqual(created);
+        expect(yield* acted(door, set, "set")).toEqual(changed);
+        const reuse = yield* acted(door, { ...set, repository: null }, "set");
+        expect(reuse).toMatchObject({
+          state: "failed",
+          note: expect.stringContaining("already asked"),
+        });
+        expect((yield* viewOf(door, set.project))?.repository).toBe("github.com/cego/app");
+      }),
+    [],
+  ));
+
 test("a Project created with a Linear project is linked in the same operation, and an unknown one creates nothing", () =>
   runEffect(
     Effect.gen(function* () {
@@ -191,16 +256,13 @@ test("a Project created with a Linear project is linked in the same operation, a
           forge,
           Effect.gen(function* () {
             const door = yield* host.door;
-            const made = yield* acted(
-              door,
-              {
-                kind: "project_create",
-                name: "Payments",
-                linear: "https://linear.app/cego/project/payments-v2-3f2a1b9c8d7e",
-                repository: "github.com/cego/payments",
-              },
-              "create-1",
-            );
+            const create = {
+              kind: "project_create",
+              name: "Payments",
+              linear: "https://linear.app/cego/project/payments-v2-3f2a1b9c8d7e",
+              repository: "github.com/cego/payments",
+            };
+            const made = yield* acted(door, create, "create-1");
             expect(made?.state).toBe("applied");
             expect(yield* viewOf(door, made?.project ?? "")).toMatchObject({
               name: "Payments",
@@ -219,6 +281,8 @@ test("a Project created with a Linear project is linked in the same operation, a
             );
             expect(unknown?.state).toBe("failed");
             expect(unknown?.note).toContain("nothing was created");
+            yield* fs.remove(`${rig.root}/.config/linear/env`);
+            expect(yield* acted(door, create, "create-1")).toEqual(made);
             expect(Arr.map(yield* projectsOn(door), (one) => one.name)).toEqual(["Payments"]);
           }),
         )
@@ -239,7 +303,7 @@ test("the repositories under the Projects root are listed with their forge and t
         );
         const appAt = yield* checkout(
           `${root}/group/deep/app`,
-          "git@gitlab.example.com:group/app.git",
+          "ssh://git@gitlab.example.com:2222/group/app.git",
         );
         yield* checkout(`${world.state}/../outside/herdr`, "https://github.com/cego/herdr.git");
         const door = yield* hostOf(world);
@@ -271,7 +335,16 @@ test("the CLI creates a Project with a repository, clears it, and lists the repo
         const collieAt = yield* checkout(`${root}/collie`, "git@github.com:cego/collie.git");
         const created = yield* collie(
           world,
-          ["project", "create", "--name", "Collie", "--repository", "collie"],
+          [
+            "project",
+            "create",
+            "--name",
+            "Collie",
+            "--repository",
+            "collie",
+            "--request-id",
+            "create",
+          ],
           { COLLIE_CWD: root },
         );
         expect(created.envelope.ok).toBe(true);
@@ -283,6 +356,17 @@ test("the CLI creates a Project with a repository, clears it, and lists the repo
           repository: "github.com/cego/collie",
           forge: "github",
         });
+        for (const change of [
+          ["--repository", "github.com/cego/herdr"],
+          ["--repository", "collie", "--linear", "other-linear-project"],
+        ]) {
+          const reused = yield* collie(
+            world,
+            ["project", "create", "--name", "Collie", "--request-id", "create", ...change],
+            { COLLIE_CWD: root },
+          );
+          expect(reused.envelope.error?.code).toBe("invalid_input");
+        }
         const listed = yield* collie(world, ["project", "repositories"]);
         expect(listed.envelope.data).toEqual({ repositories: yield* door.projectRepositories() });
         expect(listed.envelope.data).toEqual({
@@ -303,9 +387,23 @@ test("the CLI creates a Project with a repository, clears it, and lists the repo
           "repository",
           "--project",
           id,
+          "--request-id",
+          "set",
           "https://gitlab.example.com/cego/collie",
         ]);
         expect(set.envelope.ok).toBe(true);
+        for (const change of [["github.com/cego/herdr"], ["--clear"]]) {
+          const reused = yield* collie(world, [
+            "project",
+            "repository",
+            "--project",
+            id,
+            "--request-id",
+            "set",
+            ...change,
+          ]);
+          expect(reused.envelope.error?.code).toBe("invalid_input");
+        }
         expect((yield* viewOf(door, id))?.forge).toBe("gitlab");
       }),
     [],

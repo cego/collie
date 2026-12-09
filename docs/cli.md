@@ -665,9 +665,11 @@ collie --json project repositories
 
 A repository is given as an HTTPS or SSH remote URL, as `host/path`, or as the path of a
 checkout (absolute, `~/`, or relative to where you run the command), which is read through
-its `origin` remote. Each is kept as the forge identity a merge request id names, lower case
-and without `.git`, so `https://GitHub.com/Cego/Collie.git` and `git@github.com:cego/collie`
-are both `github.com/cego/collie`. A host that is neither GitHub nor GitLab (`github.com`, a
+its `origin` remote. The forge identity uses the lower-case host and path. Collie drops the
+URL's port and the `.git` suffix, so `https://GitHub.com/Cego/Collie.git` and
+`git@github.com:cego/collie` are both `github.com/cego/collie`. Use HTTPS URLs with an
+empty username and SSH URLs with an optional login name. URLs with passwords are refused.
+A host that is neither GitHub nor GitLab (`github.com`, a
 host with `gitlab` in its name, or the configured GitLab host) is refused `operation_failed`
 with that reason, and nothing changes. The board's Project carries `repository` and its `forge`
 (`github` or `gitlab`).
