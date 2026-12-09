@@ -684,7 +684,10 @@ owns the Task; agents and chat read the same through `collie_task_changes`.
 Each Run beside a merge request also says what it did to it, in `did`
 ([ADR-draft-a-run-records-what-it-did-to-each-merge-request](adr/draft-a-run-records-what-it-did-to-each-merge-request.md)):
 
-- `opened`: its publish opened the merge request;
+- `opened` with `heads` means the push journal records that the Run opened the merge
+  request. When a Run has no push journal entries, Collie infers `opened` from the Run's
+  legacy `merge-request` record. That record can also come from updating an existing
+  merge request. An inferred `opened` has no `heads`.
 - `pushed`: it pushed to a merge request it did not open. A full publish onto an existing
   merge request is a push, though its `relation` still reads `opened`;
 - `none`: it was given the merge request and pushed nothing to it;

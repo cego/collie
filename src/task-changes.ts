@@ -183,7 +183,6 @@ const pushesTo = (ledger: PushLedger, run: RunFacts, id: string) =>
 const headsOf = (lines: ReadonlyArray<Push>) =>
   Arr.map(lines, (line) => ({ head: line.head, at: line.at }));
 
-// WARNING: a Run with no push line keeps today's reading, unless it was admitted before the journal began.
 const didOf = (ledger: PushLedger, run: RunFacts, id: string, opened: boolean) => {
   const lines = ledger.pushes.get(run.id) ?? [];
   const mine = pushesTo(ledger, run, id);
@@ -191,6 +190,7 @@ const didOf = (ledger: PushLedger, run: RunFacts, id: string, opened: boolean) =
     const did = Arr.some(mine, (line) => line.opened) ? "opened" : "pushed";
     return { did, heads: headsOf(mine) } as const;
   }
+  // WARNING: the legacy merge-request record also covers updates to existing merge requests.
   if (lines.length === 0 && opened) {
     return { did: "opened" } as const;
   }
