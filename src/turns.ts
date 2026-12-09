@@ -92,10 +92,8 @@ export const startTurnTime = () => {
   turnTime.bySpan = new Map();
   watchFibers(Fiber.getCurrent());
   turnTime.began = turnTime.from = threadCpuMs();
-  const fiber = Fiber.getCurrent();
-  const dispatcher = fiber?.currentDispatcher;
-  turnTime.inTurn = dispatcher instanceof TurnDispatcher && dispatcher.turning;
-  turnTime.span = turnTime.inTurn ? spanNameOf(fiber) : undefined;
+  turnTime.inTurn = aTurnRuns();
+  turnTime.span = turnTime.inTurn ? spanNameOf(Fiber.getCurrent()) : undefined;
 };
 
 export const stopTurnTime = () => {
@@ -109,6 +107,19 @@ export const stopTurnTime = () => {
 };
 
 const TURNING: Array<() => void> = [];
+const dispatchers = new Set<WeakRef<TurnDispatcher>>();
+
+const aTurnRuns = () => {
+  for (const ref of dispatchers) {
+    const dispatcher = ref.deref();
+    if (dispatcher === undefined) {
+      dispatchers.delete(ref);
+    } else if (dispatcher.turning) {
+      return true;
+    }
+  }
+  return false;
+};
 
 class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   readonly front: Array<() => void> = [];
@@ -120,7 +131,9 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   constructor(
     private readonly first: () => boolean,
     private readonly now: () => number,
-  ) {}
+  ) {
+    dispatchers.add(new WeakRef(this));
+  }
 
   scheduleTask(task: () => void, priority: number) {
     if (this.first()) {
@@ -183,18 +196,21 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
     this.buckets = [];
     const started = this.now();
     const over = () => this.now() - started > budget;
-    for (this.at = 0; ;) {
-      while (this.front.length > 0 && !over()) {
-        this.run(this.front.shift()!);
+    try {
+      for (this.at = 0; ;) {
+        while (this.front.length > 0 && !over()) {
+          this.run(this.front.shift()!);
+        }
+        if (this.at >= tasks.length || over()) {
+          break;
+        }
+        this.run(tasks[this.at++]!);
       }
-      if (this.at >= tasks.length || over()) {
-        break;
+    } finally {
+      this.left = tasks.slice(this.at);
+      if (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
+        this.wake();
       }
-      this.run(tasks[this.at++]!);
-    }
-    this.left = tasks.slice(this.at);
-    if (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
-      this.wake();
     }
   }
 }

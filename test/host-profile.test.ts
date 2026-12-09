@@ -362,6 +362,45 @@ test("a profile opener resumed by a join keeps its credit when the next joiner r
     }).pipe(Effect.provideService(Scheduler.Scheduler, new TurnScheduler())),
   ));
 
+test("a profile opened just after a fiber switches scheduler mid-turn still credits the turn it opened in", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const opener = Effect.fn("switched.opener")(function* () {
+        startTurnTime();
+        spinFor(20);
+        yield* Effect.yieldNow;
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* Effect.gen(function* () {
+        yield* Effect.yieldNow;
+        return yield* opener().pipe(
+          Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
+        );
+      }).pipe(Effect.provideService(Scheduler.Scheduler, new TurnScheduler()));
+      expect(bySpan.get("switched.opener") ?? 0).toBeGreaterThanOrEqual(18);
+    }),
+  ));
+
+test("a turn whose task throws leaves no turn running for a profile opened after it", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const turns = new TurnScheduler();
+      const dispatcher = turns.makeDispatcher();
+      dispatcher.scheduleTask(() => {
+        throw new Error("task failed");
+      }, 0);
+      expect(() => dispatcher.flush()).toThrow("task failed");
+      const window = Effect.fn("after.failed")(function* () {
+        yield* Effect.promise(() => Promise.resolve());
+        startTurnTime();
+        spinFor(20);
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* window().pipe(Effect.provideService(Scheduler.Scheduler, turns));
+      expect(bySpan.get("after.failed") ?? 0).toBeLessThan(5);
+    }),
+  ));
+
 test("the instruction a fiber resumes with after an automatic yield counts to that fiber's span", () =>
   runEffect(
     Effect.gen(function* () {
