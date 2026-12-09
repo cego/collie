@@ -3222,6 +3222,7 @@ export const frontDoorHandlers = (
           views: registry.scoped({ _tag: "live" }),
           reconnects,
           panels,
+          targetBranch: registry.targetBranch,
           resume: (view, request, park) =>
             auditedControl(view.runId, "resume", request, { origin: "host" })((known) =>
               Effect.gen(function* () {

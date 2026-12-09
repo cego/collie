@@ -358,6 +358,7 @@ export const watching = (
         views: registry.scoped({ _tag: "live" }),
         reconnects: Effect.succeed(0),
         panels: new Map(),
+        targetBranch: registry.targetBranch,
         resume: (view, _request, park) => registry.resume(view.runId, park),
       }).pipe(Effect.provideContext(services)),
     );

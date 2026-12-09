@@ -232,7 +232,8 @@ import { links } from "./forge/review";
 import { integrateDefault, integratedLine } from "./integrate";
 import type { Integration } from "./integrate";
 import { ontoOf, planRunOf, strategyNamed, workSourceOf } from "./strategies";
-import { forgeTargetOf } from "./target-branch";
+import { chosenTargetOf, forgeTargetOf, mergeRequestIn } from "./target-branch";
+import type { TargetUnreadable } from "./target-branch";
 import { Notifier, SOUND, notificationTitle, openedSubject, wanted } from "./notify";
 import type { Sound } from "./notify";
 import {
@@ -4091,8 +4092,8 @@ export const keepTarget = (
     if (onto !== null) {
       yield* records.setControl(TARGET_BRANCH, runId, onto);
     }
-    const given = pointedAt({ hints: strategies ?? {} }, input);
-    if (given !== null && mrRefsIn(given).length > 0) {
+    const given = mergeRequestIn(pointedAt({ hints: strategies ?? {} }, input));
+    if (given !== null) {
       yield* records.setControl(GIVEN_MERGE_REQUEST, runId, given);
     }
   });
@@ -4107,13 +4108,16 @@ const chosenTarget = (store: StoreApi, runId: string, cwd: string) =>
       if (row === null) {
         return null;
       }
-      const onto = yield* records.control(TARGET_BRANCH, at);
+      const onto: string | null = yield* records.control(TARGET_BRANCH, at);
       if (onto !== null) {
         return onto;
       }
-      const given: string | null = yield* records.control(GIVEN_MERGE_REQUEST, at);
-      const mr: string | null = (yield* recordedMergeRequest(at)) ?? (yield* mrIdOf(given, cwd));
-      const target: string | null = mr === null ? null : yield* forgeTargetOf(mr, cwd, runShell);
+      const pointed: string | null = yield* records.control(GIVEN_MERGE_REQUEST, at);
+      const given: string | null = mergeRequestIn(pointed);
+      const opened: string | null = yield* recordedMergeRequest(at);
+      const target: string | null = yield* chosenTargetOf({ onto, mr: opened ?? given }, (mr) =>
+        forgeTargetOf(mr, cwd, runShell),
+      );
       if (target === null) {
         return null;
       }
@@ -6306,7 +6310,7 @@ export const hostLayer: (options: {
                   title,
                   body: marked,
                   assignee: ready.assignee,
-                  onto: named ?? undefined,
+                  onto: named ?? Str.replace(/^refs\/remotes\/origin\//, "")(target),
                 },
                 cwd,
                 runShell,
@@ -8542,6 +8546,10 @@ export interface RegistryApi {
   readonly tendQuestions: (moved: Tending) => Effect.Effect<Graced, never, HostServices>;
   readonly waiting: (runId: string) => Effect.Effect<ReadonlyArray<OpenDecision>>;
   readonly view: (runId: string) => Effect.Effect<RunView | null>;
+  readonly targetBranch: (
+    runId: string,
+    cwd: string,
+  ) => Effect.Effect<string | null, TargetUnreadable>;
   readonly forgetClaim: (slug: string) => Effect.Effect<ReadonlyArray<string>>;
   readonly related: (
     runId: string,
@@ -8782,7 +8790,6 @@ const makeRegistry: (
     );
   });
 
-  // WARNING: an origin that cannot be listed is judged by its last fetch, so a start offline is not refused a branch it has.
   const refuseUnknownTarget = Effect.fn("Engine.refuseUnknownTarget")(function* (
     generation: Generation,
     settled: Settled,
@@ -8795,24 +8802,19 @@ const makeRegistry: (
     }
     const named = Str.trim(value);
     const git = (...args: Array<string>) =>
-      runShell("git", args, cwd).pipe(
-        Effect.orElseSucceed(() => ({ code: 1, stdout: "" })),
-        Effect.provideContext(bun),
-      );
-    if ((yield* git("check-ref-format", "--branch", named)).code !== 0) {
+      runShell("git", args, cwd).pipe(Effect.provideContext(bun));
+    const ref = `refs/heads/${named}`;
+    if (Str.startsWith("-")(named) || (yield* git("check-ref-format", ref)).code !== 0) {
       return yield* refusedInput(`"${field}" names ${named}, which is not a branch name`);
     }
-    const ref = `refs/heads/${named}`;
     const listed = yield* git("ls-remote", "--exit-code", "--heads", "origin", ref);
     if (listed.code === 0 && Arr.some(Str.split(listed.stdout, "\n"), Str.endsWith(`\t${ref}`))) {
       return;
     }
-    if (
-      listed.code !== 0 &&
-      listed.code !== 2 &&
-      (yield* git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${named}`)).code === 0
-    ) {
-      return;
+    if (listed.code !== 0 && listed.code !== 2) {
+      return yield* refusedInput(
+        `"${field}" names ${named}, but origin could not be read: ${whatItSaid(listed)}`,
+      );
     }
     return yield* refusedInput(`"${field}" names ${named}, a branch origin does not have`);
   });
@@ -9703,15 +9705,14 @@ const makeRegistry: (
       Effect.mapError((failure) => refused(failure.reason)),
     );
     const from = request.kind === "existing" ? request.path : placedOf(parent, parentOptions).cwd;
-    const targetField = fieldWith(generation.hints, "target-branch");
-    const parentTarget =
-      targetField === undefined || targetField in ask.input
-        ? null
-        : yield* runRecords.control(TARGET_BRANCH, parent.run);
+    const parentTarget = yield* inheritedTarget(generation, {
+      input: ask.input,
+      parent: parent.run,
+      task: ask.ownTask === true ? null : parent.task,
+    });
     const settled = yield* settleInput(generation.fields, {
-      json: ask.input,
-      text:
-        targetField === undefined || parentTarget === null ? {} : { [targetField]: parentTarget },
+      json: Rec.filter(ask.input, (_, name) => !(name in parentTarget)),
+      text: parentTarget,
     }).pipe(
       Effect.flatMap((given) => settleTargets(generation, given, from)),
       Effect.mapError((failure) => refused(failure.reason)),
@@ -11578,7 +11579,7 @@ const makeRegistry: (
   // WARNING: a start naming no target takes the one of the Run it recovers, else its Task's.
   const inheritedTarget = Effect.fn("Engine.Registry.inheritedTarget")(function* (
     generation: Generation,
-    options: StartOptions,
+    options: Pick<StartOptions, "input" | "text" | "parent" | "task">,
   ) {
     const field = fieldWith(generation.hints, "target-branch");
     const none: Record<string, string> = {};
@@ -11597,8 +11598,11 @@ const makeRegistry: (
       isText(named) && Str.trim(named) !== ""
         ? yield* runRecords.control(TARGET_BRANCH, runOfDir(Str.trim(named)))
         : null;
-    if (recovered !== null) {
-      return { [field]: recovered };
+    const predecessor =
+      recovered ??
+      (options.parent == null ? null : yield* runRecords.control(TARGET_BRANCH, options.parent));
+    if (predecessor !== null) {
+      return { [field]: predecessor };
     }
     const onto =
       options.task == null
@@ -11973,6 +11977,8 @@ const makeRegistry: (
         }
         return dropped;
       }).pipe(Effect.orDie, Effect.provideContext(bun)),
+    targetBranch: (runId, cwd) =>
+      targetBranchOf(store, runId, cwd).pipe(Effect.provideContext(hostServices)),
     related: (
       runId: string,
       also: ReadonlyArray<string>,

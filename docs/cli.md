@@ -604,11 +604,10 @@ The Run's branch is cut from that branch's head, Integration merges it, the revi
 diff against it and its merge request targets it. A Task created with `--onto` gives it to
 every Run started into it that names none, and the same Task asked of a Project onto another
 branch is a Task of its own. A Run started to recover another, or as another's child, takes
-that Run's when it names none. A name that is not a branch, such as a pattern, or a branch
-origin does not have is refused at admission, naming it, and no Run is admitted; where
-origin cannot be listed, its last fetch is asked. A Run with no `onto` merges into its
-merge request's target where it has one; where the forge cannot say which, Integration
-waits as `remote-unavailable` rather than merging the default branch.
+that Run's when it names none. Admission requires an exact branch name that origin lists.
+If the branch is missing or origin cannot be read, the refusal names the branch.
+A Run without `onto` uses the target of its merge request when it has one. Integration
+waits as `remote-unavailable` while the forge cannot supply that target.
 
 `task list` gives the Task id, label and its Runs. Historical `workspace` fields remain
 readable; no external workspace is created.

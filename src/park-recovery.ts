@@ -5,6 +5,7 @@ import * as Str from "effect/String";
 import { Clock, Config, Duration, Effect, Schema } from "effect";
 import { outageRounds } from "./syncers/outages";
 import type { RunView } from "./engine";
+import type { RegistryApi } from "./engine";
 import type { PluginEnv } from "./env";
 import { configValue, readConfig } from "./config";
 import { appendMetric, readMetrics, recoveriesIn } from "./metrics";
@@ -95,6 +96,7 @@ export const recoverParks = <E, R>(opts: {
   readonly views: Effect.Effect<ReadonlyArray<RunView>, E, R>;
   readonly reconnects: Effect.Effect<number>;
   readonly panels: MrPanels;
+  readonly targetBranch?: RegistryApi["targetBranch"];
   readonly resume: (
     view: RunView,
     request: string,
@@ -201,6 +203,7 @@ export const recoverParks = <E, R>(opts: {
                 view,
                 opts.env.stateDir,
                 opts.herdr,
+                opts.targetBranch?.(view.runId, view.cwd),
               );
               failed ||= error;
               const line: Metric = {

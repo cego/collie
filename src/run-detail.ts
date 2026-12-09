@@ -3,18 +3,18 @@ import * as Arr from "effect/Array";
 import { pipe as pipe_ } from "effect/Function";
 import { Effect, FileSystem, Option, Path, Schema, Stream, flow, Result } from "effect";
 import * as Base64 from "effect/encoding/Base64";
-import { HostRefused, PART_BYTES, RunDiff, mrId } from "./board-model";
+import { HostRefused, PART_BYTES, RunDiff } from "./board-model";
 import type { DiffFile, RunFile } from "./board-model";
 import { attachmentsDir } from "./attachments";
 import { handoffsDir } from "./handoffs";
 import { classifyWorkSource } from "./inputs";
-import { shell } from "./mr";
+import { mrIdIn, shell } from "./mr";
 import { forgeOfUrl } from "./forge/forge";
 import { REVIEW_FILE } from "./output";
 import { settled } from "./runs";
 import type { RunFacts } from "./runs";
-import { ontoOf, workSourceOf } from "./strategies";
-import { chosenTargetOf } from "./target-branch";
+import { diffTargetOf, ontoOf, workSourceOf } from "./strategies";
+import { chosenTargetOf, mergeRequestIn, unreadableTarget } from "./target-branch";
 import { readForge } from "./merges";
 import { readVerifications } from "./verify";
 
@@ -54,15 +54,11 @@ const mergeBase = Effect.fn("RunDetail.mergeBase")(function* (
   branch: string,
   onto: string | null,
 ) {
-  const targets = onto === null ? [] : [`origin/${onto}`];
-  for (const base of [
-    ...targets,
-    "origin/HEAD",
-    "origin/main",
-    "origin/master",
-    "main",
-    "master",
-  ]) {
+  const targets =
+    onto === null
+      ? ["origin/HEAD", "origin/main", "origin/master", "main", "master"]
+      : [`origin/${onto}`];
+  for (const base of targets) {
     if (base === branch) {
       continue;
     }
@@ -208,14 +204,22 @@ export const diffOf = Effect.fn("RunDetail.diffOf")(function* (run: RunFacts) {
       return kept.value.diff;
     }
   }
-  const target = yield* chosenTargetOf({ onto: ontoOf(run.settled), mr: run.mr }, (mr) =>
-    Effect.map(readForge("", [mrId(mr) ?? mr]), (kept) => kept.get(mrId(mr) ?? mr)?.target ?? null),
-  );
+  const given = mergeRequestIn(diffTargetOf(run.settled)?.value ?? null);
+  const target = yield* chosenTargetOf({ onto: ontoOf(run.settled), mr: run.mr ?? given }, (mr) =>
+    Effect.gen(function* () {
+      const id = yield* mrIdIn(mr, run.cwd, shell);
+      const target = id === null ? undefined : (yield* readForge("", [id])).get(id)?.target;
+      return target || (yield* unreadableTarget(mr, "no forge reading"));
+    }),
+  ).pipe(Effect.result);
+  if (Result.isFailure(target)) {
+    return null;
+  }
   const diff = yield* runDiff({
     cwd: run.cwd,
     branch: run.branch,
     live: !final,
-    onto: target,
+    onto: target.success,
   });
   if (head !== null && diff !== null) {
     const root = (yield* rootOf(run.cwd)) ?? run.cwd;
@@ -242,8 +246,9 @@ export const keepDiffs = Effect.fn("RunDetail.keepDiffs")(function* (
     if (!settled(run)) {
       kept.delete(run.id);
     } else if (run.branch !== null && !kept.has(run.id)) {
-      yield* diffOf(run);
-      kept.add(run.id);
+      if ((yield* diffOf(run)) !== null) {
+        kept.add(run.id);
+      }
     }
   }
 });

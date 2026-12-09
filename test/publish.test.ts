@@ -35,6 +35,17 @@ const publishing = (
     ]) {
       expect((yield* git(args)).exitCode).toBe(0);
     }
+    if (onto !== undefined) {
+      const bare = `${world.home}/origin.git`;
+      for (const args of [
+        ["init", "--bare", bare],
+        ["remote", "add", "upstream", `https://${PROJECT[forge]}.git`],
+        ["remote", "set-url", "origin", bare],
+        ["push", "origin", `refs/remotes/origin/${onto}:refs/heads/${onto}`],
+      ]) {
+        expect((yield* git(args)).exitCode).toBe(0);
+      }
+    }
     const bin = yield* Effect.acquireRelease(FakeBin.make(`${world.home}/bin`), (bin) =>
       bin.restore(),
     );

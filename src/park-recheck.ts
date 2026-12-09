@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as Rec from "effect/Record";
-import { Effect, Option, Schema } from "effect";
+import { Effect, Result, Schema } from "effect";
 import { mrRefOf } from "./board-model";
 import { forgeOf } from "./forge/forge";
 import { appendRunJournal, readRunJournal, runJournal } from "./journal";
@@ -18,7 +18,9 @@ import { keptFor, readControl } from "./compaction";
 import { stillRunning } from "./processes";
 import { planRevision } from "./hand-over";
 import { defaultBase } from "./inputs";
-import { chosenTargetOf, forgeTargetOf } from "./target-branch";
+import { chosenTargetOf, forgeTargetOf, mergeRequestIn } from "./target-branch";
+import type { TargetUnreadable } from "./target-branch";
+import { diffTargetOf, ontoOf } from "./strategies";
 
 const CiTarget = Schema.fromJsonString(
   Schema.Struct({
@@ -162,6 +164,7 @@ export const recheckPark = (
     Partial<Pick<RunView, "input" | "strategies">>,
   stateDir: string,
   herdr: Pick<Herdr, "agentList">,
+  target?: Effect.Effect<string | null, TargetUnreadable>,
 ) =>
   Effect.gen(function* () {
     switch (view.park?.cause) {
@@ -364,19 +367,27 @@ export const recheckPark = (
           : reply(true, `delivery ${held.delivery} is ${now.state}`);
       }
       case "remote-unavailable": {
-        const named = Arr.findFirst(Rec.toEntries(view.input ?? {}), ([name, value]) =>
-          view.strategies?.[name] === "target-branch" && isText(value) && value !== ""
-            ? Option.some(value)
-            : Option.none(),
+        const inputs = Rec.filterMap(view.input ?? {}, (value) =>
+          isText(value) ? Result.succeed(value) : Result.failVoid,
         );
-        const chosen = yield* chosenTargetOf(
-          { onto: Option.isSome(named) ? named.value : null, mr: view.mr ?? null },
+        const settled = { inputs, strategies: view.strategies };
+        const fromView = chosenTargetOf(
+          {
+            onto: ontoOf(settled),
+            mr: view.mr ?? mergeRequestIn(diffTargetOf(settled)?.value ?? null),
+          },
           (mr) => forgeTargetOf(mr, view.cwd, shell),
-        ).pipe(Effect.result);
+        ).pipe(
+          Effect.filterOrElse(
+            (branch) => branch !== null,
+            () => defaultBase(shell, view.cwd),
+          ),
+        );
+        const chosen = yield* (target ?? fromView).pipe(Effect.result);
         if (chosen._tag === "Failure") {
           return reply(false, chosen.failure.reason, true);
         }
-        const branch = chosen.success ?? (yield* defaultBase(shell, view.cwd));
+        const branch = chosen.success;
         if (branch === null) {
           return reply(false, "no default branch found");
         }
