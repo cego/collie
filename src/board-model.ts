@@ -3044,6 +3044,35 @@ export function sectionOf(view: Pick<TaskView, "state" | "landed" | "shipping" |
   return view.landed ? "finished" : view.shipping == null ? "waiting" : "ready-to-ship";
 }
 
+export const stillOwes = (view: TaskView) => {
+  if (sectionOf(view) === "finished") {
+    return null;
+  }
+  if (view.queued === true) {
+    return "it is queued and has not started";
+  }
+  if (view.state === "blocked") {
+    return view.decision?.kind === "question"
+      ? `${view.decision.run} is asking: ${view.decision.text}`
+      : `${view.run} is waiting on you`;
+  }
+  if (view.state === "active" || view.state === "quiet") {
+    return `${view.run} is still going`;
+  }
+  const open =
+    view.mrs === undefined
+      ? view.mr
+      : Option.getOrNull(
+          Arr.findFirst(
+            view.mrs,
+            (one) => one.settled == null && (one.state === null || !LANDED_STATES.has(one.state)),
+          ).pipe(Option.map((one) => one.url ?? one.mr)),
+        );
+  return open === null
+    ? "it has not landed what it worked on"
+    : `it still owes its merge request ${open}`;
+};
+
 export const SECTIONS: ReadonlyArray<readonly [Section, string]> = [
   ["needs-you", "Needs you"],
   ["ready-to-ship", "Ready to ship"],

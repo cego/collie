@@ -820,8 +820,8 @@ Task's merge request; when you open its detail and the read finds it reopened, t
 back on the board.
 You can archive a Finished Task by hand before its Done-days pass, with `collie task archive
 <task>` or by asking a chat, and bring it back with `collie task restore <task>`. Archive is
-refused for a Task that still owes a merge request or has a Run going or asking, and the
-refusal names that merge request or Run, so it never hides open work; an Unseen Task can be
+refused for a Task that still owes a merge request or has a Run going, asking or newly joined,
+and the refusal names that merge request or Run, so it never hides open work; an Unseen Task can be
 archived. A restored Task stays in Done its full Done-days from the restore. Only a Run's agent
 is refused archiving a Task or a Project: it reads repositories and trackers, and an
 instruction planted there must not take work out of your sight. A chat acting on your word

@@ -86,6 +86,7 @@ export const chatDoor = (door: Door) => ({
   upload: (asked: Parameters<Door["upload"]>[0]) => door.upload(asked),
   read: (asked: Parameters<Door["read"]>[0]) => door.read(asked),
   progress: (asked: Parameters<Door["progress"]>[0]) => door.progress(asked),
+  taskRuns: (asked: Parameters<Door["taskRuns"]>[0]) => door.taskRuns(asked),
   schedules: () => door.schedules(),
   models: () => door.models(),
   connections: () => door.connections(),
@@ -475,8 +476,11 @@ const owning = (known: Boards, ids: (tasks: ReadonlyArray<TaskView>) => Readonly
     unread,
   }));
 
-const runOwners = (known: Boards, named: string) => {
-  const owners = owning(known, runsOf);
+const askedOwners = <E>(
+  owners: ReturnType<typeof owning>,
+  named: string,
+  has: (door: ChatDoor) => Effect.Effect<boolean, E>,
+) => {
   if (
     Option.getOrElse(pipe(named, Str.indexOf(":")), () => -1) > 0 ||
     owners.length < 2 ||
@@ -489,11 +493,10 @@ const runOwners = (known: Boards, named: string) => {
     (owner) =>
       owner.ids === null || owner.machine.door === undefined
         ? Effect.succeed(owner)
-        : answered(owner.machine, owner.machine.door.progress({ runId: named })).pipe(
+        : answered(owner.machine, has(owner.machine.door)).pipe(
             Effect.map(
               Result.match({
-                onSuccess: (progress) =>
-                  progress === null ? owner : { ...owner, ids: new Set([named]) },
+                onSuccess: (found) => (found ? { ...owner, ids: new Set([named]) } : owner),
                 onFailure: (why) => ({ ...owner, ids: null, unread: why }),
               }),
             ),
@@ -501,6 +504,16 @@ const runOwners = (known: Boards, named: string) => {
     { concurrency: "unbounded" },
   );
 };
+
+const runOwners = (known: Boards, named: string) =>
+  askedOwners(owning(known, runsOf), named, (door) =>
+    Effect.map(door.progress({ runId: named }), (progress) => progress !== null),
+  );
+
+const taskOwners = (known: Boards, named: string) =>
+  askedOwners(owning(known, tasksOf), named, (door) =>
+    Effect.map(door.taskRuns({ task: named, limit: 1 }), (read) => read !== null),
+  );
 
 const placeArtefact = (flock: FlockChat, known: Boards, named: string) =>
   flock.artefactRunOwner === undefined
@@ -1320,7 +1333,7 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
     about.field === "run"
       ? place(about.name, yield* runOwners(known, about.name), "Run")
       : about.field === "task"
-        ? placeTask(about.name, known)
+        ? place(about.name, yield* taskOwners(known, about.name), "Task")
         : place(
             about.name,
             owning(known, () => new Set()),

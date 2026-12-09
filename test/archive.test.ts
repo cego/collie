@@ -489,6 +489,16 @@ test("the first start of this version archives every folded card at its last Run
     }),
   ));
 
+test("a Task archived by hand and then by its age keeps the first archive's time", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const moved = yield* CardRows.use((rows) => rows.moved);
+      yield* CardRows.use((rows) => rows.write([], [], [{ task: "task-1", at: 1000 }]));
+      yield* CardRows.use((rows) => rows.write([], [], [{ task: "task-1", at: 2000, moved }]));
+      expect((yield* archivedNow).get("task-1")?.archived).toBe(1000);
+    }),
+  ));
+
 test("a board pass reads the archive rows of its own Tasks, not every archived Task's", () =>
   runEffect(
     Effect.gen(function* () {

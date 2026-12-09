@@ -326,7 +326,14 @@ import {
   voiceOf,
 } from "./proposals";
 import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
-import { carryOut, carryOutAsked, declineEscalation, followUpField, startIn } from "./run-actions";
+import {
+  archiveRefusal,
+  carryOut,
+  carryOutAsked,
+  declineEscalation,
+  followUpField,
+  startIn,
+} from "./run-actions";
 import { projectsRoot } from "./projects";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
@@ -4146,21 +4153,23 @@ export const frontDoorHandlers = (
                       () =>
                         new HostRefused({ reason: `${REFUSED_INPUT}: ${refusedAction(actions)}` }),
                     ),
+                    Effect.tap((decoded) =>
+                      Effect.forEach(decoded, (action) =>
+                        action.kind === "task_archive" || action.kind === "project_archive"
+                          ? archiveRefusal(
+                              whoOf(client),
+                              action.kind === "task_archive" ? action.task : undefined,
+                            ).pipe(
+                              Effect.flatMap((refused) =>
+                                refused === null
+                                  ? Effect.void
+                                  : Effect.fail(new HostRefused({ reason: refused })),
+                              ),
+                            )
+                          : Effect.void,
+                      ),
+                    ),
                     Effect.flatMap((decoded) => {
-                      if (
-                        whoOf(client).origin === "agent" &&
-                        Arr.some(
-                          decoded,
-                          ({ kind }) => kind === "task_archive" || kind === "project_archive",
-                        )
-                      ) {
-                        return Effect.fail(
-                          new HostRefused({
-                            reason:
-                              "a Run's agent cannot archive a Task or a Project: it reads repositories and trackers, and an instruction planted there could take work out of the human's sight before they saw it",
-                          }),
-                        );
-                      }
                       const proposed = Arr.filter(
                         decoded,
                         (action) => !ACTED_KINDS.has(action.kind),

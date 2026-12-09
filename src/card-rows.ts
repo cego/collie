@@ -108,8 +108,8 @@ export const cardRowsLayer = Layer.effect(CardRows)(
                     yield* sql`
                       INSERT INTO collie_archive (task, archived_at) VALUES (${one.task}, ${one.at})
                       ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at
-                      WHERE ${one.moved ?? null} IS NULL
-                        OR coalesce(collie_archive.moved, 0) <= ${one.moved ?? null}
+                      WHERE collie_archive.archived_at IS NULL AND (${one.moved ?? null} IS NULL
+                        OR coalesce(collie_archive.moved, 0) <= ${one.moved ?? null})
                     `;
                   }
                   for (const chunk of Arr.chunksOf(drop, 500)) {

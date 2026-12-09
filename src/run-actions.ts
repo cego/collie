@@ -126,7 +126,8 @@ import {
 } from "./proposals";
 import type { Actor, ProposalRecord } from "./proposals";
 import type { Action } from "./actions";
-import { ProposalRefused, sectionOf } from "./board-model";
+import { ProposalRefused, stillOwes } from "./board-model";
+import { Store } from "./store";
 import type { ProposalCarried, StepResult, TaskView } from "./board-model";
 import { fingerprint } from "./verify";
 import { findRun } from "./runs";
@@ -609,8 +610,12 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   const projectChange = (
     kind: "project_star" | "project_unstar" | "project_archive" | "project_restore",
   ) =>
-    registerExecutor(kind, (action) =>
+    registerExecutor(kind, (action, by) =>
       Effect.gen(function* () {
+        const refused = kind === "project_archive" ? yield* archiveRefusal(by) : null;
+        if (refused !== null) {
+          return failed(refused);
+        }
         const done = yield* withProjectLock(
           action.project,
           Effect.gen(function* () {
@@ -1414,53 +1419,29 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   followChange("task_follow");
   followChange("task_unfollow");
   const taskMissing = (task: string) => `no Task ${task} on this Machine`;
-  const stillOwed = (view: TaskView) => {
-    if (sectionOf(view) === "finished") {
-      return null;
-    }
-    if (view.queued === true) {
-      return "it is queued and has not started";
-    }
-    if (view.state === "blocked") {
-      return view.decision?.kind === "question"
-        ? `${view.decision.run} is asking: ${view.decision.text}`
-        : `${view.run} is waiting on you`;
-    }
-    if (view.state === "active" || view.state === "quiet") {
-      return `${view.run} is still going`;
-    }
-    return view.mr === null
-      ? "it has not landed what it worked on"
-      : `it still owes its merge request ${view.mr}`;
-  };
-  registerExecutor("task_archive", (action) =>
+  registerExecutor("task_archive", (action, by) =>
     Effect.gen(function* () {
-      if ((yield* readTask(action.task)) === null) {
-        return failed(taskMissing(action.task));
-      }
       const rows = yield* CardRows;
       const moved = yield* rows.moved;
-      if ((yield* rows.archiveOf([action.task])).get(action.task)?.archived != null) {
+      const refused = yield* archiveRefusal(by, action.task);
+      if (refused !== null) {
+        return failed(refused);
+      }
+      const archived = rows
+        .archiveOf([action.task])
+        .pipe(Effect.map((read) => read.get(action.task)?.archived != null));
+      if (yield* archived) {
         return {
           state: "applied" as const,
           note: `${action.task} is already archived`,
           task: action.task,
         };
       }
-      const card = Arr.findFirst(yield* rows.all, (row) => row.task === action.task);
-      if (Option.isNone(card)) {
-        return failed(`${action.task} is not on the board; nothing was archived`);
-      }
-      const owed = stillOwed(card.value.view);
-      if (owed !== null) {
-        return failed(`${action.task} is not Finished: ${owed}. Nothing was archived.`);
-      }
       yield* rows.write([], [], [{ task: action.task, at: yield* Clock.currentTimeMillis, moved }]);
-      return {
-        state: "applied" as const,
-        note: `${card.value.view.name} archived`,
-        task: action.task,
-      };
+      if (!(yield* archived)) {
+        return failed(`${action.task} changed while it was being archived; nothing was archived`);
+      }
+      return { state: "applied" as const, note: `${action.task} archived`, task: action.task };
     }),
   );
   registerExecutor("task_restore", (action) =>
@@ -2358,6 +2339,68 @@ export const declineEscalation = Effect.fn("runActions.decline")(function* (
   }
   return done;
 });
+
+const AGENT_ARCHIVES =
+  "a Run's agent cannot archive a Task or a Project: it reads repositories and trackers, and an instruction planted there could take work out of the human's sight before they saw it";
+
+const RepoOption = Schema.fromJsonString(Schema.Struct({ repo: Schema.optional(Schema.String) }));
+
+// WARNING: a Run admitted since the last board pass is not on the card yet; a repo child never is.
+const undrawn = (task: string, view: TaskView) =>
+  Effect.gen(function* () {
+    const store = yield* Effect.serviceOption(Store);
+    if (Option.isNone(store)) {
+      return null;
+    }
+    const drawn = new Set([
+      view.run,
+      ...view.runs,
+      ...Arr.flatMap(view.children, ({ run }) => (run === null ? [] : [run])),
+    ]);
+    const rows = yield* store.value.liveOf(
+      Arr.map(yield* store.value.inTask(task), (row) => row.run),
+    );
+    const joined = Arr.findFirst(
+      rows,
+      (row) =>
+        !drawn.has(row.run) &&
+        !(
+          row.parent !== null &&
+          Option.isSome(
+            Option.flatMap(Schema.decodeUnknownOption(RepoOption)(row.options), (options) =>
+              Option.fromNullishOr(options.repo),
+            ),
+          )
+        ),
+    );
+    return Option.match(joined, {
+      onNone: () => null,
+      onSome: (row) => `${row.run} joined it since the board last drew it`,
+    });
+  });
+
+export const archiveRefusal = (by: Pick<Actor, "origin">, task?: string) =>
+  Effect.gen(function* () {
+    if (by.origin === "agent") {
+      return AGENT_ARCHIVES;
+    }
+    if (task === undefined) {
+      return null;
+    }
+    if ((yield* readTask(task)) === null) {
+      return `no Task ${task} on this Machine`;
+    }
+    const rows = yield* CardRows;
+    if ((yield* rows.archiveOf([task])).get(task)?.archived != null) {
+      return null;
+    }
+    const card = Arr.findFirst(yield* rows.all, (row) => row.task === task);
+    if (Option.isNone(card)) {
+      return `${task} is not on the board; nothing was archived`;
+    }
+    const owed = stillOwes(card.value.view) ?? (yield* undrawn(task, card.value.view));
+    return owed === null ? null : `${task} is not Finished: ${owed}. Nothing was archived.`;
+  });
 
 export const carryOutProposal = (
   env: PluginEnv,
