@@ -4,6 +4,7 @@ import { Deferred, Effect, Fiber, FileSystem, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { dropBoardsOf, savedBoards, saving } from "../desktop/src/bun/saved";
 import type { MachineMessage } from "../desktop/src/shared/flock";
+import type { TaskView } from "../src/board-model";
 import { runEffect } from "./support/effect";
 import { task } from "./support/task";
 
@@ -111,5 +112,50 @@ test("a Machine removed while its board is being saved is not saved again", () =
       yield* Fiber.join(removing);
 
       expect(yield* savedBoards(dir)).toEqual([]);
+    }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
+  ));
+
+test("a board that cannot be saved leaves the other Machines saving", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-saved-" });
+      const snapshotOf = (installation: string, tasks: ReadonlyArray<TaskView>) => ({
+        machine: { ...machine, installation, profile: installation },
+        message: {
+          _tag: "Snapshot" as const,
+          installation,
+          build: "0.31.0",
+          protocol: 1,
+          herds: [],
+          tasks,
+          seq: 1,
+        },
+      });
+      const told: ReadonlyArray<MachineMessage> = [
+        snapshotOf("broken", [task({ id: "t-bad", check: undefined })]),
+        snapshotOf("fine", [task({ id: "t-good" })]),
+      ];
+      let passed = 0;
+      const all = yield* Deferred.make<void>();
+      const saved = yield* Deferred.make<void>();
+      yield* saving(dir)(Stream.fromIterable(told).pipe(Stream.concat(Stream.never))).pipe(
+        Stream.tap(() =>
+          ++passed === told.length ? Deferred.succeed(all, undefined) : Effect.void,
+        ),
+        Stream.runDrain,
+        Effect.provideService(FileSystem.FileSystem, {
+          ...fs,
+          rename: (from, to) =>
+            fs.rename(from, to).pipe(Effect.andThen(Deferred.succeed(saved, undefined))),
+        }),
+        Effect.forkScoped,
+      );
+      yield* Deferred.await(all);
+      yield* TestClock.adjust("1 second");
+      yield* Deferred.await(saved);
+
+      const boards = yield* savedBoards(dir);
+      expect(Arr.map(boards, ({ machine }) => machine.installation)).toEqual(["fine"]);
     }).pipe(Effect.scoped, Effect.provide(TestClock.layer())),
   ));
