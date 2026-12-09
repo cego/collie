@@ -99,6 +99,16 @@ test("local answers preserve native answer content, offers and Flow after mutati
             set,
             request: `hold-${set}`,
           });
+          expect(yield* client.read({ tool: "collie_run", input: { run: waiting.id } })).toContain(
+            `"actions":["${set ? "release" : "hold"}","stop"]`,
+          );
+          // WARNING: a release returns before its wake, which enters the wait step again.
+          yield* until(
+            () => toolNamed("collie_run")!.call(env, { run: waiting.id }),
+            (answer) =>
+              Arr.filter(Str.split("\n")(answer), (line) => line === "- wait").length ===
+              (set ? 1 : 2),
+          );
           yield* until(
             () => client.run({ runId: waiting.id }),
             (view) => view?.status.status === "suspended",
