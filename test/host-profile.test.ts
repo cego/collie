@@ -164,7 +164,9 @@ const spinFor = (ms: number) => {
 const profiledOverRpc = (dir: string, window: Effect.Effect<unknown>) =>
   Effect.gen(function* () {
     const handlers = yield* Layer.build(
-      ProfileOnly.toLayer({ profile: yield* profilerOf(dir, () => Effect.asVoid(window)) }),
+      ProfileOnly.toLayer({
+        profile: yield* profilerOf(dir, () => Effect.asVoid(window)),
+      }),
     );
     let answered: (
       response: RpcMessage.FromServer<RpcGroup.Rpcs<typeof ProfileOnly>>,
@@ -219,7 +221,9 @@ test("the profile RPC credits the CPU its turns used to the innermost span runni
       let afterwards: Fiber.Fiber<never> | undefined;
       const profile = yield* profiledOverRpc(
         dir,
-        Effect.all([here(), there(), asleep(), inNoSpan], { concurrency: "unbounded" }).pipe(
+        Effect.all([here(), there(), asleep(), inNoSpan], {
+          concurrency: "unbounded",
+        }).pipe(
           Effect.andThen(
             Effect.map(Effect.forkDetach(after()), (fiber) => {
               afterwards = fiber;
@@ -265,6 +269,27 @@ test("turn time opened and closed inside one task counts only what ran between t
       expect(bySpan.get("window.child")).toBeGreaterThanOrEqual(10);
       expect(bySpan.get("window.child")).toBeLessThan(20);
       expect(mainThreadMs).toBeLessThan(65);
+    }),
+  ));
+
+test("the instruction a fiber resumes with after an automatic yield counts to that fiber's span", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const busy = Effect.fn("resumed.busy")(function* () {
+        yield* Effect.void;
+        yield* Effect.sync(() => spinFor(40));
+      });
+      const { bySpan } = yield* Effect.gen(function* () {
+        yield* Effect.yieldNow;
+        startTurnTime();
+        yield* busy();
+        return stopTurnTime();
+      }).pipe(
+        Effect.provideService(Scheduler.MaxOpsBeforeYield, 2),
+        Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
+      );
+      expect(bySpan.get("resumed.busy")).toBeGreaterThanOrEqual(38);
+      expect(bySpan.get("(no span)") ?? 0).toBeLessThan(3);
     }),
   ));
 
@@ -373,7 +398,9 @@ test("a profile's client waits out a host silent past the default ping timeout, 
       const fs = yield* FileSystem.FileSystem;
       const answeredAfter = (silentMs: number, peer?: string) =>
         Effect.gen(function* () {
-          const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-profile-wait-" });
+          const dir = yield* fs.makeTempDirectoryScoped({
+            prefix: "collie-profile-wait-",
+          });
           if (peer !== undefined) {
             yield* fs.makeDirectory(`${dir}/peers`);
             yield* fs.writeFileString(
@@ -388,7 +415,10 @@ test("a profile's client waits out a host silent past the default ping timeout, 
           yield* clock.setTime(yield* Clock.currentTimeMillis);
           const asked = yield* Effect.forkChild(
             profileHost(
-              { ...readEnv({ HOME: dir, COLLIE_STATE_DIR: dir }), machine: peer },
+              {
+                ...readEnv({ HOME: dir, COLLIE_STATE_DIR: dir }),
+                machine: peer,
+              },
               { forMs: 500, top: 5 },
             ).pipe(Effect.provideService(Clock.Clock, clock)),
           );

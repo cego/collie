@@ -1,4 +1,5 @@
 import { Context, Fiber, Tracer } from "effect";
+import type { Effect, Exit } from "effect";
 import * as Arr from "effect/Array";
 import * as Scheduler from "effect/Scheduler";
 
@@ -19,7 +20,7 @@ export const spanNameOf = (fiber: Pick<RunningFiber, "context"> | undefined) => 
 
 interface TurnTime {
   bySpan: Map<string, number> | undefined;
-  inTask: boolean;
+  inTurn: boolean;
   span: string | undefined;
   from: number;
   began: number;
@@ -32,66 +33,75 @@ const threadCpuMs = () => {
 
 export const turnTime: TurnTime = {
   bySpan: undefined,
-  inTask: false,
+  inTurn: false,
   span: undefined,
   from: 0,
   began: 0,
 };
 
-const credit = (bySpan: Map<string, number>) => {
-  const at = threadCpuMs();
-  const span = turnTime.span ?? NO_SPAN;
-  bySpan.set(span, (bySpan.get(span) ?? 0) + at - turnTime.from);
-  turnTime.from = at;
-  return at;
-};
-
-const entered = (span: string) => {
+const switchTo = (span: string | undefined) => {
   const bySpan = turnTime.bySpan;
-  if (!turnTime.inTask || bySpan === undefined || span === turnTime.span) {
+  if (!turnTime.inTurn || bySpan === undefined || span === turnTime.span) {
     return;
   }
+  const at = threadCpuMs();
   if (turnTime.span !== undefined) {
-    credit(bySpan);
+    bySpan.set(turnTime.span, (bySpan.get(turnTime.span) ?? 0) + at - turnTime.from);
   }
   turnTime.span = span;
+  turnTime.from = at;
 };
 
-type ContextSetter = (this: RunningFiber, context: RunningFiber["context"]) => void;
+interface WatchedFiber {
+  setContext: (this: RunningFiber, context: RunningFiber["context"]) => void;
+  runLoop: (this: RunningFiber, effect: Effect.Effect<never>) => Exit.Exit<never>;
+}
 
 let unwatch: (() => void) | undefined;
 
-const watchContexts = (fiber: RunningFiber | undefined) => {
+const watchFibers = (fiber: RunningFiber | undefined) => {
   if (fiber === undefined || unwatch !== undefined) {
     return;
   }
-  const fibers: { setContext: ContextSetter } = Object.getPrototypeOf(fiber);
-  const setContext = fibers.setContext;
-  // WARNING: a span's exit restores its parent's context and runs the parent on without a yield check, so only setContext sees the parent resume.
+  const fibers: WatchedFiber = Object.getPrototypeOf(fiber);
+  const { setContext, runLoop } = fibers;
+  // WARNING: a resumed fiber's first instruction and a span's exit skip the yield check, so only runLoop and setContext see which span runs.
   fibers.setContext = function (context) {
     setContext.call(this, context);
     if (this === Fiber.getCurrent()) {
-      entered(spanNameOf(this));
+      switchTo(spanNameOf(this));
+    }
+  };
+  fibers.runLoop = function (effect) {
+    const outer = Fiber.getCurrent();
+    if (outer === undefined) {
+      turnTime.span = undefined;
+    }
+    switchTo(spanNameOf(this));
+    try {
+      return runLoop.call(this, effect);
+    } finally {
+      switchTo(outer === undefined ? undefined : spanNameOf(outer));
     }
   };
   unwatch = () => {
     fibers.setContext = setContext;
+    fibers.runLoop = runLoop;
     unwatch = undefined;
   };
 };
 
 export const startTurnTime = () => {
   turnTime.bySpan = new Map();
-  watchContexts(Fiber.getCurrent());
+  watchFibers(Fiber.getCurrent());
   turnTime.began = turnTime.from = threadCpuMs();
-  if (turnTime.inTask) {
-    turnTime.span = spanNameOf(Fiber.getCurrent());
-  }
+  turnTime.span = turnTime.inTurn ? spanNameOf(Fiber.getCurrent()) : undefined;
 };
 
 export const stopTurnTime = () => {
   const bySpan = turnTime.bySpan ?? new Map<string, number>();
-  const ended = turnTime.inTask && turnTime.bySpan !== undefined ? credit(bySpan) : threadCpuMs();
+  switchTo(undefined);
+  const ended = threadCpuMs();
   turnTime.bySpan = undefined;
   unwatch?.();
   return { bySpan, mainThreadMs: ended - turnTime.began };
@@ -144,40 +154,29 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
     });
   }
 
-  private run(task: () => void) {
-    turnTime.inTask = true;
-    turnTime.span = undefined;
-    if (turnTime.bySpan !== undefined) {
-      turnTime.from = threadCpuMs();
-    }
-    try {
-      task();
-    } finally {
-      if (turnTime.bySpan !== undefined) {
-        credit(turnTime.bySpan);
-      }
-      turnTime.inTask = false;
-    }
-  }
-
   private turn(budget: number) {
-    const tasks = [...this.left, ...Arr.flatMap(this.buckets, ([, tasks]) => tasks)];
-    this.left = [];
-    this.buckets = [];
-    const started = this.now();
-    const over = () => this.now() - started > budget;
-    for (this.at = 0; ;) {
-      while (this.front.length > 0 && !over()) {
-        this.run(this.front.shift()!);
+    turnTime.inTurn = true;
+    try {
+      const tasks = [...this.left, ...Arr.flatMap(this.buckets, ([, tasks]) => tasks)];
+      this.left = [];
+      this.buckets = [];
+      const started = this.now();
+      const over = () => this.now() - started > budget;
+      for (this.at = 0; ;) {
+        while (this.front.length > 0 && !over()) {
+          this.front.shift()!();
+        }
+        if (this.at >= tasks.length || over()) {
+          break;
+        }
+        tasks[this.at++]!();
       }
-      if (this.at >= tasks.length || over()) {
-        break;
+      this.left = tasks.slice(this.at);
+      if (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
+        this.wake();
       }
-      this.run(tasks[this.at++]!);
-    }
-    this.left = tasks.slice(this.at);
-    if (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
-      this.wake();
+    } finally {
+      turnTime.inTurn = false;
     }
   }
 }
@@ -194,10 +193,7 @@ export class TurnScheduler implements Scheduler.Scheduler {
   }
   private since = 0;
   private readonly yielded = new WeakSet<object>();
-  shouldYield(fiber: RunningFiber) {
-    if (turnTime.bySpan !== undefined) {
-      entered(spanNameOf(fiber));
-    }
+  shouldYield(fiber: Parameters<Scheduler.Scheduler["shouldYield"]>[0]) {
     if (this.yielded.delete(fiber) || fiber.currentOpCount === 1) {
       this.since = this.now();
     }
@@ -210,7 +206,7 @@ export class TurnScheduler implements Scheduler.Scheduler {
     }
     return over;
   }
-  private overTurn(fiber: RunningFiber) {
+  private overTurn(fiber: Parameters<Scheduler.Scheduler["shouldYield"]>[0]) {
     if ((fiber.currentOpCount & 63) !== 0) {
       return false;
     }
