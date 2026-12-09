@@ -45,15 +45,16 @@ the whole list back.
 Results are grouped under the board Task whose Runs include their Run, or under their Run
 when it is on no Task. Each result shows a dot while unseen, its role, size, and how long ago
 it was last observed. Selecting one shows a preview beside the list: its Task, Run, role,
-observation, Machine and source, and the start of a text artefact. Drawing the start of a text
-file marks that revision seen. The Run record can also mark videos and other files seen
-when it presents a native preview. Use **Mark seen** for links, hosted resources including
-those with retained exports, and artefacts whose preview cannot open.
+observation, Machine and source, and the start of a text artefact. Desktop marks that
+revision seen once the preview text is visible. The Run record can also mark videos and
+other files seen when it presents a native preview. Use **Mark seen** for links, hosted
+resources including those with retained exports, and artefacts whose preview cannot open.
 
 A group's **Mark all seen** acknowledges the unseen artefacts its Machine returns
-for those Runs and the submitted filters. The action
-includes later pages. If a host repeats a page, Desktop stops loading more and shows a
-message. In the **Unseen** view, what was just seen leaves the list and its preview stays open.
+for those Runs and the submitted filters. It uses the Task-name matches from that search,
+even if a Task is renamed before you press the button. The action includes later pages.
+Desktop reports when a Machine could not be searched or a host repeats a page. In the
+**Unseen** view, what was just seen leaves the list and its preview stays open.
 
 **Open**, on a result or in the preview, selects the exact artefact in its owning Run's record,
 using the same previews, player, and browser actions. **Back** returns to the collection.
@@ -62,7 +63,8 @@ there too; Desktop keeps no private acknowledgements. A changed revision remains
 an earlier revision was inspected, and a preview whose artefact gains a revision reads the new one.
 
 Coverage names unreachable Machines, hosts needing an upgrade, and, on hosts from before
-History search, historical Runs still being indexed. An empty partial result does not establish that no material exists.
+History search, historical Runs still being indexed. **Nothing matches** appears after the
+search and its Task-name lookups complete with full coverage and no results.
 **Search** asks again with the current filters. If a Machine becomes unreachable, results
 kept from the same earlier search show as saved and stale, with their last observation.
 Their seen controls are disabled until the host answers again.

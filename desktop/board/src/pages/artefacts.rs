@@ -15,6 +15,7 @@ use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Select, SelectAppearance, TextInput,
 };
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const PEEK_BYTES: usize = 2048;
@@ -53,7 +54,11 @@ pub struct Artefacts {
     pub failed: Option<String>,
     /// The filters the shown results answer.
     shown: Option<ArtefactSearchPayload>,
+    task_runs: HashSet<String>,
+    task_searches: usize,
+    task_notes: BTreeSet<String>,
     asks: u64,
+    receipts: HashMap<ArtefactAddress, Artefact>,
     /// The previewed result, as its installation, Run, id and revision.
     pub selected: Option<(String, String, String, i64)>,
     pub peek: Peek,
@@ -93,28 +98,60 @@ impl Artefacts {
             limit: None,
         }
     }
+
+    fn keep_found(&mut self, mut found: FoundArtefact) {
+        if !self.receipts.is_empty()
+            && let Some(item) = self.receipts.get(&address(&found))
+            && item.revision >= found.item.revision
+        {
+            found.item = item.clone();
+        }
+        let prior = self.found.iter_mut().find(|row| same(&row.found, &found));
+        let current = Found {
+            found,
+            stale: false,
+        };
+        match prior {
+            Some(row)
+                if row.found.item.revision < current.found.item.revision
+                    || (row.stale && row.found.item.revision == current.found.item.revision) =>
+            {
+                *row = current;
+            }
+            Some(_) => {}
+            None => self.found.push(current),
+        }
+    }
+
+    fn visible(&self, item: &Artefact) -> bool {
+        self.shown.as_ref().is_none_or(|filters| {
+            filters
+                .role
+                .as_ref()
+                .and_then(Option::as_deref)
+                .is_none_or(|role| role == item.role)
+                && filters
+                    .kind
+                    .as_ref()
+                    .and_then(Option::as_deref)
+                    .is_none_or(|kind| kind == item.kind)
+                && (filters.unseen != Some(Some(true)) || status_of(item) != "Seen")
+        })
+    }
+}
+
+type ArtefactAddress = (String, String, String);
+
+fn address(found: &FoundArtefact) -> ArtefactAddress {
+    (
+        found.installation.clone(),
+        found.item.run.clone(),
+        found.item.id.clone(),
+    )
 }
 
 fn same(a: &FoundArtefact, b: &FoundArtefact) -> bool {
     a.installation == b.installation && a.item.run == b.item.run && a.item.id == b.item.id
-}
-
-fn keep_found(rows: &mut Vec<Found>, found: FoundArtefact) {
-    let prior = rows.iter_mut().find(|row| same(&row.found, &found));
-    let current = Found {
-        found,
-        stale: false,
-    };
-    match prior {
-        Some(row)
-            if row.found.item.revision < current.found.item.revision
-                || (row.stale && row.found.item.revision == current.found.item.revision) =>
-        {
-            *row = current;
-        }
-        Some(_) => {}
-        None => rows.push(current),
-    }
 }
 
 fn named(query: &str, task: &str) -> bool {
@@ -246,25 +283,35 @@ impl App {
 
     /// Marks every unseen artefact of `runs` on `installation` seen, as the shown filters
     /// find them, page by page; the query is left out when it matched the group's Task name.
-    fn mark_all_seen(&self, installation: &str, machine: &str, runs: &[String], by_name: bool) {
-        let Some(shown) = self.pages.artefacts.shown.clone() else {
+    fn mark_all_seen(&self, installation: &str, machine: &str, runs: &[String]) {
+        let state = &self.pages.artefacts;
+        let Some(shown) = &state.shown else {
             return;
         };
         for run in runs
             .iter()
-            .filter(|run| matches_run(&shown, installation, machine, run))
+            .filter(|run| matches_run(shown, installation, machine, run))
         {
-            self.seen_pages(ArtefactSearchPayload {
-                query: if by_name { None } else { shown.query.clone() },
-                run: Some(Some(format!("{installation}:{run}"))),
-                unseen: Some(Some(true)),
-                cursor: None,
-                ..shown.clone()
-            });
+            let run = format!("{installation}:{run}");
+            let query = if state.task_runs.contains(&run) {
+                None
+            } else {
+                shown.query.clone()
+            };
+            self.seen_pages(
+                ArtefactSearchPayload {
+                    query,
+                    run: Some(Some(run)),
+                    unseen: Some(Some(true)),
+                    cursor: None,
+                    ..shown.clone()
+                },
+                machine.to_string(),
+            );
         }
     }
 
-    fn seen_pages(&self, asked: ArtefactSearchPayload) {
+    fn seen_pages(&self, asked: ArtefactSearchPayload, machine: String) {
         let Some(core) = self.core.clone() else {
             return;
         };
@@ -275,16 +322,22 @@ impl App {
                 let page = match answer {
                     Ok(page) => page,
                     Err(why) => {
-                        app.pages.artefacts.failed = Some(why.to_string());
+                        app.pages.artefacts.failed =
+                            Some(format!("Mark all seen is incomplete. {why}"));
                         return;
                     }
                 };
+                let coverage = run_note(&page, &asked, &machine);
                 for one in page.items {
                     let revision = one.item.revision;
                     app.send_seen(one, Some(revision));
                 }
                 if let Some(next) = app.onward(&asked, page.next) {
-                    app.seen_pages(next);
+                    app.seen_pages(next, machine);
+                }
+                if let Some(why) = coverage {
+                    app.pages.artefacts.failed =
+                        Some(format!("Mark all seen is incomplete. {why}"));
                 }
             },
         );
@@ -306,7 +359,7 @@ impl App {
         })
     }
 
-    fn ask_by_task(&self, asked: ArtefactSearchPayload, ask: u64) {
+    fn ask_by_task(&self, asked: ArtefactSearchPayload, machine: String, ask: u64) {
         let Some(core) = self.core.clone() else {
             return;
         };
@@ -321,22 +374,32 @@ impl App {
                 let page = match answer {
                     Ok(page) => page,
                     Err(why) => {
-                        state.failed = Some(why.to_string());
+                        state.task_searches -= 1;
+                        state
+                            .task_notes
+                            .insert(format!("Search on {machine} failed. {why}"));
                         return;
                     }
                 };
+                if let Some(why) = run_note(&page, &asked, &machine) {
+                    state.task_notes.insert(why);
+                }
                 for one in page.items {
-                    keep_found(&mut state.found, one);
+                    state.keep_found(one);
                 }
                 app.reselect();
                 if let Some(next) = app.onward(&asked, page.next) {
-                    app.ask_by_task(next, ask);
+                    app.ask_by_task(next, machine, ask);
+                } else {
+                    app.pages.artefacts.task_searches -= 1;
                 }
             },
         );
     }
 
-    fn search_task_names(&self, filters: &ArtefactSearchPayload, ask: u64) {
+    fn search_task_names(&mut self, filters: &ArtefactSearchPayload, ask: u64) {
+        self.pages.artefacts.task_runs.clear();
+        self.pages.artefacts.task_notes.clear();
         let Some(query) = filters.query.as_ref().and_then(Option::as_deref) else {
             return;
         };
@@ -353,12 +416,18 @@ impl App {
                 .into_iter()
                 .filter(|run| matches_run(filters, placed.installation, machine, run))
             {
+                let run = format!("{}:{run}", placed.installation);
+                if !self.pages.artefacts.task_runs.insert(run.clone()) {
+                    continue;
+                }
+                self.pages.artefacts.task_searches += 1;
                 self.ask_by_task(
                     ArtefactSearchPayload {
                         query: None,
-                        run: Some(Some(format!("{}:{run}", placed.installation))),
+                        run: Some(Some(run)),
                         ..filters.clone()
                     },
+                    machine.to_string(),
                     ask,
                 );
             }
@@ -372,6 +441,8 @@ impl App {
         let state = &mut self.pages.artefacts;
         if !more {
             state.asks += 1;
+            state.task_searches = 0;
+            state.receipts.clear();
         }
         state.searching = true;
         state.failed = None;
@@ -400,26 +471,26 @@ impl App {
                     .onward(&asked, page.next)
                     .and_then(|next| next.cursor.flatten());
                 let state = &mut app.pages.artefacts;
-                let mut found: Vec<Found> = Vec::new();
-                if more {
-                    found.append(&mut state.found);
-                }
+                let prior = if more {
+                    Vec::new()
+                } else {
+                    std::mem::take(&mut state.found)
+                };
                 for one in page.items {
-                    keep_found(&mut found, one);
+                    state.keep_found(one);
                 }
                 if !more && state.shown.as_ref() == Some(&filters) {
-                    for kept in state.found.drain(..) {
+                    for kept in prior {
                         if away(&page.machines, &kept.found).is_some()
-                            && !found.iter().any(|one| same(&one.found, &kept.found))
+                            && !state.found.iter().any(|one| same(&one.found, &kept.found))
                         {
-                            found.push(Found {
+                            state.found.push(Found {
                                 stale: true,
                                 ..kept
                             });
                         }
                     }
                 }
-                state.found = found;
                 state.machines = page.machines;
                 state.next = next;
                 state.shown = Some(filters.clone());
@@ -504,11 +575,17 @@ impl App {
                 match answer {
                     Ok(item) => {
                         if let Some(row) = state.found.iter_mut().find(|one| {
-                            !one.stale
-                                && same(&one.found, &found)
-                                && one.found.item.revision <= item.revision
+                            same(&one.found, &found) && one.found.item.revision <= item.revision
                         }) {
-                            row.found.item = item;
+                            row.found.item = item.clone();
+                        }
+                        let address = address(&found);
+                        if state
+                            .receipts
+                            .get(&address)
+                            .is_none_or(|prior| prior.revision <= item.revision)
+                        {
+                            state.receipts.insert(address, item);
                         }
                         app.reselect();
                     }
@@ -605,13 +682,9 @@ struct Group<'a> {
 fn groups<'a>(app: &'a App) -> Vec<Group<'a>> {
     let placed = model::placed(&app.machines);
     let state = &app.pages.artefacts;
-    let unseen_only = state
-        .shown
-        .as_ref()
-        .is_some_and(|shown| shown.unseen == Some(Some(true)));
     let mut groups: Vec<Group<'a>> = Vec::new();
     for (index, one) in state.found.iter().enumerate() {
-        if unseen_only && status_of(&one.found.item) == "Seen" {
+        if !state.visible(&one.found.item) {
             continue;
         }
         let run = &one.found.item.run;
@@ -789,19 +862,9 @@ fn group(app: &App, k: &Kit, group: &Group) -> El {
     };
     let installation = found[group.indices[0]].found.installation.clone();
     let machine = group.machine.clone();
-    let query = app
-        .pages
-        .artefacts
-        .shown
-        .as_ref()
-        .and_then(|shown| shown.query.clone().flatten())
-        .unwrap_or_default();
-    let (runs, by_name) = match &group.task {
-        Some(task) => (
-            runs_of(&task.task.run, &task.task.runs),
-            named(&query, &task.task.name),
-        ),
-        None => (vec![group.run.clone()], false),
+    let runs = match &group.task {
+        Some(task) => runs_of(&task.task.run, &task.task.runs),
+        None => vec![group.run.clone()],
     };
     let header = row()
         .w_full()
@@ -830,9 +893,7 @@ fn group(app: &App, k: &Kit, group: &Group) -> El {
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .disabled(!unseen && app.pages.artefacts.next.is_none())
-                .on_press(move |app: &mut App| {
-                    app.mark_all_seen(&installation, &machine, &runs, by_name)
-                })
+                .on_press(move |app: &mut App| app.mark_all_seen(&installation, &machine, &runs))
                 .build(k)
                 .key("artefacts-seen-all"),
         );
@@ -911,12 +972,11 @@ fn preview(app: &App, k: &Kit) -> El {
         Peek::None => None,
         Peek::Reading => Some(muted(k, "Reading its start…")),
         Peek::Text(said) => Some(
-            code(k, said.clone())
-                .key("artefacts-peek")
-                .w_full()
+            el().w_full()
                 .padding(10.0)
                 .radius(k.radius.sm)
-                .fill(k.c.layer_02),
+                .fill(k.c.layer_02)
+                .child(code(k, said.clone()).key("artefacts-peek").w_full()),
         ),
         Peek::Failed(why) => Some(muted(k, format!("Its start could not be read: {why}"))),
     };
@@ -1018,6 +1078,20 @@ fn machine_note(one: &MachineSearched) -> Option<String> {
     }
 }
 
+fn run_note(page: &FlockArtefacts, asked: &ArtefactSearchPayload, machine: &str) -> Option<String> {
+    let (installation, _) = asked.run.as_ref()?.as_deref()?.split_once(':')?;
+    let covered = page.machines.iter().find(|one| {
+        one.installation.as_deref() == Some(installation)
+            || (one.installation.is_none() && one.machine == machine)
+    });
+    match covered {
+        Some(one) => machine_note(one),
+        None => Some(format!(
+            "{machine} was not searched. Its host did not answer for this Run."
+        )),
+    }
+}
+
 fn role_select(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let state = &app.pages.artefacts;
     let mut roles: Vec<String> = [ANY_ROLE, OTHER_ROLE]
@@ -1090,7 +1164,9 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let unseen = state
         .found
         .iter()
-        .filter(|one| !one.stale && status_of(&one.found.item) != "Seen")
+        .filter(|one| {
+            !one.stale && state.visible(&one.found.item) && status_of(&one.found.item) != "Seen"
+        })
         .count();
     let filters = row()
         .w_full()
@@ -1167,7 +1243,8 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             )),
         filters,
     ];
-    if state.searching {
+    let searching = state.searching || state.task_searches != 0;
+    if searching {
         children.push(muted(k, "Searching each Machine…").role("status"));
     }
     if let Some(why) = &state.failed {
@@ -1177,9 +1254,11 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .machines
         .iter()
         .filter_map(machine_note)
+        .chain(state.task_notes.iter().cloned())
         .map(|note| muted(k, note).role("status"))
         .collect();
-    if !notes.is_empty() {
+    let covered = notes.is_empty();
+    if !covered {
         children.push(
             col()
                 .w_full()
@@ -1189,7 +1268,13 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         );
     }
     let shown = groups(app);
-    if state.shown.is_some() && shown.is_empty() {
+    if state.shown.is_some()
+        && shown.is_empty()
+        && !searching
+        && state.next.is_none()
+        && covered
+        && state.failed.is_none()
+    {
         children.push(
             col()
                 .key("artefacts-empty")
@@ -1252,19 +1337,21 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
 pub fn frame_drawn(runtime: &rune::Runtime<App>) {
     let app = &runtime.state;
     let state = &app.pages.artefacts;
-    if app.nav.page != Page::Artefacts || !matches!(state.peek, Peek::Text(_)) {
+    if app.nav.page != Page::Artefacts
+        || !matches!(state.peek, Peek::Text(_))
+        || state.looked.load(Ordering::Acquire)
+    {
         return;
     }
     let Some(([x, y, w, h], opacity)) = runtime.presented("artefacts-peek") else {
         return;
     };
+    let Some(([left, top, width, height], _)) = runtime.presented("artefacts-page") else {
+        return;
+    };
     if opacity <= 0.0
-        || w <= 0.0
-        || h <= 0.0
-        || x >= runtime.viewport.0
-        || y >= runtime.viewport.1
-        || x + w <= 0.0
-        || y + h <= 0.0
+        || x.max(left).max(0.0) >= (x + w).min(left + width).min(runtime.viewport.0)
+        || y.max(top).max(0.0) >= (y + h).min(top + height).min(runtime.viewport.1)
     {
         return;
     }
