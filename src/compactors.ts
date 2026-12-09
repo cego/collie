@@ -200,7 +200,10 @@ const readEvents: (
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const file = path.join(dir, TELEMETRY);
-  const info = yield* fs.stat(file).pipe(Effect.option);
+  const info = yield* fs.stat(file).pipe(
+    Effect.asSome,
+    Effect.catchReason("PlatformError", "NotFound", () => Effect.succeedNone),
+  );
   if (Option.isNone(info)) {
     readEventsCache.delete(dir);
     return [];

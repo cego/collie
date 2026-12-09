@@ -768,6 +768,15 @@ test("telemetry put back after it went missing is read again", () =>
     }),
   ));
 
+test("usage of telemetry the host cannot stat fails instead of reading as absent", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* fs.symlink(telemetryFile(), telemetryFile());
+      const failed = yield* claude.usage(ctx()).pipe(Effect.flip);
+      expect(failed._tag).toBe("PlatformError");
+    }),
+  ));
+
 test("the host keeps the telemetry of at most 256 agents, dropping the longest unread", () =>
   runEffect(
     Effect.gen(function* () {
