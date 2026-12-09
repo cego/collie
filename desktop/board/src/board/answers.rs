@@ -141,73 +141,68 @@ pub struct Receipt {
 }
 
 pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Option<CardQuestion> {
-    let Some(Decision::Question(decision)) = &task.decision else {
-        return None;
-    };
     let open = open_questions(task);
     let answer_of = |q: &Question| state.answers.get(&answer_key(installation, &q.run, &q.id));
     let unanswered: Vec<&&Question> = open.iter().filter(|q| answer_of(q).is_none()).collect();
-    let held = open
+    let held: Vec<Receipt> = open
         .iter()
         .filter_map(|q| {
             let key = answer_key(installation, &q.run, &q.id);
             let answer = state.answers.get(&key).filter(|a| a.held)?;
             Some(Receipt {
-                question: q.id.clone(),
+                question: format!("{}-{}", q.run, q.id),
                 key,
                 said: sending_said(answer),
             })
         })
         .collect();
-    let text = unanswered
-        .first()
-        .map(|q| q.text.clone())
-        .or_else(|| open.first().map(|q| q.text.clone()))
-        .unwrap_or_else(|| decision.text.clone());
-    if !unanswered.is_empty() || open.is_empty() {
-        return Some(CardQuestion {
-            text,
-            label: Some(if unanswered.len() > 1 {
-                format!("Answer {} questions…", unanswered.len())
-            } else {
-                "Answer…".into()
-            }),
-            pending: None,
-            held,
-            asking: unanswered.first().map(|q| (**q).clone()),
-        });
-    }
-    let answers: Vec<&InFlight> = open
+    let sent: Vec<&InFlight> = open
         .iter()
         .filter_map(|q| answer_of(q))
         .filter(|a| !a.held)
         .collect();
-    let Some(first) = answers.first() else {
-        return Some(CardQuestion {
-            text,
+    let pending = sent.first().map(|first| {
+        let machine = &first.machine;
+        if sent.len() == 1 {
+            sending_said(first)
+        } else if sent.iter().any(|a| !a.confirmed) {
+            format!("Sending {} answers to {machine}…", sent.len())
+        } else {
+            format!(
+                "Answered {} questions; waiting for {machine}'s board",
+                sent.len()
+            )
+        }
+    });
+    let first_text = || open.first().map(|q| q.text.clone());
+    // A proposal takes the decision while questions stay open: their answers still show.
+    let Some(Decision::Question(decision)) = &task.decision else {
+        return (!held.is_empty() || pending.is_some()).then(|| CardQuestion {
+            text: first_text().unwrap_or_default(),
             label: None,
-            pending: None,
+            pending,
             held,
             asking: None,
         });
     };
-    let machine = &first.machine;
-    let pending = if answers.len() == 1 {
-        sending_said(first)
-    } else if answers.iter().any(|a| !a.confirmed) {
-        format!("Sending {} answers to {machine}…", answers.len())
-    } else {
-        format!(
-            "Answered {} questions; waiting for {machine}'s board",
-            answers.len()
-        )
-    };
+    let text = unanswered
+        .first()
+        .map(|q| q.text.clone())
+        .or_else(first_text)
+        .unwrap_or_else(|| decision.text.clone());
+    let label = (!unanswered.is_empty() || open.is_empty()).then(|| {
+        if unanswered.len() > 1 {
+            format!("Answer {} questions…", unanswered.len())
+        } else {
+            "Answer…".into()
+        }
+    });
     Some(CardQuestion {
         text,
-        label: None,
-        pending: Some(pending),
+        label,
+        pending,
         held,
-        asking: None,
+        asking: unanswered.first().map(|q| (**q).clone()),
     })
 }
 

@@ -1825,15 +1825,19 @@ impl App {
         sent
     }
 
-    /// Answers the card's question `question` with `option` in one click, held for Undo.
-    pub fn answer_on_card(&mut self, card: &str, question: &str, option: &str) {
+    /// Answers Run `run`'s question `question` on the card with `option` in one click, held for Undo.
+    pub fn answer_on_card(&mut self, card: &str, run: &str, question: &str, option: &str) {
         let Some((installation, machine)) = self
             .placed_by(card)
             .map(|p| (p.installation.to_string(), p.machine.clone()))
         else {
             return;
         };
-        let Some(question) = self.open_of(card).into_iter().find(|q| q.id == question) else {
+        let Some(question) = self
+            .open_of(card)
+            .into_iter()
+            .find(|q| q.run == run && q.id == question)
+        else {
             return;
         };
         let before = self.questionnaire_of(&installation, &question);
