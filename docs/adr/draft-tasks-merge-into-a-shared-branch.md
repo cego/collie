@@ -1,6 +1,6 @@
 # Tasks merge into a shared branch
 
-**Status: draft.** Builds on
+**Status: draft, to be built.** Builds on
 [ADR-draft-a-merge-request-is-released-on-a-humans-go](draft-a-merge-request-is-released-on-a-humans-go.md)
 (Release, Merge and Stage, and the rule of 2026-10-13),
 [ADR-draft-a-tasks-work-is-what-its-runs-worked-on](draft-a-tasks-work-is-what-its-runs-worked-on.md)
@@ -34,20 +34,21 @@ branch, or adopts a branch that origin already has. Any actor may create one: it
 nothing to the default branch or to production. It is recorded under the Actor who made it.
 
 **D2. A Run has one target branch, and one resolver answers it.** A Run's **target branch**
-is its `onto`; else the target of its merge request, as the forge reads it; else the
+is its blocker's branch while it is a Stacked Change whose blocker has not merged (D7);
+else its `onto`; else the target of its merge request, as the forge reads it; else the
 default branch. Everything a Run did against the default branch asks the resolver instead:
 
 - the branch cut at placement;
 - Integration;
 - the review's merge-base;
 - nothing-to-land;
-- a Change's own tests and drift;
+- a Change's own tests and drift, and the Baseline its failing tests are run against;
 - publish;
 - recovery and the park re-check;
 - a Prerequisite's wait.
 
-A Run with no `onto` and no merge request gets the default branch, so it behaves as
-before. A miss here would judge a Run against the default branch without saying so, so the
+A Run with no `onto` and no merge request gets the default branch, or its blocker's branch
+when Stacked, so it behaves as before. A miss here would judge a Run against the default branch without saying so, so the
 resolver is the only place that answers it.
 
 - Rejected: passing `onto` to each caller. Each new caller would be one more place to
@@ -87,8 +88,13 @@ merged already settles it.
 - Rejected: keeping a merged-in Task in Review & test until the final merge request merges.
   A long-lived branch would keep every one of its Tasks on the board for weeks.
 
-**D7. Stacked is unchanged.** A Stacked Change still cuts from its blocker's branch and
-targets it. A shared branch is not a blocker.
+**D7. Stacked is unchanged, and comes first.** A Stacked Change still cuts from its
+blocker's branch and targets it. While its blocker has not merged, the resolver answers the
+blocker's branch, before any `onto`. The Change still inherits its plan's `onto`, and so does
+its blocker, so the blocker's merge request targets the shared branch. When the blocker merges,
+the forge retargets the Change's merge request to the shared branch; Collie reads that
+retarget and never makes it itself. From then on the resolver answers the shared branch, from
+`onto` and from the forge alike. A shared branch is not a blocker.
 
 **D8. Seam for slice 14.** A Project Manager's merge into a shared branch goes through the
 same Merge path, under a grant. This ADR does not grant it.
@@ -102,7 +108,8 @@ shared branch that targets anything but the default branch.
   onto the shared branch, and is reviewed only on its own change.
 - The UI says "shared branch", never "integration branch": that name would clash with
   **Integration**.
-- A Task merged into a shared branch leaves the board, although its work has not reached
-  the default branch. Its status names the shared branch, and the shared branch's Task stays
-  on the board until the final merge request merges.
+- A Task merged into a shared branch moves to Done (the board's Finished section) and is
+  archived by the same Landed and archive rules as any merged Task, although its work has not
+  reached the default branch. Its card and status read "Merged into `<branch>`" there. The
+  shared branch's Task stays on the board until the final merge request merges.
 - Merging to the default branch, the final merge request included, stays mk's.
