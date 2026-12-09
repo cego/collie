@@ -78,6 +78,9 @@ pub struct Editing {
     pub id: String,
     pub hash: String,
     pub text: TextEdit,
+    original: String,
+    proposed_by: String,
+    show_original: bool,
     pending: Option<String>,
     pub refused: Option<String>,
 }
@@ -251,6 +254,8 @@ impl App {
             id: entry.item.id.clone(),
             hash: entry.item.hash.clone(),
             text: TextEdit::new(entry.item.proposed.clone()),
+            original: entry.item.proposed.clone(),
+            proposed_by: entry.item.proposed_by.clone(),
             ..Editing::default()
         });
     }
@@ -399,6 +404,7 @@ fn write_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .width(None)
                 .label("Guidance")
                 .placeholder("One instruction, in plain words.")
+                .read_only(busy)
                 .on_edit(|app: &mut App| &mut write_form(app).text)
                 .build(k)
                 .key("guidance-write-text"),
@@ -443,13 +449,11 @@ fn write_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
     layer.extend(above);
 }
 
-fn editing_text(app: &mut App) -> &mut TextEdit {
-    &mut app
-        .pages
+fn edit_form(app: &mut App) -> &mut Editing {
+    app.pages
         .guidance
         .editing
         .get_or_insert_with(Editing::default)
-        .text
 }
 
 fn edit_dialog(state: &Guidance, k: &Kit, layer: &mut Vec<El>) {
@@ -468,9 +472,33 @@ fn edit_dialog(state: &Guidance, k: &Kit, layer: &mut Vec<El>) {
             TextArea::new(&editing.text)
                 .rows(4)
                 .label("The guidance, in your words")
-                .on_edit(editing_text)
+                .read_only(busy)
+                .on_edit(|app: &mut App| &mut edit_form(app).text)
                 .build(k)
                 .key("guidance-edit-text"),
+        )
+        .child(
+            Collapsible::new(
+                format!("What {} proposed", editing.proposed_by),
+                editing.show_original,
+            )
+            .ghost()
+            .arrow_always()
+            .on_toggle(|app: &mut App| {
+                let editing = edit_form(app);
+                editing.show_original = !editing.show_original;
+            })
+            .child(
+                col()
+                    .w_full()
+                    .max_h(160.0)
+                    .scroll(rune::ScrollSpec {
+                        stick_bottom: false,
+                    })
+                    .child(wording(k, &editing.original)),
+            )
+            .build(k)
+            .key("guidance-edit-original"),
         )
         .child(muted(k, "Agents get exactly what you write here."))
         .children(editing.refused.as_ref().map(|why| {

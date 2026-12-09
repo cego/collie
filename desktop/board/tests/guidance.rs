@@ -185,6 +185,11 @@ fn proposals_accept_in_my_words_and_reject_on_the_machine_that_keeps_them() {
         acted(&harness)[1],
         json!({ "installation": "i-vm", "action": { "_tag": "Confirm", "proposal": "p-1", "hash": "h-1", "text": CHOSEN } })
     );
+    tap(&mut runtime, "guidance-edit-text", &mut at);
+    runtime.paste("Change after submission");
+    runtime.frame_at(at);
+    let editing = runtime.state.pages.guidance.editing.as_ref().unwrap();
+    assert_eq!(editing.text.text, format!(" {CHOSEN} "));
     harness.fake.answer(
         "act",
         Err(collie_desktop_board::calls::CallError(
@@ -198,6 +203,11 @@ fn proposals_accept_in_my_words_and_reject_on_the_machine_that_keeps_them() {
         "a refused edit keeps its wording to say why"
     );
     assert!(said(&runtime, "ProposalRefused: not_pending"));
+    tap(&mut runtime, "guidance-edit-text", &mut at);
+    runtime.paste("Try again");
+    runtime.frame_at(at);
+    let editing = runtime.state.pages.guidance.editing.as_ref().unwrap();
+    assert!(editing.text.text.contains("Try again"));
     runtime.state.pages.guidance.editing = None;
 
     tap(&mut runtime, "proposal-p-1/proposal-reject", &mut at);
@@ -468,10 +478,40 @@ fn written_guidance_is_added_to_the_project_the_page_is_for_in_the_operators_wor
             json!({ "installation": "i-vm", "action": { "_tag": "Guidance", "project": "led", "text": LEDGER } })
         ]
     );
+    tap(&mut runtime, "guidance-write-text", &mut at);
+    runtime.paste("Change after submission");
+    runtime.frame_at(at);
+    let writing = runtime.state.pages.guidance.writing.as_ref().unwrap();
+    assert_eq!(writing.text.text, format!(" {LEDGER} "));
     harness.fake.answer("act", Ok(json!("Guidance added")));
     settle(&harness, &mut runtime);
     assert!(runtime.state.pages.guidance.writing.is_none());
     assert_eq!(harness.fake.asked_of("guidance").len(), 2, "it reads again");
+}
+
+#[test]
+fn rewording_guidance_keeps_the_original_one_click_away() {
+    let harness = Harness::<App>::new();
+    let mut runtime = page(&harness, Page::Guidance);
+    let mut at = 100.0;
+    tap(&mut runtime, "proposal-p-1/proposal-edit", &mut at);
+    let editing = runtime.state.pages.guidance.editing.as_mut().unwrap();
+    editing.text.replace_text(CHOSEN);
+    runtime.invalidate();
+    runtime.frame_at(at);
+    assert!(runtime.elements().iter().all(|element| {
+        !element.path.contains("/guidance-edit-dialog/")
+            || element.text.as_deref() != Some("Refunds over 500 EUR need a second approver")
+    }));
+
+    tap_label(&mut runtime, "What chat proposed", &mut at);
+    drawn_in(
+        &runtime,
+        "guidance-edit-dialog",
+        "Refunds over 500 EUR need a second approver",
+    );
+    let editing = runtime.state.pages.guidance.editing.as_ref().unwrap();
+    assert_eq!(editing.text.text, CHOSEN);
 }
 
 fn two_builds(app: &mut App) {
