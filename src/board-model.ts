@@ -22,6 +22,7 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
+import { ProjectRef } from "./project";
 import {
   FinishedTasksRead,
   ReviewFinding,
@@ -1513,6 +1514,7 @@ export const NewsBatch = Schema.Struct({
       text: Schema.String,
       at: Schema.String,
       significance: Significance.pipe(Schema.withDecodingDefaultKey(Effect.succeed("routine"))),
+      project: Schema.optionalKey(ProjectRef),
     }),
   ),
   omitted: Schema.Int,
