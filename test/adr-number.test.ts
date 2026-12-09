@@ -160,7 +160,7 @@ test("a number the default branch already has twice is reported and left alone",
     }).pipe(Effect.scoped),
   ));
 
-test("this repository's ADRs are drafts or take the numbers that follow those already landed", () =>
+test("an ADR this branch adds is still a draft, numbered only when it lands", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -182,7 +182,7 @@ test("this repository's ADRs are drafts or take the numbers that follow those al
         : (yield* resolves("master"))
           ? "master"
           : undefined;
-      // WARNING: a shallow CI checkout has no default branch to number against.
+      // WARNING: a shallow CI checkout has no default branch to compare against.
       if (base === undefined) {
         return;
       }
@@ -190,12 +190,7 @@ test("this repository's ADRs are drafts or take the numbers that follow those al
         Str.split(yield* git(root, "ls-tree", "--name-only", base, "docs/adr/"), "\n"),
         (path) => pipe_(path, Str.slice("docs/adr/".length)),
       );
-      const numberOf = (name: string) => Number(/^(\d{4})-/.exec(name)?.[1] ?? Number.NaN);
-      const highest = Math.max(...Arr.filter(Arr.map(landed, numberOf), Number.isInteger));
-      const added = Arr.filter(
-        Arr.map(Arr.difference(names, landed), numberOf),
-        Number.isInteger,
-      ).sort((a, b) => a - b);
-      expect(added).toEqual(Array.from({ length: added.length }, (_, i) => highest + 1 + i));
+      const numbered = Arr.filter(Arr.difference(names, landed), (name) => /^\d{4}-/.test(name));
+      expect(numbered).toEqual([]);
     }),
   ));

@@ -1790,7 +1790,9 @@ working tree and commit it with the landing. With no drafts left it changes noth
 number the default branch already has twice is reported and left as it is.
 
 `test/docs-links.test.ts` fails on a plain-text `ADR-NNNN` or `ADR-draft-<slug>` in the
-docs, `src`, `workflows`, `test` or `desktop` that names no ADR file.
+docs, `src`, `workflows`, `test` or `desktop` that names no ADR file, and
+`test/adr-number.test.ts` fails on a numbered ADR that the default branch does not have, so
+the numbering is the last commit before the merge.
 
 Collie's native desktop is built from the release tag by `desktop-bundle`, which calls
 `.github/workflows/rune-bundle.yml` on Linux and macOS. The Rune shell and compiled
