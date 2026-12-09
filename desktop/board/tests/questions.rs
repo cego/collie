@@ -358,3 +358,164 @@ fn at_320_points_the_answer_form_keeps_its_controls_inside_the_record_and_on_the
         );
     }
 }
+
+/// 2026-11-11T12:00:00Z.
+const NOW: f64 = 1_794_398_400_000.0;
+
+fn card(id: &str, state: &str, more: Value) -> Value {
+    let mut task = json!({
+        "id": id, "name": "Fix the redirect", "project": "content", "state": state, "steps": [],
+        "sentence": "Under way.", "age": "5m", "drift": null, "held": null, "heldBy": null,
+        "decision": null, "agents": [], "children": [], "mr": null, "branch": null,
+        "disposition": null, "landed": false, "ended": null, "mrState": null,
+        "planReady": false, "offer": null, "run": format!("r-{id}"), "runs": [format!("r-{id}")],
+        "at": NOW - 60_000.0,
+    });
+    for (key, value) in more.as_object().into_iter().flatten() {
+        task[key] = value.clone();
+    }
+    task
+}
+
+/// mk-pc's board with `task` on it, drawn on the test clock with Desktop's own poll.
+fn on_board(harness: &Harness<App>, task: Value) -> Runtime<App> {
+    let mut app = App::default();
+    app.core = Some(harness.core.clone());
+    app.board.clock = Some(NOW);
+    app.board.utc_offset = Some(0);
+    app.apply(
+        serde_json::from_value(json!({
+            "machine": {"installation": "inst-pc", "profile": "p-pc", "name": "mk-pc"},
+            "message": {"_tag": "Snapshot", "installation": "inst-pc", "build": "0.118.0",
+                "protocol": 7, "files": true, "herds": [{"id": "h1"}], "tasks": [task], "seq": 1},
+        }))
+        .unwrap(),
+    );
+    let mut runtime = Runtime::new(
+        app,
+        view,
+        (1280.0, 900.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    runtime.poll = Some(collie_desktop_board::poll);
+    runtime.frame(0.0);
+    runtime.frame_at(16.0);
+    runtime
+}
+
+fn keep_the_old_path() -> Value {
+    let asked = json!({"kind": "question", "run": "r-t1", "id": "c1", "step": "plan",
+        "topic": "the path", "text": "Keep the old path working?", "options": [
+            {"id": "yes", "title": "Yes", "subtitle": "Keep it"},
+            {"id": "no", "title": "No", "subtitle": null}]});
+    card(
+        "t1",
+        "blocked",
+        json!({"decision": asked, "questions": [asked]}),
+    )
+}
+
+/// Presses `key` once the panels have landed, the press landing at `at` + 100 ms.
+fn press_at(runtime: &mut Runtime<App>, key: &str, at: f64) {
+    runtime.settle_all();
+    tap(runtime, key, at);
+}
+
+fn answers(harness: &Harness<App>) -> Vec<Value> {
+    sent(harness)
+        .into_iter()
+        .filter(|a| a["_tag"] == "Answer")
+        .collect()
+}
+
+/// The names of the dialog's options.
+fn choices(runtime: &Runtime<App>) -> Vec<String> {
+    within(&runtime.accessibility_json())
+        .into_iter()
+        .filter(|n| n["key"].as_str().is_some_and(|k| k.starts_with("option-")))
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+/// Answers Yes on the card's dialog; the answer lands at the returned millisecond.
+fn answer_yes(runtime: &mut Runtime<App>) -> f64 {
+    press_at(runtime, "card-t1-answer", 100.0);
+    press_at(runtime, "option-0", 300.0);
+    press_at(runtime, "submit-answer", 500.0);
+    600.0
+}
+
+#[test]
+fn a_cards_answer_is_held_with_undo_and_sent_once_five_seconds_on() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on_board(&harness, keep_the_old_path());
+    let answered = answer_yes(&mut runtime);
+    runtime.frame_at(answered + 4_900.0);
+    assert_eq!(said(&runtime, "pending-answer"), "Answered Yes");
+    assert_eq!(said(&runtime, "card-t1-undo"), "Undo");
+    assert!(
+        answers(&harness).is_empty(),
+        "nothing is sent while Undo holds"
+    );
+    runtime.frame_at(answered + 5_000.0);
+    assert_eq!(
+        answers(&harness),
+        [json!({"_tag": "Answer", "runId": "r-t1", "decision": "c1", "value": "yes"})]
+    );
+    assert_eq!(said(&runtime, "pending-answer"), "Sending Yes to mk-pc…");
+    runtime.frame_at(answered + 9_000.0);
+    assert_eq!(answers(&harness).len(), 1, "sent once");
+}
+
+#[test]
+fn undo_sends_nothing_and_gives_the_card_back_its_question_and_choices() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on_board(&harness, keep_the_old_path());
+    press_at(&mut runtime, "card-t1-answer", 100.0);
+    let before = (said(&runtime, "question-text"), choices(&runtime));
+    assert_eq!(before.1, ["Yes", "No"]);
+    press_at(&mut runtime, "option-0", 300.0);
+    press_at(&mut runtime, "submit-answer", 500.0);
+    press_at(&mut runtime, "card-t1-undo", 2_500.0);
+    runtime.frame_at(6_000.0);
+    assert!(answers(&harness).is_empty(), "{:?}", sent(&harness));
+    assert_eq!(said(&runtime, "card-t1-answer"), "Answer…");
+    press_at(&mut runtime, "card-t1-answer", 6_100.0);
+    assert_eq!((said(&runtime, "question-text"), choices(&runtime)), before);
+}
+
+#[test]
+fn an_answer_still_held_when_desktop_shuts_down_is_never_sent() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on_board(&harness, keep_the_old_path());
+    let answered = answer_yes(&mut runtime);
+    runtime.frame_at(answered + 2_000.0);
+    drop(runtime);
+    assert!(answers(&harness).is_empty(), "{:?}", sent(&harness));
+}
+
+#[test]
+fn a_release_from_a_card_still_asks_for_its_confirmation_before_anything_is_sent() {
+    let harness = Harness::<App>::new();
+    let offer = json!({"id": "release", "title": "Release it", "run": "r-t1"});
+    let mut runtime = on_board(
+        &harness,
+        card("t1", "done", json!({"shipping": "merge", "offer": offer})),
+    );
+    press_at(&mut runtime, "card-t1-primary", 100.0);
+    harness.fake.answer(
+        "offers",
+        Ok(json!([{
+            "id": "release", "title": "Release it", "workflow": "release", "arguments": null,
+            "kind": "action", "ships": "release", "primary": true, "unavailable": null,
+            "confirm": "Tags and deploys it."
+        }])),
+    );
+    settle(&mut runtime, &harness, 300.0);
+    runtime.frame_at(6_000.0);
+    assert!(sent(&harness).is_empty(), "{:?}", sent(&harness));
+    assert_eq!(said(&runtime, "offer-confirm"), "Tags and deploys it.");
+}

@@ -378,6 +378,7 @@ fn main() {
         families: rune_theme_opencode::FAMILIES,
         min_size: Some((720.0, 480.0)),
         on_key: Some(collie_desktop_board::shell::on_key),
+        poll: Some(collie_desktop_board::poll),
         setup: Some(start),
         ..AppSpec::new("Collie", (1280.0, 860.0), App::default, view)
     })

@@ -13,6 +13,8 @@ pub struct InFlight {
     pub confirmed: bool,
     /// Which send this is, so a try of one a newer answer replaced changes nothing.
     pub send: u64,
+    /// Held on Desktop while Undo can still take it back; not yet sent.
+    pub held: bool,
 }
 
 /// View-wide, by `answer_key`; nothing here is written to a host.
@@ -36,9 +38,22 @@ impl Answering {
                 machine,
                 confirmed: false,
                 send,
+                held: false,
             },
         );
         self.latest.insert(key.into(), send);
+    }
+
+    pub fn hold(&mut self, key: &str, held: bool) {
+        if let Some(one) = self.answers.get_mut(key) {
+            one.held = held;
+        }
+    }
+
+    /// An answer taken back before it was sent.
+    pub fn undone(&mut self, key: &str) {
+        self.answers.remove(key);
+        self.latest.remove(key);
     }
 
     /// A try of send `send` starting (`None`), confirmed, or failed.
@@ -94,7 +109,9 @@ pub fn open_questions(task: &Task) -> Vec<&Question> {
 }
 
 fn sending_said(answer: &InFlight) -> String {
-    if answer.confirmed {
+    if answer.held {
+        format!("Answered {}", answer.shown)
+    } else if answer.confirmed {
         format!(
             "Answered {}; waiting for {}'s board",
             answer.shown, answer.machine
@@ -110,6 +127,8 @@ pub struct CardQuestion {
     pub text: String,
     pub label: Option<String>,
     pub pending: Option<String>,
+    /// An answer in it is held, so Undo can take it back.
+    pub undo: bool,
 }
 
 pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Option<CardQuestion> {
@@ -133,12 +152,15 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
                 "Answer…".into()
             }),
             pending: None,
+            undo: false,
         });
     }
     let answers: Vec<&InFlight> = open.iter().filter_map(|q| answer_of(q)).collect();
     let machine = &answers[0].machine;
     let pending = if answers.len() == 1 {
         sending_said(answers[0])
+    } else if answers.iter().all(|a| a.held) {
+        format!("Answered {} questions", answers.len())
     } else if answers.iter().any(|a| !a.confirmed) {
         format!("Sending {} answers to {machine}…", answers.len())
     } else {
@@ -151,6 +173,7 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
         text,
         label: None,
         pending: Some(pending),
+        undo: answers.iter().any(|a| a.held),
     })
 }
 
@@ -214,7 +237,7 @@ fn condition_of(entry: &SittingEntry, now: &Now) -> Condition {
     match (open, answer) {
         (true, Some(answer)) => Condition::Answered {
             said: sending_said(answer),
-            sending: !answer.confirmed,
+            sending: !answer.confirmed && !answer.held,
         },
         (true, None) => Condition::Unanswered,
         (false, _) => match &entry.seen {

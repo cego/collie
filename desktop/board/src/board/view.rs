@@ -1378,16 +1378,31 @@ fn card(
     if let Some(asked) = answers::card_question(task, p.installation, &app.board.answering) {
         let mut block = asks("question", asked.text);
         block = match (asked.pending, asked.label) {
-            (Some(pending), _) => block.child(
-                text(pending)
+            (Some(pending), _) => {
+                let said = text(pending)
                     .key("pending-answer")
                     .font(k.ty.small)
                     .color(c.text_muted)
                     .role("status")
                     .live_region(LiveRegion::Polite)
                     .wrap()
-                    .w_full(),
-            ),
+                    .shrink();
+                let undo = asked.undo.then(|| {
+                    let key = key.clone();
+                    small_button("Undo".into(), ButtonVariant::Ghost)
+                        .on_press(move |app: &mut App| app.undo_answers(&key))
+                        .build(k)
+                        .key(format!("{id}-undo"))
+                });
+                block.child(
+                    row()
+                        .w_full()
+                        .gap(8.0)
+                        .center_y()
+                        .child(said)
+                        .children(undo),
+                )
+            }
             (None, Some(label)) => {
                 let key = key.clone();
                 // In a row, so it is as wide as its label, not the card.
