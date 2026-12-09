@@ -864,26 +864,45 @@ const make = Effect.gen(function* () {
         ),
       };
     });
-  const jobsFor = (runs: ReadonlyArray<RunFacts>) =>
+  const tracked = new Map<string, ReadonlyArray<Artefact>>();
+  const trackedOf = (items: ReadonlyArray<Artefact>) =>
+    Arr.filter(items, (item) => item.tracking === "local" || item.provider !== undefined);
+  const jobsFor = (runs: ReadonlyArray<RunFacts>, listing: "due" | "always") =>
     Effect.gen(function* () {
+      const now = yield* Clock.currentTimeMillis;
       const jobs = [];
       for (const run of runs) {
-        jobs.push({
+        const discovery = {
           key: `${run.id}:~discovery`,
           observed: 0,
-          check: reconciling(run.id).withPermit(reconcile(run, true)).pipe(Effect.as(true)),
-        });
-        for (const item of yield* list(run.id)) {
-          if (item.tracking === "local" || item.provider !== undefined) {
-            jobs.push(job(run, item));
-          }
+          check: reconciling(run.id)
+            .withPermit(reconcile(run, true))
+            .pipe(
+              Effect.tap(({ items }) => Effect.sync(() => tracked.set(run.id, trackedOf(items)))),
+              Effect.as(true),
+            ),
+        };
+        let items = tracked.get(run.id);
+        if (items === undefined || listing === "always" || refreshing.due(discovery, now)) {
+          items = trackedOf(yield* list(run.id));
+          tracked.set(run.id, items);
         }
+        jobs.push(discovery, ...Arr.map(items, (item) => job(run, item)));
       }
       return jobs;
     });
   const pass = (runs: ReadonlyArray<RunFacts>) =>
-    jobsFor(runs).pipe(Effect.flatMap(refreshing.pass));
-  const schedule = (run: RunFacts) => jobsFor([run]).pipe(Effect.flatMap(refreshing.schedule));
+    Effect.gen(function* () {
+      const ids = new Set(Arr.map(runs, (run) => run.id));
+      for (const id of tracked.keys()) {
+        if (!ids.has(id)) {
+          tracked.delete(id);
+        }
+      }
+      yield* refreshing.pass(yield* jobsFor(runs, "due"));
+    });
+  const schedule = (run: RunFacts) =>
+    jobsFor([run], "always").pipe(Effect.flatMap(refreshing.schedule));
   const search = Effect.fn("Artefacts.search")(function* (asked: ArtefactSearch) {
     const limit = Math.min(Math.max(asked.limit ?? 50, 1), 200);
     const query = asked.query === undefined ? "" : Str.trim(asked.query);
