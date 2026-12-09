@@ -56,7 +56,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 import * as RpcSchema from "effect/rpc/RpcSchema";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
-import * as RpcServer from "effect/rpc/RpcServer";
+import { rpcServer } from "./rpc-server";
 import manifest from "../package.json";
 import { RunModel, runModelLayer } from "./run-model";
 import {
@@ -5831,7 +5831,7 @@ const own = (
     return yield* Effect.scoped(
       Effect.gen(function* () {
         yield* Layer.build(
-          RpcServer.layer(ServedRpcs.middleware(SlowRpcs)).pipe(
+          rpcServer(ServedRpcs.middleware(SlowRpcs)).pipe(
             Layer.provide(
               Layer.mergeAll(
                 handlers(dir, installation, development, declared, peers),
