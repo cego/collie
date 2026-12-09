@@ -1,6 +1,7 @@
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect, FileSystem, Layer, Stream } from "effect";
+import * as Statement from "effect/sql/Statement";
 import type { Scope } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as WorkflowEngine from "effect/workflow/WorkflowEngine";
@@ -12,6 +13,12 @@ import type { Generation, HostServices } from "../src/engine";
 import { CardRows, cardRowsLayer } from "../src/card-rows";
 import { Store } from "../src/store";
 import { Rig } from "./support/recorder";
+import { makeRunModel } from "../src/run-model";
+import type { RunModelApi } from "../src/run-model";
+import { RunRecords } from "../src/run-records";
+import type { RunRecordsApi } from "../src/run-records";
+import { HeldRecords, StoreWrites } from "../src/store-writes";
+import { runFacts } from "./support/records";
 import { fastForward, runEffect as runLive } from "./support/effect";
 import { installFakeSkills } from "./support/defs";
 import { fixtures, until } from "./support/host";
@@ -65,6 +72,7 @@ const hosted = <A, E>(
     | PlatformServices
     | Scope.Scope
   >,
+  model?: RunModelApi,
 ) =>
   Effect.suspend(() => {
     polls = new Map();
@@ -88,6 +96,14 @@ const hosted = <A, E>(
         ),
         Layer.provideMerge(cardRowsLayer),
         Layer.provideMerge(foundationLayer({ dir: dir(), userDir: rig.userDir })),
+        Layer.provide(
+          model === undefined
+            ? Layer.empty
+            : Layer.mergeAll(
+                Layer.succeed(StoreWrites, model.wrote),
+                Layer.succeed(HeldRecords, model.heldRecords),
+              ),
+        ),
       ),
     ),
     Effect.scoped,
@@ -341,3 +357,113 @@ test("an upgrade keeps an archived Run's merge request without registering its g
 
 test("an upgrade learns the declared target of a generation registered before its hints were kept", () =>
   upgradeKeepsTarget(true));
+
+const stored = (run: string) =>
+  Effect.flatMap(SqlClient.SqlClient, (sql) =>
+    Effect.all({
+      facts: sql<{ readonly name: string; readonly data: string }>`
+        SELECT name, data FROM collie_run_facts WHERE run = ${run} ORDER BY name
+      `,
+      controls: sql<{ readonly control: string; readonly key: string; readonly data: string }>`
+        SELECT control, key, data FROM collie_controls WHERE run = ${run} ORDER BY control, key
+      `,
+      lines: sql<{ readonly journal: string; readonly line: string }>`
+        SELECT journal, line FROM collie_run_lines WHERE run = ${run} ORDER BY journal, seq
+      `,
+    }),
+  ).pipe(Effect.orDie);
+
+const routedAs = (
+  records: RunRecordsApi,
+  run: string,
+  rows: Effect.Success<ReturnType<typeof stored>>,
+) =>
+  Effect.all({
+    facts: Effect.forEach(rows.facts, ({ name }) => records.fact(run, name)),
+    under: records.factsUnder(run, ""),
+    controls: Effect.forEach(rows.controls, ({ control, key }) =>
+      records.control(control, run, key),
+    ),
+    byControl: Effect.forEach(Arr.dedupe(Arr.map(rows.controls, (row) => row.control)), (control) =>
+      records.controlsOf(control, run),
+    ),
+    all: records.controlsIn([run]),
+    lines: Effect.forEach(Arr.dedupe(Arr.map(rows.lines, (row) => row.journal)), (journal) =>
+      records.lines(run, journal),
+    ),
+  });
+
+const asStored = (run: string, rows: Effect.Success<ReturnType<typeof stored>>) => {
+  const journals = Arr.dedupe(Arr.map(rows.lines, (row) => row.journal));
+  const controls = Arr.map(rows.controls, ({ control, key, data }) => ({ control, key, data }));
+  return {
+    facts: Arr.map(rows.facts, (row) => row.data),
+    under: Arr.map(rows.facts, ({ name, data }) => ({ name, data })),
+    controls: Arr.map(rows.controls, (row) => row.data),
+    byControl: Arr.map(Arr.dedupe(Arr.map(rows.controls, (row) => row.control)), (control) =>
+      Arr.flatMap(rows.controls, (row) =>
+        row.control === control ? [{ key: row.key, data: row.data }] : [],
+      ),
+    ),
+    all: controls.length === 0 ? new Map() : new Map([[run, controls]]),
+    lines: Arr.map(journals, (journal) =>
+      Arr.flatMap(rows.lines, (row) => (row.journal === journal ? [row.line] : [])),
+    ),
+  };
+};
+
+const statementsOf = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    let statements = 0;
+    const counting: Statement.Transformer = (self) =>
+      Effect.sync(() => {
+        statements++;
+        return self;
+      });
+    const value = yield* read.pipe(Effect.provideService(Statement.CurrentTransformer, counting));
+    return { value, statements };
+  });
+
+test("a Run reads what SQLite holds while Live, settled, archived and resumed, and from the model only while it is Live", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* makeRunModel(dir(), "installation");
+      yield* hosted(
+        Effect.gen(function* () {
+          const registry = yield* Registry;
+          const records = yield* RunRecords;
+          const same = (run: string, live: boolean) =>
+            Effect.gen(function* () {
+              const ids = yield* liveNow;
+              expect(ids.includes(run)).toBe(live);
+              yield* model.observe(Arr.map(ids, (id) => runFacts({ id })));
+              const rows = yield* stored(run);
+              expect(rows.lines.length).toBeGreaterThan(0);
+              expect(yield* routedAs(records, run, rows)).toEqual(asStored(run, rows));
+              const again = yield* statementsOf(routedAs(records, run, rows));
+              expect(again.value).toEqual(asStored(run, rows));
+              expect(again.statements === 0).toBe(live);
+            });
+          const echo = yield* loaded("echo");
+          const { runId } = yield* started(echo, "old", { text: "hi", times: 1 }, "task-old");
+          yield* reaches(runId, "suspended");
+          yield* same(runId, true);
+
+          yield* registry.control({ runId, control: STOP, set: true });
+          yield* same(runId, true);
+
+          yield* archive("task-old");
+          yield* same(runId, false);
+
+          expect((yield* registry.resume(runId)).applied).toBe(true);
+          yield* reaches(runId, "suspended");
+          yield* same(runId, true);
+
+          yield* registry.answer({ runId, decision: "keep", value: "yes", request: "kept" });
+          yield* reaches(runId, "complete");
+          yield* same(runId, true);
+        }),
+        model,
+      );
+    }),
+  ));

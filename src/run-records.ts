@@ -293,6 +293,8 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
     const keptLines = held?.kept<ReadonlyArray<string>>();
     const keptFacts = held?.kept<ReadonlyArray<{ readonly name: string; readonly data: string }>>();
     const keptControls = held?.kept<ReadonlyArray<ControlRow>>();
+    const routed = <A>(run: string, kept: Effect.Effect<A>, plain: Effect.Effect<A>) =>
+      Effect.suspend(() => (keeps(run) ? kept : plain));
     const factsOfRun = (run: string) => {
       const read = sql<{ readonly name: string; readonly data: string }>`
         SELECT name, data FROM collie_run_facts WHERE run = ${run} ORDER BY name
@@ -351,7 +353,7 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
         const read = sql<{ readonly line: string }>`
           SELECT line FROM collie_run_lines WHERE run = ${run} AND journal = ${journal} ORDER BY seq
         `.pipe(Effect.map(Arr.map((row) => row.line)), Effect.orDie);
-        return keptLines === undefined || !keeps(run) ? read : keptLines(run, journal, read);
+        return keptLines === undefined ? read : routed(run, keptLines(run, journal, read), read);
       },
       linesOf: (runs, journal) =>
         runs.length === 0
@@ -421,16 +423,18 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               }
             }).pipe(sql.withTransaction, Effect.andThen(moved(run)), Effect.orDie),
       fact: (run, name) =>
-        keeps(run)
-          ? Effect.map(factsOfRun(run), (rows) =>
-              Option.getOrNull(
-                Option.map(
-                  Arr.findFirst(rows, (row) => row.name === name),
-                  (row) => row.data,
-                ),
+        routed(
+          run,
+          Effect.map(factsOfRun(run), (rows) =>
+            Option.getOrNull(
+              Option.map(
+                Arr.findFirst(rows, (row) => row.name === name),
+                (row) => row.data,
               ),
-            )
-          : readFact(run, name).pipe(Effect.orDie),
+            ),
+          ),
+          readFact(run, name).pipe(Effect.orDie),
+        ),
       factsOf: (runs, name) =>
         runs.length === 0
           ? Effect.succeed(new Map())
@@ -441,15 +445,17 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
               Effect.orDie,
             ),
       factsUnder: (run, prefix) =>
-        keeps(run)
-          ? Effect.map(
-              factsOfRun(run),
-              Arr.filter((row) => Str.startsWith(prefix)(row.name)),
-            )
-          : sql<{ readonly name: string; readonly data: string }>`
-          SELECT name, data FROM collie_run_facts
-          WHERE run = ${run} AND substr(name, 1, length(${prefix})) = ${prefix} ORDER BY name
-        `.pipe(Effect.orDie),
+        routed(
+          run,
+          Effect.map(
+            factsOfRun(run),
+            Arr.filter((row) => Str.startsWith(prefix)(row.name)),
+          ),
+          sql<{ readonly name: string; readonly data: string }>`
+            SELECT name, data FROM collie_run_facts
+            WHERE run = ${run} AND substr(name, 1, length(${prefix})) = ${prefix} ORDER BY name
+          `.pipe(Effect.orDie),
+        ),
       put: (run, name, value) =>
         writeFact(run, name, value).pipe(
           Effect.andThen(touched(run)),
@@ -490,68 +496,73 @@ export const runRecordsLayer = Layer.effect(RunRecords)(
           Effect.orDie,
         ),
       control: (control, run, key = "") =>
-        keeps(run)
-          ? Effect.map(controlsOfRun(run), (rows) =>
-              Option.getOrNull(
-                Option.map(
-                  Arr.findFirst(rows, (row) => row.control === control && row.key === key),
-                  (row) => row.data,
-                ),
+        routed(
+          run,
+          Effect.map(controlsOfRun(run), (rows) =>
+            Option.getOrNull(
+              Option.map(
+                Arr.findFirst(rows, (row) => row.control === control && row.key === key),
+                (row) => row.data,
               ),
-            )
-          : sql<{ readonly data: string }>`
-          SELECT data FROM collie_controls
-          WHERE control = ${control} AND run = ${run} AND key = ${key}
-        `.pipe(
-              Effect.map(([row]) => row?.data ?? null),
-              Effect.orDie,
             ),
+          ),
+          sql<{ readonly data: string }>`
+            SELECT data FROM collie_controls
+            WHERE control = ${control} AND run = ${run} AND key = ${key}
+          `.pipe(
+            Effect.map(([row]) => row?.data ?? null),
+            Effect.orDie,
+          ),
+        ),
       controlsOf: (control, run) =>
-        keeps(run)
-          ? Effect.map(
-              controlsOfRun(run),
-              Arr.flatMap((row) =>
-                row.control === control ? [{ key: row.key, data: row.data }] : [],
-              ),
-            )
-          : sql<{ readonly key: string; readonly data: string }>`
-          SELECT key, data FROM collie_controls WHERE control = ${control} AND run = ${run} ORDER BY key
-        `.pipe(Effect.orDie),
+        routed(
+          run,
+          Effect.map(
+            controlsOfRun(run),
+            Arr.flatMap((row) =>
+              row.control === control ? [{ key: row.key, data: row.data }] : [],
+            ),
+          ),
+          sql<{ readonly key: string; readonly data: string }>`
+            SELECT key, data FROM collie_controls WHERE control = ${control} AND run = ${run} ORDER BY key
+          `.pipe(Effect.orDie),
+        ),
       everyControl: (control) =>
         sql<{ readonly run: string; readonly key: string; readonly data: string }>`
           SELECT run, key, data FROM collie_controls WHERE control = ${control} ORDER BY run, key
         `.pipe(Effect.orDie),
-      controlsIn: (runs) => {
-        const kept = Arr.filter(runs, keeps);
-        const read = Arr.filter(runs, (run) => !keeps(run));
-        const fromSql =
-          read.length === 0
-            ? Effect.sync(() => new Map<string, Array<ControlRow>>())
-            : sql<ControlRow & { readonly run: string }>`
+      controlsIn: (runs) =>
+        Effect.suspend(() => {
+          const kept = Arr.filter(runs, keeps);
+          const read = Arr.filter(runs, (run) => !keeps(run));
+          const fromSql =
+            read.length === 0
+              ? Effect.sync(() => new Map<string, Array<ControlRow>>())
+              : sql<ControlRow & { readonly run: string }>`
                 SELECT run, control, key, data FROM collie_controls WHERE run IN ${sql.in(read)}
               `.pipe(
-                Effect.map((rows) =>
-                  grouped(rows, (row) => ({
-                    control: row.control,
-                    key: row.key,
-                    data: row.data,
-                  })),
-                ),
-                Effect.orDie,
-              );
-        return Effect.tap(fromSql, (byRun) =>
-          Effect.forEach(
-            kept,
-            (run) =>
-              Effect.map(controlsOfRun(run), (rows) => {
-                if (rows.length > 0) {
-                  byRun.set(run, [...rows]);
-                }
-              }),
-            { discard: true },
-          ),
-        );
-      },
+                  Effect.map((rows) =>
+                    grouped(rows, (row) => ({
+                      control: row.control,
+                      key: row.key,
+                      data: row.data,
+                    })),
+                  ),
+                  Effect.orDie,
+                );
+          return Effect.tap(fromSql, (byRun) =>
+            Effect.forEach(
+              kept,
+              (run) =>
+                Effect.map(controlsOfRun(run), (rows) => {
+                  if (rows.length > 0) {
+                    byRun.set(run, [...rows]);
+                  }
+                }),
+              { discard: true },
+            ),
+          );
+        }),
       setControl: (control, run, data, key = "", moves = run) =>
         (data === null
           ? sql`DELETE FROM collie_controls WHERE control = ${control} AND run = ${run} AND key = ${key} RETURNING 1`

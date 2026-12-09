@@ -227,10 +227,20 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   };
   const groups = new Map<string, ReturnType<typeof readsOf>>();
   const keptRecords: Array<Map<string, unknown>> = [];
-  // WARNING: bumped whenever kept records are dropped, so a read begun before cannot keep what it read.
+  // WARNING: a read in flight while its Run's records are dropped must not keep what it read.
   let dropped = 0;
+  let cleared = 0;
+  const inFlight = new Map<string, number>();
+  const fences = new Map<string, number>();
   const dropKept = (runs: Iterable<string> | null) => {
-    dropped++;
+    if (runs === null) {
+      cleared = ++dropped;
+    }
+    for (const run of runs ?? []) {
+      if (inFlight.has(run)) {
+        fences.set(run, ++dropped);
+      }
+    }
     for (const byRun of keptRecords) {
       if (runs === null) {
         byRun.clear();
@@ -241,6 +251,23 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       }
     }
   };
+  const readingFrom = (run: string) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        inFlight.set(run, (inFlight.get(run) ?? 0) + 1);
+        return dropped;
+      }),
+      () =>
+        Effect.sync(() => {
+          const left = (inFlight.get(run) ?? 1) - 1;
+          if (left === 0) {
+            inFlight.delete(run);
+            fences.delete(run);
+          } else {
+            inFlight.set(run, left);
+          }
+        }),
+    );
   let live: Set<string> | null = null;
   const holds = (run: string) => live === null || live.has(run);
   const readsOf = (group: string) => {
@@ -485,6 +512,10 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   };
 
   const hold = (present: ReadonlySet<string>) => {
+    const left = Arr.filter(
+      [...new Set([...inFlight.keys(), ...Arr.flatMap(keptRecords, (byRun) => [...byRun.keys()])])],
+      (run) => holds(run) && !present.has(run),
+    );
     live = new Set(present);
     for (const group of groups.keys()) {
       if (Str.startsWith("run/")(group) && !present.has(Str.slice(4)(group))) {
@@ -496,11 +527,9 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
         records.delete(key);
       }
     }
-    dropKept(
-      Arr.flatMap(keptRecords, (byRun) =>
-        Arr.filter([...byRun.keys()], (run) => !present.has(run)),
-      ),
-    );
+    if (left.length > 0) {
+      dropKept(left);
+    }
     for (const [task, card] of cards) {
       if (!Arr.some(card.from.runs, (run) => present.has(run))) {
         cards.delete(task);
@@ -686,17 +715,25 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
             return read;
           }
           const at = revisions.get(run) ?? 0;
-          const since = dropped;
           const hit = byRun.get(run)?.get(key);
           if (hit?.at === at) {
             return Effect.succeed(hit.value);
           }
-          return Effect.tap(read, (value) =>
-            Effect.sync(() => {
-              if (heldRecords.keeps(run) && dropped === since && (revisions.get(run) ?? 0) === at) {
-                byRun.set(run, (byRun.get(run) ?? new Map()).set(key, { at, value }));
-              }
-            }),
+          return Effect.scoped(
+            Effect.flatMap(readingFrom(run), (since) =>
+              Effect.tap(read, (value) =>
+                Effect.sync(() => {
+                  if (
+                    heldRecords.keeps(run) &&
+                    cleared <= since &&
+                    (fences.get(run) ?? 0) <= since &&
+                    (revisions.get(run) ?? 0) === at
+                  ) {
+                    byRun.set(run, (byRun.get(run) ?? new Map()).set(key, { at, value }));
+                  }
+                }),
+              ),
+            ),
           );
         });
     },

@@ -313,3 +313,43 @@ test("each change made outside the host reaches the board once the host is told 
       "notes.md",
     ],
   ));
+
+test("a write the running host makes is read by the door's next read of a Live Run's record", () =>
+  proves(
+    "collie-run-model-door-",
+    (world) =>
+      Effect.gen(function* () {
+        const ok = (args: ReadonlyArray<string>) =>
+          collie(world, args).pipe(
+            Effect.tap(({ envelope }) => Effect.sync(() => expect(envelope.ok).toBe(true))),
+          );
+        const { envelope } = yield* ok([
+          "run",
+          "start",
+          "plain",
+          "--input",
+          "note=hi",
+          "--goal",
+          "first",
+        ]);
+        const { runId } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ runId: Schema.String }),
+        )(envelope.data);
+        yield* ok(["run", "wait", runId]);
+        const door = yield* frontDoor(socketOf(world.state));
+        const goal = door.runDetail({ runId, tail: false, pages: 1, refreshMr: false }).pipe(
+          Stream.runHead,
+          Effect.map((head) =>
+            head._tag === "Some" && head.value !== null && !("_tag" in head.value)
+              ? (head.value.intent?.goal ?? null)
+              : null,
+          ),
+          Effect.timeout("30 seconds"),
+        );
+        expect(yield* goal).toBe("first");
+        expect(yield* goal).toBe("first");
+        yield* ok(["run", "intent", "set-goal", runId, "second"]);
+        expect(yield* goal).toBe("second");
+      }).pipe(Effect.orDie),
+    ["plain.workflow.ts"],
+  ));
