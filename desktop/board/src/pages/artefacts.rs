@@ -15,7 +15,7 @@ use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
     Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Select, SelectAppearance, TextInput,
 };
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const PEEK_BYTES: usize = 2048;
@@ -58,7 +58,6 @@ pub struct Artefacts {
     task_searches: usize,
     task_notes: BTreeSet<String>,
     asks: u64,
-    receipts: HashMap<ArtefactAddress, Artefact>,
     /// The previewed result, as its installation, Run, id and revision.
     pub selected: Option<(String, String, String, i64)>,
     pub peek: Peek,
@@ -99,26 +98,14 @@ impl Artefacts {
         }
     }
 
-    fn keep_found(&mut self, mut found: FoundArtefact) {
-        if !self.receipts.is_empty()
-            && let Some(item) = self.receipts.get(&address(&found))
-            && item.revision >= found.item.revision
-        {
-            found.item = item.clone();
-        }
+    fn keep_found(&mut self, found: FoundArtefact) {
         let prior = self.found.iter_mut().find(|row| same(&row.found, &found));
         let current = Found {
             found,
             stale: false,
         };
         match prior {
-            Some(row)
-                if row.found.item.revision < current.found.item.revision
-                    || (row.stale && row.found.item.revision == current.found.item.revision) =>
-            {
-                *row = current;
-            }
-            Some(_) => {}
+            Some(row) => *row = current,
             None => self.found.push(current),
         }
     }
@@ -138,16 +125,6 @@ impl Artefacts {
                 && (filters.unseen != Some(Some(true)) || status_of(item) != "Seen")
         })
     }
-}
-
-type ArtefactAddress = (String, String, String);
-
-fn address(found: &FoundArtefact) -> ArtefactAddress {
-    (
-        found.installation.clone(),
-        found.item.run.clone(),
-        found.item.id.clone(),
-    )
 }
 
 fn same(a: &FoundArtefact, b: &FoundArtefact) -> bool {
@@ -442,7 +419,6 @@ impl App {
         if !more {
             state.asks += 1;
             state.task_searches = 0;
-            state.receipts.clear();
         }
         state.searching = true;
         state.failed = None;
@@ -577,15 +553,7 @@ impl App {
                         if let Some(row) = state.found.iter_mut().find(|one| {
                             same(&one.found, &found) && one.found.item.revision <= item.revision
                         }) {
-                            row.found.item = item.clone();
-                        }
-                        let address = address(&found);
-                        if state
-                            .receipts
-                            .get(&address)
-                            .is_none_or(|prior| prior.revision <= item.revision)
-                        {
-                            state.receipts.insert(address, item);
+                            row.found.item = item;
                         }
                         app.reselect();
                     }

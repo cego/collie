@@ -1172,7 +1172,7 @@ fn a_seen_answer_arriving_after_load_more_starts_still_marks_its_row() {
 }
 
 #[test]
-fn a_search_already_waiting_on_the_flock_cannot_restore_an_acknowledged_row_in_unseen() {
+fn a_search_already_waiting_on_the_flock_uses_the_hosts_unseen_state() {
     let harness = Harness::<App>::new();
     let mut runtime = opened(&harness);
     runtime.update(|app, _| app.toggle_unseen_artefacts());
@@ -1190,6 +1190,9 @@ fn a_search_already_waiting_on_the_flock_cannot_restore_an_acknowledged_row_in_u
     });
     harness.fake.answer("artefactSeen", Ok(seen_at(notes_vm())));
     settle(&harness, &mut runtime);
+    runtime.frame_at(500.0);
+    assert!(path_of(&runtime, "found-i-vm-r-old-a1").is_none());
+
     harness.fake.answer(
         "artefactSearch",
         Ok(page(
@@ -1200,24 +1203,12 @@ fn a_search_already_waiting_on_the_flock_cannot_restore_an_acknowledged_row_in_u
     );
     settle(&harness, &mut runtime);
     runtime.frame_at(1000.0);
-    assert!(path_of(&runtime, "found-i-vm-r-old-a1").is_none());
+    assert!(path_of(&runtime, "found-i-vm-r-old-a1").is_some());
     assert!(path_of(&runtime, "found-i-pc-r-new-b1").is_some());
-
-    runtime.update(|app, _| app.search_artefacts());
-    harness.fake.answer(
-        "artefactSearch",
-        Ok(page(vec![found("vm", notes_vm())], Value::Null, vec![])),
-    );
-    settle(&harness, &mut runtime);
-    runtime.frame_at(2000.0);
-    assert!(
-        path_of(&runtime, "found-i-vm-r-old-a1").is_some(),
-        "a fresh search can report a receipt cleared elsewhere"
-    );
 }
 
 #[test]
-fn load_more_cannot_restore_an_unloaded_row_whose_bulk_receipt_just_arrived() {
+fn load_more_shows_an_artefact_marked_unseen_elsewhere_after_bulk_seen() {
     let harness = Harness::<App>::new();
     let mut runtime = opened(&harness);
     runtime.update(|app, _| app.toggle_unseen_artefacts());
@@ -1235,27 +1226,33 @@ fn load_more_cannot_restore_an_unloaded_row_whose_bulk_receipt_just_arrived() {
         "artefacts-run-i-vm-r-old/artefacts-seen-all",
         &mut at,
     );
-    runtime.update(|app, _| app.more_artefacts());
     let later = item("i-vm", "r-old", "a2", "later.txt", "text/plain", b"later");
-    let stale = vec![found("vm", later.clone())];
     harness.fake.answer(
         "artefactSearch",
         Ok(page(
-            stale.clone(),
+            vec![found("vm", later.clone())],
             Value::Null,
             vec![searched("i-vm", "vm", 1, 1)],
         )),
     );
     settle(&harness, &mut runtime);
     assert_eq!(harness.fake.asked_of("artefactSeen")[0]["id"], json!("a2"));
-    harness.fake.answer("artefactSeen", Ok(seen_at(later)));
-    settle(&harness, &mut runtime);
     harness
         .fake
-        .answer("artefactSearch", Ok(page(stale, Value::Null, vec![])));
+        .answer("artefactSeen", Ok(seen_at(later.clone())));
+    settle(&harness, &mut runtime);
+    tap(&mut runtime, "artefacts-more", &mut at);
+    assert_eq!(
+        harness.fake.asked_of("artefactSearch").last(),
+        Some(&json!({"unseen": true, "cursor": "more"}))
+    );
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("vm", later)], Value::Null, vec![])),
+    );
     settle(&harness, &mut runtime);
     runtime.frame_at(at);
-    assert!(path_of(&runtime, "found-i-vm-r-old-a2").is_none());
+    assert!(path_of(&runtime, "found-i-vm-r-old-a2").is_some());
     assert!(path_of(&runtime, "found-i-vm-r-old-a1").is_some());
 }
 
@@ -1332,6 +1329,56 @@ fn refunds_page(harness: &Harness<App>, runs: &[&str]) -> Runtime<App> {
     );
     app.open_page(Page::Artefacts);
     runtime(app)
+}
+
+#[test]
+fn a_task_name_page_updates_the_unseen_state_of_an_already_listed_artefact() {
+    let harness = Harness::<App>::new();
+    let mut runtime = refunds_page(&harness, &["r-1"]);
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| {
+        app.pages.artefacts.query = TextEdit::new("refunds");
+        app.toggle_unseen_artefacts();
+    });
+    let plan = item(
+        "i-pc",
+        "r-1",
+        "a1",
+        "refunds.md",
+        "text/markdown",
+        b"# Refunds\n",
+    );
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(
+            vec![found("mk-pc", plan.clone())],
+            Value::Null,
+            vec![],
+        )),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        harness.fake.asked_of("artefactSearch").last(),
+        Some(&json!({"run": "i-pc:r-1", "unseen": true}))
+    );
+    runtime.update(|app, _| app.mark_found(0, true));
+    harness
+        .fake
+        .answer("artefactSeen", Ok(seen_at(plan.clone())));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(1000.0);
+    assert!(path_of(&runtime, "found-i-pc-r-1-a1").is_none());
+
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("mk-pc", plan)], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.frame_at(2000.0);
+    assert!(path_of(&runtime, "found-i-pc-r-1-a1").is_some());
 }
 
 #[test]

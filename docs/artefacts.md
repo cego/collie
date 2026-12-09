@@ -54,7 +54,9 @@ A group's **Mark all seen** acknowledges the unseen artefacts its Machine return
 for those Runs and the submitted filters. It uses the Task-name matches from that search,
 even if a Task is renamed before you press the button. The action includes later pages.
 Desktop reports when a Machine could not be searched or a host repeats a page. In the
-**Unseen** view, what was just seen leaves the list and its preview stays open.
+**Unseen** view, what was just seen leaves the list and its preview stays open. If you
+mark it unseen elsewhere, it reappears when the host returns it in a search page,
+including **Load more** and Task-name matches.
 
 **Open**, on a result or in the preview, selects the exact artefact in its owning Run's record,
 using the same previews, player, and browser actions. **Back** returns to the collection.
