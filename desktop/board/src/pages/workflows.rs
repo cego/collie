@@ -14,7 +14,7 @@ use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Divider, Kit, Markdown, TextInput,
 };
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A follow-up or card action a module's metadata declares.
 #[derive(Debug, Clone, PartialEq)]
@@ -272,31 +272,103 @@ fn path_text(k: &Kit, path: &str) -> El {
         .selection_color(k.selection())
 }
 
-fn declared_types(schema: &Value) -> Vec<&str> {
-    match &schema["type"] {
-        Value::String(one) => vec![one.as_str()],
-        Value::Array(many) => many.iter().filter_map(Value::as_str).collect(),
-        _ if schema.as_object().is_some_and(serde_json::Map::is_empty) => vec!["anything"],
-        _ => schema["anyOf"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(declared_types)
-            .collect(),
+fn local_definition<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
+    let fragment = reference.strip_prefix('#')?;
+    let mut bytes = fragment.bytes();
+    let mut decoded = Vec::with_capacity(fragment.len());
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let high = char::from(bytes.next()?).to_digit(16)?;
+            let low = char::from(bytes.next()?).to_digit(16)?;
+            decoded.push((high * 16 + low) as u8);
+        } else {
+            decoded.push(byte);
+        }
     }
+    let pointer = String::from_utf8(decoded).ok()?;
+    if !(pointer.starts_with("/$defs/") || pointer.starts_with("/definitions/")) {
+        return None;
+    }
+    if pointer
+        .split('~')
+        .skip(1)
+        .any(|token| !token.starts_with(['0', '1']))
+    {
+        return None;
+    }
+    root.pointer(&pointer)
+}
+
+fn declared_types(root: &Value) -> Option<Vec<&str>> {
+    enum Visit<'a> {
+        Schema(&'a Value),
+        Finish(&'a str),
+    }
+
+    const TYPES: [&str; 7] = [
+        "array", "boolean", "integer", "null", "number", "object", "string",
+    ];
+    let mut types = Vec::new();
+    let mut complete = HashMap::new();
+    let mut pending = vec![Visit::Schema(root)];
+    while let Some(visit) = pending.pop() {
+        let schema = match visit {
+            Visit::Schema(schema) => schema.as_object()?,
+            Visit::Finish(reference) => {
+                complete.insert(reference, true);
+                continue;
+            }
+        };
+        if ["$dynamicRef", "$recursiveRef", "allOf", "if", "not"]
+            .iter()
+            .any(|keyword| schema.contains_key(*keyword))
+        {
+            return None;
+        }
+        match (
+            schema.get("$ref"),
+            schema.get("anyOf"),
+            schema.get("oneOf"),
+            schema.get("type"),
+        ) {
+            (Some(Value::String(reference)), None, None, None) => {
+                let reference = reference.as_str();
+                match complete.get(reference) {
+                    Some(true) => continue,
+                    Some(false) => return None,
+                    None => {}
+                }
+                let target = local_definition(root, reference)?;
+                complete.insert(reference, false);
+                pending.push(Visit::Finish(reference));
+                pending.push(Visit::Schema(target));
+            }
+            (None, Some(Value::Array(branches)), None, None)
+            | (None, None, Some(Value::Array(branches)), None)
+                if !branches.is_empty() =>
+            {
+                pending.extend(branches.iter().rev().map(Visit::Schema));
+            }
+            (None, None, None, Some(Value::String(kind))) if TYPES.contains(&kind.as_str()) => {
+                types.push(kind.as_str());
+            }
+            (None, None, None, Some(Value::Array(kinds))) if !kinds.is_empty() => {
+                for kind in kinds {
+                    types.push(kind.as_str().filter(|kind| TYPES.contains(kind))?);
+                }
+            }
+            _ => return None,
+        }
+    }
+    let mut seen = HashSet::new();
+    types.retain(|kind| seen.insert(*kind));
+    Some(types)
 }
 
 pub fn kind_of(schema: Option<&Value>) -> String {
-    let mut types = schema.map(declared_types).unwrap_or_default();
-    let mut seen = HashSet::new();
-    types.retain(|kind| seen.insert(*kind));
-    if !types.is_empty() {
-        types.join(" or ")
-    } else if !allowed_of(schema).is_empty() {
-        "one of these".into()
-    } else {
-        "anything".into()
-    }
+    schema
+        .and_then(declared_types)
+        .map_or_else(|| "anything".into(), |types| types.join(" or "))
 }
 
 pub fn allowed_of(schema: Option<&Value>) -> Vec<(String, Option<String>)> {

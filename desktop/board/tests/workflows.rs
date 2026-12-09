@@ -217,7 +217,7 @@ fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits
     for (key, kind) in [
         ("input-threshold", "number or string"),
         ("input-cycles", "integer or string"),
-        ("input-value", "number or string or anything"),
+        ("input-value", "anything"),
     ] {
         let row = said_in(&runtime, key);
         assert!(row.iter().any(|s| s == kind), "{key} says {kind}: {row:?}");
@@ -252,6 +252,104 @@ fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits
         &mut at,
     );
     assert!(said(&runtime, "\"anyOf\""), "the fold shows the schema");
+}
+
+fn assert_input_kind(schema: Value, kind: &str) {
+    let harness = Harness::<App>::new();
+    let inputs = json!([{
+        "name": "value", "required": true, "strategy": null, "limits": [], "schema": schema,
+    }]);
+    let mut runtime = shown(
+        &harness,
+        read_of(
+            vec![one_workflow("plan", "Plan", inputs, json!({}))],
+            json!([]),
+        ),
+    );
+    tap_label(&mut runtime, "Plan", &mut 200.0);
+    let row = said_in(&runtime, "input-value");
+    assert!(
+        row.iter().any(|s| s == kind),
+        "the row says {kind}: {row:?}"
+    );
+}
+
+#[test]
+fn an_identified_unknown_keeps_a_numeric_union_unconstrained() {
+    assert_input_kind(
+        json!({
+            "anyOf": [
+                { "type": "number" },
+                { "type": "string", "enum": ["Infinity", "-Infinity", "NaN"] },
+                { "$ref": "#/$defs/UnknownInputEncoded" },
+            ],
+            "$defs": { "UnknownInputEncoded": {} },
+        }),
+        "anything",
+    );
+}
+
+#[test]
+fn a_union_names_a_referenced_boolean_once_even_when_two_branches_reuse_it() {
+    assert_input_kind(
+        json!({
+            "anyOf": [
+                { "$ref": "#/definitions/Flag" },
+                { "anyOf": [{ "type": "string" }, { "$ref": "#/definitions/Flag" }] },
+            ],
+            "definitions": { "Flag": { "type": "boolean" } },
+        }),
+        "boolean or string",
+    );
+}
+
+#[test]
+fn a_union_names_an_identified_array_with_an_escaped_definition_name() {
+    assert_input_kind(
+        json!({
+            "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/Names%20~1%20~0%25" }],
+            "$defs": { "Names / ~%": { "type": "array", "items": { "type": "string" }, "title": "Names" } },
+        }),
+        "string or array",
+    );
+}
+
+#[test]
+fn a_standalone_identified_boolean_reads_as_boolean() {
+    assert_input_kind(
+        json!({
+            "$ref": "#/$defs/Flag",
+            "$defs": { "Flag": { "type": "boolean", "title": "Flag" } },
+        }),
+        "boolean",
+    );
+}
+
+#[test]
+fn a_cyclic_reference_keeps_a_union_unconstrained() {
+    assert_input_kind(
+        json!({
+            "anyOf": [{ "type": "string" }, { "$ref": "#/$defs/A" }],
+            "$defs": {
+                "A": { "anyOf": [{ "type": "boolean" }, { "$ref": "#/$defs/B" }] },
+                "B": { "$ref": "#/$defs/A" },
+            },
+        }),
+        "anything",
+    );
+}
+
+#[test]
+fn a_missing_reference_or_unsupported_branch_keeps_a_union_unconstrained() {
+    for branch in [
+        json!({ "$ref": "#/$defs/Missing" }),
+        json!({ "allOf": [{ "type": "boolean" }] }),
+    ] {
+        assert_input_kind(
+            json!({ "anyOf": [{ "type": "integer" }, branch] }),
+            "anything",
+        );
+    }
 }
 
 #[test]
