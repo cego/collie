@@ -30,7 +30,7 @@ test("delivery, blocker and decision events each reach the linked issue once, th
         yield* fs.makeDirectory(`${world.home}/.config/linear`, { recursive: true });
         yield* fs.writeFileString(keyFile, keyText);
         yield* openHost(world.state);
-        const door = yield* frontDoor(socketOf(world.state));
+        let door = yield* frontDoor(socketOf(world.state));
         const act = (request: string, action: Parameters<typeof door.act>[0]["actions"][number]) =>
           door.act({ actions: [action], request }).pipe(Effect.map((done) => done[0]));
         const payments = (yield* act("project-1", { kind: "project_create", name: "Payments" }))
@@ -116,6 +116,8 @@ test("delivery, blocker and decision events each reach the linked issue once, th
 
         yield* stopHost(world.state);
         const again = yield* progress(decision, said, "p-dec");
+        // WARNING: a client of the stopped host fails with its last reconnect error until its next retry.
+        door = yield* frontDoor(socketOf(world.state));
         expect(again.envelope).toMatchObject({ ok: true });
         expect(again.envelope.data).toMatchObject({
           state: "linked",
@@ -208,8 +210,7 @@ test("delivery, blocker and decision events each reach the linked issue once, th
         expect(creates()).toBe(3);
         expect(Arr.filter(linear.seen, (one) => one.authorization !== linear.key)).toEqual([]);
 
-        const reopened = yield* frontDoor(socketOf(world.state));
-        const board = yield* reopened.boardFresh();
+        const board = yield* door.boardFresh();
         const snapshot = board._tag === "Snapshot" ? board : undefined;
         const card = Arr.findFirst(snapshot?.tasks ?? [], (one) => one.id === task);
         expect(Option.getOrUndefined(card)?.linear).toEqual({
@@ -221,7 +222,7 @@ test("delivery, blocker and decision events each reach the linked issue once, th
           name: "Payments v2",
           url: PAYMENTS,
         });
-        const context = yield* reopened.taskContext({ task });
+        const context = yield* door.taskContext({ task });
         expect(context?.linear).toMatchObject({ identifier: "PAY-1", unreadable: 0 });
         expect(
           Arr.map(context?.linear?.progress ?? [], ({ event, kind, state, text, fix }) => ({
