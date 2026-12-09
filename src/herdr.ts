@@ -1,7 +1,19 @@
 import * as Arr from "effect/Array";
 import type { PlatformServices } from "./platform";
 import type { Schema } from "effect";
-import { Config, Context, Data, Deferred, Duration, Effect, Option, Queue, Stream } from "effect";
+import {
+  Config,
+  Context,
+  Data,
+  Deferred,
+  Duration,
+  Effect,
+  Fiber,
+  Option,
+  PubSub,
+  Queue,
+  Stream,
+} from "effect";
 import type { PluginEnv } from "./env";
 import { reason } from "./naming";
 import type { HerdrMachine } from "./peers-model";
@@ -211,6 +223,113 @@ const watched = (socket: string) =>
     return Effect.forkDetach(follow).pipe(Effect.andThen(Deferred.await(ready)));
   });
 
+type Told = { readonly view: HcSnapshot; readonly note: HcNote | null };
+
+// WARNING: subscribed again at once when the stream drops, and backed off only while core cannot be reached; each subscription's snapshot, as a told of null, resyncs what moved while it was down.
+const toldBy = (socket: string) => {
+  let failures = 0;
+  const subscribed = Stream.unwrap(
+    Effect.gen(function* () {
+      const hc = yield* connectCore(socket);
+      let view = snapshotOf(yield* hc.call("events.subscribe", {}));
+      failures = 0;
+      const first: Told = { view, note: null };
+      return Stream.concat(
+        Stream.succeed(first),
+        // WARNING: a closed connection shuts its queue down, which reads as an interruption, not an end.
+        Stream.fromQueue(hc.notes).pipe(
+          Stream.catchCause(() => Stream.empty),
+          Stream.map((note) => {
+            const told: Told = { view: (view = applyNote(view, note)), note };
+            return told;
+          }),
+        ),
+      );
+    }),
+  );
+  return resubscribingToCore(
+    subscribed.pipe(
+      Stream.catch(() => {
+        failures += 1;
+        return Stream.empty;
+      }),
+    ),
+    () => failures,
+  );
+};
+
+interface SharedTold {
+  readonly news: PubSub.PubSub<Told>;
+  latest: Told | undefined;
+  readers: number;
+  follow: Fiber.Fiber<void> | undefined;
+}
+
+const sharing = new Map<string, SharedTold>();
+
+// WARNING: one core subscription per socket, whatever the number of readers: each reader applying every note itself cost the host a copy of core's whole terminal map per note per reader. A reader that joins late starts from the latest view, as a told of null.
+const sharedTold = (socket: string) =>
+  Stream.unwrap(
+    Effect.gen(function* () {
+      const services = yield* Effect.context<PlatformServices>();
+      const shared = yield* Effect.acquireRelease(
+        Effect.gen(function* () {
+          const news = yield* PubSub.unbounded<Told>();
+          const joined = Effect.sync(() => {
+            const found = sharing.get(socket);
+            const one: SharedTold = found ?? {
+              news,
+              latest: undefined,
+              readers: 0,
+              follow: undefined,
+            };
+            if (found === undefined) {
+              sharing.set(socket, one);
+            }
+            one.readers += 1;
+            return { one, started: found === undefined };
+          });
+          const { one, started } = yield* joined;
+          if (started) {
+            one.follow = yield* Effect.forkDetach(
+              Stream.runForEach(toldBy(socket), (told) =>
+                Effect.sync(() => {
+                  one.latest = told;
+                  PubSub.publishUnsafe(one.news, told);
+                }),
+              ).pipe(Effect.provideContext(services)),
+            );
+          } else {
+            yield* PubSub.shutdown(news);
+          }
+          return one;
+        }),
+        (one) =>
+          Effect.suspend(() => {
+            one.readers -= 1;
+            if (one.readers > 0) {
+              return Effect.void;
+            }
+            if (sharing.get(socket) === one) {
+              sharing.delete(socket);
+            }
+            return Effect.andThen(
+              one.follow === undefined ? Effect.void : Fiber.interrupt(one.follow),
+              PubSub.shutdown(one.news),
+            );
+          }),
+      );
+      const reading = yield* PubSub.subscribe(shared.news);
+      const latest = shared.latest;
+      const rest = Stream.fromSubscription(reading);
+      if (latest === undefined) {
+        return rest;
+      }
+      const resynced: Told = { view: latest.view, note: null };
+      return Stream.concat(Stream.succeed(resynced), rest);
+    }),
+  );
+
 export class Herdr {
   constructor(readonly env: PluginEnv) {}
 
@@ -244,36 +363,11 @@ export class Herdr {
     return returned;
   }
 
-  // WARNING: subscribed again at once when the stream drops, and backed off only while core cannot be reached; each subscription's snapshot, as a told of null, resyncs what moved while it was down.
   private told() {
-    const env = this.env;
-    let failures = 0;
-    const subscribed = Stream.unwrap(
-      Effect.gen(function* () {
-        const hc = yield* connectCore(yield* coreSocket(env.raw));
-        let view = snapshotOf(yield* hc.call("events.subscribe", {}));
-        failures = 0;
-        const unnoted: HcNote | null = null;
-        const first = { view, note: unnoted };
-        return Stream.concat(
-          Stream.succeed(first),
-          // WARNING: a closed connection shuts its queue down, which reads as an interruption, not an end.
-          Stream.fromQueue(hc.notes).pipe(
-            Stream.catchCause(() => Stream.empty),
-            Stream.map((note) => ({ view: (view = applyNote(view, note)), note })),
-          ),
-        );
-      }),
+    const returned: Stream.Stream<Told, never, PlatformServices> = Stream.unwrap(
+      Effect.map(coreSocket(this.env.raw), sharedTold),
     );
-    return resubscribingToCore(
-      subscribed.pipe(
-        Stream.catch(() => {
-          failures += 1;
-          return Stream.empty;
-        }),
-      ),
-      () => failures,
-    );
+    return returned;
   }
 
   private followed(counts: (type: string) => boolean) {
