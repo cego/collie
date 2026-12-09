@@ -502,11 +502,12 @@ impl Chat {
         }
     }
 
-    /// Picks `label` for `question` of the tool call `id`: one only, or one more of many.
-    pub fn pick_option(&mut self, id: &str, question: &str, label: &str, many: bool) {
+    /// Picks `label` for question `q` of the tool call `id`: one only, or one more of many.
+    pub fn pick_option(&mut self, id: &str, q: &Question, label: &str) {
+        let shown = self.picks(id, q);
         let picks = self.picked.entry(id.into()).or_default();
-        let now = picks.entry(question.into()).or_default();
-        if !many {
+        let now = picks.entry(q.question.clone()).or_insert(shown);
+        if !q.multi_select {
             *now = vec![label.into()];
         } else if let Some(at) = now.iter().position(|l| l == label) {
             now.remove(at);
@@ -1311,7 +1312,7 @@ pub fn answer<S: Host>(s: &mut S, id: &str, args: &str) {
     }
 }
 
-/// Answers tool call `id`; `typed` words a refused answer gives back to an empty composer.
+/// Answers tool call `id`; a refused answer gives `typed` back to the composer, ahead of any newer draft.
 fn answer_with<S: Host>(
     s: &mut S,
     id: &str,
@@ -1334,8 +1335,13 @@ fn answer_with<S: Host>(
                     let chat = s.chat_mut();
                     chat.answered.remove(&id);
                     chat.failed = Some(why);
-                    if let Some(typed) = typed.filter(|_| chat.composer.text.trim().is_empty()) {
-                        chat.composer = TextEdit::new(&typed);
+                    if let Some(typed) = typed {
+                        let newer = chat.composer.text.trim();
+                        chat.composer = TextEdit::new(&if newer.is_empty() {
+                            typed
+                        } else {
+                            format!("{typed}\n\n{newer}")
+                        });
                     }
                 });
             }
@@ -1346,12 +1352,11 @@ fn answer_with<S: Host>(
 /// Picks an option; one question with one choice is answered by the pick.
 pub fn pick_option<S: Host>(s: &mut S, id: &str, args: &str, question: &str, label: &str) {
     let questions = questions_of(args);
-    let many = questions
-        .iter()
-        .find(|q| q.question == question)
-        .is_some_and(|q| q.multi_select);
-    s.chat_mut().pick_option(id, question, label, many);
-    if questions.len() == 1 && !many {
+    let Some(q) = questions.iter().find(|q| q.question == question) else {
+        return;
+    };
+    s.chat_mut().pick_option(id, q, label);
+    if questions.len() == 1 && !q.multi_select {
         answer(s, id, args);
     }
 }
