@@ -914,7 +914,7 @@ waiting on you. 1 ready to release, 2 waiting on you. 4 working, 1 gone quiet.` 
 middle counts being this week's endings, the older ones sitting behind the fold — amber while anything needs
 you and muted otherwise. After it, each Subscription's busiest window in a few characters —
 `claude 31% · chatgpt 2%`, naming the model where a model's own window is the busiest
-(`claude Opus out`) — amber at 90% or more and `out` once one is Exhausted; see [Usage](#usage). Beside it, a search field matching a task's name, its project, its branch
+(`claude Opus out`) — amber from 70%, red from 85% and `out` once one is Exhausted; see [Usage](#usage). Beside it, a search field matching a task's name, its project, its branch
 and what its agents are called and are doing, and **New run**.
 
 ```
@@ -962,8 +962,11 @@ The sentence is the step's own words where its workflow gives it a `summary`
 (the module says what it is doing), and the step kind's own verb where it does not. A
 step id never reaches it.
 
-A glyph says where the Task is: ✓ done, ● working, ◆ waiting on you, ○ not yet, ✗ failed,
-■ stopped. A card whose state is worth interrupting you for carries a coloured edge — amber
+A glyph says where the Task is, by its shape alone, so the board reads in greyscale: a disc
+with a tick for done, a ring with a turning arc for working, a diamond with "!" for needs
+you, a disc with a cross for failed, a rounded square with a pause for parked, a ring with a
+pause for held, a ring with clock hands for queued, a plain ring for not yet, and a dashed
+ring for quiet or stopped. Healthy states are grey; colour is kept for what needs you. A card whose state is worth interrupting you for carries a coloured edge — amber
 for a question or a gate, red for a proposal or a failure, purple for one that has gone
 quiet. A [plan that spans repositories](workflows.md#plans-that-span-repositories) is one
 card, whose sentence names the wave and which repository is next.
@@ -1737,7 +1740,7 @@ still connecting left out.
 
 Beside **Machines**, the header names each **Subscription** and account in use across the
 Flock with its busiest window, as in `Claude 72% · ChatGPT 2%`, naming the model where it is
-a model's own (`Claude Opus out`): amber at 90% or above, red
+a model's own (`Claude Opus out`): amber from 70%, red from 85%,
 and "out" once it is **Exhausted**. Hovering an entry gives its account, when that window
 resets and which Machine read it how long ago, and clicking it opens **Usage**, or closes
 it when it is open; with nothing read the button says just "Usage". Machines

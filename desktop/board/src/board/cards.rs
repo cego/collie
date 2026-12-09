@@ -3,6 +3,7 @@
 //! Flow strip (`flow-strip.ts`). The TypeScript stays their owner.
 
 use super::model::{Placed, can_resume, is_settled};
+use crate::status::Status;
 use collie_desktop_protocol::generated::{
     Action, Flow, Glyph, GlyphState, Mr, MrState, Offer, State, Task,
 };
@@ -634,12 +635,11 @@ pub fn state_label(state: &State) -> &'static str {
     }
 }
 
-/// A queued Task's own word: it has no Run whose state could be read.
+/// A queued, parked or held Task's own word, before how its Run stands.
 pub fn card_state_label(task: &Task) -> &'static str {
-    if task.queued == Some(true) {
-        "Queued"
-    } else {
-        state_label(&task.state)
+    match Status::of_task(task) {
+        status @ (Status::Queued | Status::Parked | Status::Held) => status.label(),
+        _ => state_label(&task.state),
     }
 }
 

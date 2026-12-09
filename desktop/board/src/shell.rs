@@ -520,7 +520,7 @@ fn usage_button(app: &App, k: &Kit) -> El {
         let (font, color) = match entry.level {
             Level::Ok => (k.ty.ui, k.c.text_muted),
             Level::Warn => (k.ty.ui_medium, k.c.warning.fg),
-            Level::Out => (k.ty.ui_medium, k.c.danger.fg),
+            Level::High | Level::Out => (k.ty.ui_medium, k.c.danger.fg),
         };
         words = words.child(
             text(entry.text.clone())

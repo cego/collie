@@ -3347,3 +3347,130 @@ fn a_detail_read_for_one_round_that_answers_with_the_next_shows_no_tail_under_th
     );
     assert!(node(&runtime, "check-log").is_none());
 }
+
+/// A glyph as greyscale shows it, pixel by pixel: 0 where nothing is drawn, 1 in the mark's own
+/// ink, 2 where the mark is cut out in another shade.
+fn greyscale_shape(runtime: &mut Runtime<App>, key: &str) -> Vec<u8> {
+    let pixels = runtime
+        .capture_subtree_pixels(key)
+        .unwrap_or_else(|e| panic!("no {key} to capture: {e}"));
+    let (_, _, rgba) = pixels.to_rgba().expect("captured pixels");
+    let grey: Vec<(f32, u8)> = rgba
+        .chunks(4)
+        .map(|p| {
+            let lightness = 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32;
+            (lightness, p[3])
+        })
+        .collect();
+    let mut opaque: Vec<f32> = grey
+        .iter()
+        .filter(|(_, a)| *a > 128)
+        .map(|(l, _)| *l)
+        .collect();
+    assert!(!opaque.is_empty(), "{key} draws nothing");
+    opaque.sort_by(f32::total_cmp);
+    let ink = opaque[opaque.len() / 2];
+    grey.iter()
+        .map(|(l, a)| match (*a > 128, (l - ink).abs() < 48.0) {
+            (false, _) => 0,
+            (true, true) => 1,
+            (true, false) => 2,
+        })
+        .collect()
+}
+
+#[test]
+fn each_state_a_card_is_in_has_a_glyph_shape_of_its_own_named_by_the_state() {
+    let harness = Harness::new();
+    let cards = [
+        (
+            "t-failed",
+            "Failed",
+            task("t-failed", "Broke", "failed", json!({})),
+        ),
+        (
+            "t-ask",
+            "Needs you",
+            task(
+                "t-ask",
+                "Asks",
+                "blocked",
+                json!({"decision": question("r-t-ask", "q-1", "Which path?")}),
+            ),
+        ),
+        (
+            "t-work",
+            "Working",
+            task("t-work", "Busy", "active", json!({})),
+        ),
+        (
+            "t-done",
+            "Done",
+            task("t-done", "Shipped", "done", json!({"unseen": true})),
+        ),
+        (
+            "t-park",
+            "Parked",
+            task(
+                "t-park",
+                "Stuck",
+                "blocked",
+                json!({"park": {"cause": "ci-job-absent", "kind": "rechecks"}}),
+            ),
+        ),
+        (
+            "t-held",
+            "Held",
+            task("t-held", "Paused", "active", json!({"held": "mk"})),
+        ),
+        (
+            "t-queued",
+            "Queued",
+            task(
+                "t-queued",
+                "Later",
+                "quiet",
+                json!({"queued": true, "run": "", "runs": []}),
+            ),
+        ),
+    ];
+    let mut runtime = Runtime::new(
+        app(
+            &harness,
+            vec![snapshot(
+                &pc(),
+                cards.iter().map(|(_, _, t)| t.clone()).collect(),
+            )],
+        ),
+        view,
+        (1600.0, 1400.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    runtime.frame(0.0);
+    runtime.frame(0.016);
+    let mut shapes: Vec<(&str, Vec<u8>)> = Vec::new();
+    for (id, state, _) in &cards {
+        let key = format!("card-{id}-state");
+        let glyph = node(&runtime, &key).unwrap_or_else(|| panic!("no glyph on {id}'s card"));
+        assert_eq!(
+            (glyph["role"].as_str(), glyph["name"].as_str()),
+            (Some("image"), Some(*state)),
+            "{id}'s glyph"
+        );
+        shapes.push((state, greyscale_shape(&mut runtime, &key)));
+    }
+    for (at, (one, a)) in shapes.iter().enumerate() {
+        for (other, b) in &shapes[at + 1..] {
+            assert_eq!(a.len(), b.len(), "{one} and {other} are drawn at one size");
+            let differ = a.iter().zip(b).filter(|(x, y)| x != y).count();
+            assert!(
+                differ * 20 > a.len(),
+                "{one} and {other} differ in {differ} of {} pixels in greyscale",
+                a.len()
+            );
+        }
+    }
+}

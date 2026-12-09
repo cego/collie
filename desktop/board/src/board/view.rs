@@ -9,6 +9,7 @@ use super::{answers, as_of_said, dialogs};
 use crate::record::flow_of;
 use crate::record::tabs::recovery_of;
 use crate::shell::Page;
+use crate::status::{self, Status};
 use crate::{App, flow, icons};
 use collie_desktop_chat::attachments::iso_of;
 use collie_desktop_chat::glide::smooth;
@@ -820,48 +821,31 @@ fn disclosure(
         .child(icon(chevron, 14.0).color(k.c.icon_muted).a11y_hidden())
         .child(title)
 }
-/// A Step's glyph and its tone, as `FlowGlyph.vue` draws it.
-fn glyph_of(k: &Kit, state: &GlyphState) -> (&'static Icon, Color) {
-    match state {
-        GlyphState::Done => (&icons::STEP_DONE, k.c.success.fg),
-        GlyphState::Running => (&icons::STEP_RUNNING, k.c.info.fg),
-        GlyphState::NeedsYou => (&icons::STEP_NEEDS_YOU, k.c.warning.fg),
-        GlyphState::Failed => (&icons::STEP_FAILED, k.c.danger.fg),
-        GlyphState::Waiting => (&icons::STEP_WAITING, k.c.text_muted),
-        GlyphState::Stopped => (&icons::STEP_STOPPED, k.c.text_muted),
-        GlyphState::NotRun => (&icons::STEP_NOT_RUN, k.c.text_faint),
-        GlyphState::Expected => (&icons::STEP_EXPECTED, k.c.text_faint),
-    }
-}
-
 fn dot(k: &Kit, state: &GlyphState) -> El {
-    let (glyph, color) = glyph_of(k, state);
-    icon(glyph, 13.0).color(color)
-}
-/// A card state's tone, as today's badge colours it: warning, info, success, error or none.
-fn state_tone<'k>(k: &'k Kit, state: &State) -> Option<&'k StateColors> {
-    match state {
-        State::Blocked => Some(&k.c.warning),
-        State::Active => Some(&k.c.info),
-        State::Failed => Some(&k.c.danger),
-        State::Done => Some(&k.c.success),
-        State::Quiet | State::Stopped | State::Abandoned => None,
-    }
+    status::glyph(Status::of_step(state), 13.0, k)
 }
 
 /// A small soft pill: a card's state, or Unseen.
-fn pill(k: &Kit, key: &str, said: &str, tone: Option<&StateColors>) -> El {
+fn pill(k: &Kit, key: &str, said: &str, tone: Option<&StateColors>, lead: Option<El>) -> El {
     let (fill, ink) = match tone {
         Some(tone) => (tone.bg, tone.fg),
         None => (k.c.layer_02, k.c.text_muted),
     };
-    el().key(key.to_string())
+    row()
+        .key(key.to_string())
         .h(18.0)
         .px(6.0)
+        .gap(4.0)
         .radius(4.0)
         .fill(fill)
         .center()
-        .child(text(said.to_string()).font(k.ty.small_medium).color(ink))
+        .children(lead)
+        .child(
+            text(said.to_string())
+                .font(k.ty.small_medium)
+                .color(ink)
+                .a11y_hidden(),
+        )
 }
 
 /// A card action as this board does it, or none where Desktop has no way to yet.
@@ -1027,21 +1011,25 @@ fn card(
     let menu = menu.build(k, layer);
 
     // Its name, then how it stands and where its work is.
+    let state = Status::of_task(task);
+    let said = cards::card_state_label(task);
     let mut status = row().key("status").w_full().gap(6.0).center_y().child(pill(
         k,
         "state",
-        cards::card_state_label(task),
-        if queued {
-            None
-        } else {
-            state_tone(k, &task.state)
-        },
+        said,
+        status::soft(k, state.tone()),
+        Some(
+            status::glyph(state, 12.0, k)
+                .key(format!("{id}-state"))
+                .label(said),
+        ),
     ));
     if task.unseen == Some(true) {
         status = status.child(
-            pill(k, "unseen", "Unseen", Some(&c.info))
+            pill(k, "unseen", "Unseen", Some(&c.info), None)
                 .role("status")
-                .label("Unseen"),
+                .label("Unseen")
+                .a11y_hidden(),
         );
     }
     let place = cards::repo_and_branch(task);
@@ -1053,7 +1041,8 @@ fn card(
                 .color(c.text_faint)
                 .truncate()
                 .grow(1.0)
-                .shrink(),
+                .shrink()
+                .a11y_hidden(),
         );
     }
     let head = row().w_full().items_start().gap(6.0).child(
@@ -1084,7 +1073,7 @@ fn card(
                     .on_press(move |app: &mut App| app.open_card(&opens))
                     .child(name)
             })
-            .child(status.a11y_hidden()),
+            .child(status),
     );
     let head = head.child(el().mt(-3.0).mr(-4.0).child(menu));
 

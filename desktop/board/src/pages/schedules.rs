@@ -5,14 +5,14 @@
 use super::clock::{Zone, epoch_ms, reset_in, when_of};
 use super::common::{Told, Tone, muted, toasts, toned};
 use crate::App;
+use crate::status::{self, Status};
 use collie_desktop_protocol::generated::{
     Change, ChangeSchedulePayload, Last, LastOutcome, MoveSchedulePayload, Schedule,
     SchedulesSuccessItem,
 };
 use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Divider, Field, Kit, Select,
-    Spinner, TextInput,
+    Button, ButtonVariant, ControlSize, Dialog, Divider, Field, Kit, Select, Spinner, TextInput,
 };
 
 pub const UPGRADE_SAID: &str = "Can't list its Schedules; upgrade this Machine.";
@@ -641,6 +641,11 @@ fn schedule_row(k: &Kit, row: &RowView, now: f64, zone: &Zone) -> El {
         .w_full()
         .gap(8.0)
         .center_y()
+        .child(if row.paused {
+            status::glyph(Status::Held, 14.0, k).label("Paused")
+        } else {
+            status::glyph(Status::Queued, 14.0, k).label("Scheduled")
+        })
         .child(
             text(row.name.clone())
                 .font(k.ty.ui_medium)
@@ -648,12 +653,6 @@ fn schedule_row(k: &Kit, row: &RowView, now: f64, zone: &Zone) -> El {
                 .truncate()
                 .shrink(),
         )
-        .children(row.paused.then(|| {
-            Badge::new("Paused")
-                .variant(BadgeVariant::Subtle)
-                .build(k)
-                .key("paused")
-        }))
         .child(el().grow(1.0))
         .children(row.actions.iter().map(|a| action_button(k, row, *a)));
     let when = match &row.cron_words {
