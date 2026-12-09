@@ -360,6 +360,67 @@ test("a sweep asked while the periodic sweep runs joins it instead of sweeping a
     }),
   ));
 
+test("a sweep asked while the periodic sweep runs still gets its report when that sweep ends before the request is read", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "sweep-joins-late-" });
+      const trail = `${dir}/cleanup`;
+      const started = yield* Deferred.make<void>();
+      const release = yield* Deferred.make<void>();
+      const reading = yield* Deferred.make<void>();
+      const read = yield* Deferred.make<void>();
+      let sweeps = 0;
+      const slow: Sweeper = {
+        kind: "generation",
+        judge: Effect.gen(function* () {
+          sweeps += 1;
+          yield* Deferred.succeed(started, undefined);
+          yield* Deferred.await(release);
+          return {
+            remove: [
+              { kind: "generation", target: `${dir}/g${sweeps}`, bytes: 10, reason: "unused" },
+            ],
+            keep: [],
+          };
+        }),
+        remove: () => Effect.succeed({ freed: 10 }),
+      };
+      yield* Effect.forkScoped(fastForward(sweepEvery(dir, Effect.succeed([slow])), 60_000));
+      yield* Deferred.await(started);
+      const asked = yield* Effect.forkScoped(
+        sweepAsked(
+          trail,
+          { operation: "cleanup", request: "d-1", origin: "desktop", asked: {} },
+          Effect.succeed([slow]),
+          dir,
+          { origin: "desktop", request: "d-1" },
+        ).pipe(
+          Effect.provideService(FileSystem.FileSystem, {
+            ...fs,
+            readFileString: (path, encoding) =>
+              Str.startsWith(trail)(path)
+                ? Deferred.succeed(reading, undefined).pipe(
+                    Effect.andThen(Deferred.await(read)),
+                    Effect.andThen(fs.readFileString(path, encoding)),
+                  )
+                : fs.readFileString(path, encoding),
+          }),
+        ),
+      );
+      yield* Deferred.await(reading);
+      yield* Deferred.succeed(release, undefined);
+      yield* until(
+        () => Effect.sync(() => sweeps),
+        (count) => count >= 3,
+      );
+      yield* Deferred.succeed(read, undefined);
+      const report = yield* Fiber.join(asked).pipe(Effect.timeout("5 seconds"));
+
+      expect(Arr.map(report.remove, (item) => item.target)).toEqual([`${dir}/g1`]);
+    }),
+  ));
+
 test("the host sweeps on its own every ten minutes, and journals it as its own", () =>
   runEffect(
     Effect.gen(function* () {

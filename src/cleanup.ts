@@ -383,10 +383,11 @@ export const sweepJoining = <E, R>(
   sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>,
   stateDir: string,
   by: SweptBy,
+  asked?: Deferred.Deferred<Option.Option<CleanupReport>>,
 ) =>
   Effect.suspend(() => {
     const swept = sweeping.withPermit(sweep(sweepers, stateDir, by));
-    const underWay = sweepsUnderWay.get(stateDir);
+    const underWay = asked ?? sweepsUnderWay.get(stateDir);
     if (underWay !== undefined) {
       return Effect.flatMap(
         Deferred.await(underWay),
@@ -417,9 +418,16 @@ export const sweepAsked = <E, R>(
   stateDir: string,
   by: SweptBy,
 ) =>
-  Effect.uninterruptible(
-    once(trail, { ...line, result: CleanupReport }, sweepJoining(sweepers, stateDir, by)),
-  );
+  Effect.suspend(() => {
+    const underWay = sweepsUnderWay.get(stateDir);
+    return Effect.uninterruptible(
+      once(
+        trail,
+        { ...line, result: CleanupReport },
+        sweepJoining(sweepers, stateDir, by, underWay),
+      ),
+    );
+  });
 
 const trimJournal = (file: string) =>
   Effect.gen(function* () {
