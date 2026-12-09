@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Deferred, Effect, Exit, Fiber, Option, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, FileSystem, Option, Stream } from "effect";
+import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import { Herdr, sameRoster } from "../src/herdr";
 import type { AgentInfo } from "../src/herdr";
@@ -64,6 +65,46 @@ test("the agent roster is core's as subscribed, and moves only when an agent com
       expect(yield* Fiber.join(seen)).toEqual(
         Option.some([[], ["impl-1:unknown"], ["impl-1:idle"], ["impl-1:working"]]),
       );
+    }),
+  ));
+
+test("readers of core's events share one subscription, and each still sees every move", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      const herdr = new Herdr(rig.pluginEnv());
+      const subscriptions = Effect.map(
+        Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(core.logPath)),
+        (log) =>
+          Arr.filter(Str.split(log, "\n"), (line) => Str.includes('"cmd":"events.subscribe"')(line))
+            .length,
+      );
+      const readers = Arr.makeBy(5, () => ({
+        subscribed: Deferred.makeUnsafe<void>(),
+        idle: Deferred.makeUnsafe<void>(),
+      }));
+      const seen = yield* Effect.forEach(readers, (reader) =>
+        herdr.agentRoster().pipe(
+          Stream.tap((alive) =>
+            alive.length === 0
+              ? Deferred.succeed(reader.subscribed, undefined)
+              : Arr.some(alive, (agent) => agent.name === "impl-1" && agent.status === "idle")
+                ? Deferred.succeed(reader.idle, undefined)
+                : Effect.void,
+          ),
+          Stream.takeUntil((alive) => Arr.some(alive, (agent) => agent.status === "idle")),
+          Stream.runDrain,
+          Effect.timeoutOption("10 seconds"),
+          Effect.forkChild,
+        ),
+      );
+      yield* Effect.forEach(readers, (reader) => Deferred.await(reader.subscribed));
+      yield* rig.addAgent("impl-1");
+      yield* Effect.forEach(seen, Fiber.join);
+      expect(Arr.map(readers, (reader) => Deferred.isDoneUnsafe(reader.idle))).toEqual(
+        Arr.makeBy(5, () => true),
+      );
+      expect(yield* subscriptions).toBe(1);
     }),
   ));
 
