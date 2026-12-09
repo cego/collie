@@ -200,17 +200,19 @@ export const rankStatements = (
   return ranked;
 };
 
-const turnsTimed = Effect.acquireRelease(
-  Effect.sync(() => {
-    const kept = new Map<string, number>();
-    turnTime.bySpan = kept;
-    return kept;
-  }),
-  () =>
+const turnsTimedOver = (window: Effect.Effect<void>) =>
+  Effect.acquireUseRelease(
     Effect.sync(() => {
-      turnTime.bySpan = undefined;
+      const kept = new Map<string, number>();
+      turnTime.bySpan = kept;
+      return kept;
     }),
-);
+    (kept) => Effect.as(window, kept),
+    () =>
+      Effect.sync(() => {
+        turnTime.bySpan = undefined;
+      }),
+  );
 
 const rankTurns = (kept: ReadonlyMap<string, number>, mainThreadMs: number, top: number) => {
   const ranked: ReadonlyArray<RankedTurn> = Arr.map(
@@ -252,9 +254,8 @@ const sampleHost = Effect.fn("Host.profile")(function* (
   yield* posting(session, "Profiler.setSamplingInterval", { interval: SAMPLE_US });
   yield* posting(session, "Profiler.start");
   const { kept } = yield* statementsTimed;
-  const turned = yield* turnsTimed;
   const began = { at: monotonicMs(), cpu: process.cpuUsage(), thread: process.threadCpuUsage() };
-  yield* window;
+  const turned = yield* turnsTimedOver(window);
   const { profile } = yield* Schema.decodeUnknownEffect(Stopped)(
     yield* posting(session, "Profiler.stop"),
   ).pipe(Effect.orDie);

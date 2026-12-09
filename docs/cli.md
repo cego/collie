@@ -3438,10 +3438,10 @@ directory's `profiles/`. Then it prints the `--top` SQL statements by the time t
 run, each with its calls, the rows it returned and the innermost span that issued it: a sampled
 stack ends in the run loop, so this names the reads the functions above were doing and the
 traced function that drove them. The same SQL from two spans is two entries; one run outside
-any span is listed under `(no span)`. Last it prints the `--top` spans by the main thread's time
-the host's scheduler spent inside `turn` running their fibers, each with that time and its share
-of the main thread's CPU: a fiber's time goes to its innermost span when it resumed, and a fiber in
-no span, or a turn's task that is not a fiber, to `(no span)`. `data` under `--json` is `{ "path",
+any span is listed under `(no span)`. Last it prints the `--top` spans by the main thread's CPU the host's scheduler used inside `turn`
+running their fibers, each with that CPU time and its share of the main thread's: the time goes
+to the innermost span running as it is used, and a fiber in no span, or a turn's task that is not a
+fiber, to `(no span)`. Only turns inside the window are counted. `data` under `--json` is `{ "path",
 "windowMs", "cpu": { "processMs", "mainThreadMs" }, "functions": [{ "name", "location",
 "selfMs", "share" }], "statements": [{ "sql", "span", "calls", "rows", "ms" }], "turns": [{ "span",
 "ms", "share" }] }`. A window over 10

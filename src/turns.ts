@@ -21,6 +21,11 @@ interface TurnTime {
   bySpan: Map<string, number> | undefined;
 }
 
+const threadCpuMs = () => {
+  const used = process.threadCpuUsage();
+  return (used.user + used.system) / 1000;
+};
+
 export const turnTime: TurnTime = { bySpan: undefined };
 
 class TurnDispatcher implements Scheduler.SchedulerDispatcher {
@@ -29,7 +34,9 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   private left: Array<() => void> = [];
   private at = 0;
   private running = false;
-  ran: string | undefined;
+  private span: string | undefined;
+  private spanFrom = 0;
+  private inTask = false;
 
   constructor(
     private readonly first: () => boolean,
@@ -71,18 +78,35 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
     });
   }
 
+  entered(span: string) {
+    const bySpan = turnTime.bySpan;
+    if (!this.inTask || bySpan === undefined || span === this.span) {
+      return;
+    }
+    if (this.span === undefined) {
+      this.span = span;
+      return;
+    }
+    const at = threadCpuMs();
+    bySpan.set(this.span, (bySpan.get(this.span) ?? 0) + at - this.spanFrom);
+    this.span = span;
+    this.spanFrom = at;
+  }
+
   private run(task: () => void) {
     const bySpan = turnTime.bySpan;
     if (bySpan === undefined) {
       return task();
     }
-    this.ran = undefined;
-    const started = this.now();
+    this.inTask = true;
+    this.span = undefined;
+    this.spanFrom = threadCpuMs();
     try {
       task();
     } finally {
-      const span = this.ran ?? NO_SPAN;
-      bySpan.set(span, (bySpan.get(span) ?? 0) + this.now() - started);
+      const span = this.span ?? NO_SPAN;
+      bySpan.set(span, (bySpan.get(span) ?? 0) + threadCpuMs() - this.spanFrom);
+      this.inTask = false;
     }
   }
 
@@ -121,8 +145,8 @@ export class TurnScheduler implements Scheduler.Scheduler {
   private since = 0;
   private readonly yielded = new WeakSet<object>();
   shouldYield(fiber: RunningFiber) {
-    if (turnTime.bySpan !== undefined && this.dispatcher.ran === undefined) {
-      this.dispatcher.ran = spanNameOf(fiber);
+    if (turnTime.bySpan !== undefined) {
+      this.dispatcher.entered(spanNameOf(fiber));
     }
     if (this.yielded.delete(fiber) || fiber.currentOpCount === 1) {
       this.since = this.now();
