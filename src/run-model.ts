@@ -548,7 +548,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
   };
 
   const held = (joined: ReadonlyArray<string>, left: ReadonlyArray<string>) => {
-    const present = (live ??= new Set());
+    const present = new Set(live);
     for (const run of joined) {
       present.add(run);
     }
@@ -557,6 +557,8 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     }
     if (left.length > 0) {
       hold(present);
+    } else {
+      live = present;
     }
   };
 

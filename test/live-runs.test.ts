@@ -1,6 +1,6 @@
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, FileSystem, Layer, Stream } from "effect";
+import { Context, Effect, FileSystem, Layer, Stream } from "effect";
 import * as Statement from "effect/sql/Statement";
 import type { Scope } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -9,7 +9,7 @@ import { Herdr } from "../src/herdr";
 import type { PlatformServices } from "../src/platform";
 import { agentsLayer } from "../src/agents";
 import { STOP, Registry, foundationLayer, registryLayer } from "../src/engine";
-import type { Generation, HostServices } from "../src/engine";
+import type { Generation, HostServices, RunView } from "../src/engine";
 import { CardRows, cardRowsLayer } from "../src/card-rows";
 import { Store } from "../src/store";
 import { Rig } from "./support/recorder";
@@ -17,8 +17,11 @@ import { makeRunModel } from "../src/run-model";
 import type { RunModelApi } from "../src/run-model";
 import { RunRecords } from "../src/run-records";
 import type { RunRecordsApi } from "../src/run-records";
-import { HeldRecords, StoreWrites } from "../src/store-writes";
-import { runFacts } from "./support/records";
+import { HeldRecords, StoreWrites, named } from "../src/store-writes";
+import { heldAsListed, listDoor, modelListing } from "../src/door";
+import type { Unlisted } from "../src/door";
+import { recordsReadLayer } from "../src/records";
+import { factsOfView } from "../src/runs";
 import { fastForward, runEffect as runLive } from "./support/effect";
 import { installFakeSkills } from "./support/defs";
 import { fixtures, until } from "./support/host";
@@ -424,19 +427,61 @@ const statementsOf = <A, E, R>(read: Effect.Effect<A, E, R>) =>
     return { value, statements };
   });
 
-test("a Run reads what SQLite holds while Live, settled, archived and resumed, and from the model only while it is Live", () =>
+test("a Run the door reads what SQLite holds while Live, settled, archived and resumed, and from its model only while the host lists it Live", () =>
   runEffect(
     Effect.gen(function* () {
-      const model = yield* makeRunModel(dir(), "installation");
+      const counter = new Int32Array(new SharedArrayBuffer(4));
+      const unlinked = { counter, epoch: "e", invalidated: () => {}, disabled: () => {} };
+      const doorModel = yield* makeRunModel(dir(), "installation", {
+        ...unlinked,
+        touched: () => {},
+      });
+      const model = yield* makeRunModel(dir(), "installation", {
+        ...unlinked,
+        touched: doorModel.heard,
+      });
+      const unlisted: Unlisted = {
+        roster: () => model.liveRuns(),
+        full: null,
+        order: [],
+        runs: new Map(),
+      };
+      const toDoor = listDoor(
+        (listed) => heldAsListed(doorModel, listed),
+        (runs) => Arr.map(runs, (fact) => ({ fact, seq: null })),
+        unlisted,
+        new Map(),
+      );
       yield* hosted(
         Effect.gen(function* () {
           const registry = yield* Registry;
-          const records = yield* RunRecords;
+          const records = yield* Layer.build(recordsReadLayer(dir())).pipe(
+            Effect.map((built) => Context.get(built, RunRecords)),
+            Effect.provideService(HeldRecords, doorModel.heldRecords),
+          );
+          const kept = { revision: model.factsAt, views: new Map() };
+          yield* (yield* Store).moved(({ left, joined }) =>
+            model.wroteFacts(Arr.map([...left, ...joined], (row) => named.run(row.run))),
+          );
+          const facts = (views: ReadonlyArray<RunView>) =>
+            Arr.map(views, (view) => factsOfView(dir(), view));
+          const listed = Effect.gen(function* () {
+            yield* (yield* Store).liveOf([]);
+            yield* modelListing(
+              model,
+              unlisted,
+              {
+                live: Effect.map(registry.scoped({ _tag: "live" }, model.reading, kept), facts),
+                named: (ids) => Effect.map(registry.liveOf(ids, model.reading, kept), facts),
+              },
+              () => Effect.void,
+            );
+            toDoor();
+          });
           const same = (run: string, live: boolean) =>
             Effect.gen(function* () {
-              const ids = yield* liveNow;
-              expect(ids.includes(run)).toBe(live);
-              yield* model.observe(Arr.map(ids, (id) => runFacts({ id })));
+              expect((yield* liveNow).includes(run)).toBe(live);
+              yield* listed;
               const rows = yield* stored(run);
               expect(rows.lines.length).toBeGreaterThan(0);
               expect(yield* routedAs(records, run, rows)).toEqual(asStored(run, rows));

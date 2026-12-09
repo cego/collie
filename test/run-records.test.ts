@@ -866,6 +866,18 @@ test("a read in flight while nothing leaves the Live set keeps what it read", ()
     }),
   ));
 
+test("a Run the Live set drops and takes back keeps nothing it read before it left", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      const kept = model.heldRecords.kept<string>();
+      expect(yield* kept("run-a", "", Effect.succeed("before"))).toBe("before");
+      model.held([], ["run-a"]);
+      model.held(["run-a"], []);
+      expect(yield* kept("run-a", "", Effect.succeed("after"))).toBe("after");
+    }),
+  ));
+
 test("a held Run moved by the other model without a fact reads what moved it", () =>
   runEffect(
     Effect.gen(function* () {

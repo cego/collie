@@ -179,6 +179,17 @@ export const listDoor = (
   };
 };
 
+export const heldAsListed = (
+  model: Pick<RunModelApi, "gone" | "held">,
+  listed: Pick<ListedMessage, "runs" | "gone">,
+) => {
+  model.gone(listed.gone);
+  model.held(
+    Arr.map(listed.runs, (one) => one.fact.id),
+    listed.gone,
+  );
+};
+
 export const modelListing = <A, E, R>(
   model: RunModelApi,
   unlisted: Unlisted,
@@ -536,11 +547,9 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
             for (const [run, offered] of message.offers) {
               offers.set(run, offered);
             }
-            model?.gone(message.gone);
-            model?.held(
-              Arr.map(message.runs, (one) => one.fact.id),
-              message.gone,
-            );
+            if (model !== undefined) {
+              heldAsListed(model, message);
+            }
             if (message.order !== null) {
               order = message.order;
             }
