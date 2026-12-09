@@ -468,10 +468,32 @@ fn payments() -> collie_desktop_board::board::model::Scope {
     }
 }
 
+/// mk-pc's board: Payments, and its Task `t1`.
+fn payments_with_a_task() -> Value {
+    json!({"machine": {"installation": "inst-pc", "profile": "p-pc", "name": "mk-pc"}, "message": {
+        "_tag": "Snapshot", "installation": "inst-pc", "build": "0.118.0", "protocol": 7,
+        "files": true, "herds": [{"id": "h1"}], "seq": 1,
+        "projects": [{"installation": "inst-pc", "id": "project-payments", "name": "Payments",
+            "starred": false, "archived": false, "tasks": 1.0, "needs": 0.0}],
+        "tasks": [{
+            "id": "t1", "name": "Handle duplicate refunds", "project": "content",
+            "state": "active", "steps": [], "sentence": "Under way.", "age": "5m",
+            "drift": null, "held": null, "heldBy": null, "decision": null, "agents": [],
+            "children": [], "mr": null, "branch": null, "disposition": null, "landed": false,
+            "ended": null, "mrState": null, "planReady": false, "offer": null, "run": "r-t1",
+            "runs": ["r-t1"], "at": NOW - 60_000.0,
+            "projectId": {"installation": "inst-pc", "id": "project-payments"},
+        }],
+    }})
+}
+
 /// An App on the fake core whose chat is open and was dragged to 600 points, in a wide window.
 fn chat_dragged_to_600(harness: &Harness<App>) -> Runtime<App> {
     let mut app = App::default();
     app.core = Some(harness.core.clone());
+    app.board.clock = Some(NOW);
+    app.board.utc_offset = Some(0);
+    app.apply(serde_json::from_value(payments_with_a_task()).unwrap());
     app.nav.chat.set_open(true);
     let mut settings = app.chat.settings();
     settings.chat_width = Some(640.0);
@@ -529,7 +551,7 @@ fn the_chat_keeps_the_width_it_was_dragged_to_on_every_page_and_project() {
     ];
     for page in visits {
         runtime.update(|app, tx| match page {
-            "a Task" => app.open_record("inst-pc".into(), "r1".into(), "Local".into(), None),
+            "a Task" => app.open_card("inst-pc:t1"),
             "Settings" => app.open_page(Page::Settings),
             "Machines" => app.open_page(Page::Machines),
             "Usage" => app.open_page(Page::Usage),
@@ -541,6 +563,18 @@ fn the_chat_keeps_the_width_it_was_dragged_to_on_every_page_and_project() {
             _ => app.open_scope(Some(payments()), tx),
         });
         settle_chat(&mut runtime);
+        if page == "a Task" {
+            let mut tab = String::new();
+            runtime.update(|app, _| tab = app.record_tab().to_string());
+            assert_eq!(tab, "overview", "the Task opens on its Overview");
+            assert!(
+                runtime
+                    .elements()
+                    .iter()
+                    .any(|e| e.path.split('/').any(|key| key == "overview")),
+                "the Task's Overview is shown"
+            );
+        }
         assert_eq!(
             drawn_chat_width(&mut runtime),
             Some(600.0),
