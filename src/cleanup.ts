@@ -2024,13 +2024,15 @@ export const buildCachesSweeper: (
       const keep: Array<CleanupKept> = [];
       const now = yield* Clock.currentTimeMillis;
       const firsts: Array<FirstKeep> = [];
-      for (const checkout of yield* checkouts) {
+      const current = yield* checkouts;
+      for (const checkout of current) {
+        const stamp = kept === undefined ? undefined : yield* checkoutStamp(checkout.path);
         const known = kept?.caches.get(checkout.path);
         const reused =
           known !== undefined &&
           known.live === checkout.live &&
           now < known.until &&
-          (yield* checkoutStamp(checkout.path)) === known.stamp
+          stamp === known.stamp
             ? known.caches
             : undefined;
         const found = reused ?? (yield* cachesIn(checkout.path));
@@ -2049,12 +2051,16 @@ export const buildCachesSweeper: (
         if (kept === undefined || reused !== undefined) {
           continue;
         }
-        if ("keep" in judged || found.length === 0) {
+        if (
+          stamp !== undefined &&
+          ("keep" in judged || found.length === 0) &&
+          (yield* checkoutStamp(checkout.path)) === stamp
+        ) {
           if (!kept.caches.has(checkout.path)) {
             firsts.push({ key: checkout.path, settle: settleIn(kept.caches, checkout.path) });
           }
           kept.caches.set(checkout.path, {
-            stamp: yield* checkoutStamp(checkout.path),
+            stamp,
             until: now + kept.limitMs,
             live: checkout.live,
             caches: found,
@@ -2064,6 +2070,12 @@ export const buildCachesSweeper: (
         }
       }
       if (kept !== undefined) {
+        const present = new Set(Arr.map(current, (checkout) => checkout.path));
+        for (const path of kept.caches.keys()) {
+          if (!present.has(path)) {
+            kept.caches.delete(path);
+          }
+        }
         spreadFirstLapses(kept.limitMs, firsts, now, kept.firstLapses.caches);
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));

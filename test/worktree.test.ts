@@ -3976,12 +3976,23 @@ test("a Live Run ending in a checkout makes its build cache judged afresh on the
       const { checkout, cache, run } = yield* cachedCheckout("ending");
       const live = runFacts({ id: "run-live", state: "running", cwd: checkout });
       const kept = keptVerdicts();
-      yield* buildCachesSweeper(Effect.succeed([run, live]), kept).judge;
+      const clock = yield* TestClock.make();
+      const judge = (runs: ReadonlyArray<RunFacts>) =>
+        buildCachesSweeper(Effect.succeed(runs), kept).judge.pipe(
+          Effect.provideService(Clock.Clock, clock),
+        );
+      const first = yield* judge([run, live]);
+      expect(first.keep).toEqual([
+        { kind: "build-cache", target: cache, reason: "run-live still works in this checkout" },
+      ]);
+      yield* fakeGitAnswering({ "ls-files": String.raw`crate/target/\000` });
+      expect(yield* judge([run, live])).toEqual(first);
+      expect(yield* asked()).toEqual([]);
 
-      const ended = yield* buildCachesSweeper(
-        Effect.succeed([run, { ...live, state: "succeeded" as const }]),
-        kept,
-      ).judge;
+      const ended = yield* judge([run, { ...live, state: "succeeded" }]);
+      expect(yield* askedIn()).toEqual([
+        { cwd: checkout, command: "ls-files -z --others --ignored --exclude-standard --directory" },
+      ]);
       expect(Arr.map(ended.remove, (item) => [item.target, item.reason])).toEqual([
         [cache, "no live Run works in this checkout"],
       ]);

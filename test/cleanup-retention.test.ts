@@ -1,7 +1,8 @@
-import { recordLaunch } from "../src/launches";
+import { Launches, recordLaunch } from "../src/launches";
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Clock, Effect, FileSystem } from "effect";
+import { TestClock } from "effect/testing";
 import { CardRows } from "../src/card-rows";
 import type { Archived } from "../src/card-rows";
 import { keptVerdicts, retentionSweeper, sweep } from "../src/cleanup";
@@ -381,12 +382,30 @@ test("a Task whose terminal closed is judged afresh on the next sweep", () =>
       const archived = yield* arranged(400);
       yield* recordLaunch(launchOn("r1", yield* rig.addAgent("impl")));
       const kept = keptVerdicts();
-      expect((yield* sweeper(archived, undefined, kept).judge).keep).toEqual([
+      const clock = yield* TestClock.make();
+      yield* clock.setTime(yield* Clock.currentTimeMillis);
+      const launches = yield* Launches;
+      const lookups: Array<ReadonlyArray<string>> = [];
+      const judge = sweeper(archived, undefined, kept).judge.pipe(
+        Effect.provideService(Clock.Clock, clock),
+        Effect.provideService(Launches, {
+          ...launches,
+          of: (runs) =>
+            Effect.suspend(() => {
+              lookups.push(runs);
+              return launches.of(runs);
+            }),
+        }),
+      );
+      const first = yield* judge;
+      expect(first.keep).toEqual([
         { kind: "task", target: "task-1", reason: "an agent of it is alive" },
       ]);
+      expect(yield* judge).toEqual(first);
+      expect(lookups).toEqual([["r1"]]);
       yield* rig.dropAgent("impl");
 
-      expect((yield* sweeper(archived, undefined, kept).judge).remove).toEqual([
+      expect((yield* judge).remove).toEqual([
         {
           kind: "task",
           target: "task-1",
@@ -394,5 +413,6 @@ test("a Task whose terminal closed is judged afresh on the next sweep", () =>
           reason: "archived 400 days ago",
         },
       ]);
+      expect(lookups).toEqual([["r1"], ["r1"]]);
     }),
   ));
