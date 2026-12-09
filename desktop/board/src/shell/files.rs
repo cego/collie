@@ -4,6 +4,7 @@
 
 use crate::App;
 use crate::calls::CallError;
+use crate::shell::panes::{Held, Side};
 use base64::Engine;
 use collie_desktop_chat::attachments::{iso_of, pasted_name, pasted_paths, transfer_key};
 use collie_desktop_protocol::generated::{StagedOrRefusedItem, StagedOrRefusedItem0};
@@ -23,7 +24,7 @@ enum Given {
     Clipboard,
 }
 
-/// The pane the files are for: the terminal opened under `opened`, on `machine`.
+/// The pane the files are for: the one held as `opened`, on `machine`.
 #[derive(Clone)]
 struct For {
     opened: u64,
@@ -67,10 +68,12 @@ pub fn is_ctrl_v(key: &KeyEvent) -> bool {
 }
 
 impl App {
-    /// The pane the record shows, on its Terminal tab or in a Flow Step's Terminal part.
-    pub(crate) fn shown_pane(&mut self) -> Option<&mut collie_desktop_terminal::view::Tab> {
+    /// The pane the record shows that takes the keys: on its Terminal tab, the focused side
+    /// of a split, else a Flow Step's in its Terminal part.
+    pub(crate) fn shown_pane(&mut self) -> Option<&mut Held> {
         let shown = self.pane_shown();
-        self.terminal.as_mut().filter(|_| shown)
+        let side = self.focused_side();
+        self.pane_mut(side).filter(|_| shown)
     }
 
     /// A paste while the pane is shown: files are given to it, text is typed as it always was,
@@ -101,6 +104,12 @@ impl App {
         }
     }
 
+    /// Files dropped on the pane drawn on `side`, which then takes the keys.
+    pub fn drop_on(&mut self, side: Side, paths: Vec<PathBuf>) {
+        self.focus_side(side);
+        self.drop_on_pane(paths);
+    }
+
     /// Files dropped on the window while the pane is shown.
     pub fn drop_on_pane(&mut self, paths: Vec<PathBuf>) {
         if self.shown_pane().is_some() && !paths.is_empty() {
@@ -109,15 +118,18 @@ impl App {
     }
 
     fn give_pane(&mut self, given: Given) {
+        let Some(opened) = self.shown_pane().map(|held| held.id) else {
+            return;
+        };
         let (Some(record), Some(core)) = (&self.record.open, self.core.clone()) else {
             return;
         };
         let to = For {
-            opened: self.opened,
+            opened,
             installation: record.installation.clone(),
             machine: record.machine.clone(),
         };
-        self.record.terminal_said = Some(format!("Placing files on {}…", to.machine));
+        self.pane_said(&to, Some(format!("Placing files on {}…", to.machine)));
         match given {
             Given::Paths(paths) => {
                 let paths: Vec<String> = paths
@@ -213,11 +225,11 @@ impl App {
     /// The placed files' paths, typed into the pane they were given to if it is still shown.
     fn type_paths(&mut self, to: &For, paths: &[String]) {
         let words: Vec<String> = paths.iter().map(|p| shell_quoted(p)).collect();
-        let same = self.opened == to.opened;
-        match self.shown_pane().filter(|_| same) {
-            Some(tab) => {
-                tab.paste(&words.join(" "));
-                self.pane_said(to, None);
+        let shown = self.pane_shown();
+        match self.held_mut(to.opened).filter(|_| shown) {
+            Some(held) => {
+                held.tab.paste(&words.join(" "));
+                held.said = None;
             }
             None => log::event(
                 "terminal",
@@ -240,8 +252,8 @@ impl App {
 
     /// What the pane's tab says of its files, while it is still the pane they were for.
     fn pane_said(&mut self, to: &For, said: Option<String>) {
-        if self.opened == to.opened {
-            self.record.terminal_said = said;
+        if let Some(held) = self.held_mut(to.opened) {
+            held.said = said;
         }
     }
 }

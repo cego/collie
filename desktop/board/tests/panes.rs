@@ -5,7 +5,8 @@
 mod support;
 
 use collie_desktop_board::calls::Post;
-use collie_desktop_board::shell::panes;
+use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::shell::panes::{self, Side};
 use collie_desktop_board::{App, view};
 use collie_desktop_protocol::client::Client;
 use collie_desktop_terminal::view::Link;
@@ -14,7 +15,9 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use support::said;
+use support::clock::FrameAt;
+use support::pane::{Panes, Queued, pane_core_logged, until as drawn_until};
+use support::{path_of, said, tap};
 
 type Change = Box<dyn FnOnce(&mut App) + Send>;
 /// Each frame the shell sent the core, when it arrived.
@@ -184,4 +187,155 @@ fn a_key_reaches_the_core_within_a_few_milliseconds() {
     let took = reached.duration_since(pressed);
     eprintln!("key to terminalSend: {took:?}");
     assert!(took < Duration::from_millis(20), "{took:?}");
+}
+
+const RUN: &str = "run-1.implement";
+const PLANNER: &str = "run-1-plan-r1";
+const BUILDER: &str = "run-1-imp-r1";
+
+/// A Task whose planner waits on the human and whose builder works, both live.
+fn two_agents() -> Value {
+    json!({"machine": {"installation": "i-vm", "profile": "p-vm", "name": "vm-mk"},
+        "message": {"_tag": "Snapshot", "installation": "i-vm", "build": "0.118.0",
+        "protocol": 7, "files": true, "herds": [{"id": "h1"}], "tasks": [{
+            "id": "t1", "name": "Front door", "project": "content", "state": "active",
+            "steps": [], "sentence": "Front door is under way.", "age": "5m", "drift": null,
+            "held": null, "heldBy": null, "decision": null, "agents": [
+                {"name": PLANNER, "role": "planner", "status": "blocked", "now": null, "run": RUN},
+                {"name": BUILDER, "role": "implementer", "status": "working", "now": null, "run": RUN}],
+            "children": [], "mr": null, "branch": null, "disposition": null, "landed": false,
+            "ended": null, "mrState": null, "planReady": false, "offer": null, "run": RUN,
+            "runs": [RUN], "at": 0.0}],
+        "seq": 1}})
+}
+
+fn live(app: &App, side: Side) -> bool {
+    app.pane(side).is_some_and(|held| held.link() == Link::Live)
+}
+
+/// The Task's record open on Terminal, its pane live and drawn, over a core that keeps what
+/// each pane is asked, sent and given back.
+fn two_panes(harness: &Harness<App>) -> (Runtime<App>, Queued, Panes) {
+    let (client, _, _, log) = pane_core_logged();
+    let queued: Queued = Arc::default();
+    let into = queued.clone();
+    let post: Post<App> = Arc::new(move |change| into.lock().unwrap().push(change));
+    let mut app = App::default();
+    app.core = Some(harness.core.clone());
+    app.apply(serde_json::from_value(two_agents()).unwrap());
+    app.go_to = Some(panes::opener(client, post));
+    app.go_to_pane("i-vm".into(), RUN.into(), "vm-mk".into());
+    let mut runtime = Runtime::new(
+        app,
+        view,
+        (1720.0, 900.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    runtime.on_key = Some(collie_desktop_board::shell::on_key);
+    runtime.frame(0.0);
+    drawn_until(&mut runtime, &queued, |app| live(app, Side::Shown));
+    (runtime, queued, log)
+}
+
+fn tab_label(runtime: &Runtime<App>, agent: &str) -> String {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|e| !e.exiting && e.key.as_deref() == Some(&format!("agent-{agent}")))
+        .and_then(|e| e.label)
+        .unwrap_or_else(|| panic!("no tab for {agent}"))
+}
+
+fn pane_id(app: &App, side: Side) -> String {
+    app.pane(side).expect("the pane").id.to_string()
+}
+
+#[test]
+fn the_strip_names_each_agent_and_choosing_another_gives_the_first_back_keeping_its_status() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log) = two_panes(&harness);
+    assert_eq!(tab_label(&runtime, PLANNER), "planner, blocked");
+    assert_eq!(tab_label(&runtime, BUILDER), "implementer, working");
+    let first = pane_id(&runtime.state, Side::Shown);
+    assert_eq!(
+        log.lock().unwrap().asked,
+        [(first.clone(), Some(PLANNER.to_string()))]
+    );
+    let mut at = 2.0;
+    tap(&mut runtime, &format!("agent-{BUILDER}"), &mut at);
+    drawn_until(&mut runtime, &queued, |app| {
+        live(app, Side::Shown) && app.pane(Side::Shown).unwrap().agent.as_deref() == Some(BUILDER)
+    });
+    let second = pane_id(&runtime.state, Side::Shown);
+    let by = Instant::now() + Duration::from_secs(5);
+    while log.lock().unwrap().released.is_empty() && Instant::now() < by {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let log = log.lock().unwrap();
+    assert_eq!(log.asked[1], (second, Some(BUILDER.to_string())));
+    assert_eq!(log.released, [first], "the first pane was not given back");
+    assert_eq!(
+        tab_label(&runtime, PLANNER),
+        "planner, blocked",
+        "the hidden tab lost the board's status"
+    );
+}
+
+#[test]
+fn a_split_draws_and_attaches_two_panes_keys_reach_the_clicked_one_and_closing_keeps_it() {
+    let harness = Harness::new();
+    let (mut runtime, queued, log) = two_panes(&harness);
+    let mut at = 2.0;
+    tap(&mut runtime, "pane-shown/pane-split", &mut at);
+    drawn_until(&mut runtime, &queued, |app| {
+        live(app, Side::Shown) && live(app, Side::Beside)
+    });
+    assert!(path_of(&runtime, "pane-shown/terminal-grid").is_some());
+    assert!(path_of(&runtime, "pane-beside/terminal-grid").is_some());
+    let shown = pane_id(&runtime.state, Side::Shown);
+    let beside = pane_id(&runtime.state, Side::Beside);
+    assert_eq!(
+        log.lock().unwrap().asked,
+        [
+            (shown.clone(), Some(PLANNER.to_string())),
+            (beside.clone(), Some(BUILDER.to_string()))
+        ]
+    );
+    assert!(log.lock().unwrap().released.is_empty());
+
+    tap(&mut runtime, "pane-beside/terminal-grid", &mut at);
+    runtime.key(rune::KeyEvent {
+        key: rune::Key::Text("y".into()),
+        mods: rune::Mods::default(),
+    });
+    runtime.frame_at(at);
+    let by = Instant::now() + Duration::from_secs(5);
+    while log.lock().unwrap().typed.is_empty() && Instant::now() < by {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        log.lock().unwrap().typed,
+        [(beside.clone(), "y".to_string())]
+    );
+
+    tap(&mut runtime, "pane-beside/pane-split", &mut at);
+    assert!(
+        path_of(&runtime, "pane-beside").is_none(),
+        "the split stayed"
+    );
+    let kept = runtime.state.pane(Side::Shown).expect("a pane drawn");
+    assert_eq!(
+        (kept.id.to_string(), kept.agent.as_deref()),
+        (beside, Some(BUILDER)),
+        "closing the split did not keep the focused tab"
+    );
+    let by = Instant::now() + Duration::from_secs(5);
+    while log.lock().unwrap().released.is_empty() && Instant::now() < by {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(log.lock().unwrap().released, [shown]);
 }

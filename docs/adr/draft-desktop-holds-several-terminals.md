@@ -77,8 +77,9 @@ do not emit such links.
 
 - An older Desktop never sends `task_chat` and keeps its drawn Task chat. `TaskView.chat`
   is optional, so `TaskView` stays at protocol 5 and an older Desktop ignores it.
-- Each drawn pane is its own `herdr-core connect`: a channel on the Machine's SSH master
-  for a remote Machine, a local process for Local. Nothing caps them beyond what is drawn.
+- Each drawn pane is its own `herdr-core connect`, a process on the PC; core reaches a
+  remote Machine's terminal over that Machine's SSH master. Nothing caps them beyond what
+  is drawn.
 - What the human types into the Task chat stays in the TUI. Desktop never reads it; the
   hook keeps it as Task notes, which the Task's next Hand-over reads.
 - A Task chat ends when its harness exits. Finished Tasks' chats are not ended for them.

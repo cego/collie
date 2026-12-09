@@ -1229,10 +1229,13 @@ pub enum ActionFailedTag {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TerminalPayload {
     pub installation: String,
-    #[serde(rename = "runId")]
-    pub run_id: String,
+    pub pane: String,
+    #[serde(rename = "runId", default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
     pub cols: i64,
     pub rows: i64,
 }
@@ -1313,6 +1316,7 @@ pub enum NoPaneTag {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TerminalSendPayload {
+    pub pane: String,
     pub command: Command,
 }
 

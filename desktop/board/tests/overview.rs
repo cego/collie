@@ -383,7 +383,7 @@ fn an_agent_on_the_overview_opens_its_own_pane_whichever_run_it_works_for() {
     assert_eq!(runtime.state.record_tab(), "terminal");
     let asked = asked.lock().unwrap();
     assert_eq!(asked.len(), 1);
-    assert_eq!(asked[0].run_id, "r-implement");
+    assert_eq!(asked[0].run_id.as_deref(), Some("r-implement"));
     assert_eq!(asked[0].agent.as_deref(), Some("r-implement-build-r1"));
 }
 

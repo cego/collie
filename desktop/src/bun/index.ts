@@ -50,7 +50,6 @@ import type {
   MachineOwnRead,
   OnboardRun,
   OnboardStep,
-  TerminalCommand,
 } from "../shared/flock";
 import { RELEASE_PUBLIC_KEY } from "../../../src/signing";
 import { pruneDesktop, sweepSshControls } from "../../../src/desktop";
@@ -157,7 +156,7 @@ import { slackUserSession } from "./slack-user";
 import { connectionsOn, githubLogin, readBack, reuseGitlab } from "./connection-reuse";
 import { ksshLogin } from "./kssh";
 import { flockInSyncSaid, inSync } from "../shared/in-sync";
-import { inTerminal, launched, openTerminal } from "./terminal";
+import { inTerminal, launched, openTerminal, paneAt, paneSet } from "./terminal";
 import {
   addToCore,
   doctorOn,
@@ -1063,12 +1062,7 @@ const main = Effect.gen(function* () {
     Stream.runForEach(() => offer.directionChanged),
     Effect.forkIn(scope),
   );
-  let shownTerminal:
-    | {
-        readonly send: (command: TerminalCommand) => Effect.Effect<void>;
-        readonly ended: Deferred.Deferred<void>;
-      }
-    | undefined;
+  const panes = paneSet();
   let popped:
     | { readonly window: BrowserWindow; readonly closed: Deferred.Deferred<void> }
     | undefined;
@@ -1411,7 +1405,7 @@ const main = Effect.gen(function* () {
         const opened = terminal !== null && (yield* launched(terminal));
         return { at, command: Result.getOrThrow(CommandLine.join(attach)), opened };
       }),
-    terminal: ({ installation, runId, agent, cols, rows }) =>
+    terminal: ({ installation, pane, cols, rows, ...target }) =>
       Stream.unwrap(
         Effect.gen(function* () {
           const door = yield* doorTo(doors, installation);
@@ -1420,28 +1414,11 @@ const main = Effect.gen(function* () {
             return yield* new ActionFailed({ reason: "that Machine is not connected" });
           }
           const request = yield* uuid;
-          const opened = yield* openTerminal(
-            focusOn(door, request, runId, agent),
-            route,
-            cols,
-            rows,
-          );
-          // WARNING: one terminal at a time: a newer one ends this one.
-          if (shownTerminal !== undefined) {
-            Deferred.doneUnsafe(shownTerminal.ended, Effect.void);
-          }
-          const mine = { send: opened.send, ended: Deferred.makeUnsafe<void>() };
-          shownTerminal = mine;
-          yield* Effect.addFinalizer(() =>
-            Effect.sync(() => shownTerminal === mine && (shownTerminal = undefined)),
-          );
-          return opened.events.pipe(Stream.interruptWhen(Deferred.await(mine.ended)));
+          const opened = yield* openTerminal(paneAt(door, request, target), route, cols, rows);
+          return panes.held(pane, opened);
         }),
       ),
-    terminalSend: ({ command }) =>
-      shownTerminal === undefined
-        ? Effect.fail(new ActionFailed({ reason: "no terminal is open" }))
-        : shownTerminal.send(command),
+    terminalSend: ({ pane, command }) => panes.send(pane, command),
     openLink: ({ url }) =>
       appWindowFor(url).pipe(
         Effect.flatMap(Effect.fromNullishOr),

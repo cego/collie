@@ -179,7 +179,7 @@ fn a_working_steps_terminal_part_draws_its_agents_pane_inside_the_flow_tab() {
     let (runtime, asked) = on_flow(&harness);
     assert_eq!(runtime.state.record_tab(), "flow");
     assert_eq!(agents_asked(&asked), [Some(BUILDER.to_string())]);
-    assert_eq!(asked.lock().unwrap()[0].run_id, RUN);
+    assert_eq!(asked.lock().unwrap()[0].run_id.as_deref(), Some(RUN));
     assert!(
         path_of(&runtime, "tabpanel-flow/inspector/terminal-grid").is_some(),
         "no pane drawn in the Step's Terminal part"

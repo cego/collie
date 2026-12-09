@@ -196,7 +196,10 @@ the work. Resizing the window or Flock chat refits the terminal without reconnec
 
 The `terminal` stream brings frames from core's attach channel; `terminalSend` carries
 input and resizes back over that channel. The view encodes mouse reports as input and
-scrolls its own history. Leaving the Terminal tab closes the attachment.
+scrolls its own history. Each pane is its own attachment, named by a pane id that the
+`terminal` stream is opened with and each `terminalSend` carries, so one pane ending leaves the
+others streaming. The stream takes a Run's agent, found through the host's `focus`, or a core
+terminal by name. Leaving the Terminal tab closes its attachments.
 
 **Go to pane** (`board/src/shell/panes.rs`, `open_terminal` in `record.rs`) asks for the agent at
 work under its own Run, as `askedFor` does: an agent of a Run under the card's is found only
@@ -207,6 +210,12 @@ size is sent, since `terminalSend` would reach the terminal shown before. The ta
 the pane got: Connecting, Connected, No pane, Not
 connected or Disconnected with the core's reason and Reconnect; a stream that ends without a
 word says so. Only a live pane draws a cursor. The pane lands at once, with no fade or glide.
+Each pane has a one-line header: its agent's role, status (Working, Waiting on you, Idle, from
+the board), "harness · model" from the Run record ("default" where no model is named), its
+Machine, Split, Pop out (disabled until pop-out windows exist) and a menu holding Reconnect. Split (`toggle_split`) draws the strip's
+next agent beside the shown one, both attached (`App::terminal` and `App::beside`, each a
+`Held` in `shell/panes.rs`); keys and dropped files go to the pane last clicked, and closing
+the split keeps that one. Each pane ends on its own, with its reason and Reconnect.
 While nothing has focus, the window's `on_key` (`shell::on_key`) types into the shown pane, as
 stable Desktop's pane takes the keys once Go to pane opens it; Tab still moves focus into the
 app, and nothing is typed into a pane under a dialog. `examples/terminal-tab.rs` draws the tab
@@ -218,9 +227,8 @@ so the recording has arrived), and `TAB=flow` draws it in a Flow Step instead.
 right there, under the same bar as the Terminal tab, at a steady 420 points tall, with Open in
 Terminal tab, which keeps the same pane. The part is offered as stable's `StepWork.vue` offers
 it: the Machine reached and the card listing the Step's agent. A Step that has finished says
-so calmly instead of drawing an empty grid. One pane is held at a time, exactly while one is
-shown, on the Terminal tab or in a Step's part: choosing another part, Step, tab or record gives
-it back. Choosing another Step opens it on its own part, as stable does. The inline pane takes
+so calmly instead of drawing an empty grid. A pane is held exactly while it is drawn, on the
+Terminal tab or in a Step's part: choosing another part, Step, tab or record gives it back. Choosing another Step opens it on its own part, as stable does. The inline pane takes
 keys once it is focused (a click on it); unfocused, Flow's keys stay Flow's. Files pasted or
 dropped while it is shown are given to it as on the Terminal tab.
 

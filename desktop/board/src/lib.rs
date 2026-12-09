@@ -21,7 +21,6 @@ use collie_desktop_chat::host::{Done, Each, Ended, Stop};
 use collie_desktop_chat::{Chat, Host};
 use collie_desktop_protocol::generated::{About, AguiEvent};
 pub use collie_desktop_protocol::log;
-use collie_desktop_terminal::view::Tab;
 use rune::{El, col};
 use rune_kit::Kit;
 use serde_json::Value;
@@ -34,7 +33,10 @@ pub struct App {
     pub machines: Vec<Shown>,
     /// Why the board stopped hearing from the core, once it has.
     pub ended: Option<String>,
-    pub terminal: Option<Tab>,
+    /// The record's pane: its Terminal tab's shown tab, or a working Flow Step's.
+    pub terminal: Option<shell::panes::Held>,
+    /// The pane drawn beside the shown tab while the Terminal tab is split.
+    pub beside: Option<shell::panes::Held>,
     /// Counts the terminals opened, so a closed one's late frames are dropped.
     pub opened: u64,
     /// Counts Open report presses, so only the latest one's read opens its report.
@@ -205,7 +207,7 @@ impl Host for App {
 
 /// The Board page's pane: the open Run, else the board.
 pub fn board_pane(board: &App, k: &Kit, layer: &mut Vec<El>) -> El {
-    match record::view(board, k) {
+    match record::view(board, k, layer) {
         Some(record) => {
             // WARNING: a Task's Overview opens the board's dialogs too, such as a queued Task's start.
             board::dialog(board, k, layer);

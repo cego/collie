@@ -1592,8 +1592,14 @@ terminal. Leaving the tab or closing the record releases the attachment. A slow 
 is repainted from the current screen instead of replaying a backlog. A terminal that
 ends says why, including its program's exit code where core supplied one.
 
-Where a Task has several live agents, the switcher lists them by role and status.
-Picking another releases the shown terminal and attaches to the chosen agent. The tab
+Where a Task has several live agents, the tab strip lists them by role and status glyph.
+Picking another releases the shown terminal and attaches to the chosen agent; a tab not
+drawn keeps the status the board serves. Each terminal has a one-line header: the agent's
+role, Working, Waiting on you or Idle, its harness and model ("default" when the harness's
+own), its Machine, **Split**, **Pop out** (not enabled yet) and a menu with **Reconnect**. **Split** draws the
+next agent's terminal beside the shown one, both live. Keys and dropped files go to the
+terminal last clicked, and closing the split keeps that one. Each terminal ends on its
+own, with its reason and **Reconnect**, while the other keeps drawing. The tab
 does not switch by itself when agents start or stop work. **Reconnect** looks up the
 agent the tab showed again, so a recovered agent's new terminal is found, and never moves
 to another agent at work: only picking one does. An agent whose pane ended stays in the

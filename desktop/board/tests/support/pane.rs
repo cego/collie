@@ -19,6 +19,19 @@ pub type Typed = Arc<Mutex<Vec<String>>>;
 /// How many times a pane was given back: each `Interrupt` of its stream.
 pub type Released = Arc<Mutex<usize>>;
 
+/// What the core heard, pane by pane.
+#[derive(Default)]
+pub struct PaneLog {
+    /// Each `terminal` stream asked for: its pane id and the agent it names.
+    pub asked: Vec<(String, Option<String>)>,
+    /// Each `terminal.input`: the pane it names and its text.
+    pub typed: Vec<(String, String)>,
+    /// The pane id of each stream given back.
+    pub released: Vec<String>,
+}
+
+pub type Panes = Arc<Mutex<PaneLog>>;
+
 /// A core whose `terminal` stream opens the pane and draws `BRACKETED`, and which keeps the
 /// text of every `terminalSend` input.
 pub fn pane_core() -> (Client, Typed) {
@@ -28,22 +41,39 @@ pub fn pane_core() -> (Client, Typed) {
 
 /// `pane_core`, counting each pane given back.
 pub fn pane_core_released() -> (Client, Typed, Released) {
+    let (client, typed, released, _) = pane_core_logged();
+    (client, typed, released)
+}
+
+/// `pane_core`, keeping what each pane was asked, sent and given back.
+pub fn pane_core_logged() -> (Client, Typed, Released, Panes) {
     let (shell_reads, core_writes) = std::io::pipe().unwrap();
     let (core_reads, shell_writes) = std::io::pipe().unwrap();
     let typed: Typed = Arc::default();
     let types = typed.clone();
     let released: Released = Arc::default();
     let gives = released.clone();
+    let log: Panes = Arc::default();
+    let logs = log.clone();
     std::thread::spawn(move || {
         let mut out = core_writes;
+        let mut streams = std::collections::HashMap::new();
         for line in BufReader::new(core_reads).lines() {
             let Ok(line) = line else { return };
             let frame: Value = serde_json::from_str(&line).unwrap();
             if frame["_tag"] == "Interrupt" {
                 *gives.lock().unwrap() += 1;
+                if let Some(pane) = streams.get(&frame["requestId"].to_string()) {
+                    logs.lock().unwrap().released.push(String::clone(pane));
+                }
             }
             match frame["tag"].as_str() {
                 Some("terminal") => {
+                    let payload = &frame["payload"];
+                    let pane = payload["pane"].as_str().unwrap_or_default().to_string();
+                    streams.insert(frame["id"].to_string(), pane.clone());
+                    let agent = payload["agent"].as_str().map(String::from);
+                    logs.lock().unwrap().asked.push((pane, agent));
                     use base64::Engine;
                     let bytes = base64::engine::general_purpose::STANDARD.encode(BRACKETED);
                     let chunk = json!({"_tag": "Chunk", "requestId": frame["id"], "values": [
@@ -57,6 +87,11 @@ pub fn pane_core_released() -> (Client, Typed, Released) {
                     let command = &frame["payload"]["command"];
                     if command["type"] == "terminal.input" {
                         let text = command["text"].as_str().unwrap_or_default().to_string();
+                        let pane = frame["payload"]["pane"].as_str().unwrap_or_default();
+                        logs.lock()
+                            .unwrap()
+                            .typed
+                            .push((pane.to_string(), text.clone()));
                         types.lock().unwrap().push(text);
                     }
                     let exit = json!({"_tag": "Exit", "requestId": frame["id"],
@@ -71,6 +106,7 @@ pub fn pane_core_released() -> (Client, Typed, Released) {
         Client::new(BufReader::new(shell_reads), shell_writes).unwrap(),
         typed,
         released,
+        log,
     )
 }
 

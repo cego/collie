@@ -15,6 +15,7 @@ pub mod when;
 
 use crate::calls::CallError;
 use crate::flow::inspector::{self, PartTab, StepLog};
+use crate::shell::panes::{Held, Side};
 use crate::{App, flow};
 use act::Notice;
 use base64::Engine;
@@ -132,6 +133,11 @@ pub struct Record {
     pub source: Option<Landing>,
     /// The agent picked on Terminal.
     pub picked: Option<String>,
+    /// The agent drawn beside it while Terminal is split.
+    pub split: Option<String>,
+    /// The side of a split that takes the keys: the one last clicked or chosen.
+    pub focus: Side,
+    pub pane_menu: Option<Side>,
     /// The tab and control that opened Terminal, which Back returns to and focuses.
     pub launched: Option<(String, String)>,
     /// The card's control that opened the record from the board, which Back to the board focuses.
@@ -195,6 +201,9 @@ impl Record {
             plan_file: None,
             source: None,
             picked: None,
+            split: None,
+            focus: Side::Shown,
+            pane_menu: None,
             launched: None,
             from_board: None,
             part: None,
@@ -250,12 +259,8 @@ pub struct Records {
     pub sending: bool,
     /// The records of the Task opened before this one, which Back returns to, newest last.
     pub trail: Vec<Trail>,
-    /// The agent the open terminal shows: the one asked for, then the one the core focused.
-    pub terminal_agent: Option<String>,
     /// The cols and rows the last terminal was laid out at, which the next one opens at.
     pub terminal_size: Option<(u16, u16)>,
-    /// What became of the files last given to the pane.
-    pub terminal_said: Option<String>,
     /// The tab the record a card opens now opens on; its first tab when none.
     open_on: Option<&'static str>,
     images: Option<rune::ImageCache>,
@@ -662,7 +667,8 @@ impl App {
 
     /// Closes the open record and leaves its terminal.
     fn close_record(&mut self) {
-        self.leave_terminal();
+        self.give_back(Side::Beside);
+        self.give_back(Side::Shown);
         if let Some(stop) = self.stop_record.take() {
             stop();
         }
@@ -777,15 +783,17 @@ impl App {
 
     /// The open record's Machine is back: a pane its loss ended reattaches the same agent.
     pub fn route_returned(&mut self) {
-        let lost = self.terminal.as_ref().is_some_and(|tab| {
-            matches!(
-                tab.link(),
-                collie_desktop_terminal::view::Link::Failed(_)
-                    | collie_desktop_terminal::view::Link::Ended(_)
-            )
-        });
-        if lost {
-            self.reconnect();
+        for side in [Side::Shown, Side::Beside] {
+            let lost = self.pane(side).is_some_and(|held| {
+                matches!(
+                    held.link(),
+                    collie_desktop_terminal::view::Link::Failed(_)
+                        | collie_desktop_terminal::view::Link::Ended(_)
+                )
+            });
+            if lost {
+                self.reconnect_side(side);
+            }
         }
     }
 
@@ -975,18 +983,20 @@ impl App {
             self.open_terminal();
             return;
         }
+        self.give_back(Side::Beside);
         let Some(agent) = self.step_pane() else {
-            self.leave_terminal();
-            self.record.terminal_agent = None;
+            self.give_back(Side::Shown);
             return;
         };
-        let same = self.terminal.is_some()
-            && self.record.terminal_agent.as_deref() == Some(agent.as_str());
+        let same = self
+            .terminal
+            .as_ref()
+            .is_some_and(|held| held.agent.as_deref() == Some(agent.as_str()));
         if let Some(record) = &mut self.record.open {
             record.picked = Some(agent);
         }
         if !same {
-            self.attach_terminal();
+            self.attach(Side::Shown);
         }
     }
 
@@ -1014,79 +1024,197 @@ impl App {
         self.sync_pane();
     }
 
-    /// Opens the shown record's terminal, unless one is open: an agent that starts or stops
-    /// work leaves the pane shown where it is, as Desktop does.
+    /// Opens the shown record's terminal, and the one beside it while split, unless open: an
+    /// agent that starts or stops work leaves the pane shown where it is, as Desktop does.
     pub fn open_terminal(&mut self) {
         if self.terminal.is_none() {
-            self.attach_terminal();
+            self.attach(Side::Shown);
+        }
+        let split = self.record.open.as_ref().is_some_and(|r| r.split.is_some());
+        if split && self.beside.is_none() {
+            self.attach(Side::Beside);
         }
     }
 
     /// Opens the shown record's terminal again, on the agent picked, else the one it showed.
     pub fn reconnect(&mut self) {
         // WARNING: never the agent at work now, which would take input meant for the one that ended.
-        let shown = self.record.terminal_agent.clone();
+        let shown = self.terminal.as_ref().and_then(|held| held.agent.clone());
         if let Some(record) = &mut self.record.open
             && record.picked.is_none()
         {
             record.picked = shown;
         }
-        self.attach_terminal();
+        self.attach(Side::Shown);
     }
 
-    /// Gives the open terminal's pane back, keeping its size for the next.
-    fn leave_terminal(&mut self) {
-        if let Some(open) = self.terminal.take() {
-            self.record.terminal_size = Some(open.size());
-            open.leave();
+    pub fn reconnect_side(&mut self, side: Side) {
+        match side {
+            Side::Shown => self.reconnect(),
+            Side::Beside => self.attach(Side::Beside),
+        }
+    }
+
+    /// Gives the pane on `side` back, keeping its size for the next.
+    fn give_back(&mut self, side: Side) {
+        if let Some(held) = self.slot(side).take() {
+            self.record.terminal_size = Some(held.size());
+            held.tab.leave();
         }
     }
 
     /// Asks for the agent's own Run's pane, as `askedFor` does: an agent of a Run under the
     /// card's is found only under its own. Only while a pane is shown, so none is attached unseen.
-    fn attach_terminal(&mut self) {
-        if !self.pane_shown() {
+    fn attach(&mut self, side: Side) {
+        if !self.pane_shown() || self.go_to.is_none() {
             return;
         }
         let Some(record) = &self.record.open else {
             return;
         };
-        if self.go_to.is_none() {
-            return;
-        }
-        let asked = self.task_of_record().and_then(|task| {
-            agents::asked_for(&task.agents, &record.run, record.picked.as_deref())
-        });
+        let picked = match side {
+            Side::Shown => record.picked.as_deref(),
+            Side::Beside => match record.split.as_deref() {
+                Some(agent) => Some(agent),
+                None => return,
+            },
+        };
+        let asked = self
+            .task_of_record()
+            .and_then(|task| agents::asked_for(&task.agents, &record.run, picked));
         let (cols, rows) = self
-            .terminal
-            .as_ref()
-            .map(Tab::size)
+            .pane(side)
+            .map(|held| held.size())
             .or(self.record.terminal_size)
             .map_or(OPEN_AT, |(cols, rows)| (cols.into(), rows.into()));
+        let opened = self.opened + 1;
         let payload = TerminalPayload {
             installation: record.installation.clone(),
-            run_id: asked
-                .as_ref()
-                .map_or_else(|| record.run.clone(), |tab| tab.run.clone()),
+            pane: opened.to_string(),
+            run_id: Some(
+                asked
+                    .as_ref()
+                    .map_or_else(|| record.run.clone(), |tab| tab.run.clone()),
+            ),
             agent: asked.as_ref().map(|tab| tab.name.clone()),
+            terminal: None,
             cols,
             rows,
         };
         let machine = record.machine.clone();
-        self.leave_terminal();
-        self.opened += 1;
+        self.give_back(side);
+        self.opened = opened;
         let Some(go_to) = &self.go_to else { return };
-        self.terminal = Some(go_to(payload, machine, self.opened));
-        self.record.terminal_agent = asked.map(|tab| tab.name);
-        self.record.terminal_said = None;
+        let tab = go_to(payload, machine, opened);
+        *self.slot(side) = Some(Held {
+            id: opened,
+            agent: asked.map(|tab| tab.name),
+            said: None,
+            tab,
+        });
     }
 
-    /// Switches the terminal to another of the Task's agents.
-    pub fn pick_agent(&mut self, agent: String) {
-        if let Some(record) = &mut self.record.open {
-            record.picked = Some(agent);
+    pub fn focused_side(&self) -> Side {
+        match &self.record.open {
+            Some(record) if record.split.is_some() && self.beside.is_some() => record.focus,
+            _ => Side::Shown,
         }
+    }
+
+    pub fn focus_side(&mut self, side: Side) {
+        if let Some(record) = &mut self.record.open {
+            record.focus = side;
+        }
+        let other = match side {
+            Side::Shown => Side::Beside,
+            Side::Beside => Side::Shown,
+        };
+        if let Some(held) = self.pane_mut(other) {
+            held.focus(false);
+        }
+    }
+
+    /// Switches a pane to another of the Task's agents: the focused side of a split, where one
+    /// already drawn is focused where it is.
+    pub fn pick_agent(&mut self, agent: String) {
+        let drawn = [Side::Shown, Side::Beside].into_iter().find(|side| {
+            self.pane(*side)
+                .is_some_and(|h| h.agent.as_deref() == Some(&agent))
+        });
+        let side = self.focused_side();
+        let Some(record) = &mut self.record.open else {
+            return;
+        };
+        if record.split.is_some() {
+            if let Some(drawn) = drawn {
+                record.focus = drawn;
+                return;
+            }
+            match side {
+                Side::Shown => record.picked = Some(agent),
+                Side::Beside => record.split = Some(agent),
+            }
+            return self.attach(side);
+        }
+        record.picked = Some(agent);
         self.reconnect();
+    }
+
+    pub fn toggle_pane_menu(&mut self, side: Side) {
+        if let Some(record) = &mut self.record.open {
+            record.pane_menu = (record.pane_menu != Some(side)).then_some(side);
+        }
+    }
+
+    pub fn close_pane_menu(&mut self) {
+        if let Some(record) = &mut self.record.open {
+            record.pane_menu = None;
+        }
+    }
+
+    /// Splits the Terminal tab, drawing the next of the Task's agents beside the one shown; or
+    /// closes the split, keeping the focused side's pane.
+    pub fn toggle_split(&mut self) {
+        let side = self.focused_side();
+        let Some(record) = &mut self.record.open else {
+            return;
+        };
+        if record.split.take().is_some() {
+            record.focus = Side::Shown;
+            if side == Side::Beside {
+                let kept = self.beside.take();
+                record.picked = kept.as_ref().and_then(|held| held.agent.clone());
+                self.give_back(Side::Shown);
+                self.terminal = kept;
+            } else {
+                self.give_back(Side::Beside);
+            }
+            return;
+        }
+        let Some(next) = self.next_agent() else {
+            return;
+        };
+        if let Some(record) = &mut self.record.open {
+            record.split = Some(next);
+        }
+        self.attach(Side::Beside);
+    }
+
+    /// The agent after the one shown in the Terminal tab's strip, which a split draws beside it.
+    pub fn next_agent(&self) -> Option<String> {
+        let shown = self
+            .terminal
+            .as_ref()
+            .and_then(|held| held.agent.as_deref());
+        let tabs = agents::agent_tabs(&self.task_of_record()?.agents, None);
+        let at = tabs.iter().position(|tab| Some(tab.name.as_str()) == shown);
+        let after = at.map_or(0, |at| at + 1);
+        tabs.iter()
+            .cycle()
+            .skip(after)
+            .take(tabs.len())
+            .find(|tab| Some(tab.name.as_str()) != shown)
+            .map(|tab| tab.name.clone())
     }
 
     /// Reads `item` of the open record once, in parts from offset 0, as `run_file` does.

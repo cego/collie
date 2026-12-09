@@ -32,8 +32,11 @@ fn go_to_panes(handle: &AppHandle<App>, client: &Client) {
         loop {
             std::thread::sleep(Duration::from_millis(40));
             ticks.update_if(|board, _| {
-                if let Some(tab) = &mut board.terminal {
-                    tab.tick();
+                for held in [&mut board.terminal, &mut board.beside]
+                    .into_iter()
+                    .flatten()
+                {
+                    held.tick();
                 }
                 board.keep_chat_width();
                 board.ask_usage_when_due(epoch_ms());

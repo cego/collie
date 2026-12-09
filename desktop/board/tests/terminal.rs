@@ -8,7 +8,7 @@ mod support;
 use collie_desktop_board::board::model::Scope;
 use collie_desktop_board::calls::Post;
 use collie_desktop_board::calls::testing::Harness;
-use collie_desktop_board::shell::panes::{self, Heard};
+use collie_desktop_board::shell::panes::{self, Heard, Side};
 use collie_desktop_board::{App, view};
 use collie_desktop_protocol::client::RpcError;
 use collie_desktop_protocol::generated::{
@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 use support::clock::FrameAt;
 use support::pane::{Queued, Released, Typed, pane_core_released, typed_after, until};
-use support::{said, tap};
+use support::{path_of, said, settle, tap};
 
 const RUN: &str = "run-1.implement";
 /// The working agent's own Run, one under the card's.
@@ -135,8 +135,8 @@ fn the_agent_at_work_is_asked_for_under_its_own_run_not_the_cards() {
     let asked = asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1, "{asked:?}");
     assert_eq!(
-        (asked[0].run_id.as_str(), asked[0].agent.as_deref()),
-        (CHILD, Some("run-1-imp-build-r1"))
+        (asked[0].run_id.as_deref(), asked[0].agent.as_deref()),
+        (Some(CHILD), Some("run-1-imp-build-r1"))
     );
 }
 
@@ -310,7 +310,7 @@ fn selecting_another_project_gives_the_pane_back_and_keeps_its_late_frames_out()
     });
     runtime.frame(0.4);
     assert_eq!(
-        runtime.state.record.terminal_agent.as_deref(),
+        runtime.state.terminal.as_ref().unwrap().agent.as_deref(),
         Some("run-1-imp-build-r1"),
         "a frame of the pane left reached the one shown"
     );
@@ -376,8 +376,8 @@ fn losing_the_machine_names_the_pane_and_reattaches_the_same_agent_when_it_retur
         "the returned route did not reattach the pane"
     );
     assert_eq!(
-        (asked[1].run_id.as_str(), asked[1].agent.as_deref()),
-        (CHILD, Some("run-1-imp-build-r1"))
+        (asked[1].run_id.as_deref(), asked[1].agent.as_deref()),
+        (Some(CHILD), Some("run-1-imp-build-r1"))
     );
     assert!(!said(&runtime, "Out of reach"));
     runtime.update(move |app, _| {
@@ -387,7 +387,7 @@ fn losing_the_machine_names_the_pane_and_reattaches_the_same_agent_when_it_retur
         app.pane_heard(left, Heard::Event(late));
     });
     assert_eq!(
-        runtime.state.record.terminal_agent.as_deref(),
+        runtime.state.terminal.as_ref().unwrap().agent.as_deref(),
         Some("run-1-imp-build-r1"),
         "a late frame of the lost pane reached the reattached one"
     );
@@ -831,4 +831,119 @@ fn back_from_a_pane_a_cards_go_to_pane_opened_focuses_the_control_that_opened_it
     tap(&mut runtime, "back", &mut at);
     assert!(runtime.state.record.open.is_none(), "Back left the record");
     assert_eq!(focused(&runtime).as_deref(), Some("card-t1-menu"));
+}
+
+/// The Run's record, naming the harness and model each agent was launched on: the builder's
+/// model named, the planner's the harness's own.
+fn launched() -> Value {
+    json!({"detail": {
+        "id": RUN, "dir": "/runs/r1", "title": "Front door", "status": "running",
+        "revision": {"epoch": "e1", "seq": 7.0},
+        "inputs": [], "steps": [], "handoffs": [], "outputs": [],
+        "review": {"_tag": "None", "reason": "no review"},
+        "attention": {"category": "none", "reason": "", "explanation": "", "actions": []},
+        "outcome": {"gaps": [], "metrics": {"verifications": {"pass": 0, "fail": 0, "unstable": 0, "byCollie": 0},
+            "slices": {"done": 0, "total": 0}, "rework": 0, "halts": [], "obstacles": []}},
+        "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": [],
+        "tail": {"_tag": "Text", "text": "", "truncated": false}, "logStart": 1,
+        "agents": [
+            {"operation": "plan", "agent": "run-1-grill-r1", "harness": "codex", "model": null},
+            {"operation": "build", "agent": "run-1-imp-build-r1", "harness": "claude",
+                "model": "opus-5.5"}],
+    }, "asOf": null, "bytes": 100})
+}
+
+/// The record's Terminal tab split, both panes asked for and drawn.
+fn split(harness: &Harness<App>) -> (Runtime<App>, Asked) {
+    let (app, asked) = app(harness, "working");
+    let mut runtime = runtime(app, true);
+    go_to_pane(&mut runtime);
+    harness.fake.push("runDetail", Ok(launched()));
+    settle(harness, &mut runtime);
+    runtime.update(|app, _| app.toggle_split());
+    runtime.update(|app, _| {
+        for side in [Side::Shown, Side::Beside] {
+            let agent = app.pane(side).and_then(|held| held.agent.clone());
+            let held = app.pane_mut(side).unwrap();
+            held.shown(event(json!({"_tag": "Opened", "at": {"session": null,
+                "workspace": "Front door", "tab": "build", "pane": "wTJ:p1", "agent": agent}})));
+            held.shown(frame(b"$ "));
+        }
+    });
+    runtime.frame(0.5);
+    (runtime, asked)
+}
+
+/// The names of what the accessibility tree has under the pane keyed \`pane\`.
+fn header_of(runtime: &Runtime<App>, pane: &str) -> Vec<String> {
+    let tree = runtime.accessibility_json();
+    let frame = nodes(&tree)
+        .into_iter()
+        .find(|n| n["key"] == pane)
+        .unwrap_or_else(|| panic!("no {pane} in {tree:#}"));
+    std::iter::once(frame)
+        .chain(nodes(frame))
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+#[test]
+fn each_panes_header_names_its_agent_status_harness_model_and_machine() {
+    let harness = Harness::new();
+    let (runtime, _) = split(&harness);
+    let builder = header_of(&runtime, "pane-shown");
+    for name in [
+        "implementer terminal",
+        "Status: Working",
+        "Harness and model: claude · opus-5.5",
+        "Machine: vm-mk",
+    ] {
+        assert!(
+            builder.iter().any(|n| n == name),
+            "{name} not in {builder:?}"
+        );
+    }
+    let planner = header_of(&runtime, "pane-beside");
+    for name in [
+        "planner terminal",
+        "Status: Idle",
+        "Harness and model: codex · default",
+        "Machine: vm-mk",
+    ] {
+        assert!(
+            planner.iter().any(|n| n == name),
+            "{name} not in {planner:?}"
+        );
+    }
+}
+
+#[test]
+fn one_of_two_panes_ends_on_its_own_and_reconnect_attaches_it_again() {
+    let harness = Harness::new();
+    let (mut runtime, asked) = split(&harness);
+    let beside = runtime.state.pane(Side::Beside).unwrap().id;
+    runtime.update(move |app, _| {
+        let ended = event(json!({"_tag": "Ended", "reason": "the agent exited"}));
+        app.pane_heard(beside, Heard::Event(ended));
+    });
+    runtime.frame(1.0);
+    assert!(path_of(&runtime, "pane-beside/terminal-ended").is_some());
+    assert!(said(
+        &runtime,
+        "The pane of run-1-grill-r1 disconnected: the agent exited"
+    ));
+    assert!(path_of(&runtime, "pane-shown/terminal-ended").is_none());
+    assert!(
+        path_of(&runtime, "pane-shown/terminal-cursor").is_some(),
+        "the other pane stopped drawing"
+    );
+    assert_eq!(runtime.state.pane(Side::Shown).unwrap().link(), Link::Live);
+    let before = asked.lock().unwrap().len();
+    let mut at = 2.0;
+    tap(&mut runtime, "pane-beside/terminal-reconnect", &mut at);
+    let asked = asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), before + 1, "Reconnect asked for no pane");
+    assert_eq!(asked[before].agent.as_deref(), Some("run-1-grill-r1"));
+    assert_ne!(runtime.state.pane(Side::Beside).unwrap().id, beside);
+    assert_eq!(runtime.state.pane(Side::Shown).unwrap().link(), Link::Live);
 }

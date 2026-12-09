@@ -7,6 +7,38 @@ use collie_desktop_protocol::client::{Client, RpcError};
 use collie_desktop_protocol::generated::TerminalEvent;
 use collie_desktop_terminal::pane::Pane;
 use collie_desktop_terminal::view::Tab;
+use std::ops::{Deref, DerefMut};
+
+/// Where a pane of the record's Terminal tab is drawn: the tab shown, or beside it in a split.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Side {
+    #[default]
+    Shown,
+    Beside,
+}
+
+/// A pane attached on the core: its terminal, the `opened` count that is its pane id, the
+/// agent it shows (the one asked for, then the one the core focused) and what became of the
+/// files last given to it.
+pub struct Held {
+    pub id: u64,
+    pub agent: Option<String>,
+    pub said: Option<String>,
+    pub tab: Tab,
+}
+
+impl Deref for Held {
+    type Target = Tab;
+    fn deref(&self) -> &Tab {
+        &self.tab
+    }
+}
+
+impl DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut Tab {
+        &mut self.tab
+    }
+}
 
 /// What a pane's `terminal` stream said.
 #[derive(Debug)]
@@ -53,12 +85,36 @@ pub fn plainly(reason: &str, machine: &str) -> String {
 }
 
 impl App {
+    /// The pane drawn on `side` of the Terminal tab, or in a Flow Step for `Side::Shown`.
+    pub fn pane(&self, side: Side) -> Option<&Held> {
+        match side {
+            Side::Shown => self.terminal.as_ref(),
+            Side::Beside => self.beside.as_ref(),
+        }
+    }
+
+    pub fn pane_mut(&mut self, side: Side) -> Option<&mut Held> {
+        self.slot(side).as_mut()
+    }
+
+    pub(crate) fn slot(&mut self, side: Side) -> &mut Option<Held> {
+        match side {
+            Side::Shown => &mut self.terminal,
+            Side::Beside => &mut self.beside,
+        }
+    }
+
+    /// The held pane whose id is `opened`; none once it was replaced or given back.
+    pub(crate) fn held_mut(&mut self, opened: u64) -> Option<&mut Held> {
+        [&mut self.terminal, &mut self.beside]
+            .into_iter()
+            .flatten()
+            .find(|held| held.id == opened)
+    }
+
     /// What the `opened`th terminal's stream said; a terminal since replaced hears nothing.
     pub fn pane_heard(&mut self, opened: u64, heard: Heard) {
-        if self.opened != opened {
-            return;
-        }
-        let Some(tab) = &mut self.terminal else {
+        let Some(held) = self.held_mut(opened) else {
             return;
         };
         match heard {
@@ -66,12 +122,12 @@ impl App {
                 if let TerminalEvent::Opened(open) = &event
                     && let Some(agent) = &open.at.agent
                 {
-                    self.record.terminal_agent = Some(agent.clone());
+                    held.agent = Some(agent.clone());
                 }
-                tab.shown(event);
+                held.tab.shown(event);
             }
-            Heard::Failed(why) => tab.failed_with(why),
-            Heard::Closed => tab.closed(),
+            Heard::Failed(why) => held.tab.failed_with(why),
+            Heard::Closed => held.tab.closed(),
         }
     }
 }
