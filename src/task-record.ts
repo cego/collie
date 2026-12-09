@@ -198,23 +198,29 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
         ) + 1;
   const page = Arr.take(Arr.drop(runs, from), Math.min(Math.max(input.limit ?? 20, 1), 100));
   // WARNING: read for every Run of the Task, so a Run on another page still names its successor.
-  const disposed = new Map(
-    yield* Effect.forEach(
-      runs,
-      (run) =>
-        readDispositions(run.dir).pipe(
-          Effect.orElseSucceed(() => []),
-          Effect.map((lines) => {
-            const line = latest(lines);
-            return [
-              run.id,
-              line === null ? undefined : dispositionView(line, input.machine),
-            ] as const;
-          }),
-        ),
-      { concurrency: 4 },
-    ),
+  const dispositions = Effect.forEach(
+    runs,
+    (run) =>
+      readDispositions(run.dir).pipe(
+        Effect.orElseSucceed(() => []),
+        Effect.map((lines) => {
+          const line = latest(lines);
+          return [
+            run.id,
+            line === null ? undefined : dispositionView(line, input.machine),
+          ] as const;
+        }),
+      ),
+    { concurrency: 4 },
   );
+  const [evidenced, lines] = yield* Effect.all(
+    [
+      Effect.forEach(page, (run) => Effect.exit(input.evidence(run)), { concurrency: 4 }),
+      dispositions,
+    ],
+    { concurrency: 2 },
+  );
+  const disposed = new Map(lines);
   const takesOverFrom = new Map<string, Array<string>>();
   for (const run of runs) {
     const successor = disposed.get(run.id)?.successor;
@@ -222,30 +228,26 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
       takesOverFrom.set(successor.run, [...(takesOverFrom.get(successor.run) ?? []), run.id]);
     }
   }
-  const read = yield* Effect.forEach(
-    page,
-    (run) =>
-      Effect.exit(input.evidence(run)).pipe(
-        Effect.map((evidence) => ({
-          installation: input.installation,
-          run: run.id,
-          workflow: run.workflow,
-          state: run.state,
-          created: run.created,
-          finished: run.finished,
-          evidence: Exit.isSuccess(evidence)
-            ? Arr.filter(evidence.value, (item) => !NOT_EVIDENCE.has(item.role))
-            : [],
-          unavailable: Exit.isSuccess(evidence)
-            ? null
-            : Str.split(Str.trim(Cause.pretty(evidence.cause)), "\n")[0],
-          ...(run.worktree !== null && { checkout: run.worktree.path }),
-          ...(disposed.get(run.id) !== undefined && { disposition: disposed.get(run.id)! }),
-          ...(takesOverFrom.has(run.id) && { takesOverFrom: takesOverFrom.get(run.id)! }),
-        })),
-      ),
-    { concurrency: 4 },
-  );
+  const read = Arr.map(page, (run, at) => {
+    const evidence = evidenced[at]!;
+    return {
+      installation: input.installation,
+      run: run.id,
+      workflow: run.workflow,
+      state: run.state,
+      created: run.created,
+      finished: run.finished,
+      evidence: Exit.isSuccess(evidence)
+        ? Arr.filter(evidence.value, (item) => !NOT_EVIDENCE.has(item.role))
+        : [],
+      unavailable: Exit.isSuccess(evidence)
+        ? null
+        : Str.split(Str.trim(Cause.pretty(evidence.cause)), "\n")[0],
+      ...(run.worktree !== null && { checkout: run.worktree.path }),
+      ...(disposed.get(run.id) !== undefined && { disposition: disposed.get(run.id)! }),
+      ...(takesOverFrom.has(run.id) && { takesOverFrom: takesOverFrom.get(run.id)! }),
+    };
+  });
   return {
     task: task.id,
     runs: read,
