@@ -2668,7 +2668,8 @@ directory's `attachments/`. The model is handed your words, then a block of Desk
 listing each file's name, type, size and the path of that copy, then each image as an image,
 each PDF up to 4 MB as a document on Claude, and each UTF-8 text up to 100 KB as text headed with its
 name; Pi receives PDFs by the listing alone. Anything else, or anything larger, is in the listing alone, so the model can read it
-there. An image whose long edge is over 2000 px is scaled to 2000 px first, and never up, and the
+there with its file tools or shell. The Flock chat's Codex has no shell: it views a listed image
+with `view_image`, but cannot open a PDF listed only by its path. An image whose long edge is over 2000 px is scaled to 2000 px first, and never up, and the
 original is what a Run gets. The message shows its chips at once, and again when the
 conversation is read back after a restart; a copy Desktop no longer has shows its name alone. An image
 whose size Desktop cannot read, or that is still over 2000 px, goes by the listing alone.
@@ -2788,12 +2789,13 @@ can read what you typed, on this computer and on each connected Machine:
 Before any text is read, Desktop only counts: which stores it found, where, and how many
 sessions each holds. The text itself is released only on your click in Desktop's own dialog:
 a Machine's host gives it to Desktop's door alone and refuses every other (a chat's tools,
-a Run's agent, the CLI) without a word of it. No chat has a tool that reads it, and the Flock
-chat's file tools are refused those stores and `~/.claude/history.jsonl` and
+a Run's agent, the CLI) without a word of it. No chat has a tool that reads it, and a chat's
+file tools are refused those stores and `~/.claude/history.jsonl` and
 `~/.codex/history.jsonl`: `collie_read`, `collie_glob` and `collie_grep` on every Machine,
-and its own file tools and shell on this computer, where a file's path leads into one, through
-`~`, `.` or a link, a grep starts above one, or a shell command names one. Other tools, such
-as `collie_direction`, may mention a store freely. A shell command that reaches one without
+and its own file tools on this computer, and a Project or Task chat's shell, where a file's path
+leads into one, through `~`, `.` or a link, a grep starts above one, or a shell command names
+one; the Flock chat has no shell. Other tools, such
+as `collie_direction`, may mention a store freely. A Project or Task chat's shell command that reaches one without
 naming it, such as `grep -r` over your home, is not caught: only an OS sandbox around the
 shell could catch it.
 
