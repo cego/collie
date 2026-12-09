@@ -7,6 +7,7 @@ import type { Schema } from "effect";
 import type { Artefact } from "./artefact-model";
 import type { Disposition } from "./board-model";
 import { latest, readDispositions, refRuns } from "./disposition";
+import { MAX_LIMIT } from "./run-list";
 import { newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { compareSpecs, doneIn, objectiveIn } from "./task-spec";
@@ -159,16 +160,16 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
 
 const NOT_EVIDENCE = new Set(["input", "handoff"]);
 
-const successorOf = (line: Disposition, machine: string) => {
+const successorOf = (line: Disposition, machine: string, known: ReadonlySet<string>) => {
   if (line.successor !== undefined) {
     return { run: line.successor.run, machine: line.successor.machine.name };
   }
-  const run = Arr.findFirst(refRuns(line.ref, machine), (word) => /^run-[\w.-]+$/.test(word));
+  const run = Arr.findFirst(refRuns(line.ref, machine), (word) => known.has(word));
   return Option.isSome(run) ? { run: run.value } : undefined;
 };
 
-const dispositionView = (line: Disposition, machine: string) => {
-  const successor = line.kind === "superseded" ? successorOf(line, machine) : undefined;
+const dispositionView = (line: Disposition, machine: string, known: ReadonlySet<string>) => {
+  const successor = line.kind === "superseded" ? successorOf(line, machine, known) : undefined;
   const { kind, ref, at, by, note } = line;
   return successor === undefined
     ? { kind, ref, at, by, note }
@@ -179,6 +180,7 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
   readonly installation: string;
   readonly machine: string;
   readonly runs: Effect.Effect<ReadonlyArray<RunFacts>>;
+  readonly known: (runs: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<string>>;
   readonly evidence: (run: RunFacts) => Effect.Effect<ReadonlyArray<Artefact>, E, R>;
   readonly task: string;
   readonly before?: string | undefined;
@@ -203,15 +205,34 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
     (run) =>
       readDispositions(run.dir).pipe(
         Effect.orElseSucceed(() => []),
-        Effect.map((lines) => {
-          const line = latest(lines);
-          return [
-            run.id,
-            line === null ? undefined : dispositionView(line, input.machine),
-          ] as const;
-        }),
+        Effect.map((lines) => [run.id, latest(lines)] as const),
       ),
     { concurrency: 4 },
+  ).pipe(
+    Effect.flatMap((latests) => {
+      const ours = new Set(Arr.map(runs, (run) => run.id));
+      const named = new Set(
+        Arr.flatMap(latests, ([, line]) =>
+          line?.kind === "superseded" && line.successor === undefined
+            ? Arr.filter(refRuns(line.ref, input.machine), (word) => !ours.has(word))
+            : [],
+        ),
+      );
+      return Effect.map(
+        named.size === 0 ? Effect.succeed([]) : input.known(Arr.take([...named], MAX_LIMIT)),
+        (found) => {
+          const known = new Set([...ours, ...found]);
+          return Arr.map(
+            latests,
+            ([run, line]) =>
+              [
+                run,
+                line === null ? undefined : dispositionView(line, input.machine, known),
+              ] as const,
+          );
+        },
+      );
+    }),
   );
   const [evidenced, lines] = yield* Effect.all(
     [

@@ -314,3 +314,56 @@ test("a superseded Run names its successor and the successor names it back, whic
       }),
     ["plain.workflow.ts"],
   ));
+
+test("a superseded line names as successor only a Run this host has, whatever Run-like words come before it", () =>
+  proves(
+    "collie-task-runs-phantom-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* collie(world, ["board"]);
+        const door = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+        const [made] = yield* door.act({
+          actions: [{ kind: "create_task" as const, instruction: "Retry the refund import" }],
+          request: "create-1",
+        });
+        const task = made?.task ?? "";
+        const start = (request: string) =>
+          door.start({
+            project: world.project,
+            id: "plain",
+            request,
+            input: { note: request },
+            task,
+          });
+        const earlier = yield* start("start-earlier");
+        const stray = yield* start("start-stray");
+        const later = yield* start("start-later");
+        yield* door.dispose({
+          runId: earlier.runId,
+          kind: "superseded",
+          ref: `run-gone handed it to ${later.runId}`,
+          note: null,
+          request: "dispose-1",
+        });
+        yield* door.dispose({
+          runId: stray.runId,
+          kind: "superseded",
+          ref: "run-book updated",
+          note: null,
+          request: "dispose-2",
+        });
+        const read = yield* door.taskRuns({ task });
+        expect(
+          Arr.map(read?.runs ?? [], (one) => [
+            one.run,
+            one.disposition?.successor,
+            one.takesOverFrom,
+          ]),
+        ).toEqual([
+          [later.runId, undefined, [earlier.runId]],
+          [stray.runId, undefined, undefined],
+          [earlier.runId, { run: later.runId }, undefined],
+        ]);
+      }),
+    ["plain.workflow.ts"],
+  ));

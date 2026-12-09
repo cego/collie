@@ -3644,6 +3644,10 @@ export const frontDoorHandlers = (
             installation,
             machine: env.machine ?? machineName(),
             runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
+            known: (runs) =>
+              registry
+                .scoped({ _tag: "runs", runs })
+                .pipe(Effect.map(Arr.map((view) => shared.factsOf(view).id))),
             evidence: (run) => Effect.map(artefacts.reconcile(run), (read) => read.items),
             task,
             before,
