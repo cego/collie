@@ -680,6 +680,29 @@ decision: a followed Task stays in whichever section its state puts it in.
 or targeted it (a Run that did both is listed under both), the Runs whose bare number names no
 repository, and each review report with the revision it recorded. It reads the Machine that
 owns the Task; agents and chat read the same through `collie_task_changes`.
+A Project's **description** is the human's own context for it, in markdown, at most 32,000
+characters. `project describe` writes the whole text, from `--text` or `--file`, and an
+empty text clears it; `project show` reads it with its revision, who wrote it and when, and
+the proposals to change it that wait for you:
+
+```sh
+collie project describe --project project-1a2b3c4d --file payments.md
+collie project describe --project project-1a2b3c4d --file payments.md --base 3
+collie --json project show --project project-1a2b3c4d
+```
+
+Each write is the next revision. `--base` names the revision you read, and a write over a
+newer one is refused with that revision, its author and its time, so neither writer's text is
+lost. Only a door that speaks for the human writes it: a terminal, Desktop, or chat carrying
+what the human just said. An agent, and a script whose standard input is not a terminal, is
+refused with nothing written, and told to propose the whole new text instead, through
+`collie_propose` and one `project_description` action naming the Project, the text and the
+revision it read as `base`, with its reason as the interpretation. That proposal waits for
+the operator alone: `collie confirm <id> --hash <hash>` writes it, `--text` writes your own
+wording instead, and `collie decline` writes nothing. A proposal whose `base` the description
+has since moved past is refused `stale_base` and stays to be declined. An agent reads the
+description with `collie_project`, from the Machine that keeps the Project.
+
 An agent reaches all of this through `collie_do`'s `project_create`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow` and
 `task_unfollow`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task

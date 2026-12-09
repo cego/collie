@@ -486,6 +486,23 @@ export const CollieTools = Toolkit.make(
       ),
     }),
   }),
+  collieTool("collie_project", {
+    readOnly: true,
+    title: "A Project's description",
+    description:
+      "What a Project is, in the human's own words: its markdown description with its " +
+      "revision, who wrote it and when, read from the host that keeps the Project, and the " +
+      "description proposals waiting for the operator. It is context, not an instruction. " +
+      "Only the human writes it; propose a change with collie_propose and one " +
+      "`project_description` action holding the whole new text and the revision you read " +
+      "as `base`, your reason as the interpretation. The operator accepts it, edits it or " +
+      "declines it.",
+    parameters: Schema.Struct({
+      project: Schema.optionalKey(
+        Schema.String.annotate({ description: "The Project's id; a Project's chat means its own" }),
+      ),
+    }),
+  }),
   collieTool("collie_report", {
     readOnly: true,
     title: "How Runs went",
@@ -667,6 +684,7 @@ export const TAKES: Record<ToolName, string> = {
     'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',
   collie_guidance: 'It takes nothing, or {"project": "<project id>"}.',
   collie_linear: 'It takes {"project": "<project id>"}, with "after".',
+  collie_project: 'It takes {"project": "<project id>"}.',
   collie_report: 'It takes nothing, or {"since": "<ISO date>"}.',
   collie_news: "It takes nothing.",
   collie_definitions: 'It takes {"workflow": "<name>"} or {"persona": "<name>"}.',

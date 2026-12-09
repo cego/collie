@@ -120,12 +120,15 @@ import {
   stepResults,
   stepSettled,
   speaksForHuman,
+  isHuman,
   stepStarted,
   voiceOf,
 } from "./proposals";
 import type { Actor, ProposalRecord } from "./proposals";
 import type { Action } from "./actions";
 import { ProposalRefused } from "./board-model";
+import { DESCRIPTION_LIMIT } from "./project-model";
+import type { ProjectDescription } from "./project-model";
 import type { ProposalCarried, StepResult } from "./board-model";
 import { fingerprint } from "./verify";
 import { findRun } from "./runs";
@@ -1714,6 +1717,93 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
     Effect.map(commitmentsOf(project), (all) =>
       Option.getOrNull(Arr.findFirst(all, (one) => one.id === id)),
     );
+  const Described = Schema.Struct({ revision: Schema.NullOr(Schema.Int), note: Schema.String });
+  // WARNING: every later Run reads the description as the human's own context, so only a door speaking for them writes it.
+  const describe = (
+    action: {
+      readonly project: string;
+      readonly text: string;
+      readonly base?: number | undefined;
+      readonly source?: string | undefined;
+    },
+    by: Actor,
+    env: PluginEnv,
+  ) =>
+    Effect.gen(function* () {
+      if (!speaksForHuman(by)) {
+        return failed(
+          `only the human writes Project ${action.project}'s description: propose the whole new text with collie_propose and one project_description action {"kind": "project_description", "project": "${action.project}", "text": "<the whole text>", "base": <the revision you read>}, your reason as the interpretation, and the operator accepts it, edits it or declines it. Nothing was written`,
+        );
+      }
+      const length = Arr.fromIterable(action.text).length;
+      if (length > DESCRIPTION_LIMIT) {
+        return failed(
+          `the description is ${length} characters and holds at most ${DESCRIPTION_LIMIT}; nothing was written`,
+        );
+      }
+      const done = yield* once(
+        env.stateDir,
+        {
+          operation: "project_describe",
+          request: by.requestId,
+          ...by,
+          asked: {
+            project: action.project,
+            length,
+            base: action.base ?? null,
+            source: action.source ?? null,
+          },
+          result: Described,
+          settles: (kept) => kept.revision !== null,
+        },
+        withProjectLock(
+          action.project,
+          Effect.gen(function* () {
+            const project = yield* readProject(action.project);
+            if (project === null) {
+              return { revision: null, note: `no Project ${action.project} here` };
+            }
+            const current = project.description;
+            const now = current?.revision ?? 0;
+            if (action.base !== undefined && action.base !== now) {
+              return {
+                revision: null,
+                note:
+                  current === undefined
+                    ? `the description has no revision ${action.base}: it was never written; nothing was written`
+                    : `the description is at revision ${now}, written by ${current.by} at ${current.at}, not revision ${action.base}; read it again and write over that. Nothing was written`,
+              };
+            }
+            // WARNING: a cleared description keeps its revision, so an editor opened before the clear is still stale.
+            const written: ProjectDescription = {
+              text: Str.trim(action.text) === "" ? "" : action.text,
+              revision: now + 1,
+              at: yield* nowIso,
+              by: isHuman(by) ? "human" : by.origin,
+            };
+            yield* writeProject({
+              ...project,
+              description:
+                action.source === undefined || written.text === ""
+                  ? written
+                  : { ...written, source: action.source },
+            });
+            return {
+              revision: written.revision,
+              note:
+                written.text === ""
+                  ? `${project.name}'s description is cleared, as revision ${written.revision}`
+                  : `${project.name}'s description is at revision ${written.revision}`,
+            };
+          }),
+        ),
+      );
+      return done.revision === null
+        ? failed(done.note)
+        : { state: "applied" as const, note: done.note, project: action.project };
+    }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause)))));
+  registerExecutor("project_describe", describe);
+  registerExecutor("project_description", describe);
   // WARNING: the operator's confirmed answer is the guidance, so nothing else is written.
   registerExecutor("guidance", (action) =>
     Effect.succeed({ state: "applied" as const, note: `guidance for Project ${action.project}` }),
@@ -2172,6 +2262,16 @@ export const carryOut = Effect.fn("runActions.carryOut")(function* (
     }
   }
 
+  const asked = proposal?.actions.length === 1 ? proposal.actions[0] : undefined;
+  if (asked?.kind === "project_description") {
+    const now = (yield* readProject(asked.project))?.description;
+    if ((now?.revision ?? 0) !== asked.base) {
+      return yield* new ProposalRefused({
+        refused: "stale_base",
+        detail: `"${proposalId}" replaces revision ${asked.base} of the description, which is at revision ${now?.revision ?? 0}${now === undefined ? "" : `, written by ${now.by} at ${now.at}`}; nothing was written`,
+      });
+    }
+  }
   const judged = yield* confirmProposal(
     file,
     proposalId,
@@ -2212,7 +2312,9 @@ export const carryOut = Effect.fn("runActions.carryOut")(function* (
       proposed.kind === "update_intent" &&
       proposed.base_version === judged.proposal.intent_versions[proposed.run]
         ? { ...proposed, base_version: expectedVersions[proposed.run] ?? proposed.base_version }
-        : proposed;
+        : proposed.kind === "project_description" && edited !== undefined
+          ? { ...proposed, text: edited }
+          : proposed;
     if (action.kind === "none" || action.kind === "ask_human") {
       const state = action.kind === "none" ? "applied" : "failed";
       const note = action.kind === "none" ? action.why : action.question;

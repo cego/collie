@@ -2739,6 +2739,11 @@ test("a Project chat's turn carries the handover its own Machine keeps, and the 
             input: { project: "payments", about: "where are the refunds?", limit: 8 },
           },
         },
+        {
+          machine: "vm-mk",
+          op: "read",
+          payload: { tool: "collie_project", input: { project: "payments" } },
+        },
       ]);
 
       asked.length = 0;
@@ -2930,5 +2935,46 @@ test("a Task's changes are read on the Machine whose board holds the Task", () =
       const missing = yield* callFlockTool(flockOf(asked), "collie_task_changes", { task: "t-z" });
       expect(missing).toContain('No Task "t-z" on any Machine');
       expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
+test("a Project chat's turn carries the description whole when it is new to the conversation, and its revision otherwise", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      let described =
+        "Its description, revision 1, written by human on 2026-12-01.\n\nRefunds settle once.";
+      const base = projectFlock(asked);
+      const flock = {
+        ...base,
+        machines: () =>
+          Arr.map(base.machines(), (one) =>
+            one.name !== "vm-mk" || one.door === undefined
+              ? one
+              : {
+                  ...one,
+                  door: {
+                    ...one.door,
+                    read: (payload: Parameters<ChatDoor["read"]>[0]) =>
+                      payload.tool === "collie_project"
+                        ? Effect.succeed(`Project "Payments" (payments)\n${described}`)
+                        : one.door.read(payload),
+                  },
+                },
+          ),
+      };
+      const told = { last: undefined };
+      const first = (yield* projectFocus(flock, told)) ?? "";
+      expect(first).toContain("Refunds settle once.");
+      expect(first).toContain("project_description");
+
+      const second = (yield* projectFocus(flock, told)) ?? "";
+      expect(second).not.toContain("Refunds settle once.");
+      expect(second).toContain("revision 1, written by human on 2026-12-01");
+
+      described =
+        "Its description, revision 2, written by human on 2026-12-02.\n\nRefunds settle by bank transfer.";
+      const third = (yield* projectFocus(flock, told)) ?? "";
+      expect(third).toContain("Refunds settle by bank transfer.");
     }).pipe(Effect.provide(platformLayer)),
   ));

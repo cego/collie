@@ -66,7 +66,8 @@ import { connectionsLines } from "./connection-model";
 import { peersOf } from "./peers";
 import { cleanupLines } from "./cleanup";
 import { isOpen, readTask, sameProject } from "./task";
-import { guidanceListing, guidanceText, pendingFor } from "./proposals";
+import { guidanceListing, guidanceText, pendingFor, projectAbout } from "./proposals";
+import { describedText } from "./project-model";
 import { statusLine } from "./disposition";
 import { ASKED_KINDS, Flow } from "./board-model";
 import type { FLOCK_READS, RunProgress } from "./board-model";
@@ -411,6 +412,23 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
           }),
         ),
       ),
+    collie_project: ({ project }) =>
+      answer(
+        project === undefined
+          ? Effect.succeed(refused("collie_project", "it needs the Project", TAKES.collie_project))
+          : said(
+              Effect.gen(function* () {
+                // WARNING: no host database yet is no Project yet; opening one read-only would fail.
+                if (!(yield* (yield* FileSystem.FileSystem).exists(`${env.stateDir}/host.db`))) {
+                  return `No Project "${project}" here.`;
+                }
+                const about = yield* projectAbout(project).pipe(
+                  Effect.provide(recordsReadLayer(env.stateDir)),
+                );
+                return about === null ? `No Project "${project}" here.` : describedText(about);
+              }),
+            ),
+      ),
     collie_report: (input) => answer(reportFacts(env, input.since ?? null)),
     collie_news: () => answer(newsFacts(env)),
     collie_definitions: (input) => answer(definitionFacts(env, input)),
@@ -571,6 +589,7 @@ const carryOut = Effect.fn("Tools.carryOut")(function* (env: PluginEnv, input: J
     "project_restore",
     "project_link_linear",
     "project_unlink_linear",
+    "project_describe",
     "linear_intake",
     "linear_publish",
     "linear_progress",

@@ -17,6 +17,7 @@ import {
 } from "../src/task-context";
 import { doneIn, objectiveIn } from "../src/task-spec";
 import { newQueuedTask, readTask, writeTask } from "../src/task";
+import { newProject, readProject, writeProject } from "../src/project";
 import { TaskWrites } from "../src/store-writes";
 import { recordsAt } from "./support/records";
 import { runEffect } from "./support/effect";
@@ -326,5 +327,54 @@ test("a Task's hand-over names its goal, its decisions, its unanswered questions
       expect(briefing).toContain("Keep the ledger row.");
       expect(briefing).toContain("03");
       expect(briefing).toContain("Two concurrent refund requests must settle once.");
+    }).pipe(Effect.provide(recordsAt(stateDir))),
+  ));
+
+test("a Run in a described Project is briefed with the human's text as it stood, or told where to read it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const here = { installation: "i-mk-pc", machines: new Map([["i-vm-mk", "vm-mk"]]) };
+      const project = yield* writeProject(yield* newProject({ name: "Payments" }));
+      yield* writeProject({
+        ...project,
+        description: {
+          text: "Refunds settle once, through the ledger.",
+          revision: 1,
+          at: "2026-09-01T08:00:00.000Z",
+          by: "human",
+        },
+      });
+      const inProject = (installation: string, id: string) =>
+        Effect.gen(function* () {
+          const made = yield* newQueuedTask({ instruction: "Refund duplicates", cwd: "/project" });
+          yield* writeTask({ ...made, project: { installation, id } });
+          return made.id;
+        });
+      const task = yield* inProject("i-mk-pc", project.id);
+      const first = yield* pinRun({ task, run: "r1", at: "2026-09-02T00:00:00.000Z", here });
+      expect(first.briefing).toContain("Refunds settle once, through the ledger.");
+      expect(first.briefing).toContain("written by human on 2026-09-01");
+
+      const kept = yield* readProject(project.id);
+      yield* writeProject({
+        ...kept!,
+        description: {
+          text: "Refunds settle by bank transfer.",
+          revision: 2,
+          at: "2026-09-03T08:00:00.000Z",
+          by: "chat",
+        },
+      });
+      const second = yield* pinRun({ task, run: "r2", at: "2026-09-04T00:00:00.000Z", here });
+      expect(second.briefing).toContain("Refunds settle by bank transfer.");
+      expect(second.briefing).toContain("written by chat on 2026-09-03");
+      expect((yield* pinOf("r1"))?.briefing).toContain("Refunds settle once, through the ledger.");
+      expect((yield* pinOf("r1"))?.briefing).not.toContain("bank transfer");
+
+      const away = yield* inProject("i-vm-mk", project.id);
+      const elsewhere = (yield* pinRun({ task: away, run: "r3", here })).briefing;
+      expect(elsewhere).toContain("vm-mk");
+      expect(elsewhere).toContain(`collie_project {"project": "${project.id}"}`);
+      expect(elsewhere).not.toContain("Refunds settle");
     }).pipe(Effect.provide(recordsAt(stateDir))),
   ));

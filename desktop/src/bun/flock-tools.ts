@@ -284,6 +284,7 @@ export const FlockTools = Toolkit.make(
   CollieTools.tools.collie_linear,
   CollieTools.tools.collie_task_changes,
   CollieTools.tools.collie_guidance,
+  CollieTools.tools.collie_project,
   CollieTools.tools.collie_change_diff,
   CollieTools.tools.collie_news,
   CollieTools.tools.collie_models,
@@ -732,7 +733,7 @@ const askManagers = Effect.fn("FlockTools.askManagers")(function* (
 // WARNING: a Project's records and its Linear key are on the Machine that keeps it, so it is asked there.
 const onProjectOwner = (
   flock: FlockChat,
-  tool: "collie_handover" | "collie_linear",
+  tool: "collie_handover" | "collie_linear" | "collie_project",
   input: JsonObject & { readonly project?: string },
 ) => {
   const owner = projectOwner(flock, input.project);
@@ -766,7 +767,26 @@ const guidance = Effect.fn("FlockTools.guidance")(function* (
     : yield* readOn(owner.success.machine, "collie_guidance", { project: owner.success.project });
 });
 
-export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (flock: FlockChat) {
+// WARNING: one per conversation: what it last carried is what its model has already read.
+export interface DescriptionTold {
+  last: string | undefined;
+}
+
+const describedFor = (answer: string, told: DescriptionTold | undefined) => {
+  if (told === undefined || told.last !== answer) {
+    if (told !== undefined) {
+      told.last = answer;
+    }
+    return answer;
+  }
+  const status = Arr.findFirst(Str.split(answer, "\n"), Str.startsWith("It"));
+  return `Unchanged since an earlier turn of this conversation: ${Option.getOrElse(status, () => "")}`;
+};
+
+export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (
+  flock: FlockChat,
+  told?: DescriptionTold,
+) {
   const scope = flock.scope;
   if (scope === undefined) {
     return undefined;
@@ -787,6 +807,10 @@ export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (floc
         ? { project: scope.id, limit: TURN_COMMITMENTS }
         : { project: scope.id, about: said, limit: TURN_COMMITMENTS },
     ),
+    described: describedFor(
+      yield* onProjectOwner(flock, "collie_project", { project: scope.id }),
+      told,
+    ),
   });
 });
 
@@ -796,6 +820,7 @@ export const projectContext = (project: {
   readonly machine: string | undefined;
   readonly herd: string;
   readonly handover: string;
+  readonly described: string;
 }) =>
   `This is the chat of the Project "${project.name}" (id ${project.id}${
     project.machine === undefined ? "" : `, kept on ${project.machine}`
@@ -816,7 +841,11 @@ export const projectContext = (project: {
   "A hard-to-reverse destructive choice with no recoverable backup is the operator's: collie_propose it with escalate naming its Task. " +
   "It waits under Needs you, runs once on their yes, and its result is posted on that Task. " +
   "Confirm an escalation only when the human said yes to it in this conversation. " +
-  `Its open commitments, by relevance to this turn:\n${project.handover}`;
+  "Its description is the human's own context for the Project. Never write it on your own initiative: " +
+  "propose a change, such as a decision the human just made, with collie_propose and one project_description action " +
+  "holding the whole new text and the revision you read as base. Write it with project_describe only when the human asks for it in this conversation. " +
+  `Its open commitments, by relevance to this turn:\n${project.handover}\n\n` +
+  `Its description:\n${project.described}`;
 
 const onRun = Effect.fn("FlockTools.onRun")(function* (
   flock: FlockChat,
@@ -1922,6 +1951,7 @@ const handlersFor = (flock: FlockChat, sent: JsonObject) =>
       collie_receipts: (input) => answer(receipts(flock, input)),
       collie_handover: (input) => answer(onProjectOwner(flock, "collie_handover", input)),
       collie_linear: (input) => answer(onProjectOwner(flock, "collie_linear", input)),
+      collie_project: (input) => answer(onProjectOwner(flock, "collie_project", input)),
       collie_task_changes: (input) => answer(taskChanges(flock, input)),
       collie_guidance: (input) => answer(guidance(flock, input)),
       collie_change_diff: (input) => answer(changeDiff(flock, input)),

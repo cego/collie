@@ -102,6 +102,8 @@ pub struct Project {
     pub needs: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linear: Option<ProjectLinear>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub described_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -17,6 +17,7 @@ import * as Base64Url from "effect/encoding/Base64Url";
 import * as Rpc from "effect/rpc/Rpc";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import { IntentSeedSchema } from "./intent-model";
+import { ProjectAbout } from "./project-model";
 import { ScheduleChange, ScheduleChanged, ScheduleListing } from "./schedule-model";
 import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
@@ -570,6 +571,8 @@ export const ProjectView = Schema.Struct({
       identifier: "ProjectLinear",
     }),
   ),
+  // WARNING: when the description last changed, never its text: projectAbout reads that.
+  described_at: Schema.optionalKey(Schema.String),
 });
 export type ProjectView = typeof ProjectView.Type;
 
@@ -1561,6 +1564,7 @@ export const FLOCK_READS = [
   "collie_guidance",
   "collie_change_diff",
   "collie_linear",
+  "collie_project",
 ] as const;
 
 export const ShellResult = Schema.Struct({
@@ -1616,9 +1620,15 @@ export const Capabilities = Schema.Struct({
   files: Schema.Boolean,
   artefacts: Schema.Boolean,
   faces: Schema.Boolean,
+  projectDescription: Schema.optionalKey(Schema.Boolean),
 });
 export type Capabilities = typeof Capabilities.Type;
-export const OFFERED: Capabilities = { files: true, artefacts: true, faces: true };
+export const OFFERED: Capabilities = {
+  files: true,
+  artefacts: true,
+  faces: true,
+  projectDescription: true,
+};
 export const CapabilitiesRpc = Rpc.make("capabilities", { success: Capabilities });
 
 export const RunDetailRpc = Rpc.make("runDetail", {
@@ -1915,6 +1925,11 @@ export const FrontDoorRpcs = RpcGroup.make(
   Rpc.make("guidance", {
     payload: { project: Schema.optionalKey(Schema.String) },
     success: Schema.Array(GuidanceView),
+    error: HostRefused,
+  }),
+  Rpc.make("projectAbout", {
+    payload: { project: Schema.String },
+    success: ProjectAbout,
     error: HostRefused,
   }),
   Rpc.make("decline", {
@@ -3058,6 +3073,7 @@ export interface ProjectFacts {
   readonly starred?: boolean;
   readonly archived?: boolean;
   readonly linear?: { readonly name: string; readonly url: string } | undefined;
+  readonly described_at?: string | undefined;
 }
 // WARNING: counted per Task, so two questions on one Task add one to Needs you.
 export function projectViews(options: {
@@ -3086,9 +3102,13 @@ export function projectViews(options: {
       tasks: counted.tasks,
       needs: counted.needs,
     };
-    return project.linear === undefined
-      ? view
-      : { ...view, linear: { name: project.linear.name, url: project.linear.url } };
+    const linked: ProjectView =
+      project.linear === undefined
+        ? view
+        : { ...view, linear: { name: project.linear.name, url: project.linear.url } };
+    return project.described_at === undefined
+      ? linked
+      : { ...linked, described_at: project.described_at };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

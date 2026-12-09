@@ -70,6 +70,10 @@ here are in [`src/README.md`](src/README.md).
   a file pasted or dropped on a pane: [ADR-0065](docs/adr/0065-a-file-given-to-a-pane-is-placed-on-its-machine.md),
   `placeStaged` in `desktop/src/bun/carried.ts`, `desktop/board/src/shell/files.rs`,
   `test/desktop-place-files.test.ts`, `desktop/board/tests/pane_files.rs`.
+- **Project description** → [`docs/cli.md`](docs/cli.md#projects), `src/project-model.ts`,
+  `describe` in `src/run-actions.ts`, `proposeDescription` in `src/operations.ts`,
+  `projectAbout` in `src/proposals.ts`, `renderBriefing` in `src/task-context.ts`,
+  `projectFocus` in `desktop/src/bun/flock-tools.ts`, `test/project-description.test.ts`.
 - **Usage, fallbacks** → [ADR-0049](docs/adr/0049-work-goes-to-an-agent-with-usage-left.md),
   [`docs/using.md`](docs/using.md#usage), `src/usage-model.ts`, `src/usage.ts`, `src/commands/usage.ts`,
   `resolveWithRoom` in `src/harness.ts`, `choose` in `src/agents.ts`, `test/usage-model.test.ts`,
