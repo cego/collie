@@ -106,7 +106,11 @@ export const saving =
             yield* Schema.encodeEffect(SavedFile)(saved).pipe(Effect.orDie),
           );
           yield* fs.rename(`${file}.new`, file);
-        }).pipe(Effect.ignore, boardFiles.withPermits(1));
+        }).pipe(
+          // WARNING: a board that cannot be saved must not stop the other Machines' saves.
+          Effect.ignoreCause,
+          boardFiles.withPermits(1),
+        );
       const due = new Map<string, FlockMachine>();
       const flush = Effect.suspend(() => {
         const machines = [...due.values()];
