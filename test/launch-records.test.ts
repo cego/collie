@@ -11,7 +11,9 @@ import {
   recordSession,
   wasOrdered,
 } from "../src/launches";
-import { StoreWrites } from "../src/store-writes";
+import * as Statement from "effect/sql/Statement";
+import { HeldRecords, StoreWrites } from "../src/store-writes";
+import { makeRunModel } from "../src/run-model";
 import { boardTableWrites } from "../src/host";
 import { runEffect } from "./support/effect";
 import { recordsAt } from "./support/records";
@@ -209,4 +211,73 @@ test("a launch written moves the board", () =>
       yield* recordLaunch(launch());
       expect(yield* Fiber.join(reads).pipe(Effect.timeout("2 seconds"))).toBe(2);
     }).pipe(Effect.provide(recordsAt(stateDir))),
+  ));
+
+const issued = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    let statements = 0;
+    const value = yield* read.pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) =>
+        Effect.sync(() => {
+          statements++;
+          return statement;
+        }),
+      ),
+    );
+    return { value, statements };
+  });
+
+test("a held Run's launches are read from SQLite once until one is recorded, ordered or given a session; any other Run's every time", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* makeRunModel(stateDir, "installation");
+      model.hold(new Set(["run-a"]));
+      yield* Effect.gen(function* () {
+        const shown = (run: string) =>
+          Effect.map(issued(readLaunches(run)), (read) => ({
+            launches: Arr.map(read.value, (one) => [
+              one.operation,
+              one.agentSession?.value ?? null,
+            ]),
+            statements: read.statements,
+          }));
+        yield* recordLaunch(launch({ operation: "plan" }));
+        expect((yield* shown("run-a")).launches).toEqual([["plan", null]]);
+        expect((yield* shown("run-a")).statements).toBe(0);
+
+        yield* recordLaunch(launch());
+        expect((yield* shown("run-a")).launches).toEqual([
+          ["implement", null],
+          ["plan", null],
+        ]);
+        expect((yield* shown("run-a")).statements).toBe(0);
+
+        yield* orderLaunch(launch({ operation: "plan" }));
+        yield* orderLaunch(launch());
+        expect((yield* shown("run-a")).launches).toEqual([
+          ["plan", null],
+          ["implement", null],
+        ]);
+        expect((yield* shown("run-a")).statements).toBe(0);
+
+        yield* recordSession(launch(), { kind: "claude", value: "s-1" });
+        expect((yield* shown("run-a")).launches).toEqual([
+          ["plan", null],
+          ["implement", "s-1"],
+        ]);
+        expect((yield* shown("run-a")).statements).toBe(0);
+
+        yield* recordLaunch(launch({ runId: "run-b" }));
+        for (const _ of [1, 2]) {
+          expect((yield* shown("run-b")).statements).toBe(1);
+        }
+        yield* model.disable;
+        expect((yield* shown("run-a")).statements).toBe(1);
+        expect((yield* shown("run-a")).statements).toBe(1);
+      }).pipe(
+        Effect.provide(recordsAt(stateDir)),
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+    }),
   ));

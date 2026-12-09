@@ -1,4 +1,4 @@
-import { Effect, FileSystem, Path, Schema, Struct, Result, flow } from "effect";
+import { Effect, FileSystem, Option, Path, Schema, Struct, Result, flow } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
@@ -14,6 +14,7 @@ import type { HostRefused, RequestConflict } from "./board-model";
 import { nowIso } from "./time";
 import { readRunLinks } from "./run-links";
 import { sha256Hex } from "./attachments";
+import { HeldRecords } from "./store-writes";
 
 const json = Schema.fromJsonString(NarrativeReport);
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
@@ -49,8 +50,11 @@ export const narrativeReports = (
 ) =>
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
-    const reports = (run: string) =>
-      sql<{
+    const kept = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords))?.kept<
+      ReadonlyArray<NarrativeReport>
+    >();
+    const reports = (run: string) => {
+      const read = sql<{
         data: string;
       }>`SELECT data FROM collie_narratives WHERE run = ${run} ORDER BY ordinal`.pipe(
         Effect.orDie,
@@ -58,6 +62,8 @@ export const narrativeReports = (
           Effect.forEach(rows, (row) => Schema.decodeEffect(json)(row.data).pipe(Effect.orDie)),
         ),
       );
+      return kept === undefined ? read : kept(run, "", read);
+    };
     const reconcile = Effect.fn("Narratives.reconcile")(function* (run: RunFacts, limit: number) {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;

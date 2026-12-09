@@ -19,7 +19,7 @@ import { choiceSaid, RanOn } from "./board-model";
 import type { RunStep } from "./board-model";
 import { StepPlace } from "./steps";
 import { ClaudeSubagents } from "./subagents";
-import { StoreWrites } from "./store-writes";
+import { HeldRecords, StoreWrites } from "./store-writes";
 import { markWorked } from "./run-records";
 
 export const LaunchedIn = Schema.Struct({
@@ -150,6 +150,9 @@ export const launchesLayer = Layer.effect(Launches)(
     const sql = yield* SqlClient.SqlClient;
     const reactivity = yield* Reactivity.Reactivity;
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
+    const kept = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords))?.kept<
+      ReadonlyMap<string, ReadonlyArray<Launched>>
+    >();
     const moved = (run: string) =>
       Effect.andThen(
         Effect.sync(() => told?.([run])),
@@ -157,24 +160,31 @@ export const launchesLayer = Layer.effect(Launches)(
       );
     // WARNING: Launches from before the order was kept sort first, by their file name.
     const inOrder = sql`ORDER BY run, ordered, stem || '.launch.json'`;
+    const launchesOf = (runs: ReadonlyArray<string>) =>
+      sql<{ readonly run: string; readonly record: string }>`
+        SELECT run, record FROM collie_launches WHERE run IN ${sql.in(runs)} ${inOrder}
+      `.pipe(
+        Effect.map((rows) => {
+          const byRun = new Map<string, Array<Launched>>();
+          for (const row of rows) {
+            for (const one of decoded([row])) {
+              byRun.set(row.run, [...(byRun.get(row.run) ?? []), one]);
+            }
+          }
+          return byRun;
+        }),
+        Effect.orDie,
+      );
     return {
-      of: (runs) =>
-        runs.length === 0
-          ? Effect.succeed(new Map())
-          : sql<{ readonly run: string; readonly record: string }>`
-              SELECT run, record FROM collie_launches WHERE run IN ${sql.in(runs)} ${inOrder}
-            `.pipe(
-              Effect.map((rows) => {
-                const byRun = new Map<string, Array<Launched>>();
-                for (const row of rows) {
-                  for (const one of decoded([row])) {
-                    byRun.set(row.run, [...(byRun.get(row.run) ?? []), one]);
-                  }
-                }
-                return byRun;
-              }),
-              Effect.orDie,
-            ),
+      of: (runs) => {
+        const [only] = runs;
+        if (only === undefined) {
+          return Effect.succeed(new Map());
+        }
+        return kept === undefined || runs.length > 1
+          ? launchesOf(runs)
+          : kept(only, "", launchesOf(runs));
+      },
       recordsOf: (runs) =>
         runs.length === 0
           ? Effect.succeed(new Map())
@@ -274,14 +284,18 @@ export const launchesLayer = Layer.effect(Launches)(
             `,
           );
           if (now === undefined || now.terminalId !== launched.terminalId) {
-            return;
+            return false;
           }
           yield* sql`
             UPDATE collie_launches SET record = ${encodeLaunched({ ...now, agentSession: session })}
             WHERE run = ${launched.runId} AND stem = ${stemOf(launched)}
           `;
-          yield* moved(launched.runId);
-        }).pipe(sql.withTransaction, Effect.orDie),
+          return true;
+        }).pipe(
+          sql.withTransaction,
+          Effect.flatMap((wrote) => (wrote ? moved(launched.runId) : Effect.void)),
+          Effect.orDie,
+        ),
     } satisfies LaunchesApi;
   }),
 );

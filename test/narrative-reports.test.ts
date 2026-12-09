@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Context, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option } from "effect";
-import { StoreWrites } from "../src/store-writes";
+import * as Statement from "effect/sql/Statement";
+import { HeldRecords, StoreWrites } from "../src/store-writes";
+import { makeRunModel } from "../src/run-model";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Artefacts } from "../src/artefacts";
@@ -334,5 +336,62 @@ test("bounded background migration rotates past eight failed reports and leaves 
       );
       expect(writes).toBe(0);
       expect(yield* catalogue.reports(run.id)).toEqual(before);
+    }),
+  ));
+
+const issued = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    let statements = 0;
+    const value = yield* read.pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) =>
+        Effect.sync(() => {
+          statements++;
+          return statement;
+        }),
+      ),
+    );
+    return { value, statements };
+  });
+
+test("a held Run's narratives are read from SQLite once until one is reconciled; any other Run's every time", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const model = yield* makeRunModel(rig.stateDir, "installation");
+      model.hold(new Set(["run-a"]));
+      yield* Effect.gen(function* () {
+        const catalogue = yield* Artefacts;
+        yield* fs.writeFileString(`${rig.stateDir}/installation`, "host-a");
+        const held = yield* madeRun(rig.stateDir, { id: "run-a" });
+        const other = yield* madeRun(rig.stateDir, { id: "run-b" });
+        const keys = (run: string) =>
+          Effect.map(issued(catalogue.reports(run)), (read) => ({
+            keys: Arr.map(read.value, (report) => report.key),
+            statements: read.statements,
+          }));
+
+        yield* appendCard(held.dir, legacyCard(held.id, "first-finding"));
+        yield* catalogue.reconcile(held);
+        expect((yield* keys(held.id)).keys).toEqual(["card:first-finding"]);
+        expect(yield* keys(held.id)).toEqual({ keys: ["card:first-finding"], statements: 0 });
+
+        yield* appendCard(held.dir, legacyCard(held.id, "second-finding"));
+        yield* catalogue.reconcile(held);
+        expect((yield* keys(held.id)).keys).toEqual(["card:first-finding", "card:second-finding"]);
+        expect((yield* keys(held.id)).statements).toBe(0);
+
+        yield* appendCard(other.dir, legacyCard(other.id, "first-finding"));
+        yield* catalogue.reconcile(other);
+        for (const _ of [1, 2]) {
+          expect((yield* keys(other.id)).statements).toBe(1);
+        }
+        yield* model.disable;
+        expect((yield* keys(held.id)).statements).toBe(1);
+        expect((yield* keys(held.id)).statements).toBe(1);
+      }).pipe(
+        Effect.provide(recordsAt(rig.stateDir)),
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
     }),
   ));
