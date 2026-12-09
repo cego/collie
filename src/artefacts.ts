@@ -958,7 +958,7 @@ const make = Effect.gen(function* () {
       stale.add(run.id);
       const job = discoveryJob(run, listingsOf(run.id));
       let result = yield* refreshing.refresh(job);
-      while (result === "more" || (result === true && stale.has(run.id))) {
+      while (result !== true || stale.has(run.id)) {
         result = yield* refreshing.refresh(job);
       }
     });
@@ -1010,11 +1010,28 @@ const make = Effect.gen(function* () {
           }),
         );
       const watched: (root: string) => Stream.Stream<string> = (root) =>
-        arrived(root).pipe(
-          Stream.concat(live(root, true)),
-          Stream.concat(
-            Stream.unwrap(
-              Effect.map(present(root), (here) => (here ? Stream.empty : watched(root))),
+        Stream.unwrap(
+          Effect.map(Deferred.make<void>(), (replaced) =>
+            arrived(root).pipe(
+              Stream.concat(
+                Stream.merge(
+                  live(root, true),
+                  live(path.dirname(root), false).pipe(
+                    Stream.filter((changed) => changed === path.basename(root)),
+                    Stream.take(1),
+                    Stream.tap(() => Deferred.succeed(replaced, undefined)),
+                    Stream.drain,
+                  ),
+                ).pipe(Stream.interruptWhen(Deferred.await(replaced))),
+              ),
+              Stream.concat(
+                Stream.unwrap(
+                  Effect.map(
+                    Effect.all([Deferred.isDone(replaced), present(root)]),
+                    ([swapped, here]) => (swapped || !here ? watched(root) : Stream.empty),
+                  ),
+                ),
+              ),
             ),
           ),
         );

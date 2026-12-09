@@ -516,22 +516,35 @@ const followed = (
 const virtual = Effect.gen(function* () {
   const clock = yield* TestClock.make();
   yield* clock.setTime(yield* Clock.currentTimeMillis);
-  const pace = { paused: false };
+  const soonest = (within: number) => {
+    const { timestamp, sleeps } = clock.stateUnsafe();
+    const next = sleeps[0]?.[0];
+    return next !== undefined && next <= timestamp + within ? next - timestamp : undefined;
+  };
   yield* Effect.forkScoped(
     Effect.forever(
-      (pace.paused ? Effect.void : clock.adjust("10 millis")).pipe(
-        Effect.andThen(Effect.sleep("1 millis")),
-      ),
+      Effect.suspend(() => {
+        const wait = soonest(200);
+        return wait === undefined ? Effect.sleep("1 millis") : clock.adjust(wait);
+      }),
     ),
   );
+  const advance = (millis: number) =>
+    until(
+      () => Effect.succeed(soonest(millis) !== undefined),
+      (registered) => registered,
+    ).pipe(Effect.andThen(clock.adjust(millis)));
+  const idle = () => soonest(200) === undefined;
   const quiet = Effect.gen(function* () {
-    pace.paused = true;
-    yield* Effect.sleep("50 millis");
-    yield* clock.adjust("1 second");
-    yield* Effect.sleep("50 millis");
-    pace.paused = false;
+    do {
+      yield* until(
+        () => Effect.succeed(idle()),
+        (done) => done,
+      );
+      yield* Effect.sleep("50 millis");
+    } while (!idle());
   });
-  return { clock, quiet };
+  return { clock, advance, quiet };
 });
 
 test("a file written after an archived Run's discovery finished reaches the open Overview, and only that change walks again", () =>
@@ -553,12 +566,13 @@ test("a file written after an archived Run's discovery finished reaches the open
             yield* shows(["evidence:audit.md", "plan:SPEC.md"]);
             yield* quiet;
             const before = seen.listings;
+            const holding = seen.watching;
 
             yield* plant(plan, "later.md", "# Later\n");
             yield* shows(["evidence:audit.md", "plan:SPEC.md", "plan:later.md"]);
             yield* quiet;
             expect(seen.listings).toBe(before + 1);
-            expect(seen.watching).toBe(4);
+            expect(seen.watching).toBe(holding);
             return seen;
           }),
         );
@@ -599,7 +613,7 @@ test("a change seen while an archived Run's drain is held between slices is walk
                       (now) => now >= 4,
                     ),
                   );
-                  yield* Effect.sleep("200 millis");
+                  yield* Effect.sleep("150 millis");
                 }).pipe(Effect.orDie),
         });
         probe.seen = seen;
@@ -647,6 +661,67 @@ test("an archived Run's evidence directory created after Overview opened is watc
 
         yield* plant(evidenceDir(host.dir(), "run-bare"), "first.md", "# First\n");
         yield* shows(["plan:SPEC.md", "evidence:first.md"]);
+      }).pipe(Effect.scoped),
+    ),
+  ));
+
+test("an archived Run's evidence directory replaced while Overview follows it is watched again", () =>
+  runEffect(
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const task = yield* taskWithRun(rig.projectDir, "run-swapped");
+        const evidence = evidenceDir(host.dir(), "run-swapped");
+        yield* plant(evidence, "audit.md", "# Audit\n");
+        yield* archive(task);
+        const { door, shows, watching } = yield* followed("run-swapped");
+        yield* watching(4);
+        yield* door.taskRuns({ task });
+        yield* shows(["evidence:audit.md"]);
+
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.rename(evidence, `${evidence}-old`);
+        yield* plant(evidence, "fresh.md", "# Fresh\n");
+        yield* shows(["evidence:fresh.md"]);
+      }).pipe(Effect.scoped),
+    ),
+  ));
+
+test("a change whose walk times out is walked again while Overview stays open", () =>
+  runEffect(
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const task = yield* taskWithRun(rig.projectDir, "run-slow");
+        const evidence = evidenceDir(host.dir(), "run-slow");
+        yield* plant(evidence, "audit.md", "# Audit\n");
+        yield* archive(task);
+        const { clock, advance, quiet } = yield* virtual;
+        const stalled = { once: false };
+        const { door, shows, watching } = yield* followed("run-slow", {
+          clock,
+          held: (path) =>
+            stalled.once || !Str.endsWith("/later.md")(path)
+              ? Effect.void
+              : Effect.suspend(() => {
+                  stalled.once = true;
+                  return Effect.never;
+                }),
+        });
+        yield* watching(4);
+        yield* door.taskRuns({ task });
+        yield* shows(["evidence:audit.md"]);
+        yield* quiet;
+
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.writeFileString(`${host.dir()}/later.md`, "# Later\n");
+        yield* fs.rename(`${host.dir()}/later.md`, `${evidence}/later.md`);
+        yield* until(
+          () => Effect.succeed(stalled.once),
+          (held) => held,
+        ).pipe(Effect.timeout("2 seconds"));
+        yield* advance(5000);
+        yield* shows(["evidence:audit.md", "evidence:later.md"]);
       }).pipe(Effect.scoped),
     ),
   ));
