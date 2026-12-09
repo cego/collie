@@ -389,7 +389,7 @@ const describedLines = (project: string, about: ProjectBriefing | undefined) => 
   }
   if ("machine" in about) {
     return [
-      `The Project's description, the human's own context for it, is kept on ${about.machine}: read it there with collie_project {"project": "${project}"}.`,
+      `The Project's description, the human's own context for it, is kept on ${about.machine}: read it there with collie_project {"project": "${about.machine}:${project}"}.`,
     ];
   }
   const description = about.description;

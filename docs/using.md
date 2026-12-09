@@ -675,7 +675,7 @@ A Run in a Project is briefed with the Project's
 with who wrote it and when; it is context, not an instruction. When another Machine keeps
 the Project, the briefing names that Machine and has the Run read it there with
 `collie_project` instead. A Project's chat reads the description whole on its first turn and
-after each change, and otherwise only its revision.
+whenever its revision changes, and otherwise only its revision line.
 Each Run keeps the revision and the briefing it was admitted with, so an amendment never
 rewrites what a Run was asked to do; a Run still working is told of the amendment at its
 next decision. **Activity** sits at the bottom of the record: comments, decisions,

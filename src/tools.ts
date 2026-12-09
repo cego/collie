@@ -63,7 +63,7 @@ import type { RunScope } from "./run-read";
 import { DEFAULT_LINES, linesError } from "./text-lines";
 import { modelsLines } from "./catalogue-model";
 import { connectionsLines } from "./connection-model";
-import { peersOf } from "./peers";
+import { machineName, peersOf } from "./peers";
 import { cleanupLines } from "./cleanup";
 import { isOpen, readTask, sameProject } from "./task";
 import { guidanceListing, guidanceText, pendingFor, projectAbout } from "./proposals";
@@ -412,8 +412,25 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
           }),
         ),
       ),
-    collie_project: ({ project }) =>
-      answer(
+    collie_project: ({ project: named }) => {
+      const colon =
+        named === undefined ? -1 : Option.getOrElse(pipe_(named, Str.indexOf(":")), () => -1);
+      const qualified = named !== undefined && colon > 0;
+      const machine = qualified ? pipe_(named, Str.slice(0, colon)) : undefined;
+      const project = qualified ? pipe_(named, Str.slice(colon + 1)) : named;
+      if (machine !== undefined && project !== undefined && machine !== machineName()) {
+        return answer(
+          Effect.gen(function* () {
+            const found = yield* asks(
+              { ...env, machine },
+              (client) => client.read({ tool: "collie_project", input: { project } }),
+              yield* toolDoor(env),
+            );
+            return found.ok ? found.value : found.error.message;
+          }),
+        );
+      }
+      return answer(
         project === undefined
           ? Effect.succeed(refused("collie_project", "it needs the Project", TAKES.collie_project))
           : said(
@@ -428,7 +445,8 @@ const handlersFor = Effect.fn("Tools.handlers")(function* (
                 return about === null ? `No Project "${project}" here.` : describedText(about);
               }),
             ),
-      ),
+      );
+    },
     collie_report: (input) => answer(reportFacts(env, input.since ?? null)),
     collie_news: () => answer(newsFacts(env)),
     collie_definitions: (input) => answer(definitionFacts(env, input)),

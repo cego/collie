@@ -2829,6 +2829,76 @@ test("guidance is proposed to and read from the Machine that keeps its Project, 
     }).pipe(Effect.provide(platformLayer)),
   ));
 
+test("a Project's description is written and proposed on the Machine that keeps it, and an empty wording reaches it", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const asked: Array<Asked> = [];
+      const flock = projectFlock(asked);
+      yield* callFlockTool(flock, "collie_propose", {
+        interpretation: "the human settled the refund window",
+        actions: [
+          { kind: "project_description", project: "payments", text: "Refunds in 14 days", base: 1 },
+        ],
+        request_id: "d-1",
+      });
+      expect(asked.at(-1)).toMatchObject({
+        machine: "vm-mk",
+        op: "propose",
+        payload: {
+          actions: [
+            {
+              kind: "project_description",
+              project: "payments",
+              text: "Refunds in 14 days",
+              base: 1,
+            },
+          ],
+        },
+      });
+
+      asked.length = 0;
+      yield* callFlockTool(flock, "collie_do", {
+        actions: [
+          {
+            kind: "project_describe",
+            project: "vm-mk:payments",
+            text: "Refunds in 14 days",
+            base: 1,
+          },
+        ],
+        request_id: "d-2",
+      });
+      expect(Arr.filter(asked, ({ op }) => op === "act")).toMatchObject([
+        {
+          machine: "vm-mk",
+          payload: {
+            actions: [
+              {
+                kind: "project_describe",
+                project: "payments",
+                text: "Refunds in 14 days",
+                base: 1,
+              },
+            ],
+          },
+        },
+      ]);
+
+      asked.length = 0;
+      yield* callFlockTool(flock, "collie_do", {
+        actions: [{ kind: "confirm", proposal: "vm-mk:p-1", hash: "h", text: "" }],
+        request_id: "yes-1",
+      });
+      expect(Arr.filter(asked, ({ op }) => op === "confirm")).toEqual([
+        {
+          machine: "vm-mk",
+          op: "confirm",
+          payload: { proposal: "p-1", hash: "h", request: "yes-1-0", text: "" },
+        },
+      ]);
+    }).pipe(Effect.provide(platformLayer)),
+  ));
+
 test("a closed commitment's outcome is posted to its Task on the Machine that keeps it, once", () =>
   Effect.runPromise(
     Effect.gen(function* () {
@@ -2971,6 +3041,11 @@ test("a Project chat's turn carries the description whole when it is new to the 
       const second = (yield* projectFocus(flock, told)) ?? "";
       expect(second).not.toContain("Refunds settle once.");
       expect(second).toContain("revision 1, written by human on 2026-12-01");
+
+      described = `${described}\n\nDescription proposals waiting for the operator:\n- p-1, proposed by chat\n  > Refunds settle twice.`;
+      const proposed = (yield* projectFocus(flock, told)) ?? "";
+      expect(proposed).not.toContain("Refunds settle once.");
+      expect(proposed).toContain("revision 1, written by human on 2026-12-01");
 
       described =
         "Its description, revision 2, written by human on 2026-12-02.\n\nRefunds settle by bank transfer.";

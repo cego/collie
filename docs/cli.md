@@ -700,8 +700,11 @@ refused with nothing written, and told to propose the whole new text instead, th
 revision it read as `base`, with its reason as the interpretation. That proposal waits for
 the operator alone: `collie confirm <id> --hash <hash>` writes it, `--text` writes your own
 wording instead, and `collie decline` writes nothing. A proposal whose `base` the description
-has since moved past is refused `stale_base` and stays to be declined. An agent reads the
-description with `collie_project`, from the Machine that keeps the Project.
+has since moved past is refused `stale_base`, and one whose text, or your wording, is over the
+limit is refused `too_long`; either stays pending, and nothing is written. An empty `--text`
+clears the description. An agent reads the description with `collie_project`, naming a Project
+another Machine keeps as `<machine>:<project>`; a Project's chat writes and proposes it on the
+Machine that keeps the Project.
 
 An agent reaches all of this through `collie_do`'s `project_create`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow` and

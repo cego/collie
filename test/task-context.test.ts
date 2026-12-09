@@ -374,7 +374,7 @@ test("a Run in a described Project is briefed with the human's text as it stood,
       const away = yield* inProject("i-vm-mk", project.id);
       const elsewhere = (yield* pinRun({ task: away, run: "r3", here })).briefing;
       expect(elsewhere).toContain("vm-mk");
-      expect(elsewhere).toContain(`collie_project {"project": "${project.id}"}`);
+      expect(elsewhere).toContain(`collie_project {"project": "vm-mk:${project.id}"}`);
       expect(elsewhere).not.toContain("Refunds settle");
     }).pipe(Effect.provide(recordsAt(stateDir))),
   ));

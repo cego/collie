@@ -55,6 +55,10 @@ export interface ProjectsApi {
   readonly locked: <A, E, R>(id: string, effect: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
 }
 export class Projects extends Context.Service<Projects, ProjectsApi>()("collie/Projects") {}
+// WARNING: a confirm holds its Project from the base check to the write, through an executor that locks it too.
+const HeldProjects = Context.Reference<ReadonlySet<string>>("collie/HeldProjects", {
+  defaultValue: () => new Set(),
+});
 const decoded = (rows: ReadonlyArray<{ readonly record: string }>) =>
   Arr.flatMap(rows, (row) => Option.toArray(decodeProjectOption(row.record)));
 export const projectsLayer = Layer.effect(Projects)(
@@ -81,7 +85,14 @@ export const projectsLayer = Layer.effect(Projects)(
           INSERT INTO collie_projects (id, record) VALUES (${project.id}, ${encodeProject(project)})
           ON CONFLICT (id) DO UPDATE SET record = excluded.record
         `.pipe(Effect.andThen(reactivity.invalidate([PROJECTS])), Effect.as(project), Effect.orDie),
-      locked: (id, effect) => Effect.suspend(() => lockOf(id).withPermits(1)(effect)),
+      locked: (id, effect) =>
+        Effect.flatMap(HeldProjects, (held) =>
+          held.has(id)
+            ? effect
+            : lockOf(id).withPermits(1)(
+                Effect.provideService(effect, HeldProjects, new Set([...held, id])),
+              ),
+        ),
     } satisfies ProjectsApi;
   }),
 );

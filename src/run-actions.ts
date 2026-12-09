@@ -2229,7 +2229,35 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   yield* Effect.void;
 });
 
-export const carryOut = Effect.fn("runActions.carryOut")(function* (
+const describedIn = Effect.fn("runActions.describedIn")(function* (proposalId: string) {
+  const file = yield* journalOf(proposalId);
+  const proposal =
+    file === null
+      ? undefined
+      : Option.getOrUndefined(
+          Arr.findFirst(
+            yield* readProposals(file),
+            (line): line is ProposalRecord => line.kind === "proposal" && line.id === proposalId,
+          ),
+        );
+  const only = proposal?.actions.length === 1 ? proposal.actions[0] : undefined;
+  return only?.kind === "project_description" ? only.project : null;
+});
+
+export const carryOut = (
+  env: PluginEnv,
+  proposalId: string,
+  hash: string | undefined,
+  actor: Actor,
+  ownRequest = false,
+  edited?: string,
+) =>
+  Effect.flatMap(describedIn(proposalId), (project) => {
+    const carried = carryOutHeld(env, proposalId, hash, actor, ownRequest, edited);
+    return project === null ? carried : withProjectLock(project, carried);
+  });
+
+const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
   env: PluginEnv,
   proposalId: string,
   hash: string | undefined,
@@ -2264,6 +2292,13 @@ export const carryOut = Effect.fn("runActions.carryOut")(function* (
 
   const asked = proposal?.actions.length === 1 ? proposal.actions[0] : undefined;
   if (asked?.kind === "project_description") {
+    const length = Arr.fromIterable(edited ?? asked.text).length;
+    if (length > DESCRIPTION_LIMIT) {
+      return yield* new ProposalRefused({
+        refused: "too_long",
+        detail: `the description would be ${length} characters and holds at most ${DESCRIPTION_LIMIT}; nothing was written, and "${proposalId}" still waits`,
+      });
+    }
     const now = (yield* readProject(asked.project))?.description;
     if ((now?.revision ?? 0) !== asked.base) {
       return yield* new ProposalRefused({

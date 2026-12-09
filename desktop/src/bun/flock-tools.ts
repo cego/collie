@@ -772,15 +772,19 @@ export interface DescriptionTold {
   last: string | undefined;
 }
 
+// WARNING: the revision line alone says whether it changed; a proposal added or declined leaves it as it was.
 const describedFor = (answer: string, told: DescriptionTold | undefined) => {
-  if (told === undefined || told.last !== answer) {
+  const revision = Option.getOrElse(
+    Arr.findFirst(Str.split(answer, "\n"), Str.startsWith("It")),
+    () => answer,
+  );
+  if (told === undefined || told.last !== revision) {
     if (told !== undefined) {
-      told.last = answer;
+      told.last = revision;
     }
     return answer;
   }
-  const status = Arr.findFirst(Str.split(answer, "\n"), Str.startsWith("It"));
-  return `Unchanged since an earlier turn of this conversation: ${Option.getOrElse(status, () => "")}`;
+  return `Unchanged since an earlier turn of this conversation: ${revision}`;
 };
 
 export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (
@@ -1272,7 +1276,12 @@ interface Localized {
 
 const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards, flock: FlockChat) {
   const kind = textAt(action, "kind");
-  if (pipe(kind, Str.startsWith("commitment_")) || kind === "guidance") {
+  if (
+    pipe(kind, Str.startsWith("commitment_")) ||
+    kind === "guidance" ||
+    kind === "project_describe" ||
+    kind === "project_description"
+  ) {
     return Result.map(projectOwner(flock, textAt(action, "project") || undefined), (owner) => ({
       machine: owner.machine,
       action: { ...action, project: owner.project },
@@ -1532,7 +1541,7 @@ const doOne = (machine: Reached, kind: string, action: JsonObject, request: stri
       );
     case "confirm": {
       const asked = { proposal: text("proposal"), hash: text("hash"), request };
-      return door.confirm(text("text") === "" ? asked : { ...asked, text: text("text") }).pipe(
+      return door.confirm(isString(action.text) ? { ...asked, text: action.text } : asked).pipe(
         Effect.map(({ results }) => ({
           state: Arr.every(results, (one) => one.state !== "failed") ? "applied" : "failed",
           note: Arr.join(
