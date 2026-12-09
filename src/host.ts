@@ -4184,6 +4184,29 @@ export const frontDoorHandlers = (
                             ...whoOf(client),
                             requestId: request,
                           }).pipe(
+                            Effect.flatMap((results) =>
+                              Option.match(
+                                Arr.findFirstIndex(
+                                  results,
+                                  (result) =>
+                                    (result.kind === "task_archive" ||
+                                      result.kind === "project_archive") &&
+                                    result.state === "failed",
+                                ),
+                                {
+                                  onNone: () => Effect.succeed(results),
+                                  onSome: (index) =>
+                                    Effect.fail(
+                                      new HostRefused({
+                                        reason:
+                                          index === 0
+                                            ? results[index]!.note
+                                            : `${results[index]!.note} The ${index} action(s) before it were carried out.`,
+                                      }),
+                                    ),
+                                },
+                              ),
+                            ),
                             Effect.map((results) =>
                               Arr.map(results, (result, index) => {
                                 const notice = removedNotice(scrubbed[index]?.removed ?? []);

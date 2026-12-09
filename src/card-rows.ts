@@ -47,7 +47,10 @@ export interface CardRowsApi {
     put: ReadonlyArray<CardRow>,
     drop: ReadonlyArray<string>,
     archive?: ReadonlyArray<Archiving>,
+    drew?: number,
   ) => Effect.Effect<void>;
+  // WARNING: the `moved` the last pass read before its facts; archiving with it loses to any steer or admission since that pass.
+  readonly drawn: Effect.Effect<number | null>;
   readonly archive: Effect.Effect<ReadonlyMap<string, Archived>>;
   readonly archiveOf: (
     cards: ReadonlyArray<string>,
@@ -68,7 +71,15 @@ export const cardRowsLayer = Layer.effect(CardRows)(
       reactivity === undefined
         ? effect
         : Effect.provideService(effect, Reactivity.Reactivity, reactivity);
+    let drawn: number | null = null;
+    const drew = (moved: number | undefined) =>
+      Effect.sync(() => {
+        if (moved !== undefined) {
+          drawn = moved;
+        }
+      });
     return {
+      drawn: Effect.sync(() => drawn),
       all: sql<Stored>`SELECT task, view, digest, due, at FROM collie_cards`.pipe(
         Effect.map(
           Arr.flatMap((row) => {
@@ -89,9 +100,9 @@ export const cardRowsLayer = Layer.effect(CardRows)(
         ),
         Effect.orDie,
       ),
-      write: (put, drop, archive = []) =>
+      write: (put, drop, archive = [], moved) =>
         put.length === 0 && drop.length === 0 && archive.length === 0
-          ? Effect.void
+          ? drew(moved)
           : sql
               .withTransaction(
                 Effect.gen(function* () {
@@ -131,6 +142,7 @@ export const cardRowsLayer = Layer.effect(CardRows)(
               .pipe(
                 Effect.andThen(archive.length === 0 ? Effect.void : withReactivity(archiveFlipped)),
                 Effect.orDie,
+                Effect.andThen(drew(moved)),
               ),
       archive: sql<{
         readonly task: string;
@@ -200,7 +212,7 @@ export const writeCards =
         yield* Clock.currentTimeMillis,
         moved,
       );
-      yield* CardRows.use((rows) => rows.write(put, drop, archive));
+      yield* CardRows.use((rows) => rows.write(put, drop, archive, moved));
     });
 
 export const cardWrites = (

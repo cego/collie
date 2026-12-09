@@ -176,6 +176,22 @@ test("a Finished card the board drew before a new Run joined its Task is not arc
     }),
   ));
 
+test("an archive the Task outran after act checked it is refused with a HostRefused, and the Task stays", () =>
+  inHost(
+    Effect.gen(function* () {
+      const door = yield* host.door;
+      yield* door.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
+      const task = yield* finishedTask(door, "Tidy the ledger");
+      yield* CardRows.use((rows) => rows.write([], [], [], 0));
+
+      expect(yield* refusal(door, { kind: "task_archive", task }, "archive-outrun")).toMatchObject({
+        _tag: "HostRefused",
+        reason: expect.stringContaining("changed since the board last drew it"),
+      });
+      expect(yield* archivedIds(door)).not.toContain(task);
+    }),
+  ));
+
 test("an Unseen Finished Task is archived by hand, archiving it again changes nothing, and restoring a Live Task changes nothing", () =>
   inHost(
     Effect.gen(function* () {

@@ -17,7 +17,10 @@ import type { Records } from "../src/records";
 import type { PlatformServices } from "../src/platform";
 import type { RunFacts } from "../src/runs";
 import { markSeenSince } from "../src/seen";
+import { executorFor } from "../src/executors";
+import { registerRunExecutors } from "../src/run-actions";
 import { appendLine } from "../src/steering";
+import { writeTask } from "../src/task";
 import { Store, migrate, storeLayer } from "../src/store";
 import { StoreWrites } from "../src/store-writes";
 import type { Admission } from "../src/store";
@@ -75,7 +78,7 @@ const projector = (env: ReturnType<typeof readEnv>) => {
         });
         yield* between;
         const writes = cardWrites(cards, written, views, now, moved);
-        yield* CardRows.use((rows) => rows.write(writes.put, writes.drop, writes.archive));
+        yield* CardRows.use((rows) => rows.write(writes.put, writes.drop, writes.archive, moved));
         return views;
       }),
   };
@@ -273,6 +276,56 @@ test("a steer delivered to an archived Task's agent makes it Live, and its card 
         const views = yield* board.pass([run], later);
         expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
         expect(yield* rowsNow).toEqual(["task-1"]);
+      }),
+    ),
+  ));
+
+test("a Finished Task whose Run a steer reopened since the board drew it is archived by hand only once the board draws it again", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const { dir, env } = yield* scratch();
+        yield* (yield* Store).admit(admission({}));
+        yield* writeTask({
+          id: "task-1",
+          workspace: null,
+          label: "Handle duplicate refunds",
+          cwd: "/project",
+          herd: null,
+          created_at: "2026-09-14T08:00:00Z",
+          project: null,
+        });
+        const run = yield* finishedRun(dir);
+        const board = projector(env);
+        yield* board.pass([run], epochMs(FINISHED) + HOUR_MS);
+        yield* appendLine({
+          id: "d-1",
+          at: "2026-09-14T11:30:00.000Z",
+          run: "r1",
+          incarnation: "term-1",
+          agent: "builder",
+          causal_key: "k-r1",
+          request_id: "q",
+          cause: { kind: "steer" as const, ref: "s" },
+          mode: "boundary" as const,
+          text_hash: "h",
+          intent_version: 1,
+          attempt: 1,
+          state: "acknowledged",
+        });
+        yield* registerRunExecutors();
+        const archive = executorFor("task_archive")!(
+          { kind: "task_archive", task: "task-1" },
+          { origin: "cli", requestId: "q-archive" },
+          env,
+        );
+
+        expect(yield* archive).toMatchObject({ state: "failed" });
+        expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
+
+        yield* board.pass([run], epochMs(FINISHED) + 2 * HOUR_MS);
+        expect(yield* archive).toMatchObject({ state: "applied" });
+        expect((yield* archivedNow).get("task-1")?.archived).not.toBeNull();
       }),
     ),
   ));

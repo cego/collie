@@ -686,8 +686,8 @@ collie --json task restore task-1a2b3c4d
 
 Archive takes only a Task the board draws under **Finished**: one that has landed, with no Run
 going or asking. Any other Task is refused `operation_failed` with what it still owes or is
-doing, such as the merge request still open, the Run asking, or a Run that joined it since the
-board last drew it, and stays on the board, so archiving never hides open work. A Flock chat
+doing, such as the merge request still open, the Run asking, or a Run that joined or was
+steered since the board last drew it, and stays on the board, so archiving never hides open work. A Flock chat
 finds an archived Task by its bare id on the Machine that has it, so it can restore it. An Unseen Task can be archived. Archiving an archived Task, or restoring
 one still on the board, changes nothing and succeeds. A restored Task is worked out again from
 its facts and, if it is still Finished, stays its Done-days counted from the restore.

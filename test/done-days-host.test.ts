@@ -265,6 +265,7 @@ test("a Task archived by hand and restored stays in Done board.done_days from th
         Effect.gen(function* () {
           const board = yield* judged(task);
           yield* board.door.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
+          yield* settled(board.card, (card) => card !== undefined && card.confirmed !== false);
           const [archived] = yield* board.door.act({
             actions: [{ kind: "task_archive", task }],
             request: "archive-by-hand",

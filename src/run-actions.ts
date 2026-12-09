@@ -1422,7 +1422,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
   registerExecutor("task_archive", (action, by) =>
     Effect.gen(function* () {
       const rows = yield* CardRows;
-      const moved = yield* rows.moved;
+      const moved = yield* rows.drawn;
       const refused = yield* archiveRefusal(by, action.task);
       if (refused !== null) {
         return failed(refused);
@@ -1437,9 +1437,16 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           task: action.task,
         };
       }
+      if (moved === null) {
+        return failed(
+          `the board has not drawn ${action.task} since this host started; nothing was archived. Try again once it has.`,
+        );
+      }
       yield* rows.write([], [], [{ task: action.task, at: yield* Clock.currentTimeMillis, moved }]);
       if (!(yield* archived)) {
-        return failed(`${action.task} changed while it was being archived; nothing was archived`);
+        return failed(
+          `${action.task} changed since the board last drew it; nothing was archived. Try again once the board shows it Finished.`,
+        );
       }
       return { state: "applied" as const, note: `${action.task} archived`, task: action.task };
     }),
