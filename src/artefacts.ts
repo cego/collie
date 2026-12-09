@@ -249,6 +249,7 @@ const make = Effect.gen(function* () {
       yield* sql`UPDATE collie_artefacts SET data = ${data} WHERE run = ${item.run} AND id = ${item.id}`;
     });
   const notify = (run: string) => Effect.sync(() => writes?.([run]));
+  const tracked = new Map<string, ReadonlyArray<Artefact>>();
   const save = (item: Artefact) =>
     sql
       .withTransaction(
@@ -260,7 +261,10 @@ const make = Effect.gen(function* () {
           }
         }),
       )
-      .pipe(Effect.orDie);
+      .pipe(
+        Effect.orDie,
+        Effect.tap(() => Effect.sync(() => tracked.delete(item.run))),
+      );
   // WARNING: an external entry whose export fails leaves its hosted source's state alone.
   const failed = (prior: Artefact, error: CopyFailure) =>
     Effect.gen(function* () {
@@ -801,11 +805,6 @@ const make = Effect.gen(function* () {
             prior !== undefined &&
             (yield* encode({ ...item, observedAt: prior.observedAt })) === (yield* encode(prior))
           ) {
-            if (prior.observedAt !== observedAt) {
-              yield* sql`UPDATE collie_artefacts SET data = json_set(data, '$.observedAt', ${observedAt}) WHERE run = ${run.id} AND id = ${item.id}`.pipe(
-                Effect.orDie,
-              );
-            }
             return false;
           }
           yield* sql
@@ -864,7 +863,6 @@ const make = Effect.gen(function* () {
         ),
       };
     });
-  const tracked = new Map<string, ReadonlyArray<Artefact>>();
   const trackedOf = (items: ReadonlyArray<Artefact>) =>
     Arr.filter(items, (item) => item.tracking === "local" || item.provider !== undefined);
   const jobsFor = (runs: ReadonlyArray<RunFacts>, listing: "due" | "always") =>
@@ -883,7 +881,12 @@ const make = Effect.gen(function* () {
             ),
         };
         let items = tracked.get(run.id);
-        if (items === undefined || listing === "always" || refreshing.due(discovery, now)) {
+        if (
+          items === undefined ||
+          listing === "always" ||
+          refreshing.due(discovery, now) ||
+          Arr.some(items, (item) => refreshing.due(job(run, item), now))
+        ) {
           items = trackedOf(yield* list(run.id));
           tracked.set(run.id, items);
         }

@@ -1,5 +1,17 @@
 import { expect, test } from "bun:test";
-import { Clock, Context, Effect, FileSystem, Layer, Schema, Option, Path, Stream } from "effect";
+import {
+  Clock,
+  Context,
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Schema,
+  Option,
+  Path,
+  Stream,
+} from "effect";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Statement from "effect/sql/Statement";
@@ -7,7 +19,7 @@ import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import { connect, frontDoor, socketOf } from "../src/host";
 import { stopHost, until } from "./support/host";
-import { Artefacts } from "../src/artefacts";
+import { Artefacts, ObservationFailed, ProviderReaders } from "../src/artefacts";
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import { hostRecords, madeRun, recordsAt, registeredAt } from "./support/records";
@@ -288,7 +300,7 @@ test("unchanged reconciliation keeps the record revision and answers Unchanged",
     ["plain.workflow.ts"],
   ));
 
-test("an unchanged Run writes only each file's newer observation", () =>
+test("an unchanged Run writes nothing, however much later it is reconciled", () =>
   runEffect(
     Effect.gen(function* () {
       const rig = yield* Rig.scoped();
@@ -314,7 +326,7 @@ test("an unchanged Run writes only each file's newer observation", () =>
       });
       yield* clock.adjust("1 minute");
       yield* refresh;
-      expect((yield* changes) - before).toBe(3);
+      expect((yield* changes) - before).toBe(0);
     }),
   ));
 
@@ -360,5 +372,93 @@ test("a pass lists only the Runs whose discovery is due, and still finds a new f
         .cached(runs[1]!)
         .pipe(Effect.provideService(Clock.Clock, clock));
       expect(Arr.map(found.items, (item) => item.ref)).toEqual(["evidence:b.md"]);
+    }),
+  ));
+
+const actor = { origin: "cli", requestId: "r" } as const;
+
+test("a source registered while discovery backs off is refreshed within its delay", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const fs = yield* FileSystem.FileSystem;
+      const built = yield* Layer.build(recordsAt(rig.stateDir));
+      const catalogue = Context.get(built, Artefacts);
+      const run = yield* madeRun(rig.stateDir, { id: "run-backoff" });
+      const blocked = `${run.evidence}/blocked.md`;
+      yield* fs.writeFileString(blocked, "# Stalled discovery");
+      const entered = yield* Deferred.make<void>();
+      const stalling = {
+        ...fs,
+        readFile: (file: string) =>
+          file === blocked
+            ? Deferred.succeed(entered, undefined).pipe(Effect.andThen(Effect.never))
+            : fs.readFile(file),
+      };
+      const clock = yield* TestClock.make();
+      yield* clock.setTime(100_000);
+      yield* Effect.gen(function* () {
+        const pass = yield* catalogue
+          .pass([run])
+          .pipe(Effect.provideService(FileSystem.FileSystem, stalling), Effect.forkScoped);
+        yield* Deferred.await(entered);
+        yield* clock.adjust(5001);
+        yield* Fiber.join(pass);
+        const path = `${rig.stateDir}/tracked.txt`;
+        yield* fs.writeFileString(path, "first");
+        const { item } = yield* catalogue.register(run, "inst", { path }, "tracked", actor);
+        yield* fs.writeFileString(path, "second");
+        yield* clock.adjust(30_000);
+        yield* catalogue.pass([run]).pipe(Effect.provideService(FileSystem.FileSystem, stalling));
+        const now = Arr.findFirst(yield* catalogue.list(run.id), (one) => one.id === item.id);
+        expect(Option.getOrThrow(now).revision).toBe(2);
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+    }),
+  ));
+
+test("a pass refreshes a source no earlier than its latest recorded observation allows", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const built = yield* Layer.build(recordsAt(rig.stateDir));
+      const catalogue = Context.get(built, Artefacts);
+      const run = yield* madeRun(rig.stateDir, { id: "run-observed" });
+      const clock = yield* TestClock.make();
+      yield* clock.setTime(100_000);
+      let reads = 0;
+      const readers = new Map([
+        [
+          "acme",
+          () =>
+            Effect.sync(() => reads++).pipe(
+              Effect.andThen(
+                Effect.fail(new ObservationFailed({ state: "denied", reason: "No access" })),
+              ),
+            ),
+        ],
+      ]);
+      yield* Effect.gen(function* () {
+        yield* catalogue.register(
+          run,
+          "inst",
+          { provider: { name: "acme", resource: "private" } },
+          "register",
+          actor,
+        );
+        yield* clock.adjust(10_000);
+        yield* catalogue.pass([run]);
+        yield* clock.adjust(15_000);
+        yield* catalogue.reconcile(run);
+        expect(reads).toBe(1);
+        yield* clock.adjust(5000);
+        yield* catalogue.pass([run]);
+        expect(reads).toBe(1);
+        yield* clock.adjust(25_000);
+        yield* catalogue.pass([run]);
+        expect(reads).toBe(2);
+      }).pipe(
+        Effect.provideService(Clock.Clock, clock),
+        Effect.provideService(ProviderReaders, readers),
+      );
     }),
   ));
