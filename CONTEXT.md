@@ -525,8 +525,8 @@ to no Task is a TaskView of its own. It carries its **Phase** and whether it **n
 both optional so an older Desktop reads it unchanged.
 
 **Phase** — Where a Task is in the loop, and its column on Desktop's board: **Planning**,
-**Building**, **Review & test** or **Done**. Derived once by the host from facts it has: Done
-is **Finished**; Planning is a Task with no branch and no merge request that is queued (whatever its section), has a
+**Building**, **Review & test** or **Done**. Derived once by the host from facts it has, in this order: Done
+is **Finished**, merge request or not; otherwise Planning is a Task with no branch and no merge request that is queued (whatever its section), has a
 plan ready or whose leading Run's Outcome is `plan`; Review & test is a Task with a branch or
 merge request that is not **Working**; Building is the rest. Not a section: the sections
 are what Collie wants of you, the phase is where the work is

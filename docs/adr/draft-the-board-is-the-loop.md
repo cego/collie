@@ -25,7 +25,8 @@ has to be made in both.
 Review & test, Done.** A Task is in exactly one phase. The column is where it is, not what it
 wants.
 
-**D2. The host derives a Task's phase once, beside `sectionOf`, from facts it already has:**
+**D2. The host derives a Task's phase once, beside `sectionOf`, from facts it already has, taking
+the first that holds:**
 
 - **Done**: the Task is Finished.
 - **Planning**: nothing has been built yet (the Task carries no branch and no merge request), and
@@ -71,7 +72,8 @@ puts the Tasks that need you first, then the newest. The host's sections stay th
   doing the work.
 - A Task with a branch that needs you sits in Review & test with the Needs you badge, not in a
   section above everything else. The badge, the column count and the filter are how it is found.
-- A Task with nothing built and no plan that asks a question or is Stalled is in Building with
-  the badge. A failed Run with nothing to file has landed, so it is Done with no badge.
+- A Task with nothing built that meets no Planning condition (not queued, no plan ready, its
+  leading Run's Outcome not `plan`) and asks a question or is Stalled is in Building with the
+  badge; a stalled planner stays in Planning with it. A failed Run with nothing to file has landed, so it is Done with no badge.
 - The Ready to ship and Waiting on you words remain the card's state and the host's sections; they
   are no longer places on Desktop's board.
