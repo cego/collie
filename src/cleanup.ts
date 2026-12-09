@@ -60,6 +60,7 @@ import { humanBytes } from "./bytes";
 import { holderLives, lockHolder, withLock } from "./lock";
 import { machineLockOf } from "./measurement";
 import { once } from "./audit";
+import { stringifyJson } from "./json";
 
 export interface Sweeper {
   readonly kind: string;
@@ -130,7 +131,30 @@ export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
     string,
     { readonly ending: string; readonly until: number; readonly checkouts: ReadonlyArray<string> }
   >(),
-  firstLapses: { checkouts: new Array<number>(), runs: new Array<number>() },
+  caches: new Map<
+    string,
+    {
+      readonly stamp: string;
+      readonly until: number;
+      readonly live: string | undefined;
+      readonly caches: ReadonlyArray<string>;
+    }
+  >(),
+  tasks: new Map<
+    string,
+    {
+      readonly stamp: string;
+      readonly until: number;
+      readonly reason: string;
+      readonly terminals: ReadonlyArray<string>;
+    }
+  >(),
+  firstLapses: {
+    checkouts: new Array<number>(),
+    runs: new Array<number>(),
+    caches: new Array<number>(),
+    tasks: new Array<number>(),
+  },
 });
 export type KeptVerdicts = ReturnType<typeof keptVerdicts>;
 
@@ -1929,7 +1953,8 @@ const CACHE_SIGNATURE = "Signature: 8a477f597d28d172789f06886806bc55";
 
 export const buildCachesSweeper: (
   runs: Effect.Effect<ReadonlyArray<RunFacts>, never, PlatformServices>,
-) => Sweeper = (runs) => {
+  kept?: KeptVerdicts,
+) => Sweeper = (runs, kept) => {
   const kind = "build-cache";
   const checkouts = Effect.gen(function* () {
     const all = yield* runs;
@@ -1943,7 +1968,11 @@ export const buildCachesSweeper: (
     }
     const made = new Set<string>();
     for (const run of all) {
-      if (run.worktree !== null && (yield* isTheOneMade(run.worktree.path, run.worktree))) {
+      if (
+        run.worktree !== null &&
+        !made.has(run.worktree.path) &&
+        (yield* isTheOneMade(run.worktree.path, run.worktree))
+      ) {
         made.add(run.worktree.path);
       }
     }
@@ -1958,7 +1987,7 @@ export const buildCachesSweeper: (
         checkout,
       );
       if (listed.code !== 0) {
-        return [];
+        return null;
       }
       const caches: Array<string> = [];
       for (const entry of Str.split(listed.stdout, "\0")) {
@@ -1983,7 +2012,7 @@ export const buildCachesSweeper: (
       const checkout = Option.getOrUndefined(
         Arr.findFirst(yield* checkouts, (one) => pipe(target, Str.startsWith(`${one.path}/`))),
       );
-      if (checkout === undefined || !(yield* cachesIn(checkout.path)).includes(target)) {
+      if (checkout === undefined || (yield* cachesIn(checkout.path))?.includes(target) !== true) {
         return null;
       }
       return reasonOf(checkout.live);
@@ -1993,15 +2022,49 @@ export const buildCachesSweeper: (
     judge: Effect.gen(function* () {
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
+      const now = yield* Clock.currentTimeMillis;
+      const firsts: Array<FirstKeep> = [];
       for (const checkout of yield* checkouts) {
-        for (const target of yield* cachesIn(checkout.path)) {
-          const judged = reasonOf(checkout.live);
+        const known = kept?.caches.get(checkout.path);
+        const reused =
+          known !== undefined &&
+          known.live === checkout.live &&
+          now < known.until &&
+          (yield* checkoutStamp(checkout.path)) === known.stamp
+            ? known.caches
+            : undefined;
+        const found = reused ?? (yield* cachesIn(checkout.path));
+        if (found === null) {
+          kept?.caches.delete(checkout.path);
+          continue;
+        }
+        const judged = reasonOf(checkout.live);
+        for (const target of found) {
           if ("keep" in judged) {
             keep.push({ kind, target, reason: judged.keep });
           } else {
             remove.push({ kind, target, bytes: 0, reason: judged.remove });
           }
         }
+        if (kept === undefined || reused !== undefined) {
+          continue;
+        }
+        if ("keep" in judged || found.length === 0) {
+          if (!kept.caches.has(checkout.path)) {
+            firsts.push({ key: checkout.path, settle: settleIn(kept.caches, checkout.path) });
+          }
+          kept.caches.set(checkout.path, {
+            stamp: yield* checkoutStamp(checkout.path),
+            until: now + kept.limitMs,
+            live: checkout.live,
+            caches: found,
+          });
+        } else {
+          kept.caches.delete(checkout.path);
+        }
+      }
+      if (kept !== undefined) {
+        spreadFirstLapses(kept.limitMs, firsts, now, kept.firstLapses.caches);
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
       return {
@@ -2032,6 +2095,7 @@ export const retentionSweeper: (opts: {
     runs: ReadonlyArray<string>,
     still: StillArchived,
   ) => Effect.Effect<ReadonlyArray<string> | null, never, PlatformServices>;
+  kept?: KeptVerdicts;
 }) => Sweeper = (opts) => {
   const kind = "task";
   const runsDir = `${opts.stateDir}/runs/`;
@@ -2082,7 +2146,9 @@ export const retentionSweeper: (opts: {
     index: ReturnType<typeof indexOf>,
     open: typeof openNow,
   ) => Effect.Effect<
-    { keep: string } | { remove: string; ids: ReadonlyArray<string>; archived: number } | null,
+    | { keep: string; terminals?: ReadonlyArray<string> }
+    | { remove: string; ids: ReadonlyArray<string>; archived: number }
+    | null,
     never,
     PlatformServices | Records
   > = (card, facts, index, open) =>
@@ -2104,8 +2170,11 @@ export const retentionSweeper: (opts: {
       const mine = index.byCard[card] ?? [];
       const ids = Arr.map(mine, (run) => run.id);
       const launched = [...(yield* launchesOf(ids)).values()].flat();
-      if (Arr.some(launched, (one) => one.terminalId !== undefined && seen.has(one.terminalId))) {
-        return { keep: "an agent of it is alive" };
+      const alive = Arr.flatMap(launched, ({ terminalId }) =>
+        terminalId !== undefined && seen.has(terminalId) ? [terminalId] : [],
+      );
+      if (alive.length > 0) {
+        return { keep: "an agent of it is alive", terminals: alive };
       }
       for (const run of mine) {
         if (
@@ -2135,15 +2204,62 @@ export const retentionSweeper: (opts: {
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
       const facts = yield* opts.facts;
-      const open = yield* Effect.cached(openNow);
+      const open = yield* openNow;
+      const openForVerdict = Effect.succeed(open);
       const index = indexOf(facts);
+      const kept = opts.kept;
+      const now = yield* Clock.currentTimeMillis;
+      const firsts: Array<FirstKeep> = [];
       for (const card of facts.archived.keys()) {
-        const judged = yield* verdict(card, facts, index, open);
+        const archived = facts.archived.get(card)?.archived ?? null;
+        const stamp =
+          kept !== undefined && open !== null && archived !== null && now - archived >= RETAIN_MS
+            ? stringifyJson([
+                archived,
+                Arr.map(index.byCard[card] ?? [], (run) => [
+                  run.id,
+                  run.state,
+                  run.finished,
+                  run.worktree?.path ?? null,
+                  run.worktree?.created_by_collie ?? false,
+                  Arr.map(index.pointers.get(run.id) ?? [], (pointing) => [
+                    pointing.id,
+                    pointing.task,
+                  ]),
+                ]),
+              ])
+            : undefined;
+        const known = kept?.tasks.get(card);
+        if (
+          open !== null &&
+          known !== undefined &&
+          now < known.until &&
+          known.stamp === stamp &&
+          (known.terminals.length === 0 || Arr.some(known.terminals, (id) => open.has(id)))
+        ) {
+          keep.push({ kind, target: card, reason: known.reason });
+          continue;
+        }
+        const judged = yield* verdict(card, facts, index, openForVerdict);
+        if (kept !== undefined && (stamp === undefined || judged === null || "remove" in judged)) {
+          kept.tasks.delete(card);
+        }
         if (judged === null) {
           continue;
         }
         if ("keep" in judged) {
           keep.push({ kind, target: card, reason: judged.keep });
+          if (kept !== undefined && stamp !== undefined) {
+            if (!kept.tasks.has(card)) {
+              firsts.push({ key: card, settle: settleIn(kept.tasks, card) });
+            }
+            kept.tasks.set(card, {
+              stamp,
+              until: now + kept.limitMs,
+              reason: judged.keep,
+              terminals: judged.terminals ?? [],
+            });
+          }
           continue;
         }
         const sizes = yield* sizesOf(filesOf(judged.ids));
@@ -2153,6 +2269,9 @@ export const retentionSweeper: (opts: {
           bytes: Arr.reduce(sizes, 0, (sum, one) => sum + one),
           reason: judged.remove,
         });
+      }
+      if (kept !== undefined) {
+        spreadFirstLapses(kept.limitMs, firsts, now, kept.firstLapses.tasks);
       }
       return { remove, keep };
     }),
