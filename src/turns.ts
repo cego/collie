@@ -21,6 +21,7 @@ export const spanNameOf = (fiber: Pick<RunningFiber, "context"> | undefined) => 
 interface TurnTime {
   bySpan: Map<string, number> | undefined;
   inTurn: boolean;
+  unsure: boolean;
   span: string | undefined;
   from: number;
   began: number;
@@ -34,9 +35,15 @@ const threadCpuMs = () => {
 export const turnTime: TurnTime = {
   bySpan: undefined,
   inTurn: false,
+  unsure: false,
   span: undefined,
   from: 0,
   began: 0,
+};
+
+const outsideTurn = () => {
+  turnTime.bySpan = new Map();
+  turnTime.inTurn = turnTime.unsure = false;
 };
 
 const switchTo = (span: string | undefined) => {
@@ -74,6 +81,9 @@ const watchFibers = (fiber: RunningFiber | undefined) => {
   };
   fibers.runLoop = function (effect) {
     const outer = Fiber.getCurrent();
+    if (outer === undefined && turnTime.unsure) {
+      outsideTurn();
+    }
     switchTo(spanNameOf(this));
     try {
       return runLoop.call(this, effect);
@@ -92,7 +102,8 @@ export const startTurnTime = () => {
   turnTime.bySpan = new Map();
   watchFibers(Fiber.getCurrent());
   turnTime.began = turnTime.from = threadCpuMs();
-  turnTime.inTurn = Fiber.getCurrent() !== undefined;
+  // WARNING: opened inside a fiber, the window cannot tell yet whether a turn runs it; the next task boundary settles that.
+  turnTime.inTurn = turnTime.unsure = Fiber.getCurrent() !== undefined;
   turnTime.span = turnTime.inTurn ? spanNameOf(Fiber.getCurrent()) : undefined;
 };
 
@@ -101,7 +112,7 @@ export const stopTurnTime = () => {
   switchTo(undefined);
   const ended = threadCpuMs();
   turnTime.bySpan = undefined;
-  turnTime.inTurn = false;
+  turnTime.inTurn = turnTime.unsure = false;
   unwatch?.();
   return { bySpan, mainThreadMs: ended - turnTime.began };
 };
@@ -153,35 +164,42 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
     });
   }
 
-  private turn(budget: number) {
+  private run(task: () => void) {
     if (turnTime.bySpan !== undefined) {
+      if (turnTime.unsure) {
+        outsideTurn();
+      }
       turnTime.inTurn = true;
       turnTime.span = undefined;
     }
     try {
-      const tasks = [...this.left, ...Arr.flatMap(this.buckets, ([, tasks]) => tasks)];
-      this.left = [];
-      this.buckets = [];
-      const started = this.now();
-      const over = () => this.now() - started > budget;
-      for (this.at = 0; ;) {
-        while (this.front.length > 0 && !over()) {
-          this.front.shift()!();
-        }
-        if (this.at >= tasks.length || over()) {
-          break;
-        }
-        tasks[this.at++]!();
-      }
-      this.left = tasks.slice(this.at);
-      if (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
-        this.wake();
-      }
+      task();
     } finally {
       if (turnTime.bySpan !== undefined) {
         switchTo(undefined);
-        turnTime.inTurn = false;
+        turnTime.inTurn = turnTime.unsure = false;
       }
+    }
+  }
+
+  private turn(budget: number) {
+    const tasks = [...this.left, ...Arr.flatMap(this.buckets, ([, tasks]) => tasks)];
+    this.left = [];
+    this.buckets = [];
+    const started = this.now();
+    const over = () => this.now() - started > budget;
+    for (this.at = 0; ;) {
+      while (this.front.length > 0 && !over()) {
+        this.run(this.front.shift()!);
+      }
+      if (this.at >= tasks.length || over()) {
+        break;
+      }
+      this.run(tasks[this.at++]!);
+    }
+    this.left = tasks.slice(this.at);
+    if (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
+      this.wake();
     }
   }
 }

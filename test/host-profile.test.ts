@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import {
   Clock,
@@ -32,6 +32,9 @@ import * as Arr from "effect/Array";
 import { until } from "./support/host";
 import { MODULES, hosted } from "./support/hosted";
 import { startTurnTime, stopTurnTime, TurnScheduler } from "../src/turns";
+
+// WARNING: the preload's default reaches only the first file a process runs, and these tests start hosts.
+setDefaultTimeout(30_000);
 
 const busyHost = <A, E>(
   body: (
@@ -286,6 +289,41 @@ test("a profile opened mid-turn by a fiber that then yields credits what that fi
         Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
       );
       expect(bySpan.get("opener.busy")).toBeGreaterThanOrEqual(38);
+    }),
+  ));
+
+test("a profile opener's span stops being charged when its task yields, not when the turn ends", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const turns = new TurnScheduler();
+      const opener = Effect.fn("opener.brief")(function* () {
+        turns.makeDispatcher().scheduleTask(() => spinFor(40), 1);
+        yield* Effect.yieldNow;
+        startTurnTime();
+        spinFor(2);
+        yield* Effect.yieldNow;
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* opener().pipe(Effect.provideService(Scheduler.Scheduler, turns));
+      expect(bySpan.get("opener.brief")).toBeGreaterThanOrEqual(2);
+      expect(bySpan.get("opener.brief")).toBeLessThan(20);
+    }),
+  ));
+
+test("a profile opened by a fiber a callback resumed outside any turn charges nothing that callbacks run before it resumes", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const later = (work: () => void) => Effect.promise(() => Promise.resolve().then(work));
+      const outside = Effect.fn("callback.opened")(function* () {
+        yield* later(() => {});
+        startTurnTime();
+        yield* later(() => spinFor(40));
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* outside().pipe(
+        Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
+      );
+      expect(bySpan.get("callback.opened") ?? 0).toBeLessThan(10);
     }),
   ));
 
