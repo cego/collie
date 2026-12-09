@@ -23,6 +23,7 @@ import { makeRunModel } from "../src/run-model";
 import { runEffect } from "./support/effect";
 import { madeRun, recordsAt, runFacts } from "./support/records";
 import { stringifyJson } from "../src/json";
+import { profilerOf } from "../src/cpu-profile";
 
 const identity = { build: "test", pid: 1, dir: "/state", protocol: 1, installation: "i" };
 
@@ -658,5 +659,49 @@ test("a cleanup listing that drops a Run while a board build is held leaves the 
       for (const listing of listings) {
         expect(listing.facts).toEqual(listing.order);
       }
+    }).pipe(Effect.scoped),
+  ));
+
+const PER_RUN_READ = /FROM collie_(run_facts|controls|run_lines) WHERE run = \?/;
+
+test("the door reads a Live Run's record from its model again until the engine says the Run moved", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-door-held-" });
+      const run = yield* madeRun(dir, { id: "r1" });
+      const socket = `${dir}/host.sock`;
+      const { tell } = yield* silentEngine(dir, socket, [run], [[run.id, []]]);
+      const client = yield* frontDoor(socket);
+      const record = client
+        .runDetail({ runId: run.id, tail: false, pages: 1, refreshMr: false, parts: true })
+        .pipe(Stream.runHead, Effect.timeout("5 seconds"));
+      expect(flowIds(yield* record)).toEqual([]);
+      const profile = yield* profilerOf(dir, () => Effect.orDie(Effect.asVoid(record)));
+      const warm = yield* profile({ forMs: 1000, top: 1000 });
+      expect(Arr.filter(warm.statements, (one) => PER_RUN_READ.test(one.sql))).toEqual([]);
+
+      const step = {
+        id: "build",
+        title: "Build",
+        description: "",
+        kind: "agent",
+        role: null,
+        produces: null,
+      } as const;
+      yield* appendStepLine(run.dir, {
+        kind: "forecast",
+        steps: [step],
+        at: "2026-10-30T09:00:00Z",
+      }).pipe(Effect.provide(recordsAt(dir)));
+      tell({ _tag: "Touched", run: run.id, seq: 1_000_000, facts: true });
+      tell({
+        _tag: "Listed",
+        runs: [{ fact: run, seq: 1_000_000 }],
+        gone: [],
+        order: [run.id],
+        offers: [[run.id, []]],
+      });
+      expect(flowIds(yield* record)).toEqual(["build"]);
     }).pipe(Effect.scoped),
   ));
