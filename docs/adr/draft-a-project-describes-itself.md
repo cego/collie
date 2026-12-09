@@ -38,10 +38,12 @@ against, with a rationale. It is answered as **Guidance** is: it waits for the o
 never expires, and only an Actor that speaks for the human answers it. The human accepts it,
 accepts it in their own edited text, or declines it. Proposing writes nothing.
 
-**D4. A write against a revision that is no longer current is refused.** This holds for a
-direct write that names its base and for a proposal's accept alike: nothing is written, and
-the refusal gives the current revision, who wrote it and when. A proposal never silently
-overwrites a newer edit.
+**D4. A write that names a revision that is no longer current is refused.** A proposal
+always names its base, and Desktop always sends one; the CLI and chat may leave it out. A
+write or a proposal's accept whose base is stale writes nothing, and the refusal gives the
+current revision, who wrote it and when. So a proposal, or a Desktop save, never silently
+overwrites a newer edit. A write without a base is checked against nothing: the latest such
+write wins, and the audit records the one it replaced.
 
 **D5. The description is context, not instruction.** The Project chat reads it with its
 turns, and every Run started in the Project gets it in its pinned Task briefing, dated and
@@ -89,8 +91,9 @@ yes makes it theirs, as Guidance does.
 - A Project's context is written once and reaches every Run in it, and the Project chat.
 - An agent that wants to record a decision in the description asks, and the human answers
   where Guidance is answered.
-- Two people, or a person and a proposal, editing at once never lose a write silently: the
-  later one is refused and kept to retry.
+- An edit made against a revision, whether a proposal or a Desktop save, cannot overwrite a
+  newer one: it is refused. A CLI or chat write that names no base replaces whatever is
+  current.
 
 When this lands, CONTEXT.md's **Project** says it carries a description, and **Project
 description** sits beside **Guidance** and **Project handover**.

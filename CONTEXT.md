@@ -231,7 +231,7 @@ with its revision, when it was last changed, by whom, and the prefill it came fr
 The **Project chat** reads it, and every **Run** started in the Project gets it in its Task
 briefing, dated and attributed. It is context with the standing of the human's earlier
 words, never **Authority** or a **Go**. Only a human writes it; an agent's edit is a Proposal
-with one `project_description` action, answered as **Guidance** is, and a write against a
+with one `project_description` action, answered as **Guidance** is, and a write or an accept that names a
 revision that is no longer current is refused. It says what the Project is; **Guidance** is
 the approved wording for agents; the **Project handover** is the Manager's open commitments
 ([ADR-draft-a-project-describes-itself](docs/adr/draft-a-project-describes-itself.md)).
