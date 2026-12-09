@@ -341,7 +341,7 @@ export const SETTINGS: ReadonlyArray<Setting> = [
     group: "Board",
     label: "Days in Done",
     description:
-      "How many whole days a Finished Task stays on the board after its last activity before it is archived; an Unseen one stays until it is seen. Lowering it archives what is now older at once; raising it brings no archived Task back.",
+      "How many whole days a Finished Task stays in Done after its last activity. Lowering it immediately archives Seen Finished Tasks older than the new limit. Unseen Tasks stay until you see them. Raising it leaves archived Tasks archived.",
     unit: "days",
   }),
   of("run_model", "boolean", String(D.runModel), {

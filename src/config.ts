@@ -233,10 +233,10 @@ export class SettingRefused extends Data.TaggedError("SettingRefused")<{
   readonly reason: string;
 }> {}
 
-// WARNING: refused whole, with why, where any one value is not one its setting takes.
 // WARNING: not a table: a shared setting the board reads, told moved when one is taken.
 export const SETTINGS_MOVED = "collie/settings";
 
+// WARNING: refused whole, with why, where any one value is not one its setting takes.
 export const takeShared = (
   userDir: string,
   given: ReadonlyArray<SharedSetting>,

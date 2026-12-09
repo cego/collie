@@ -11,8 +11,9 @@ import { epochMs, isoAt, nowIso } from "../src/time";
 import { installFakeSkills } from "./support/defs";
 import { runEffect as runLive } from "./support/effect";
 import type { ForgeModel } from "./support/forge";
+import { fixtures } from "./support/host";
 import { Rig } from "./support/recorder";
-import { ROOT, watching } from "./support/watching";
+import { watching } from "./support/watching";
 
 const NO_FORGE: ForgeModel = { installed: true, loggedIn: [], login: "mk", mrs: [] };
 const WORKED = epochMs("2026-09-14T10:00:00Z");
@@ -130,7 +131,7 @@ const workedThen = <E>(
   days: number | undefined,
   checkpoints: ReadonlyArray<{
     readonly at: number;
-    readonly then: (task: string) => Effect.Effect<unknown, E, Needs>;
+    readonly check: (task: string) => Effect.Effect<unknown, E, Needs>;
   }>,
 ) =>
   host.runEffect(
@@ -153,7 +154,7 @@ const workedThen = <E>(
           yield* writeTask(made);
           const registry = yield* Registry;
           yield* registry.start({
-            generation: yield* registry.load(`${ROOT}test/fixtures/workflows/plain.workflow.ts`),
+            generation: yield* registry.load(`${fixtures}/plain.workflow.ts`),
             request: "done-days",
             project: rig.projectDir,
             input: { note: "hi" },
@@ -172,7 +173,7 @@ const workedThen = <E>(
         ticking = false;
         yield* TestClock.setTime(checkpoint.at);
         ticking = true;
-        yield* host.session(forge, checkpoint.then(task));
+        yield* host.session(forge, checkpoint.check(task));
       }
     }),
     true,
@@ -183,17 +184,19 @@ test("under board.done_days 3 a Finished Task stays Finished at one and two days
   workedThen(3, [
     ...Arr.map([1, 2], (day) => ({
       at: WORKED + day * DAY_MS + HOUR_MS,
-      then: (task: string) =>
+      check: (task: string) =>
         Effect.gen(function* () {
           const board = yield* judged(task);
           const card = yield* board.card();
           expect(card === undefined ? null : sectionOf(card)).toBe("finished");
+          expect(card?.landed).toBe(true);
+          expect(card?.unseen).not.toBe(true);
           expect(yield* board.archivedIds).toEqual([]);
         }),
     })),
     {
       at: WORKED + 3 * DAY_MS - HOUR_MS,
-      then: (task: string) =>
+      check: (task: string) =>
         Effect.gen(function* () {
           const board = yield* judged(task);
           yield* board.hold;
@@ -215,13 +218,16 @@ test("lowering board.done_days archives a two-day-old Finished Task with the clo
   workedThen(3, [
     {
       at: WORKED + 2 * DAY_MS,
-      then: (task: string) =>
+      check: (task: string) =>
         Effect.gen(function* () {
           const board = yield* judged(task);
-          expect(yield* board.fresh).toContain(task);
           yield* board.hold;
+          expect(yield* board.fresh).toContain(task);
+          expect(yield* board.card()).toBeDefined();
+          expect(yield* board.archivedIds).toEqual([]);
           const held = yield* Clock.currentTimeMillis;
           yield* doneDays(board.door, 1, "done-days-lowered");
+          yield* settled(board.card, (card) => card === undefined);
           expect(yield* board.fresh).not.toContain(task);
           expect(yield* board.archivedIds).toEqual([task]);
           expect(yield* Clock.currentTimeMillis).toBe(held);
@@ -233,7 +239,7 @@ test("raising board.done_days brings no archived Task back", () =>
   workedThen(undefined, [
     {
       at: WORKED + 2 * DAY_MS,
-      then: (task: string) =>
+      check: (task: string) =>
         Effect.gen(function* () {
           const board = yield* judged(task);
           yield* settled(
@@ -241,11 +247,11 @@ test("raising board.done_days brings no archived Task back", () =>
             (archived) => archived.includes(task),
           );
           yield* board.hold;
+          const held = yield* Clock.currentTimeMillis;
           yield* doneDays(board.door, 3, "done-days-raised");
           expect(yield* board.fresh).not.toContain(task);
-          yield* TestClock.adjust("1 hour");
-          expect(yield* board.fresh).not.toContain(task);
           expect(yield* board.archivedIds).toEqual([task]);
+          expect(yield* Clock.currentTimeMillis).toBe(held);
         }),
     },
   ]));
