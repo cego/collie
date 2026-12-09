@@ -171,12 +171,31 @@ test("this repository's ADRs are drafts or take the numbers that follow those al
         (name) => !/^(?:\d{4}|draft)-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/.test(name),
       );
       expect(misnamed).toEqual([]);
-      const numbers = Arr.dedupe(
-        Arr.flatMap(names, (name) => {
-          const found = /^(\d{4})-/.exec(name);
-          return found === null ? [] : [Number(found[1])];
-        }),
+      const root = `${import.meta.dir}/..`;
+      const resolves = (ref: string) =>
+        Effect.map(
+          exec(["git", "rev-parse", "--verify", "-q", ref], { cwd: root }),
+          (done) => done.exitCode === 0,
+        );
+      const base = (yield* resolves("origin/master"))
+        ? "origin/master"
+        : (yield* resolves("master"))
+          ? "master"
+          : undefined;
+      // WARNING: a shallow CI checkout has no default branch to number against.
+      if (base === undefined) {
+        return;
+      }
+      const landed = Arr.map(
+        Str.split(yield* git(root, "ls-tree", "--name-only", base, "docs/adr/"), "\n"),
+        (path) => pipe_(path, Str.slice("docs/adr/".length)),
+      );
+      const numberOf = (name: string) => Number(/^(\d{4})-/.exec(name)?.[1] ?? Number.NaN);
+      const highest = Math.max(...Arr.filter(Arr.map(landed, numberOf), Number.isInteger));
+      const added = Arr.filter(
+        Arr.map(Arr.difference(names, landed), numberOf),
+        Number.isInteger,
       ).sort((a, b) => a - b);
-      expect(numbers).toEqual(Arr.makeBy(numbers.length, (i) => i + 1));
+      expect(added).toEqual(Array.from({ length: added.length }, (_, i) => highest + 1 + i));
     }),
   ));

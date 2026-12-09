@@ -63,10 +63,13 @@ test("every link between the repository's documents resolves, anchors included",
             continue;
           }
           const [path, anchor] = Str.split(link!, "#");
-          if (path !== "" && !pipe(path, Str.endsWith(".md"))) {
+          const target = path === "" ? file : resolve(file, path);
+          if (!pipe(target, Str.endsWith(".md"))) {
+            if (!(yield* fs.exists(`${ROOT}/${target}`))) {
+              broken.push(`${file} -> ${link} (no such file)`);
+            }
             continue;
           }
-          const target = path === "" ? file : resolve(file, path);
           if (!files.includes(target)) {
             broken.push(`${file} -> ${link} (no such file)`);
             continue;
@@ -104,7 +107,7 @@ test("every plain-text ADR reference names an ADR that exists", () =>
         const text = yield* fs.readFileString(`${ROOT}/${file}`);
         for (const [mention, number, slug] of pipe(
           text,
-          Str.matchAll(/ADR-(?:(\d+)|draft-([a-z0-9]+(?:-[a-z0-9]+)*))/g),
+          Str.matchAll(/ADR-(?:(\d[\w-]*)|draft-([\w-]+))/g),
         )) {
           const exists = number !== undefined ? numbers.has(number) : drafts.has(slug);
           if (!exists) {
