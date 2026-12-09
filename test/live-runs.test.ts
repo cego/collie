@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Context, Effect, FileSystem, Layer, Stream } from "effect";
+import { Context, Effect, FileSystem, Layer, Schema, Stream } from "effect";
 import * as Statement from "effect/sql/Statement";
 import type { Scope } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -382,6 +382,7 @@ const stored = (run: string) =>
     }),
   ).pipe(Effect.orDie);
 
+const parsed = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const JSON_COLUMNS = new Set(["answerer", "superseder", "messaged", "shipping"]);
 
 const routedAs = (
@@ -497,13 +498,19 @@ test("a Run the door and the engine's decisions read what SQLite holds while Liv
               expect(again.value).toEqual(asStored(run, rows));
               expect(again.statements === 0).toBe(live);
               expect(rows.decisions.length).toBeGreaterThan(0);
-              const decisions = Arr.map(rows.decisions, (row) => ({
-                ...row,
-                ...Rec.map(
-                  Rec.filter(row, (_, column) => JSON_COLUMNS.has(column)),
-                  (value) => (value === null ? null : JSON.parse(value)),
+              const decisions = yield* Effect.forEach(rows.decisions, (row) =>
+                Effect.map(
+                  Effect.forEach(
+                    Rec.toEntries(Rec.filter(row, (_, column) => JSON_COLUMNS.has(column))),
+                    ([column, value]) =>
+                      Effect.map(
+                        value === null ? Effect.succeed(null) : parsed(value),
+                        (decoded) => [column, decoded] as const,
+                      ),
+                  ),
+                  (entries) => ({ ...row, ...Rec.fromEntries(entries) }),
                 ),
-              }));
+              ).pipe(Effect.orDie);
               const asked: Effect.Effect<ReadonlyArray<unknown>, never, Store> = Effect.flatMap(
                 Store,
                 (store) => store.asked(run),
