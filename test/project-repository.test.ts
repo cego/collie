@@ -1,29 +1,40 @@
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
-import { Effect, FileSystem, Schema } from "effect";
+import { ConfigProvider, Effect, FileSystem, Schema } from "effect";
+import { http } from "msw";
+import { setupServer } from "msw/node";
 import { readAudit } from "../src/audit";
+import { BoardMessage } from "../src/board-model";
 import { writeConfigValue } from "../src/config";
 import { frontDoor, socketOf } from "../src/host";
+import { registerRunExecutors } from "../src/operations";
+import { Wired } from "../src/publication";
 import { exec } from "./support/command";
-import { memoryRecords } from "./support/effect";
-import { openHost } from "./support/host";
+import { memoryRecords, runEffect } from "./support/effect";
 import { answerLinear, standIn } from "./support/linear-standin";
+import { Rig } from "./support/recorder";
+import { watching } from "./support/watching";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 type Door = Effect.Success<ReturnType<typeof frontDoor>>;
 const hostOf = (world: World) =>
   Effect.andThen(collie(world, ["board"]), frontDoor(socketOf(world.state)));
+const boardMessage = Schema.decodeUnknownEffect(Schema.fromJsonString(BoardMessage));
 const projectsOn = (door: Door) =>
-  door
-    .boardFresh()
-    .pipe(
-      Effect.flatMap((first) =>
-        first._tag === "Snapshot"
-          ? Effect.succeed(first.projects ?? [])
-          : Effect.die(new Error("the host sent no board")),
-      ),
-    );
+  door.boardFresh().pipe(
+    Effect.flatMap((first) =>
+      Option.match(Schema.decodeUnknownOption(Wired)(first), {
+        onNone: () => Effect.succeed(first),
+        onSome: (wired) => boardMessage(wired.wire),
+      }),
+    ),
+    Effect.flatMap((first) =>
+      first._tag === "Snapshot"
+        ? Effect.succeed(first.projects ?? [])
+        : Effect.die(new Error("the host sent no board")),
+    ),
+  );
 const viewOf = (door: Door, id: string) =>
   Effect.map(projectsOn(door), (projects) =>
     Option.getOrNull(Arr.findFirst(projects, (one) => one.id === id)),
@@ -153,58 +164,67 @@ test("a Project is given a repository, changed to another and cleared, and the a
     [],
   ));
 
-test("a Project created with a Linear project is linked in the same operation, and an unknown one creates nothing", () => {
-  const linear = standIn();
-  return proves(
-    "collie-project-create-linear-",
-    (world) =>
-      Effect.gen(function* () {
-        const server = yield* Effect.acquireRelease(
-          Effect.sync(() => Bun.serve({ port: 0, fetch: answerLinear(linear) })),
-          (one) => Effect.promise(() => one.stop(true)),
-        );
-        const fs = yield* FileSystem.FileSystem;
-        yield* fs.makeDirectory(`${world.home}/.config/linear`, { recursive: true });
-        yield* fs.writeFileString(
-          `${world.home}/.config/linear/env`,
-          `LINEAR_API_KEY=${linear.key}\nLINEAR_API_URL=http://127.0.0.1:${server.port}/graphql\n`,
-        );
-        // WARNING: started with the world's HOME, where its Linear key is; connect would give it this process's.
-        yield* openHost(world.state);
-        const door = yield* frontDoor(socketOf(world.state));
-        const made = yield* acted(
-          door,
-          {
-            kind: "project_create",
-            name: "Payments",
-            linear: "https://linear.app/cego/project/payments-v2-3f2a1b9c8d7e",
-            repository: "github.com/cego/payments",
-          },
-          "create-1",
-        );
-        expect(made?.state).toBe("applied");
-        expect(yield* viewOf(door, made?.project ?? "")).toMatchObject({
-          name: "Payments",
-          linear: { name: "Payments v2" },
-          repository: "github.com/cego/payments",
-        });
+test("a Project created with a Linear project is linked in the same operation, and an unknown one creates nothing", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const host = watching(rig);
+      yield* rig.startCore();
+      yield* registerRunExecutors();
+      const linear = standIn();
+      const url = "https://linear.standin/graphql";
+      const network = setupServer(http.post(url, ({ request }) => answerLinear(linear)(request)));
+      yield* Effect.acquireRelease(
+        Effect.sync(() => network.listen({ onUnhandledRequest: "error" })),
+        () => Effect.sync(() => network.close()),
+      );
+      const fs = yield* FileSystem.FileSystem;
+      yield* fs.writeFileString(`${rig.stateDir}/installation`, "test-install\n");
+      yield* fs.makeDirectory(`${rig.root}/.config/linear`, { recursive: true });
+      yield* fs.writeFileString(
+        `${rig.root}/.config/linear/env`,
+        `LINEAR_API_KEY=${linear.key}\nLINEAR_API_URL=${url}\n`,
+      );
+      const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+      yield* host
+        .session(
+          forge,
+          Effect.gen(function* () {
+            const door = yield* host.door;
+            const made = yield* acted(
+              door,
+              {
+                kind: "project_create",
+                name: "Payments",
+                linear: "https://linear.app/cego/project/payments-v2-3f2a1b9c8d7e",
+                repository: "github.com/cego/payments",
+              },
+              "create-1",
+            );
+            expect(made?.state).toBe("applied");
+            expect(yield* viewOf(door, made?.project ?? "")).toMatchObject({
+              name: "Payments",
+              linear: { name: "Payments v2" },
+              repository: "github.com/cego/payments",
+            });
 
-        const unknown = yield* acted(
-          door,
-          {
-            kind: "project_create",
-            name: "Ghost",
-            linear: "https://linear.app/cego/project/ghost-000000000000",
-          },
-          "create-2",
-        );
-        expect(unknown?.state).toBe("failed");
-        expect(unknown?.note).toContain("nothing was created");
-        expect(Arr.map(yield* projectsOn(door), (one) => one.name)).toEqual(["Payments"]);
-      }),
-    [],
-  );
-});
+            const unknown = yield* acted(
+              door,
+              {
+                kind: "project_create",
+                name: "Ghost",
+                linear: "https://linear.app/cego/project/ghost-000000000000",
+              },
+              "create-2",
+            );
+            expect(unknown?.state).toBe("failed");
+            expect(unknown?.note).toContain("nothing was created");
+            expect(Arr.map(yield* projectsOn(door), (one) => one.name)).toEqual(["Payments"]);
+          }),
+        )
+        .pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(host.env().raw))));
+    }),
+  ));
 
 test("the repositories under the Projects root are listed with their forge and the Project naming each, and one outside it is not", () =>
   proves(
