@@ -526,14 +526,14 @@ both optional so an older Desktop reads it unchanged.
 
 **Phase** — Where a Task is in the loop, and its column on Desktop's board: **Planning**,
 **Building**, **Review & test** or **Done**. Derived once by the host from facts it has: Done
-is **Finished**; Planning is a Task with no branch and no merge request that is queued, has a
+is **Finished**; Planning is a Task with no branch and no merge request that is queued (whatever its section), has a
 plan ready or whose leading Run's Outcome is `plan`; Review & test is a Task with a branch or
-merge request that nothing is working on; Building is the rest. Not a section: the sections
+merge request that is not **Working**; Building is the rest. Not a section: the sections
 are what Collie wants of you, the phase is where the work is
 ([ADR-draft-the-board-is-the-loop](docs/adr/draft-the-board-is-the-loop.md)).
 
-**Needs you** — A Task with a **Decision** open or **Stalled**, or one whose gate failed
-before its shipping go: the human has to act before its work goes on. On Desktop it is a mark
+**Needs you** — A Task in the host's Needs you section: a **Decision** open or **Stalled**, except
+a shipping Go whose gates hold, which is **Ready to ship**: the human has to act before its work goes on. On Desktop it is a mark
 on the card, a count on its Phase's column and a filter, never a place; in `collie board` it
 is still the first section.
 

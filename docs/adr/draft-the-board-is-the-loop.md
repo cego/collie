@@ -29,15 +29,16 @@ wants.
 
 - **Done**: the Task is Finished.
 - **Planning**: nothing has been built yet (the Task carries no branch and no merge request), and
-  it is queued, its plan is ready, or its leading Run's recorded Outcome is `plan`. The Outcome is
+  it is queued (`TaskView.queued`, whatever its section, so a queued Task held on an Escalation
+  is Planning), its plan is ready, or its leading Run's recorded Outcome is `plan`. The Outcome is
   what the Workflow declares, so no workflow name is read.
-- **Review & test**: the Task carries a merge request or a branch and nothing is working on it:
-  Ready to ship, Waiting on you, or Needs you.
+- **Review & test**: the Task carries a merge request or a branch and it is not in the Working
+  section: Needs you, Ready to ship, Waiting on you or Queued.
 - **Building**: everything else: a Task something is working on, and a Task that needs you or
   waits with nothing built outside planning.
 
-Against the host's sections, where "plan" means its plan is ready or its leading Run's Outcome
-is `plan`:
+Against the host's sections, where "plan" means queued, its plan is ready or its leading Run's
+Outcome is `plan`:
 
 | Section        | No branch, no merge request     | A branch or merge request |
 | -------------- | ------------------------------- | ------------------------- |
@@ -45,11 +46,12 @@ is `plan`:
 | Ready to ship  | Planning if plan, else Building | Review & test             |
 | Waiting on you | Planning if plan, else Building | Review & test             |
 | Working        | Planning if plan, else Building | Building                  |
-| Queued         | Planning                        | Building                  |
+| Queued         | Planning                        | Review & test             |
 | Finished       | Done                            | Done                      |
 
-**D3. Needs you is an attention mark, not a place.** The host serves it with the phase, from the
-same rule that puts a Task in the Needs you section today. Desktop draws it as a badge on the card,
+**D3. Needs you is an attention mark, not a place.** The host serves it with the phase: a Task
+needs you exactly when `sectionOf` puts it in the Needs you section, so a shipping Go whose
+gates hold, which is Ready to ship, carries no mark. Desktop draws it as a badge on the card,
 a count on the column header and a filter that dims the rest. A Task that needs you stays in its
 phase.
 
@@ -64,11 +66,12 @@ puts the Tasks that need you first, then the newest. The host's sections stay th
 
 ## Consequences
 
-- A Task whose Run is working is in Building even when it has a merge request, so a Release Run
-  merging after its Go shows in Building until it lands. This was accepted: Working means a Run is
+- A Task whose Run is working on its merge request is in Building, so a Release Run merging
+  after its Go shows in Building until it lands. This was accepted: Working means a Run is
   doing the work.
-- A Task with a branch and a question sits in Review & test with the Needs you badge, not in a
+- A Task with a branch that needs you sits in Review & test with the Needs you badge, not in a
   section above everything else. The badge, the column count and the filter are how it is found.
-- A failed Run with nothing built is in Building with the badge, which says the build stopped.
+- A Task with nothing built and no plan that asks a question or is Stalled is in Building with
+  the badge. A failed Run with nothing to file has landed, so it is Done with no badge.
 - The Ready to ship and Waiting on you words remain the card's state and the host's sections; they
   are no longer places on Desktop's board.
