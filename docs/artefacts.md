@@ -32,15 +32,29 @@ A missing or denied source can still have an available retained copy.
 ## Finding material across Runs and Machines
 
 Open **Artefacts** in Desktop's navigation to search retained material, including a Task's
-earlier Runs and Runs without current cards. Search titles, descriptions, URLs, and source
-paths by whole words, the last of which may be a word's start; the words match together within one field. File contents are not searched. Filter by Run, kind, role, or **Unseen only**, and
-use **Load more** for the next page. Enter in a search field submits the filters.
+earlier Runs and Runs without current cards. **Search** matches titles, descriptions, URLs, and source
+paths by whole words, the last of which may be a word's start; the words match together within one field.
+It also matches the name of a board Task, finding every artefact of that Task's Runs.
+File contents are not searched. Filter by **Run**, **Kind**, and **Role**, which lists the usual
+roles and any other role found, and switch **Show** between **All** and **Unseen**. Use
+**Load more** for the next page. Enter in a search field submits the filters; when nothing
+matches, **Clear the filters** brings the whole list back.
 
-Each result names its Machine, Run, revision, and last observation. **Open** selects the
-exact artefact in its owning Run's record, using the same previews, player, and browser
-actions. **Back** returns to the collection. The record's **Refresh** asks that owning
-host to observe the source again. Seen receipts live there too; Desktop keeps no private
-acknowledgements. A changed revision remains unseen even if an earlier revision was inspected.
+Results are grouped under the board Task whose Runs include their Run, or under their Run
+when it is on no Task. Each result shows a dot while unseen, its role, size, and how long ago
+it was last observed. Selecting one shows a preview beside the list: its Task, Run, role,
+observation, Machine and source, and the start of a text artefact. The start showing marks
+that revision seen; a link, video, or other file, or a start that could not be read, stays
+unseen until opened in the record or acknowledged with **Mark seen**. A group's
+**Mark all seen** acknowledges every unseen artefact of its Runs that the filters find,
+including those on later pages. In the **Unseen** view, what was just seen leaves the list,
+and its preview stays open.
+
+**Open**, on a result or in the preview, selects the exact artefact in its owning Run's record,
+using the same previews, player, and browser actions. **Back** returns to the collection.
+The record's **Refresh** asks that owning host to observe the source again. Seen receipts live
+there too; Desktop keeps no private acknowledgements. A changed revision remains unseen even if
+an earlier revision was inspected, and a preview whose artefact gains a revision reads the new one.
 
 Coverage names unreachable Machines, hosts needing an upgrade, and, on hosts from before
 History search, historical Runs still being indexed. An empty partial result does not establish that no material exists.

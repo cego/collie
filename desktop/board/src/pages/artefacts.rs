@@ -12,10 +12,14 @@ use collie_desktop_protocol::generated::{
     FlockArtefacts, FoundArtefact, MachineSearched, MachineSearchedState, RunFile,
 };
 use rune::{El, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, ControlSize, Kit, SegmentedControl, TextInput};
+use rune_kit::{
+    Button, ButtonVariant, ControlSize, Kit, SegmentedControl, Select, SelectAppearance, TextInput,
+};
 
 const PEEK_BYTES: usize = 2048;
 const PEEK_LINES: usize = 14;
+const ROLES: [&str; 5] = ["evidence", "handoff", "plan", "report", "context"];
+const ANY_ROLE: &str = "Any role";
 
 pub struct Found {
     pub found: FoundArtefact,
@@ -28,7 +32,8 @@ pub struct Artefacts {
     pub query: TextEdit,
     pub run: TextEdit,
     pub kind: TextEdit,
-    pub role: TextEdit,
+    pub role: Option<String>,
+    pub choosing_role: bool,
     pub unseen: bool,
     pub found: Vec<Found>,
     pub machines: Vec<MachineSearched>,
@@ -38,8 +43,10 @@ pub struct Artefacts {
     /// The filters the shown results answer.
     shown: Option<ArtefactSearchPayload>,
     asks: u64,
-    /// The previewed result, as its installation, Run and id.
-    pub selected: Option<(String, String, String)>,
+    /// Found through a board Task whose name the query matched, kept across this search's pages.
+    by_task: Vec<FoundArtefact>,
+    /// The previewed result, as its installation, Run, id and revision.
+    pub selected: Option<(String, String, String, i64)>,
     pub peek: Peek,
 }
 
@@ -67,7 +74,7 @@ impl Artefacts {
             query: given(&self.query),
             run: given(&self.run),
             kind: given(&self.kind),
-            role: given(&self.role),
+            role: self.role.clone().map(Some),
             unseen: self.unseen.then_some(Some(true)),
             cursor: None,
             limit: None,
@@ -77,6 +84,16 @@ impl Artefacts {
 
 fn same(a: &FoundArtefact, b: &FoundArtefact) -> bool {
     a.installation == b.installation && a.item.run == b.item.run && a.item.id == b.item.id
+}
+
+fn named(query: &str, task: &str) -> bool {
+    !query.is_empty() && task.to_lowercase().contains(&query.to_lowercase())
+}
+
+fn runs_of(run: &str, runs: &[String]) -> Vec<String> {
+    let mut all = vec![run.to_string()];
+    all.extend(runs.iter().filter(|r| *r != run).cloned());
+    all
 }
 
 /// The Machine `found` came from, when this search could not reach it.
@@ -113,37 +130,33 @@ impl App {
 
     pub fn clear_artefact_filters(&mut self) {
         let state = &mut self.pages.artefacts;
-        for edit in [
-            &mut state.query,
-            &mut state.run,
-            &mut state.kind,
-            &mut state.role,
-        ] {
+        state.role = None;
+        for edit in [&mut state.query, &mut state.run, &mut state.kind] {
             *edit = TextEdit::default();
         }
         state.unseen = false;
         self.search_artefacts();
     }
 
-    /// Previews the `index`th result and marks it seen; a text artefact's start is read.
+    /// Previews the `index`th result; a text artefact's start is read, and marks that revision
+    /// seen once it shows.
     pub fn select_found(&mut self, index: usize) {
         let Some(one) = self.pages.artefacts.found.get(index) else {
             return;
         };
-        let item = one.found.item.clone();
-        let installation = one.found.installation.clone();
+        let found = one.found.clone();
         let stale = one.stale;
-        let key = (installation.clone(), item.run.clone(), item.id.clone());
+        let item = &found.item;
+        let key = (
+            found.installation.clone(),
+            item.run.clone(),
+            item.id.clone(),
+            item.revision,
+        );
         let state = &mut self.pages.artefacts;
         state.selected = Some(key.clone());
         state.peek = Peek::None;
-        if stale {
-            return;
-        }
-        if status_of(&item) != "Seen" {
-            self.mark_found(index, true);
-        }
-        if !textual(&item) {
+        if stale || !textual(item) {
             return;
         }
         let Some(core) = self.core.clone() else {
@@ -153,7 +166,7 @@ impl App {
         core.request(
             "artefactRead",
             ArtefactReadPayload {
-                installation,
+                installation: found.installation.clone(),
                 run_id: item.run.clone(),
                 id: item.id.clone(),
                 revision: item.revision,
@@ -174,22 +187,100 @@ impl App {
                     Ok(_) => Peek::Failed("Its host sent it in an unknown encoding".into()),
                     Err(why) => Peek::Failed(why.to_string()),
                 };
+                if matches!(state.peek, Peek::Text(_)) && status_of(&found.item) != "Seen" {
+                    let revision = found.item.revision;
+                    app.send_seen(found, Some(revision));
+                }
             },
         );
     }
 
-    pub fn mark_all_found(&mut self, indices: &[usize]) {
-        for &index in indices {
-            if self
-                .pages
-                .artefacts
-                .found
-                .get(index)
-                .is_some_and(|one| status_of(&one.found.item) != "Seen")
-            {
-                self.mark_found(index, true);
-            }
+    /// Marks every unseen artefact of `runs` on `installation` seen, as the shown filters
+    /// find them, page by page; the query is left out when it matched the group's Task name.
+    pub fn mark_all_seen(&mut self, installation: &str, runs: &[String], by_name: bool) {
+        let Some(shown) = self.pages.artefacts.shown.clone() else {
+            return;
+        };
+        let runs: Vec<String> = match &shown.run {
+            Some(Some(run)) => vec![run.clone()],
+            _ => runs.iter().map(|r| format!("{installation}:{r}")).collect(),
+        };
+        for run in runs {
+            self.seen_pages(ArtefactSearchPayload {
+                query: if by_name { None } else { shown.query.clone() },
+                run: Some(Some(run)),
+                unseen: Some(Some(true)),
+                cursor: None,
+                ..shown.clone()
+            });
         }
+    }
+
+    fn seen_pages(&mut self, asked: ArtefactSearchPayload) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        core.request(
+            "artefactSearch",
+            asked.clone(),
+            move |app: &mut App, answer: Result<FlockArtefacts, _>| {
+                let page = match answer {
+                    Ok(page) => page,
+                    Err(why) => {
+                        app.pages.artefacts.failed = Some(why.to_string());
+                        return;
+                    }
+                };
+                for one in page.items {
+                    let revision = one.item.revision;
+                    app.send_seen(one, Some(revision));
+                }
+                if let Some(next) = page.next {
+                    app.seen_pages(ArtefactSearchPayload {
+                        cursor: Some(Some(next)),
+                        ..asked
+                    });
+                }
+            },
+        );
+    }
+
+    /// Asks for the artefacts of each board Task's Runs whose name the query matches.
+    fn ask_by_task(&mut self, asked: ArtefactSearchPayload, ask: u64) {
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        core.request(
+            "artefactSearch",
+            asked.clone(),
+            move |app: &mut App, answer: Result<FlockArtefacts, _>| {
+                let state = &mut app.pages.artefacts;
+                if state.asks != ask {
+                    return;
+                }
+                let Ok(page) = answer else {
+                    return;
+                };
+                for one in page.items {
+                    if !state.found.iter().any(|kept| same(&kept.found, &one)) {
+                        state.found.push(Found {
+                            found: one.clone(),
+                            stale: false,
+                        });
+                    }
+                    state.by_task.push(one);
+                }
+                if let Some(next) = page.next {
+                    app.ask_by_task(
+                        ArtefactSearchPayload {
+                            cursor: Some(Some(next)),
+                            ..asked
+                        },
+                        ask,
+                    );
+                }
+            },
+        );
     }
 
     fn ask_artefacts(&mut self, asked: ArtefactSearchPayload, more: bool) {
@@ -204,6 +295,22 @@ impl App {
             cursor: None,
             ..asked.clone()
         };
+        let filters_by_task = filters.clone();
+        let mut tasks: Vec<String> = Vec::new();
+        if !more {
+            state.by_task.clear();
+            let query = asked.query.clone().flatten().unwrap_or_default();
+            tasks = model::placed(&self.machines)
+                .iter()
+                .filter(|p| named(&query, &p.task.name))
+                .flat_map(|p| {
+                    runs_of(&p.task.run, &p.task.runs)
+                        .into_iter()
+                        .map(|run| format!("{}:{run}", p.installation))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+        }
         core.request(
             "artefactSearch",
             asked,
@@ -245,12 +352,45 @@ impl App {
                         }
                     }
                 }
+                for one in &state.by_task {
+                    if !found.iter().any(|kept| same(&kept.found, one)) {
+                        found.push(Found {
+                            found: one.clone(),
+                            stale: false,
+                        });
+                    }
+                }
                 state.found = found;
                 state.machines = page.machines;
                 state.next = page.next;
                 state.shown = Some(filters);
+                let moved =
+                    state
+                        .selected
+                        .as_ref()
+                        .and_then(|(installation, run, id, revision)| {
+                            state.found.iter().position(|one| {
+                                one.found.installation == *installation
+                                    && one.found.item.run == *run
+                                    && one.found.item.id == *id
+                                    && one.found.item.revision != *revision
+                            })
+                        });
+                if let Some(index) = moved {
+                    app.select_found(index);
+                }
             },
         );
+        for run in tasks {
+            self.ask_by_task(
+                ArtefactSearchPayload {
+                    query: None,
+                    run: Some(Some(run)),
+                    ..filters_by_task.clone()
+                },
+                ask,
+            );
+        }
     }
 
     /// Opens the `index`th result on its owning Run's record, at its artefact; Back returns here.
@@ -284,10 +424,16 @@ impl App {
         else {
             return;
         };
+        let found = one.found.clone();
+        let revision = seen.then_some(found.item.revision);
+        self.send_seen(found, revision);
+    }
+
+    /// Records `revision` of `found` seen on its host, or clears its receipt with none.
+    fn send_seen(&mut self, found: FoundArtefact, revision: Option<i64>) {
         let Some(core) = self.core.clone() else {
             return;
         };
-        let found = one.found.clone();
         let ask = self.pages.artefacts.asks;
         core.request(
             "artefactSeen",
@@ -295,7 +441,7 @@ impl App {
                 installation: found.installation.clone(),
                 run_id: found.item.run.clone(),
                 id: found.item.id.clone(),
-                revision: seen.then_some(found.item.revision),
+                revision,
                 request: request_id(),
             },
             move |app: &mut App, answer: Result<Artefact, _>| {
@@ -328,9 +474,6 @@ fn run_of(app: &mut App) -> &mut TextEdit {
 }
 fn kind_of(app: &mut App) -> &mut TextEdit {
     &mut app.pages.artefacts.kind
-}
-fn role_of(app: &mut App) -> &mut TextEdit {
-    &mut app.pages.artefacts.role
 }
 
 fn field(
@@ -402,8 +545,16 @@ struct Group<'a> {
 
 fn groups<'a>(app: &'a App) -> Vec<Group<'a>> {
     let placed = model::placed(&app.machines);
+    let state = &app.pages.artefacts;
+    let unseen_only = state
+        .shown
+        .as_ref()
+        .is_some_and(|shown| shown.unseen == Some(Some(true)));
     let mut groups: Vec<Group<'a>> = Vec::new();
-    for (index, one) in app.pages.artefacts.found.iter().enumerate() {
+    for (index, one) in state.found.iter().enumerate() {
+        if unseen_only && status_of(&one.found.item) == "Seen" {
+            continue;
+        }
         let run = &one.found.item.run;
         let task = placed.iter().find(|p| {
             p.installation == one.found.installation
@@ -460,7 +611,7 @@ fn result(app: &App, k: &Kit, index: usize, one: &Found) -> El {
     let chosen = state
         .selected
         .as_ref()
-        .is_some_and(|(installation, run, id)| {
+        .is_some_and(|(installation, run, id, _)| {
             *installation == one.found.installation && *run == item.run && *id == item.id
         });
     let mut line = row()
@@ -501,24 +652,41 @@ fn result(app: &App, k: &Kit, index: usize, one: &Found) -> El {
         );
     }
     let mut pressed = row()
-        .key(format!(
-            "found-{}-{}-{}",
-            one.found.installation, item.run, item.id
-        ))
+        .key("pick")
         .role("button")
         .label(format!("{}, {}", item.title, status_of(item)))
         .checked(chosen)
         .focusable(true)
-        .w_full()
-        .px(12.0)
+        .grow(1.0)
+        .shrink()
+        .min_w(0.0)
+        .pl(12.0)
         .py(7.0)
-        .hover(k.c.hover)
         .on_press(move |app: &mut App| app.select_found(index))
         .child(line);
     if chosen {
         pressed = pressed.fill(k.c.pressed);
     }
-    pressed
+    row()
+        .key(format!(
+            "found-{}-{}-{}",
+            one.found.installation, item.run, item.id
+        ))
+        .w_full()
+        .gap(4.0)
+        .pr(8.0)
+        .center_y()
+        .hover(k.c.hover)
+        .child(pressed)
+        .child(
+            Button::new("Open")
+                .variant(ButtonVariant::GhostMuted)
+                .control_size(ControlSize::Small)
+                .on_press(move |app: &mut App| app.open_found(index))
+                .build(k)
+                .key("open")
+                .label(format!("Open {}", item.title)),
+        )
 }
 
 fn group(app: &App, k: &Kit, group: &Group) -> El {
@@ -560,7 +728,15 @@ fn group(app: &App, k: &Kit, group: &Group) -> El {
             .font(k.ty.text_small_medium)
             .color(k.c.text_strong),
     };
-    let indices = group.indices.clone();
+    let installation = found[group.indices[0]].found.installation.clone();
+    let query = app.pages.artefacts.query.text.trim().to_string();
+    let (runs, by_name) = match &group.task {
+        Some(task) => (
+            runs_of(&task.task.run, &task.task.runs),
+            named(&query, &task.task.name),
+        ),
+        None => (vec![group.run.clone()], false),
+    };
     let header = row()
         .w_full()
         .gap(8.0)
@@ -588,7 +764,7 @@ fn group(app: &App, k: &Kit, group: &Group) -> El {
                 .variant(ButtonVariant::GhostMuted)
                 .control_size(ControlSize::Small)
                 .disabled(!unseen)
-                .on_press(move |app: &mut App| app.mark_all_found(&indices))
+                .on_press(move |app: &mut App| app.mark_all_seen(&installation, &runs, by_name))
                 .build(k)
                 .key("artefacts-seen-all"),
         );
@@ -624,13 +800,16 @@ fn fact(k: &Kit, label: &str, value: El) -> El {
 
 fn preview(app: &App, k: &Kit) -> El {
     let state = &app.pages.artefacts;
-    let chosen = state.selected.as_ref().and_then(|(installation, run, id)| {
-        state.found.iter().position(|one| {
-            one.found.installation == *installation
-                && one.found.item.run == *run
-                && one.found.item.id == *id
-        })
-    });
+    let chosen = state
+        .selected
+        .as_ref()
+        .and_then(|(installation, run, id, _)| {
+            state.found.iter().position(|one| {
+                one.found.installation == *installation
+                    && one.found.item.run == *run
+                    && one.found.item.id == *id
+            })
+        });
     let aside = col()
         .key("artefacts-preview")
         .role("region")
@@ -648,7 +827,10 @@ fn preview(app: &App, k: &Kit) -> El {
                     .font(k.ty.text_small_medium)
                     .color(k.c.text_strong),
             )
-            .child(muted(k, "Opening one marks it seen."));
+            .child(muted(
+                k,
+                "A text artefact is marked seen once its start shows here; Open shows any in full.",
+            ));
     };
     let one = &state.found[index];
     let item = &one.found.item;
@@ -767,7 +949,44 @@ fn machine_note(one: &MachineSearched) -> Option<String> {
     }
 }
 
-pub fn view(app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
+fn role_select(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    let state = &app.pages.artefacts;
+    let mut roles: Vec<String> = std::iter::once(ANY_ROLE)
+        .chain(ROLES)
+        .map(str::to_string)
+        .collect();
+    for one in &state.found {
+        if !roles.contains(&one.found.item.role) {
+            roles.push(one.found.item.role.clone());
+        }
+    }
+    if let Some(role) = &state.role
+        && !roles.contains(role)
+    {
+        roles.push(role.clone());
+    }
+    let select = Select::new("artefacts-role", &roles)
+        .label("Role")
+        .current(Some(state.role.as_deref().unwrap_or(ANY_ROLE)))
+        .appearance(SelectAppearance::Field)
+        .width(150.0)
+        .open(state.choosing_role)
+        .on_toggle(|app: &mut App| {
+            app.pages.artefacts.choosing_role = !app.pages.artefacts.choosing_role;
+        })
+        .on_close(|app: &mut App| app.pages.artefacts.choosing_role = false)
+        .on_choose(|app: &mut App, role: &str, _: &mut Tx| {
+            let state = &mut app.pages.artefacts;
+            state.choosing_role = false;
+            state.role = (role != ANY_ROLE).then(|| role.to_string());
+            app.search_artefacts();
+        })
+        .build(k, layer);
+    // Its field is keyed `artefacts-role-trigger`, which its list is anchored to.
+    labelled(k, "Role", el().key("artefacts-role").child(select))
+}
+
+pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let state = &app.pages.artefacts;
     let unseen = state
         .found
@@ -807,14 +1026,7 @@ pub fn view(app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
             kind_of,
             "artefacts-kind",
         ))
-        .child(field(
-            k,
-            &state.role,
-            ("Role", "Role"),
-            "Any role",
-            role_of,
-            "artefacts-role",
-        ))
+        .child(role_select(app, k, layer))
         .child(labelled(
             k,
             "Show",
@@ -877,7 +1089,8 @@ pub fn view(app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
                 .children(notes),
         );
     }
-    if state.shown.is_some() && state.found.is_empty() {
+    let shown = groups(app);
+    if state.shown.is_some() && shown.is_empty() {
         children.push(
             col()
                 .key("artefacts-empty")
@@ -912,8 +1125,8 @@ pub fn view(app: &App, k: &Kit, _layer: &mut Vec<El>) -> El {
         .w_full()
         .radius(k.radius.md)
         .border(1.0, k.c.border_muted)
-        .children(groups(app).iter().map(|one| group(app, k, one)));
-    if !state.found.is_empty() {
+        .children(shown.iter().map(|one| group(app, k, one)));
+    if !shown.is_empty() || state.selected.is_some() {
         children.push(
             row()
                 .key("artefacts-body")
