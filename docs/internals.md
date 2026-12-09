@@ -3282,8 +3282,9 @@ An unchanged file, or a source whose failure is unchanged, writes nothing: its o
 Receipts, ids, and provenance remain in the existing catalogue.
 Cold catalogue reads return cached metadata immediately and schedule discovery through the existing bounded refresh jobs.
 Explicit refresh has a five-second deadline, including the wait for that Run's permit, and returns retained metadata if it expires.
-The Task Runs read uses the host's own registry and reconciles each page's Runs under their own permits.
-Each attempt prepares at most eight narratives, checks eight registered sources, and discovers eight collection entries.
+The Task Runs read uses the host's registry and each Run's recorded artefacts, including prepared
+narratives. The background pass discovers new material for Live Runs.
+Each reconciliation attempt prepares at most eight narratives, checks eight registered sources, and discovers eight collection entries.
 Registered-source checks rotate between attempts; discovery keeps its durable cursor for both explicit and background work.
 
 `src/artefact-search.ts` merges host pages by installation identity, preserving each

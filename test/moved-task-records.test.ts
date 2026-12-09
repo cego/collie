@@ -2,17 +2,13 @@ import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { expect, test } from "bun:test";
 import { Effect, FileSystem, flow, Result, Schema } from "effect";
-import { ProjectView, TaskView } from "../src/board-model";
+import { BoardSnapshot } from "../src/board-model";
 import { evidenceDir } from "../src/engine";
 import { frontDoor, socketOf } from "../src/host";
 import { hostInstallation } from "../src/project";
 import { collie, proves } from "./support/world";
 
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
-const Board = Schema.Struct({
-  tasks: Schema.Array(TaskView),
-  projects: Schema.optionalKey(Schema.Array(ProjectView)),
-});
 
 test("a Task moved to Ledger keeps its Activity, review revision and evidence on the same Task, Run and Machine, and Payments no longer shows it or its records", () =>
   proves(
@@ -64,11 +60,17 @@ test("a Task moved to Ledger keeps its Activity, review revision and evidence on
           `${evidenceDir(world.state, review.runId)}/audit.md`,
           "# Ledger retention audit\n",
         );
+        yield* door.artefacts({ runId: review.runId, refresh: true });
 
         const records = Effect.gen(function* () {
-          const context = yield* door.taskContext({ task });
-          const runs = yield* door.taskRuns({ task });
-          const changes = yield* door.taskChanges({ task });
+          const { context, runs, changes } = yield* Effect.all(
+            {
+              context: door.taskContext({ task }),
+              runs: door.taskRuns({ task }),
+              changes: door.taskChanges({ task }),
+            },
+            { concurrency: "unbounded" },
+          );
           return {
             task: context?.task,
             posts: Arr.map(context?.activity.posts ?? [], (one) => [one.id, one.kind, one.text]),
@@ -83,15 +85,17 @@ test("a Task moved to Ledger keeps its Activity, review revision and evidence on
             ),
           };
         });
-        const before = yield* records;
+        const handover = (project: string) =>
+          door.read({ tool: "collie_handover", input: { project } });
+        const [before, beforeHandover] = yield* Effect.all([records, handover(payments)], {
+          concurrency: "unbounded",
+        });
         expect(Arr.map(before.posts, (one) => one[0])).toContain(comment);
         expect(before.reviews).toEqual([
           [review.runId, "gitlab.example.com/payments/api!42", "a1a1a1a"],
         ]);
         expect(before.evidence).toContainEqual([review.runId, "evidence:audit.md"]);
-        const handover = (project: string) =>
-          door.read({ tool: "collie_handover", input: { project } });
-        expect(yield* handover(payments)).toContain("Keep refund receipts 90 days");
+        expect(beforeHandover).toContain("Keep refund receipts 90 days");
 
         const moved = yield* act("move-1", {
           kind: "task_file",
@@ -102,7 +106,22 @@ test("a Task moved to Ledger keeps its Activity, review revision and evidence on
           (yield* act("post-2", { kind: "task_post", task, text: "Ledger owns the replay now" }))
             ?.note ?? "";
 
-        const after = yield* records;
+        const {
+          after,
+          changes,
+          board: snapshot,
+          old,
+          finished,
+        } = yield* Effect.all(
+          {
+            after: records,
+            changes: door.read({ tool: "collie_task_changes", input: { task } }),
+            board: door.boardFresh(),
+            old: handover(payments),
+            finished: door.finishedTasks({ project: { installation, id: payments } }),
+          },
+          { concurrency: "unbounded" },
+        );
         expect(after.task).toBe(task);
         expect(after.runs).toEqual(before.runs);
         expect(after.reviews).toEqual(before.reviews);
@@ -110,14 +129,10 @@ test("a Task moved to Ledger keeps its Activity, review revision and evidence on
           ...Arr.map(before.posts, (one) => one[0]),
           later,
         ]);
-        const changes = yield* door.read({ tool: "collie_task_changes", input: { task } });
         expect(changes).toContain(`${review.runId}`);
         expect(changes).toContain("at a1a1a1a");
 
-        const board = yield* collie(world, ["board"]).pipe(
-          Effect.flatMap(({ envelope }) => Schema.decodeUnknownEffect(Board)(envelope.data)),
-          Effect.orDie,
-        );
+        const board = yield* Schema.decodeUnknownEffect(BoardSnapshot)(snapshot);
         const card = Option.getOrNull(Arr.findFirst(board.tasks, (one) => one.id === task));
         expect(card?.projectId).toEqual({ installation, id: ledger });
         expect(card?.runs).toContain(review.runId);
@@ -130,12 +145,11 @@ test("a Task moved to Ledger keeps its Activity, review revision and evidence on
           ]),
         );
 
-        const old = yield* handover(payments);
         expect(old).toContain("Tell the operator when the retention review lands");
         expect(old).toContain(`its Task is filed in Project ${ledger} now`);
         expect(old).not.toContain("Ledger owns the replay now");
         expect(old).not.toContain("Keep refund receipts 90 days");
-        expect(yield* door.finishedTasks({ project: { installation, id: payments } })).toEqual({
+        expect(finished).toEqual({
           tasks: [],
           next: null,
         });

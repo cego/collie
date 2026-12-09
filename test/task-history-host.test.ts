@@ -65,6 +65,7 @@ test("a Task with no merge request keeps its Run's diff, plan, review, Flow, log
         yield* plant(`${dir}/plan`, "SPEC.md", "# Trace payment timeouts\n");
         yield* plant(dir, "review.md", "# Plan review\nThe plan names every timeout.\n");
         yield* plant(evidenceDir(world.state, runId), "trace.md", "# Timeout trace\n");
+        yield* door.artefacts({ runId, refresh: true });
         yield* fs.writeFileString(`${dir}/log.txt`, "traced the gateway\n", { flag: "a" });
         expect((yield* collie(world, ["run", "answer", runId, "yes"])).envelope.ok).toBe(true);
         yield* until(

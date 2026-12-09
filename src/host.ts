@@ -3639,7 +3639,7 @@ export const frontDoorHandlers = (
           readTaskRuns({
             installation,
             runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
-            evidence: (run) => Effect.map(artefacts.reconcile(run), (read) => read.items),
+            evidence: (run) => Effect.map(artefacts.cached(run), (read) => read.items),
             task,
             before,
             limit,
