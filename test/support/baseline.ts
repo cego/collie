@@ -97,6 +97,7 @@ import {
   declaredByModule,
   evidenceDir,
   foundationLayer,
+  keepTarget,
   loadEntry,
   pollStatus,
   registryLayer,
@@ -377,7 +378,10 @@ const loaded = (entry: string, runId: string) =>
     Effect.tap((described) =>
       described.metadata?.slices === true ? featuresOnce(runId, true) : Effect.void,
     ),
-    Effect.map((described) => described.make(`${described.id}@${runId}`)),
+    Effect.map((described) => ({
+      ...described.make(`${described.id}@${runId}`),
+      hints: described.metadata?.hints,
+    })),
     Effect.tap(() => Effect.sync(() => modules.set(runId, entry))),
     Effect.orDie,
   );
@@ -406,6 +410,7 @@ const runChild = (
     yield* admit({
       runId,
       workflow: made.workflow.name,
+      hints: made.hints,
       input: ask.input,
       options: ask.options ?? {},
       parent,
@@ -532,6 +537,7 @@ const laneWhen = (options: {
       yield* admit({
         runId: options.runId,
         workflow: made.workflow.name,
+        hints: made.hints,
         input: options.input,
         options: options.options,
       });
@@ -616,6 +622,7 @@ const admit = (options: {
   readonly options?: Readonly<Record<string, string>>;
   readonly parent?: string;
   readonly task?: string;
+  readonly hints?: Readonly<Record<string, string>>;
 }) =>
   Store.pipe(
     Effect.flatMap((store) =>
@@ -633,6 +640,7 @@ const admit = (options: {
         parent: options.parent ?? null,
       }),
     ),
+    Effect.andThen(keepTarget(options.runId, options.hints, options.input)),
     Effect.orDie,
   );
 
@@ -652,6 +660,7 @@ const parked = (options: {
       yield* admit({
         runId: options.runId,
         workflow: made.workflow.name,
+        hints: made.hints,
         input: options.input,
         options: options.options,
         parent: options.parent,
@@ -3457,7 +3466,7 @@ scenario(
       Effect.gen(function* () {
         const facts: ActionFacts = {
           outcome: "feature",
-          succeeded: false,
+          succeeded: true,
           branch: "feature",
           mrUrl: null,
           planIssues: 2,
@@ -3478,11 +3487,11 @@ scenario(
             return inputsFor(offer, { runId: "r", runDir: "/r", facts, input }).onto;
           });
         expect(
-          yield* carried(shipped("implement"), "follow-up", { plan: "/p", onto: "feature/x" }),
-        ).toBe("feature/x");
+          yield* carried(shipped("implement"), "follow-up", { plan: "/p", onto: "shared/x" }),
+        ).toBe("shared/x");
         expect(
-          yield* carried(shipped("plan"), "implement-now", { goal: "g", onto: "feature/x" }),
-        ).toBe("feature/x");
+          yield* carried(shipped("plan"), "implement-now", { goal: "g", onto: "shared/x" }),
+        ).toBe("shared/x");
         expect(yield* carried(shipped("implement"), "follow-up", { plan: "/p" })).toBeUndefined();
 
         yield* sharedBranch();
@@ -3491,10 +3500,10 @@ scenario(
           entry: shipped("plan"),
           runId: "r-plan-onto",
           // oxlint-disable-next-line unicorn/no-thenable -- Workflow input selects the next workflow; its value is a string.
-          input: { ...GOAL, then: "implement", onto: "feature/x" },
+          input: { ...GOAL, then: "implement", onto: "shared/x" },
         });
         expect(Arr.map(started, (one) => one.input)).toEqual([
-          { plan: `${runDir(dir, "r-plan-onto")}/plan`, ...FINISH, onto: "feature/x" },
+          { plan: `${runDir(dir, "r-plan-onto")}/plan`, ...FINISH, onto: "shared/x" },
         ]);
       }),
     ),
@@ -3747,6 +3756,7 @@ const ran = (options: {
       yield* admit({
         runId: options.runId,
         workflow: made.workflow.name,
+        hints: made.hints,
         input: options.input,
         options: options.options,
         task: options.task,
@@ -5191,8 +5201,8 @@ const mergedOnlyInto = (runId: string, onto: Readonly<Record<string, string>>) =
   Effect.gen(function* () {
     const { git, bin, forge, open, other, run } = yield* awaitingPrerequisite(runId);
     const upstream = `${rig.root}/upstream`;
-    yield* git(upstream, "branch", "feature/x");
-    yield* git(upstream, "push", "-q", "origin", "feature/x");
+    yield* git(upstream, "branch", "shared/x");
+    yield* git(upstream, "push", "-q", "origin", "shared/x");
     const waiting = yield* Effect.forkChild(ran({ ...run, input: { ...run.input, ...onto } }));
     const line = `${other}'s Change to merge`;
     yield* until(
@@ -5212,7 +5222,7 @@ const mergedOnlyInto = (runId: string, onto: Readonly<Record<string, string>>) =
         yield* git(upstream, "merge", "-q", "--no-edit", "side");
         yield* git(upstream, "push", "-q", "origin", branch);
       });
-    yield* into(onto.onto === undefined ? "feature/x" : "master");
+    yield* into(onto.onto === undefined ? "shared/x" : "master");
     yield* forge.set({ ...open, mrs: [{ ...open.mrs[0]!, state: "merged", mergedSha: merged }] });
     const asked = forge.requests().length;
     yield* until(
@@ -5228,10 +5238,13 @@ scenario(
     runEffect(
       Effect.gen(function* () {
         const runId = "r-prerequisite-onto";
-        const { bin, line, waiting, into } = yield* mergedOnlyInto(runId, { onto: "feature/x" });
+        const { bin, line, waiting, into } = yield* mergedOnlyInto(runId, { onto: "shared/x" });
+        expect(yield* Fiber.join(waiting).pipe(Effect.timeoutOption("5 seconds"))).toEqual(
+          Option.none(),
+        );
         expect(yield* awaitingOn(runId)).toBe(line);
 
-        yield* into("feature/x");
+        yield* into("shared/x");
         const result = yield* Fiber.join(waiting);
         yield* bin.restore();
         expect(said(result)).toBe("Landed");
@@ -5246,6 +5259,9 @@ scenario(
       Effect.gen(function* () {
         const runId = "r-prerequisite-shared-only";
         const { bin, line, waiting } = yield* mergedOnlyInto(runId, {});
+        expect(yield* Fiber.join(waiting).pipe(Effect.timeoutOption("5 seconds"))).toEqual(
+          Option.none(),
+        );
         expect(yield* awaitingOn(runId)).toBe(line);
         yield* Fiber.interrupt(waiting);
         yield* bin.restore();
@@ -5525,19 +5541,19 @@ const sharedBranch = () =>
     const fs = yield* FileSystem.FileSystem;
     const moveShared = (file: string, body: string) =>
       Effect.gen(function* () {
-        yield* origin.git(upstream, "checkout", "-q", "feature/x");
+        yield* origin.git(upstream, "checkout", "-q", "shared/x");
         yield* fs.writeFileString(`${upstream}/${file}`, body);
         yield* origin.git(upstream, "add", file);
         yield* origin.git(upstream, "commit", "-qm", `change ${file}`);
-        yield* origin.git(upstream, "push", "-q", "origin", "feature/x");
+        yield* origin.git(upstream, "push", "-q", "origin", "shared/x");
         const sha = yield* origin.git(upstream, "rev-parse", "HEAD");
         yield* origin.git(upstream, "checkout", "-q", "master");
         return sha;
       }).pipe(Effect.orDie);
-    yield* origin.git(upstream, "branch", "feature/x");
+    yield* origin.git(upstream, "branch", "shared/x");
     const shared = yield* moveShared("shared.txt", "shared\n");
     yield* origin.git(rig.projectDir, "fetch", "-q", "origin");
-    yield* origin.git(rig.projectDir, "checkout", "-q", "-B", "start", "origin/feature/x");
+    yield* origin.git(rig.projectDir, "checkout", "-q", "-B", "start", "origin/shared/x");
     return { ...origin, shared, moveShared };
   });
 
@@ -5562,12 +5578,13 @@ scenario(
               }),
             },
           ],
-          { onto: "feature/x" },
+          { onto: "shared/x" },
         );
 
-        expect(log).toContain(`integrated feature/x@${shared}`);
+        expect(log).toContain(`integrated shared/x@${shared}`);
         expect(log).not.toContain("integrated master@");
         yield* git(rig.projectDir, "merge-base", "--is-ancestor", shared, "HEAD");
+        yield* git(rig.projectDir, "fetch", "-q", "origin");
         const carried = yield* exec(["git", "merge-base", "--is-ancestor", master, "HEAD"], {
           cwd: rig.projectDir,
         });
@@ -5593,12 +5610,12 @@ scenario(
         const result = yield* ran({
           entry: shipped("implement"),
           runId,
-          input: { plan, onto: "feature/x", ...FINISH },
+          input: { plan, onto: "shared/x", ...FINISH },
         });
         yield* bin.restore();
 
         expect(said(result)).toStartWith("nothing to land: no commits over ");
-        expect(said(result)).toContain("where this branch leaves feature/x");
+        expect(said(result)).toContain("where this branch leaves shared/x");
       }),
     ),
 );
@@ -8279,6 +8296,7 @@ const running = <A, E>(
       yield* admit({
         runId: options.runId,
         workflow: made.workflow.name,
+        hints: made.hints,
         input: options.input,
         options: options.options,
       });
@@ -10433,6 +10451,7 @@ const driven = <A, E>(
         yield* admit({
           runId: options.runId,
           workflow: made.workflow.name,
+          hints: made.hints,
           input: options.input,
           options: options.options,
         });

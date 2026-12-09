@@ -3688,6 +3688,7 @@ const AWAITED = "awaited";
 const NOTIFIED = "notified";
 // WARNING: the round the workflow said it began is kept here; a wake is only the offer, so it is never read back from the journal.
 const STARTED_ROUND = "started-round";
+const TARGET_BRANCH = "target-branch";
 const BeganRound = Schema.Struct({ name: Schema.String, head: Schema.String });
 const BeganRoundJson = Schema.fromJsonString(BeganRound);
 
@@ -4071,11 +4072,26 @@ const targetBranchOf = (store: StoreApi, runId: string, cwd: string) =>
     return (yield* chosenTarget(store, runId, cwd)) ?? (yield* defaultBase(runShell, cwd));
   });
 
+export const keepTarget = (
+  runId: string,
+  strategies: Readonly<Record<string, string>> | undefined,
+  input: Readonly<Record<string, Schema.Json>>,
+) =>
+  Effect.gen(function* () {
+    const onto = ontoOf({
+      inputs: Rec.filterMap(input, (value) =>
+        isText(value) ? Result.succeed(value) : Result.failVoid,
+      ),
+      strategies,
+    });
+    if (onto !== null) {
+      yield* (yield* RunRecords).setControl(TARGET_BRANCH, runId, onto);
+    }
+  });
+
 const chosenTarget = (store: StoreApi, runId: string, cwd: string) =>
   Effect.gen(function* () {
-    const hints = new Map(
-      Arr.map(yield* store.generations, (one) => [one.name, one.hints ?? {}] as const),
-    );
+    const records = yield* RunRecords;
     const seen = new Set<string>();
     for (let at: string | null = runId; at !== null && !seen.has(at);) {
       seen.add(at);
@@ -4083,18 +4099,7 @@ const chosenTarget = (store: StoreApi, runId: string, cwd: string) =>
       if (row === null) {
         return null;
       }
-      const input = yield* decodeInput(row.input).pipe(
-        Effect.orElseSucceed(() => {
-          const none: Record<string, Schema.Json> = {};
-          return none;
-        }),
-      );
-      const onto = ontoOf({
-        inputs: Rec.filterMap(input, (value) =>
-          isText(value) ? Result.succeed(value) : Result.failVoid,
-        ),
-        strategies: hints.get(row.generation) ?? {},
-      });
+      const onto = yield* records.control(TARGET_BRANCH, at);
       if (onto !== null) {
         return onto;
       }
@@ -9693,6 +9698,9 @@ const makeRegistry: (
       task: ask.ownTask === true ? null : parent.task,
       parent: ask.runId,
     }).pipe(Effect.mapError((failure) => refused(failure.reason)));
+    yield* keepTarget(claimed.row.run, generation.hints, settled.input).pipe(
+      Effect.provideService(RunRecords, runRecords),
+    );
     // WARNING: a child's checks are frozen from its parent, grants included, never read when it asks.
     const parentChecks = request.kind === "existing" ? [] : yield* approvedOf(dir, parent.run);
     yield* freezeApproved({
@@ -11695,6 +11703,9 @@ const makeRegistry: (
       parent: options.parent ?? null,
       attachments: options.attachments,
     });
+    yield* keepTarget(claimed.row.run, generation.hints, settled.input).pipe(
+      Effect.provideService(RunRecords, runRecords),
+    );
     yield* freezeApproved({
       dir,
       runId: claimed.row.run,
