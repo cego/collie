@@ -1,17 +1,18 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Effect, FileSystem, Option, Path, Result } from "effect";
+import { Effect, Option, Path } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { hostProjectRepositories, hostProjects } from "../lifecycle";
 import { actAsked } from "../lifecycle";
 import { mutation } from "../envelope";
 import type { Call, CollieError, Result as CommandResult } from "../envelope";
 import type { PluginEnv } from "../env";
+import { projectFromRemote } from "../mr";
 import type { PlatformServices } from "../platform";
 import { isArchived, isStarred } from "../project";
 import type { ProjectRecord } from "../project";
 import { err } from "../operations";
-import { answering, cliDoor, mutating, requestIdFlag } from "./shared";
+import { answering, cliDoor, mutating, physicalDir, requestIdFlag } from "./shared";
 import { callTool } from "../tools";
 const line = (project: ProjectRecord) =>
   `${project.id}\t${project.name}${isStarred(project) ? "\tstarred" : ""}${
@@ -39,27 +40,6 @@ const list = Command.make("list", {}, () =>
 const nameFlag = Flag.String("name").pipe(Flag.withDescription("What the sidebar calls it"));
 const REPOSITORY_FORMS =
   "A remote URL (HTTPS or SSH), host/path, or a checkout whose origin names it";
-// WARNING: the host resolves a checkout path itself, so one relative to this shell is made absolute here.
-const repositoryGiven = (env: PluginEnv, repository: string | null) =>
-  Effect.gen(function* () {
-    if (
-      repository === null ||
-      /^(?:https?|ssh):\/\//i.test(Str.trim(repository)) ||
-      Str.startsWith("~/")(repository)
-    ) {
-      return { repository, usesCwd: false };
-    }
-    const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const local = path.resolve(env.cwd, repository);
-    const info = yield* fs.stat(local).pipe(Effect.result);
-    const directory = Result.isSuccess(info) && info.success.type === "Directory";
-    const scp = /^(?:[^@:/\s]+@)?[^@:/\s]+\.[^@:/\s]+:/.test(Str.trim(repository));
-    return {
-      repository: directory ? local : repository,
-      usesCwd: !path.isAbsolute(repository) && (directory || !scp),
-    };
-  });
 const mutatingRepository = (
   operation: "project_create" | "project_set_repository",
   args: Call["args"] & { readonly repository: string | null },
@@ -70,16 +50,31 @@ const mutatingRepository = (
     repository: string | null,
   ) => Effect.Effect<CommandResult, CollieError, PlatformServices>,
 ) =>
-  answering((env) =>
-    Effect.gen(function* () {
-      const { repository, usesCwd } = yield* repositoryGiven(env, args.repository);
-      return yield* mutation(
-        env,
-        { operation, run: null, destination: usesCwd ? "cwd" : undefined, args },
-        requestId,
-        (id) => apply(env, id, repository),
-      );
-    }),
+  answering(
+    (env) =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const { repository } = args;
+        const relative =
+          repository !== null &&
+          !path.isAbsolute(repository) &&
+          !Str.startsWith("~/")(repository) &&
+          !/^(?:https?|ssh):\/\//i.test(Str.trim(repository)) &&
+          (/^\.{1,2}\//.test(repository) || projectFromRemote(repository) === null);
+        return yield* mutation(
+          env,
+          { operation, run: null, destination: relative ? "cwd" : undefined, args },
+          requestId,
+          (id) =>
+            Effect.gen(function* () {
+              const given = relative
+                ? path.resolve((yield* physicalDir(env.cwd)) ?? env.cwd, repository)
+                : repository;
+              return yield* apply(env, id, given);
+            }),
+        );
+      }),
+    "literal-cwd",
   );
 const create = Command.make(
   "create",

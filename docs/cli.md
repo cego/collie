@@ -669,10 +669,11 @@ its `origin` remote. The forge identity uses the lower-case host and path. Colli
 URL's port and the `.git` suffix, so `https://GitHub.com/Cego/Collie.git` and
 `git@github.com:cego/collie` are both `github.com/cego/collie`. Use HTTPS URLs with an
 empty username and SSH URLs with an optional login name. Collie refuses remote URLs with
-passwords, query strings, or fragments. A matching local directory takes precedence over
-`host/path` or an SSH remote written as `host:path` or `user@host:path`. You can retry a
-remote URL with the same request ID from another directory when the argument still resolves
-as that remote. Retry a relative checkout path from the same directory.
+passwords, query strings, or fragments. Collie reads `host/path` and SSH shorthand
+(`host:path` or `user@host:path`) as remote names even when a local directory has that
+name. Prefix an ambiguous checkout path with `./`, as in `./github.com:local-checkout`.
+You can retry a remote from any working directory. Retry a relative checkout path from the
+same working directory, even if the checkout has moved.
 A host that is neither GitHub nor GitLab (`github.com`, a
 host with `gitlab` in its name, or the configured GitLab host) is refused `operation_failed`
 with that reason, and nothing changes. The board's Project carries `repository` and its `forge`
@@ -2771,7 +2772,10 @@ was given: `workflow fork` and a user persona fork always read the directory the
 whatever `--workspace` names. A local path that has gone, or that is no longer a
 directory, is refused before its receipt is looked up, for a Schedule's `--workspace` and
 for the directory a fork runs in, so neither replays the answer it was given while the
-directory was there. A `run publish` counts the branch its Run's checkout is on and that
+directory was there. `project create` and `project repository` count a repository argument
+as typed. A relative checkout path also counts the working directory as given. These
+requests replay their recorded results even if the checkout moves.
+A `run publish` counts the branch its Run's checkout is on and that
 branch's commit, and pushes that commit even if the checkout moves on meanwhile, so a push
 after a new commit is another request and takes a new id. A publish whose commit cannot be
 read pushes nothing, nor does one whose checkout has switched to another branch since. A

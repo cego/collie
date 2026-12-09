@@ -439,7 +439,7 @@ test("the CLI creates a Project with a repository, clears it, and lists the repo
     [],
   ));
 
-test("the CLI replays Project repository URLs from a different working directory", () =>
+test("the CLI replays Project repository remotes across directories despite a matching checkout", () =>
   proves(
     "collie-project-repository-url-replay-",
     (world) =>
@@ -459,15 +459,9 @@ test("the CLI replays Project repository URLs from a different working directory
         const { project: id } = yield* Schema.decodeUnknownEffect(
           Schema.Struct({ project: Schema.String }),
         )(created.envelope.data).pipe(Effect.orDie);
-        const set = [
-          "project",
-          "repository",
-          "--project",
-          id,
-          "git@gitlab.example.com:cego/collie.git",
-          "--request-id",
-          "set",
-        ];
+        const remote = "git@gitlab.example.com:cego/collie.git";
+        yield* checkout(`${world.project}/${remote}`, "https://github.com/group/local");
+        const set = ["project", "repository", "--project", id, remote, "--request-id", "set"];
         const changed = yield* collie(world, set);
         expect(changed.envelope.ok).toBe(true);
         const elsewhere = { COLLIE_CWD: world.home };
@@ -485,12 +479,16 @@ test("the CLI replays Project repository URLs from a different working directory
     [],
   ));
 
-test("the CLI reads the origin of a relative checkout whose name looks like an SSH remote", () =>
+test("the CLI replays relative Project checkout requests after both checkouts move", () =>
   proves(
     "collie-project-repository-colon-checkout-",
     (world) =>
       Effect.gen(function* () {
         const repository = "github.com:local-checkout";
+        const given = `./${repository}`;
+        const fs = yield* FileSystem.FileSystem;
+        const here = { COLLIE_CWD: `${world.home}/alias` };
+        yield* fs.symlink(world.project, here.COLLIE_CWD);
         yield* checkout(
           `${world.project}/${repository}`,
           "https://gitlab.example.com/group/actual",
@@ -502,17 +500,17 @@ test("the CLI reads the origin of a relative checkout whose name looks like an S
           "--name",
           "Collie",
           "--repository",
-          repository,
+          given,
           "--request-id",
           "create",
         ];
-        const created = yield* collie(world, create);
+        const created = yield* collie(world, create, here);
         const { project: id } = yield* Schema.decodeUnknownEffect(
           Schema.Struct({ project: Schema.String }),
         )(created.envelope.data).pipe(Effect.orDie);
         const door = yield* frontDoor(socketOf(world.state));
         const first = yield* viewOf(door, id);
-        const set = ["project", "repository", "--project", id, repository, "--request-id", "set"];
+        const set = ["project", "repository", "--project", id, given, "--request-id", "set"];
         const elsewhere = { COLLIE_CWD: world.home };
         const changed = yield* collie(world, set, elsewhere);
         expect(changed.envelope.ok).toBe(true);
@@ -521,10 +519,22 @@ test("the CLI reads the origin of a relative checkout whose name looks like an S
           "gitlab.example.com/group/actual",
           "github.com/group/second",
         ]);
+        yield* fs.rename(`${world.project}/${repository}`, `${world.project}/moved`);
+        yield* fs.rename(`${world.home}/${repository}`, `${world.home}/moved`);
+        yield* fs.rename(here.COLLIE_CWD, `${world.home}/moved-alias`);
+        const createAgain = yield* collie(world, create, here);
+        const setAgain = yield* collie(world, set, elsewhere);
+        expect([createAgain.envelope, setAgain.envelope]).toEqual([
+          created.envelope,
+          changed.envelope,
+        ]);
         expect((yield* collie(world, create, elsewhere)).envelope.error?.code).toBe(
           "invalid_input",
         );
-        expect((yield* collie(world, set)).envelope.error?.code).toBe("invalid_input");
+        expect((yield* collie(world, set, here)).envelope.error?.code).toBe("invalid_input");
+        expect(yield* projectsOn(door)).toMatchObject([
+          { id, repository: "github.com/group/second", forge: "github" },
+        ]);
       }),
     [],
   ));
