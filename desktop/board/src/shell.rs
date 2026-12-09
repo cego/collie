@@ -13,7 +13,7 @@ use crate::board::model::{
 };
 use crate::calls::CallError;
 use crate::pages::usage::Level;
-use crate::{App, board_pane, chat_pane_in, icons, pages};
+use crate::{App, board_pane, chat_pane_in, icons, pages, status};
 use collie_desktop_protocol::generated::Scope as ChatScope;
 use collie_desktop_terminal::view::Keyed;
 use rune::{Cx, El, Icon, Tx, col, row, text};
@@ -517,10 +517,9 @@ fn usage_button(app: &App, k: &Kit) -> El {
         if at > 0 {
             words = words.child(text("·").font(k.ty.ui).color(k.c.text_faint));
         }
-        let (font, color) = match entry.level {
-            Level::Ok => (k.ty.ui, k.c.text_muted),
-            Level::Warn => (k.ty.ui_medium, k.c.warning.fg),
-            Level::High | Level::Out => (k.ty.ui_medium, k.c.danger.fg),
+        let (font, color) = match status::soft(k, entry.level.tone()) {
+            Some(tone) if entry.level != Level::Ok => (k.ty.ui_medium, tone.fg),
+            _ => (k.ty.ui, k.c.text_muted),
         };
         words = words.child(
             text(entry.text.clone())

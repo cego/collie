@@ -3424,6 +3424,16 @@ fn each_state_a_card_is_in_has_a_glyph_shape_of_its_own_named_by_the_state() {
             task("t-held", "Paused", "active", json!({"held": "mk"})),
         ),
         (
+            "t-ship",
+            "Ready to ship",
+            task(
+                "t-ship",
+                "Approved",
+                "done",
+                json!({"shipping": "merge", "offer": {"id": "release", "title": "Release", "run": "r-t-ship"}}),
+            ),
+        ),
+        (
             "t-queued",
             "Queued",
             task(
@@ -3473,4 +3483,37 @@ fn each_state_a_card_is_in_has_a_glyph_shape_of_its_own_named_by_the_state() {
             );
         }
     }
+}
+
+#[test]
+fn a_stopped_step_and_one_never_run_have_shapes_of_their_own_in_the_card_strip() {
+    let harness = Harness::new();
+    let card = task(
+        "t-flow",
+        "Halted",
+        "stopped",
+        json!({"flow": {"glyphs": [
+            {"title": "build", "state": "stopped"},
+            {"title": "ship", "state": "not-run"},
+        ], "release": 0.0, "current": null}}),
+    );
+    let mut runtime = Runtime::new(
+        app(&harness, vec![snapshot(&pc(), vec![card])]),
+        view,
+        (1600.0, 1400.0),
+        Env {
+            system_dark: false,
+            scale: 2.0,
+        },
+    );
+    runtime.frame(0.0);
+    runtime.frame(0.016);
+    let stopped = greyscale_shape(&mut runtime, "card-t-flow-flow-0");
+    let never = greyscale_shape(&mut runtime, "card-t-flow-flow-1");
+    let differ = stopped.iter().zip(&never).filter(|(x, y)| x != y).count();
+    assert!(
+        differ * 20 > stopped.len(),
+        "stopped and not-run differ in {differ} of {} pixels in greyscale",
+        stopped.len()
+    );
 }

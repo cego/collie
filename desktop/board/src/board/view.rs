@@ -1206,27 +1206,30 @@ fn card(
 
     // Its Flow strip, which opens its record.
     if let Some(strip) = cards::card_flow(task.flow.as_ref()) {
-        let glyphs = row()
-            .gap(2.0)
-            .center_y()
-            .a11y_hidden()
-            .children(strip.run.iter().map(|(g, folded)| {
-                match folded {
-                    Some(n) => row()
-                        .gap(3.0)
-                        .center_y()
-                        .child(dot(k, &g.state))
-                        .child(text(format!("{n}")).font(k.ty.small).color(c.text_faint)),
-                    None => dot(k, &g.state).help(g.title.clone()),
-                }
-            }))
-            .children((!strip.release.is_empty()).then(|| {
-                row()
-                    .gap(2.0)
-                    .ml(6.0)
-                    .center_y()
-                    .children(strip.release.iter().map(|g| dot(k, &g.state)))
-            }));
+        let glyphs =
+            row()
+                .gap(2.0)
+                .center_y()
+                .a11y_hidden()
+                .children(strip.run.iter().enumerate().map(|(at, (g, folded))| {
+                    let glyph = dot(k, &g.state).key(format!("{id}-flow-{at}"));
+                    match folded {
+                        Some(n) => row()
+                            .gap(3.0)
+                            .center_y()
+                            .child(glyph)
+                            .child(text(format!("{n}")).font(k.ty.small).color(c.text_faint)),
+                        None => glyph.help(g.title.clone()),
+                    }
+                }))
+                .children((!strip.release.is_empty()).then(|| {
+                    let after = strip.run.len();
+                    row().gap(2.0).ml(6.0).center_y().children(
+                        strip.release.iter().enumerate().map(|(at, g)| {
+                            dot(k, &g.state).key(format!("{id}-flow-{}", after + at))
+                        }),
+                    )
+                }));
         let open = key.clone();
         card = card.child(
             row()

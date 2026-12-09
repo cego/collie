@@ -964,9 +964,11 @@ step id never reaches it.
 
 A glyph says where the Task is, by its shape alone, so the board reads in greyscale: a disc
 with a tick for done, a ring with a turning arc for working, a diamond with "!" for needs
-you, a disc with a cross for failed, a rounded square with a pause for parked, a ring with a
-pause for held, a ring with clock hands for queued, a plain ring for not yet, and a dashed
-ring for quiet or stopped. Healthy states are grey; colour is kept for what needs you. A card whose state is worth interrupting you for carries a coloured edge — amber
+you, a disc with a cross for failed, a disc with an up arrow for ready to ship, a rounded
+square with a pause for parked, a ring with a pause for held, a ring with clock hands for
+queued, a plain ring for not yet, a ring with a square for stopped, a struck-through ring for
+a Step that never ran, and a dashed ring for quiet. A card's Flow strip names each Step's state
+for a screen reader. Healthy states are grey; colour is kept for what needs you. A card whose state is worth interrupting you for carries a coloured edge — amber
 for a question or a gate, red for a proposal or a failure, purple for one that has gone
 quiet. A [plan that spans repositories](workflows.md#plans-that-span-repositories) is one
 card, whose sentence names the wave and which repository is next.

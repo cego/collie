@@ -2,6 +2,7 @@
 //! state reads in greyscale, colour is kept for what needs attention, and healthy states are
 //! quiet grey. Ported from the redesign's `STATE` and `GLYPH` tables.
 
+use crate::board::model::{Section, section_of};
 use collie_desktop_protocol::generated::{GlyphState, State, Task};
 use rune::{Color, El, LineCap, Path, Shape, canvas};
 use rune_kit::{Kit, StateColors};
@@ -21,6 +22,8 @@ pub enum Status {
     Live,
     Idle,
     Queued,
+    Stopped,
+    Skipped,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +54,8 @@ impl Status {
             Status::Live => "Live",
             Status::Idle => "Idle",
             Status::Queued => "Queued",
+            Status::Stopped => "Stopped",
+            Status::Skipped => "Not run",
         }
     }
 
@@ -60,8 +65,8 @@ impl Status {
             Status::Running => Tone::Work,
             Status::Ask | Status::Parked | Status::Held | Status::Unstable => Tone::Needs,
             Status::Failed => Tone::Bad,
-            Status::Quiet | Status::Idle | Status::Queued => Tone::Quiet,
-            Status::Todo => Tone::Todo,
+            Status::Quiet | Status::Idle | Status::Queued | Status::Stopped => Tone::Quiet,
+            Status::Todo | Status::Skipped => Tone::Todo,
             Status::Ready => Tone::Ready,
             Status::Live => Tone::Iris,
         }
@@ -75,13 +80,16 @@ impl Status {
             Status::Parked
         } else if task.held.is_some() {
             Status::Held
+        } else if section_of(task) == Section::ReadyToShip {
+            Status::Ready
         } else {
             match task.state {
                 State::Blocked => Status::Ask,
                 State::Active => Status::Running,
                 State::Failed => Status::Failed,
                 State::Done => Status::Done,
-                State::Quiet | State::Stopped | State::Abandoned => Status::Quiet,
+                State::Stopped => Status::Stopped,
+                State::Quiet | State::Abandoned => Status::Quiet,
             }
         }
     }
@@ -93,7 +101,8 @@ impl Status {
             GlyphState::NeedsYou => Status::Ask,
             GlyphState::Failed => Status::Failed,
             GlyphState::Waiting => Status::Queued,
-            GlyphState::Stopped | GlyphState::NotRun => Status::Quiet,
+            GlyphState::Stopped => Status::Stopped,
+            GlyphState::NotRun => Status::Skipped,
             GlyphState::Expected => Status::Todo,
         }
     }
@@ -247,6 +256,8 @@ fn shape(status: Status, hue: Color, ink: Color) -> Shape {
             .fill_path(&circle(c, 4.6), hue),
         Status::Idle => ring(2.2).fill_path(&circle(c, 2.4), hue),
         Status::Queued => ring(2.2).stroke(vec![[12.0, 7.5], [12.0, 12.0], [15.0, 14.0]], 2.2, hue),
+        Status::Stopped => ring(2.2).fill_path(&rounded_square(8.0, 8.0, 1.5), hue),
+        Status::Skipped => ring(2.0).line([6.0, 18.0], [18.0, 6.0], 2.2, round, hue),
     }
 }
 
