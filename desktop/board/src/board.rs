@@ -1825,24 +1825,46 @@ impl App {
         sent
     }
 
-    /// Takes back every answer the card holds, leaving its questions as they were.
-    pub fn undo_answers(&mut self, card: &str) {
-        let Some(installation) = self.placed_by(card).map(|p| p.installation.to_string()) else {
+    /// Answers the card's question `question` with `option` in one click, held for Undo.
+    pub fn answer_on_card(&mut self, card: &str, question: &str, option: &str) {
+        let Some((installation, machine)) = self
+            .placed_by(card)
+            .map(|p| (p.installation.to_string(), p.machine.clone()))
+        else {
             return;
         };
-        let keys: Vec<String> = self
-            .open_of(card)
-            .iter()
-            .map(|q| answer_key(&installation, &q.run, &q.id))
-            .collect();
-        let (undone, kept) = std::mem::take(&mut self.board.held)
-            .into_iter()
-            .partition(|held| keys.contains(&held.key));
-        self.board.held = kept;
-        for held in undone {
-            self.board.answering.undone(&held.key);
-            self.board.asking.insert(held.key, held.before);
+        let Some(question) = self.open_of(card).into_iter().find(|q| q.id == question) else {
+            return;
+        };
+        let before = self.questionnaire_of(&installation, &question);
+        self.step_question(
+            &installation,
+            &machine,
+            &question,
+            Event::Pick(option.into()),
+            true,
+        );
+        self.step_question(
+            &installation,
+            &machine,
+            &question,
+            Event::Submit(new_request()),
+            true,
+        );
+        let key = answer_key(&installation, &question.run, &question.id);
+        if let Some(held) = self.board.held.iter_mut().find(|h| h.key == key) {
+            held.before = before;
         }
+    }
+
+    /// Takes back one held answer, leaving its question as it was.
+    pub fn undo_answer(&mut self, key: &str) {
+        let Some(at) = self.board.held.iter().position(|h| h.key == key) else {
+            return;
+        };
+        let held = self.board.held.remove(at);
+        self.board.answering.undone(key);
+        self.board.asking.insert(held.key, held.before);
     }
 
     fn sitting_answered(&mut self) {
@@ -1886,6 +1908,7 @@ impl App {
             .collect();
         drop(placed);
         self.board.answering = answering;
+        self.board.held.retain(|held| open.contains_key(&held.key));
         self.board.on_board = Some(open.keys().cloned().collect());
         for (key, asked) in self.board.asking.iter_mut() {
             let question = open.get(key).cloned();

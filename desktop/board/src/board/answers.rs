@@ -127,8 +127,17 @@ pub struct CardQuestion {
     pub text: String,
     pub label: Option<String>,
     pub pending: Option<String>,
-    /// An answer in it is held, so Undo can take it back.
-    pub undo: bool,
+    /// The answers Desktop still holds, each with its own Undo.
+    pub held: Vec<Receipt>,
+    /// The first unanswered question, whose options the card answers in one click.
+    pub asking: Option<Question>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Receipt {
+    pub question: String,
+    pub key: String,
+    pub said: String,
 }
 
 pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Option<CardQuestion> {
@@ -138,6 +147,18 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
     let open = open_questions(task);
     let answer_of = |q: &Question| state.answers.get(&answer_key(installation, &q.run, &q.id));
     let unanswered: Vec<&&Question> = open.iter().filter(|q| answer_of(q).is_none()).collect();
+    let held = open
+        .iter()
+        .filter_map(|q| {
+            let key = answer_key(installation, &q.run, &q.id);
+            let answer = state.answers.get(&key).filter(|a| a.held)?;
+            Some(Receipt {
+                question: q.id.clone(),
+                key,
+                said: sending_said(answer),
+            })
+        })
+        .collect();
     let text = unanswered
         .first()
         .map(|q| q.text.clone())
@@ -152,15 +173,27 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
                 "Answer…".into()
             }),
             pending: None,
-            undo: false,
+            held,
+            asking: unanswered.first().map(|q| (**q).clone()),
         });
     }
-    let answers: Vec<&InFlight> = open.iter().filter_map(|q| answer_of(q)).collect();
-    let machine = &answers[0].machine;
+    let answers: Vec<&InFlight> = open
+        .iter()
+        .filter_map(|q| answer_of(q))
+        .filter(|a| !a.held)
+        .collect();
+    let Some(first) = answers.first() else {
+        return Some(CardQuestion {
+            text,
+            label: None,
+            pending: None,
+            held,
+            asking: None,
+        });
+    };
+    let machine = &first.machine;
     let pending = if answers.len() == 1 {
-        sending_said(answers[0])
-    } else if answers.iter().all(|a| a.held) {
-        format!("Answered {} questions", answers.len())
+        sending_said(first)
     } else if answers.iter().any(|a| !a.confirmed) {
         format!("Sending {} answers to {machine}…", answers.len())
     } else {
@@ -173,7 +206,8 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
         text,
         label: None,
         pending: Some(pending),
-        undo: answers.iter().any(|a| a.held),
+        held,
+        asking: None,
     })
 }
 

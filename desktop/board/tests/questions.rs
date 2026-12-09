@@ -431,6 +431,19 @@ fn answers(harness: &Harness<App>) -> Vec<Value> {
         .collect()
 }
 
+/// The names of the card's own choices.
+fn card_choices(runtime: &Runtime<App>) -> Vec<String> {
+    within(&runtime.accessibility_json())
+        .into_iter()
+        .filter(|n| {
+            n["key"]
+                .as_str()
+                .is_some_and(|k| k.starts_with("card-t1-choice-"))
+        })
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
 /// The names of the dialog's options.
 fn choices(runtime: &Runtime<App>) -> Vec<String> {
     within(&runtime.accessibility_json())
@@ -440,12 +453,10 @@ fn choices(runtime: &Runtime<App>) -> Vec<String> {
         .collect()
 }
 
-/// Answers Yes on the card's dialog; the answer lands at the returned millisecond.
+/// Answers Yes with one click on the card; the answer lands at the returned millisecond.
 fn answer_yes(runtime: &mut Runtime<App>) -> f64 {
-    press_at(runtime, "card-t1-answer", 100.0);
-    press_at(runtime, "option-0", 300.0);
-    press_at(runtime, "submit-answer", 500.0);
-    600.0
+    press_at(runtime, "card-t1-choice-yes", 100.0);
+    200.0
 }
 
 #[test]
@@ -454,8 +465,8 @@ fn a_cards_answer_is_held_with_undo_and_sent_once_five_seconds_on() {
     let mut runtime = on_board(&harness, keep_the_old_path());
     let answered = answer_yes(&mut runtime);
     runtime.frame_at(answered + 4_900.0);
-    assert_eq!(said(&runtime, "pending-answer"), "Answered Yes");
-    assert_eq!(said(&runtime, "card-t1-undo"), "Undo");
+    assert_eq!(said(&runtime, "card-t1-receipt-c1"), "Answered Yes");
+    assert_eq!(said(&runtime, "card-t1-undo-c1"), "Undo");
     assert!(
         answers(&harness).is_empty(),
         "nothing is sent while Undo holds"
@@ -474,17 +485,73 @@ fn a_cards_answer_is_held_with_undo_and_sent_once_five_seconds_on() {
 fn undo_sends_nothing_and_gives_the_card_back_its_question_and_choices() {
     let harness = Harness::<App>::new();
     let mut runtime = on_board(&harness, keep_the_old_path());
-    press_at(&mut runtime, "card-t1-answer", 100.0);
-    let before = (said(&runtime, "question-text"), choices(&runtime));
-    assert_eq!(before.1, ["Yes", "No"]);
-    press_at(&mut runtime, "option-0", 300.0);
-    press_at(&mut runtime, "submit-answer", 500.0);
-    press_at(&mut runtime, "card-t1-undo", 2_500.0);
-    runtime.frame_at(6_000.0);
+    runtime.settle_all();
+    let before = card_choices(&runtime);
+    assert_eq!(before, ["Yes", "No"]);
+    let answered = answer_yes(&mut runtime);
+    press_at(&mut runtime, "card-t1-undo-c1", answered + 1_900.0);
+    runtime.frame_at(answered + 6_000.0);
     assert!(answers(&harness).is_empty(), "{:?}", sent(&harness));
+    assert_eq!(card_choices(&runtime), before);
     assert_eq!(said(&runtime, "card-t1-answer"), "Answer…");
-    press_at(&mut runtime, "card-t1-answer", 6_100.0);
-    assert_eq!((said(&runtime, "question-text"), choices(&runtime)), before);
+    press_at(&mut runtime, "card-t1-answer", answered + 6_100.0);
+    assert_eq!(
+        said(&runtime, "question-text"),
+        "Keep the old path working?"
+    );
+    assert_eq!(choices(&runtime), before);
+}
+
+#[test]
+fn each_held_answer_keeps_its_own_undo_while_the_next_question_is_open() {
+    let harness = Harness::<App>::new();
+    let first = json!({"kind": "question", "run": "r-t1", "id": "c1", "step": "plan",
+        "topic": "the path", "text": "Keep the old path working?", "options": [
+            {"id": "yes", "title": "Yes"}, {"id": "no", "title": "No"}]});
+    let second = json!({"kind": "question", "run": "r-t1", "id": "c2", "step": "plan",
+        "topic": "the flag", "text": "Ship behind a flag?", "options": [
+            {"id": "flag", "title": "Flag"}, {"id": "bare", "title": "Bare"}]});
+    let mut runtime = on_board(
+        &harness,
+        card(
+            "t1",
+            "blocked",
+            json!({"decision": first, "questions": [first, second]}),
+        ),
+    );
+    let answered = answer_yes(&mut runtime);
+    runtime.frame_at(answered + 100.0);
+    assert_eq!(said(&runtime, "card-t1-receipt-c1"), "Answered Yes");
+    assert_eq!(said(&runtime, "card-t1-undo-c1"), "Undo");
+    assert_eq!(card_choices(&runtime), ["Flag", "Bare"]);
+    press_at(&mut runtime, "card-t1-choice-bare", answered + 1_000.0);
+    press_at(&mut runtime, "card-t1-undo-c1", answered + 2_000.0);
+    runtime.frame_at(answered + 7_000.0);
+    assert_eq!(
+        answers(&harness),
+        [json!({"_tag": "Answer", "runId": "r-t1", "decision": "c2", "value": "bare"})],
+        "only the answer not taken back is sent"
+    );
+    assert_eq!(card_choices(&runtime), ["Yes", "No"]);
+}
+
+#[test]
+fn a_held_answer_is_dropped_when_another_front_door_settles_its_choice() {
+    let harness = Harness::<App>::new();
+    let mut runtime = on_board(&harness, keep_the_old_path());
+    let answered = answer_yes(&mut runtime);
+    runtime.frame_at(answered + 1_000.0);
+    runtime.state.apply(
+        serde_json::from_value(json!({
+            "machine": {"installation": "inst-pc", "profile": "p-pc", "name": "mk-pc"},
+            "message": {"_tag": "Upsert", "seq": 2,
+                "task": card("t1", "active", json!({"questions": []}))},
+        }))
+        .unwrap(),
+    );
+    runtime.frame_at(answered + 2_000.0);
+    runtime.frame_at(answered + 7_000.0);
+    assert!(answers(&harness).is_empty(), "{:?}", sent(&harness));
 }
 
 #[test]

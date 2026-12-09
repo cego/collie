@@ -1377,32 +1377,55 @@ fn card(
     };
     if let Some(asked) = answers::card_question(task, p.installation, &app.board.answering) {
         let mut block = asks("question", asked.text);
+        for receipt in asked.held {
+            let held = receipt.key;
+            block = block.child(
+                row()
+                    .w_full()
+                    .gap(8.0)
+                    .center_y()
+                    .child(
+                        text(receipt.said)
+                            .key(format!("{id}-receipt-{}", receipt.question))
+                            .font(k.ty.small)
+                            .color(c.text_muted)
+                            .role("status")
+                            .live_region(LiveRegion::Polite)
+                            .wrap()
+                            .shrink(),
+                    )
+                    .child(
+                        small_button("Undo".into(), ButtonVariant::Ghost)
+                            .on_press(move |app: &mut App| app.undo_answer(&held))
+                            .build(k)
+                            .key(format!("{id}-undo-{}", receipt.question)),
+                    ),
+            );
+        }
+        if let Some(question) = asked.asking.filter(|q| !q.options.is_empty()) {
+            block = block.child(row().w_full().gap(6.0).flex_wrap().children(
+                question.options.iter().map(|option| {
+                    let (key, question, choice) =
+                        (key.clone(), question.id.clone(), option.id.clone());
+                    small_button(option.title.clone(), ButtonVariant::Outline)
+                        .disabled(!live)
+                        .on_press(move |app: &mut App| app.answer_on_card(&key, &question, &choice))
+                        .build(k)
+                        .key(format!("{id}-choice-{}", option.id))
+                }),
+            ));
+        }
         block = match (asked.pending, asked.label) {
-            (Some(pending), _) => {
-                let said = text(pending)
+            (Some(pending), _) => block.child(
+                text(pending)
                     .key("pending-answer")
                     .font(k.ty.small)
                     .color(c.text_muted)
                     .role("status")
                     .live_region(LiveRegion::Polite)
                     .wrap()
-                    .shrink();
-                let undo = asked.undo.then(|| {
-                    let key = key.clone();
-                    small_button("Undo".into(), ButtonVariant::Ghost)
-                        .on_press(move |app: &mut App| app.undo_answers(&key))
-                        .build(k)
-                        .key(format!("{id}-undo"))
-                });
-                block.child(
-                    row()
-                        .w_full()
-                        .gap(8.0)
-                        .center_y()
-                        .child(said)
-                        .children(undo),
-                )
-            }
+                    .w_full(),
+            ),
             (None, Some(label)) => {
                 let key = key.clone();
                 // In a row, so it is as wide as its label, not the card.
