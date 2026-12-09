@@ -1,8 +1,8 @@
 //! The board as the human meets it: built from Flock items, drawn by Rune without a window,
 //! pressed, and its calls read off a fake core. Nothing here reaches a real host.
 
+use collie_desktop_board::board::Dialog;
 use collie_desktop_board::board::offer_form::OfferEntry;
-use collie_desktop_board::board::{Dialog, model};
 use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::shell::Page;
@@ -204,130 +204,46 @@ fn record_panes(app: &mut App) -> Arc<Mutex<Vec<(String, String, String)>>> {
     asked
 }
 
-#[test]
-fn the_sections_and_the_header_count_every_machines_tasks_and_urgent_work_is_said_in_warning() {
-    let harness = Harness::new();
-    let asking = task("t-ask", "Ask me", "blocked", json!({}));
-    let runtime = runtime(app(
-        &harness,
-        vec![
-            snapshot(&pc(), vec![asking.clone()]),
-            snapshot(
-                &vm(),
-                vec![
-                    task("t-vm", "Ask me too", "blocked", json!({})),
-                    task("t-work", "Busy", "active", json!({})),
-                    task("t-wait", "Look at me", "stopped", json!({})),
-                ],
-            ),
-        ],
-    ));
-    let header = node(&runtime, "header").expect("a header");
-    assert_eq!(header["role"], "status");
-    assert_eq!(
-        header["name"],
-        "2 tasks are waiting on you. 1 waiting on you. 1 working."
-    );
-    assert!(urgent(&runtime.state), "work that needs you is urgent");
-    let order: Vec<String> = within(&runtime.accessibility_json())
-        .into_iter()
-        .filter(|n| n["role"] == "group")
-        .filter_map(|n| n["name"].as_str().map(String::from))
-        .filter(|name| {
-            ["Needs you", "Waiting on you", "Working", "Finished"]
-                .iter()
-                .any(|s| name.starts_with(s))
-        })
-        .collect();
-    assert_eq!(order, ["Needs you, 2", "Waiting on you, 1", "Working, 1"]);
-    assert_eq!(cards_in(&runtime, "needs-you"), ["Ask me", "Ask me too"]);
-
-    let calm = runtime_of(
-        &harness,
-        vec![snapshot(
-            &pc(),
-            vec![task("t", "Busy", "active", json!({}))],
-        )],
-    );
-    assert!(!urgent(&calm.state));
-    assert_eq!(
-        node(&calm, "header").unwrap()["name"],
-        "Nothing needs you. 1 working."
-    );
-}
-
-fn urgent(app: &App) -> bool {
-    let placed = app.placed();
-    let tasks: Vec<_> = placed.iter().map(|p| p.task).collect();
-    model::header_sentence(&tasks, Some(NOW)).1
-}
-
 fn runtime_of(harness: &Harness<App>, items: Vec<Value>) -> Runtime<App> {
     runtime(app(harness, items))
 }
 
 #[test]
-fn an_unseen_finished_task_is_drawn_outside_the_fold_a_seen_one_only_inside_and_finished_counts_both()
- {
+fn done_lists_an_unseen_task_first_and_counts_every_finished_one() {
     let harness = Harness::new();
-    let mut runtime = runtime_of(
-        &harness,
-        vec![
-            snapshot(
-                &pc(),
-                vec![task(
-                    "t-seen",
-                    "Read",
-                    "done",
-                    json!({"landed": true, "unseen": false}),
-                )],
-            ),
-            snapshot(
-                &vm(),
-                vec![task(
-                    "t-unseen",
-                    "Report",
-                    "done",
-                    json!({"landed": true, "unseen": true}),
-                )],
-            ),
-        ],
-    );
-    assert_eq!(node(&runtime, "finished").unwrap()["name"], "Finished, 2");
-    assert_eq!(cards_in(&runtime, "finished"), ["Report"]);
-    press(&mut runtime, "finished-seen");
-    assert_eq!(cards_in(&runtime, "finished"), ["Report", "Read"]);
-}
-
-#[test]
-fn waiting_work_older_than_a_week_is_folded_but_ready_work_never_is() {
-    let harness = Harness::new();
-    let mut runtime = runtime_of(
+    let runtime = runtime_of(
         &harness,
         vec![snapshot(
             &pc(),
             vec![
-                task("t-new", "Fresh", "stopped", json!({"at": NOW - DAY})),
-                task("t-old", "Stale", "stopped", json!({"at": NOW - 8.0 * DAY})),
-                task(
-                    "t-ready",
-                    "Ready",
+                phased(
+                    "t-seen",
+                    "Read",
                     "done",
-                    json!({"at": NOW - 9.0 * DAY, "ready": true}),
+                    "done",
+                    json!({"landed": true, "unseen": false, "ended": NOW - DAY}),
+                ),
+                phased(
+                    "t-unseen",
+                    "Report",
+                    "done",
+                    "done",
+                    json!({"landed": true, "unseen": true, "ended": NOW - 2.0 * DAY}),
                 ),
             ],
         )],
     );
-    assert_eq!(cards_in(&runtime, "waiting"), ["Fresh", "Ready"]);
-    let older = node(&runtime, "waiting-older").expect("the older fold");
-    assert!(
-        within(&older)
-            .iter()
-            .any(|n| n["name"] == "1 older than a week"),
-        "{older}"
-    );
-    press(&mut runtime, "waiting-older");
-    assert_eq!(cards_in(&runtime, "waiting"), ["Fresh", "Ready", "Stale"]);
+    assert_eq!(node(&runtime, "done").unwrap()["name"], "Done, 2");
+    let rows: Vec<String> = within(&node(&runtime, "done-list").unwrap())
+        .into_iter()
+        .filter_map(|n| {
+            n["key"]
+                .as_str()
+                .filter(|k| k.starts_with("done-t-"))
+                .map(String::from)
+        })
+        .collect();
+    assert_eq!(rows, ["done-t-unseen", "done-t-seen"]);
 }
 
 #[test]
@@ -1192,7 +1108,7 @@ fn a_failing_flock_says_why_and_when_it_tries_again_and_retry_now_subscribes_at_
     settle(&harness, &mut runtime);
     assert!(runtime.state.board.trouble.is_none());
     assert!(node(&runtime, "retrying").is_none());
-    assert_eq!(cards_in(&runtime, "working"), ["Busy"]);
+    assert_eq!(cards_in(&runtime, "building"), ["Busy"]);
 }
 
 #[test]
@@ -1213,7 +1129,7 @@ fn a_flock_the_core_cuts_off_is_followed_again_at_once_and_quietly() {
     settle(&harness, &mut runtime);
     assert_eq!(harness.fake.asked_of("flock").len(), 2);
     assert!(runtime.state.board.trouble.is_none());
-    assert_eq!(cards_in(&runtime, "working"), ["Busy"]);
+    assert_eq!(cards_in(&runtime, "building"), ["Busy"]);
     harness.fake.push(
         "flock",
         Ok(snapshot(
@@ -1222,7 +1138,7 @@ fn a_flock_the_core_cuts_off_is_followed_again_at_once_and_quietly() {
         )),
     );
     settle(&harness, &mut runtime);
-    assert_eq!(cards_in(&runtime, "working"), ["Again"]);
+    assert_eq!(cards_in(&runtime, "building"), ["Again"]);
     // Cut off again before it said anything: it waits rather than asking in a loop.
     harness.fake.end("flock");
     harness.fake.end("flock");
@@ -1297,7 +1213,7 @@ fn saved_boards_are_drawn_at_once_and_the_machines_still_being_reached_are_named
         "at": 14.0 * 3_600_000.0 + 5.0 * 60_000.0});
     let mut runtime = runtime_of(&harness, vec![saved]);
     assert!(node(&runtime, "connecting").is_none());
-    assert_eq!(cards_in(&runtime, "working"), ["Busy"]);
+    assert_eq!(cards_in(&runtime, "building"), ["Busy"]);
     assert_eq!(
         node(&runtime, "reaching").expect("who is still being reached")["name"],
         "Reaching vm-mk; its cards are as of 14:05."
@@ -1306,7 +1222,7 @@ fn saved_boards_are_drawn_at_once_and_the_machines_still_being_reached_are_named
     runtime.state.apply(serde_json::from_value(live).unwrap());
     redraw(&mut runtime);
     assert!(node(&runtime, "reaching").is_none());
-    assert_eq!(cards_in(&runtime, "working"), ["Busy"]);
+    assert_eq!(cards_in(&runtime, "building"), ["Busy"]);
 }
 
 #[test]
@@ -1624,46 +1540,6 @@ fn attach_files_makes_the_card_the_chats_chip_opens_the_chat_and_its_file_dialog
     assert_eq!(runtime.state.selected_key().as_deref(), Some("inst-pc:t1"));
 }
 
-#[test]
-fn the_finished_fold_says_whether_it_is_open_and_the_keyboard_opens_it() {
-    let harness = Harness::new();
-    let mut runtime = runtime_of(
-        &harness,
-        vec![snapshot(
-            &pc(),
-            vec![task(
-                "t-seen",
-                "Read",
-                "done",
-                json!({"landed": true, "unseen": false}),
-            )],
-        )],
-    );
-    let fold = node(&runtime, "finished-seen").unwrap();
-    assert_eq!(fold["name"], "1 finished");
-    assert!(has_state(&fold, "collapsed"), "{fold:#}");
-    let mut tabs = 0;
-    while !node(&runtime, "finished-seen").is_some_and(|n| has_state(&n, "focused")) {
-        tabs += 1;
-        assert!(tabs < 40, "Tab never reaches the fold");
-        runtime.key(KeyEvent {
-            key: Key::Tab,
-            mods: Mods::default(),
-        });
-        runtime.frame(1.0);
-    }
-    runtime.key(KeyEvent {
-        key: Key::Text(" ".into()),
-        mods: Mods::default(),
-    });
-    runtime.frame(1.0);
-    assert!(has_state(
-        &node(&runtime, "finished-seen").unwrap(),
-        "expanded"
-    ));
-    assert_eq!(cards_in(&runtime, "finished"), ["Read"]);
-}
-
 /// The key of the element that has focus, if any.
 fn focused(runtime: &Runtime<App>) -> Option<String> {
     let tree = runtime.accessibility_json();
@@ -1934,7 +1810,7 @@ fn a_cards_title_opens_its_record_with_one_press() {
 }
 
 #[test]
-fn cards_take_the_columns_the_boards_width_fits_at_once_never_springing_into_them() {
+fn the_columns_take_the_boards_width_at_once_never_springing_into_it() {
     let harness = Harness::new();
     let mut runtime = runtime_of(
         &harness,
@@ -1943,28 +1819,20 @@ fn cards_take_the_columns_the_boards_width_fits_at_once_never_springing_into_the
             vec![task("t1", "Busy", "active", json!({}))],
         )],
     );
-    let (board, _) = runtime.presented("board-body").expect("the board");
-    runtime.frame(0.016);
-    let (card, _) = runtime.presented("card-t1").expect("the card");
-    assert_eq!(
-        card[2], board[2],
-        "one column, filled in the frame after measuring"
-    );
-
     runtime.state.nav.chat.set_open(false);
     runtime.invalidate();
     runtime.frame(0.016);
     runtime.frame(0.016);
     let (board, _) = runtime.presented("board-body").expect("the board");
-    let (card, _) = runtime.presented("card-t1").expect("the card");
+    let (done, _) = runtime.presented("done").expect("the Done column");
     assert!(
-        (card[2] - (board[2] - 2.0 * 12.0) / 3.0).abs() < 1.0,
-        "three columns once the chat closes, without springing: {card:?} in {board:?}"
+        (done[0] + done[2] - (board[0] + board[2])).abs() < 1.0,
+        "the columns fill the board once the chat closes, without springing: {done:?} in {board:?}"
     );
 }
 
 #[test]
-fn ready_to_ship_preserves_the_release_title_and_owning_run() {
+fn a_shipping_card_keeps_the_release_title_and_owning_run() {
     let harness = Harness::new();
     let offer = json!({"id": "release", "title": "Release after review", "run": "r-owner"});
     let mut runtime = runtime(app(
@@ -1984,27 +1852,6 @@ fn ready_to_ship_preserves_the_release_title_and_owning_run() {
             ],
         )],
     ));
-    let header = node(&runtime, "header").expect("a header");
-    assert_eq!(
-        header["name"],
-        "One task is waiting on you. 1 ready to ship, 1 waiting on you. 1 working."
-    );
-    let order: Vec<String> = within(&runtime.accessibility_json())
-        .into_iter()
-        .filter(|n| n["role"] == "group")
-        .filter_map(|n| n["name"].as_str().map(String::from))
-        .filter(|name| name.ends_with(", 1"))
-        .collect();
-    assert_eq!(
-        order,
-        [
-            "Needs you, 1",
-            "Ready to ship, 1",
-            "Waiting on you, 1",
-            "Working, 1"
-        ]
-    );
-    assert_eq!(cards_in(&runtime, "ready-to-ship"), ["Green and approved"]);
     let primary = node(&runtime, "card-t-ship-primary").expect("its Release offer");
     assert_eq!(primary["name"], "Release after review");
     press(&mut runtime, "card-t-ship-primary");
@@ -2326,7 +2173,10 @@ fn the_sidebar_lists_projects_starred_first_with_what_needs_you_and_settings_sti
     let items = vec![snapshot_with(
         &pc(),
         vec![
-            in_payments(task("t-1", "Refunds", "blocked", json!({})), false),
+            in_payments(
+                task("t-1", "Refunds", "blocked", json!({"needs": true})),
+                false,
+            ),
             in_payments(task("t-2", "Payouts", "active", json!({})), true),
         ],
         vec![
@@ -2380,23 +2230,23 @@ fn selecting_a_project_scopes_the_board_and_its_following_comes_back_with_it() {
         ],
     )];
     let mut runtime = runtime_of(&harness, items);
-    assert_eq!(cards_in(&runtime, "working").len(), 3);
+    assert_eq!(cards_in(&runtime, "building").len(), 3);
     press(&mut runtime, "project-inst-pc-project-payments");
-    let mut names = cards_in(&runtime, "working");
+    let mut names = cards_in(&runtime, "building");
     names.sort();
     assert_eq!(names, ["Payouts", "Refunds"]);
     press(&mut runtime, "following");
-    assert_eq!(cards_in(&runtime, "working"), ["Refunds"]);
+    assert_eq!(cards_in(&runtime, "building"), ["Refunds"]);
     press(&mut runtime, "open-chat");
     assert!(!runtime.state.nav.chat.is_open());
     press(&mut runtime, "nav-board");
-    assert_eq!(cards_in(&runtime, "working").len(), 3);
+    assert_eq!(cards_in(&runtime, "building").len(), 3);
     assert!(
         runtime.state.nav.chat.is_open(),
         "the Flock keeps its own chat layout"
     );
     press(&mut runtime, "project-inst-pc-project-payments");
-    assert_eq!(cards_in(&runtime, "working"), ["Refunds"]);
+    assert_eq!(cards_in(&runtime, "building"), ["Refunds"]);
     assert!(
         !runtime.state.nav.chat.is_open(),
         "the Project's chat layout comes back"
@@ -2419,14 +2269,14 @@ fn a_related_task_link_shows_the_task_where_following_would_hide_it() {
     press(&mut runtime, "project-inst-pc-project-payments");
     press(&mut runtime, "following");
     assert!(
-        cards_in(&runtime, "working").is_empty(),
+        cards_in(&runtime, "building").is_empty(),
         "nothing is followed yet"
     );
     press(&mut runtime, "nav-machines");
     press(&mut runtime, "related-inst-pc:t-1");
     assert_eq!(runtime.state.nav.page, Page::Board);
     assert_eq!(
-        cards_in(&runtime, "working"),
+        cards_in(&runtime, "building"),
         ["Refunds"],
         "the Task the link named is on the board it opens"
     );
@@ -3058,7 +2908,8 @@ fn a_queued_task_form_keeps_start_inside_a_narrow_window_however_many_workflows_
                 "t-queued",
                 said,
                 "quiet",
-                json!({"queued": true, "run": "", "runs": [], "sentence": said}),
+                json!({"queued": true, "run": "", "runs": [], "sentence": said,
+                    "phase": "planning"}),
             )],
         )],
     );
@@ -3273,9 +3124,12 @@ fn moving_a_task_by_its_project_id_leaves_the_scope_it_was_in_and_comes_back_wit
         .unwrap(),
     );
     redraw(&mut runtime);
-    assert!(cards_in(&runtime, "working").is_empty(), "it left Payments");
+    assert!(
+        cards_in(&runtime, "building").is_empty(),
+        "it left Payments"
+    );
     press(&mut runtime, "project-inst-pc-project-refunds");
-    assert_eq!(cards_in(&runtime, "working"), ["Refunds"]);
+    assert_eq!(cards_in(&runtime, "building"), ["Refunds"]);
     let card = runtime
         .state
         .placed_by("inst-pc:t-1")
@@ -3346,4 +3200,268 @@ fn a_detail_read_for_one_round_that_answers_with_the_next_shows_no_tail_under_th
             .any(|line| line == "Reading its last lines…")
     );
     assert!(node(&runtime, "check-log").is_none());
+}
+
+fn phased(id: &str, name: &str, state: &str, phase: &str, more: Value) -> Value {
+    let mut one = task(id, name, state, more);
+    one["phase"] = json!(phase);
+    one
+}
+
+/// Each Phase column's label, in the order the board draws them.
+fn columns(runtime: &Runtime<App>) -> Vec<String> {
+    within(&runtime.accessibility_json())
+        .into_iter()
+        .filter(|n| n["role"] == "group")
+        .filter(|n| {
+            ["planning", "building", "review", "done"]
+                .iter()
+                .any(|key| n["key"] == *key)
+        })
+        .filter_map(|n| n["name"].as_str().map(String::from))
+        .collect()
+}
+
+fn drawn(runtime: &Runtime<App>, key: &str) -> rune::ElementInfo {
+    runtime
+        .elements()
+        .into_iter()
+        .find(|one| one.key.as_deref() == Some(key))
+        .unwrap_or_else(|| panic!("no {key} drawn"))
+}
+
+fn badged(runtime: &Runtime<App>, card: &str) -> bool {
+    node(runtime, card).is_some_and(|card| {
+        within(&card)
+            .iter()
+            .any(|n| n["key"] == "needs" && n["name"] == "Needs you")
+    })
+}
+
+#[test]
+fn each_task_is_drawn_in_the_phase_column_its_host_served_with_who_needs_you_counted() {
+    let harness = Harness::new();
+    let runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![
+                phased("t-plan", "Shape refunds", "active", "planning", json!({})),
+                phased("t-build", "Port the flow", "active", "building", json!({})),
+                phased(
+                    "t-stuck",
+                    "Which store?",
+                    "blocked",
+                    "building",
+                    json!({"needs": true}),
+                ),
+                phased(
+                    "t-read",
+                    "Read the diff",
+                    "stopped",
+                    "review",
+                    json!({"at": NOW - 120_000.0}),
+                ),
+                phased(
+                    "t-old",
+                    "Answer A",
+                    "blocked",
+                    "review",
+                    json!({"needs": true, "at": NOW - 300_000.0}),
+                ),
+                phased(
+                    "t-new",
+                    "Answer B",
+                    "blocked",
+                    "review",
+                    json!({"needs": true, "at": NOW - 180_000.0}),
+                ),
+                phased(
+                    "t-done",
+                    "Shipped",
+                    "done",
+                    "done",
+                    json!({"landed": true, "ended": NOW - DAY}),
+                ),
+            ],
+        )],
+    );
+    assert_eq!(
+        columns(&runtime),
+        ["Planning, 1", "Building, 2", "Review & test, 3", "Done, 1"]
+    );
+    assert_eq!(cards_in(&runtime, "planning"), ["Shape refunds"]);
+    assert_eq!(
+        cards_in(&runtime, "building"),
+        ["Which store?", "Port the flow"]
+    );
+    assert_eq!(
+        cards_in(&runtime, "review"),
+        ["Answer B", "Answer A", "Read the diff"],
+        "the Tasks that need you first, then the newest"
+    );
+    assert_eq!(
+        node(&runtime, "review-needs").unwrap()["name"],
+        "2 need you"
+    );
+    assert_eq!(
+        node(&runtime, "building-needs").unwrap()["name"],
+        "1 needs you"
+    );
+    assert!(node(&runtime, "planning-needs").is_none());
+    let done = node(&runtime, "done").unwrap();
+    assert!(
+        within(&done).iter().any(
+            |n| n["key"] == "done-t-done" && n["name"].as_str().unwrap().starts_with("Shipped")
+        ),
+        "{done:#}"
+    );
+}
+
+#[test]
+fn the_column_is_the_hosts_even_where_the_tasks_state_once_said_working() {
+    let harness = Harness::new();
+    let runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![phased(
+                "t-mr",
+                "Asks after its MR",
+                "active",
+                "review",
+                json!({"needs": true}),
+            )],
+        )],
+    );
+    assert_eq!(cards_in(&runtime, "review"), ["Asks after its MR"]);
+    assert!(cards_in(&runtime, "building").is_empty());
+    assert!(badged(&runtime, "card-t-mr"));
+}
+
+#[test]
+fn a_task_from_a_host_without_phases_is_drawn_in_building_with_its_question_and_no_badge() {
+    let harness = Harness::new();
+    let asked = question("r-t-old", "c1", "Keep the old path working?");
+    let runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t-old",
+                "Older host",
+                "blocked",
+                json!({"decision": asked, "questions": [asked]}),
+            )],
+        )],
+    );
+    assert_eq!(cards_in(&runtime, "building"), ["Older host"]);
+    assert!(!badged(&runtime, "card-t-old"));
+    assert!(
+        runtime
+            .elements()
+            .iter()
+            .any(|one| one.path.contains("card-t-old")
+                && one.text.as_deref() == Some("Keep the old path working?")),
+        "its question is still on its card"
+    );
+}
+
+#[test]
+fn needs_you_only_dims_the_rest_and_a_project_chosen_in_the_menu_recounts_the_columns() {
+    let harness = Harness::new();
+    let items = vec![snapshot_with(
+        &pc(),
+        vec![
+            in_payments(
+                phased(
+                    "t-1",
+                    "Refunds",
+                    "blocked",
+                    "review",
+                    json!({"needs": true}),
+                ),
+                false,
+            ),
+            in_payments(
+                phased("t-2", "Payouts", "active", "building", json!({})),
+                false,
+            ),
+            phased(
+                "t-3",
+                "Elsewhere",
+                "active",
+                "building",
+                json!({"projectId": {"installation": "inst-pc", "id": "project-cego"}}),
+            ),
+        ],
+        vec![
+            project("project-payments", "Payments", false, false),
+            project("project-cego", "CEGO Platform", false, false),
+        ],
+    )];
+    let mut runtime = runtime_of(&harness, items);
+    assert_eq!(
+        columns(&runtime),
+        ["Planning, 0", "Building, 2", "Review & test, 1", "Done, 0"]
+    );
+    assert_eq!(drawn(&runtime, "card-t-2").opacity, 1.0);
+    press(&mut runtime, "needs-only");
+    runtime.settle_all();
+    runtime.frame(1.0);
+    assert!(
+        drawn(&runtime, "card-t-2").opacity < 0.5,
+        "a Task that does not need you is dimmed"
+    );
+    assert!(drawn(&runtime, "card-t-3").opacity < 0.5);
+    assert_eq!(drawn(&runtime, "card-t-1").opacity, 1.0);
+    assert_eq!(
+        columns(&runtime),
+        ["Planning, 0", "Building, 2", "Review & test, 1", "Done, 0"],
+        "dimming counts nothing out"
+    );
+    press(&mut runtime, "projects-filter");
+    choose(&mut runtime, "Payments");
+    assert_eq!(
+        columns(&runtime),
+        ["Planning, 0", "Building, 1", "Review & test, 1", "Done, 0"]
+    );
+    assert_eq!(cards_in(&runtime, "building"), ["Payouts"]);
+}
+
+#[test]
+fn the_headline_says_who_needs_you_what_is_moving_and_which_plans_are_ready() {
+    let harness = Harness::new();
+    let mut tasks: Vec<Value> = (0..3)
+        .map(|n| {
+            phased(
+                &format!("t-ask-{n}"),
+                "Asks",
+                "blocked",
+                "review",
+                json!({"needs": true}),
+            )
+        })
+        .collect();
+    tasks.extend((0..4).map(|n| {
+        phased(
+            &format!("t-run-{n}"),
+            "Runs",
+            "active",
+            "building",
+            json!({}),
+        )
+    }));
+    tasks.push(phased(
+        "t-plan",
+        "Planned",
+        "stopped",
+        "planning",
+        json!({"planReady": true}),
+    ));
+    let runtime = runtime_of(&harness, vec![snapshot(&pc(), tasks)]);
+    assert_eq!(
+        node(&runtime, "header").unwrap()["name"],
+        "3 need you · 4 others are moving · 1 plan is ready to hand over"
+    );
 }

@@ -1,10 +1,8 @@
-//! The Board drawn: the header sentence, the board's own trouble, alerts, then the sections
-//! of cards, as `FlockBoard.vue` and `BoardCard.vue` lay them out, in Rune's own look.
+//! The Board drawn: the headline and its filters, the board's own trouble, alerts, then the four
+//! Phase columns of cards, in Rune's own look.
 
 use super::cards::{self, CardAction};
-use super::model::{
-    self, Placed, Section, fold_finished, fold_waiting, not_live_title, section_of,
-};
+use super::model::{self, Column, Placed, column_of, needs_you, not_live_title};
 use super::{answers, as_of_said, dialogs};
 use crate::record::flow_of;
 use crate::record::tabs::recovery_of;
@@ -20,7 +18,8 @@ use rune_kit::{
 };
 use std::collections::HashMap;
 
-const CARD_MIN: f32 = 300.0;
+const LANE_MIN: f32 = 248.0;
+const DONE_MIN: f32 = 204.0;
 const GAP: f32 = 12.0;
 const PAD: f32 = 24.0;
 
@@ -30,23 +29,18 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     let placed = model::scoped(&app.machines, app.nav.scope.as_ref(), app.following());
     let ids = card_ids(&placed);
     let mrs: HashMap<String, Vec<cards::FlockMr>> = cards::flock_mrs(&placed).into_iter().collect();
-    let columns = if board.width > 0.0 {
-        (((board.width - 2.0 * PAD + GAP) / (CARD_MIN + GAP)).floor() as usize).max(1)
+    let room = (board.width - 2.0 * PAD).max(0.0);
+    let even = (room - 3.0 * GAP) / 3.7;
+    let (lane, last) = if even * 0.7 < DONE_MIN {
+        ((room - 3.0 * GAP - DONE_MIN) / 3.0, DONE_MIN)
     } else {
-        3
+        (even, even * 0.7)
     };
-    let draw = |cards: &[&Placed<'_>], layer: &mut Vec<El>| {
-        grid(
-            cards
-                .iter()
-                .map(|p| card(app, k, p, &ids[&p.key], mrs.get(&p.key), layer))
-                .collect(),
-            columns,
-        )
-    };
+    let lane = lane.max(LANE_MIN);
+    let overflows = board.width > 0.0 && 3.0 * (lane + GAP) + last > room + 0.5;
 
-    let mut body = col().key("board-body").w_full().gap(28.0);
-    if board.columns.replace(columns) != columns {
+    let mut body = col().key("board-body").w_full().gap(20.0);
+    if board.lane.replace(lane) != lane {
         body = body.instant_changes();
     }
     let connecting = !board.flock.heard
@@ -60,7 +54,7 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         let mut top = col()
             .w_full()
             .gap(10.0)
-            .child(header(app, k, &placed))
+            .child(header(app, k, &placed, layer))
             .children((app.picking() > 0).then(|| filing_bar(app, k)));
         if let Some(said) = model::reaching_said(&reaching, app.offset()) {
             top = top.child(reaching_line(k, said));
@@ -75,93 +69,46 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                     .color(k.c.text_muted),
             );
         }
-        let now = board.now();
-        for section in Section::ALL {
-            let all: Vec<Placed<'_>> = placed
+        let mut lanes = row().key("lanes").gap(GAP).items_start();
+        for column in Column::ALL {
+            let all: Vec<&Placed<'_>> = placed
                 .iter()
-                .filter(|p| section_of(p.task) == section)
-                .cloned()
+                .filter(|p| column_of(p.task) == column)
                 .collect();
-            if all.is_empty() {
-                continue;
-            }
+            let needs = all.iter().filter(|p| needs_you(p.task)).count();
             let mut part = col()
-                .key(section.key())
+                .key(column.key())
                 .role("group")
-                .label(format!("{}, {}", section.label(), all.len()))
+                .label(format!("{}, {}", column.label(), all.len()))
                 .gap(10.0)
-                .w_full();
-            match section {
-                Section::Finished => {
-                    let (unseen, seen) = fold_finished(&all);
-                    let open = board.finished_open;
-                    let toggle = |app: &mut App| app.board.finished_open ^= true;
-                    if unseen.is_empty() {
-                        part = part.child(disclosure(
-                            k,
-                            "finished-seen",
-                            section_title(k, section, all.len(), None),
-                            format!("{} finished", seen.len()),
-                            open,
-                            toggle,
-                        ));
-                    } else {
-                        part = part
-                            .child(section_heading(
-                                k,
-                                section,
-                                all.len(),
-                                Some(format!("{} unseen", unseen.len())),
-                            ))
-                            .child(draw(&unseen, layer));
-                        if !seen.is_empty() {
-                            let title = format!("{} seen", seen.len());
-                            part = part.child(disclosure(
-                                k,
-                                "finished-seen",
-                                fold_title(k, &title),
-                                title,
-                                open,
-                                toggle,
-                            ));
-                        }
-                    }
-                    if open && !seen.is_empty() {
-                        part = part.child(draw(&seen, layer));
-                    }
-                }
-                Section::Waiting => {
-                    let (recent, older) = fold_waiting(&all, now);
-                    part = part.child(section_heading(k, section, recent.len(), None));
-                    if !recent.is_empty() {
-                        part = part.child(draw(&recent, layer));
-                    }
-                    if !older.is_empty() {
-                        let open = board.older_open;
-                        let title = format!("{} older than a week", older.len());
-                        part = part.child(disclosure(
-                            k,
-                            "waiting-older",
-                            fold_title(k, &title),
-                            title,
-                            open,
-                            |app: &mut App| app.board.older_open ^= true,
-                        ));
-                        if open {
-                            part = part.child(draw(&older, layer));
-                        }
-                    }
-                }
-                _ => {
-                    let every: Vec<&Placed<'_>> = all.iter().collect();
-                    part = part
-                        .child(section_heading(k, section, all.len(), None))
-                        .child(draw(&every, layer));
-                }
-            }
-            body = body.child(part);
+                .w(if column == Column::Done { last } else { lane })
+                .child(column_heading(k, column, all.len(), needs));
+            part = if column == Column::Done {
+                part.child(done_list(app, k, &all, &ids))
+                    .child(archived(app, k))
+            } else if all.is_empty() {
+                part.child(
+                    text(empty_said(column))
+                        .key(format!("{}-empty", column.key()))
+                        .font(k.ty.small)
+                        .color(k.c.text_faint)
+                        .wrap()
+                        .w_full(),
+                )
+            } else {
+                part.child(
+                    col().gap(GAP).w_full().children(
+                        all.iter()
+                            .map(|p| card(app, k, p, &ids[&p.key], mrs.get(&p.key), layer)),
+                    ),
+                )
+            };
+            lanes = lanes.child(part);
         }
-        body = body.child(archived(app, k));
+        if overflows {
+            body = body.child(lanes_nav(k));
+        }
+        body = body.child(el().key("lanes-scroll").w_full().scroll_x().child(lanes));
     }
 
     let scroll = col()
@@ -346,7 +293,7 @@ fn card_ids(placed: &[Placed<'_>]) -> HashMap<String, String> {
 pub struct FocusSeen {
     pub key: String,
     pub card: String,
-    /// Its section, as `Section::ALL` orders them, and its place in that section.
+    /// Its column, as `Column::ALL` orders them, and its place in that column.
     pub place: (usize, usize),
 }
 
@@ -365,44 +312,24 @@ pub fn focus_seen(app: &App, elements: &[rune::ElementInfo]) -> Option<FocusSeen
     })
 }
 
-/// Where in the board the card drawn as `card` rests: its section and its place in it, which is
-/// the row a row-per-column layout draws it in.
+/// Where in the board the card drawn as `card` rests: its column and its place in it.
 pub fn placed_at(app: &App, card: &str) -> Option<(usize, usize)> {
     let scoped = model::scoped(&app.machines, app.nav.scope.as_ref(), app.following());
     let ids = card_ids(&scoped);
     let at = scoped
         .iter()
         .position(|one| ids.get(&one.key).is_some_and(|id| id == card))?;
-    let section = model::section_of(scoped[at].task);
-    let rank = model::Section::ALL.iter().position(|one| *one == section)?;
+    let column = column_of(scoped[at].task);
     let index = scoped[..at]
         .iter()
-        .filter(|one| model::section_of(one.task) == section)
+        .filter(|one| column_of(one.task) == column)
         .count();
-    Some((rank, index))
+    Some((column.rank(), index))
 }
 
-fn grid(cards: Vec<El>, columns: usize) -> El {
-    let mut rows = col().gap(GAP).w_full();
-    let mut cards = cards.into_iter().peekable();
-    let mut at = 0;
-    while cards.peek().is_some() {
-        let line: Vec<El> = cards.by_ref().take(columns).collect();
-        rows = rows.child(
-            el().key(format!("row-{at}"))
-                .w_full()
-                .equal_columns(columns)
-                .gap(GAP)
-                .children(line),
-        );
-        at += 1;
-    }
-    rows
-}
-
-fn header(app: &App, k: &Kit, placed: &[Placed<'_>]) -> El {
+fn header(app: &App, k: &Kit, placed: &[Placed<'_>], layer: &mut Vec<El>) -> El {
     let tasks: Vec<_> = placed.iter().map(|p| p.task).collect();
-    let (said, urgent) = super::model::header_sentence(&tasks, Some(app.board.now()));
+    let (said, urgent) = model::headline(&tasks);
     let said = if app.board.flock.heard || !app.machines.is_empty() {
         said
     } else {
@@ -431,9 +358,168 @@ fn header(app: &App, k: &Kit, placed: &[Placed<'_>]) -> El {
                 .role("status")
                 .label(said)
                 .live_region(LiveRegion::Polite)
-                .truncate(),
+                .truncate()
+                .grow(1.0)
+                .shrink(),
         )
+        .child(filters(app, k, layer))
 }
+
+fn toggle(said: &str, on: bool, help: &str, press: fn(&mut App)) -> Button {
+    Button::new(said)
+        .variant(if on {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Ghost
+        })
+        .control_size(ControlSize::Small)
+        .expanded(on)
+        .help(help)
+        .on_press(press)
+}
+
+/// Needs you only, Following, and the Projects menu, which scopes the board as the sidebar does.
+fn filters(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+    const MENU: &str = "projects-filter";
+    let (live, _) = model::project_rows(&app.machines);
+    let chosen = app.scoped_project().map_or_else(
+        || "All Projects".to_string(),
+        |(_, project)| project.name.clone(),
+    );
+    let open = app.board.menu.as_deref() == Some(MENU);
+    let trigger = Button::new(chosen)
+        .icon(&icons::CHEVRON_DOWN)
+        .variant(if app.nav.scope.is_some() {
+            ButtonVariant::Contrast
+        } else {
+            ButtonVariant::Ghost
+        })
+        .control_size(ControlSize::Small)
+        .expanded(open)
+        .on_press(|app: &mut App| {
+            app.board.menu = (app.board.menu.as_deref() != Some(MENU)).then(|| MENU.to_string());
+        })
+        .build(k)
+        .key(MENU);
+    let mut menu = Menu::new("projects-menu")
+        .trigger(trigger)
+        .open(open)
+        .placement(rune_kit::Placement::BottomEnd)
+        .on_close(|app: &mut App| app.board.menu = None)
+        .item(
+            MenuItem::new("All Projects").on_select_tx(|app: &mut App, tx| {
+                app.board.menu = None;
+                app.open_scope(None, tx);
+            }),
+        );
+    for one in &live {
+        let scope = one.scope();
+        menu = menu.item(MenuItem::new(one.project.name.clone()).on_select_tx(
+            move |app: &mut App, tx| {
+                app.board.menu = None;
+                app.open_scope(Some(scope.clone()), tx);
+            },
+        ));
+    }
+    row()
+        .key("filters")
+        .gap(6.0)
+        .center_y()
+        .child(
+            toggle(
+                "Needs you only",
+                app.board.needs_only,
+                "Dim everything that does not need you",
+                |app| app.board.needs_only ^= true,
+            )
+            .build(k)
+            .key("needs-only"),
+        )
+        .child(
+            toggle(
+                "Following",
+                app.following(),
+                "Show only the Tasks you follow, in this scope",
+                App::toggle_following,
+            )
+            .build(k)
+            .key("following"),
+        )
+        .child(menu.build(k, layer))
+}
+
+/// Back and More columns, where the columns are wider than the board.
+fn lanes_nav(k: &Kit) -> El {
+    let to = |said: &str, key: &str, x: f32| {
+        Button::new(said)
+            .variant(ButtonVariant::Outline)
+            .control_size(ControlSize::Small)
+            .on_press_tx(move |_: &mut App, tx| tx.scroll_to_x("lanes-scroll", x))
+            .build(k)
+            .key(key.to_string())
+    };
+    row()
+        .key("lanes-nav")
+        .w_full()
+        .gap(6.0)
+        .center_y()
+        .child(to("Back", "lanes-back", 0.0))
+        .child(el().grow(1.0))
+        .child(to("More columns", "lanes-more", f32::MAX))
+}
+
+fn empty_said(column: Column) -> &'static str {
+    match column {
+        Column::Planning => "Nothing is being planned.",
+        Column::Building => "Collie is not building anything here.",
+        Column::Review => "Nothing is waiting for your review.",
+        Column::Done => "Nothing has finished here yet.",
+    }
+}
+
+/// Done as a quiet list: each Task's name, how it ended and when, and its Project; unseen first.
+fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, String>) -> El {
+    let now = app.board.now();
+    let offset = app.offset() as i64;
+    let (unseen, seen): (Vec<&&Placed<'_>>, Vec<&&Placed<'_>>) =
+        done.iter().partition(|p| p.task.unseen == Some(true));
+    let rows = unseen.into_iter().chain(seen).map(|p| {
+        let task = p.task;
+        let ended = match task.state {
+            _ if task.landed => "Landed",
+            State::Failed => "Failed",
+            State::Stopped => "Stopped",
+            State::Abandoned => "Abandoned",
+            _ => "Finished",
+        };
+        let at = iso_of(task.ended.unwrap_or(task.at));
+        let mut said = vec![
+            task.name.clone(),
+            format!(
+                "{ended} {}",
+                crate::record::when::when_at(&at, now, |_| offset)
+            ),
+        ];
+        if app.nav.scope.is_none()
+            && let Some(project) = task
+                .project_id
+                .as_ref()
+                .and_then(|id| id.as_ref())
+                .and_then(|id| project_name(app, id))
+        {
+            said.push(project);
+        }
+        let opens = p.key.clone();
+        Button::new(said.join(" · "))
+            .variant(ButtonVariant::Ghost)
+            .control_size(ControlSize::Small)
+            .on_press(move |app: &mut App| app.open_card(&opens))
+            .build(k)
+            .key(format!("done-{}", ids[&p.key].trim_start_matches("card-")))
+    });
+    col().key("done-list").gap(2.0).w_full().children(rows)
+}
+
 fn callout(
     k: &Kit,
     key: String,
@@ -594,45 +680,43 @@ fn alerts(app: &App, k: &Kit) -> Vec<El> {
     all
 }
 
-/// A section's name and how many cards it holds, in its tone.
-fn section_title(k: &Kit, section: Section, count: usize, note: Option<String>) -> El {
-    let tone = match section {
-        Section::NeedsYou => k.c.warning,
-        Section::ReadyToShip | Section::Waiting => collie_desktop_theme::tones(k.dark).ready,
-        Section::Working => k.c.info,
-        Section::Queued => StateColors {
-            bg: k.c.layer_02,
-            fg: k.c.text_muted,
-            border: k.c.border_weak,
-            icon: k.c.icon_muted,
-        },
-        Section::Finished => k.c.success,
-    };
-    row()
+/// A column's name, how many cards it holds, and how many of those need the human, in amber.
+fn column_heading(k: &Kit, column: Column, count: usize, needs: usize) -> El {
+    let mut heading = row()
+        .h(28.0)
         .gap(8.0)
         .center_y()
-        .a11y_hidden()
-        .child(text(section.label()).font(k.ty.ui_medium).color(tone.fg))
+        .child(
+            text(column.label())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .a11y_hidden(),
+        )
         .child(
             el().px(6.0)
                 .h(18.0)
                 .radius(9.0)
-                .fill(tone.bg)
+                .fill(k.c.layer_02)
                 .center()
+                .a11y_hidden()
                 .child(
                     text(count.to_string())
                         .font(k.ty.text_xsmall_medium)
-                        .color(tone.fg),
+                        .color(k.c.text_muted),
                 ),
-        )
-        .children(note.map(|note| text(note).font(k.ty.small).color(k.c.info.fg)))
-}
-
-fn section_heading(k: &Kit, section: Section, count: usize, note: Option<String>) -> El {
-    row()
-        .h(28.0)
-        .center_y()
-        .child(section_title(k, section, count, note))
+        );
+    if needs > 0 {
+        let said = format!("{needs} need{} you", if needs == 1 { "s" } else { "" });
+        heading = heading.child(
+            text(said.clone())
+                .key(format!("{}-needs", column.key()))
+                .role("status")
+                .label(said)
+                .font(k.ty.small_medium)
+                .color(k.c.warning.fg),
+        );
+    }
+    heading
 }
 
 /// A fold's own title, quieter than a section's.
@@ -1087,8 +1171,16 @@ fn card(
             .child(status.a11y_hidden()),
     );
     let head = head.child(el().mt(-3.0).mr(-4.0).child(menu));
+    let needs = needs_you(task);
+    let badge = needs.then(|| {
+        row().child(
+            pill(k, "needs", "Needs you", Some(&c.warning))
+                .role("status")
+                .label("Needs you"),
+        )
+    });
 
-    let (fill, edge) = if task.state == State::Blocked {
+    let (fill, edge) = if needs {
         // Opaque, so the card's shadow does not show through its wash.
         (
             collie_desktop_theme::flat(c.warning.bg.alpha(0.5), c.surface_raised),
@@ -1122,6 +1214,7 @@ fn card(
         .shadow(1.0, 3.0, c.black.alpha(if k.dark { 0.3 } else { 0.07 }))
         .hover(c.surface_hover)
         .focus_ring(2.0, 2.0, c.border_focus)
+        .children(badge)
         .child(head)
         .child(
             text(narrative.clone())
@@ -1540,7 +1633,13 @@ fn card(
         }),
         None => card,
     };
-    if live { card } else { card.opacity(0.6) }
+    let dimmed = app.board.needs_only && !needs;
+    let opacity = if live { 1.0 } else { 0.6 } * if dimmed { 0.38 } else { 1.0 };
+    if opacity < 1.0 {
+        card.opacity(opacity)
+    } else {
+        card
+    }
 }
 
 fn notices(app: &App, k: &Kit) -> El {

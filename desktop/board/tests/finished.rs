@@ -111,6 +111,14 @@ fn press(runtime: &mut Runtime<App>, key: &str) {
     runtime.frame(1.0);
 }
 
+/// Finished earlier is at the foot of Done, which a narrow board scrolls to.
+fn open_finished_earlier(runtime: &mut Runtime<App>) {
+    if !keys(runtime, "lanes-more").is_empty() {
+        press(runtime, "lanes-more");
+    }
+    press(runtime, "finished-earlier");
+}
+
 fn settle(harness: &Harness<App>, runtime: &mut Runtime<App>) {
     harness.settle(&mut runtime.state);
     runtime.invalidate();
@@ -154,7 +162,7 @@ fn an_archived_task_is_found_under_finished_in_the_flock_and_its_project_and_ope
         "nothing archived is read until asked for"
     );
 
-    press(&mut runtime, "finished-earlier");
+    open_finished_earlier(&mut runtime);
     assert_eq!(
         asked(&harness),
         vec![
@@ -288,7 +296,7 @@ fn an_archived_task_is_found_under_finished_in_the_flock_and_its_project_and_ope
 fn the_first_page_reads_one_page_from_each_machine_and_older_reads_only_the_machine_it_waits_on() {
     let harness = Harness::new();
     let mut runtime = runtime_of(&harness);
-    press(&mut runtime, "finished-earlier");
+    open_finished_earlier(&mut runtime);
     let twenty = |installation: &str, from: f64, step: f64| -> Vec<Value> {
         (0..20)
             .map(|n| {
@@ -334,7 +342,7 @@ fn the_first_page_reads_one_page_from_each_machine_and_older_reads_only_the_mach
 fn a_machine_that_could_not_be_read_is_retried_alone_and_the_others_stay_listed() {
     let harness = Harness::new();
     let mut runtime = runtime_of(&harness);
-    press(&mut runtime, "finished-earlier");
+    open_finished_earlier(&mut runtime);
     harness
         .fake
         .refuse("finishedTasks", "mk-laptop did not answer");

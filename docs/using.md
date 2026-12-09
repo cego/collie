@@ -651,8 +651,21 @@ It is a **board of Tasks, not a table of Runs**
 [Task](../CONTEXT.md), whatever Runs that Task took. A header sentence, then six sections:
 **Needs you**, **Ready to ship**, **Waiting on you**, **Working**, **Queued** (a Task queued
 from one instruction before any Run exists), and **Finished**. A decision beats liveness, liveness beats history, and history is
-split by whether the work **landed**. The order is the board model's own, and `collie board`,
-chat's `collie_herd` and Desktop list the sections the same way.
+split by whether the work **landed**. The order is the board model's own, and `collie board`
+and chat's `collie_herd` list the sections the same way.
+
+Desktop draws the same Tasks as the loop they go round, in four columns by the phase the
+host serves: **Planning**, **Building**, **Review & test** and **Done**. Each column's head
+counts its Tasks and, in amber, how many need you; inside it, Tasks that need you come
+first, then the newest. A card that needs you wears an amber **Needs you** chip, and the
+sidebar counts those per Project. Done is a quiet list, a line per Task with how it ended,
+the day and its Project, unseen first, with **Finished earlier** at its foot. A Task from a
+host that serves no phase is drawn in Building with no chip, its question still on its
+card. The headline says `N need you · moving · plans ready to hand over · quiet`, leaving
+out a clause that counts nothing. **Needs you only** dims every other card and leaves the
+counts alone, **Following** is the same toggle as before, and the **Projects** menu scopes
+the board as the sidebar does. A window too narrow for the four scrolls them sideways,
+with **Back** and **More columns**.
 
 A **Queued** card is a Task with no Run yet: its name opens the Task's **Overview**, whose
 goal is the instruction exactly as it was given, and **Start a Run…** offers the Workflows

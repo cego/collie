@@ -212,14 +212,14 @@ pub struct Board {
     /// Why the last `kssh login` failed.
     pub login_refused: Option<String>,
     told: usize,
-    pub finished_open: bool,
-    pub older_open: bool,
+    /// Needs you only: every card that does not need the human is dimmed.
+    pub needs_only: bool,
     /// The scope's Tasks archived off the board, once asked for.
     pub finished: finished::Finished,
     /// The board's width, for its columns.
     pub width: f32,
-    /// The columns last drawn, so a change of them lands at once rather than springing.
-    pub columns: std::cell::Cell<usize>,
+    /// The column width last drawn, so a change of it lands at once rather than springing.
+    pub lane: std::cell::Cell<f32>,
     /// The control the keyboard last had, and the card and place it was in, as a frame drew it.
     pub focus_seen: std::cell::RefCell<Option<view::FocusSeen>>,
     /// A control to put focus back on once the card it is in shows again.

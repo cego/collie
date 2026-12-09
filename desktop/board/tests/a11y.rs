@@ -192,6 +192,7 @@ fn with_projects(width: f32) -> Runtime<App> {
                 ],
                 "tasks": [{
                     "id": "t-1", "name": "Refunds", "project": "content", "state": "blocked",
+                    "needs": true,
                     "steps": [], "sentence": "Refunds is waiting on you.", "age": "5m",
                     "drift": null, "held": null, "heldBy": null, "decision": null, "agents": [],
                     "children": [], "mr": null, "branch": null, "disposition": null,
@@ -220,8 +221,7 @@ fn with_projects(width: f32) -> Runtime<App> {
     runtime.frame(0.016);
     runtime
 }
-/// A board of one Machine whose `states` say what each Task's state is: `moving` is blocked,
-/// so a fold of a second item moves it from Working to Needs you.
+/// A board of one Machine with one Task in Building, which a second item moves to Review & test.
 fn moving() -> Runtime<App> {
     let task = |state: &str| {
         json!({"id": "t-1", "name": "Refunds", "project": "content", "state": state,
@@ -257,7 +257,7 @@ fn moving() -> Runtime<App> {
 }
 
 #[test]
-fn a_card_that_moves_to_another_section_keeps_the_keyboard_on_its_control() {
+fn a_card_that_moves_to_another_column_keeps_the_keyboard_on_its_control() {
     let mut runtime = moving();
     for _ in 0..60 {
         press(&mut runtime, Key::Tab);
@@ -268,12 +268,13 @@ fn a_card_that_moves_to_another_section_keeps_the_keyboard_on_its_control() {
     let held = focused(&runtime).expect("a card control takes the keyboard");
     // The app records where the keyboard is as each frame is drawn, which is what a move consults.
     collie_desktop_board::frame_drawn(&runtime, 0.0);
-    // The Task is blocked on the host's next update, so its card leaves Working for Needs you.
+    // The host's next update puts the Task in Review & test, so its card leaves Building.
     runtime.state.apply(
         serde_json::from_value(json!({
             "machine": {"installation": "inst-pc", "profile": "local", "name": "mk-pc"},
             "message": {"_tag": "Upsert", "seq": 2, "task": {
                 "id": "t-1", "name": "Refunds", "project": "content", "state": "blocked",
+                "phase": "review", "needs": true,
                 "steps": [], "sentence": "Refunds needs you.", "age": "5m", "drift": null,
                 "held": null, "heldBy": null, "decision": null, "agents": [], "children": [],
                 "mr": null, "branch": null, "disposition": null, "landed": false, "ended": null,
@@ -283,7 +284,7 @@ fn a_card_that_moves_to_another_section_keeps_the_keyboard_on_its_control() {
         }))
         .unwrap(),
     );
-    // The card is new where it landed, and its section springs into place: it takes the
+    // The card is new where it landed, and its column springs into place: it takes the
     // keyboard back once it shows.
     runtime.settle_all();
     for at in 1..8 {
@@ -292,13 +293,13 @@ fn a_card_that_moves_to_another_section_keeps_the_keyboard_on_its_control() {
     assert_eq!(
         focused(&runtime).as_deref(),
         Some(held.as_str()),
-        "the control the keyboard was on is still the one it is on, in its new section"
+        "the control the keyboard was on is still the one it is on, in its new column"
     );
     let tree = runtime.accessibility_json();
     assert!(
         within(&tree)
             .into_iter()
-            .any(|node| node["key"] == "needs-you"),
+            .any(|node| node["key"] == "review" && node["name"] == "Review & test, 1"),
         "the card really moved"
     );
 }

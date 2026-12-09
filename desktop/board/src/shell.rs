@@ -8,9 +8,7 @@ mod usage;
 pub use files::shell_quoted;
 pub use usage::{UsageEntry, usage_due, usage_entries};
 
-use crate::board::model::{
-    Ordered, ProjectRow, Scope, Section, needs_by_project, project_rows, section_of,
-};
+use crate::board::model::{Ordered, ProjectRow, Scope, needs_by_project, needs_you, project_rows};
 use crate::calls::CallError;
 use crate::pages::usage::Level;
 use crate::{App, board_pane, chat_pane_in, icons, pages};
@@ -357,23 +355,10 @@ fn machine_of<'a>(app: &'a App, installation: &str) -> Option<&'a str> {
         .find(|shown| shown.machine.installation == installation)
         .map(|shown| shown.machine.name.as_str())
 }
-/// What the board's toolbar offers of the scope it is in: Following everywhere, and the Project's
-/// own star and archive where one is selected.
+/// What the board's toolbar offers of the scope it is in: a new Project everywhere, and the
+/// Project's own star and archive where one is selected.
 fn project_controls(app: &App, k: &Kit) -> Vec<El> {
-    let mut controls = vec![
-        Button::new("Following")
-            .variant(if app.following() {
-                ButtonVariant::Contrast
-            } else {
-                ButtonVariant::Ghost
-            })
-            .control_size(ControlSize::Small)
-            .expanded(app.following())
-            .help("Show only the Tasks you follow, in this scope")
-            .on_press(|app: &mut App| app.toggle_following())
-            .build(k)
-            .key("following"),
-    ];
+    let mut controls = Vec::new();
     controls.push(
         Button::new("New Project")
             .icon(&icons::PLUS)
@@ -456,13 +441,9 @@ fn nav_row(app: &App, page: Page, k: &Kit) -> El {
     let mut row = SidebarRow::new(page.title())
         .icon(page.icon())
         .selected(app.nav.page == page);
-    // The Board row counts what needs the human, as the board's first section does.
+    // The Board row counts the Tasks that need the human.
     if page == Page::Board {
-        let needs = app
-            .placed()
-            .iter()
-            .filter(|p| section_of(p.task) == Section::NeedsYou)
-            .count();
+        let needs = app.placed().iter().filter(|p| needs_you(p.task)).count();
         if needs > 0 {
             row = row.badge(needs.to_string());
         }

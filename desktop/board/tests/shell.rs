@@ -349,7 +349,8 @@ fn the_board_row_counts_what_needs_you() {
     let mut app = live_app(&harness, &[]);
     let mut needs = snapshot("p-mk-pc", "mk-pc");
     needs["message"]["tasks"] = json!([{
-        "id": "t1", "name": "Ask", "project": "content", "state": "blocked", "steps": [],
+        "id": "t1", "name": "Ask", "project": "content", "state": "blocked", "needs": true,
+        "steps": [],
         "sentence": "", "age": "5m", "drift": null, "held": null, "heldBy": null,
         "decision": null, "agents": [], "children": [], "mr": null, "branch": null,
         "disposition": null, "landed": false, "ended": null, "mrState": null,
