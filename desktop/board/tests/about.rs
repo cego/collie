@@ -8,6 +8,7 @@ use collie_desktop_board::App;
 use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
 use collie_desktop_board::pages::about::{Line, UPGRADE_SAID, described, line_diff};
+use collie_desktop_board::pages::clock::{Zone, epoch_ms};
 use collie_desktop_board::shell::Page;
 use collie_desktop_protocol::generated::{Capabilities, FlockItem};
 use rune::{Key, KeyEvent, Mods, Runtime};
@@ -49,13 +50,6 @@ fn scope(id: &str) -> collie_desktop_board::board::model::Scope {
     }
 }
 
-/// Times are said on a UTC clock, whatever this computer's zone.
-fn utc() {
-    static ONCE: std::sync::Once = std::sync::Once::new();
-    // SAFETY: set once, before any test reads the clock's zone.
-    ONCE.call_once(|| unsafe { std::env::set_var("TZ", "UTC") });
-}
-
 const NOW: &str = "Refunds over 500 EUR need one approver.";
 const PROPOSED: &str = "Refunds over 500 EUR need two approvers.";
 
@@ -76,9 +70,12 @@ fn capable() -> Value {
 
 /// Payments open on the vm, its About opened from the board's toolbar and answered.
 fn opened(harness: &Harness<App>, read: Value) -> (Runtime<App>, f64) {
-    utc();
     let mut app = flock_app(harness);
-    app.apply(payments(None));
+    app.board.clock = epoch_ms("2026-12-09T12:00:00.000Z");
+    app.pages.about.zone = Some(Zone::fixed(3600));
+    let mut pay = project("pay", "Payments");
+    pay["archived"] = read["archived"].clone();
+    app.apply(board(vec![pay, project("ref", "Refunds")]));
     let mut runtime = runtime(app);
     runtime.update(|app, tx| app.open_scope(Some(scope("pay")), tx));
     let mut at = 2000.0;
@@ -244,7 +241,7 @@ fn a_stale_save_keeps_the_typed_text_and_names_who_changed_it_and_when() {
     );
     settle(&harness, &mut runtime);
     let moved = json!({ "text": "# Payments\n\nRobin's words.", "revision": 3,
-        "at": "2025-12-01T10:45:00.000Z", "by": "Robin" });
+        "at": "2026-12-01T10:45:00.000Z", "by": "Robin" });
     harness
         .fake
         .answer("projectAbout", Ok(about(json!({ "description": moved }))));
@@ -261,7 +258,7 @@ fn a_stale_save_keeps_the_typed_text_and_names_who_changed_it_and_when() {
     assert_eq!(editor.text.text, "# Payments\n\nMy words.");
     assert!(said(
         &runtime,
-        "Robin changed the description 1 Dec 2025, 10:45 while you edited"
+        "Robin changed the description 1 Dec, 11:45 while you edited"
     ));
     assert!(said(&runtime, "nothing was written"));
 
@@ -616,4 +613,73 @@ fn a_diff_too_large_to_compare_line_by_line_is_shown_replaced_whole() {
     assert_eq!(diff.len(), 2004);
     assert!(diff[..1002].iter().all(|l| matches!(l, Line::Removed(_))));
     assert!(diff[1002..].iter().all(|l| matches!(l, Line::Added(_))));
+}
+
+#[test]
+fn a_proposal_answered_elsewhere_while_edited_keeps_the_text_and_is_not_saved() {
+    let harness = Harness::<App>::new();
+    let proposal = json!({ "id": "dp-1", "hash": "h-1", "text": PROPOSED, "base": 2,
+        "rationale": "why", "proposed_by": "chat", "proposed_at": "2026-12-01T11:00:00.000Z" });
+    let (mut runtime, mut at) = opened(&harness, about(json!({ "proposals": [proposal] })));
+    tap(&mut runtime, "about-edit-first", &mut at);
+    typed(&mut runtime, "My words for it.");
+    tap(&mut runtime, "about-save", &mut at);
+    harness.fake.answer(
+        "act",
+        Err(CallError("proposal dp-1 is no longer pending".into())),
+    );
+    settle(&harness, &mut runtime);
+    harness.fake.answer("projectAbout", Ok(about(json!({}))));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(at);
+
+    let editor = runtime
+        .state
+        .pages
+        .about
+        .editor
+        .as_ref()
+        .expect("still open");
+    assert_eq!(editor.text.text, "My words for it.");
+    assert!(said(&runtime, "already answered"));
+    assert!(!shows(&runtime, "about-save"), "it cannot be saved");
+    runtime.update(|app, _| app.save_description());
+    assert_eq!(acted(&harness).len(), 1, "nothing more is sent");
+}
+
+#[test]
+fn a_project_restored_after_a_read_said_archived_offers_its_edit_again() {
+    let harness = Harness::<App>::new();
+    let (mut runtime, mut at) = opened(&harness, about(json!({})));
+    tap(&mut runtime, "about-edit", &mut at);
+    typed(&mut runtime, "# Payments\n\nTyped before the archive.");
+    let snapshot = |seq: u32, archived: bool| {
+        let mut pay = project("pay", "Payments");
+        pay["archived"] = json!(archived);
+        pay["described_at"] = json!("2026-12-02T09:00:00.000Z");
+        vm(
+            json!({ "_tag": "Snapshot", "installation": "i-vm", "build": "0.35.0",
+            "protocol": 5, "herds": [], "tasks": [], "seq": seq, "projects": [pay] }),
+        )
+    };
+    runtime.state.apply(snapshot(2, true));
+    harness
+        .fake
+        .answer("projectAbout", Ok(about(json!({ "archived": true }))));
+    settle(&harness, &mut runtime);
+    runtime.invalidate();
+    runtime.frame_at(at);
+    assert!(!shows(&runtime, "about-text"));
+
+    runtime.state.apply(snapshot(3, false));
+    runtime.invalidate();
+    runtime.frame_at(at);
+    assert!(
+        shows(&runtime, "about-save"),
+        "restored, it can be edited again"
+    );
+    assert_eq!(
+        runtime.state.pages.about.editor.as_ref().unwrap().text.text,
+        "# Payments\n\nTyped before the archive."
+    );
 }

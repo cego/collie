@@ -5,7 +5,7 @@ use super::common::{Told, Tone, muted, panel, request_id, toasts, toned};
 use crate::App;
 use crate::board::model::Scope;
 use crate::calls::CallError;
-use crate::record::when::{now, when_of};
+use crate::pages::clock::{Zone, epoch_ms, when_of};
 use crate::shell::Page;
 use collie_desktop_protocol::generated::{
     ActPayload, ActPayloadAction, Capabilities, Confirm, ConfirmTag, Decline, DeclineTag,
@@ -151,6 +151,8 @@ pub struct Editor {
     /// Which opening of the editor this is, so a reply to an earlier one leaves it be.
     opening: u64,
     pub refused: Option<String>,
+    /// Its proposal was answered elsewhere, so it cannot be saved.
+    pub answered: bool,
     /// Who changed the description while it was edited, once a save was refused.
     pub moved: Option<String>,
 }
@@ -174,6 +176,8 @@ pub struct About {
     pub all: bool,
     pub editor: Option<Editor>,
     pub told: Told,
+    /// The zone times are said in; this computer's unless set.
+    pub zone: Option<Zone>,
 }
 
 impl About {
@@ -183,6 +187,7 @@ impl About {
         app.pages.about = About {
             project: project.clone(),
             opening,
+            zone: app.pages.about.zone.clone(),
             ..About::default()
         };
         let (Some(project), Some(core)) = (project, &app.core) else {
@@ -211,22 +216,29 @@ impl About {
 
     /// Takes a read; an editor whose save was refused as stale moves onto the revision read,
     /// and a stale proposal's edit becomes the human's own description.
-    fn took(&mut self, about: ProjectAbout) {
+    fn took(&mut self, about: ProjectAbout, now: f64) {
         let current = about.description.as_ref();
         let revision = current.map_or(0, |d| d.revision);
+        let zone = self.zone();
         if let Some(editor) = self.editor.as_mut().filter(|e| e.refused.is_some()) {
-            let stale_proposal = editor.proposal.as_ref().is_some_and(|(id, _)| {
-                !about
-                    .proposals
-                    .iter()
-                    .any(|p| &p.id == id && p.base == revision)
-            });
-            if editor.base != revision || stale_proposal {
+            let pending = editor
+                .proposal
+                .as_ref()
+                .map(|(id, _)| about.proposals.iter().find(|p| &p.id == id));
+            if matches!(pending, Some(None)) {
+                editor.answered = true;
+                editor.moved = Some(
+                    "This proposal was already answered, so it cannot be saved. Your text stays here to copy."
+                        .into(),
+                );
+            } else if editor.base != revision
+                || matches!(pending, Some(Some(p)) if p.base != revision)
+            {
                 let mut said = match current.filter(|_| editor.base != revision) {
                     Some(d) => format!(
                         "{} changed the description {} while you edited. Saving again writes over their change.",
                         d.by,
-                        when_of(&d.at, now())
+                        when(&d.at, now, &zone)
                     ),
                     None => "Saving again writes your text as the description.".to_string(),
                 };
@@ -245,6 +257,14 @@ impl About {
             .collect();
         self.read = Some(about);
     }
+
+    fn zone(&self) -> Zone {
+        self.zone.clone().unwrap_or_else(Zone::here)
+    }
+}
+
+fn when(iso: &str, now: f64, zone: &Zone) -> String {
+    epoch_ms(iso).map_or_else(|| iso.into(), |ms| when_of(ms, now, zone))
 }
 
 impl App {
@@ -267,12 +287,13 @@ impl App {
             "projectAbout",
             json!({ "installation": project.installation, "project": project.id }),
             move |app: &mut App, read: Result<ProjectAbout, CallError>| {
+                let now = app.board.now();
                 let state = &mut app.pages.about;
                 if (state.opening, state.asks) != (opening, ask) {
                     return;
                 }
                 match read {
-                    Ok(about) => state.took(about),
+                    Ok(about) => state.took(about, now),
                     Err(why) => state.told.say(why.0, false),
                 }
             },
@@ -352,16 +373,17 @@ impl App {
         });
     }
 
-    /// Whether the open About's Project is archived, as its read or the board last said.
+    /// Whether the open About's Project is archived, as the board says or else its read.
     pub fn about_archived(&self) -> bool {
-        self.pages
-            .about
-            .read
-            .as_ref()
-            .is_some_and(|read| read.archived)
-            || self
-                .scoped_project()
-                .is_some_and(|(_, project)| project.archived)
+        match self.scoped_project() {
+            Some((_, project)) => project.archived,
+            None => self
+                .pages
+                .about
+                .read
+                .as_ref()
+                .is_some_and(|read| read.archived),
+        }
     }
 
     pub fn save_description(&mut self) {
@@ -372,7 +394,7 @@ impl App {
         let (Some(project), Some(editor)) = (&state.project, state.editor.as_mut()) else {
             return;
         };
-        if editor.busy {
+        if editor.busy || editor.answered {
             return;
         }
         editor.busy = true;
@@ -449,7 +471,13 @@ fn markdown(k: &Kit, key: String, md: &str) -> El {
     rune::memo(key, md, || collie_desktop_chat::log::rendered::<App>(k, md))
 }
 
-fn proposal(k: &Kit, proposal: &ProjectAboutProposal, diff: &[Line], archived: bool) -> El {
+fn proposal(
+    k: &Kit,
+    proposal: &ProjectAboutProposal,
+    diff: &[Line],
+    archived: bool,
+    when: &dyn Fn(&str) -> String,
+) -> El {
     let changed = diff.iter().filter_map(|said| {
         let (sign, words, color) = match said {
             Line::Kept(_) => return None,
@@ -500,7 +528,7 @@ fn proposal(k: &Kit, proposal: &ProjectAboutProposal, diff: &[Line], archived: b
         text(format!(
             "{} proposes a change to the description · {}",
             proposal.proposed_by,
-            when_of(&proposal.proposed_at, now())
+            when(&proposal.proposed_at)
         ))
         .font(k.ty.ui_medium)
         .color(k.c.text_strong)
@@ -512,10 +540,10 @@ fn proposal(k: &Kit, proposal: &ProjectAboutProposal, diff: &[Line], archived: b
     .children(answers)
 }
 
-fn author(description: &Description) -> String {
+fn author(description: &Description, when: &dyn Fn(&str) -> String) -> String {
     let mut said = format!(
         "Last changed {} by {}",
-        when_of(&description.at, now()),
+        when(&description.at),
         description.by
     );
     if let Some(source) = &description.source {
@@ -575,7 +603,7 @@ fn editor_view(k: &Kit, editor: &Editor) -> El {
                 .child(tab("Write", "about-write-tab", false))
                 .child(tab("Preview", "about-preview-tab", true)),
         )
-        .children(editor.proposal.as_ref().map(|_| {
+        .children(editor.proposal.as_ref().filter(|_| !editor.answered).map(|_| {
             muted(
                 k,
                 "This is the description with the proposed change in it. Saving accepts it in your words.",
@@ -606,19 +634,26 @@ fn editor_view(k: &Kit, editor: &Editor) -> El {
                         .build(k)
                         .key("about-cancel"),
                 )
-                .child(
+                .children((!editor.answered).then(|| {
                     small(
                         if editor.busy { "Saving…" } else { "Save" },
-                        ButtonVariant::Contrast)
+                        ButtonVariant::Contrast,
+                    )
                     .disabled(editor.busy)
                     .on_press(|app: &mut App| app.save_description())
                     .build(k)
-                    .key("about-save"),
-                ),
+                    .key("about-save")
+                })),
         )
 }
 
-fn description(state: &About, k: &Kit, about: &ProjectAbout, archived: bool) -> El {
+fn description(
+    state: &About,
+    k: &Kit,
+    about: &ProjectAbout,
+    archived: bool,
+    when: &dyn Fn(&str) -> String,
+) -> El {
     let card = panel(k, "about-description", "Description");
     if let Some(editor) = state.editor.as_ref().filter(|_| !archived) {
         return card.child(editor_view(k, editor));
@@ -642,7 +677,7 @@ fn description(state: &About, k: &Kit, about: &ProjectAbout, archived: bool) -> 
             .w_full()
             .gap(8.0)
             .center_y()
-            .child(line(k, author(description)))
+            .child(line(k, author(description, when)))
             .children((!archived).then(|| {
                 small("Edit", ButtonVariant::Outline)
                     .on_press(|app: &mut App| app.edit_description(None))
@@ -700,6 +735,8 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             )),
     ];
     let archived = app.about_archived();
+    let (now, zone) = (app.board.now(), state.zone());
+    let when = |iso: &str| self::when(iso, now, &zone);
     match (state.capable, &state.read) {
         (Some(false), _) => children.push(toned(k, UPGRADE_SAID, Tone::Warn).key("about-upgrade")),
         (None, None) if let Some(why) = &state.failed => {
@@ -725,10 +762,10 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
                         .proposals
                         .iter()
                         .zip(&state.diffs)
-                        .map(|(p, diff)| proposal(k, p, diff, archived)),
+                        .map(|(p, diff)| proposal(k, p, diff, archived, &when)),
                 );
             }
-            children.push(description(state, k, about, archived));
+            children.push(description(state, k, about, archived, &when));
         }
     }
     col()
