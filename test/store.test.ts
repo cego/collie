@@ -686,6 +686,99 @@ test("a write to a Run's row moves that Run's revision in the host's Run model, 
     }).pipe(Effect.scoped),
   ));
 
+const counted = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    let statements = 0;
+    const value = yield* read.pipe(
+      Effect.provideService(Statement.CurrentTransformer, (statement) =>
+        Effect.sync(() => {
+          statements++;
+          return statement;
+        }),
+      ),
+    );
+    return { value, statements };
+  });
+
+test("a held Run's decisions are read from SQLite once until one is asked, answered, superseded or revised; any other Run's every time", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-store-held-asked-" });
+      yield* Effect.gen(function* () {
+        const store = yield* Store;
+        const model = yield* RunModel;
+        yield* store.admit(admission("req-a", "run-a", {}));
+        yield* store.admit(admission("req-b", "run-b", {}));
+        model.hold(new Set(["run-a"]));
+        const shown = Effect.map(store.asked("run-a"), (rows) =>
+          Arr.map(rows, (row) => [row.decision, row.answer, row.superseded !== null, row.revises]),
+        );
+        const again = Effect.map(counted(shown), (read) => read.statements);
+
+        yield* store.asking({ run: "run-a", decision: "go", prompt: "Go?", options: ["yes"] });
+        yield* store.asking({ run: "run-a", decision: "stay", prompt: "Stay?", options: ["yes"] });
+        expect(yield* shown).toEqual([
+          ["go", null, false, null],
+          ["stay", null, false, null],
+        ]);
+        expect(yield* again).toBe(0);
+
+        yield* store.settle({ run: "run-a", decision: "go", value: "yes", request: "answer-go" });
+        expect(yield* shown).toEqual([
+          ["go", "yes", false, null],
+          ["stay", null, false, null],
+        ]);
+        expect(yield* again).toBe(0);
+
+        const superseded = yield* store.supersede({
+          run: "run-a",
+          decision: "stay",
+          cause: "moved on",
+          actor: { origin: "cli", requestId: "supersede-stay" },
+          agent: "planner",
+        });
+        expect(yield* shown).toEqual([
+          ["go", "yes", false, null],
+          ["stay", null, true, null],
+        ]);
+        expect(yield* again).toBe(0);
+
+        yield* store.revise({
+          run: "run-a",
+          decision: "stay",
+          name: "stay-2",
+          messaged: superseded._tag === "accepted" ? (superseded.row.messaged ?? []) : [],
+        });
+        expect(Arr.map(yield* shown, ([decision, , , revises]) => [decision, revises])).toEqual([
+          ["go", null],
+          ["stay", null],
+          ["stay-2", "stay"],
+        ]);
+        expect(yield* again).toBe(0);
+
+        yield* store.asking({ run: "run-b", decision: "go", prompt: "Go?", options: ["yes"] });
+        for (const _ of [1, 2]) {
+          expect((yield* counted(store.asked("run-b"))).statements).toBe(1);
+        }
+        yield* model.disable;
+        expect((yield* counted(store.asked("run-a"))).statements).toBe(1);
+        expect((yield* counted(store.asked("run-a"))).statements).toBe(1);
+      }).pipe(
+        Effect.provide(
+          storeLayer().pipe(
+            Layer.provideMerge(runModelLayer(dir, "installation")),
+            Layer.provide(
+              SqliteClient.layer({ filename: `${dir}/host.db` }).pipe(
+                Layer.provideMerge(Reactivity.layer),
+              ),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.scoped),
+  ));
+
 const ids = (rows: ReadonlyArray<{ readonly run: string }>) => Arr.map(rows, (row) => row.run);
 
 const scanned = <A, E, R>(read: Effect.Effect<A, E, R>) =>

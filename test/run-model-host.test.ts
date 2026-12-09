@@ -353,3 +353,38 @@ test("a write the running host makes is read by the door's next read of a Live R
       }).pipe(Effect.orDie),
     ["plain.workflow.ts"],
   ));
+
+test("a decision answered through the door is read by the very next read of the Run's view", () =>
+  proves(
+    "collie-run-model-asked-",
+    (world) =>
+      Effect.gen(function* () {
+        const { envelope } = yield* collie(world, [
+          "run",
+          "start",
+          "waits-here",
+          "--input",
+          "work=decide",
+        ]);
+        expect(envelope.ok).toBe(true);
+        const { runId } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ runId: Schema.String }),
+        )(envelope.data);
+        const client = yield* connect(world.state);
+        const answers = client
+          .run({ runId })
+          .pipe(
+            Effect.map((view) => Arr.map(view?.waiting ?? [], (one) => [one.name, one.answer])),
+          );
+        yield* until(
+          () => answers,
+          (seen) => seen.length > 0,
+        );
+        expect(yield* answers).toEqual([["go", null]]);
+        expect(yield* answers).toEqual([["go", null]]);
+        const door = yield* frontDoor(socketOf(world.state));
+        yield* door.answer({ runId, decision: "go", value: "yes", request: "answer-go" });
+        expect(yield* answers).toEqual([["go", "yes"]]);
+      }).pipe(Effect.orDie),
+    ["waits-here.workflow.ts"],
+  ));

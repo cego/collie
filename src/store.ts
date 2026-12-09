@@ -29,7 +29,7 @@ import {
   importTasks,
   importRunRecords,
 } from "./records-import";
-import { MovedFacts, StoreWrites } from "./store-writes";
+import { HeldRecords, MovedFacts, StoreWrites } from "./store-writes";
 import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
@@ -958,6 +958,9 @@ function makeStore(stateDir: string | undefined) {
     let dirty: Set<string> | "all" = "all";
     const told = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
     const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
+    const keptDecisions = Option.getOrUndefined(yield* Effect.serviceOption(HeldRecords))?.kept<
+      ReadonlyArray<DecisionRow>
+    >();
     const wrote = (runs: ReadonlyArray<string>) =>
       Effect.sync(() => {
         written++;
@@ -1299,7 +1302,10 @@ function makeStore(stateDir: string | undefined) {
           yield* reactivity.invalidate(RUNS);
         }).pipe(Effect.orDie),
 
-      asked: (run: string) => decisionsOf(run).pipe(Effect.orDie),
+      asked: (run: string) => {
+        const read = decisionsOf(run).pipe(Effect.orDie);
+        return keptDecisions === undefined ? read : keptDecisions(run, "", read);
+      },
       askedOf: (runs) =>
         runs.length === 0
           ? Effect.succeed(new Map())
