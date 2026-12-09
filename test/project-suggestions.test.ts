@@ -6,7 +6,7 @@ import { Config, Effect, Fiber, FileSystem, Schema, Stream } from "effect";
 import { http, passthrough } from "msw";
 import { setupServer } from "msw/node";
 import { BoardMessage } from "../src/board-model";
-import type { BoardSnapshot } from "../src/board-model";
+import type { BoardSnapshot, ProjectSuggestion } from "../src/board-model";
 import { readAudit } from "../src/audit";
 import { writeConfigValue } from "../src/config";
 import { readEnv } from "../src/env";
@@ -232,6 +232,29 @@ test("a checkout whose Git metadata is kept outside the Projects root counts by 
     }),
   ));
 
+const linkedFrom = Effect.fn("test.linkedFrom")(function* (primary: string, name: string) {
+  yield* exec(
+    [
+      "git",
+      "-c",
+      "user.name=t",
+      "-c",
+      "user.email=t@t",
+      "commit",
+      "-q",
+      "--allow-empty",
+      "-m",
+      "x",
+    ],
+    { cwd: primary },
+  );
+  const linked = `${rig.root}/elsewhere/${name}`;
+  yield* exec(["git", "worktree", "add", "-q", linked], { cwd: primary });
+  return linked;
+});
+const keysAndTasks = (suggestions: ReadonlyArray<ProjectSuggestion>) =>
+  Arr.map(suggestions, (one) => [one.key, one.tasks]);
+
 test("a linked worktree counts by its primary checkout under the Projects root, when that keeps its Git metadata elsewhere", () =>
   hosting((host, root) =>
     Effect.gen(function* () {
@@ -240,30 +263,67 @@ test("a linked worktree counts by its primary checkout under the Projects root, 
         "https://github.com/cego/linked.git",
         `${rig.root}/meta/linked.git`,
       );
-      yield* exec(
-        [
-          "git",
-          "-c",
-          "user.name=t",
-          "-c",
-          "user.email=t@t",
-          "commit",
-          "-q",
-          "--allow-empty",
-          "-m",
-          "x",
-        ],
-        { cwd: primary },
+      const task = yield* unsorted(yield* linkedFrom(primary, "linked"));
+      expect(
+        keysAndTasks(yield* suggestedNow(yield* host.door, ["repo:github.com/cego/linked"])),
+      ).toEqual([["repo:github.com/cego/linked", [task]]]);
+    }),
+  ));
+
+test("a primary checkout's relative .git pointer is read from the checkout, not the host's directory", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const primary = yield* checkout(
+        `${root}/cego/relative`,
+        "https://github.com/cego/relative.git",
+        `${rig.root}/meta/relative.git`,
       );
-      const linked = `${rig.root}/elsewhere/linked`;
-      yield* exec(["git", "worktree", "add", "-q", linked], { cwd: primary });
+      const linked = yield* linkedFrom(primary, "relative");
+      yield* FileSystem.FileSystem.pipe(
+        Effect.flatMap((fs) =>
+          fs.writeFileString(`${primary}/.git`, "gitdir: ../../../meta/relative.git\n"),
+        ),
+        Effect.orDie,
+      );
       const task = yield* unsorted(linked);
       expect(
-        Arr.map(yield* suggestedNow(yield* host.door, ["repo:github.com/cego/linked"]), (one) => [
-          one.key,
-          one.tasks,
-        ]),
-      ).toEqual([["repo:github.com/cego/linked", [task]]]);
+        keysAndTasks(yield* suggestedNow(yield* host.door, ["repo:github.com/cego/relative"])),
+      ).toEqual([["repo:github.com/cego/relative", [task]]]);
+    }),
+  ));
+
+test("metadata kept outside the Projects root under the name .git still counts by its primary checkout under it", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const primary = yield* checkout(
+        `${root}/cego/dotted`,
+        "https://github.com/cego/dotted.git",
+        `${rig.root}/meta/dotted/.git`,
+      );
+      const task = yield* unsorted(yield* linkedFrom(primary, "dotted"));
+      expect(
+        keysAndTasks(yield* suggestedNow(yield* host.door, ["repo:github.com/cego/dotted"])),
+      ).toEqual([["repo:github.com/cego/dotted", [task]]]);
+    }),
+  ));
+
+test("moving the Projects root over a linked worktree's primary checkout suggests it on the next read, with no new Run", () =>
+  hosting((host) =>
+    Effect.gen(function* () {
+      const primary = yield* checkout(
+        `${rig.root}/other/cego/moved`,
+        "https://github.com/cego/moved.git",
+        `${rig.root}/meta/moved.git`,
+      );
+      const task = yield* unsorted(yield* linkedFrom(primary, "moved"));
+      const door = yield* host.door;
+      expect(yield* door.projectSuggestions().pipe(Effect.orDie)).toEqual([]);
+      yield* writeConfigValue(rig.userDir, "projects.root", `${rig.root}/other`);
+      const read = yield* until(
+        () => door.projectSuggestions().pipe(Effect.orDie),
+        (suggestions) => suggestions.length > 0,
+      );
+      expect(keysAndTasks(read)).toEqual([["repo:github.com/cego/moved", [task]]]);
     }),
   ));
 

@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
-import { Effect, FileSystem, Option, Order } from "effect";
+import { Effect, FileSystem, Option, Order, Path } from "effect";
 import type { ProjectSuggestion } from "./board-model";
 import { gitlabHostOf } from "./config";
 import type { PluginEnv } from "./env";
@@ -14,7 +14,7 @@ import type { TaskRecord } from "./task";
 interface Checkout {
   readonly repository: string;
   readonly forge: "github" | "gitlab";
-  readonly main: string;
+  readonly main: string | null;
 }
 
 // WARNING: read again only when another Run is recorded at the path, so an origin changed in place waits for one.
@@ -25,39 +25,62 @@ const realPath = (path: string) =>
     fs.realPath(path).pipe(Effect.orElseSucceed(() => path)),
   );
 
-const gitdirOf = (checkout: string) =>
-  Effect.flatMap(FileSystem.FileSystem, (fs) =>
-    fs.readFileString(`${checkout}/.git`).pipe(
-      Effect.flatMap((pointer) => realPath(Str.trim(pipe(pointer, Str.replace(/^gitdir:/, ""))))),
-      Effect.orElseSucceed(() => null),
-    ),
-  );
-
-// WARNING: Git records no path to a primary checkout whose metadata is kept elsewhere, so it is found under the root by the .git file pointing at it.
-const primaryUnder = (root: string, common: string) =>
+const metadataOf = (checkout: string) =>
   Effect.gen(function* () {
-    const kept = yield* realPath(common);
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const marker = path.join(checkout, ".git");
+    const info = yield* fs.stat(marker).pipe(Effect.option);
+    if (Option.isNone(info)) {
+      return null;
+    }
+    if (info.value.type === "Directory") {
+      return yield* realPath(marker);
+    }
+    const pointer = yield* fs.readFileString(marker).pipe(Effect.option);
+    return Option.isNone(pointer)
+      ? null
+      : yield* realPath(
+          path.resolve(checkout, Str.trim(pipe(pointer.value, Str.replace(/^gitdir:/, "")))),
+        );
+  });
+
+// WARNING: Git records no path to a primary checkout, so it is the checkout under the root whose .git resolves to the shared metadata.
+const primariesUnder = (root: string) =>
+  Effect.gen(function* () {
     const checkouts = yield* checkoutsUnder(root, true).pipe(Effect.orElseSucceed(() => []));
-    const pointers = yield* Effect.forEach(checkouts, gitdirOf, { concurrency: 8 });
-    return Arr.findFirst(Arr.zip(checkouts, pointers), ([, pointer]) => pointer === kept).pipe(
-      Option.map(([checkout]) => checkout),
-      Option.getOrElse(() => common),
+    const metadata = yield* Effect.forEach(checkouts, metadataOf, { concurrency: 8 });
+    return new Map<string, string>(
+      Arr.flatMap(Arr.zip(metadata, checkouts), ([kept, checkout]) =>
+        kept === null ? [] : [[kept, checkout] as const],
+      ),
     );
   });
 
-const mainTree = (revParsed: string, root: string) => {
-  const [top = "", own = "", common = ""] = Str.split(Str.trim(revParsed), "\n");
-  if (own === common) {
-    return Effect.succeed(top);
-  }
-  return Str.endsWith("/.git")(common)
-    ? Effect.succeed(pipe(common, Str.replace(/\/\.git$/, "")))
-    : primaryUnder(root, common);
-};
+type Primaries = Effect.Effect<
+  ReadonlyMap<string, string>,
+  never,
+  FileSystem.FileSystem | Path.Path
+>;
 
-const checkoutAt = (path: string, gitlabHost: string, root: string, runs: number) =>
+const mainTree = (revParsed: string, primaries: Primaries) =>
   Effect.gen(function* () {
-    const key = `${gitlabHost}:${path}`;
+    const [top = "", own = "", common = ""] = Str.split(Str.trim(revParsed), "\n");
+    if (own === common) {
+      return yield* realPath(top);
+    }
+    return (yield* primaries).get(yield* realPath(common)) ?? null;
+  });
+
+const checkoutAt = (
+  path: string,
+  gitlabHost: string,
+  root: string,
+  primaries: Primaries,
+  runs: number,
+) =>
+  Effect.gen(function* () {
+    const key = `${gitlabHost}:${root}:${path}`;
     const cached = known.get(key);
     if (cached !== undefined && cached.runs === runs) {
       return cached.read;
@@ -82,7 +105,7 @@ const checkoutAt = (path: string, gitlabHost: string, root: string, runs: number
         : {
             repository: forge.project,
             forge: forge.forge.name,
-            main: yield* realPath(yield* mainTree(parsed.stdout, root)),
+            main: yield* mainTree(parsed.stdout, primaries),
           };
     known.set(key, { runs, read });
     return read;
@@ -112,7 +135,9 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (
   const dismissed = new Set(yield* dismissedSuggestions);
   const gitlabHost = yield* gitlabHostOf(env);
   const root = yield* realPath((yield* projectsRoot(env)).path);
-  const under = (path: string) => path === root || Str.startsWith(`${root}/`)(path);
+  const under = (path: string | null) =>
+    path !== null && (path === root || Str.startsWith(`${root}/`)(path));
+  const primaries = yield* Effect.cached(primariesUnder(root));
   const ran = yield* checkoutsOfTasks(Arr.map(unsorted, (task) => task.id));
   const named = new Set(
     Arr.flatMap(projects, (one) =>
@@ -139,7 +164,7 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (
     const checkouts = Arr.flatMap(
       yield* Effect.forEach(
         paths,
-        (path) => checkoutAt(path, gitlabHost, root, runsAt.get(path) ?? 0),
+        (path) => checkoutAt(path, gitlabHost, root, primaries, runsAt.get(path) ?? 0),
         {
           concurrency: 8,
         },
