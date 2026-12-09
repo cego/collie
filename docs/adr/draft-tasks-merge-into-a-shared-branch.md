@@ -34,22 +34,21 @@ branch, or adopts a branch that origin already has. Any actor may create one: it
 nothing to the default branch or to production. It is recorded under the Actor who made it.
 
 **D2. A Run has one target branch, and one resolver answers it.** A Run's **target branch**
-is its blocker's branch while it is a Stacked Change whose blocker has not merged (D7);
-else its `onto`; else the target of its merge request, as the forge reads it; else the
-default branch. Everything a Run did against the default branch asks the resolver instead:
+is its `onto`; else the target of a merge request it was given or carries, as the forge
+reads it, unless it is a Stacked Change (D7); else the default branch. Everything a Run did
+against the default branch asks the resolver instead:
 
-- the branch cut at placement;
 - Integration;
 - the review's merge-base;
 - nothing-to-land;
 - a Change's own tests and drift, and the Baseline its failing tests are run against;
-- publish;
 - recovery and the park re-check;
-- a Prerequisite's wait.
+- a Prerequisite's wait;
+- for a Change that is not Stacked, the branch cut at placement and publish's `onto`.
 
-A Run with no `onto` and no merge request gets the default branch, or its blocker's branch
-when Stacked, so it behaves as before. A miss here would judge a Run against the default branch without saying so, so the
-resolver is the only place that answers it.
+A Run with no `onto` and no merge request gets the default branch, Stacked or not, so it
+behaves as before. A miss here would judge a Run against the default branch without saying
+so, so the resolver is the only place that answers it.
 
 - Rejected: passing `onto` to each caller. Each new caller would be one more place to
   forget it.
@@ -67,10 +66,13 @@ then opens the final merge request, whether or not the branch is ready. These Ru
 placed on the shared branch, so the placement rule makes them one Task: the shared branch's
 Task. That Task owes the shared branch until its final merge request merges.
 
-**D5. Release and Stage are offered only on the final merge request.** On a merge request
-that targets a shared branch, they are not offered. They are refused at their Workflow's
-start, to humans and agents alike, with a reason that names the final merge request.
-Merge stays offered there and still needs mk's Go.
+**D5. Release and Stage are offered only on the final merge request.** They are not
+offered on a merge request of a shared branch's work: one that targets a shared branch, or
+one carried by a Run whose target branch is a shared branch. The second case covers a Stacked
+Change inside a shared branch's work, whose merge request targets its blocker's branch (D7).
+The `release` and `stage` Workflows refuse such a merge request at their start, before
+claiming or staging anything, to humans and agents alike, with a reason that names the final
+merge request. Merge stays offered on it and still needs mk's Go.
 
 The harm this prevents: publishing part of a shared branch's work to production or stage.
 Because it binds every actor and names a concrete harm, it is a safeguard and not ceremony
@@ -88,13 +90,15 @@ merged already settles it.
 - Rejected: keeping a merged-in Task in Review & test until the final merge request merges.
   A long-lived branch would keep every one of its Tasks on the board for weeks.
 
-**D7. Stacked is unchanged, and comes first.** A Stacked Change still cuts from its
-blocker's branch and targets it. While its blocker has not merged, the resolver answers the
-blocker's branch, before any `onto`. The Change still inherits its plan's `onto`, and so does
-its blocker, so the blocker's merge request targets the shared branch. When the blocker merges,
-the forge retargets the Change's merge request to the shared branch; Collie reads that
-retarget and never makes it itself. From then on the resolver answers the shared branch, from
-`onto` and from the forge alike. A shared branch is not a blocker.
+**D7. Stacked is unchanged.** A Stacked Change's branch is still cut from its blocker's
+branch, and its merge request still targets that branch as the forge reads it, through each
+retarget and before the forge has made one. Collie reads the retarget and never makes it.
+The target branch is not that merge request's target: it is the Change's inherited `onto`,
+else the default branch. So, as today with the default branch, a Stacked Change integrates
+the branch its stack finally lands on, and its review is diffed against the merge-base that
+leaves. In a stack C → B → A whose plan has `onto: feature/checkout-v2`, every Change
+integrates `feature/checkout-v2`, and each merge request targets whatever the forge says,
+A's branch until it is retargeted. A shared branch is not a blocker.
 
 **D8. Seam for slice 14.** A Project Manager's merge into a shared branch goes through the
 same Merge path, under a grant. This ADR does not grant it.
