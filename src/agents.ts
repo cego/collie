@@ -150,6 +150,7 @@ import {
   permissionsAsWritten,
   personaPrefix,
   ceilingIn,
+  codeModeArgs,
   DEFAULT_MODEL,
   pinned,
   preferencesIn,
@@ -2911,7 +2912,7 @@ const makeAgents: (
         : operators;
     const settings =
       adapter.id === "opencode" ? yield* withUsage(ask, agent, reported ?? {}) : reported;
-    const mcp = adapter.mcp({
+    const served = adapter.mcp({
       command,
       env: serverEnv,
       config: configFile,
@@ -2919,6 +2920,7 @@ const makeAgents: (
       settings,
       effort: ask.effort,
     });
+    const mcp = { ...served, args: [...served.args, ...codeModeArgs(adapter, profileEnv)] };
     return yield* withControlLock(
       host.env.stateDir,
       agent,

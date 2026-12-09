@@ -193,6 +193,30 @@ test("a Codex agent's App Server is started with the same Collie MCP server its 
     }),
   ));
 
+const codeModeOn = (argv: ReadonlyArray<string>) =>
+  Arr.some(argv, (arg, at) => argv[at - 1] === "-c" && arg === "features.code_mode=true");
+
+test("a Codex agent and its App Server start in Code Mode", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* launched();
+
+      expect(codeModeOn(agentStartArgs(yield* rig.calls()))).toBe(true);
+      expect(codeModeOn((yield* started())?.argv ?? [])).toBe(true);
+    }),
+  ));
+
+test("a role whose env sets COLLIE_CODE_MODE=0 starts Codex without Code Mode", () =>
+  runEffect(
+    Effect.gen(function* () {
+      yield* withProfile({ implementer: { env: { COLLIE_CODE_MODE: "0" } } });
+      yield* launched();
+
+      expect(codeModeOn(agentStartArgs(yield* rig.calls()))).toBe(false);
+      expect(codeModeOn((yield* started())?.argv ?? [])).toBe(false);
+    }),
+  ));
+
 test("a project directory with a space and a single quote reaches the App Server byte for byte", () =>
   runEffect(
     Effect.gen(function* () {

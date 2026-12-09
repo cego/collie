@@ -323,6 +323,47 @@ test("Codex runs in Desktop's directory unasked and unsandboxed, with Collie's p
     }),
   ));
 
+const codeModeOn = (args: ReadonlyArray<string>) =>
+  Arr.some(args, (arg, at) => args[at - 1] === "-c" && arg === "features.code_mode=true");
+
+const withLoginEnv = (name: string, value: string) =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const before = Bun.env[name];
+      Bun.env[name] = value;
+      return before;
+    }),
+    (before) =>
+      Effect.sync(() => {
+        if (before === undefined) {
+          delete Bun.env[name];
+        } else {
+          Bun.env[name] = before;
+        }
+      }),
+  );
+
+test("a Codex chat's App Server starts in Code Mode", () =>
+  withCodex((driver) =>
+    Effect.gen(function* () {
+      const session = yield* driver.open("codex-code-mode", "default", null);
+      yield* Effect.addFinalizer(() => session.close);
+      yield* session.offer([{ type: "text", text: "inspect" }]);
+      expect(codeModeOn(inspected(yield* turn(session)).args)).toBe(true);
+    }),
+  ));
+
+test("COLLIE_CODE_MODE=0 in Desktop's login environment starts a Codex chat without Code Mode", () =>
+  withCodex((driver) =>
+    Effect.gen(function* () {
+      yield* withLoginEnv("COLLIE_CODE_MODE", "0");
+      const session = yield* driver.open("codex-code-mode-off", "default", null);
+      yield* Effect.addFinalizer(() => session.close);
+      yield* session.offer([{ type: "text", text: "inspect" }]);
+      expect(codeModeOn(inspected(yield* turn(session)).args)).toBe(false);
+    }),
+  ));
+
 test("Codex's own default model and effort are left to it", () =>
   withCodex((driver) =>
     Effect.gen(function* () {

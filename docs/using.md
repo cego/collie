@@ -3672,6 +3672,12 @@ runbook find tools printing tokens — a second guard against the commands that 
   `CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1` and accepts Code Mode's caveats for you along with
   the directory's trust (see [Trust](#trust-the-first-run-in-a-repo); under `trust: never` Claude asks in the pane).
   Set the variable to `0` in `env` to launch without it.
+- **Codex starts in Code Mode.** Collie starts every Codex agent, and the Flock and Project
+  chats when Codex is their harness, with `-c features.code_mode=true`, so Codex can call
+  several tools from one script. Codex marks the feature as under development. Set
+  `COLLIE_CODE_MODE` to `0` in a role's `env` to launch that role's Codex agents without
+  it; for the chats, set it to `0` in the login shell Desktop starts from. Codex's own
+  `config.toml` cannot turn it off, because `-c` overrides it.
 - **A secret is never a literal.** The setting is shared with every Machine, so a value
   that looks like a credential is refused with the reason, and is held in a file instead.
   A file that is missing, or not mode `0600`, stops that agent's launch with its path and

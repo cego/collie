@@ -23,6 +23,7 @@ import type { AguiEvent } from "../shared/agui";
 import { ends } from "../shared/agui";
 import { CodexModelList, codexEntries } from "../../../src/catalogue-model";
 import { CodexError } from "../../../src/codex";
+import { codeModeArgs, HARNESSES } from "../../../src/harness";
 import { isNumber, isString } from "../../../src/schema";
 import type { JsonObject } from "../../../src/schema";
 import { standingDirectionContext } from "../../../src/standing-direction";
@@ -861,11 +862,16 @@ export const codexDriver: (
             },
           },
         };
-        const server = yield* appServer(command, context.dir, [], {
-          ...childEnv(),
-          ...servers.env,
-          [TOKEN_ENV]: token,
-        });
+        const server = yield* appServer(
+          command,
+          context.dir,
+          codeModeArgs(HARNESSES.codex!, childEnv()),
+          {
+            ...childEnv(),
+            ...servers.env,
+            [TOKEN_ENV]: token,
+          },
+        );
         kill = server.kill;
         const startups = new Map(
           Arr.map(servers.given, (name) => [name, Deferred.makeUnsafe<void>()] as const),
