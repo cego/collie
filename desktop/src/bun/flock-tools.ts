@@ -1260,7 +1260,12 @@ const placeOne = Effect.fnUntraced(function* (action: JsonObject, known: Boards,
       action: { ...action, project: id },
     }));
   }
-  if (kind === "cleanup" || kind === "home_cleanup" || kind === "project_create") {
+  if (
+    kind === "cleanup" ||
+    kind === "home_cleanup" ||
+    kind === "project_create" ||
+    kind === "project_suggestion_dismiss"
+  ) {
     const named = machineField(action, known);
     if (Result.isFailure(named)) {
       return Result.fail(named.failure);

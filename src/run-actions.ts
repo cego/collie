@@ -53,6 +53,8 @@ import { humanBytes } from "./bytes";
 import { agentStartRefusal, CHAT_CHECKOUT_FIX } from "./agent-start";
 import { RESERVED_INPUTS } from "./sdk";
 import { forgeIdentity, PROJECTS_ROOT_OPTION, projectsRoot, repositoryCheckout } from "./projects";
+import { deriveSuggestions } from "./suggestions";
+import type { Suggested } from "./suggestions";
 import {
   fileTask,
   followTask,
@@ -80,6 +82,7 @@ import {
   readProject,
   withProjectLock,
   writeProject,
+  dismissSuggestion,
 } from "./project";
 import type { ProjectRecord, ProjectRef } from "./project";
 import { machineName, peersOf } from "./peers";
@@ -560,12 +563,34 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
     );
   const repositoryOf = (env: PluginEnv, repository: string | undefined) =>
     repository === undefined ? Effect.undefined : forgeIdentity(env, repository);
+  const asksTheHuman = (what: string, done: string) =>
+    `${what} waits for the human's yes while the Suggested Projects setting is "ask me": ask them on Desktop, at the CLI on a terminal, or in chat in their own words. Nothing was ${done}`;
+  const moveIn = (env: PluginEnv, project: ProjectRecord, from: Suggested, by: string) =>
+    Effect.gen(function* () {
+      const into = { installation: (yield* hostInstallation(env.stateDir)) ?? "", id: project.id };
+      const filed = yield* Effect.forEach(from.members, (one) =>
+        fileTask({ id: one.id, project: into, expected: one.seq }),
+      );
+      const moved = Arr.flatMap(filed, (one) => (one.result === "filed" ? [one.task] : []));
+      const skipped = Arr.flatMap(filed, (one) => (one.result === "filed" ? [] : [one.task]));
+      yield* writeProject({
+        ...project,
+        origin: { suggestion: from.suggestion.key, by, auto: false, moved },
+      });
+      const count = `, moving ${moved.length} Task${moved.length === 1 ? "" : "s"} in`;
+      return skipped.length === 0
+        ? count
+        : `${count}; skipped ${Arr.join(skipped, ", ")}, moved elsewhere meanwhile`;
+    });
   const projectRefusal = (cause: unknown) =>
     Effect.succeed(failed(Schema.is(RequestConflict)(cause) ? cause.reason : reason(cause)));
   registerExecutor("project_create", (action, by, env) =>
     Effect.gen(function* () {
-      const name = Str.trim(action.name);
-      if (name === "") {
+      const name = Str.trim(action.name ?? "");
+      if (action.suggestion !== undefined && !speaksForHuman(by)) {
+        return failed(asksTheHuman("creating a Project from a suggestion", "created"));
+      }
+      if (name === "" && action.suggestion === undefined) {
         return failed("project_create needs a name");
       }
       const { kind: _kind, machine: _machine, ...given } = action;
@@ -583,19 +608,37 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           }),
         },
         Effect.gen(function* () {
-          const repository = yield* repositoryOf(env, action.repository);
+          const suggested =
+            action.suggestion === undefined
+              ? undefined
+              : Arr.findFirst(
+                  yield* deriveSuggestions(env),
+                  (one) => one.suggestion.key === action.suggestion,
+                );
+          if (suggested !== undefined && suggested._tag === "None") {
+            return yield* Effect.fail(
+              `${action.suggestion} is not suggested now: it was created, dismissed or its Tasks were moved; nothing was created`,
+            );
+          }
+          const from = suggested?._tag === "Some" ? suggested.value : undefined;
+          const named = name === "" ? (from?.suggestion.name ?? "") : name;
+          const repository = yield* repositoryOf(
+            env,
+            action.repository ?? from?.suggestion.repository,
+          );
           if (repository !== undefined && "error" in repository) {
             return yield* Effect.fail(`${repository.error}; nothing was created`);
           }
+          const linearAsked = action.linear ?? from?.suggestion.linear?.id;
           const link =
-            action.linear === undefined ? undefined : yield* linearProject(env, action.linear);
+            linearAsked === undefined ? undefined : yield* linearProject(env, linearAsked);
           if (link !== undefined && Result.isFailure(link)) {
             return yield* Effect.fail(
               `${link.failure.message}; nothing was created. Fix: ${link.failure.fix}`,
             );
           }
           const linked = link?.success;
-          let project: ProjectRecord = yield* newProject({ name });
+          let project: ProjectRecord = yield* newProject({ name: named });
           if (repository !== undefined) {
             project = { ...project, ...repository };
           }
@@ -603,12 +646,13 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
             project = { ...project, linear: linked };
           }
           const written = yield* writeProject(project);
-          const named = repository === undefined ? "" : `, naming ${repository.repository}`;
+          const naming = repository === undefined ? "" : `, naming ${repository.repository}`;
           const linkedTo =
             linked === undefined ? "" : `, linked to Linear project "${linked.name}"`;
+          const movedIn = from === undefined ? "" : yield* moveIn(env, written, from, by.origin);
           const receipt = {
             project: written.id,
-            note: `${written.id} "${name}"${named}${linkedTo}`,
+            note: `${written.id} "${named}"${naming}${linkedTo}${movedIn}`,
           };
           return linked === undefined ? receipt : { ...receipt, workspace: linked.workspace };
         }),
@@ -622,6 +666,32 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         note: made.note ?? `${made.project} "${name}"`,
         project: made.project,
       };
+    }).pipe(Effect.catch(projectRefusal)),
+  );
+  registerExecutor("project_suggestion_dismiss", (action, by, env) =>
+    Effect.gen(function* () {
+      if (!speaksForHuman(by)) {
+        return failed(asksTheHuman("dismissing a suggested Project", "dismissed"));
+      }
+      const done = yield* once(
+        env.stateDir,
+        {
+          operation: "project_suggestion_dismiss",
+          request: by.requestId,
+          ...by,
+          asked: { key: action.key },
+          result: Schema.Struct({ note: Schema.String }),
+        },
+        Effect.gen(function* () {
+          const served = yield* deriveSuggestions(env);
+          if (!Arr.some(served, (one) => one.suggestion.key === action.key)) {
+            return yield* Effect.fail(`${action.key} is not suggested now; nothing was dismissed`);
+          }
+          yield* dismissSuggestion(action.key, by.origin, yield* nowIso);
+          return { note: `${action.key} is no longer suggested` };
+        }),
+      );
+      return { state: "applied" as const, note: done.note };
     }).pipe(Effect.catch(projectRefusal)),
   );
   registerExecutor("project_set_repository", (action, by, env) =>
@@ -928,7 +998,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
               if (existing !== null) {
                 return existing;
               }
-              const queued = { ...candidate, id: owner.task, linear: link };
+              const linked = { ...candidate, id: owner.task, linear: link };
+              const queued =
+                issue.project == null ? linked : { ...linked, linear_project: issue.project };
               return yield* writeTask(
                 project === null
                   ? queued

@@ -2,7 +2,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Effect, Option, Path } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
-import { hostProjectRepositories, hostProjects } from "../lifecycle";
+import { hostProjectRepositories, hostProjectSuggestions, hostProjects } from "../lifecycle";
 import { actAsked } from "../lifecycle";
 import { mutation } from "../envelope";
 import type { Call, CollieError, Result as CommandResult } from "../envelope";
@@ -73,7 +73,13 @@ const mutatingRepository = (
 const create = Command.make(
   "create",
   {
-    name: nameFlag,
+    name: nameFlag.pipe(Flag.optional),
+    suggestion: Flag.String("suggestion").pipe(
+      Flag.withDescription(
+        "A suggestion's key, from project suggestions: the Project takes its name, repository and Linear project, and its Tasks move in",
+      ),
+      Flag.optional,
+    ),
     repository: Flag.String("repository").pipe(
       Flag.withDescription(`The Project's repository. ${REPOSITORY_FORMS}`),
       Flag.optional,
@@ -84,18 +90,30 @@ const create = Command.make(
     ),
     requestId: requestIdFlag,
   },
-  ({ name, repository, linear, requestId }) =>
+  ({ name, suggestion, repository, linear, requestId }) =>
     mutatingRepository(
       "project_create",
-      { name, repository: Option.getOrNull(repository), linear: Option.getOrNull(linear) },
+      {
+        name: Option.getOrNull(name),
+        suggestion: Option.getOrNull(suggestion),
+        repository: Option.getOrNull(repository),
+        linear: Option.getOrNull(linear),
+      },
       requestId,
       (env, id, repository) =>
         Effect.gen(function* () {
+          if (Option.isNone(name) && Option.isNone(suggestion)) {
+            return err("invalid_input", "Give --name, or --suggestion with a suggestion's key.");
+          }
           const named = repository === null ? {} : { repository };
           const linked = Option.isSome(linear) ? { linear: linear.value } : {};
+          const titled = Option.isSome(name) ? { name: name.value } : {};
+          const suggested = Option.isSome(suggestion) ? { suggestion: suggestion.value } : {};
           const [done] = yield* actAsked(env, {
             door: yield* cliDoor(env),
-            actions: [{ kind: "project_create" as const, name, ...named, ...linked }],
+            actions: [
+              { kind: "project_create" as const, ...titled, ...suggested, ...named, ...linked },
+            ],
             request: id,
           });
           if (done === undefined || done.state !== "applied" || done.project === undefined) {
@@ -280,6 +298,51 @@ const repositories = Command.make("repositories", {}, () =>
     "The checkouts under this Machine's Projects root, each with its repository and the Project naming it",
   ),
 );
+const suggestions = Command.make("suggestions", {}, () =>
+  answering((env) =>
+    Effect.map(hostProjectSuggestions(env), (listed) => ({
+      ok: true as const,
+      data: { suggestions: listed },
+      human:
+        Arr.join(
+          Arr.map(
+            listed,
+            (one) =>
+              `${one.key}\t${one.name}\t${one.tasks.length} Task${one.tasks.length === 1 ? "" : "s"}`,
+          ),
+          "\n",
+        ) || "No Projects are suggested.",
+    })),
+  ),
+).pipe(
+  Command.withDescription(
+    "The Projects this Machine suggests from its unsorted Tasks, each with its key and Tasks",
+  ),
+);
+const dismissSuggestion = Command.make(
+  "dismiss-suggestion",
+  {
+    key: Argument.String("key").pipe(Argument.withDescription("The suggestion's key")),
+    requestId: requestIdFlag,
+  },
+  ({ key, requestId }) =>
+    mutating(
+      { operation: "project_suggestion_dismiss", run: null, args: { key } },
+      requestId,
+      (env, id) =>
+        Effect.gen(function* () {
+          const [done] = yield* actAsked(env, {
+            door: yield* cliDoor(env),
+            actions: [{ kind: "project_suggestion_dismiss" as const, key }],
+            request: id,
+          });
+          if (done === undefined || done.state !== "applied") {
+            return err("operation_failed", done?.note || "The host did not dismiss it.");
+          }
+          return { ok: true as const, data: { key }, human: done.note };
+        }),
+    ),
+).pipe(Command.withDescription("Stop suggesting a Project"));
 const linear = Command.make(
   "linear",
   {
@@ -308,6 +371,8 @@ export const project = Command.make("project").pipe(
     change("restore", "project_restore", "restore", "Restore"),
     repository,
     repositories,
+    suggestions,
+    dismissSuggestion,
     linkLinear,
     change("unlink-linear", "project_unlink_linear", "unlink", "Unlink the Linear project from"),
     linear,

@@ -270,6 +270,7 @@ import type {
   FrontDoor,
   OfferView,
   ProjectView,
+  ProjectSuggestion,
   TaskView,
   Where,
 } from "./board-model";
@@ -328,6 +329,7 @@ import {
 import type { ProposalLine, ProposalRecord, Asker, Voice } from "./proposals";
 import { carryOut, carryOutAsked, declineEscalation, followUpField, startIn } from "./run-actions";
 import { projectRepositories, projectsRoot } from "./projects";
+import { projectSuggestions } from "./suggestions";
 import { retitleGenericTasks } from "./tasknames";
 import { VerifySpecSchema } from "./verify-spec";
 import {
@@ -1633,6 +1635,7 @@ const ACTED_KINDS = new Set<string>([
   "project_restore",
   "project_link_linear",
   "project_set_repository",
+  "project_suggestion_dismiss",
   "project_unlink_linear",
   "linear_intake",
   "linear_publish",
@@ -1815,6 +1818,7 @@ const hostBoard = (dir: string) =>
             linear: one.linear,
             repository: one.repository,
             forge: one.forge,
+            origin: one.origin,
           })),
           views,
         });
@@ -1975,7 +1979,8 @@ const hostBoard = (dir: string) =>
           Effect.gen(function* () {
             const views = yield* boardOf(facts, alive, moved);
             const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
-            return { views, projects };
+            const suggestions = yield* projectSuggestions(env).pipe(Effect.provideContext(bun));
+            return { views, projects, suggestions };
           });
         if (model === undefined) {
           const facts = yield* live;
@@ -2205,12 +2210,14 @@ class SharedBoard extends Context.Service<
       readonly views: ReadonlyArray<TaskView>;
       readonly alive: ReadonlyArray<AgentInfo>;
       readonly projects: ReadonlyArray<ProjectView>;
+      readonly suggestions: ReadonlyArray<ProjectSuggestion>;
     }>;
     readonly built: Stream.Stream<{
       readonly covers: number;
       readonly board: {
         readonly views: ReadonlyArray<TaskView>;
         readonly projects: ReadonlyArray<ProjectView>;
+        readonly suggestions: ReadonlyArray<ProjectSuggestion>;
       };
     }>;
     readonly noted: () => number;
@@ -2675,7 +2682,11 @@ export const frontDoorHandlers = (
         shared.built.pipe(
           Stream.map(({ covers, board }) => ({
             covers,
-            board: { tasks: board.views, projects: board.projects },
+            board: {
+              tasks: board.views,
+              projects: board.projects,
+              suggestions: board.suggestions,
+            },
           })),
         ),
       );
@@ -3659,6 +3670,11 @@ export const frontDoorHandlers = (
         projectRepositories: () =>
           listProjects.pipe(
             Effect.flatMap((projects) => projectRepositories(env, projects)),
+            Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
+            Effect.provideContext(bun),
+          ),
+        projectSuggestions: () =>
+          projectSuggestions(env).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),

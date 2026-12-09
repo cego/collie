@@ -74,6 +74,8 @@ pub struct Snapshot {
     pub herds: Vec<Herd>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projects: Option<Vec<Project>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestions: Option<Vec<Suggestion>>,
     pub tasks: Vec<Task>,
     pub seq: i64,
 }
@@ -106,6 +108,8 @@ pub struct Project {
     pub repository: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forge: Option<Forge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -120,6 +124,34 @@ pub enum Forge {
     Github,
     #[serde(rename = "gitlab")]
     Gitlab,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Origin {
+    pub suggestion: String,
+    pub by: String,
+    pub auto: bool,
+    pub moved: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub key: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forge: Option<Forge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linear: Option<SuggestionLinear>,
+    pub tasks: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SuggestionLinear {
+    pub id: String,
+    pub name: String,
+    pub url: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -240,7 +272,7 @@ pub struct Narrative {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub address: Option<Address>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<Origin>,
+    pub origin: Option<NarrativeOrigin>,
     pub at: Option<String>,
     #[serde(rename = "observedAt", default, skip_serializing_if = "Option::is_none")]
     pub observed_at: Option<String>,
@@ -272,7 +304,7 @@ pub struct Address {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Origin {
+pub struct NarrativeOrigin {
     pub installation: String,
     pub run: String,
     pub step: String,
@@ -826,6 +858,8 @@ pub struct Projects {
     pub tag: ProjectsTag,
     pub seq: i64,
     pub projects: Vec<Project>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestions: Option<Vec<Suggestion>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

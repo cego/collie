@@ -22,6 +22,7 @@ import { Park } from "./park-cause";
 import { VerifyEvent, Pass, PrepareSchema, VerificationSchema } from "./verify-model";
 import { MeasureEvent } from "./measurement-model";
 import { FilingSchema } from "./task";
+import { ProjectOrigin } from "./project";
 import {
   FinishedTasksRead,
   ReviewFinding,
@@ -573,8 +574,22 @@ export const ProjectView = Schema.Struct({
   ),
   repository: Schema.optionalKey(Schema.String),
   forge: Schema.optionalKey(RepositoryForge),
+  origin: Schema.optionalKey(ProjectOrigin),
 });
 export type ProjectView = typeof ProjectView.Type;
+export const ProjectSuggestion = Schema.Struct({
+  key: Schema.String,
+  name: Schema.String,
+  repository: Schema.optionalKey(Schema.String),
+  forge: Schema.optionalKey(RepositoryForge),
+  linear: Schema.optionalKey(
+    Schema.Struct({ id: Schema.String, name: Schema.String, url: Schema.String }).annotate({
+      identifier: "SuggestionLinear",
+    }),
+  ),
+  tasks: Schema.Array(Schema.String),
+});
+export type ProjectSuggestion = typeof ProjectSuggestion.Type;
 export const ProjectRepository = Schema.Struct({
   path: Schema.String,
   repository: Schema.String,
@@ -1212,6 +1227,7 @@ export const BoardSnapshot = Schema.TaggedStruct("Snapshot", {
   artefacts: Schema.optionalKey(Schema.Boolean),
   herds: Schema.Array(Herd),
   projects: Schema.optionalKey(Schema.Array(ProjectView)),
+  suggestions: Schema.optionalKey(Schema.Array(ProjectSuggestion)),
   tasks: Schema.Array(TaskView),
   seq: Schema.Int,
 });
@@ -1225,6 +1241,7 @@ export type TaskRemoved = typeof TaskRemoved.Type;
 export const ProjectsChanged = Schema.TaggedStruct("Projects", {
   seq: Schema.Int,
   projects: Schema.Array(ProjectView),
+  suggestions: Schema.optionalKey(Schema.Array(ProjectSuggestion)),
 });
 export type ProjectsChanged = typeof ProjectsChanged.Type;
 
@@ -1626,9 +1643,15 @@ export const Capabilities = Schema.Struct({
   files: Schema.Boolean,
   artefacts: Schema.Boolean,
   faces: Schema.Boolean,
+  projectSuggestions: Schema.optionalKey(Schema.Boolean),
 });
 export type Capabilities = typeof Capabilities.Type;
-export const OFFERED: Capabilities = { files: true, artefacts: true, faces: true };
+export const OFFERED: Capabilities = {
+  files: true,
+  artefacts: true,
+  faces: true,
+  projectSuggestions: true,
+};
 export const CapabilitiesRpc = Rpc.make("capabilities", { success: Capabilities });
 
 export const RunDetailRpc = Rpc.make("runDetail", {
@@ -2005,6 +2028,7 @@ export const FrontDoorRpcs = RpcGroup.make(
     error: HostRefused,
   }),
   Rpc.make("projectRepositories", { success: Schema.Array(ProjectRepository), error: HostRefused }),
+  Rpc.make("projectSuggestions", { success: Schema.Array(ProjectSuggestion), error: HostRefused }),
   Rpc.make("finishedTasks", {
     payload: {
       project: Schema.optional(Schema.Struct({ installation: Schema.String, id: Schema.String })),
@@ -3071,6 +3095,7 @@ export interface ProjectFacts {
   readonly linear?: { readonly name: string; readonly url: string } | undefined;
   readonly repository?: string | undefined;
   readonly forge?: "github" | "gitlab" | undefined;
+  readonly origin?: ProjectOrigin | undefined;
 }
 // WARNING: counted per Task, so two questions on one Task add one to Needs you.
 export function projectViews(options: {
@@ -3103,9 +3128,11 @@ export function projectViews(options: {
       project.repository === undefined || project.forge === undefined
         ? view
         : { ...view, repository: project.repository, forge: project.forge };
+    const origin =
+      project.origin === undefined ? repository : { ...repository, origin: project.origin };
     return project.linear === undefined
-      ? repository
-      : { ...repository, linear: { name: project.linear.name, url: project.linear.url } };
+      ? origin
+      : { ...origin, linear: { name: project.linear.name, url: project.linear.url } };
   });
 }
 const SECTION_ORDER = new Map(Arr.map(SECTIONS, ([section], at) => [section, at]));

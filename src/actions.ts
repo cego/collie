@@ -95,7 +95,17 @@ export const ActionSchema = Schema.Union([
   }),
   Schema.Struct({
     kind: Schema.Literal("project_create"),
-    name: Schema.String,
+    name: Schema.optionalKey(
+      Schema.String.annotate({
+        description: "What the sidebar calls it; a suggestion's own name when left out",
+      }),
+    ),
+    suggestion: Schema.optionalKey(
+      Schema.String.annotate({
+        description:
+          "A served suggestion's key (repo:<host/path> or linear:<project id>): the Project takes its name, repository and Linear project, and its Tasks move in",
+      }),
+    ),
     machine: Schema.optionalKey(
       Schema.String.annotate({
         description: "The Machine that will own the Project in Flock chat",
@@ -106,6 +116,15 @@ export const ActionSchema = Schema.Union([
       Schema.String.annotate({
         description: "The Linear project's URL, slug id or id, linked in the same operation",
       }),
+    ),
+  }),
+  Schema.Struct({
+    kind: Schema.Literal("project_suggestion_dismiss"),
+    key: Schema.String.annotate({
+      description: "The suggestion's key, repo:<host/path> or linear:<project id>",
+    }),
+    machine: Schema.optionalKey(
+      Schema.String.annotate({ description: "The Machine that suggests it, in Flock chat" }),
     ),
   }),
   Schema.Struct({

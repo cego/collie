@@ -455,6 +455,9 @@ export const hostProjects: (
 export const hostProjectRepositories = (env: PluginEnv) =>
   hostRead(env, (client) => client.projectRepositories());
 
+export const hostProjectSuggestions = (env: PluginEnv) =>
+  hostRead(env, (client) => client.projectSuggestions());
+
 export const hostRegistered: (
   env: PluginEnv,
 ) => Effect.Effect<ReadonlyArray<AgentEntry>, HostUnread, Client> = (env) =>

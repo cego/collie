@@ -686,6 +686,30 @@ give one or the other.
 `project repositories` walks the [Projects root](../CONTEXT.md) when asked and lists each
 checkout under it whose `origin` is on GitHub or GitLab: its `path`, `repository`, `forge`, and the
 `project` (`id`, `name`) that names it, an unarchived one first, when one does.
+
+```sh
+collie --json project suggestions
+collie project create --suggestion repo:github.com/cego/payments
+collie project dismiss-suggestion linear:7d1c0e52-0000-4000-8000-000000000002
+```
+
+`project suggestions` lists the Projects this Machine suggests from its unsorted Tasks
+(see [Suggested Projects](using.md#suggested-projects)): each one's `key`, `name`, `tasks`, and
+its `repository` and `forge` or `linear` (`id`, `name`, `url`) when it has them. The key is
+`repo:<host/path>` or `linear:<Linear project id>`. The board's Projects payload carries the
+same list as `suggestions`, sent again whenever it changes, and `capabilities` reports
+`projectSuggestions: true`.
+`project create --suggestion <key>` makes the Project with the suggestion's name, repository
+and Linear project (`--name`, `--repository` and `--linear` override them) and moves the
+suggestion's Tasks in during the same operation, each against the membership the host read.
+A Task moved elsewhere meanwhile stays there and the answer names it as skipped. The Project
+keeps `origin` (`suggestion`, `by`, `auto: false`, `moved`: the Tasks it took in), and the
+board's Project carries it. `project dismiss-suggestion <key>` stops suggesting that key; the
+dismissal is kept with who asked and when. A key no longer suggested is refused
+`operation_failed` by both, and nothing changes.
+While the Suggested Projects setting is "ask me", both are carried out only for the human:
+Desktop, the CLI on a terminal, or chat carrying the human's words. An agent, or the CLI in a
+script, is refused `operation_failed` with that reason.
 File or move a Task with `task file`, which names the Project and the Machine that owns it:
 
 ```sh

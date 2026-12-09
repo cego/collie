@@ -32,6 +32,9 @@ export const TaskSchema = Schema.Struct({
   membership_seq: Schema.optionalKey(Schema.Finite),
   followed_at: Schema.optionalKey(Schema.String),
   followed_by: Schema.optionalKey(Schema.String),
+  linear_project: Schema.optionalKey(
+    Schema.Struct({ id: Schema.String, name: Schema.String, url: Schema.String }),
+  ),
   // WARNING: the Linear issue it was taken in for; relinking its Project never touches it.
   linear: Schema.optionalKey(
     Schema.Struct({
@@ -58,6 +61,9 @@ export interface TasksApi {
   readonly ofWorkspace: (workspace: string) => Effect.Effect<TaskRecord | null>;
   readonly put: (task: TaskRecord) => Effect.Effect<TaskRecord>;
   readonly remove: (id: string) => Effect.Effect<void>;
+  readonly checkouts: (
+    ids: ReadonlyArray<string>,
+  ) => Effect.Effect<ReadonlyArray<{ readonly task: string; readonly path: string }>>;
   // WARNING: keyset-paged on (archived_at, task), so a Task revived between pages shifts none after it.
   readonly archived: (opts: {
     readonly project?: ProjectRef | undefined;
@@ -157,6 +163,16 @@ export const tasksLayer = Layer.effect(Tasks)(
             ),
           )
           .pipe(Effect.andThen(changed(id)), Effect.orDie),
+      checkouts: (ids) =>
+        ids.length === 0
+          ? Effect.succeed([])
+          : sql<{ readonly task: string; readonly path: string }>`
+              SELECT task, json_extract(checkout, '$.cwd') AS path FROM collie_runs
+              WHERE task IN ${sql.in(ids)} AND json_valid(checkout) AND path IS NOT NULL
+              UNION
+              SELECT task, json_extract(checkout, '$.worktree.path') AS path FROM collie_runs
+              WHERE task IN ${sql.in(ids)} AND json_valid(checkout) AND path IS NOT NULL
+            `.pipe(Effect.orDie),
       archived: ({ project, after, limit }) =>
         sql<ArchivedRow>`
           SELECT archive.task, tasks.record, archive.archived_at, newest.run, newest.workflow,
@@ -189,6 +205,9 @@ export const tasksLayer = Layer.effect(Tasks)(
 export const readTask = (id: string) => Tasks.use((tasks) => tasks.get(id));
 
 export const listTasks = Tasks.use((tasks) => tasks.list);
+
+export const checkoutsOfTasks = (ids: ReadonlyArray<string>) =>
+  Tasks.use((tasks) => tasks.checkouts(ids));
 
 export const isOpen = (task: TaskRecord) =>
   task.workspace === null && task.archived_at === undefined;
