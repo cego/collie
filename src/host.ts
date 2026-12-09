@@ -540,6 +540,12 @@ const isCommitIn = (cwd: string, head: string) =>
     return read.code === 0 && Str.trim(read.stdout) === head;
   });
 
+export const ProfileRpc = Rpc.make("profile", {
+  payload: { forMs: Schema.Finite, top: Schema.Int },
+  success: HostProfile,
+  error: HostRefused,
+});
+
 export const HostRpcs = RpcGroup.make(
   IdentityRpc,
   Rpc.make("linkNotice", {
@@ -702,11 +708,7 @@ export const HostRpcs = RpcGroup.make(
   Rpc.make("pair", { payload: { peer: Peer }, success: Schema.Void, error: HostRefused }),
   Rpc.make("forget", { success: Schema.Void, error: HostRefused }),
   Rpc.make("peers", { success: Schema.Array(PeerView) }),
-  Rpc.make("profile", {
-    payload: { forMs: Schema.Finite, top: Schema.Int },
-    success: HostProfile,
-    error: HostRefused,
-  }),
+  ProfileRpc,
   Rpc.make("wake", { payload: { machine: Schema.String } }),
   Rpc.make("unpair", { payload: { machine: Schema.String } }),
   Rpc.make("agentRun", {
