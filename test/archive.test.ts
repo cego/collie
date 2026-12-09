@@ -107,6 +107,38 @@ test("a Task Finished for a day and seen is archived once: its card row goes and
     }),
   ));
 
+test("under board.done_days 3 a seen Finished Task stays at one and two days and is archived at three", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const run = yield* finishedRun(dir);
+      const board = projector(env);
+      const finished = epochMs(FINISHED);
+
+      for (const days of [1, 2]) {
+        const views = yield* board.pass([run], finished + days * 24 * HOUR_MS + HOUR_MS, {
+          doneDays: 3,
+        });
+        expect(Arr.map(views, (view) => view.id)).toEqual(["task-1"]);
+      }
+      const archivedAt = epochMs("2026-09-17T11:00:00Z");
+      expect(yield* board.pass([run], archivedAt, { doneDays: 3 })).toEqual([]);
+      expect((yield* archivedNow).get("task-1")?.archived).toBe(archivedAt);
+    }),
+  ));
+
+test("a Finished card under board.done_days 3 is due three days after its last activity", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const { dir, env } = yield* scratch();
+      const run = yield* finishedRun(dir);
+      const board = projector(env);
+
+      yield* board.pass([run], epochMs(FINISHED) + HOUR_MS, { doneDays: 3 });
+      expect(board.cards.kept.get("task-1")?.due).toBe(epochMs("2026-09-17T10:00:00.001Z"));
+    }),
+  ));
+
 const pending: ProposalLine = {
   kind: "proposal",
   id: "p-1",

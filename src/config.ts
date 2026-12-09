@@ -294,6 +294,9 @@ export function autoCompactWindowAsWritten(value: YamlValue | undefined) {
   return isNumber(value) || isString(value) ? value : stringifyJson(value);
 }
 
+const doneDaysOf = (value: YamlValue | undefined) =>
+  isNumber(value) && Number.isSafeInteger(value) && value >= 1 ? value : FALLBACK_DEFAULTS.doneDays;
+
 export const loadDefaults = Effect.fn("Config.loadDefaults")(function* (userDir: string) {
   const raw = yield* readConfig(userDir);
   const defaults: Defaults = {
@@ -309,6 +312,7 @@ export const loadDefaults = Effect.fn("Config.loadDefaults")(function* (userDir:
     boardQuietMs: isNumber(raw.board_quiet_ms)
       ? raw.board_quiet_ms
       : FALLBACK_DEFAULTS.boardQuietMs,
+    doneDays: doneDaysOf(configValue(raw, "board.done_days")),
     idleCloseMs: isNumber(raw.idle_close_ms) ? raw.idle_close_ms : FALLBACK_DEFAULTS.idleCloseMs,
     // WARNING: only an explicit false turns it off; keep the !== false test.
     runModel: raw.run_model !== false,

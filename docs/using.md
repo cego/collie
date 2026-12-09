@@ -804,11 +804,15 @@ counts the week's endings while the fold counts the rest. **Finished** is work t
 — everything it owes is settled: each merge request merged on its forge, recorded merged,
 abandoned, or superseded while closed or by a Run of another Task; a plan with a
 disposition; or nothing to file at all — as one line, `3 finished today,
-1 failed`, until you click it open; anything older than a day is behind `older…`, which
+1 failed`, until you click it open; anything older than its Done-days is behind `older…`, which
 reads it from this checkout's history rather than carding every Run Collie has ever kept.
-The day counts from when the Task's Runs last worked: opening a record, or recording what
-became of the work, is not work, so a month-old Task marked abandoned today goes straight
-behind `older…`.
+The Done-days are **Days in Done** under Settings' Board (`board.done_days`): a whole number
+of days, at least 1, and 1 by default. They count from when the Task's Runs last worked:
+opening a record, or recording what became of the work, is not work, so a month-old Task
+marked abandoned today goes straight behind `older…`. The board follows a change to the
+setting at once: lowering it archives every Finished Task now older than the new number of
+days, with nothing else moving, and raising it keeps the Tasks still on the board for longer
+but brings back none already archived.
 Only landed work goes behind `older…`: a Task that still owes a merge request stays on the
 board however old it is. Going behind it archives the Task, once: the host does not work its
 card out again until a steer to one of its agents, a resume, a Follow-up, or a new Run on its
@@ -1182,8 +1186,8 @@ card names its Machine. An Unseen card is drawn above the collapsed Finished lis
 and an **Acknowledge** button; opening its record or pressing Acknowledge tells its Machine it
 was seen, which clears it on every Desktop and board.
 
-**Finished earlier**, at the foot of the board, lists the Tasks archived off it — a day after
-they landed — in the Flock or in the Project shown, newest first, each with its Project, its
+**Finished earlier**, at the foot of the board, lists the Tasks archived off it — once their
+Done-days have passed — in the Flock or in the Project shown, newest first, each with its Project, its
 Machine, its workflow, how many Runs it had and when it was archived. Nothing is read until it
 is opened; then each Machine is asked for one page, and **Older** asks only the Machine whose
 next page could hold the next Task. A Machine that cannot answer says so under the list, with
@@ -3581,6 +3585,11 @@ evidence — may go unchanged, with no agent of it working and no check running,
 reads `…but silent for 9m` and takes the quiet edge. Five minutes by default. Nothing is
 nudged and nothing is given up on — it is shown, so a hung run is visible before you notice
 by accident.
+
+`board.done_days` ("Days in Done", under Settings' Board) is how many whole days a Finished
+Task stays on the board after its Runs last worked, before it is archived: at least 1, and 1
+by default. It is written `"board": { "done_days": 3 }` in `config.json`, and typed in days.
+Lowering it archives at once what is now older; raising it brings no archived Task back.
 
 `run_model` ("Run model", under Settings' Board) is whether the host keeps every Run in
 memory and serves the board from that [Run model](../CONTEXT.md). On by default; `false`
