@@ -37,42 +37,31 @@ const doorOf = Effect.fn("BoardPhase.door")(function* (world: World) {
 
 const working = (view: TaskView) => sectionOf(view) === "working";
 
-test("a Task is in Planning by its leading Run's Outcome, never by its Workflow's id", () =>
+test("a Task's phase reads its leading Run's Outcome and its merge request, and needs marks a question", () =>
   proves(
     "collie-board-phase-",
     (world) =>
       Effect.gen(function* () {
-        const { start, firstOf } = yield* doorOf(world);
+        const { door, start, firstOf } = yield* doorOf(world);
         const planner = yield* start("sketches", { note: "sketch" });
         const named = yield* start("plan", { note: "build" });
+        const asking = yield* start("asks-on-mr", { mr: MR });
 
         const planning = yield* firstOf(planner, working);
         const building = yield* firstOf(named, working);
-
         expect([planning?.branch, planning?.phase]).toEqual([null, "planning"]);
         expect([building?.branch, building?.phase]).toEqual([null, "building"]);
-      }),
-    ["sketches.workflow.ts", "plan-builds.workflow.ts"],
-  ));
 
-test("a Task asking after publishing its merge request is in Review & test and needs you, then Building once answered", () =>
-  proves(
-    "collie-board-needs-",
-    (world) =>
-      Effect.gen(function* () {
-        const { door, start, firstOf } = yield* doorOf(world);
-        const runId = yield* start("asks-on-mr", { mr: MR });
-
-        const asked = yield* firstOf(runId, (view) => view.decision !== null);
+        const asked = yield* firstOf(asking, (view) => view.decision !== null);
         expect([asked?.mr, asked?.phase, asked?.needs]).toEqual([MR, "review", true]);
 
         yield* door.act({
-          actions: [{ kind: "answer" as const, run: runId, choiceId: "go", answer: "yes" }],
+          actions: [{ kind: "answer" as const, run: asking, choiceId: "go", answer: "yes" }],
           request: "answer-go",
         });
 
-        const going = yield* firstOf(runId, (view) => view.decision === null && working(view));
+        const going = yield* firstOf(asking, (view) => view.decision === null && working(view));
         expect([going?.phase, going?.needs]).toEqual(["building", undefined]);
       }),
-    ["asks-on-mr.workflow.ts"],
+    ["sketches.workflow.ts", "plan-builds.workflow.ts", "asks-on-mr.workflow.ts"],
   ));

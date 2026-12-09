@@ -102,7 +102,7 @@ test("a host started where another left its board tells that board first, unconf
     ["plain.workflow.ts"],
   ));
 
-test("a card the last host left without a phase is derived again, not confirmed unchanged", () =>
+test("a card the last host left without a phase is derived again, and one with no Task left is deleted", () =>
   proves(
     "collie-projection-phase-",
     (world) =>
@@ -134,9 +134,10 @@ test("a card the last host left without a phase is derived again, not confirmed 
         yield* CardRows.use((rows) =>
           Effect.flatMap(rows.all, (all) =>
             rows.write(
-              Arr.map(all, (row) => {
+              Arr.flatMap(all, (row) => {
                 const { phase: _, needs: __, ...older } = row.view;
-                return { ...row, view: older, due: Infinity };
+                const kept = { ...row, view: older, due: Infinity };
+                return [kept, { ...kept, task: "task-gone", view: { ...older, id: "task-gone" } }];
               }),
               [],
             ),
@@ -151,6 +152,15 @@ test("a card the last host left without a phase is derived again, not confirmed 
         );
 
         expect(confirmed?.phase).toBe("done");
+        const stored = yield* until(
+          () =>
+            CardRows.use((rows) => rows.all).pipe(
+              Effect.map(Arr.map((row) => row.task)),
+              Effect.provide(recordsAt(world.state)),
+            ),
+          (tasks) => !tasks.includes("task-gone"),
+        );
+        expect(stored).toEqual(["task-1"]);
       }),
     ["plain.workflow.ts"],
   ));
