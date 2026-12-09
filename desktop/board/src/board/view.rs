@@ -1365,22 +1365,26 @@ fn card(
     }
 
     // What it asks: questions, or a proposal to review.
-    let asks = |key: &str, said: String| {
-        col().key(key.to_string()).gap(8.0).w_full().child(
-            text(said)
-                .font(k.ty.ui_medium)
-                .color(c.text_base)
-                .wrap()
-                .max_lines(2)
-                .w_full(),
-        )
+    let asks = |key: &str, said: Option<String>| {
+        col()
+            .key(key.to_string())
+            .gap(8.0)
+            .w_full()
+            .children(said.map(|said| {
+                text(said)
+                    .font(k.ty.ui_medium)
+                    .color(c.text_base)
+                    .wrap()
+                    .max_lines(2)
+                    .w_full()
+            }))
     };
     if let Some(asked) = answers::card_question(task, p.installation, &app.board.answering) {
         let mut block = asks("question", asked.text);
         for receipt in asked.receipts {
             let mut line = row().w_full().gap(8.0).center_y().child(
-                text(receipt.said)
-                    .key(format!("{id}-receipt-{}", receipt.question))
+                text(format!("{} · {}", receipt.question, receipt.said))
+                    .key(format!("{id}-receipt-{}", receipt.id))
                     .font(k.ty.small)
                     .color(c.text_muted)
                     .role("status")
@@ -1394,7 +1398,8 @@ fn card(
                     small_button("Undo".into(), ButtonVariant::Ghost)
                         .on_press(move |app: &mut App| app.undo_answer(&held))
                         .build(k)
-                        .key(format!("{id}-undo-{}", receipt.question)),
+                        .label(format!("Undo answer to: {}", receipt.question))
+                        .key(format!("{id}-undo-{}", receipt.id)),
                 );
             }
             block = block.child(line);
@@ -1444,7 +1449,7 @@ fn card(
     if let Some(Decision::Proposal(proposal)) = &task.decision {
         let key = key.clone();
         card = card.child(
-            asks("proposal", proposal.text.clone()).child(
+            asks("proposal", Some(proposal.text.clone())).child(
                 row().child(
                     small_button("Review…".into(), ButtonVariant::Contrast)
                         .disabled(!live)

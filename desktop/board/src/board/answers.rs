@@ -124,7 +124,7 @@ fn sending_said(answer: &InFlight) -> String {
 /// The card's question block: the text, the Answer button's label, and a receipt per answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardQuestion {
-    pub text: String,
+    pub text: Option<String>,
     pub label: Option<String>,
     pub receipts: Vec<Receipt>,
     /// The first unanswered question, whose options the card answers in one click.
@@ -133,6 +133,7 @@ pub struct CardQuestion {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Receipt {
+    pub id: String,
     pub question: String,
     pub key: String,
     pub said: String,
@@ -150,18 +151,18 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
             let key = answer_key(installation, &q.run, &q.id);
             let answer = state.answers.get(&key)?;
             Some(Receipt {
-                question: format!("{}-{}", q.run, q.id),
+                id: format!("{}-{}", q.run, q.id),
+                question: q.text.clone(),
                 key,
                 said: sending_said(answer),
                 held: answer.held,
             })
         })
         .collect();
-    let first_text = || open.first().map(|q| q.text.clone());
     // A proposal takes the decision while questions stay open: their answers still show.
     let Some(Decision::Question(decision)) = &task.decision else {
-        return (!receipts.is_empty()).then(|| CardQuestion {
-            text: first_text().unwrap_or_default(),
+        return (!receipts.is_empty()).then_some(CardQuestion {
+            text: None,
             label: None,
             receipts,
             asking: None,
@@ -170,8 +171,7 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
     let text = unanswered
         .first()
         .map(|q| q.text.clone())
-        .or_else(first_text)
-        .unwrap_or_else(|| decision.text.clone());
+        .or_else(|| open.is_empty().then(|| decision.text.clone()));
     let label = (!unanswered.is_empty() || open.is_empty()).then(|| {
         if unanswered.len() > 1 {
             format!("Answer {} questions…", unanswered.len())

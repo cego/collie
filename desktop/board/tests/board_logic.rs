@@ -411,14 +411,14 @@ fn the_card_counts_only_questions_with_no_answer_in_flight_and_gives_each_answer
     let mut state = Answering::default();
     let said = card_question(&board, "vm", &state).unwrap();
     assert_eq!(
-        (said.text.as_str(), said.label.as_deref()),
-        ("About a?", Some("Answer 2 questions…"))
+        (said.text.as_deref(), said.label.as_deref()),
+        (Some("About a?"), Some("Answer 2 questions…"))
     );
     sending(&mut state, &a, "yes", 1);
     let said = card_question(&board, "vm", &state).unwrap();
     assert_eq!(
-        (said.text.as_str(), said.label.as_deref()),
-        ("About b?", Some("Answer…"))
+        (said.text.as_deref(), said.label.as_deref()),
+        (Some("About b?"), Some("Answer…"))
     );
     sending(&mut state, &b, "no", 2);
     state.tried(&answer_key("vm", "r-1", "a"), 1, Some(true));
