@@ -2668,9 +2668,9 @@ directory's `attachments/`. The model is handed your words, then a block of Desk
 listing each file's name, type, size and the path of that copy, then each image as an image,
 each PDF up to 4 MB as a document on Claude, and each UTF-8 text up to 100 KB as text headed with its
 name; Pi receives PDFs by the listing alone. Anything else, or anything larger, is in the listing alone, so the model can read it
-there with its file tools or shell. The Flock chat's Codex has neither on this computer: it views
-a listed image with `view_image`, cannot open any other file by its bare path, and reads a listed
-text file through `collie_read` only while this computer's own Machine is connected. An image whose long edge is over 2000 px is scaled to 2000 px first, and never up, and the
+there with its file tools or shell. The Flock chat's Codex cannot open an attachment by its bare
+path; it reads the lines of a text too large to inline with `collie_read` while Desktop's own
+Machine is connected. An image whose long edge is over 2000 px is scaled to 2000 px first, and never up, and the
 original is what a Run gets. The message shows its chips at once, and again when the
 conversation is read back after a restart; a copy Desktop no longer has shows its name alone. An image
 whose size Desktop cannot read, or that is still over 2000 px, goes by the listing alone.

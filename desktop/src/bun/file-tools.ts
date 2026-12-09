@@ -128,7 +128,6 @@ export const FILE_TOOLS = [
   ),
 ];
 
-// WARNING: the Flock chat, with no scope, oversees and is offered only the tools that read.
 export const fileToolsFor = (scope: ChatScope | undefined) =>
   scope === undefined ? Arr.filter(FILE_TOOLS, (one) => one.readOnly) : FILE_TOOLS;
 
