@@ -716,7 +716,11 @@ test("a held Run's decisions are read from SQLite once until one is asked, answe
         );
         const again = Effect.map(counted(shown), (read) => read.statements);
 
+        expect(yield* shown).toEqual([]);
+        expect(yield* again).toBe(0);
         yield* store.asking({ run: "run-a", decision: "go", prompt: "Go?", options: ["yes"] });
+        expect(yield* shown).toEqual([["go", null, false, null]]);
+        expect(yield* again).toBe(0);
         yield* store.asking({ run: "run-a", decision: "stay", prompt: "Stay?", options: ["yes"] });
         expect(yield* shown).toEqual([
           ["go", null, false, null],

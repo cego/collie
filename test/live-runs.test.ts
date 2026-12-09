@@ -373,6 +373,13 @@ const stored = (run: string) =>
       lines: sql<{ readonly journal: string; readonly line: string }>`
         SELECT journal, line FROM collie_run_lines WHERE run = ${run} ORDER BY journal, seq
       `,
+      decisions: sql<{
+        readonly decision: string;
+        readonly answer: string | null;
+        readonly superseded: string | null;
+      }>`
+        SELECT decision, answer, superseded FROM collie_decisions WHERE run = ${run} ORDER BY asked, decision
+      `,
     }),
   ).pipe(Effect.orDie);
 
@@ -427,7 +434,7 @@ const statementsOf = <A, E, R>(read: Effect.Effect<A, E, R>) =>
     return { value, statements };
   });
 
-test("a Run the door reads what SQLite holds while Live, settled, archived and resumed, and from its model only while the host lists it Live", () =>
+test("a Run the door and the engine's decisions read what SQLite holds while Live, settled, archived and resumed, and from their models only while the host lists it Live", () =>
   runEffect(
     Effect.gen(function* () {
       const counter = new Int32Array(new SharedArrayBuffer(4));
@@ -488,6 +495,15 @@ test("a Run the door reads what SQLite holds while Live, settled, archived and r
               const again = yield* statementsOf(routedAs(records, run, rows));
               expect(again.value).toEqual(asStored(run, rows));
               expect(again.statements === 0).toBe(live);
+              expect(rows.decisions.length).toBeGreaterThan(0);
+              const asked = Effect.map(
+                Effect.flatMap(Store, (store) => store.asked(run)),
+                Arr.map(({ decision, answer, superseded }) => ({ decision, answer, superseded })),
+              );
+              expect(yield* asked).toEqual([...rows.decisions]);
+              const askedAgain = yield* statementsOf(asked);
+              expect(askedAgain.value).toEqual([...rows.decisions]);
+              expect(askedAgain.statements === 0).toBe(live);
             });
           const echo = yield* loaded("echo");
           const { runId } = yield* started(echo, "old", { text: "hi", times: 1 }, "task-old");
