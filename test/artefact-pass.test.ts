@@ -282,3 +282,64 @@ test("discovery writes nothing for a file still missing or still not a regular f
       });
     }),
   ));
+
+test("a timed-out discovery resumes past unchanged unavailable files it already checked", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const fs = yield* FileSystem.FileSystem;
+      const built = yield* Layer.build(recordsAt(rig.stateDir));
+      const catalogue = Context.get(built, Artefacts);
+      const run = yield* madeRun(rig.stateDir, { id: "run-resume" });
+      const gone = `${run.evidence}/a.md`;
+      const slow = `${run.evidence}/b.md`;
+      yield* fs.writeFileString(gone, "# a\n");
+      const clock = yield* TestClock.make();
+      yield* Effect.gen(function* () {
+        yield* catalogue.reconcile(run);
+        yield* fs.remove(gone);
+        yield* catalogue.reconcile(run);
+        yield* fs.writeFileString(slow, "# b\n");
+        yield* fs.writeFileString(`${run.evidence}/z.md`, "# z\n");
+        const stalled = yield* Deferred.make<void>();
+        const revisited = yield* Deferred.make<void>();
+        let goneVisits = 0;
+        let slowReads = 0;
+        const stalling = {
+          ...fs,
+          realPath: (file: string) =>
+            file === gone && ++goneVisits > 1
+              ? Deferred.succeed(revisited, undefined).pipe(Effect.andThen(Effect.never))
+              : fs.realPath(file),
+          readFile: (file: string) =>
+            file === slow && ++slowReads === 1
+              ? Deferred.succeed(stalled, undefined).pipe(Effect.andThen(Effect.never))
+              : fs.readFile(file),
+        };
+        const attempt = catalogue
+          .reconcile(run)
+          .pipe(
+            Effect.timeoutOption("5 seconds"),
+            Effect.provideService(FileSystem.FileSystem, stalling),
+            Effect.forkScoped,
+          );
+        const first = yield* attempt;
+        yield* Deferred.await(stalled);
+        yield* clock.adjust(5001);
+        yield* Fiber.join(first);
+        const retry = yield* attempt;
+        const outcome = yield* Effect.raceFirst(
+          Fiber.join(retry).pipe(Effect.as("finished")),
+          Deferred.await(revisited).pipe(Effect.as("revisited a.md")),
+        );
+        expect(outcome).toBe("finished");
+        const found = yield* catalogue.list(run.id);
+        expect(
+          Arr.sort(
+            Arr.map(found, (item) => item.ref),
+            Order.String,
+          ),
+        ).toEqual(["evidence:a.md", "evidence:b.md", "evidence:z.md"]);
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+    }),
+  ));

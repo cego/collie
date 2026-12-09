@@ -832,7 +832,10 @@ const make = Effect.gen(function* () {
             yield* notify(run.id);
           }
           return true;
-        });
+        }).pipe(
+          // WARNING: unchanged entries do not checkpoint, so a timeout saves how far it got.
+          Effect.onInterrupt(() => (reached === saved ? Effect.void : keep(reached))),
+        );
         reached = ref;
         if (moved) {
           yield* keep(ref);
