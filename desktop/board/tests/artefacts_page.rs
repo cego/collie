@@ -306,6 +306,7 @@ fn a_machine_gone_unreachable_keeps_its_earlier_results_visibly_stale_and_takes_
     tap(&mut runtime, "found-i-pc-r-new-b1", &mut at);
     assert!(harness.fake.asked_of("artefactSeen").is_empty());
     read_as(&harness, &mut runtime, b"new notes\n");
+    drawn(&mut runtime, at);
     let asked = harness.fake.asked_of("artefactSeen");
     assert_eq!(asked.len(), 1);
     assert_eq!(
@@ -361,7 +362,6 @@ fn board_of(app: &mut App, installation: &str, profile: &str, name: &str, tasks:
     );
 }
 
-/// The texts drawn inside the element keyed `key`.
 fn told_within(runtime: &Runtime<App>, key: &str) -> Vec<String> {
     runtime
         .elements()
@@ -465,6 +465,7 @@ fn selecting_a_text_artefact_previews_its_task_run_role_and_opening_and_marks_it
         ),
     );
     settle(&harness, &mut runtime);
+    drawn(&mut runtime, at);
     let seen = harness.fake.asked_of("artefactSeen");
     assert_eq!(
         (
@@ -691,6 +692,11 @@ fn read_as(harness: &Harness<App>, runtime: &mut Runtime<App>, bytes: &[u8]) {
     settle(harness, runtime);
 }
 
+fn drawn(runtime: &mut Runtime<App>, at: f64) {
+    runtime.frame_at(at);
+    collie_desktop_board::pages::artefacts::frame_drawn(runtime);
+}
+
 fn seen_at(mut item: Value) -> Value {
     item["seen"] = json!({"revision": item["revision"], "at": "2026-11-13T00:00:00Z"});
     item
@@ -744,9 +750,11 @@ fn the_unseen_view_lets_go_of_what_was_just_seen_but_keeps_its_preview() {
     settle(&harness, &mut runtime);
     tap(&mut runtime, "found-i-vm-r-old-a1", &mut at);
     read_as(&harness, &mut runtime, b"# Old notes\n");
+    drawn(&mut runtime, at);
     harness.fake.answer("artefactSeen", Ok(seen_at(notes_vm())));
     settle(&harness, &mut runtime);
-    runtime.frame_at(at);
+    runtime.frame_at(at + 100.0);
+    runtime.frame_at(at + 1000.0);
     assert!(path_of(&runtime, "found-i-vm-r-old-a1").is_none());
     assert!(path_of(&runtime, "found-i-pc-r-new-b1").is_some());
     assert!(
@@ -777,13 +785,13 @@ fn a_newer_revision_found_while_previewing_is_read_again_and_the_older_text_neve
     settle(&harness, &mut runtime);
     // The read of revision 2 answers only now.
     read_as(&harness, &mut runtime, b"revision two\n");
-    runtime.frame_at(at);
+    drawn(&mut runtime, at);
     assert!(!said(&runtime, "revision two"));
     assert!(harness.fake.asked_of("artefactSeen").is_empty());
     let reads = harness.fake.asked_of("artefactRead");
     assert_eq!(reads.last().map(|r| &r["revision"]), Some(&json!(3)));
     read_as(&harness, &mut runtime, b"revision three\n");
-    runtime.frame_at(at + 100.0);
+    drawn(&mut runtime, at + 100.0);
     assert!(said(&runtime, "revision three"));
     assert_eq!(
         harness
@@ -905,13 +913,14 @@ fn searching_a_board_tasks_name_finds_the_artefacts_of_its_runs() {
         app.pages.artefacts.query = TextEdit::new("refunds");
         app.search_artefacts();
     });
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
     assert_eq!(
         harness.fake.asked_of("artefactSearch")[1..],
         [json!({"query": "refunds"}), json!({"run": "i-pc:r-1"})]
     );
-    harness
-        .fake
-        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
     harness.fake.answer(
         "artefactSearch",
         Ok(page(
@@ -952,6 +961,7 @@ fn the_role_filter_lists_the_usual_roles_and_any_role_found() {
     );
     for role in [
         "Any role",
+        "Other role…",
         "evidence",
         "handoff",
         "plan",
@@ -1043,4 +1053,374 @@ fn enter_submits_a_named_search_field_and_the_result_controls_are_accessible() {
         );
     }
     assert!(said(&runtime, "2026-11-01T00:00:00Z"));
+}
+
+#[test]
+fn a_start_read_while_another_page_shows_is_marked_seen_only_once_it_is_drawn() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("vm", notes_vm())], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(&mut runtime, "found-i-vm-r-old-a1", &mut at);
+    runtime.update(|app, _| app.open_page(Page::Board));
+    read_as(&harness, &mut runtime, b"# Old notes\n");
+    drawn(&mut runtime, at);
+    assert!(harness.fake.asked_of("artefactSeen").is_empty());
+    runtime.update(|app, _| app.open_page(Page::Artefacts));
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("vm", notes_vm())], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    drawn(&mut runtime, at + 100.0);
+    drawn(&mut runtime, at + 200.0);
+    let seen = harness.fake.asked_of("artefactSeen");
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0]["revision"], json!(2));
+}
+
+#[test]
+fn a_retained_export_of_a_hosted_artefact_previews_without_marking_it_seen() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    let mut page_export = notes_vm();
+    page_export["url"] = json!("https://example.com/notes");
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("vm", page_export)], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(&mut runtime, "found-i-vm-r-old-a1", &mut at);
+    read_as(&harness, &mut runtime, b"# Old notes\n");
+    drawn(&mut runtime, at);
+    assert!(said(&runtime, "# Old notes"));
+    assert!(harness.fake.asked_of("artefactSeen").is_empty());
+}
+
+#[test]
+fn a_seen_answer_arriving_after_load_more_starts_still_marks_its_row() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("vm", notes_vm())], json!("more"), vec![])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| {
+        app.mark_found(0, true);
+        app.more_artefacts();
+    });
+    harness.fake.answer("artefactSeen", Ok(seen_at(notes_vm())));
+    settle(&harness, &mut runtime);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("mk-pc", notes_pc())], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    let found = &runtime.state.pages.artefacts.found;
+    assert_eq!(found.len(), 2);
+    assert!(found[0].found.item.seen.is_some());
+}
+
+#[test]
+fn a_seen_answer_naming_a_newer_revision_reads_the_preview_again() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("vm", notes_vm())], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(&mut runtime, "found-i-vm-r-old-a1", &mut at);
+    read_as(&harness, &mut runtime, b"revision two\n");
+    drawn(&mut runtime, at);
+    let mut current = notes_vm();
+    current["revision"] = json!(3);
+    current["seen"] = json!({"revision": 2, "at": "2026-11-13T00:00:00Z"});
+    harness.fake.answer("artefactSeen", Ok(current));
+    settle(&harness, &mut runtime);
+    drawn(&mut runtime, at + 100.0);
+    runtime.frame_at(at + 1000.0);
+    assert!(!said(&runtime, "revision two"));
+    let reads = harness.fake.asked_of("artefactRead");
+    assert_eq!(reads.last().map(|r| &r["revision"]), Some(&json!(3)));
+}
+
+fn refunds_page(harness: &Harness<App>, runs: &[&str]) -> Runtime<App> {
+    let mut app = flock_app(harness);
+    board_of(
+        &mut app,
+        "i-pc",
+        "local",
+        "mk-pc",
+        vec![task_with("t-1", "Refunds", runs)],
+    );
+    app.open_page(Page::Artefacts);
+    runtime(app)
+}
+
+#[test]
+fn mark_all_seen_stays_offered_while_later_pages_may_hold_unseen_files() {
+    let harness = Harness::<App>::new();
+    let mut runtime = refunds_page(&harness, &["r-1"]);
+    let plan = item("i-pc", "r-1", "a1", "plan.md", "text/markdown", b"# Plan\n");
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(
+            vec![found("mk-pc", seen_at(plan))],
+            json!("more"),
+            vec![],
+        )),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(
+        &mut runtime,
+        "artefacts-task-i-pc:t-1/artefacts-seen-all",
+        &mut at,
+    );
+    assert_eq!(
+        harness.fake.asked_of("artefactSearch")[1..],
+        [json!({"run": "i-pc:r-1", "unseen": true})]
+    );
+}
+
+#[test]
+fn a_task_name_search_keeps_to_the_run_filter() {
+    let harness = Harness::<App>::new();
+    let mut runtime = refunds_page(&harness, &["r-1", "r-2"]);
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    for (run, by_task) in [
+        ("mk-pc:r-2", vec![json!({"run": "i-pc:r-2"})]),
+        ("r-2", vec![json!({"run": "i-pc:r-2"})]),
+        ("vm:r-2", vec![]),
+        ("r-7", vec![]),
+    ] {
+        let before = harness.fake.asked_of("artefactSearch").len();
+        runtime.update(|app, _| {
+            app.pages.artefacts.query = TextEdit::new("refunds");
+            app.pages.artefacts.run = TextEdit::new(run);
+            app.search_artefacts();
+        });
+        harness
+            .fake
+            .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+        settle(&harness, &mut runtime);
+        let mut want = vec![json!({"query": "refunds", "run": run})];
+        want.extend(by_task);
+        assert_eq!(
+            harness.fake.asked_of("artefactSearch")[before..],
+            want,
+            "{run}"
+        );
+        if want.len() > 1 {
+            harness
+                .fake
+                .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+            settle(&harness, &mut runtime);
+        }
+    }
+}
+
+#[test]
+fn mark_all_seen_keeps_the_submitted_query_whatever_the_search_field_now_says() {
+    let harness = Harness::<App>::new();
+    let mut runtime = refunds_page(&harness, &["r-1"]);
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| {
+        app.pages.artefacts.query = TextEdit::new("plan");
+        app.pages.artefacts.run = TextEdit::new("r-1");
+        app.search_artefacts();
+    });
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(
+            vec![found(
+                "mk-pc",
+                item("i-pc", "r-1", "a1", "plan.md", "text/markdown", b"# Plan\n"),
+            )],
+            Value::Null,
+            vec![],
+        )),
+    );
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| app.pages.artefacts.query = TextEdit::new("refunds"));
+    let mut at = 100.0;
+    tap(
+        &mut runtime,
+        "artefacts-task-i-pc:t-1/artefacts-seen-all",
+        &mut at,
+    );
+    assert_eq!(
+        harness.fake.asked_of("artefactSearch").last(),
+        Some(&json!({"query": "plan", "run": "i-pc:r-1", "unseen": true}))
+    );
+}
+
+#[test]
+fn a_host_that_repeats_its_cursor_is_not_asked_again_and_says_so() {
+    let harness = Harness::<App>::new();
+    let mut runtime = refunds_page(&harness, &["r-1"]);
+    let plan = item("i-pc", "r-1", "a1", "plan.md", "text/markdown", b"# Plan\n");
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("mk-pc", plan)], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(
+        &mut runtime,
+        "artefacts-task-i-pc:t-1/artefacts-seen-all",
+        &mut at,
+    );
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], json!("stuck"), vec![])));
+    settle(&harness, &mut runtime);
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], json!("stuck"), vec![])));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| {
+        app.pages.artefacts.query = TextEdit::new("refunds");
+        app.search_artefacts();
+    });
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    for _ in 0..2 {
+        harness
+            .fake
+            .answer("artefactSearch", Ok(page(vec![], json!("again"), vec![])));
+        settle(&harness, &mut runtime);
+    }
+    let asked = harness.fake.asked_of("artefactSearch");
+    assert_eq!(
+        asked[1..],
+        [
+            json!({"run": "i-pc:r-1", "unseen": true}),
+            json!({"run": "i-pc:r-1", "unseen": true, "cursor": "stuck"}),
+            json!({"query": "refunds"}),
+            json!({"run": "i-pc:r-1"}),
+            json!({"run": "i-pc:r-1", "cursor": "again"}),
+        ]
+    );
+    runtime.frame_at(at);
+    assert!(said(
+        &runtime,
+        "A host sent the same page again. Collie stopped loading more."
+    ));
+}
+
+#[test]
+fn load_more_keeps_task_name_results_still_on_their_way() {
+    let harness = Harness::<App>::new();
+    let mut runtime = refunds_page(&harness, &["r-1"]);
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| {
+        app.pages.artefacts.query = TextEdit::new("refunds");
+        app.search_artefacts();
+    });
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], json!("more"), vec![])));
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| app.more_artefacts());
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(
+            vec![found(
+                "mk-pc",
+                item("i-pc", "r-1", "a1", "plan.md", "text/markdown", b"# Plan\n"),
+            )],
+            Value::Null,
+            vec![],
+        )),
+    );
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    assert_eq!(rows(&runtime), [("i-pc".into(), "a1".into(), false)]);
+}
+
+#[test]
+fn a_failed_search_cannot_add_task_name_matches_to_the_previous_results() {
+    let harness = Harness::<App>::new();
+    let mut runtime = refunds_page(&harness, &["r-1"]);
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(vec![found("vm", notes_vm())], Value::Null, vec![])),
+    );
+    settle(&harness, &mut runtime);
+    runtime.update(|app, _| {
+        app.pages.artefacts.query = TextEdit::new("refunds");
+        app.search_artefacts();
+    });
+    harness.fake.answer(
+        "artefactSearch",
+        Err(CallError("Its host did not answer".into())),
+    );
+    harness.fake.answer(
+        "artefactSearch",
+        Ok(page(
+            vec![found(
+                "mk-pc",
+                item("i-pc", "r-1", "a1", "plan.md", "text/markdown", b"# Plan\n"),
+            )],
+            Value::Null,
+            vec![],
+        )),
+    );
+    settle(&harness, &mut runtime);
+    assert_eq!(rows(&runtime), [("i-vm".into(), "a1".into(), false)]);
+}
+
+#[test]
+fn any_role_can_be_typed_when_it_is_not_offered() {
+    let harness = Harness::<App>::new();
+    let mut runtime = opened(&harness);
+    harness
+        .fake
+        .answer("artefactSearch", Ok(page(vec![], Value::Null, vec![])));
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(
+        &mut runtime,
+        "artefacts-role/artefacts-role-trigger",
+        &mut at,
+    );
+    assert!(said(&runtime, "deliverable"));
+    tap_label(&mut runtime, "Other role…", &mut at);
+    tap(&mut runtime, "artefacts-role-other", &mut at);
+    runtime.key(rune::KeyEvent {
+        key: rune::Key::Text("design-notes".into()),
+        mods: Default::default(),
+    });
+    runtime.frame_at(at + 16.0);
+    runtime.key(rune::KeyEvent {
+        key: rune::Key::Enter,
+        mods: Default::default(),
+    });
+    runtime.frame_at(at + 32.0);
+    assert_eq!(
+        harness.fake.asked_of("artefactSearch").last(),
+        Some(&json!({"role": "design-notes"}))
+    );
 }

@@ -34,21 +34,26 @@ A missing or denied source can still have an available retained copy.
 Open **Artefacts** in Desktop's navigation to search retained material, including a Task's
 earlier Runs and Runs without current cards. **Search** matches titles, descriptions, URLs, and source
 paths by whole words, the last of which may be a word's start; the words match together within one field.
-It also matches the name of a board Task, finding every artefact of that Task's Runs.
+It also matches board Task names. Task-name matches follow the **Run** filter,
+including its Machine when specified.
 File contents are not searched. Filter by **Run**, **Kind**, and **Role**, which lists the usual
-roles and any other role found, and switch **Show** between **All** and **Unseen**. Use
-**Load more** for the next page. Enter in a search field submits the filters; when nothing
-matches, **Clear the filters** brings the whole list back.
+roles and any other role found. Choose **Other role…** to type an unlisted role. Switch
+**Show** between **All** and **Unseen**, or use **Load more** for the next page. Press Enter
+in a search field to submit the filters. When nothing matches, **Clear the filters** brings
+the whole list back.
 
 Results are grouped under the board Task whose Runs include their Run, or under their Run
 when it is on no Task. Each result shows a dot while unseen, its role, size, and how long ago
 it was last observed. Selecting one shows a preview beside the list: its Task, Run, role,
-observation, Machine and source, and the start of a text artefact. The start showing marks
-that revision seen; a link, video, or other file, or a start that could not be read, stays
-unseen until opened in the record or acknowledged with **Mark seen**. A group's
-**Mark all seen** acknowledges every unseen artefact of its Runs that the filters find,
-including those on later pages. In the **Unseen** view, what was just seen leaves the list,
-and its preview stays open.
+observation, Machine and source, and the start of a text artefact. Drawing the start of a text
+file marks that revision seen. The Run record can also mark videos and other files seen
+when it presents a native preview. Use **Mark seen** for links, hosted resources including
+those with retained exports, and artefacts whose preview cannot open.
+
+A group's **Mark all seen** acknowledges the unseen artefacts its Machine returns
+for those Runs and the submitted filters. The action
+includes later pages. If a host repeats a page, Desktop stops loading more and shows a
+message. In the **Unseen** view, what was just seen leaves the list and its preview stays open.
 
 **Open**, on a result or in the preview, selects the exact artefact in its owning Run's record,
 using the same previews, player, and browser actions. **Back** returns to the collection.

@@ -242,6 +242,7 @@ fn marks(client: &Client) -> impl FnMut(&rune::Runtime<App>) + 'static {
     });
     move |drawn| {
         collie_desktop_board::record::artefacts::frame_drawn(drawn);
+        collie_desktop_board::pages::artefacts::frame_drawn(drawn);
         for mark in frame_drawn(drawn, epoch_ms()) {
             let _ = marked.send(mark);
         }
