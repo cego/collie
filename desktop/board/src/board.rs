@@ -110,7 +110,6 @@ pub enum Words {
 pub struct Startable {
     pub id: String,
     pub title: String,
-    /// Its Inputs as one object schema, the shape an offer's form is drawn from.
     pub arguments: Value,
 }
 
@@ -157,7 +156,7 @@ pub enum Dialog {
     /// A queued Task's own view: the instruction as it was given, and what its first Run is
     /// started with. A queued Task has no Run to open a record on.
     Queued {
-        /// None for a start from the Workflows page, which opens a Task of its own.
+        /// None leaves Task placement to the host.
         card: Option<String>,
         instruction: String,
         installation: String,
@@ -874,7 +873,6 @@ impl App {
         self.read_workflows();
     }
 
-    /// A Workflow's start outside any Task, as a queued Task's is made.
     pub fn start_workflow(&mut self, installation: &str, workflow: &str) {
         let mut checkout = TextEdit::new(PROJECTS_ROOT_OPTION);
         checkout.focused = false;
@@ -1863,7 +1861,6 @@ impl App {
     }
 }
 
-/// A Workflow's Inputs as one object schema; one the host draws no schema for is typed in.
 fn arguments_of(
     inputs: Vec<collie_desktop_protocol::generated::WorkflowsSuccessItemInput>,
 ) -> Value {

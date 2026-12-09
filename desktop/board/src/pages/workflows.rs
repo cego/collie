@@ -14,7 +14,7 @@ use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Divider, Kit, Markdown, TextInput,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// A follow-up or card action a module's metadata declares.
 #[derive(Debug, Clone, PartialEq)]
@@ -272,23 +272,32 @@ fn path_text(k: &Kit, path: &str) -> El {
         .selection_color(k.selection())
 }
 
-/// What an Input's schema says it takes, in words.
-pub fn kind_of(schema: Option<&Value>) -> String {
-    let declared = schema.and_then(|s| s.get("type"));
-    match declared {
-        Some(Value::String(one)) => one.clone(),
-        Some(Value::Array(many)) => many
-            .iter()
-            .filter_map(Value::as_str)
-            .collect::<Vec<_>>()
-            .join(" or "),
-        _ if !allowed_of(schema).is_empty() => "one of these".into(),
-        _ => "anything".into(),
+fn declared_types(schema: &Value) -> Vec<&str> {
+    match &schema["type"] {
+        Value::String(one) => vec![one.as_str()],
+        Value::Array(many) => many.iter().filter_map(Value::as_str).collect(),
+        _ => schema["anyOf"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(declared_types)
+            .collect(),
     }
 }
 
-/// The values an Input's schema allows, as they are written, each with the title its branch
-/// of a union gives it.
+pub fn kind_of(schema: Option<&Value>) -> String {
+    let mut types = schema.map(declared_types).unwrap_or_default();
+    let mut seen = HashSet::new();
+    types.retain(|kind| seen.insert(*kind));
+    if !types.is_empty() {
+        types.join(" or ")
+    } else if !allowed_of(schema).is_empty() {
+        "one of these".into()
+    } else {
+        "anything".into()
+    }
+}
+
 pub fn allowed_of(schema: Option<&Value>) -> Vec<(String, Option<String>)> {
     let Some(schema) = schema else {
         return vec![];
@@ -387,15 +396,6 @@ fn inputs(k: &Kit, declared: &[WorkflowInput], schema_open: bool) -> El {
         );
     }
     let toggle = if schema_open { "Hide" } else { "Show" };
-    let whole: serde_json::Map<String, Value> = declared
-        .iter()
-        .map(|input| {
-            (
-                input.name.clone(),
-                input.schema.clone().unwrap_or(Value::Null),
-            )
-        })
-        .collect();
     section
         .child(
             row().w_full().child(
@@ -412,7 +412,18 @@ fn inputs(k: &Kit, declared: &[WorkflowInput], schema_open: bool) -> El {
                     .label(format!("{toggle} the JSON Schema behind these inputs")),
             ),
         )
-        .children(schema_open.then(|| schema(k, &Some(Value::Object(whole)))))
+        .children(schema_open.then(|| {
+            let whole = declared
+                .iter()
+                .map(|input| {
+                    (
+                        input.name.clone(),
+                        input.schema.clone().unwrap_or(Value::Null),
+                    )
+                })
+                .collect();
+            schema(k, &Some(Value::Object(whole)))
+        }))
 }
 
 fn muted_word(k: &Kit, word: &str) -> El {
@@ -421,7 +432,6 @@ fn muted_word(k: &Kit, word: &str) -> El {
         .color(k.c.text_muted)
 }
 
-/// A Connection a Workflow declares: its name, what it does with it, and what happens without.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Uses {
     pub name: String,
@@ -717,7 +727,6 @@ fn list_heading(k: &Kit, title: &str) -> El {
     heading(k, title).px(10.0).pt(12.0).pb(4.0)
 }
 
-/// A Workflow, Persona or problem in the list, its name wrapped rather than cut.
 fn entry(
     k: &Kit,
     state: &Workflows,
@@ -825,7 +834,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>, width: f32) -> El {
     }
     if !problems.is_empty() {
         items = items.child(list_heading(k, "Would not load"));
-        for (i, path) in problems {
+        for &(i, path) in &problems {
             items = items.child(entry(
                 k,
                 state,
@@ -849,7 +858,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>, width: f32) -> El {
             false,
         ));
     }
-    if workflows.is_empty() && personas.is_empty() {
+    if workflows.is_empty() && personas.is_empty() && problems.is_empty() {
         items = items.child(
             muted(
                 k,

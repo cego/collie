@@ -326,7 +326,7 @@ export const DesktopAction = Schema.Union([
       }),
     ),
   }),
-  // WARNING: a start names the Workflow and the checkout apart from the Task it gives its first Run; with no Task, the host opens one.
+  // WARNING: omitting the Task leaves placement to the host, which may join an existing Task.
   Schema.TaggedStruct("Start", {
     workflow: Schema.String,
     task: Schema.optionalKey(Schema.String),

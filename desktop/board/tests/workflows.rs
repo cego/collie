@@ -160,7 +160,6 @@ fn shown(harness: &Harness<App>, read: Value) -> rune::Runtime<App> {
     runtime
 }
 
-/// Every text and label drawn inside the element keyed `key`.
 fn said_in(runtime: &rune::Runtime<App>, key: &str) -> Vec<String> {
     let path = path_of(runtime, key).unwrap_or_else(|| panic!("no {key}"));
     runtime
@@ -192,14 +191,18 @@ fn read_of(workflows: Vec<Value>, connection_uses: Value) -> Value {
 #[test]
 fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits_in_a_fold() {
     let harness = Harness::<App>::new();
-    let inputs = json!([{
-        "name": "then", "required": true, "strategy": "follow-up", "limits": [],
-        "schema": { "anyOf": [
+    let inputs = json!([
+        { "name": "then", "required": true, "strategy": "follow-up", "limits": [],
+          "schema": { "anyOf": [
                 { "type": "string", "enum": ["finish"], "title": "End at the merge request" },
                 { "type": "string", "enum": ["release"], "title": "Release it" },
             ],
-            "description": "What happens once the change is merged" },
-    }]);
+            "description": "What happens once the change is merged" } },
+        { "name": "threshold", "required": false, "strategy": null, "limits": [],
+          "schema": { "anyOf": [{ "type": "number" }, { "type": "string" }] } },
+        { "name": "cycles", "required": false, "strategy": null, "limits": [],
+          "schema": { "anyOf": [{ "type": "integer" }, { "type": "string" }] } },
+    ]);
     let mut runtime = shown(
         &harness,
         read_of(
@@ -209,13 +212,19 @@ fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits
     );
     let mut at = 200.0;
     tap_label(&mut runtime, "Plan", &mut at);
+    for (key, kind) in [
+        ("input-threshold", "number or string"),
+        ("input-cycles", "integer or string"),
+    ] {
+        let row = said_in(&runtime, key);
+        assert!(row.iter().any(|s| s == kind), "{key} says {kind}: {row:?}");
+    }
     let row = said_in(&runtime, "input-then");
     for expected in [
         "then",
         "required",
         "follow-up",
         "What happens once the change is merged",
-        "one of these",
         "finish",
         "End at the merge request",
         "release",
@@ -226,6 +235,10 @@ fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits
             "the row says {expected}: {row:?}"
         );
     }
+    assert!(
+        row.iter().any(|s| s == "string"),
+        "the enum's type: {row:?}"
+    );
     assert!(
         !said(&runtime, "\"anyOf\""),
         "no JSON Schema text before its fold is opened"
@@ -302,7 +315,7 @@ fn a_workflows_offers_and_connections_are_said_and_start_a_run_opens_its_start()
     assert_eq!(
         sent[0]["action"],
         json!({ "_tag": "Start", "workflow": "plan", "input": { "workspace": "projects-root" } }),
-        "a start from the page names no Task, so the host opens one"
+        "a start from the page leaves Task placement to the host"
     );
     serde_json::from_value::<collie_desktop_protocol::generated::ActPayload>(sent[0].clone())
         .expect("an act the core's protocol takes");
@@ -388,7 +401,6 @@ fn faded(runtime: &mut rune::Runtime<App>, at: &mut f64) {
     }
 }
 
-/// Taps what is labelled `label` inside the element keyed `key`.
 fn tap_in(runtime: &mut rune::Runtime<App>, key: &str, label: &str, at: &mut f64) {
     runtime.invalidate();
     runtime.frame_at(*at);
@@ -489,6 +501,29 @@ fn the_filter_narrows_the_list_to_workflows_and_personas_it_names() {
     for gone in ["Plan", "planner"] {
         assert!(!listed.iter().any(|s| s == gone), "{gone}: {listed:?}");
     }
+}
+
+#[test]
+fn a_filter_matching_only_a_workflow_that_would_not_load_shows_the_match() {
+    let harness = Harness::<App>::new();
+    let mut runtime = shown(&harness, definitions());
+    let mut at = 200.0;
+    tap(&mut runtime, "filter", &mut at);
+    runtime.key(rune::KeyEvent {
+        key: rune::Key::Text("odd.workflow.ts".into()),
+        mods: rune::Mods::default(),
+    });
+    runtime.invalidate();
+    runtime.frame_at(at + 100.0);
+    let listed = said_in(&runtime, "definitions");
+    assert!(
+        listed.iter().any(|s| s.ends_with("odd.workflow.ts")),
+        "{listed:?}"
+    );
+    assert!(
+        !listed.iter().any(|s| s.starts_with("Nothing matches")),
+        "{listed:?}"
+    );
 }
 
 #[test]

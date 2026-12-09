@@ -357,7 +357,6 @@ impl OfferEntry {
         }
     }
 
-    /// Whether it holds something to send.
     pub fn is_set(&self) -> bool {
         self.entry().is_some_and(|e| {
             matches!(self.field.control, Control::Boolean | Control::Enum(_))
