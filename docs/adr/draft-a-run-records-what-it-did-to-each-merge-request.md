@@ -69,15 +69,23 @@ journal lines. Nothing is backfilled (ADR-0027): an older Run's pushes stay unkn
 than guessed from git or the forge.
 
 **D3. The new words travel in new optional fields.** `ChangeRunView.relation` keeps
-`opened | targeted` with today's meaning and is not widened. Desktop's types are generated
-in Rust, which refuses an enum variant it does not know, so a new literal in `relation`
-would make every older Desktop fail to decode `taskChanges`. Instead `ChangeRunView` gains:
+`opened | targeted` with today's meaning and is not widened, and it stays required. Desktop's
+types are generated in Rust, which refuses an enum variant it does not know, so a new literal
+in `relation` would make every older Desktop fail to decode `taskChanges`; and an older
+Desktop shows either value as fact, so no Run is given one it did not earn.
 
-- optional `did`: `opened | pushed | none | not-recorded`, per D2;
-- optional `heads`: each pushed head with its time, oldest first.
+- `TaskChangeView.runs` keeps exactly today's rows: each Run whose own `merge-request`
+  record names the merge request (`opened`) or that was given it as its target
+  (`targeted`). Each row gains optional `did` (`opened | pushed | none | not-recorded`,
+  per D2) and optional `heads` (each pushed head with its time, oldest first).
+- A Run that only pushed to the merge request, with neither record, has no truthful
+  `relation`. It goes in a new optional list on the merge request, `pushers`: each entry
+  the Run's installation, id and Workflow, with `did: pushed` and its `heads`. A Run is
+  in `runs` or in `pushers`, never both.
+- `taskChanges` lists a merge request that Runs only pushed to, with an empty `runs`. An
+  older Desktop shows it with no Run beside it, which is true for what it can read.
 
-`taskChanges` lists a merge request that a Run only pushed to, even when no Run targeted it
-or records it as its own. `TaskView` stays at protocol 5.
+`TaskView` stays at protocol 5.
 
 **D4. `taskRuns` carries each Run's latest Disposition and the reverse, "takes over
 from".** `TaskRunView` gains:
@@ -94,13 +102,16 @@ is on, so a Run folded onto an older page still shows its successor and its pred
 `superseded` naming the new Run.**
 
 - The host marks such an offer with `takesOver` on `BoardOffer`. It is decided by the
-  offer's input strategy, `run-dir` (ADR-0019), never by a Workflow's name (ADR-0029).
+  offer's own declaration: an `inputs` entry bound to the `run-dir` source, which hands
+  the new Run the offering Run's directory (implement's `follow-up` binds
+  `recovery: "run-dir"`). It is never decided by a Workflow's name (ADR-0029).
   Desktop shows "Take over in a new Run…" only for an offer so marked.
 - Desktop confirms once and makes the two existing calls: it starts the offer, then records
   `superseded` on the old Run through `dispose`, naming the new Run. If the second call
   fails, Desktop says so, and "Mark superseded by…" stays available.
-- An agent takes the same two steps: `collie run follow-up`, then
-  `collie run disposition --as superseded --ref <run>` (Invariant 1).
+- An agent takes the same two steps (Invariant 1):
+  `collie run action <old-run> <offer-id> --input <name>=<value>`, with the inputs the offer
+  asks for, then `collie run disposition <old-run> --as superseded --ref <new-run>`.
 - A recovery follow-up works on its parent's branch. Its publish finds the existing merge
   request and records a push on the same MR id (D1), so taking over never opens a second
   merge request for the same work.
