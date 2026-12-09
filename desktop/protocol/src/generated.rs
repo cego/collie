@@ -721,6 +721,8 @@ pub struct Offer {
     pub run: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
+    #[serde(rename = "takesOver", default, skip_serializing_if = "Option::is_none")]
+    pub takes_over: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -3274,6 +3276,8 @@ pub struct OffersSuccessItem {
     pub ships: Option<Ships>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
+    #[serde(rename = "takesOver", default, skip_serializing_if = "Option::is_none")]
+    pub takes_over: Option<bool>,
     pub primary: bool,
     pub unavailable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4942,6 +4946,28 @@ pub struct TaskRun {
     pub unavailable: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disposition: Option<TaskRunDisposition>,
+    #[serde(rename = "takesOverFrom", default, skip_serializing_if = "Option::is_none")]
+    pub takes_over_from: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TaskRunDisposition {
+    pub kind: Settled,
+    pub r#ref: String,
+    pub at: String,
+    pub by: String,
+    pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub successor: Option<Successor>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Successor {
+    pub run: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

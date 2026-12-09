@@ -1617,6 +1617,21 @@ collie --json run disposition <run-id> --as superseded --ref <new-run-id>
 The new Run publishes onto the same merge request, so `task changes` reads it as a push there
 and no second merge request is opened. The old Run's status stays what it was.
 
+What makes a follow-up a take-over is its inputs, never its Workflow's name: a follow-up offer
+with an input filled by the `run-dir` strategy (ADR-0019), which hands the new Run the old
+one's directory, carries `takesOver: true` in the host's offers and on the board's. Desktop
+offers **Take over** only for such an offer.
+
+A Task's Run list (the host's `taskRuns`, which Desktop's Flow reads) carries, on each Run with
+a Disposition, its latest line as `disposition`: `kind`, `ref`, `at`, `by` and `note`, and
+for a `superseded` line that names a Run, that Run as `successor`, with the successor's
+Machine name as `machine` when the line was verified against another Machine. A Run that
+another of the Task's Runs here names in its latest `superseded` line lists those Runs in
+`takesOverFrom`. Both are read from the Dispositions of every Run of the Task, not only the
+page asked for, so a Run names its successor whichever page each is on. Only the latest line
+counts: a later `merged` on the old Run replaces its `superseded` one, and the new Run then
+no longer lists it.
+
 ## What became of the work
 
 The board and a fresh Run detail share dated forge answers. A newer open answer revokes

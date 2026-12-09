@@ -5,6 +5,8 @@ import * as Str from "effect/String";
 import { Cause, Effect, Exit } from "effect";
 import type { Schema } from "effect";
 import type { Artefact } from "./artefact-model";
+import type { Disposition } from "./board-model";
+import { latest, readDispositions, refRuns } from "./disposition";
 import { newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { compareSpecs, doneIn, objectiveIn } from "./task-spec";
@@ -157,8 +159,25 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
 
 const NOT_EVIDENCE = new Set(["input", "handoff"]);
 
+const successorOf = (line: Disposition, machine: string) => {
+  if (line.successor !== undefined) {
+    return { run: line.successor.run, machine: line.successor.machine.name };
+  }
+  const run = Arr.findFirst(refRuns(line.ref, machine), (word) => /^run-[\w.-]+$/.test(word));
+  return Option.isSome(run) ? { run: run.value } : undefined;
+};
+
+const dispositionView = (line: Disposition, machine: string) => {
+  const successor = line.kind === "superseded" ? successorOf(line, machine) : undefined;
+  const { kind, ref, at, by, note } = line;
+  return successor === undefined
+    ? { kind, ref, at, by, note }
+    : { kind, ref, at, by, note, successor };
+};
+
 export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
   readonly installation: string;
+  readonly machine: string;
   readonly runs: Effect.Effect<ReadonlyArray<RunFacts>>;
   readonly evidence: (run: RunFacts) => Effect.Effect<ReadonlyArray<Artefact>, E, R>;
   readonly task: string;
@@ -178,6 +197,31 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
           () => runs.length - 1,
         ) + 1;
   const page = Arr.take(Arr.drop(runs, from), Math.min(Math.max(input.limit ?? 20, 1), 100));
+  // WARNING: read for every Run of the Task, so a Run on another page still names its successor.
+  const disposed = new Map(
+    yield* Effect.forEach(
+      runs,
+      (run) =>
+        readDispositions(run.dir).pipe(
+          Effect.orElseSucceed(() => []),
+          Effect.map((lines) => {
+            const line = latest(lines);
+            return [
+              run.id,
+              line === null ? undefined : dispositionView(line, input.machine),
+            ] as const;
+          }),
+        ),
+      { concurrency: 4 },
+    ),
+  );
+  const takesOverFrom = new Map<string, Array<string>>();
+  for (const run of runs) {
+    const successor = disposed.get(run.id)?.successor;
+    if (successor !== undefined && successor.machine === undefined) {
+      takesOverFrom.set(successor.run, [...(takesOverFrom.get(successor.run) ?? []), run.id]);
+    }
+  }
   const read = yield* Effect.forEach(
     page,
     (run) =>
@@ -196,6 +240,8 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
             ? null
             : Str.split(Str.trim(Cause.pretty(evidence.cause)), "\n")[0],
           ...(run.worktree !== null && { checkout: run.worktree.path }),
+          ...(disposed.get(run.id) !== undefined && { disposition: disposed.get(run.id)! }),
+          ...(takesOverFrom.has(run.id) && { takesOverFrom: takesOverFrom.get(run.id)! }),
         })),
       ),
     { concurrency: 4 },

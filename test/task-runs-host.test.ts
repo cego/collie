@@ -241,3 +241,76 @@ test("a Task's Runs come newest first, paged, each on its installation with its 
       }),
     ["plain.workflow.ts"],
   ));
+
+test("a superseded Run names its successor and the successor names it back, whichever page each is on, until a later line replaces it", () =>
+  proves(
+    "collie-task-runs-superseded-",
+    (world) =>
+      Effect.gen(function* () {
+        yield* collie(world, ["board"]);
+        const door = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+        const [made] = yield* door.act({
+          actions: [{ kind: "create_task" as const, instruction: "Retry the refund import" }],
+          request: "create-1",
+        });
+        const task = made?.task ?? "";
+        const start = (request: string) =>
+          door.start({
+            project: world.project,
+            id: "plain",
+            request,
+            input: { note: request },
+            task,
+          });
+        const earlier = yield* start("start-earlier");
+        const later = yield* start("start-later");
+        const pages = Effect.all([
+          door.taskRuns({ task, limit: 1 }),
+          door.taskRuns({ task, limit: 1, before: later.runId }),
+        ]);
+
+        const superseded = yield* door.dispose({
+          runId: earlier.runId,
+          kind: "superseded",
+          ref: later.runId,
+          note: "restarted clean",
+          request: "dispose-1",
+        });
+        const [newest, older] = yield* pages;
+        expect(
+          Arr.map(newest?.runs ?? [], (one) => [one.run, one.takesOverFrom, one.disposition]),
+        ).toEqual([[later.runId, [earlier.runId], undefined]]);
+        expect(
+          Arr.map(older?.runs ?? [], (one) => [one.run, one.takesOverFrom, one.disposition]),
+        ).toEqual([
+          [
+            earlier.runId,
+            undefined,
+            {
+              kind: "superseded",
+              ref: later.runId,
+              at: superseded.at,
+              by: superseded.by,
+              note: "restarted clean",
+              successor: { run: later.runId },
+            },
+          ],
+        ]);
+
+        yield* door.dispose({
+          runId: earlier.runId,
+          kind: "merged",
+          ref: "cego/collie!43",
+          note: null,
+          request: "dispose-2",
+        });
+        const [after, merged] = yield* pages;
+        expect(after?.runs[0]?.takesOverFrom).toBeUndefined();
+        expect(merged?.runs[0]?.disposition).toMatchObject({
+          kind: "merged",
+          ref: "cego/collie!43",
+        });
+        expect(merged?.runs[0]?.disposition?.successor).toBeUndefined();
+      }),
+    ["plain.workflow.ts"],
+  ));

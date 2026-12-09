@@ -119,6 +119,20 @@ export const TaskRunView = Schema.Struct({
   unavailable: Schema.NullOr(Schema.String),
   // WARNING: a path on the Run's own Machine, absent once its worktree is gone.
   checkout: Schema.optionalKey(Schema.String),
+  disposition: Schema.optionalKey(
+    Schema.Struct({
+      kind: Schema.Literals(["merged", "abandoned", "superseded"]),
+      ref: Schema.String,
+      at: Schema.String,
+      by: Schema.String,
+      note: Schema.NullOr(Schema.String),
+      // WARNING: machine is the successor's Machine name, absent when it is on this one.
+      successor: Schema.optionalKey(
+        Schema.Struct({ run: Schema.String, machine: Schema.optionalKey(Schema.String) }),
+      ),
+    }).annotate({ identifier: "TaskRunDisposition" }),
+  ),
+  takesOverFrom: Schema.optionalKey(Schema.Array(Schema.String)),
 }).annotate({ identifier: "TaskRun" });
 
 export const TaskRunsRead = Schema.Struct({

@@ -2358,6 +2358,7 @@ const drawBoard = Effect.fn("Board.draw")(function* (opts: BoardOptions, whole: 
               id: offer.id,
               title: several ? `${offer.title} ${one.named}` : offer.title,
               run: one.run,
+              ...(offer.takesOver && { takesOver: offer.takesOver }),
             };
             const returned: BoardOffer =
               offer.unavailable === null ? listed : { ...listed, unavailable: offer.unavailable };
@@ -2786,10 +2787,12 @@ const shippingOffer = (offers: ReadonlyArray<OfferView>) => {
   return Option.isSome(declared) ? boardOffer(declared.value) : offerOf(offers, "release");
 };
 
-const boardOffer = (offer: OfferView) =>
-  offer.run === undefined
-    ? { id: offer.id, title: offer.title }
-    : { id: offer.id, title: offer.title, run: offer.run };
+const boardOffer = (offer: OfferView) => ({
+  id: offer.id,
+  title: offer.title,
+  ...(offer.run !== undefined && { run: offer.run }),
+  ...(offer.takesOver && { takesOver: offer.takesOver }),
+});
 
 const offerOf = (offers: ReadonlyArray<OfferView>, id?: string) => {
   const first = Option.getOrUndefined(
