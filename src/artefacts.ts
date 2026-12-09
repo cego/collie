@@ -20,7 +20,7 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { Artefact, RegisterArtefact, SLOTS_PER_MS } from "./artefact-model";
-import type { ArtefactCollection, ArtefactMatches, ArtefactSearch } from "./artefact-model";
+import type { ArtefactMatches, ArtefactSearch } from "./artefact-model";
 import { ATTACHMENT_BYTES, mediaTypeOf, sha256Hex } from "./attachments";
 import { HostRefused, PART_BYTES, RequestConflict } from "./board-model";
 import { AuditLine } from "./audit";
@@ -672,7 +672,7 @@ const make = Effect.gen(function* () {
       ] as const) {
         const listing = yield* fs.readDirectory(root, { recursive: true }).pipe(Effect.result);
         if (listing._tag === "Failure" && listing.failure.reason._tag !== "NotFound") {
-          return { items: yield* list(run.id) } satisfies ArtefactCollection;
+          return "unavailable" as const;
         }
         const names = listing._tag === "Success" ? listing.success : [];
         const known = Arr.map(
@@ -688,7 +688,7 @@ const make = Effect.gen(function* () {
             if (reached !== saved) {
               yield* keep(reached);
             }
-            return { items: yield* list(run.id) } satisfies ArtefactCollection;
+            return "more" as const;
           }
           const moved = yield* Effect.gen(function* () {
             const prior = origins.get(ref);
@@ -846,20 +846,17 @@ const make = Effect.gen(function* () {
           }
         }
       }
-      return undefined;
+      return "complete" as const;
     }).pipe(
       // WARNING: unchanged entries do not checkpoint, so a timeout saves how far it got.
       Effect.onInterrupt(() => (reached === saved ? Effect.void : keep(reached))),
     );
-    if (walked !== undefined) {
-      return walked;
-    }
-    if (saved !== "" || index?.done !== 1) {
+    if (walked === "complete" && (saved !== "" || index?.done !== 1)) {
       yield* sql`INSERT INTO collie_artefact_index (run, cursor, done) VALUES (${run.id}, '', 1) ON CONFLICT(run) DO UPDATE SET cursor = '', done = 1`.pipe(
         Effect.orDie,
       );
     }
-    return { items: yield* list(run.id) } satisfies ArtefactCollection;
+    return { items: yield* list(run.id), more: walked === "more" };
   });
   const source = (run: string, item: Artefact) => ({
     key: `${run}:${item.id}`,
@@ -898,7 +895,7 @@ const make = Effect.gen(function* () {
       .withPermit(reconcile(run, true))
       .pipe(
         Effect.tap(({ items }) => Effect.sync(() => tracked.set(run.id, trackedOf(items)))),
-        Effect.as(true),
+        Effect.map(({ more }) => (more ? ("more" as const) : true)),
       ),
   });
   const jobsFor = (runs: ReadonlyArray<RunFacts>, listing: "due" | "always") =>
@@ -1120,7 +1117,12 @@ const make = Effect.gen(function* () {
         .withPermit(reconcile(run))
         .pipe(
           Effect.timeoutOption("5 seconds"),
-          Effect.flatMap(Option.match({ onNone: () => cached(run), onSome: Effect.succeed })),
+          Effect.flatMap(
+            Option.match({
+              onNone: () => cached(run),
+              onSome: ({ items }) => Effect.succeed({ items }),
+            }),
+          ),
         ),
     read,
     seen: (...args: Parameters<typeof seen>) => reconciling(args[0]).withPermit(seen(...args)),

@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array";
+import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Clock, Deferred, Effect, FileSystem, Option, Stream } from "effect";
@@ -11,6 +12,7 @@ import type { ProviderReader } from "../src/artefacts";
 import { stringifyJson } from "../src/json";
 import { Store } from "../src/store";
 import { newTask, writeTask } from "../src/task";
+import type { TaskRunEvidence } from "../src/task-context-model";
 import { runEffect } from "./support/effect";
 import { until } from "./support/host";
 import { Rig } from "./support/recorder";
@@ -119,7 +121,7 @@ test("taskRuns touches no Run's files, and a Run never reconciled shows its evid
     }),
   ));
 
-test("an archived Task's requested page discovers all its evidence across batches", () =>
+test("one read of an archived Task discovers evidence across Run batches and file slices", () =>
   runEffect(
     Effect.gen(function* () {
       const rig = yield* Rig.scoped();
@@ -138,6 +140,14 @@ test("an archived Task's requested page discovers all its evidence across batche
           const other = yield* taskWithRun(rig.projectDir, "run-unopened");
           const evidence = evidenceDir(host.dir(), "run-archived");
           yield* plant(evidence, "audit.md", "# Archived audit\n");
+          const extra = Arr.makeBy(8, (n) => `note-${n}.md`);
+          for (const name of extra) {
+            yield* plant(evidence, name, `# Archived ${name}\n`);
+          }
+          const archivedRefs = [
+            "evidence:audit.md",
+            ...Arr.map(extra, (name) => `evidence:${name}`),
+          ];
           yield* plant(evidenceDir(host.dir(), "run-unopened"), "other.md", "# Unopened audit\n");
           const now = yield* Clock.currentTimeMillis;
           yield* CardRows.use((rows) =>
@@ -183,20 +193,34 @@ test("an archived Task's requested page discovers all its evidence across batche
           const updated = yield* until(
             () => updates,
             (frames) =>
-              Arr.some(frames, (page) => Arr.every(page, ({ evidence }) => evidence.length === 1)),
+              Arr.some(frames, (page) =>
+                Arr.every(
+                  page,
+                  ({ run, evidence }) =>
+                    evidence.length === (run === "run-archived" ? archivedRefs.length : 1),
+                ),
+              ),
           ).pipe(Effect.timeout("4 seconds"));
-          expect(Arr.map(updated.at(-1) ?? [], ({ evidence }) => evidence[0]?.ref)).toEqual(
-            Arr.makeBy(9, () => "evidence:audit.md"),
-          );
+          const refsByRun = (runs: ReadonlyArray<TaskRunEvidence>) =>
+            Rec.fromEntries(
+              Arr.map(runs, ({ run, evidence }) => {
+                const refs = Arr.map(evidence, ({ ref }) => ref);
+                return [run, refs] as const;
+              }),
+            );
+          const auditRef = ["evidence:audit.md"];
+          const expected = Rec.fromEntries([
+            ["run-archived", archivedRefs],
+            ...Arr.map(rest, (run) => [run, auditRef] as const),
+          ]);
+          expect(refsByRun(updated.at(-1) ?? [])).toEqual(expected);
           const recorded = yield* door.artefactSearch({});
-          expect(Arr.map(recorded.items, ({ run }) => run).sort()).toEqual([
+          expect([...new Set(Arr.map(recorded.items, ({ run }) => run))].sort()).toEqual([
             "run-archived",
             ...rest,
           ]);
           const next = yield* door.taskRuns({ task });
-          expect(
-            Arr.map(next?.runs ?? [], ({ evidence }) => Arr.map(evidence, ({ ref }) => ref)),
-          ).toEqual(Arr.makeBy(9, () => ["evidence:audit.md"]));
+          expect(refsByRun(next?.runs ?? [])).toEqual(expected);
         }).pipe(Effect.scoped),
       );
     }),
