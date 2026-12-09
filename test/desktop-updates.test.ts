@@ -537,21 +537,28 @@ test("a release missed while offline is found within five minutes of the network
   const feed: Feed = { version: "0.33.0", failing: "getaddrinfo ENOTFOUND github.com" };
   return run((dir) =>
     Effect.gen(function* () {
+      const downloading = yield* Deferred.make<void>();
       const { port } = yield* fakeUpdater(dir, {
         signature: signRelease(TAR, key.privateKey),
         feed,
+        downloading,
       });
       const updates = yield* updatesOf(port, "0.32.0", key.publicKey);
-      const said = yield* told(
-        updates,
-        Effect.gen(function* () {
-          yield* Effect.sleep("1 minute");
-          feed.failing = undefined;
-          yield* Effect.sleep("6 minutes");
-        }),
+      const waitFor = (tag: UpdateNews["_tag"]) =>
+        updates.news.pipe(
+          Stream.filter((news) => news._tag === tag),
+          Stream.runHead,
+        );
+      expect(yield* waitFor("Failed")).toEqual(
+        Option.some({ _tag: "Failed", reason: "getaddrinfo ENOTFOUND github.com" }),
       );
-      expect(said).toContainEqual({ _tag: "Failed", reason: "getaddrinfo ENOTFOUND github.com" });
-      expect(said.at(-1)).toEqual({ _tag: "Ready", version: "0.33.0" });
+      yield* Effect.sleep("1 minute");
+      feed.failing = undefined;
+      expect(yield* waitFor("Downloading").pipe(Effect.timeout("5 minutes"))).toEqual(
+        Option.some({ _tag: "Downloading", version: "0.33.0" }),
+      );
+      yield* Deferred.succeed(downloading, undefined);
+      expect(yield* waitFor("Ready")).toEqual(Option.some({ _tag: "Ready", version: "0.33.0" }));
     }).pipe(Effect.scoped, (effect) => fastForward(effect, 10_000)),
   );
 });
