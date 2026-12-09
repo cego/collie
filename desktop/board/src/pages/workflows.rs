@@ -14,6 +14,7 @@ use rune_kit::{
 };
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::hash::Hash;
 
 /// A follow-up or card action a module's metadata declares.
 #[derive(Debug, Clone, PartialEq)]
@@ -298,19 +299,18 @@ fn local_definition<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
     root.pointer(&pointer)
 }
 
-fn fold_input_schema<'a, T: Clone>(
+fn fold_input_schema<'a, T: Copy + Eq + Hash>(
     root: &'a Value,
-    leaf: impl Fn(&'a Map<String, Value>) -> Option<T>,
-    join: impl Fn(Vec<T>, bool) -> T,
-) -> Option<T> {
+    leaf: impl Fn(&'a Map<String, Value>) -> Option<Vec<T>>,
+) -> Option<Vec<T>> {
     enum Visit<'a> {
         Schema(&'a Value),
         Remember(&'a str),
-        Join { branches: usize, exclusive: bool },
+        Join(usize),
     }
 
-    let mut results: Vec<T> = Vec::new();
-    let mut references: HashMap<&str, Option<T>> = HashMap::new();
+    let mut results: Vec<Vec<T>> = Vec::new();
+    let mut references: HashMap<&str, Option<Vec<T>>> = HashMap::new();
     let mut pending = vec![Visit::Schema(root)];
     while let Some(visit) = pending.pop() {
         let schema = match visit {
@@ -319,12 +319,16 @@ fn fold_input_schema<'a, T: Clone>(
                 references.insert(reference, results.last().cloned());
                 continue;
             }
-            Visit::Join {
-                branches,
-                exclusive,
-            } => {
+            Visit::Join(branches) => {
                 let children = results.split_off(results.len() - branches);
-                results.push(join(children, exclusive));
+                let mut seen = HashSet::new();
+                results.push(
+                    children
+                        .into_iter()
+                        .flatten()
+                        .filter(|item| seen.insert(*item))
+                        .collect(),
+                );
                 continue;
             }
         };
@@ -359,10 +363,7 @@ fn fold_input_schema<'a, T: Clone>(
             | (None, None, Some(Value::Array(branches)), None)
                 if !branches.is_empty() =>
             {
-                pending.push(Visit::Join {
-                    branches: branches.len(),
-                    exclusive: schema.contains_key("oneOf"),
-                });
+                pending.push(Visit::Join(branches.len()));
                 pending.extend(branches.iter().rev().map(Visit::Schema));
             }
             (None, None, None, _) => results.push(leaf(schema)?),
@@ -376,31 +377,20 @@ fn declared_types(root: &Value) -> Option<Vec<&str>> {
     const TYPES: [&str; 7] = [
         "array", "boolean", "integer", "null", "number", "object", "string",
     ];
-    fold_input_schema(
-        root,
-        |schema| match schema.get("type")? {
-            Value::String(kind) if TYPES.contains(&kind.as_str()) => Some(vec![kind.as_str()]),
-            Value::Array(kinds) if !kinds.is_empty() => {
-                let mut ordered = Vec::new();
-                for kind in kinds {
-                    let kind = kind.as_str().filter(|kind| TYPES.contains(kind))?;
-                    if !ordered.contains(&kind) {
-                        ordered.push(kind);
-                    }
+    fold_input_schema(root, |schema| match schema.get("type")? {
+        Value::String(kind) if TYPES.contains(&kind.as_str()) => Some(vec![kind.as_str()]),
+        Value::Array(kinds) if !kinds.is_empty() => {
+            let mut ordered = Vec::new();
+            for kind in kinds {
+                let kind = kind.as_str().filter(|kind| TYPES.contains(kind))?;
+                if !ordered.contains(&kind) {
+                    ordered.push(kind);
                 }
-                Some(ordered)
             }
-            _ => None,
-        },
-        |branches, _| {
-            let mut seen = HashSet::new();
-            branches
-                .into_iter()
-                .flatten()
-                .filter(|kind| seen.insert(*kind))
-                .collect()
-        },
-    )
+            Some(ordered)
+        }
+        _ => None,
+    })
 }
 
 pub fn kind_of(schema: Option<&Value>) -> String {
@@ -409,52 +399,66 @@ pub fn kind_of(schema: Option<&Value>) -> String {
         .map_or_else(|| "anything".into(), |types| types.join(" or "))
 }
 
-type Allowed<'a> = (&'a Value, Option<&'a str>);
+fn finite_candidates(schema: &Map<String, Value>) -> Option<Vec<&Value>> {
+    static TRUE: Value = Value::Bool(true);
+    static FALSE: Value = Value::Bool(false);
+    static NULL: Value = Value::Null;
 
-fn join_choices(branches: Vec<Vec<Allowed<'_>>>, exclusive: bool) -> Vec<Allowed<'_>> {
-    let choices: Vec<_> = branches.into_iter().flatten().collect();
-    let mut matches = HashMap::<_, usize>::new();
-    for (value, _) in &choices {
-        *matches.entry(*value).or_default() += 1;
+    if let Some(value) = schema.get("const") {
+        return Some(vec![value]);
     }
-    choices
-        .into_iter()
-        .filter(|(value, _)| {
-            matches
-                .remove(value)
-                .is_some_and(|count| !exclusive || count == 1)
-        })
-        .collect()
+    if let Some(values) = schema.get("enum") {
+        return Some(values.as_array()?.iter().collect());
+    }
+
+    let kinds = schema.get("type")?;
+    let kinds = kinds
+        .as_array()
+        .map_or(std::slice::from_ref(kinds), Vec::as_slice);
+    let mut values = Vec::new();
+    for kind in kinds {
+        match kind.as_str()? {
+            "boolean" => values.extend([&TRUE, &FALSE]),
+            "null" => values.push(&NULL),
+            _ => return None,
+        }
+    }
+    Some(values)
 }
 
 pub fn allowed_of(schema: Option<&Value>) -> Vec<(String, Option<String>)> {
-    schema
-        .and_then(|root| {
-            fold_input_schema(
-                root,
-                |leaf| {
-                    let values = leaf.get("enum")?.as_array()?;
-                    let title = leaf.get("title").and_then(Value::as_str);
-                    let mut seen = HashSet::new();
-                    Some(
-                        values
-                            .iter()
-                            .filter(|value| seen.insert(*value))
-                            .map(|value| (value, title))
-                            .collect(),
-                    )
-                },
-                join_choices,
-            )
-        })
-        .unwrap_or_default()
+    let Some(schema) = schema else {
+        return vec![];
+    };
+    let Some(candidates) = fold_input_schema(schema, finite_candidates) else {
+        return vec![];
+    };
+    let Ok(validator) = jsonschema::draft202012::options().offline().build(schema) else {
+        return vec![];
+    };
+    let mut seen = HashSet::new();
+    candidates
         .into_iter()
-        .map(|(value, title)| {
+        .filter(|value| seen.insert(*value))
+        .filter_map(|value| {
+            let evaluation = validator.evaluate(value);
+            if !evaluation.is_valid() {
+                return None;
+            }
+            let title = evaluation
+                .iter_annotations()
+                .filter(|entry| entry.instance_location.as_str().is_empty())
+                .filter_map(|entry| {
+                    let title = entry.annotations.value().get("title")?.as_str()?;
+                    Some((entry.schema_location, title))
+                })
+                .min_by_key(|(location, _)| location.is_empty())
+                .map(|(_, title)| title.to_owned());
             let written = match value.as_str() {
                 Some(one) if !one.is_empty() => one.to_string(),
                 _ => value.to_string(),
             };
-            (written, title.map(String::from))
+            Some((written, title))
         })
         .collect()
 }

@@ -19,6 +19,7 @@ rune-theme-opencode.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2 = "0.10"
+jsonschema = { version = "0.65", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gstreamer = "0.25"

@@ -338,6 +338,62 @@ fn a_finite_one_of_union_shows_only_choices_accepted_by_exactly_one_branch() {
 }
 
 #[test]
+fn a_nullable_enum_shows_null_and_the_other_allowed_values() {
+    let row = input_row(json!({
+        "anyOf": [
+            { "type": "string", "enum": ["release", "finish"] },
+            { "type": "null" },
+        ],
+        "$defs": {},
+    }));
+    for expected in ["release", "finish", "null"] {
+        assert!(row.iter().any(|s| s == expected), "{expected}: {row:?}");
+    }
+}
+
+#[test]
+fn a_finite_one_of_with_a_boolean_branch_shows_its_choices() {
+    let row = input_row(json!({
+        "oneOf": [
+            { "type": "boolean" },
+            { "type": "string", "enum": ["auto"] },
+        ],
+        "$defs": {},
+    }));
+    for expected in ["true", "false", "auto"] {
+        assert!(row.iter().any(|s| s == expected), "{expected}: {row:?}");
+    }
+}
+
+#[test]
+fn an_identified_enum_shows_only_choices_that_pass_its_pattern() {
+    let row = input_row(json!({
+        "$ref": "#/$defs/Release",
+        "$defs": {
+            "Release": { "type": "string", "enum": ["release", "finish"], "pattern": "^release$" },
+        },
+    }));
+    assert!(row.iter().any(|s| s == "release"), "{row:?}");
+    assert!(!row.iter().any(|s| s == "finish"), "{row:?}");
+}
+
+#[test]
+fn a_one_of_counts_only_the_branches_that_accept_each_choice() {
+    let row = input_row(json!({
+        "oneOf": [
+            { "$ref": "#/$defs/Release" },
+            { "type": "string", "enum": ["finish", "stay"] },
+        ],
+        "$defs": {
+            "Release": { "type": "string", "enum": ["release", "finish"], "pattern": "^release$" },
+        },
+    }));
+    for expected in ["release", "finish", "stay"] {
+        assert!(row.iter().any(|s| s == expected), "{expected}: {row:?}");
+    }
+}
+
+#[test]
 fn an_identified_unknown_keeps_a_numeric_union_unconstrained() {
     assert_input_kind(
         json!({
