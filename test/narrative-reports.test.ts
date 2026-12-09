@@ -407,9 +407,13 @@ test("a narrative the engine reconciles is read by the door's very next read of 
         ...unlinked,
         touched: () => {},
       });
+      let readWhenTold = () => {};
       const model = yield* makeRunModel(rig.stateDir, "installation", {
         ...unlinked,
-        touched: doorModel.heard,
+        touched: (run, seq, facts) => {
+          doorModel.heard(run, seq, facts);
+          readWhenTold();
+        },
       });
       model.hold(new Set(["run-a"]));
       doorModel.hold(new Set(["run-a"]));
@@ -433,9 +437,17 @@ test("a narrative the engine reconciles is read by the door's very next read of 
       expect((yield* shown).keys).toEqual(["card:first-finding"]);
       expect((yield* shown).statements).toBe(0);
 
+      const seenWhenTold: Array<ReadonlyArray<string>> = [];
+      const runSync = Effect.runSyncWith(yield* Effect.context<never>());
+      readWhenTold = () => {
+        seenWhenTold.push(Arr.map(runSync(door.reports(run.id)), (report) => report.key));
+      };
       yield* appendCard(run.dir, legacyCard(run.id, "second-finding"));
       yield* engine.reconcile(run);
-      expect((yield* shown).keys).toEqual(["card:first-finding", "card:second-finding"]);
-      expect((yield* shown).statements).toBe(0);
+      expect(seenWhenTold.at(-1)).toEqual(["card:first-finding", "card:second-finding"]);
+      expect(yield* shown).toEqual({
+        keys: ["card:first-finding", "card:second-finding"],
+        statements: 0,
+      });
     }).pipe(Effect.scoped),
   ));

@@ -303,9 +303,13 @@ test("a launch the engine records is read by the door's very next read of a held
         ...unlinked,
         touched: () => {},
       });
+      let readWhenTold = () => {};
       const model = yield* makeRunModel(stateDir, "installation", {
         ...unlinked,
-        touched: doorModel.heard,
+        touched: (run, seq, facts) => {
+          doorModel.heard(run, seq, facts);
+          readWhenTold();
+        },
       });
       model.hold(new Set(["run-a"]));
       doorModel.hold(new Set(["run-a"]));
@@ -319,30 +323,48 @@ test("a launch the engine records is read by the door's very next read of a held
         Effect.map((built) => Context.get(built, Launches)),
         Effect.provideService(HeldRecords, doorModel.heldRecords),
       );
+      const launchesOf = (read: ReadonlyMap<string, ReadonlyArray<Launched>>) =>
+        Arr.map(read.get("run-a") ?? [], (one) => [one.operation, one.agentSession?.value ?? null]);
       const shown = Effect.map(issued(door.of(["run-a"])), (read) => ({
-        launches: Arr.map(read.value.get("run-a") ?? [], (one) => [
-          one.operation,
-          one.agentSession?.value ?? null,
-        ]),
+        launches: launchesOf(read.value),
         statements: read.statements,
       }));
+      const seenWhenTold: Array<ReturnType<typeof launchesOf>> = [];
+      const runSync = Effect.runSyncWith(yield* Effect.context<never>());
+      readWhenTold = () => {
+        seenWhenTold.push(launchesOf(runSync(door.of(["run-a"]))));
+      };
       expect((yield* shown).launches).toEqual([["plan", null]]);
       expect((yield* shown).statements).toBe(0);
 
       yield* engine.record(launch());
-      expect((yield* shown).launches).toEqual([
-        ["implement", null],
-        ["plan", null],
-      ]);
-      expect((yield* shown).statements).toBe(0);
-
       yield* engine.order(launch({ operation: "plan" }));
       yield* engine.order(launch());
       yield* engine.session(launch(), { kind: "claude", value: "s-1" });
-      expect((yield* shown).launches).toEqual([
-        ["plan", null],
-        ["implement", "s-1"],
+      expect(seenWhenTold).toEqual([
+        [
+          ["implement", null],
+          ["plan", null],
+        ],
+        [
+          ["implement", null],
+          ["plan", null],
+        ],
+        [
+          ["plan", null],
+          ["implement", null],
+        ],
+        [
+          ["plan", null],
+          ["implement", "s-1"],
+        ],
       ]);
-      expect((yield* shown).statements).toBe(0);
+      expect(yield* shown).toEqual({
+        launches: [
+          ["plan", null],
+          ["implement", "s-1"],
+        ],
+        statements: 0,
+      });
     }).pipe(Effect.scoped),
   ));
