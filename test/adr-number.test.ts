@@ -160,37 +160,38 @@ test("a number the default branch already has twice is reported and left alone",
     }).pipe(Effect.scoped),
   ));
 
-test("an ADR this branch adds is still a draft, numbered only when it lands", () =>
+const ROOT = `${import.meta.dir}/..`;
+const ADR_BASE = Bun.env.COLLIE_ADR_BASE;
+
+test("every ADR in this repository is named as a numbered ADR or a draft", () =>
   runEffect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const names = yield* fs.readDirectory(`${import.meta.dir}/../docs/adr`);
+      const names = yield* fs.readDirectory(`${ROOT}/docs/adr`);
       expect(names).toContain("0001-compiled-runner-fetched-from-release.md");
       const misnamed = Arr.filter(
         names,
         (name) => !/^(?:\d{4}|draft)-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/.test(name),
       );
       expect(misnamed).toEqual([]);
-      const root = `${import.meta.dir}/..`;
-      const resolves = (ref: string) =>
-        Effect.map(
-          exec(["git", "rev-parse", "--verify", "-q", ref], { cwd: root }),
-          (done) => done.exitCode === 0,
-        );
-      const base = (yield* resolves("origin/master"))
-        ? "origin/master"
-        : (yield* resolves("master"))
-          ? "master"
-          : undefined;
-      // WARNING: a shallow CI checkout has no default branch to compare against.
-      if (base === undefined) {
-        return;
-      }
-      const landed = Arr.map(
-        Str.split(yield* git(root, "ls-tree", "--name-only", base, "docs/adr/"), "\n"),
-        (path) => pipe_(path, Str.slice("docs/adr/".length)),
-      );
-      const numbered = Arr.filter(Arr.difference(names, landed), (name) => /^\d{4}-/.test(name));
-      expect(numbered).toEqual([]);
     }),
   ));
+
+// WARNING: the commit that numbers a branch's drafts at landing is checked without COLLIE_ADR_BASE.
+test.skipIf(ADR_BASE === undefined)(
+  "an ADR this branch adds over COLLIE_ADR_BASE is still a draft, numbered only when it lands",
+  () =>
+    runEffect(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const names = yield* fs.readDirectory(`${ROOT}/docs/adr`);
+        const landed = Arr.map(
+          Str.split(yield* git(ROOT, "ls-tree", "--name-only", ADR_BASE!, "docs/adr/"), "\n"),
+          (path) => pipe_(path, Str.slice("docs/adr/".length)),
+        );
+        expect(landed).toContain("0001-compiled-runner-fetched-from-release.md");
+        const numbered = Arr.filter(Arr.difference(names, landed), (name) => /^\d{4}-/.test(name));
+        expect(numbered).toEqual([]);
+      }),
+    ),
+);
