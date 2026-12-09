@@ -393,6 +393,15 @@ test("the Collie tool's text says which Run pushed which head, and which Run's p
         pushers: [
           {
             installation: "inst-pc",
+            run: "r-direct",
+            workflow: "implement",
+            did: "opened",
+            heads: [
+              { head: "1234567d4e5f60718293a4b5c6d7e8f901234567", at: "2026-12-09T09:00:00Z" },
+            ],
+          },
+          {
+            installation: "inst-pc",
             run: "r-push",
             workflow: "implement",
             did: "pushed",
@@ -407,7 +416,45 @@ test("the Collie tool's text says which Run pushed which head, and which Run's p
     reviews: [],
     unreadable: null,
   });
-  expect(text).toContain(`implement r-again opened it (${API}); pushed 9f8e7d6`);
+  expect(text).toContain(`implement r-again pushed it (${API}): 9f8e7d6`);
+  expect(text).not.toContain("r-again opened");
+  expect(text).toContain("implement r-direct opened it: 1234567");
   expect(text).toContain("implement r-push pushed it: 0a1b2c3");
   expect(text).toContain(`implement r-old targeted it (${API}); pushes not recorded`);
 });
+
+test("a Run whose own publish opened a merge request it holds no record of reads opened, beside it as a pusher", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const dir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-task-opener-" });
+      const run = yield* madeRun(dir, { id: "r-direct", task: TASK, workflow: "implement" });
+      const line = {
+        at: "2026-12-09T10:00:00Z",
+        branch: "b-r-direct",
+        head: "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432",
+        mr: "gitlab.example.com/payments/api!42",
+        url: API,
+        opened: true,
+      };
+      const read = yield* taskChangesOf("inst-pc", [run], {
+        pushes: new Map([["r-direct", [line]]]),
+        began: null,
+      });
+      expect(Arr.map(read.changes, (one) => [one.id, one.runs, one.pushers])).toEqual([
+        [
+          "gitlab.example.com/payments/api!42",
+          [],
+          [
+            {
+              installation: "inst-pc",
+              run: "r-direct",
+              workflow: "implement",
+              did: "opened",
+              heads: [{ head: line.head, at: line.at }],
+            },
+          ],
+        ],
+      ]);
+    }),
+  ));

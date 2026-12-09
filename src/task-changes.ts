@@ -223,7 +223,9 @@ export const taskChangesOf = Effect.fn("TaskChanges.of")(function* (
               installation,
               run: run.id,
               workflow: run.workflow,
-              did: "pushed" as const,
+              did: Arr.some(mine, (line) => line.opened)
+                ? ("opened" as const)
+                : ("pushed" as const),
               heads: headsOf(mine),
             },
           ];
@@ -284,14 +286,21 @@ const shortHeads = (heads: Heads) =>
     ", ",
   );
 
-const didWords = (one: TaskChangesRead["changes"][number]["runs"][number]) =>
-  one.did === "pushed" || (one.did === "opened" && (one.heads ?? []).length > 0)
-    ? `; pushed ${shortHeads(one.heads ?? [])}`
-    : one.did === "not-recorded"
-      ? "; pushes not recorded"
-      : one.did === "none"
-        ? "; no change"
-        : "";
+const runLine = (one: TaskChangesRead["changes"][number]["runs"][number]) => {
+  const verb = one.did === "opened" || one.did === "pushed" ? one.did : one.relation;
+  const heads = one.heads ?? [];
+  const tail =
+    one.did === "pushed"
+      ? `: ${shortHeads(heads)}`
+      : one.did === "opened" && heads.length > 0
+        ? `; pushed ${shortHeads(heads)}`
+        : one.did === "not-recorded"
+          ? "; pushes not recorded"
+          : one.did === "none"
+            ? "; no change"
+            : "";
+  return `  - ${one.workflow} ${one.run} ${verb} it (${one.said})${tail}`;
+};
 
 const reportLine = (one: TaskChangesRead["reviews"][number]) =>
   `- ${one.workflow} ${one.run} ${one.source}${one.synthesis ? " (synthesis)" : ""}: ${
@@ -309,14 +318,10 @@ export const taskChangesText = (task: string, read: TaskChangesRead | null) =>
           ...(read.changes.length === 0 ? ["- (none recorded)"] : []),
           ...Arr.flatMap(read.changes, (change) => [
             `- ${change.id}${change.url === null ? "" : ` ${change.url}`}`,
-            ...Arr.map(
-              change.runs,
-              (one) =>
-                `  - ${one.workflow} ${one.run} ${one.relation} it (${one.said})${didWords(one)}`,
-            ),
+            ...Arr.map(change.runs, runLine),
             ...Arr.map(
               change.pushers ?? [],
-              (one) => `  - ${one.workflow} ${one.run} pushed it: ${shortHeads(one.heads)}`,
+              (one) => `  - ${one.workflow} ${one.run} ${one.did} it: ${shortHeads(one.heads)}`,
             ),
           ]),
           ...Arr.map(

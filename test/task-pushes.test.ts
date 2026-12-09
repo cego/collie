@@ -12,9 +12,11 @@ import { forgeOnPath, serveForges, PROJECT, FORGE_HOST } from "./support/forge";
 import { collie, proves } from "./support/world";
 import type { World } from "./support/world";
 
+const FIXTURES = `${import.meta.dir}/fixtures/workflows`;
+
 const Started = Schema.Struct({ runId: Schema.String });
 
-const onTask = (world: World) =>
+const onTask = (world: World, onPush = "exit 0") =>
   Effect.gen(function* () {
     const git = (args: Array<string>) => exec(["git", ...args], { cwd: world.project });
     for (const args of [
@@ -33,7 +35,7 @@ const onTask = (world: World) =>
       bin.restore(),
     );
     const real = Bun.which("git")!;
-    yield* bin.add("git", `if [ "$1" = push ]; then exit 0; fi\nexec '${real}' "$@"`);
+    yield* bin.add("git", `if [ "$1" = push ]; then ${onPush}; fi\nexec '${real}' "$@"`);
     const fake = yield* forgeOnPath(bin, "gitlab", {
       installed: true,
       loggedIn: [FORGE_HOST.gitlab, "gitlab.cego.dk"],
@@ -50,6 +52,7 @@ const onTask = (world: World) =>
     const task = made?.task ?? "";
     const start = Effect.fnUntraced(function* (...args: Array<string>) {
       const started = yield* collie(world, ["run", "start", ...args, "--task", task], env);
+      expect(started.envelope).toMatchObject({ ok: true });
       return (yield* Schema.decodeUnknownEffect(Started)(started.envelope.data)).runId;
     });
     const commit = Effect.fnUntraced(function* (subject: string) {
@@ -76,7 +79,7 @@ const onTask = (world: World) =>
     const push = (run: string, request: string) =>
       collie(world, ["run", "publish", run, "--push-only", "--skip-ci", "--request-id", request]);
     const changes = Effect.map(door.taskChanges({ task }), (read) => read!);
-    return { door, fake, task, start, commit, publish, push, changes };
+    return { door, fake, task, file, start, commit, publish, push, changes };
   });
 
 const rowsOf = (read: TaskChangesRead) =>
@@ -218,20 +221,26 @@ test("a merge request only a push-only Run touched is listed with that Run as it
     ["plain.workflow.ts"],
   ));
 
-test("a recovery follow-up of a Run that opened the merge request pushes to that same merge request", () =>
+test("Implement's follow-up offer, taken on a Run that opened the merge request, pushes to that same merge request", () =>
   proves(
     "collie-task-pushes-",
     (world) =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const fixture = yield* fs.readFileString(`${FIXTURES}/takes-over.workflow.ts`);
+        yield* fs.writeFileString(
+          `${world.user}/takes-over.workflow.ts`,
+          Str.replaceAll("../../../workflows/", `${FIXTURES}/../../../workflows/`)(fixture),
+        );
         const { door, fake, publish } = yield* onTask(world);
         const client = yield* connect(world.state).pipe(Effect.orDie);
         const started = yield* client
           .start({
             project: world.project,
-            id: "recovery",
+            id: "takes-over",
             request: "failed",
-            taskLabel: "recover work",
-            input: { goal: "recover work" },
+            taskLabel: "take over work",
+            input: { plan: "Keep cached results" },
             options: { branch: "feature" },
           })
           .pipe(Effect.orDie);
@@ -249,8 +258,14 @@ test("a recovery follow-up of a Run that opened the merge request pushes to that
         const opened = yield* commit("Keep cached results");
         expect((yield* publish(started.runId, "open")).envelope).toMatchObject({ ok: true });
         const child = yield* client
-          .invoke({ runId: started.runId, offer: "recover", input: {}, request: "take-over" })
+          .invoke({ runId: started.runId, offer: "follow-up", input: {}, request: "take-over" })
           .pipe(Effect.orDie);
+        const took = yield* until(
+          () => client.run({ runId: child.runId }).pipe(Effect.orDie),
+          (view) => view?.status.status === "complete" || view?.status.status === "failed",
+          world.state,
+        );
+        expect([took?.status.status, took?.cwd]).toEqual(["complete", cwd]);
         const pushed = yield* commit("Recover the work");
         expect((yield* publish(child.runId, "recovered")).envelope).toMatchObject({ ok: true });
 
@@ -264,5 +279,38 @@ test("a recovery follow-up of a Run that opened the merge request pushes to that
           ]),
         );
       }),
-    ["recovery.workflow.ts"],
+    [],
+  ));
+
+test("a Workflow's own publish records the commit it pushed, and that it opened the merge request", () =>
+  proves(
+    "collie-task-pushes-",
+    (world) =>
+      Effect.gen(function* () {
+        const real = Bun.which("git")!;
+        const { start, commit, file, changes, fake } = yield* onTask(
+          world,
+          `'${real}' commit --allow-empty -q -m 'Landed during the push'; exit 0`,
+        );
+        const pushed = yield* commit("Keep cached results");
+        const client = yield* connect(world.state).pipe(Effect.orDie);
+        const run = yield* start(
+          "publishes-itself",
+          "--input",
+          "note=publish",
+          "--input",
+          `file=${file}`,
+        );
+        yield* until(
+          () => client.run({ runId: run }).pipe(Effect.orDie),
+          (view) => view?.status.status === "complete",
+          world.state,
+        );
+
+        expect((yield* fake.model()).mrs).toHaveLength(1);
+        expect(rowsOf(yield* changes)).toEqual([
+          { change: `${PROJECT.gitlab}!1`, run, did: "opened", heads: [pushed] },
+        ]);
+      }),
+    ["publishes-itself.workflow.ts"],
   ));

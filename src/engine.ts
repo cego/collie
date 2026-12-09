@@ -6067,6 +6067,14 @@ export const hostLayer: (options: {
               if (!target) {
                 return yield* fail("origin's default branch could not be read; name --onto");
               }
+              const head =
+                asked.head ??
+                Str.trim(
+                  (yield* runShell("git", ["rev-parse", "--verify", "HEAD^{commit}"], cwd)).stdout,
+                );
+              if (!head) {
+                return yield* fail(`${cwd}'s HEAD could not be read`);
+              }
               const remote = named == null ? target : `refs/remotes/origin/${target}`;
               const tracked =
                 named == null
@@ -6078,7 +6086,7 @@ export const hostLayer: (options: {
                   "merge-base",
                   "--",
                   tracked === null || tracked.code === 0 ? remote : target,
-                  asked.head ?? "HEAD",
+                  head,
                 ],
                 cwd,
               );
@@ -6087,11 +6095,7 @@ export const hostLayer: (options: {
               }
               const commits = yield* runShell(
                 "git",
-                [
-                  "log",
-                  "--format=%h%x00%s%x00%B%x00",
-                  `${Str.trim(base.stdout)}..${asked.head ?? "HEAD"}`,
-                ],
+                ["log", "--format=%h%x00%s%x00%B%x00", `${Str.trim(base.stdout)}..${head}`],
                 cwd,
               );
               if (commits.code !== 0) {
@@ -6128,9 +6132,8 @@ export const hostLayer: (options: {
                 "git",
                 [
                   "push",
-                  ...(asked.head === undefined
-                    ? ["-u", "origin", "HEAD"]
-                    : ["origin", `${asked.head}^{commit}:refs/heads/${branch}`]),
+                  "origin",
+                  `${head}^{commit}:refs/heads/${branch}`,
                   ...(asked.skipCi && here.forge.name === "gitlab" ? ["-o", "ci.skip"] : []),
                 ],
                 cwd,
@@ -6144,20 +6147,13 @@ export const hostLayer: (options: {
                 branch,
                 state: "",
               });
-              if (asked.head !== undefined) {
-                yield* runShell(
-                  "git",
-                  ["branch", `--set-upstream-to=origin/${branch}`, branch],
-                  cwd,
-                );
-              }
-              const pushedHead = asked.head ?? (yield* fingerprint(cwd)).head_sha;
+              yield* runShell("git", ["branch", `--set-upstream-to=origin/${branch}`, branch], cwd);
               const journalPush = (url: string | null, opened: boolean) =>
                 Effect.flatMap(nowIso, (at) =>
                   recordPush(runDir(dir, asked.runId), {
                     at,
                     branch,
-                    head: pushedHead,
+                    head,
                     mr: url === null ? null : mrId(url),
                     url,
                     opened,

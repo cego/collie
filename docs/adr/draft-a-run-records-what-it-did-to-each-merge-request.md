@@ -80,8 +80,9 @@ Desktop shows either value as fact, so no Run is given one it did not earn.
   per D2) and optional `heads` (each pushed head with its time, oldest first).
 - A Run that only pushed to the merge request, with neither record, has no truthful
   `relation`. It goes in a new optional list on the merge request, `pushers`: each entry
-  the Run's installation, id and Workflow, with `did: pushed` and its `heads`. A Run is
-  in `runs` or in `pushers`, never both.
+  the Run's installation, id and Workflow, with its `did` (`pushed`, or `opened` where its
+  own publish opened it, per D2) and its `heads`. A Run is in `runs` or in `pushers`,
+  never both.
 - `taskChanges` lists a merge request that Runs only pushed to, with an empty `runs`. An
   older Desktop shows it with no Run beside it, which is true for what it can read.
 
