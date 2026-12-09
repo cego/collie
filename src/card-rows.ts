@@ -20,6 +20,8 @@ export interface Archiving {
   readonly at: number;
   // WARNING: a pass gives the `moved` it read before its facts; without it the card is archived whatever moved since.
   readonly moved?: number;
+  // WARNING: checked at the write, so an agent turning after eligibility was read still stops the archive.
+  readonly turns?: number;
 }
 
 export interface Archived {
@@ -51,7 +53,7 @@ export interface CardRowsApi {
     turns?: number,
   ) => Effect.Effect<void>;
   // WARNING: the `moved` the last pass read before its facts; archiving with it loses to any steer or admission since that pass.
-  readonly drawn: Effect.Effect<{ readonly moved: number; readonly current: boolean } | null>;
+  readonly drawn: Effect.Effect<{ readonly moved: number; readonly turns: number } | null>;
   // WARNING: an agent's status is drawn, never written, so only this tells an archive the card it checked is stale.
   readonly agentTurned: Effect.Effect<void>;
   readonly agentTurns: Effect.Effect<number>;
@@ -84,9 +86,7 @@ export const cardRowsLayer = Layer.effect(CardRows)(
         }
       });
     return {
-      drawn: Effect.sync(() =>
-        drawn === null ? null : { moved: drawn.moved, current: drawn.turns === turned },
-      ),
+      drawn: Effect.sync(() => drawn),
       agentTurned: Effect.sync(() => {
         turned++;
       }),
@@ -127,6 +127,9 @@ export const cardRowsLayer = Layer.effect(CardRows)(
                     `;
                   }
                   for (const one of archive) {
+                    if (one.turns !== undefined && one.turns !== turned) {
+                      continue;
+                    }
                     yield* sql`
                       INSERT INTO collie_archive (task, archived_at) VALUES (${one.task}, ${one.at})
                       ON CONFLICT (task) DO UPDATE SET archived_at = excluded.archived_at

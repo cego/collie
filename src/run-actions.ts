@@ -1442,13 +1442,11 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           `the board has not drawn ${action.task} since this host started; nothing was archived. Try again once it has.`,
         );
       }
-      if (drawn.current) {
-        yield* rows.write(
-          [],
-          [],
-          [{ task: action.task, at: yield* Clock.currentTimeMillis, moved: drawn.moved }],
-        );
-      }
+      yield* rows.write(
+        [],
+        [],
+        [{ task: action.task, at: yield* Clock.currentTimeMillis, ...drawn }],
+      );
       if (!(yield* archived)) {
         return failed(
           `${action.task} changed since the board last drew it; nothing was archived. Try again once the board shows it Finished.`,

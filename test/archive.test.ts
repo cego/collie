@@ -365,6 +365,25 @@ test("a Finished Task whose agent turned since the board drew it is archived by 
     ),
   ));
 
+test("an archive written with what the board drew loses to an agent turning after it was read", () =>
+  runEffect(
+    inStore(
+      Effect.gen(function* () {
+        const { dir, env } = yield* scratch();
+        yield* (yield* Store).admit(admission({}));
+        const run = yield* finishedRun(dir);
+        const board = projector(env);
+        yield* board.pass([run], epochMs(FINISHED) + HOUR_MS);
+        const rows = yield* CardRows;
+        const drawn = (yield* rows.drawn)!;
+        yield* rows.agentTurned;
+        yield* rows.write([], [], [{ task: "task-1", at: 1, ...drawn }]);
+
+        expect((yield* archivedNow).get("task-1")?.archived ?? null).toBeNull();
+      }),
+    ),
+  ));
+
 test("a steer delivered to an archived Task's agent puts its Runs back in the Store's Live set", () =>
   runEffect(
     inStore(
