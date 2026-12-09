@@ -30,20 +30,18 @@ pub enum Page {
     Schedules,
     Usage,
     Artefacts,
-    Proposals,
     Guidance,
     Settings,
 }
 
 impl Page {
-    pub const ALL: [Page; 9] = [
+    pub const ALL: [Page; 8] = [
         Page::Board,
         Page::Workflows,
         Page::Machines,
         Page::Schedules,
         Page::Usage,
         Page::Artefacts,
-        Page::Proposals,
         Page::Guidance,
         Page::Settings,
     ];
@@ -56,7 +54,6 @@ impl Page {
             Page::Schedules => "Schedules",
             Page::Usage => "Usage",
             Page::Artefacts => "Artefacts",
-            Page::Proposals => "Proposals",
             Page::Guidance => "Guidance",
             Page::Settings => "Settings",
         }
@@ -70,7 +67,6 @@ impl Page {
             Page::Schedules => "nav-schedules",
             Page::Usage => "nav-usage",
             Page::Artefacts => "nav-artefacts",
-            Page::Proposals => "nav-proposals",
             Page::Guidance => "nav-guidance",
             Page::Settings => "nav-settings",
         }
@@ -84,7 +80,6 @@ impl Page {
             Page::Schedules => &icons::SCHEDULES,
             Page::Usage => &icons::USAGE,
             Page::Artefacts => &icons::ARTEFACTS,
-            Page::Proposals => &icons::PROPOSALS,
             Page::Guidance => &icons::GUIDANCE,
             Page::Settings => &icons::SETTINGS,
         }
@@ -238,7 +233,7 @@ impl App {
     pub fn title(&self) -> String {
         match (self.nav.page, self.scoped_project()) {
             (Page::Board, Some((_, project))) => project.name.clone(),
-            (Page::Proposals | Page::Guidance, Some((_, project))) => {
+            (Page::Guidance, Some((_, project))) => {
                 format!("{} {}", project.name, self.nav.page.title())
             }
             (page, _) => page.title().to_string(),
@@ -263,7 +258,7 @@ impl App {
             Page::Schedules => pages::schedules::Schedules::opened(self),
             Page::Usage => pages::usage::Usage::opened(self),
             Page::Artefacts => pages::artefacts::Artefacts::opened(self),
-            Page::Proposals | Page::Guidance => pages::guidance::Guidance::opened(self),
+            Page::Guidance => pages::guidance::Guidance::opened(self),
             Page::Settings => pages::settings::Settings::opened(self),
         }
     }
@@ -500,8 +495,7 @@ fn page_pane(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         Page::Schedules => pages::schedules::view(app, k, layer),
         Page::Usage => pages::usage::view(app, k, layer),
         Page::Artefacts => pages::artefacts::view(app, k, layer),
-        Page::Proposals => pages::guidance::view(app, k, layer, pages::guidance::Kind::Proposals),
-        Page::Guidance => pages::guidance::view(app, k, layer, pages::guidance::Kind::Guidance),
+        Page::Guidance => pages::guidance::view(app, k, layer),
         Page::Settings => pages::settings::view(app, k, layer),
     }
 }

@@ -1,17 +1,17 @@
-//! The Proposals and Guidance pages: one guidance record per proposal, answered from Proposals
-//! and read in Guidance, a Project's own while one is open and every Project's otherwise.
+//! The Guidance page: one guidance record per proposal, the waiting ones answered first and the
+//! approved ones read after, a Project's own while one is open and every Project's otherwise.
 
 mod support;
 use support::clock::FrameAt;
 
 use collie_desktop_board::App;
 use collie_desktop_board::calls::testing::Harness;
-use collie_desktop_board::pages::guidance::{Kind, UPGRADE_SAID, groups, unlisted};
+use collie_desktop_board::pages::guidance::{UPGRADE_SAID, entries, unlisted};
 use collie_desktop_board::shell::Page;
 use collie_desktop_protocol::generated::GuidanceSuccessItem;
 use rune::Runtime;
 use serde_json::{Value, json};
-use support::{flock_app, runtime, said, settle, tap};
+use support::{flock_app, path_of, runtime, said, settle, tap};
 
 fn item(over: Value) -> Value {
     let mut item = json!({
@@ -63,40 +63,32 @@ fn machines() -> Vec<GuidanceSuccessItem> {
     serde_json::from_value(listed()).unwrap()
 }
 
-fn ids(kind: Kind, scope: Option<(&str, &str)>) -> Vec<(String, Vec<String>)> {
-    groups(&machines(), scope, kind)
+fn ids(scope: Option<(&str, &str)>) -> Vec<(String, String)> {
+    entries(&machines(), scope)
         .into_iter()
-        .map(|g| (g.title, g.entries.into_iter().map(|e| e.item.id).collect()))
+        .map(|e| (e.project, e.item.id))
         .collect()
 }
 
 #[test]
-fn proposals_put_the_pending_first_and_keep_the_answered_and_an_archived_projects_own() {
+fn the_pending_come_first_and_an_archived_projects_own_stay() {
+    let both = |project: &str, id: &str| (project.to_string(), id.to_string());
     assert_eq!(
-        ids(Kind::Proposals, None),
+        ids(None),
         [
-            (
-                "Payments".to_string(),
-                vec!["p-1".to_string(), "p-2".into(), "p-3".into()]
-            ),
-            ("Ledger (archived)".to_string(), vec!["p-4".to_string()]),
+            both("Payments", "p-1"),
+            both("Ledger (archived)", "p-4"),
+            both("Payments", "p-2"),
+            both("Payments", "p-3"),
         ]
     );
     assert_eq!(
-        ids(Kind::Proposals, Some(("i-vm", "led"))),
-        [("Ledger (archived)".to_string(), vec!["p-4".to_string()])]
+        ids(Some(("i-vm", "led"))),
+        [both("Ledger (archived)", "p-4")]
     );
     assert!(
-        ids(Kind::Proposals, Some(("i-pc", "pay"))).is_empty(),
+        ids(Some(("i-pc", "pay"))).is_empty(),
         "the Machine is part of a Project's name"
-    );
-}
-
-#[test]
-fn guidance_is_only_what_was_accepted() {
-    assert_eq!(
-        ids(Kind::Guidance, None),
-        [("Payments".to_string(), vec!["p-2".to_string()])]
     );
 }
 
@@ -140,20 +132,21 @@ fn the_guidance_page_shows_exactly_the_accepted_wording_its_provenance_and_appro
     ));
     assert!(said(&runtime, "Why: Refunds went out twice last week"));
     assert!(said(&runtime, "Approved by operator"));
+    assert!(path_of(&runtime, "guidance/guidance-p-2").is_some());
     assert!(
-        !said(&runtime, "Skip review on Fridays"),
+        path_of(&runtime, "guidance/guidance-p-3").is_none(),
         "a rejected proposal is not guidance"
     );
     assert!(
-        !said(&runtime, "Close the books on Fridays"),
+        path_of(&runtime, "guidance/guidance-p-4").is_none(),
         "nor is a pending one"
     );
 }
 
 #[test]
-fn proposals_accept_edit_and_accept_and_reject_on_the_machine_that_keeps_them() {
+fn proposals_accept_in_my_words_and_reject_on_the_machine_that_keeps_them() {
     let harness = Harness::<App>::new();
-    let mut runtime = page(&harness, Page::Proposals);
+    let mut runtime = page(&harness, Page::Guidance);
     let mut at = 100.0;
     runtime.frame_at(at);
     assert!(
@@ -221,7 +214,7 @@ fn an_open_project_shows_its_own_proposals_only() {
         installation: "i-vm".into(),
         id: "led".into(),
     });
-    app.open_page(Page::Proposals);
+    app.open_page(Page::Guidance);
     let mut runtime = runtime(app);
     harness.fake.answer("guidance", Ok(listed()));
     settle(&harness, &mut runtime);
@@ -346,4 +339,78 @@ fn a_tasks_overview_opens_its_current_projects_guidance_and_the_manager_keeps_it
         shown, "Payments Guidance",
         "the Payments Manager still opens Payments"
     );
+}
+
+const RATIONALE: &str = "Refunds went out twice last week";
+const WAITING: &str = "Hold a refund until its payment has settled";
+
+/// One proposal waiting on the refunds Task, and Payments' one approved guidance.
+fn waiting_and_approved() -> Value {
+    json!([on(json!({ "guidance": [
+        item(json!({ "id": "p-2", "hash": "h-2", "proposed": "Never retry a failed settlement",
+            "task": null, "state": "accepted", "text": CHOSEN, "approver": "operator",
+            "answered_at": "2026-12-02T10:00:00.000Z" })),
+        item(json!({ "proposed": WAITING })),
+    ] }))])
+}
+
+/// Where `text` is first drawn, in reading order.
+fn drawn_at(runtime: &Runtime<App>, text: &str) -> usize {
+    runtime
+        .elements()
+        .iter()
+        .position(|e| e.text.as_deref().is_some_and(|t| t.contains(text)))
+        .unwrap_or_else(|| panic!("{text} is not drawn"))
+}
+
+#[test]
+fn one_page_reads_a_waiting_proposal_before_the_approved_guidance_and_accepts_it_as_it_is() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.apply(vm(
+        json!({ "_tag": "Snapshot", "installation": "i-vm", "build": "0.35.0",
+        "protocol": 5, "herds": [], "tasks": [refunds_in("pay")], "seq": 1 }),
+    ));
+    app.open_page(Page::Guidance);
+    let mut runtime = runtime(app);
+    harness.fake.answer("guidance", Ok(waiting_and_approved()));
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    runtime.frame_at(at);
+
+    let proposed = drawn_at(&runtime, WAITING);
+    assert!(
+        proposed < drawn_at(&runtime, CHOSEN),
+        "the waiting proposal comes first"
+    );
+    assert!(said(&runtime, RATIONALE));
+    assert!(
+        said(&runtime, "Handle duplicate refunds"),
+        "its Task, by name"
+    );
+    assert!(said(&runtime, "Accept as it is"));
+
+    tap(&mut runtime, "proposal-p-1/proposal-accept", &mut at);
+    assert_eq!(
+        acted(&harness),
+        [
+            json!({ "installation": "i-vm", "action": { "_tag": "Confirm", "proposal": "p-1", "hash": "h-1" } })
+        ]
+    );
+}
+
+#[test]
+fn with_no_proposal_and_no_guidance_the_page_says_what_guidance_is_and_how_it_arrives() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.open_page(Page::Guidance);
+    let mut runtime = runtime(app);
+    harness.fake.answer("guidance", Ok(json!([on(json!({}))])));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(100.0);
+    assert!(said(&runtime, "No guidance yet"));
+    assert!(said(
+        &runtime,
+        "Agents propose it when they learn something worth keeping"
+    ));
 }
