@@ -2536,7 +2536,9 @@ JSON object:
 
 `--profile <dir>` then, after the workload and only while exactly `--live` Tasks are working, profiles the host while each of those waits repeats for 20 s (a repeat that fails, or a control not applied, fails the sample), and
 writes each `collie host profile` answer, statements included, to
-`<dir>/live<N>-<wait>.json`. Those repeats are not timed.
+`<dir>/live<N>-<wait>.json`. Those repeats are not timed, except one more profiled wait, `sweep`:
+a `sweep` asked of the host with six `taskRuns` sent 50 ms after it, whose `taskRunsDuring`
+lists each round's wait and whether the sweep was still running when they answered.
 
 A workload step that failed or took more than 90 s is printed and exits 1, as is a sample that
 did not settle within those 30 s or counted no Moved fact or timed no board build, Git sync round,

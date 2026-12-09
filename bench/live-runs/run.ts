@@ -204,6 +204,24 @@ const took = <E, R>(act: Effect.Effect<typeof Controlled.Type, E, R>) =>
     return wrong === null ? Effect.void : Effect.fail(wrong);
   });
 const PROFILE_MS = 20_000;
+const sweptBeside = (
+  client: HostClient,
+  together: ReadonlyArray<string>,
+  into: Array<{ readonly ms: number; readonly overlapped: boolean }>,
+) =>
+  Effect.gen(function* () {
+    const request = yield* (yield* SecureRandom.SecureRandom).uuidV4();
+    const sweep = yield* Effect.forkChild(client.sweep({ request }));
+    yield* Effect.sleep("50 millis");
+    const sent = performance.now();
+    yield* Effect.forEach(together, (task) => client.taskRuns({ task }), {
+      concurrency: "unbounded",
+      discard: true,
+    });
+    const ms = performance.now() - sent;
+    into.push({ ms, overlapped: sweep.pollUnsafe() === undefined });
+    yield* Fiber.join(sweep);
+  });
 const profiled = (
   client: HostClient,
   held: ReadonlyArray<Task>,
@@ -213,6 +231,7 @@ const profiled = (
   Effect.gen(function* () {
     const random = yield* SecureRandom.SecureRandom;
     const task = held.at(-1)!;
+    const duringSweep: Array<{ readonly ms: number; readonly overlapped: boolean }> = [];
     const phases = [
       [
         "task-runs",
@@ -245,6 +264,7 @@ const profiled = (
         ),
       ],
       ["cleanup-listing", client.cleanup()],
+      ["sweep", sweptBeside(client, together, duringSweep)],
       [
         "resume",
         Effect.andThen(
@@ -273,7 +293,10 @@ const profiled = (
         ),
       );
       const profile = yield* Effect.race(client.profile({ forMs: PROFILE_MS, top: 30 }), looped);
-      writeFileSync(`${into}/live${live}-${name}.json`, stringifyJson(profile, 2));
+      writeFileSync(
+        `${into}/live${live}-${name}.json`,
+        stringifyJson(name === "sweep" ? { ...profile, taskRunsDuring: duringSweep } : profile, 2),
+      );
       yield* say(`profiled ${name}: ${profile.path}`);
       if (fails > 0) {
         failed.push(`profile ${name}: ${fails} repeats failed, the first: ${first}`);
