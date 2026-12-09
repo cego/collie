@@ -1058,6 +1058,10 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   the Dispatcher holds a step's send on either. A refused Enter, or either call left
   unanswered for two minutes, is `unknown`: the text may already be typed.
 - **Status** is read from one `events.subscribe` per socket, kept for the host's life.
+  Waits on an agent's moves, the roster and ended terminals (`told` in `src/herdr.ts`)
+  share one more per socket while any of them is open, and a wait that joins late starts
+  from its latest view. A subscription per wait made the host apply each event once per
+  wait, copying core's terminal map each time, which starved the board.
   OpenCode reports none of its own, so its launch adds Collie's reporter plugin
   (`opencodeReporter` in `src/harness.ts`) to `OPENCODE_CONFIG_CONTENT`, after the
   operator's plugins, and edits no settings file. It reports its own session's OSC 7501,
