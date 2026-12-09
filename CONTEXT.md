@@ -225,6 +225,7 @@ of it.
 **Project** — An operator-named scope for related **Tasks** and their **Runs**. Projects
 are peers in a flat list, and each can stand alone or draw planning context from a linked
 Linear project. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md)
+A Project may name **Shared branches** ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
 
 **Task context** — The goal, instructions, decisions, evidence and open questions shared
 by the operator and agents working on one **Task**. It can exist before the first **Run**
@@ -667,7 +668,9 @@ That Run is the one responsible where the two are the same work: the merge reque
 carry, a merge request it carries where this Run records none of its own, or, where it
 carries none, the branch and project both share. A
 `superseded` naming a successor in the same Task, or no Run, settles nothing while the merge
-request is open; reopened, a closed one is owed again. A plan is settled by any Disposition,
+request is open; reopened, a closed one is owed again. A merge request merged into a
+**Shared branch** is settled like any merged one, and its Task is **Merged in**
+([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)). A plan is settled by any Disposition,
 and work that ended with nothing anyone could file — no branch, no merge request, no plan, no
 question — has nothing to settle. The board, History, the **Merge watch**, chat and Desktop
 read this one derivation ([ADR-draft-a-task-lands-when-what-it-owes-is-settled](docs/adr/draft-a-task-lands-when-what-it-owes-is-settled.md)). A Task whose work has landed
@@ -951,7 +954,15 @@ resource within its namespace, or by its URL; what a caller says of it is
 
 **Baseline** — The tests of a check that still fail at the gate, after their **Flake** rerun, run once by Collie where the Run's branch leaves the default branch, in the Run's own checkout. When every one of them fails there too, the check is not handed to the implementer: the merge request names those tests as failing before the Run's changes, with the revision. A test the base does not report failing, one that does not exist there included, is the Run's own. A check whose failures name no tests has no baseline, because its exit code cannot establish that the Run added no failures: it stays required on the Run's current tree and goes to the gate fixes (ADR-0034, amended 2026-10-15). For a check left to CI, the baseline is the same job where the branch leaves its target: its failure is excused only where the same failed jobs of its pipeline fail there, each naming failed tests that failed there too.
 
-**Integration** — The default branch merged into a Run's branch where it has moved since, with a merge commit in the Run's own checkout: never a rebase and never a force push. It never touches uncommitted work, never counts a default branch it could not fetch, leaves a conflict for the builder to finish, and is recorded in the Run log as `integrated <branch>@<sha>`. A review is diffed against the merge-base it leaves. Until its merge commit is made, drift reads only the Run's side of it: the default branch's incoming changes are never the Run's evidence, and a work boundary reached with its conflicts open is not judged.
+**Integration** — The Run's **Target branch** merged into its branch where it has moved since, with a merge commit in the Run's own checkout: never a rebase and never a force push. It never touches uncommitted work, never counts a target branch it could not fetch, leaves a conflict for the builder to finish, and is recorded in the Run log as `integrated <branch>@<sha>`. A review is diffed against the merge-base it leaves. Until its merge commit is made, drift reads only the Run's side of it: the target branch's incoming changes are never the Run's evidence, and a work boundary reached with its conflicts open is not judged. Keeping a **Shared branch** current is Integration of the default branch into it.
+
+**Target branch** — The branch a Run's merge request merges into: its `onto`, else its merge request's target as the forge reads it, else the default branch. One resolver answers it, and everything a Run once did against the default branch uses it: the branch cut, **Integration**, the review's merge-base, nothing-to-land, a Change's own tests and drift, publish, recovery and a **Prerequisite**'s wait. A Run inherits its Task's or parent's `onto` ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
+
+**Shared branch** — A long-lived branch of a **Project**'s repository, named by the Project. Several Tasks' merge requests merge into it, and it reaches the default branch through its own **Final merge request**. The UI never says "integration branch": that name would clash with **Integration** ([ADR-draft-tasks-merge-into-a-shared-branch](docs/adr/draft-tasks-merge-into-a-shared-branch.md)).
+
+**Final merge request** — The one merge request from a **Shared branch** onto the default branch. It is opened by a `final` Run of the `shared-branch` Workflow and belongs to the shared branch's Task, the only place Release and Stage are offered for that branch's work.
+
+**Merged in** — A Task whose merge request merged into a **Shared branch**. It is **Landed**, and its status names the branch: "Merged into `<branch>`".
 
 **Acceptance criterion** — One checkbox under a ticket's Acceptance criteria heading: something the implement Run can show before its merge request. The builder's Output answers each with how it is met (a test, a file), `not met: <reason>`, or `after merge: <reason>` where only CI, a merge or a deploy can show it. One unanswered or not met goes back to the builder before any reviewer sees the work, and the criteria are read again before each hand-back, so an amended ticket is judged as it reads now. The reviewer is shown every answer, and raises as blocking an `after merge` the Run could have shown. An outcome the planner already knows only a merge or a deploy can show is listed under the ticket's `## After merge` heading instead, and is not a criterion. Both reach the merge request under **Not settled by the run** (ADR-draft-a-criterion-is-what-the-run-can-show-before-its-merge-request).
 
@@ -1015,7 +1026,7 @@ failed attempts that named each, so a test that keeps flaking can be found.
 
 **Wave** — The Change runs a fan-out starts together: those whose tickets are blocked by no ticket of a Change run still going. Ticket order inside a Change is its Change run's; order between Changes, in one repository or several, is the wave's. A plan whose Changes block each other in a cycle has no wave order and is refused, as is one whose "Blocked by" line names something that is not a ticket of the plan, or which numbers two tickets the same so that such a line cannot say which it means.
 
-**Prerequisite** — another Run's Change that a ticket needs merged before it is built. The ticket names it on its `Needs merged:` line, as a Run id and that Run's Change name, with no name for the Run's default Change. It is always in the ticket's own repository. Its Change run builds what it can, then waits until the prerequisite is on the default branch, and merges that branch in before the ticket's build. A ticket of the same plan is named by `Blocked by` instead (ADR-draft-a-change-waits-on-another-runs-change-to-merge).
+**Prerequisite** — another Run's Change that a ticket needs merged before it is built. The ticket names it on its `Needs merged:` line, as a Run id and that Run's Change name, with no name for the Run's default Change. It is always in the ticket's own repository. Its Change run builds what it can, then waits until the prerequisite is on the ticket's **Target branch**, and merges that branch in before the ticket's build. A ticket of the same plan is named by `Blocked by` instead (ADR-draft-a-change-waits-on-another-runs-change-to-merge).
 
 **Deferred** — Architecture candidates the architect chose not to apply unattended, kept in the summary for the human.
 
