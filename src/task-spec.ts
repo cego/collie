@@ -179,20 +179,29 @@ const difference = (before: ReadonlyArray<string>, after: ReadonlyArray<string>)
   return { added, removed: Arr.flatten(repeated) };
 };
 
+const keyedSections = (text: string) => {
+  const seen = new Map<string, number>();
+  return Arr.map(sectionsOf(text), (one) => {
+    const nth = (seen.get(one.heading) ?? 0) + 1;
+    seen.set(one.heading, nth);
+    return [`${nth}:${one.heading}`, one] as const;
+  });
+};
+
 export const sectionChanges = (before: string, after: string) => {
-  const was = new Map(Arr.map(sectionsOf(before), (one) => [one.heading, one.lines] as const));
+  const was = new Map(keyedSections(before));
   const sections: Array<SectionChange> = [];
-  for (const one of sectionsOf(after)) {
-    const previous = was.get(one.heading) ?? [];
-    was.delete(one.heading);
+  for (const [key, one] of keyedSections(after)) {
+    const previous = was.get(key)?.lines ?? [];
+    was.delete(key);
     const change = difference(previous, one.lines);
     if (change.added.length > 0 || change.removed.length > 0) {
       sections.push({ heading: one.heading, added: change.added, removed: change.removed });
     }
   }
-  for (const [heading, lines] of was) {
-    if (lines.length > 0) {
-      sections.push({ heading, added: [], removed: lines });
+  for (const one of was.values()) {
+    if (one.lines.length > 0) {
+      sections.push({ heading: one.heading, added: [], removed: one.lines });
     }
   }
   return sections;

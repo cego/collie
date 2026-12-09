@@ -11,6 +11,7 @@ import {
   Schema,
   Semaphore,
   Schedule,
+  Stream,
   Struct,
 } from "effect";
 import type { Types } from "effect";
@@ -48,6 +49,11 @@ const availabilityOf = (error: CopyFailure) =>
 const ASKED = Schema.fromJsonString(RegisterArtefact);
 const JSON_TEXT = Schema.fromJsonString(Schema.Json);
 const blob = (run: RunFacts, digest: string) => `${run.dir}/.artefacts/${digest}`;
+type Collection = readonly [prefix: string, root: string, role: string];
+const readCapped = (file: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    Stream.mkUint8Array(fs.stream(file, { bytesToRead: ATTACHMENT_BYTES + 1 })),
+  );
 
 export class ObservationFailed extends Data.TaggedError("ObservationFailed")<{
   readonly state: "unsupported" | "auth-expired" | "denied" | "missing";
@@ -612,12 +618,193 @@ const make = Effect.gen(function* () {
       ),
     notify,
   );
+  const observeFile = Effect.fn("Artefacts.observeFile")(function* (
+    run: RunFacts,
+    [prefix, root, role]: Collection,
+    name: string,
+    prior: Artefact | undefined,
+    observedAt: string,
+  ) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const random = yield* SecureRandom.SecureRandom;
+    const ref = `${prefix}:${name}`;
+    let read = false;
+    if (prior?.tracking === "snapshot") {
+      return { moved: false, read };
+    }
+    if (
+      Arr.some(
+        Str.split(name, /[\\/]/),
+        (part) =>
+          Str.startsWith(".")(part) || /^(?:credentials?|secrets?|settings)(?:\.|$)/i.test(part),
+      )
+    ) {
+      return { moved: false, read };
+    }
+    if (
+      prefix === "evidence" &&
+      /(?:^|\/)(?:approved\.json|(?:verifications|metrics|measurements)\.jsonl)$/.test(name)
+    ) {
+      return { moved: false, read };
+    }
+    const source = path.join(root, name);
+    const observed = yield* Effect.gen(function* () {
+      const [base, real] = yield* Effect.all([fs.realPath(root), fs.realPath(source)]);
+      if (!Str.startsWith(`${base}${path.sep}`)(real)) {
+        return yield* refused("The source leaves its Run collection");
+      }
+      const before = yield* fs.stat(real);
+      if (before.type !== "File") {
+        return null;
+      }
+      read = true;
+      if (Number(before.size) > ATTACHMENT_BYTES) {
+        return yield* refused("The source exceeds the 100 MiB file limit");
+      }
+      const bytes = yield* readCapped(real);
+      const after = yield* fs.stat(real);
+      if (
+        bytes.length > ATTACHMENT_BYTES ||
+        before.size !== after.size ||
+        Option.getOrUndefined(before.mtime)?.getTime() !==
+          Option.getOrUndefined(after.mtime)?.getTime()
+      ) {
+        return yield* refused("The source changed while reading; refresh to retry");
+      }
+      const digest = sha256Hex(bytes);
+      if (digest !== sha256Hex(yield* readCapped(real))) {
+        return yield* refused("The source changed while copying; refresh to retry");
+      }
+      const target = blob(run, digest);
+      if (!(yield* fs.exists(target))) {
+        yield* fs.makeDirectory(`${run.dir}/.artefacts`, { recursive: true });
+        const temp = `${target}.${yield* random.uuidV4()}.tmp`;
+        yield* fs.writeFile(temp, bytes);
+        yield* fs.rename(temp, target);
+      }
+      return {
+        digest,
+        size: bytes.length,
+        updated: Option.isSome(before.mtime)
+          ? { at: before.mtime.value.toISOString(), provenance: "filesystem-mtime" }
+          : null,
+      };
+    }).pipe(Effect.result);
+    if (observed._tag === "Failure") {
+      const failure = observed.failure;
+      const availability =
+        failure._tag === "PlatformError" && failure.reason._tag === "NotFound"
+          ? "missing"
+          : failure._tag === "PlatformError" && failure.reason._tag === "PermissionDenied"
+            ? "denied"
+            : "refresh-failed";
+      const reason = String(failure);
+      if (
+        prior === undefined ||
+        (prior.sourceAvailability === availability && prior.reason === reason)
+      ) {
+        return { moved: false, read };
+      }
+      yield* put({ ...prior, observedAt, sourceAvailability: availability, reason }).pipe(
+        Effect.orDie,
+      );
+      yield* notify(run.id);
+      return { moved: true, read };
+    }
+    if (observed.success === null) {
+      const reason = "The source is no longer a regular file";
+      if (
+        prior === undefined ||
+        (prior.sourceAvailability === "unsupported" && prior.reason === reason)
+      ) {
+        return { moved: false, read };
+      }
+      yield* put({ ...prior, observedAt, sourceAvailability: "unsupported", reason }).pipe(
+        Effect.orDie,
+      );
+      yield* notify(run.id);
+      return { moved: true, read };
+    }
+    const { digest, size, updated } = observed.success;
+    const revision = prior === undefined ? 1 : prior.revision + (prior.digest === digest ? 0 : 1);
+    const item: Artefact = {
+      ...prior,
+      id: prior?.id ?? (yield* random.uuidV4()),
+      run: run.id,
+      kind: prior?.kind ?? "file",
+      role: prior?.role ?? role,
+      title: prior?.title ?? name,
+      ref,
+      source,
+      mediaType: mediaTypeOf(name),
+      size,
+      revision,
+      digest,
+      created: null,
+      updated,
+      registeredAt: prior?.registeredAt ?? observedAt,
+      observedAt,
+      detectedAt: prior === undefined || prior.digest !== digest ? observedAt : prior.detectedAt,
+      seen: prior?.seen ?? null,
+      sourceAvailability: "available",
+      retainedAvailability: "available",
+      reason: null,
+    };
+    if (
+      prior !== undefined &&
+      (yield* encode({ ...item, observedAt: prior.observedAt })) === (yield* encode(prior))
+    ) {
+      return { moved: false, read, item };
+    }
+    yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const data = yield* encode(item);
+          yield* sql`INSERT INTO collie_artefacts (run, id, origin, data) VALUES (${run.id}, ${item.id}, ${ref}, ${data}) ON CONFLICT(run, origin) DO UPDATE SET data = excluded.data`;
+          yield* sql`INSERT OR IGNORE INTO collie_artefact_revisions (run, id, revision, digest, size) VALUES (${run.id}, ${item.id}, ${revision}, ${digest}, ${size})`;
+        }),
+      )
+      .pipe(Effect.orDie);
+    if (
+      prior === undefined ||
+      prior.digest !== digest ||
+      prior.sourceAvailability !== "available"
+    ) {
+      yield* notify(run.id);
+    }
+    return { moved: true, read, item };
+  });
+  const observePlan = Effect.fn("Artefacts.observePlan")(function* (run: RunFacts) {
+    const fs = yield* FileSystem.FileSystem;
+    const root = `${run.dir}/plan`;
+    const listing = yield* fs.readDirectory(root, { recursive: true }).pipe(Effect.result);
+    if (listing._tag === "Failure" && listing.failure.reason._tag !== "NotFound") {
+      return yield* listing.failure;
+    }
+    const observedAt = yield* nowIso;
+    const origins = new Map(Arr.map(yield* list(run.id), (item) => [item.ref, item]));
+    const kept: Array<Artefact> = [];
+    for (const name of listing._tag === "Success" ? [...listing.success].sort() : []) {
+      const seen = yield* observeFile(
+        run,
+        ["plan", root, "plan"],
+        name,
+        origins.get(`plan:${name}`),
+        observedAt,
+      );
+      if (seen.item !== undefined) {
+        kept.push(seen.item);
+      } else if (seen.read) {
+        return yield* refused(`The plan file ${name} could not be kept`);
+      }
+    }
+    return kept;
+  });
   const refreshedThrough = new Map<string, string>();
   const reconcile = Effect.fn("Artefacts.reconcile")(function* (run: RunFacts, background = false) {
     yield* narratives.reconcile(run, 8);
     const fs = yield* FileSystem.FileSystem;
-    const path = yield* Path.Path;
-    const random = yield* SecureRandom.SecureRandom;
     const observedAt = yield* nowIso;
     const existing = yield* list(run.id);
     const origins = new Map(Arr.map(existing, (item) => [item.ref, item]));
@@ -684,156 +871,17 @@ const make = Effect.gen(function* () {
             }
             return { items: yield* list(run.id) } satisfies ArtefactCollection;
           }
-          const moved = yield* Effect.gen(function* () {
-            const prior = origins.get(ref);
-            if (prior?.tracking === "snapshot") {
-              return false;
-            }
-            if (
-              Arr.some(
-                Str.split(name, /[\\/]/),
-                (part) =>
-                  Str.startsWith(".")(part) ||
-                  /^(?:credentials?|secrets?|settings)(?:\.|$)/i.test(part),
-              )
-            ) {
-              return false;
-            }
-            if (
-              prefix === "evidence" &&
-              /(?:^|\/)(?:approved\.json|(?:verifications|metrics|measurements)\.jsonl)$/.test(name)
-            ) {
-              return false;
-            }
-            const source = path.join(root, name);
-            const observed = yield* Effect.gen(function* () {
-              const [base, real] = yield* Effect.all([fs.realPath(root), fs.realPath(source)]);
-              if (!Str.startsWith(`${base}${path.sep}`)(real)) {
-                return yield* refused("The source leaves its Run collection");
-              }
-              const before = yield* fs.stat(real);
-              if (before.type !== "File") {
-                return null;
-              }
-              remaining -= 1;
-              if (Number(before.size) > ATTACHMENT_BYTES) {
-                return yield* refused("The source exceeds the 100 MiB file limit");
-              }
-              const bytes = yield* fs.readFile(real);
-              const after = yield* fs.stat(real);
-              if (
-                bytes.length > ATTACHMENT_BYTES ||
-                before.size !== after.size ||
-                Option.getOrUndefined(before.mtime)?.getTime() !==
-                  Option.getOrUndefined(after.mtime)?.getTime()
-              ) {
-                return yield* refused("The source changed while reading; refresh to retry");
-              }
-              const digest = sha256Hex(bytes);
-              if (digest !== sha256Hex(yield* fs.readFile(real))) {
-                return yield* refused("The source changed while copying; refresh to retry");
-              }
-              const target = blob(run, digest);
-              if (!(yield* fs.exists(target))) {
-                yield* fs.makeDirectory(`${run.dir}/.artefacts`, { recursive: true });
-                const temp = `${target}.${yield* random.uuidV4()}.tmp`;
-                yield* fs.writeFile(temp, bytes);
-                yield* fs.rename(temp, target);
-              }
-              return {
-                digest,
-                size: bytes.length,
-                updated: Option.isSome(before.mtime)
-                  ? { at: before.mtime.value.toISOString(), provenance: "filesystem-mtime" }
-                  : null,
-              };
-            }).pipe(Effect.result);
-            if (observed._tag === "Failure") {
-              const failure = observed.failure;
-              const availability =
-                failure._tag === "PlatformError" && failure.reason._tag === "NotFound"
-                  ? "missing"
-                  : failure._tag === "PlatformError" && failure.reason._tag === "PermissionDenied"
-                    ? "denied"
-                    : "refresh-failed";
-              const reason = String(failure);
-              if (
-                prior === undefined ||
-                (prior.sourceAvailability === availability && prior.reason === reason)
-              ) {
-                return false;
-              }
-              yield* put({ ...prior, observedAt, sourceAvailability: availability, reason }).pipe(
-                Effect.orDie,
-              );
-              yield* notify(run.id);
-              return true;
-            }
-            if (observed.success === null) {
-              const reason = "The source is no longer a regular file";
-              if (
-                prior === undefined ||
-                (prior.sourceAvailability === "unsupported" && prior.reason === reason)
-              ) {
-                return false;
-              }
-              yield* put({ ...prior, observedAt, sourceAvailability: "unsupported", reason }).pipe(
-                Effect.orDie,
-              );
-              yield* notify(run.id);
-              return true;
-            }
-            const { digest, size, updated } = observed.success;
-            const revision =
-              prior === undefined ? 1 : prior.revision + (prior.digest === digest ? 0 : 1);
-            const item: Artefact = {
-              ...prior,
-              id: prior?.id ?? (yield* random.uuidV4()),
-              run: run.id,
-              kind: prior?.kind ?? "file",
-              role: prior?.role ?? role,
-              title: prior?.title ?? name,
-              ref,
-              source,
-              mediaType: mediaTypeOf(name),
-              size,
-              revision,
-              digest,
-              created: null,
-              updated,
-              registeredAt: prior?.registeredAt ?? observedAt,
-              observedAt,
-              detectedAt:
-                prior === undefined || prior.digest !== digest ? observedAt : prior.detectedAt,
-              seen: prior?.seen ?? null,
-              sourceAvailability: "available",
-              retainedAvailability: "available",
-              reason: null,
-            };
-            if (
-              prior !== undefined &&
-              (yield* encode({ ...item, observedAt: prior.observedAt })) === (yield* encode(prior))
-            ) {
-              return false;
-            }
-            yield* sql
-              .withTransaction(
-                Effect.gen(function* () {
-                  const data = yield* encode(item);
-                  yield* sql`INSERT INTO collie_artefacts (run, id, origin, data) VALUES (${run.id}, ${item.id}, ${ref}, ${data}) ON CONFLICT(run, origin) DO UPDATE SET data = excluded.data`;
-                  yield* sql`INSERT OR IGNORE INTO collie_artefact_revisions (run, id, revision, digest, size) VALUES (${run.id}, ${item.id}, ${revision}, ${digest}, ${size})`;
-                }),
-              )
-              .pipe(Effect.orDie);
-            if (
-              prior === undefined ||
-              prior.digest !== digest ||
-              prior.sourceAvailability !== "available"
-            ) {
-              yield* notify(run.id);
-            }
-            return true;
-          });
+          const seen = yield* observeFile(
+            run,
+            [prefix, root, role],
+            name,
+            origins.get(ref),
+            observedAt,
+          );
+          if (seen.read) {
+            remaining -= 1;
+          }
+          const moved = seen.moved;
           reached = ref;
           if (moved) {
             yield* keep(ref);
@@ -1108,6 +1156,7 @@ const make = Effect.gen(function* () {
           Effect.flatMap(Option.match({ onNone: () => cached(run), onSome: Effect.succeed })),
         ),
     read,
+    observePlan: (run: RunFacts) => reconciling(run.id).withPermit(observePlan(run)),
     seen: (...args: Parameters<typeof seen>) => reconciling(args[0]).withPermit(seen(...args)),
     register: (...args: Parameters<typeof register>) =>
       reconciling(args[0].id).withPermit(register(...args)),

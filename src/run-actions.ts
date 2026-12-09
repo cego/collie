@@ -49,7 +49,7 @@ import {
 } from "./lifecycle";
 import type { ScheduleChange } from "./schedule-model";
 import { listRuns } from "./runs";
-import { capturePlan, keepPlan } from "./plan-sent";
+import { capturePlan, keepPlan, sendingPlan } from "./plan-sent";
 import { humanBytes } from "./bytes";
 import { agentStartRefusal, CHAT_CHECKOUT_FIX } from "./agent-start";
 import { RESERVED_INPUTS } from "./sdk";
@@ -259,8 +259,8 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       ),
     ),
   );
-  registerExecutor("deliver", (action, by, env) =>
-    Effect.gen(function* () {
+  registerExecutor("deliver", (action, by, env) => {
+    const delivered = Effect.gen(function* () {
       const plan =
         action.plan === true
           ? yield* findRun(env, action.run).pipe(
@@ -302,8 +302,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
         );
       }
       return result;
-    }),
-  );
+    });
+    return action.plan === true ? sendingPlan(action.run).withPermit(delivered) : delivered;
+  });
   registerExecutor("withdraw_note", (action, by, env) =>
     carry(
       withdrawNoteRun(env, {

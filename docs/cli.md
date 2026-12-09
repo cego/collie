@@ -3622,21 +3622,24 @@ Checks and gates ignore ticks when evaluating proof. See
 
 A `deliver` action with `"plan":true` sends comments on a Run's plan. Desktop sets this
 when the drafts it sends are on the plan. Before the host hands the comments to anyone, it
-keeps a copy of every file under the Run's `plan/` (hidden files excepted), with who sent it
-and when. It records that copy on the Run, with each file's Artefact revision where the
-Artefact index already holds that content, only once the delivery is applied. So an edit the
-recipient makes in reply is always an edit since the send. A later marked send replaces the
-record. A replay of any earlier marked request, not only the latest, records nothing. A
-`deliver` without the mark records nothing, and an older host ignores the field.
+keeps every file under the Run's `plan/` as an Artefact revision, read as the Artefact
+index reads it: hidden files and paths that resolve outside `plan/` are left out. It records
+those revisions on the Run, with who sent them and when, only once the delivery is applied,
+so an edit the recipient makes in reply is always an edit since the send. If a plan file
+cannot be kept, nothing is recorded and the delivery still goes. Marked sends to one Run go
+one at a time, so the newest send is the newest record. A replay of any earlier marked
+request records nothing. A `deliver` without the mark records nothing, and an older host
+ignores the field.
 
 After a marked send, the Run's plan panel in `runDetail` includes `sent`: `at`, `by`
 (`name` and `origin`), the plan files `added` and `removed` since, and the files `revised`.
 Each revised file lists its `sections`, compared as Task spec revisions are: by `#` and
 `##` heading, each line trimmed, blank lines ignored, and a line moved within its section
 unchanged. A line moved to another section reads as removed from one and added to the
-other. A plan file larger than 64 KiB, at the send or now, is compared by its size and
-modification time only, and reads as revised with `truncated` and no sections. A Run with
-no marked send has no `sent`.
+other. A plan file whose content differs from the send reads as revised. Only the first
+256 KiB of each side is compared, so a file larger than that, at the send or now, reads as
+revised with `truncated` and the sections of that first part. A Run with no marked send has
+no `sent`.
 
 `read` answers `collie_run`, `collie_receipts`, `collie_workspaces`, `collie_handover`,
 `collie_task_changes` or `collie_change_diff` — and no other tool —

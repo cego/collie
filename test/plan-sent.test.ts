@@ -17,6 +17,8 @@ type Door = Effect.Success<ReturnType<typeof frontDoor>>;
 const TICKET_A =
   "# A\n\n## In scope\n\n- [ ] The first criterion.\n- [ ] Kept as written.\n\n## Out of scope\n\n- Refunds.\n";
 const BIG = Str.repeat("a line of a large plan file\n", 4000);
+const HUGE = Str.repeat(`${Str.repeat("x", 99)}\n`, 3000);
+const SPEC = "# Spec\n\n## Scope\n\n- One.\n\n## Scope\n\n- Two.\n";
 
 // WARNING: a stepped Run waits at its gated Step, so a note for a later Step is a delivery it takes.
 const planned = (world: World, name: string) =>
@@ -36,12 +38,15 @@ const planned = (world: World, name: string) =>
     );
     const plan = `${runDir(world.state, runId)}/plan`;
     yield* fs.makeDirectory(`${plan}/issues`, { recursive: true });
-    yield* fs.writeFileString(`${plan}/SPEC.md`, "# Spec\n");
+    yield* fs.writeFileString(`${plan}/SPEC.md`, SPEC);
     yield* fs.writeFileString(`${plan}/issues/01-a.md`, TICKET_A);
     yield* fs.writeFileString(`${plan}/issues/02-b.md`, "# B\n\n- [ ] Another criterion.\n");
     yield* fs.writeFileString(`${plan}/repo-changes.patch`, "diff --git a/x b/x\n-old\n+new\n");
     yield* fs.makeDirectory(`${plan}/notes`, { recursive: true });
     yield* fs.writeFileString(`${plan}/notes/big.md`, BIG);
+    yield* fs.writeFileString(`${plan}/notes/huge.md`, HUGE);
+    yield* fs.writeFileString(`${world.home}/outside-${name}.md`, "# Outside\n");
+    yield* fs.symlink(`${world.home}/outside-${name}.md`, `${plan}/leak.md`);
     return { runId, plan };
   }).pipe(Effect.orDie);
 
@@ -71,6 +76,8 @@ const revised = (world: World, plan: string) =>
       "issues/03-c.md": "# C\n\n- [ ] A third criterion.\n",
       "repo-changes.patch": "diff --git a/x b/x\n-old\n+newer\n",
       "notes/big.md": `${BIG}one more line\n`,
+      "notes/huge.md": `${Str.slice(0, -2)(HUGE)}y\n`,
+      "leak.md": "# Outside\n\n- A secret line.\n",
     };
     for (const [name, text] of Rec.toEntries(changed)) {
       yield* fs.writeFileString(`${plan}/${name}`, text);
@@ -122,7 +129,11 @@ test("a marked plan send is the plan the panel compares", () =>
                 },
               ],
             },
-            { file: "notes/big.md", sections: [], truncated: true },
+            {
+              file: "notes/big.md",
+              sections: [{ heading: "", added: ["one more line"], removed: [] }],
+            },
+            { file: "notes/huge.md", sections: [], truncated: true },
             {
               file: "repo-changes.patch",
               sections: [{ heading: "", added: ["+newer"], removed: ["+new"] }],
@@ -197,6 +208,32 @@ test("after a send, a ticket removed reads as removed, a section swap as revised
           removed: [],
         });
 
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    ["stepped.workflow.ts"],
+  ));
+
+test("overlapping marked sends both count as sent, so replaying either records nothing", () =>
+  proves(
+    "collie-plan-overlap-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { runId, plan } = yield* planned(world, "overlapping");
+        const door = yield* desktop(world);
+        yield* Effect.all(
+          [sent(door, runId, "send-one", true), sent(door, runId, "send-two", true)],
+          { concurrency: "unbounded" },
+        );
+        yield* fs.writeFileString(`${plan}/issues/04-d.md`, "# D\n\n- [ ] A fourth criterion.\n");
+        yield* tellHost(world.state, [`${plan}/issues/04-d.md`]);
+        yield* sent(door, runId, "send-one", true);
+        yield* sent(door, runId, "send-two", true);
+        expect((yield* planPanel(door, runId))?.sent).toMatchObject({
+          added: ["issues/04-d.md"],
+          revised: [],
+          removed: [],
+        });
         yield* stopHost(world.state);
       }).pipe(Effect.orDie),
     ["stepped.workflow.ts"],
