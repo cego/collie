@@ -47,6 +47,9 @@ here are in [`src/README.md`](src/README.md).
   its History-size bench: `bench/history-size/`, `src/costs.ts`, `test/history-size-bench.test.ts`,
   `src/board-model.ts`, `src/board.ts`, the Home's board and chat
   terminals: `keepTerminals` in `src/side-jobs.ts`, `test/board-chat-terminals.test.ts`.
+- **Archive, Done-days, Endings** → [ADR-draft-a-done-task-is-archived-by-hand-or-by-its-age](docs/adr/draft-a-done-task-is-archived-by-hand-or-by-its-age.md),
+  `src/board.ts`, `src/task-record.ts`, `test/archive.test.ts`, `test/finished-tasks-host.test.ts`,
+  `desktop/board/src/board/finished.rs`.
 - **Agent to agent, agent reports** → [ADR-0058](docs/adr/0058-an-agent-speaks-to-another-as-itself.md),
   `src/harness.ts`, `src/tools.ts`, `asksRun` in `src/lifecycle.ts`, `src/dispatcher.ts`, `src/handoff.ts`,
   `src/reports.ts`, `requestedBy` in `src/engine.ts`, `src/agent-start.ts`, `workflows/investigate.workflow.ts`,
