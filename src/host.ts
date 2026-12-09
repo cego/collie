@@ -57,7 +57,7 @@ import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcMiddleware from "effect/rpc/RpcMiddleware";
 import * as RpcSchema from "effect/rpc/RpcSchema";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
-import * as RpcServer from "effect/rpc/RpcServer";
+import { rpcServer } from "./rpc-server";
 import manifest from "../package.json";
 import { RunModel, runModelLayer } from "./run-model";
 import {
@@ -542,6 +542,12 @@ const isCommitIn = (cwd: string, head: string) =>
     return read.code === 0 && Str.trim(read.stdout) === head;
   });
 
+export const ProfileRpc = Rpc.make("profile", {
+  payload: { forMs: Schema.Finite, top: Schema.Int },
+  success: HostProfile,
+  error: HostRefused,
+});
+
 export const HostRpcs = RpcGroup.make(
   IdentityRpc,
   Rpc.make("linkNotice", {
@@ -704,11 +710,7 @@ export const HostRpcs = RpcGroup.make(
   Rpc.make("pair", { payload: { peer: Peer }, success: Schema.Void, error: HostRefused }),
   Rpc.make("forget", { success: Schema.Void, error: HostRefused }),
   Rpc.make("peers", { success: Schema.Array(PeerView) }),
-  Rpc.make("profile", {
-    payload: { forMs: Schema.Finite, top: Schema.Int },
-    success: HostProfile,
-    error: HostRefused,
-  }),
+  ProfileRpc,
   Rpc.make("wake", { payload: { machine: Schema.String } }),
   Rpc.make("unpair", { payload: { machine: Schema.String } }),
   Rpc.make("agentRun", {
@@ -2085,7 +2087,7 @@ const hostBoard = (dir: string) =>
           renovateClonesSweeper(env.stateDir, all),
           measurementTreesSweeper(env.stateDir, all),
           runCheckoutsSweeper({ runs: all, sessions: herds, kept: keptCheckouts }),
-          buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => []))),
+          buildCachesSweeper(board.runs.pipe(Effect.orElseSucceed(() => [])), keptCheckouts),
           desktopSweeper(
             desktopRootOf(dataHomeOf(env.home, env.raw["XDG_DATA_HOME"])),
             `${env.raw["XDG_STATE_HOME"] || `${env.home}/.local/state`}/collie-desktop`,
@@ -2107,6 +2109,7 @@ const hostBoard = (dir: string) =>
             ),
             retire: (ids, still) =>
               registry.retire(ids, still).pipe(Effect.provideContext(storage)),
+            kept: keptCheckouts,
           }),
         ];
       }).pipe(
@@ -5842,7 +5845,7 @@ const own = (
     return yield* Effect.scoped(
       Effect.gen(function* () {
         yield* Layer.build(
-          RpcServer.layer(ServedRpcs.middleware(SlowRpcs)).pipe(
+          rpcServer(ServedRpcs.middleware(SlowRpcs)).pipe(
             Layer.provide(
               Layer.mergeAll(
                 handlers(dir, installation, development, declared, peers),

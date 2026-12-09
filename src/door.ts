@@ -21,6 +21,7 @@ import type * as RpcMessage from "effect/rpc/RpcMessage";
 import * as RpcSchema from "effect/rpc/RpcSchema";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
+import { rpcServer } from "./rpc-server";
 import * as SocketServer from "effect/socket/SocketServer";
 import * as BunSocketServer from "@effect/platform-bun/BunSocketServer";
 import { CapabilitiesRpc, IdentityRpc, OFFERED, RunDetailRpc, sortBoard } from "./board-model";
@@ -811,7 +812,7 @@ export const door = (port: Port<FromDoor, ToDoor>) =>
       }),
     );
     yield* Layer.build(
-      RpcServer.layer(DoorRpcs).pipe(
+      rpcServer(DoorRpcs).pipe(
         Layer.provide(handlers),
         Layer.provide(Layer.effect(RpcServer.Protocol)(localProtocol)),
       ),
