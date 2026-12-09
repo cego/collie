@@ -11,7 +11,7 @@ use collie_desktop_board::shell::Page;
 use collie_desktop_protocol::generated::GuidanceSuccessItem;
 use rune::Runtime;
 use serde_json::{Value, json};
-use support::{flock_app, path_of, runtime, said, settle, tap};
+use support::{flock_app, path_of, runtime, said, settle, tap, tap_label};
 
 fn item(over: Value) -> Value {
     let mut item = json!({
@@ -132,6 +132,7 @@ fn the_guidance_page_shows_exactly_the_accepted_wording_its_provenance_and_appro
     ));
     assert!(said(&runtime, "Why: Refunds went out twice last week"));
     assert!(said(&runtime, "Approved by operator"));
+    drawn_in(&runtime, "guidance-p-2", "Proposed by chat");
     assert!(path_of(&runtime, "guidance/guidance-p-2").is_some());
     assert!(
         path_of(&runtime, "guidance/guidance-p-3").is_none(),
@@ -264,7 +265,6 @@ fn ledger() -> collie_desktop_board::board::model::Scope {
     }
 }
 
-/// The vm's Payments and Ledger, with `tasks` on its board.
 fn projects_with(tasks: Value) -> collie_desktop_protocol::generated::FlockItem {
     let project = |id: &str, name: &str| {
         json!({ "installation": "i-vm", "id": id, "name": name, "starred": false,
@@ -351,7 +351,6 @@ fn a_tasks_overview_opens_its_current_projects_guidance_and_the_manager_keeps_it
 const RATIONALE: &str = "Refunds went out twice last week";
 const WAITING: &str = "Hold a refund until its payment has settled";
 
-/// One proposal waiting on the refunds Task, and Payments' one approved guidance.
 fn waiting_and_approved() -> Value {
     json!([on(json!({ "guidance": [
         item(json!({ "id": "p-2", "hash": "h-2", "proposed": "Never retry a failed settlement",
@@ -361,7 +360,6 @@ fn waiting_and_approved() -> Value {
     ] }))])
 }
 
-/// Where `text` is first drawn inside the element keyed `key`, in reading order.
 fn drawn_in(runtime: &Runtime<App>, key: &str, text: &str) -> usize {
     runtime
         .elements()
@@ -474,4 +472,232 @@ fn written_guidance_is_added_to_the_project_the_page_is_for_in_the_operators_wor
     settle(&harness, &mut runtime);
     assert!(runtime.state.pages.guidance.writing.is_none());
     assert_eq!(harness.fake.asked_of("guidance").len(), 2, "it reads again");
+}
+
+fn two_builds(app: &mut App) {
+    for (profile, installation, target) in [("p-b1", "i-b1", "mk@b1"), ("p-b2", "i-b2", "mk@b2")] {
+        let routed = json!({ "_tag": "Routed",
+            "machine": { "profile": profile, "name": "build", "target": target } });
+        let snapshot = json!({
+                "machine": { "installation": installation, "profile": profile, "name": "build", "target": target },
+            "message": { "_tag": "Snapshot", "installation": installation, "build": "0.35.0",
+                "protocol": 5, "herds": [], "tasks": [], "seq": 1,
+                "projects": [{ "installation": installation, "id": "pay", "name": "Payments",
+                    "starred": false, "archived": false, "tasks": 0.0, "needs": 0.0 }] } });
+        for one in [routed, snapshot] {
+            app.apply(serde_json::from_value(one).unwrap());
+        }
+    }
+}
+
+#[test]
+fn same_named_projects_on_same_named_machines_each_receive_their_own_guidance() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    two_builds(&mut app);
+    app.open_page(Page::Guidance);
+    let mut runtime = runtime(app);
+    harness.fake.answer("guidance", Ok(json!([on(json!({}))])));
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    for (label, installation) in [
+        ("Payments on build (mk@b1)", "i-b1"),
+        ("Payments on build (mk@b2)", "i-b2"),
+    ] {
+        tap(&mut runtime, "guidance-write", &mut at);
+        tap_label(&mut runtime, "Change…", &mut at);
+        tap(&mut runtime, "guidance-write-project", &mut at);
+        tap_label(&mut runtime, label, &mut at);
+        runtime
+            .state
+            .pages
+            .guidance
+            .writing
+            .as_mut()
+            .unwrap()
+            .text
+            .replace_text(LEDGER.to_string());
+        tap(&mut runtime, "guidance-write-submit", &mut at);
+        assert_eq!(
+            acted(&harness).last().unwrap(),
+            &json!({ "installation": installation, "action": {
+                "_tag": "Guidance", "project": "pay", "text": LEDGER
+            } })
+        );
+        harness.fake.answer("act", Ok(json!("Guidance added")));
+        settle(&harness, &mut runtime);
+        harness.fake.answer("guidance", Ok(json!([on(json!({}))])));
+        settle(&harness, &mut runtime);
+    }
+}
+
+#[test]
+fn a_task_link_opens_the_board_of_the_tasks_own_project() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.apply(projects_with(json!([refunds_in("led")])));
+    let mut runtime = runtime(app);
+    runtime.update(|app, tx| app.open_scope(Some(payments()), tx));
+    let mut at = 100.0;
+    tap(&mut runtime, "nav-guidance", &mut at);
+    harness.fake.answer("guidance", Ok(listed()));
+    settle(&harness, &mut runtime);
+    tap(&mut runtime, "proposal-p-4/proposal-task", &mut at);
+    assert_eq!(runtime.state.nav.page, Page::Board);
+    assert_eq!(
+        runtime.state.nav.scope,
+        Some(ledger()),
+        "where the Task is shown"
+    );
+    assert_eq!(
+        runtime.state.selected_key().as_deref(),
+        Some("i-vm:t-refunds")
+    );
+}
+
+#[test]
+fn write_guidance_says_which_project_it_is_for_and_why_and_changes_it_on_asking() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.apply(projects_with(json!([])));
+    let mut runtime = runtime(app);
+    runtime.update(|app, tx| app.open_guidance(ledger(), tx));
+    harness.fake.answer("guidance", Ok(json!([on(json!({}))])));
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(&mut runtime, "guidance-write", &mut at);
+    assert!(said(&runtime, "For Ledger."));
+    assert!(said(&runtime, "The Project you are in."));
+    assert!(
+        path_of(&runtime, "guidance-write-project").is_none(),
+        "the picker waits behind Change…"
+    );
+    tap_label(&mut runtime, "Change…", &mut at);
+    assert!(path_of(&runtime, "guidance-write-project").is_some());
+
+    tap(&mut runtime, "guidance-write-dialog/close", &mut at);
+    runtime.update(|app, tx| app.open_scope(None, tx));
+    runtime.state.open_page(Page::Guidance);
+    harness.fake.answer("guidance", Ok(json!([on(json!({}))])));
+    settle(&harness, &mut runtime);
+    tap(&mut runtime, "guidance-write", &mut at);
+    assert!(said(&runtime, "For Payments."));
+    assert!(said(&runtime, "Your first Project."));
+}
+
+#[test]
+fn an_answer_settles_only_the_form_that_sent_it() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.apply(projects_with(json!([])));
+    app.open_page(Page::Guidance);
+    let mut runtime = runtime(app);
+    harness.fake.answer("guidance", Ok(listed()));
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    let draft = |runtime: &mut Runtime<App>| {
+        runtime
+            .state
+            .pages
+            .guidance
+            .writing
+            .as_mut()
+            .expect("the draft is kept")
+            .text
+            .text
+            .clone()
+    };
+
+    tap(&mut runtime, "proposal-p-1/proposal-accept", &mut at);
+    tap(&mut runtime, "guidance-write", &mut at);
+    runtime
+        .state
+        .pages
+        .guidance
+        .writing
+        .as_mut()
+        .unwrap()
+        .text
+        .replace_text(LEDGER.to_string());
+    harness.fake.answer("act", Ok(json!("Confirmed")));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        draft(&mut runtime),
+        LEDGER,
+        "the accept leaves the unsent draft alone"
+    );
+
+    harness.fake.answer("guidance", Ok(listed()));
+    settle(&harness, &mut runtime);
+    tap(&mut runtime, "guidance-write-dialog/close", &mut at);
+    tap(&mut runtime, "proposal-p-4/proposal-reject", &mut at);
+    tap(&mut runtime, "guidance-write", &mut at);
+    runtime
+        .state
+        .pages
+        .guidance
+        .writing
+        .as_mut()
+        .unwrap()
+        .text
+        .replace_text(LEDGER.to_string());
+    tap(&mut runtime, "guidance-write-submit", &mut at);
+    harness.fake.answer(
+        "act",
+        Err(collie_desktop_board::calls::CallError(
+            "ProposalRefused: not_pending".into(),
+        )),
+    );
+    settle(&harness, &mut runtime);
+    let writing = runtime.state.pages.guidance.writing.as_ref().unwrap();
+    assert!(
+        writing.refused.is_none(),
+        "the reject's refusal is not the draft's"
+    );
+    runtime.frame_at(at);
+    assert!(said(&runtime, "Adding…"));
+    assert!(said(&runtime, "ProposalRefused: not_pending"));
+    harness.fake.answer("act", Ok(json!("Guidance added")));
+    settle(&harness, &mut runtime);
+    assert!(
+        runtime.state.pages.guidance.writing.is_none(),
+        "its own answer closes it"
+    );
+}
+
+#[test]
+fn a_reply_to_an_edited_proposal_keeps_a_reopened_draft_of_that_proposal() {
+    let harness = Harness::<App>::new();
+    let mut runtime = page(&harness, Page::Guidance);
+    let mut at = 100.0;
+    tap(&mut runtime, "proposal-p-1/proposal-edit", &mut at);
+    tap(&mut runtime, "guidance-edit-submit", &mut at);
+    tap(&mut runtime, "guidance-edit-dialog/close", &mut at);
+    tap(&mut runtime, "proposal-p-1/proposal-edit", &mut at);
+    runtime
+        .state
+        .pages
+        .guidance
+        .editing
+        .as_mut()
+        .unwrap()
+        .text
+        .replace_text(CHOSEN);
+
+    harness.fake.answer("act", Ok(json!("Confirmed")));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(at);
+    assert_eq!(
+        runtime
+            .state
+            .pages
+            .guidance
+            .editing
+            .as_ref()
+            .unwrap()
+            .text
+            .text,
+        CHOSEN
+    );
+    assert!(path_of(&runtime, "guidance-edit-dialog").is_some());
 }

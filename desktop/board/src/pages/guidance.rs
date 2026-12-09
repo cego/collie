@@ -12,9 +12,10 @@ use collie_desktop_protocol::generated::{
 };
 use rune::{El, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Dialog, Field, Kit, Select,
-    SelectAppearance, Spinner, TextArea,
+    Badge, BadgeVariant, Button, ButtonVariant, Collapsible, Combobox, ComboboxOption,
+    ComboboxState, ControlSize, Dialog, Field, Kit, Spinner, TextArea,
 };
+use std::collections::{HashMap, HashSet};
 
 pub const UPGRADE_SAID: &str = "Can't list its guidance; upgrade this Machine.";
 
@@ -77,17 +78,18 @@ pub struct Editing {
     pub id: String,
     pub hash: String,
     pub text: TextEdit,
-    pub busy: bool,
+    pending: Option<String>,
     pub refused: Option<String>,
 }
 
-/// Guidance the operator writes for a Project, added in their words.
 #[derive(Default)]
 pub struct Writing {
     pub project: Option<Scope>,
+    why: Option<&'static str>,
     pub text: TextEdit,
-    choosing: bool,
-    pub busy: bool,
+    changing: bool,
+    picker: ComboboxState,
+    pending: Option<String>,
     pub refused: Option<String>,
 }
 
@@ -110,9 +112,9 @@ impl Guidance {
     }
 }
 
-/// Every Project guidance can be written for, by the name the operator picks it by.
 fn choices(app: &App) -> Vec<(Scope, String)> {
-    let all: Vec<(Scope, &str, &str)> = app
+    let machines = model::shown_names(&app.machines);
+    let mut all: Vec<(Scope, String)> = app
         .machines
         .iter()
         .flat_map(|shown| {
@@ -125,21 +127,24 @@ fn choices(app: &App) -> Vec<(Scope, String)> {
                         installation: shown.machine.installation.clone(),
                         id: project.id.clone(),
                     };
-                    (scope, project.name.as_str(), shown.machine.name.as_str())
+                    (scope, project.name.clone())
                 })
         })
         .collect();
-    all.iter()
-        .map(|(scope, name, machine)| {
-            let shared = all.iter().filter(|other| other.1 == *name).count() > 1;
-            let label = if shared {
-                format!("{name} on {machine}")
-            } else {
-                name.to_string()
-            };
-            (scope.clone(), label)
-        })
-        .collect()
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for (_, name) in &all {
+        *counts.entry(name.clone()).or_default() += 1;
+    }
+    let mut used = HashSet::new();
+    for (scope, label) in &mut all {
+        if counts[label.as_str()] > 1 {
+            *label = format!("{label} on {}", machines[&scope.installation]);
+        }
+        while !used.insert(label.clone()) {
+            *label = format!("{label} ({})", scope.key());
+        }
+    }
+    all
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -174,31 +179,43 @@ impl App {
         );
     }
 
-    fn answer_guidance(&mut self, installation: &str, action: ActPayloadAction) {
+    fn answer_guidance(&mut self, installation: &str, action: ActPayloadAction, request: String) {
         let Some(core) = &self.core else { return };
         let payload = ActPayload {
             installation: installation.into(),
             action,
-            request: Some(Some(request_id())),
+            request: Some(Some(request.clone())),
             unsent: None,
         };
         core.request(
             "act",
             payload,
-            |app: &mut App, said: Result<String, crate::calls::CallError>| {
+            move |app: &mut App, said: Result<String, crate::calls::CallError>| {
                 let state = &mut app.pages.guidance;
+                let editing = state
+                    .editing
+                    .as_mut()
+                    .filter(|form| form.pending.as_deref() == Some(request.as_str()));
+                let writing = state
+                    .writing
+                    .as_mut()
+                    .filter(|form| form.pending.as_deref() == Some(request.as_str()));
                 match said {
                     Ok(said) => {
-                        state.editing = None;
-                        state.writing = None;
+                        if editing.is_some() {
+                            state.editing = None;
+                        }
+                        if writing.is_some() {
+                            state.writing = None;
+                        }
                         state.told.say(said, true);
                     }
                     Err(why) => {
-                        if let Some(editing) = state.editing.as_mut().filter(|e| e.busy) {
-                            editing.busy = false;
+                        if let Some(editing) = editing {
+                            editing.pending = None;
                             editing.refused = Some(why.0);
-                        } else if let Some(writing) = state.writing.as_mut().filter(|w| w.busy) {
-                            writing.busy = false;
+                        } else if let Some(writing) = writing {
+                            writing.pending = None;
                             writing.refused = Some(why.0);
                         } else {
                             state.told.say(why.0, false);
@@ -225,7 +242,7 @@ impl App {
                 hash,
             }),
         };
-        self.answer_guidance(&entry.installation, action);
+        self.answer_guidance(&entry.installation, action, request_id());
     }
 
     fn edit_guidance(&mut self, entry: &Entry) {
@@ -238,16 +255,16 @@ impl App {
         });
     }
 
-    /// Accepts the proposal being edited in the operator's wording.
     pub fn accept_edited(&mut self) {
         let Some(editing) = self.pages.guidance.editing.as_mut() else {
             return;
         };
         let wording = editing.text.text.trim().to_string();
-        if editing.busy || wording.is_empty() {
+        if self.core.is_none() || editing.pending.is_some() || wording.is_empty() {
             return;
         }
-        editing.busy = true;
+        let request = request_id();
+        editing.pending = Some(request.clone());
         editing.refused = None;
         let installation = editing.installation.clone();
         let action = ActPayloadAction::Confirm(Confirm {
@@ -256,25 +273,32 @@ impl App {
             hash: editing.hash.clone(),
             text: Some(wording),
         });
-        self.answer_guidance(&installation, action);
+        self.answer_guidance(&installation, action, request);
     }
 
-    /// Opens Write guidance for the Project shown, else the open one, else the first.
     pub fn write_guidance(&mut self) {
-        let project = self
+        let here = self
             .pages
             .guidance
             .project
             .clone()
-            .or_else(|| self.nav.scope.clone())
-            .or_else(|| choices(self).into_iter().next().map(|(scope, _)| scope));
+            .or_else(|| self.nav.scope.clone());
+        let (project, why) = match here {
+            Some(here) => (Some(here), Some("The Project you are in.")),
+            None => (
+                choices(self).into_iter().next().map(|(scope, _)| scope),
+                Some(
+                    "Your first Project. Agents usually propose guidance themselves, already drafted.",
+                ),
+            ),
+        };
         self.pages.guidance.writing = Some(Writing {
             project,
+            why,
             ..Writing::default()
         });
     }
 
-    /// Adds the written guidance to its Project.
     pub fn add_written(&mut self) {
         let Some(writing) = self.pages.guidance.writing.as_mut() else {
             return;
@@ -283,17 +307,18 @@ impl App {
         let Some(project) = writing.project.clone() else {
             return;
         };
-        if writing.busy || text.is_empty() {
+        if self.core.is_none() || writing.pending.is_some() || text.is_empty() {
             return;
         }
-        writing.busy = true;
+        let request = request_id();
+        writing.pending = Some(request.clone());
         writing.refused = None;
         let action = ActPayloadAction::Guidance(Written {
             tag: GuidanceTag::Guidance,
             project: project.id,
             text,
         });
-        self.answer_guidance(&project.installation, action);
+        self.answer_guidance(&project.installation, action, request);
     }
 }
 
@@ -309,33 +334,58 @@ fn write_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         return;
     };
     let choices = choices(app);
-    let labels: Vec<String> = choices.iter().map(|(_, label)| label.clone()).collect();
-    let current = choices
+    let options: Vec<_> = choices
         .iter()
-        .find(|(scope, _)| writing.project.as_ref() == Some(scope))
-        .map(|(_, label)| label.clone());
+        .map(|(scope, label)| ComboboxOption::new(scope.key(), label))
+        .collect();
+    let selected = writing.project.as_ref().map(Scope::key);
+    let current = options
+        .iter()
+        .find(|option| Some(option.id.as_str()) == selected.as_deref());
+    let busy = writing.pending.is_some();
     let mut above = Vec::new();
-    let select = Select::new("guidance-write-project", &labels)
-        .label("Project")
-        .appearance(SelectAppearance::Field)
-        .width(488.0)
-        .placeholder("No Project yet")
-        .current(current.as_deref())
-        .open(writing.choosing)
+    let select = Combobox::new(
+        "guidance-project-picker",
+        &writing.picker,
+        &options,
+        |app| &mut write_form(app).picker,
+    )
+    .label("Project")
+    .width(488.0)
+    .placeholder("Choose a Project")
+    .current(selected.as_deref())
+    .disabled(busy)
+    .on_choose(move |app: &mut App, id: &str, _: &mut Tx| {
+        let Some((scope, _)) = choices.iter().find(|(scope, _)| scope.key() == id) else {
+            return;
+        };
+        let writing = write_form(app);
+        writing.picker.close();
+        writing.why = None;
+        writing.project = Some(scope.clone());
+    })
+    .build(k, &mut above);
+    let summary = match current {
+        Some(project) => format!("For {}.", project.label),
+        None if options.is_empty() => "No Project yet.".to_string(),
+        None => "Choose a Project.".to_string(),
+    };
+    let change = Collapsible::new("Change…", writing.changing)
+        .ghost()
+        .arrow_always()
         .on_toggle(|app: &mut App| {
             let writing = write_form(app);
-            writing.choosing = !writing.choosing;
+            writing.changing = !writing.changing;
+            writing.picker.close();
         })
-        .on_close(|app: &mut App| write_form(app).choosing = false)
-        .on_choose(move |app: &mut App, label: &str, _: &mut Tx| {
-            let writing = write_form(app);
-            writing.choosing = false;
-            writing.project = choices
-                .iter()
-                .find(|(_, one)| one == label)
-                .map(|(scope, _)| scope.clone());
-        })
-        .build(k, &mut above);
+        .child(
+            Field::new()
+                .label("Project")
+                .control(el().key("guidance-write-project").child(select))
+                .build(k),
+        )
+        .build(k)
+        .key("guidance-write-change");
     let empty = writing.text.text.trim().is_empty();
     let body = col()
         .key("guidance-write-form")
@@ -354,11 +404,17 @@ fn write_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
                 .key("guidance-write-text"),
         )
         .child(
-            Field::new()
-                .label("Project")
-                .control(el().key("guidance-write-project").child(select))
-                .build(k),
+            col()
+                .key("guidance-write-for")
+                .gap(2.0)
+                .child(
+                    text(summary)
+                        .font(k.ty.text_small_medium)
+                        .color(k.c.text_strong),
+                )
+                .children(current.and(writing.why).map(|why| line(k, why.into()))),
         )
+        .child(change)
         .child(muted(k, "Agents get exactly what you write here."))
         .children(writing.refused.as_ref().map(|why| {
             toned(k, why.clone(), Tone::Bad)
@@ -368,9 +424,9 @@ fn write_dialog(app: &App, k: &Kit, layer: &mut Vec<El>) {
         }))
         .child(
             row().w_full().child(el().grow(1.0)).child(
-                Button::new(if writing.busy { "Adding…" } else { "Add" })
+                Button::new(if busy { "Adding…" } else { "Add" })
                     .variant(ButtonVariant::Contrast)
-                    .disabled(writing.busy || empty || writing.project.is_none())
+                    .disabled(busy || empty || current.is_none())
                     .on_press(|app: &mut App| app.add_written())
                     .build(k)
                     .key("guidance-write-submit"),
@@ -401,6 +457,7 @@ fn edit_dialog(state: &Guidance, k: &Kit, layer: &mut Vec<El>) {
         return;
     };
     let empty = editing.text.text.trim().is_empty();
+    let busy = editing.pending.is_some();
     let body = col()
         .key("guidance-edit-form")
         .w_full()
@@ -424,16 +481,12 @@ fn edit_dialog(state: &Guidance, k: &Kit, layer: &mut Vec<El>) {
         }))
         .child(
             row().w_full().child(el().grow(1.0)).child(
-                Button::new(if editing.busy {
-                    "Accepting…"
-                } else {
-                    "Accept"
-                })
-                .variant(ButtonVariant::Contrast)
-                .disabled(editing.busy || empty)
-                .on_press(|app: &mut App| app.accept_edited())
-                .build(k)
-                .key("guidance-edit-submit"),
+                Button::new(if busy { "Accepting…" } else { "Accept" })
+                    .variant(ButtonVariant::Contrast)
+                    .disabled(busy || empty)
+                    .on_press(|app: &mut App| app.accept_edited())
+                    .build(k)
+                    .key("guidance-edit-submit"),
             ),
         );
     Dialog::new("guidance-edit", "Accept in your own words")
@@ -475,15 +528,24 @@ fn answered(app: &App, item: &GuidanceItem) -> Option<String> {
 }
 
 fn task_link(app: &App, k: &Kit, entry: &Entry) -> Option<El> {
-    let task = entry.item.task.as_ref()?;
-    let placed = model::placed(&app.machines)
-        .into_iter()
-        .find(|one| one.installation == entry.installation && one.task.id == *task);
-    let Some(placed) = placed else {
-        return Some(line(k, format!("From Task {task}")));
+    let id = entry.item.task.as_deref()?;
+    let task = app
+        .machines
+        .iter()
+        .find(|shown| shown.machine.installation == entry.installation)
+        .and_then(|shown| shown.cards.iter().find(|task| task.id == id));
+    let Some(task) = task else {
+        return Some(line(k, format!("From Task {id}")));
     };
-    let key = placed.key.clone();
-    let scope = app.nav.scope.clone();
+    let key = model::card_key(&entry.installation, id);
+    let scope = task
+        .project_id
+        .as_ref()
+        .and_then(Option::as_ref)
+        .map(|project| Scope {
+            installation: project.installation.clone(),
+            id: project.id.clone(),
+        });
     Some(
         row()
             .gap(4.0)
@@ -494,7 +556,7 @@ fn task_link(app: &App, k: &Kit, entry: &Entry) -> Option<El> {
                     .color(k.c.text_muted),
             )
             .child(
-                Button::new(placed.task.name.clone())
+                Button::new(task.name.clone())
                     .variant(ButtonVariant::Ghost)
                     .control_size(ControlSize::Small)
                     .on_press_tx(move |app: &mut App, tx: &mut Tx| {
@@ -619,15 +681,15 @@ fn proposal_card(app: &App, k: &Kit, entry: &Entry, project: Option<&str>) -> El
 fn guidance_card(app: &App, k: &Kit, entry: &Entry, project: Option<&str>) -> El {
     let item = &entry.item;
     let accepted = item.text.clone().unwrap_or_else(|| item.proposed.clone());
-    let approved = answered(app, item).unwrap_or_else(|| proposed(app, item));
     card(k, format!("guidance-{}", item.id), accepted.clone())
-        .child(meta(k, "Guidance", project, approved))
+        .child(meta(k, "Guidance", project, proposed(app, item)))
         .child(wording(k, &accepted))
         .children(
             (accepted != item.proposed).then(|| line(k, format!("Edited from: {}", item.proposed))),
         )
         .child(line(k, format!("Why: {}", item.rationale)))
         .children(task_link(app, k, entry))
+        .children(answered(app, item).map(|said| line(k, said)))
 }
 
 fn section(k: &Kit, key: &str, title: &str, sub: String, cards: Vec<El>) -> El {
