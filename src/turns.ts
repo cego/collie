@@ -1,3 +1,4 @@
+import { Context, Tracer } from "effect";
 import * as Arr from "effect/Array";
 import * as Scheduler from "effect/Scheduler";
 
@@ -6,12 +7,29 @@ export const TURN_MS = 8;
 // oxlint-disable-next-line no-restricted-globals -- A scheduler runs outside every fiber, so no Clock.
 const platformNow = () => performance.now();
 
+type RunningFiber = Parameters<Scheduler.Scheduler["shouldYield"]>[0];
+
+export const NO_SPAN = "(no span)";
+
+export const spanNameOf = (fiber: Pick<RunningFiber, "context"> | undefined) => {
+  const parent =
+    fiber === undefined ? undefined : Context.getOrUndefined(fiber.context, Tracer.ParentSpan);
+  return parent?._tag === "Span" ? parent.name : NO_SPAN;
+};
+
+interface TurnTime {
+  bySpan: Map<string, number> | undefined;
+}
+
+export const turnTime: TurnTime = { bySpan: undefined };
+
 class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   readonly front: Array<() => void> = [];
   private buckets: Array<[priority: number, tasks: Array<() => void>]> = [];
   private left: Array<() => void> = [];
   private at = 0;
   private running = false;
+  ran: string | undefined;
 
   constructor(
     private readonly first: () => boolean,
@@ -53,6 +71,21 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
     });
   }
 
+  private run(task: () => void) {
+    const bySpan = turnTime.bySpan;
+    if (bySpan === undefined) {
+      return task();
+    }
+    this.ran = undefined;
+    const started = this.now();
+    try {
+      task();
+    } finally {
+      const span = this.ran ?? NO_SPAN;
+      bySpan.set(span, (bySpan.get(span) ?? 0) + this.now() - started);
+    }
+  }
+
   private turn(budget: number) {
     const tasks = [...this.left, ...Arr.flatMap(this.buckets, ([, tasks]) => tasks)];
     this.left = [];
@@ -61,12 +94,12 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
     const over = () => this.now() - started > budget;
     for (this.at = 0; ;) {
       while (this.front.length > 0 && !over()) {
-        this.front.shift()!();
+        this.run(this.front.shift()!);
       }
       if (this.at >= tasks.length || over()) {
         break;
       }
-      tasks[this.at++]!();
+      this.run(tasks[this.at++]!);
     }
     this.left = tasks.slice(this.at);
     if (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
@@ -87,7 +120,10 @@ export class TurnScheduler implements Scheduler.Scheduler {
   }
   private since = 0;
   private readonly yielded = new WeakSet<object>();
-  shouldYield(fiber: Parameters<Scheduler.Scheduler["shouldYield"]>[0]) {
+  shouldYield(fiber: RunningFiber) {
+    if (turnTime.bySpan !== undefined && this.dispatcher.ran === undefined) {
+      this.dispatcher.ran = spanNameOf(fiber);
+    }
     if (this.yielded.delete(fiber) || fiber.currentOpCount === 1) {
       this.since = this.now();
     }
@@ -100,7 +136,7 @@ export class TurnScheduler implements Scheduler.Scheduler {
     }
     return over;
   }
-  private overTurn(fiber: Parameters<Scheduler.Scheduler["shouldYield"]>[0]) {
+  private overTurn(fiber: RunningFiber) {
     if ((fiber.currentOpCount & 63) !== 0) {
       return false;
     }

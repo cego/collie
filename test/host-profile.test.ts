@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { Clock, Deferred, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
+import {
+  Clock,
+  Context,
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Scheduler,
+  Schema,
+  Tracer,
+} from "effect";
 import { TestClock } from "effect/testing";
 import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
@@ -20,6 +31,8 @@ import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import { until } from "./support/host";
 import { MODULES, hosted } from "./support/hosted";
+import { TurnScheduler } from "../src/turns";
+import { monotonicMs } from "../src/costs";
 
 const busyHost = <A, E>(
   body: (
@@ -137,6 +150,63 @@ test("the profile RPC ranks the same SQL once for each span that issued it, and 
     }),
   ));
 
+const profiledOverRpc = (dir: string, window: Effect.Effect<unknown>) =>
+  Effect.gen(function* () {
+    const handlers = yield* Layer.build(
+      ProfileOnly.toLayer({ profile: yield* profilerOf(dir, () => Effect.asVoid(window)) }),
+    );
+    let answered: (
+      response: RpcMessage.FromServer<RpcGroup.Rpcs<typeof ProfileOnly>>,
+    ) => Effect.Effect<void> = () => Effect.void;
+    const served = yield* RpcServer.makeNoSerialization(ProfileOnly, {
+      onFromServer: (response) => answered(response),
+    }).pipe(Effect.provideContext(handlers));
+    const client = yield* RpcClient.makeNoSerialization(ProfileOnly, {
+      supportsAck: true,
+      onFromClient: ({ message }) => served.write(0, message),
+    });
+    answered = client.write;
+    return yield* client.client.profile({ forMs: 1000, top: 1000 });
+  });
+
+test("the profile RPC credits the turns' time to the span of each fiber that ran, and a fiber in no span to (no span)", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const turns = new TurnScheduler();
+      const spin = (ms: number) =>
+        Effect.sync(() => {
+          const until = monotonicMs() + ms;
+          while (monotonicMs() < until) {
+            continue;
+          }
+        });
+      const busy = Effect.forEach(Arr.range(1, 6), () => Effect.andThen(Effect.yieldNow, spin(5)), {
+        discard: true,
+      });
+      const here = Effect.fn("turns.here")(function* () {
+        yield* busy;
+      });
+      const there = Effect.fn("turns.there")(function* () {
+        yield* busy;
+      });
+      const inNoSpan = Effect.flatMap(Effect.context<never>(), (context) =>
+        Effect.promise(() => Effect.runPromiseWith(Context.omit(Tracer.ParentSpan)(context))(busy)),
+      );
+      const profile = yield* profiledOverRpc(
+        dir,
+        Effect.all([here(), there(), inNoSpan], { concurrency: "unbounded" }).pipe(
+          Effect.provideService(Scheduler.Scheduler, turns),
+        ),
+      );
+      const byName = new Map(Arr.map(profile.turns, (one) => [one.span, one] as const));
+      for (const span of ["turns.here", "turns.there", "(no span)"]) {
+        expect(byName.get(span)?.ms ?? 0).toBeGreaterThanOrEqual(20);
+        expect(byName.get(span)!.share).toBeGreaterThan(0);
+      }
+    }),
+  ));
+
 test("a profile of the host while it runs a busy function ranks that function first and keeps the profile", () =>
   busyHost(({ world, env }) =>
     Effect.gen(function* () {
@@ -185,6 +255,7 @@ const ranked: HostProfile = {
   cpu: { processMs: 1, mainThreadMs: 1 },
   functions: [],
   statements: [],
+  turns: [],
 };
 
 // WARNING: a host ranking a long profile answers no ping until its answer is sent; this one does the same until the test answers.

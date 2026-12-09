@@ -3438,9 +3438,13 @@ directory's `profiles/`. Then it prints the `--top` SQL statements by the time t
 run, each with its calls, the rows it returned and the innermost span that issued it: a sampled
 stack ends in the run loop, so this names the reads the functions above were doing and the
 traced function that drove them. The same SQL from two spans is two entries; one run outside
-any span is listed under `(no span)`. `data` under `--json` is `{ "path",
+any span is listed under `(no span)`. Last it prints the `--top` spans by the main thread's time
+the host's scheduler spent inside `turn` running their fibers, each with that time and its share
+of the main thread's CPU: a fiber's time goes to its innermost span when it resumed, and a fiber in
+no span, or a turn's task that is not a fiber, to `(no span)`. `data` under `--json` is `{ "path",
 "windowMs", "cpu": { "processMs", "mainThreadMs" }, "functions": [{ "name", "location",
-"selfMs", "share" }], "statements": [{ "sql", "span", "calls", "rows", "ms" }] }`. A window over 10
+"selfMs", "share" }], "statements": [{ "sql", "span", "calls", "rows", "ms" }], "turns": [{ "span",
+"ms", "share" }] }`. A window over 10
 minutes, or a `--for` that is not a duration, is `invalid_input`; a second profile asked for while
 one runs is `invalid_state`. Neither refusal stops the profile running. The client, here or through
 `--machine`, waits for the window and a minute more, since a host ranking a long profile answers
