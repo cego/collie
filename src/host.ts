@@ -359,6 +359,7 @@ import {
   readConfig,
   loadDefaults,
   SettingRefused,
+  SETTINGS_MOVED,
   sharedSettings,
   takeShared,
 } from "./config";
@@ -2216,9 +2217,6 @@ class SharedBoard extends Context.Service<
   }
 >()("collie/SharedBoard") {}
 
-// WARNING: not a table: a shared setting the board reads, told moved when one is taken.
-const SETTINGS_MOVED = "collie/settings";
-
 const BOARD_TABLES = [
   SETTINGS_MOVED,
   DELIVERIES,
@@ -2625,7 +2623,6 @@ export const frontDoorHandlers = (
       const layerScope = yield* Effect.scope;
       const checks = yield* CheckProcesses;
       const offerShared = Effect.asVoid(Effect.forkIn(userDirMoved, layerScope));
-      const reactivity = yield* Reactivity.Reactivity;
       const hosted = yield* Effect.context<HostServices>();
       const reliance = yield* Reliance;
       const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
@@ -3787,7 +3784,6 @@ export const frontDoorHandlers = (
                 ),
               );
               yield* trimAudit(trail, SETTINGS_TRAIL).pipe(Effect.orDie);
-              yield* reactivity.invalidate([SETTINGS_MOVED]);
               yield* offerShared;
               return taken;
             }),
@@ -5833,7 +5829,9 @@ const own = (
             ),
             Effect.provideContext(bun),
           ),
-      }),
+      }).pipe(
+        Effect.provideService(Reactivity.Reactivity, Context.get(writer, Reactivity.Reactivity)),
+      ),
     );
     // WARNING: scoped as Layer.launch is, so a stop ends the server before the rest of the host.
     return yield* Effect.scoped(

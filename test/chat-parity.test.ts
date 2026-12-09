@@ -1,6 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe as pipe_ } from "effect/Function";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import {
   ConfigProvider,
   Effect,
@@ -909,7 +910,7 @@ test("a Machine's Native chat and Desktop's Flock chat are given the same Standi
         [{ key: "standing_direction", ...flock.settings["standing_direction"]! }],
         "desktop-1",
         "2026-10-02T09:31:00.000Z",
-      );
+      ).pipe(Effect.provide(Reactivity.layer));
 
       const native = yield* chatContextFor(env);
       expect(native).toContain("Stage only; production waits for my go.");

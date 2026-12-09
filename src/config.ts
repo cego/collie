@@ -5,6 +5,7 @@ import { pipe as pipe_ } from "effect/Function";
 import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import { Data, Effect, FileSystem, Option, Path, Schema } from "effect";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import { isHostName } from "./gitlab-token";
 import { permissionsAsWritten } from "./harness";
 import { byKey, latestEdits } from "./flock-settings";
@@ -233,6 +234,9 @@ export class SettingRefused extends Data.TaggedError("SettingRefused")<{
 }> {}
 
 // WARNING: refused whole, with why, where any one value is not one its setting takes.
+// WARNING: not a table: a shared setting the board reads, told moved when one is taken.
+export const SETTINGS_MOVED = "collie/settings";
+
 export const takeShared = (
   userDir: string,
   given: ReadonlyArray<SharedSetting>,
@@ -254,8 +258,12 @@ export const takeShared = (
         key,
         at,
       }));
-      for (const { key, value, at } of latestEdits(before, parsed, byKey).take) {
+      const { take } = latestEdits(before, parsed, byKey);
+      for (const { key, value, at } of take) {
         yield* writeSetting(userDir, key, value, at);
+      }
+      if (take.length > 0) {
+        yield* Reactivity.invalidate([SETTINGS_MOVED]);
       }
       if (by !== null) {
         yield* writeSettingsSet(userDir, {

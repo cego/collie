@@ -465,7 +465,7 @@ pub fn settings() -> Vec<Setting> {
             words(
                 "Board",
                 "Days in Done",
-                "How many whole days a Finished Task stays on the board after its last activity before it is archived. Lowering it archives what is now older at once; raising it brings no archived Task back.",
+                "How many whole days a Finished Task stays on the board after its last activity before it is archived; an Unseen one stays until it is seen. Lowering it archives what is now older at once; raising it brings no archived Task back.",
             )
             .unit("days"),
         ),

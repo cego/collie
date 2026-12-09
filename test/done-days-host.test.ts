@@ -7,17 +7,19 @@ import type { TaskView } from "../src/board-model";
 import { Registry } from "../src/engine";
 import { Wired } from "../src/publication";
 import { newTask, writeTask } from "../src/task";
-import { nowIso } from "../src/time";
+import { epochMs, isoAt, nowIso } from "../src/time";
 import { installFakeSkills } from "./support/defs";
 import { runEffect as runLive } from "./support/effect";
 import type { ForgeModel } from "./support/forge";
 import { Rig } from "./support/recorder";
-import { ROOT, until, watching } from "./support/watching";
+import { ROOT, watching } from "./support/watching";
 
 const NO_FORGE: ForgeModel = { installed: true, loggedIn: [], login: "mk", mrs: [] };
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
+const WORKED = epochMs("2026-09-14T10:00:00Z");
+const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
+const REST_MS = 6000;
+const LIVE = Clock.Clock.defaultValue();
 const messageOf = flow(
   Schema.decodeUnknownResult(Wired),
   Result.getOrThrow,
@@ -28,12 +30,14 @@ const messageOf = flow(
 
 let rig: Rig;
 let host: ReturnType<typeof watching>;
+let ticking = false;
 
 beforeEach(() =>
   runLive(
     Effect.gen(function* () {
       rig = yield* Rig.make();
       host = watching(rig, undefined, {}, true);
+      ticking = false;
       yield* FileSystem.FileSystem.pipe(
         Effect.flatMap((fs) => fs.makeDirectory(rig.projectDir, { recursive: true })),
       );
@@ -45,6 +49,19 @@ beforeEach(() =>
 afterEach(() => runLive(rig.close()));
 
 type Session = Parameters<typeof host.session>[1];
+type Needs = Session extends Effect.Effect<unknown, unknown, infer R> ? R : never;
+
+const settled = <A, E, R>(read: () => Effect.Effect<A, E, R>, done: (value: A) => boolean) =>
+  Effect.gen(function* () {
+    for (let tries = 0; tries < 2400; tries++) {
+      const value = yield* read();
+      if (done(value)) {
+        return value;
+      }
+      yield* Effect.sleep(50).pipe(Effect.provideService(Clock.Clock, LIVE));
+    }
+    return yield* Effect.die(new Error("it never came"));
+  });
 
 const following = Effect.gen(function* () {
   const door = yield* host.door;
@@ -69,7 +86,11 @@ const following = Effect.gen(function* () {
     ),
     Effect.forkScoped,
   );
-  return { door, shown, drawn: () => Effect.sync(() => snapshots > 0) };
+  yield* settled(
+    () => Effect.sync(() => snapshots),
+    (drawn) => drawn > 0,
+  );
+  return { door, shown };
 });
 
 const doneDays = (door: Effect.Success<typeof host.door>, value: number, request: string) =>
@@ -77,19 +98,45 @@ const doneDays = (door: Effect.Success<typeof host.door>, value: number, request
     door.setSettings({ settings: [{ key: "board.done_days", value, at }], request }),
   );
 
-// WARNING: the Run is worked by a host whose clock is set back, and judged by a later one; moving one host's clock through days walks every timer it holds.
-const finishedAgo = <A, E>(
-  agedMs: number,
+const judged = (task: string) =>
+  Effect.gen(function* () {
+    const { door, shown } = yield* following;
+    const fresh = Effect.map(door.boardFresh(), (wired) => {
+      const message = messageOf(wired);
+      return message._tag === "Snapshot" ? Arr.map(message.tasks, (one) => one.id) : [];
+    });
+    const archived = Effect.map(door.finishedTasks({}), (read) => read.tasks);
+    return {
+      door,
+      card: () => Effect.sync(() => shown.get(task)),
+      fresh,
+      archived,
+      archivedIds: Effect.map(
+        archived,
+        Arr.map((one) => one.task),
+      ),
+      // WARNING: a build's rest is slept on the test clock, so one under way has to end before it is held.
+      hold: Effect.andThen(
+        Effect.sleep(REST_MS),
+        Effect.sync(() => {
+          ticking = false;
+        }),
+      ),
+    };
+  });
+
+// WARNING: each host is started with its clock ticking and judged after; a clock moved through days under one host walks every timer it holds.
+const workedThen = <E>(
   days: number | undefined,
-  then: (
-    task: string,
-  ) => Effect.Effect<A, E, Session extends Effect.Effect<unknown, unknown, infer R> ? R : never>,
+  checkpoints: ReadonlyArray<{
+    readonly at: number;
+    readonly then: (task: string) => Effect.Effect<unknown, E, Needs>;
+  }>,
 ) =>
   host.runEffect(
     Effect.gen(function* () {
       const forge = yield* host.gitlab(NO_FORGE);
-      const present = yield* Clock.currentTimeMillis;
-      yield* TestClock.setTime(present - agedMs);
+      yield* TestClock.setTime(WORKED);
       const task = yield* host.session(
         forge,
         Effect.gen(function* () {
@@ -113,66 +160,92 @@ const finishedAgo = <A, E>(
             text: {},
             task: made.id,
           });
-          yield* until(
+          yield* settled(
             () => Effect.sync(() => shown.get(made.id)),
             (card) => card !== undefined && sectionOf(card) === "finished",
           );
+          expect(yield* Clock.currentTimeMillis).toBe(WORKED);
           return made.id;
         }),
       );
-      yield* TestClock.setTime(present);
-      return yield* host.session(forge, then(task));
+      for (const checkpoint of checkpoints) {
+        ticking = false;
+        yield* TestClock.setTime(checkpoint.at);
+        ticking = true;
+        yield* host.session(forge, checkpoint.then(task));
+      }
     }),
+    true,
+    () => ticking,
   );
 
-const judged = (task: string) =>
-  Effect.gen(function* () {
-    const { door, shown, drawn } = yield* following;
-    const onBoard = () => Effect.sync(() => shown.has(task));
-    yield* until(drawn, (yes) => yes);
-    return {
-      door,
-      onBoard,
-      archived: Effect.map(door.finishedTasks({}), (read) =>
-        Arr.map(read.tasks, (one) => one.task),
-      ),
-    };
-  });
+test("under board.done_days 3 a Finished Task stays Finished at one and two days, and its host archives it the instant three have passed", () =>
+  workedThen(3, [
+    ...Arr.map([1, 2], (day) => ({
+      at: WORKED + day * DAY_MS + HOUR_MS,
+      then: (task: string) =>
+        Effect.gen(function* () {
+          const board = yield* judged(task);
+          const card = yield* board.card();
+          expect(card === undefined ? null : sectionOf(card)).toBe("finished");
+          expect(yield* board.archivedIds).toEqual([]);
+        }),
+    })),
+    {
+      at: WORKED + 3 * DAY_MS - HOUR_MS,
+      then: (task: string) =>
+        Effect.gen(function* () {
+          const board = yield* judged(task);
+          yield* board.hold;
+          yield* TestClock.setTime(epochMs("2026-09-17T10:00:00.000Z"));
+          expect(yield* board.fresh).toContain(task);
+          expect(yield* board.archivedIds).toEqual([]);
+          yield* TestClock.setTime(epochMs("2026-09-17T10:00:00.001Z"));
+          yield* settled(board.card, (card) => card === undefined);
+          const archived = yield* board.archived;
+          expect(Arr.map(archived, (one) => [one.task, one.archivedAt])).toEqual([
+            [task, epochMs("2026-09-17T10:00:00.001Z")],
+          ]);
+          expect(isoAt(yield* Clock.currentTimeMillis)).toBe("2026-09-17T10:00:00.001Z");
+        }),
+    },
+  ]));
 
-test("under board.done_days 3 a Finished Task older than two days stays Finished, and is archived once three have passed", () =>
-  finishedAgo(3 * DAY_MS - 30 * MINUTE_MS, 3, (task) =>
-    Effect.gen(function* () {
-      const board = yield* judged(task);
-      expect(yield* board.onBoard()).toBe(true);
-      expect(yield* board.archived).toEqual([]);
-      yield* TestClock.adjust("30 minutes");
-      yield* until(board.onBoard, (on) => !on);
-      expect(yield* board.archived).toEqual([task]);
-    }),
-  ));
-
-test("lowering board.done_days archives a two-day-old Finished Task with no clock move", () =>
-  finishedAgo(2 * DAY_MS, 3, (task) =>
-    Effect.gen(function* () {
-      const board = yield* judged(task);
-      expect(yield* board.onBoard()).toBe(true);
-      yield* doneDays(board.door, 1, "done-days-lowered");
-      yield* until(board.onBoard, (on) => !on);
-      expect(yield* board.archived).toEqual([task]);
-    }),
-  ));
+test("lowering board.done_days archives a two-day-old Finished Task with the clock held still", () =>
+  workedThen(3, [
+    {
+      at: WORKED + 2 * DAY_MS,
+      then: (task: string) =>
+        Effect.gen(function* () {
+          const board = yield* judged(task);
+          expect(yield* board.fresh).toContain(task);
+          yield* board.hold;
+          const held = yield* Clock.currentTimeMillis;
+          yield* doneDays(board.door, 1, "done-days-lowered");
+          expect(yield* board.fresh).not.toContain(task);
+          expect(yield* board.archivedIds).toEqual([task]);
+          expect(yield* Clock.currentTimeMillis).toBe(held);
+        }),
+    },
+  ]));
 
 test("raising board.done_days brings no archived Task back", () =>
-  finishedAgo(2 * DAY_MS, undefined, (task) =>
-    Effect.gen(function* () {
-      const board = yield* judged(task);
-      yield* until(
-        () => board.archived,
-        (archived) => archived.includes(task),
-      );
-      yield* doneDays(board.door, 3, "done-days-raised");
-      yield* Effect.sleep("1 minute");
-      expect(yield* board.onBoard()).toBe(false);
-      expect(yield* board.archived).toEqual([task]);
-    }),
-  ));
+  workedThen(undefined, [
+    {
+      at: WORKED + 2 * DAY_MS,
+      then: (task: string) =>
+        Effect.gen(function* () {
+          const board = yield* judged(task);
+          yield* settled(
+            () => board.archivedIds,
+            (archived) => archived.includes(task),
+          );
+          yield* board.hold;
+          yield* doneDays(board.door, 3, "done-days-raised");
+          expect(yield* board.fresh).not.toContain(task);
+          yield* TestClock.adjust("1 hour");
+          expect(yield* board.fresh).not.toContain(task);
+          expect(yield* board.archivedIds).toEqual([task]);
+        }),
+    },
+  ]));

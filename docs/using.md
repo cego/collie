@@ -811,8 +811,8 @@ of days, at least 1, and 1 by default. They count from when the Task's Runs last
 opening a record, or recording what became of the work, is not work, so a month-old Task
 marked abandoned today goes straight behind `older…`. The board follows a change to the
 setting at once: lowering it archives every Finished Task now older than the new number of
-days, with nothing else moving, and raising it keeps the Tasks still on the board for longer
-but brings back none already archived.
+days, with nothing else moving, except an Unseen one, which stays until it is seen; raising it
+keeps the Tasks still on the board for longer but brings back none already archived.
 Only landed work goes behind `older…`: a Task that still owes a merge request stays on the
 board however old it is. Going behind it archives the Task, once: the host does not work its
 card out again until a steer to one of its agents, a resume, a Follow-up, or a new Run on its
@@ -3589,7 +3589,8 @@ by accident.
 `board.done_days` ("Days in Done", under Settings' Board) is how many whole days a Finished
 Task stays on the board after its Runs last worked, before it is archived: at least 1, and 1
 by default. It is written `"board": { "done_days": 3 }` in `config.json`, and typed in days.
-Lowering it archives at once what is now older; raising it brings no archived Task back.
+Lowering it archives at once what is now older, but for an Unseen Task, which waits until it is
+seen; raising it brings no archived Task back.
 
 `run_model` ("Run model", under Settings' Board) is whether the host keeps every Run in
 memory and serves the board from that [Run model](../CONTEXT.md). On by default; `false`

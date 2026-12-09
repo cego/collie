@@ -52,13 +52,20 @@ export const suiteEnv = Config.all({
 
 // WARNING: File and database IO still take real time under the fast clock, so a Connection read or server start has no deadline.
 // WARNING: paced, each step waits a real millisecond so IO keeps up with the clock; a test bounding no latency may step on each turn instead.
-export const fastForward = <A, E, R>(effect: Effect.Effect<A, E, R>, tick = 25, paced = true) =>
+export const fastForward = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  tick = 25,
+  paced = true,
+  ticking: () => boolean = () => true,
+) =>
   Effect.gen(function* () {
     const clock = yield* TestClock.make();
     yield* clock.setTime(yield* Clock.currentTimeMillis);
     yield* Effect.forkScoped(
       Effect.forever(
-        clock.adjust(tick).pipe(Effect.andThen(paced ? Effect.sleep(1) : Effect.yieldNow)),
+        Effect.suspend(() => (ticking() ? clock.adjust(tick) : Effect.void)).pipe(
+          Effect.andThen(paced ? Effect.sleep(1) : Effect.yieldNow),
+        ),
       ),
     );
     return yield* effect.pipe(
