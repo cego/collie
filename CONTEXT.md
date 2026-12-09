@@ -207,7 +207,7 @@ _Avoid_: stuck, failed, gave up.
 **Task note** — What a human says about a **Task** while its Run works. It is read by the next agent at its **Hand-over**, never typed into a running agent's pane.
 _Avoid_: steering a pane, injecting a message.
 
-**Task chat** — A conversation about one **Task**, held by a fresh agent opened on demand in the Task's worktree, seeded from its **Task context** and given the same setup as **Project chat**. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed.
+**Task chat** — A conversation about one **Task**: Claude Code's own TUI in a core terminal on the Task's Machine, started by the Task's host when asked and found again while it lives, at most one per Task. It runs in the Task's worktree, or a folder of its own when none is on disk, is seeded from its **Task context**, and keeps each message the human sends as a Task note. It is how a human talks about a Task's work: a Run's own agents are never spoken to, and opening "an agent" from a Task opens a Task chat, never a Run's agent resumed. Against a host that cannot start one, Desktop draws the conversation itself.
 _Avoid_: takeover, resuming a Run's agent, loop agent.
 
 **Flock chat** — Desktop's conversation about the **Flock**: one live per Desktop (earlier

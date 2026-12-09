@@ -2,6 +2,8 @@
 
 Amended by [ADR-draft-collie-runs-its-agents-in-herdr-core](draft-collie-runs-its-agents-in-herdr-core.md): Go to pane attaches to a core terminal instead of running herdr's pane controller.
 
+Amended by [ADR-draft-desktop-holds-several-terminals](draft-desktop-holds-several-terminals.md): Desktop holds several panes at once, each with a header frame, and a Task's chat is a core terminal its host starts.
+
 **Status: accepted, built.** Amended by
 [ADR-draft-a-blocked-link-rides-the-machines-ssh-connection](draft-a-blocked-link-rides-the-machines-ssh-connection.md):
 Go to pane rides the Machine's shared SSH connection, which outlives Desktop. It replaces the sentence in
@@ -34,7 +36,7 @@ them. A controller is herdr's direct attach: it holds a resize lock on that one 
 ## Decision
 
 **D1. The pane opens in Desktop.** Go to pane shows the Run's live agent's terminal in a
-Terminal tab of the card's drawer. xterm.js draws herdr's frames. Keystrokes, pastes,
+Terminal tab of the card's drawer. Desktop draws the frames itself, in Rust, as Ghostty does. Keystrokes, pastes,
 resizes and the scroll wheel go back to herdr as controller commands. The pane's history
 belongs to herdr: scrolling moves herdr's view of the pane, and the renderer keeps no
 scrollback of its own.
@@ -124,7 +126,7 @@ window high, beside a scrollbar gutter that nothing used. It drew in whatever th
 `monospace`. On Omarchy that is DejaVu Sans Mono, not the CaskaydiaMono that every other
 terminal there uses. In the screenshot that prompted this, the view drew at two device pixels per CSS
 pixel and the glyphs were drawn at that density. The blur came from the font, not
-from a backing store: xterm.js 6 draws with its DOM renderer, which has no canvas to size.
+from a backing store: xterm.js 6, which drew the pane then, used its DOM renderer, which has no canvas to size.
 
 - **Which agent.** Opening the tab, Go to pane, and Reattach before a pick all show the Task's
   agent that is `blocked`, else one that is `working`. Among several, the card's own Run
@@ -141,7 +143,5 @@ from a backing store: xterm.js 6 draws with its DOM renderer, which has no canva
   unless a field outside its box has it, and on any click inside its box.
 - **Type.** The terminal draws in CaskaydiaMono Nerd Font where it is installed, then in
   common terminal fonts, then in the platform's monospace. It draws at 16 CSS pixels:
-  Ghostty's default 12pt on a 96-dpi Linux desktop. xterm.js keeps its DOM renderer. That
-  renderer rasterises text with the browser's own renderer at the device pixel ratio
-  Desktop's page zoom sets ([ADR-0047](0047-desktop-draws-at-its-monitors-own-scale.md)).
-  The WebGL addon would add a GL context that can be lost, and its glyphs would be no sharper.
+  Ghostty's default 12pt on a 96-dpi Linux desktop. Desktop rasterises the glyphs itself,
+  in Rust, at its monitor's own scale ([ADR-0047](0047-desktop-draws-at-its-monitors-own-scale.md)).
