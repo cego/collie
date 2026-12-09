@@ -589,8 +589,14 @@ export type PlanTicket = typeof PlanTicket.Type;
 
 export const PlanFileChange = Schema.Struct({
   file: Schema.String,
-  added: Schema.Array(Schema.String),
-  removed: Schema.Array(Schema.String),
+  sections: Schema.Array(
+    Schema.Struct({
+      heading: Schema.String,
+      added: Schema.Array(Schema.String),
+      removed: Schema.Array(Schema.String),
+    }),
+  ),
+  truncated: Schema.optionalKey(Schema.Boolean),
 }).annotate({ identifier: "PlanFileChange" });
 export type PlanFileChange = typeof PlanFileChange.Type;
 

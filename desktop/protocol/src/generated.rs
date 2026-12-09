@@ -1855,6 +1855,14 @@ pub struct ActedBy {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlanFileChange {
     pub file: String,
+    pub sections: Vec<Section>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Section {
+    pub heading: String,
     pub added: Vec<String>,
     pub removed: Vec<String>,
 }
@@ -4894,13 +4902,6 @@ pub struct Comparison {
     pub removed_tickets: Vec<TaskContextSuccessCurrentTicket>,
     #[serde(rename = "changedTickets")]
     pub changed_tickets: Vec<ChangedTicket>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Section {
-    pub heading: String,
-    pub added: Vec<String>,
-    pub removed: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

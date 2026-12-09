@@ -1,3 +1,4 @@
+import * as Str from "effect/String";
 import * as Rec from "effect/Record";
 import * as Arr from "effect/Array";
 import { expect, test } from "bun:test";
@@ -13,7 +14,9 @@ import type { World } from "./support/world";
 
 type Door = Effect.Success<ReturnType<typeof frontDoor>>;
 
-const TICKET_A = "# A\n\n- [ ] The first criterion.\n- [ ] Kept as written.\n";
+const TICKET_A =
+  "# A\n\n## In scope\n\n- [ ] The first criterion.\n- [ ] Kept as written.\n\n## Out of scope\n\n- Refunds.\n";
+const BIG = Str.repeat("a line of a large plan file\n", 4000);
 
 // WARNING: a stepped Run waits at its gated Step, so a note for a later Step is a delivery it takes.
 const planned = (world: World, name: string) =>
@@ -36,6 +39,9 @@ const planned = (world: World, name: string) =>
     yield* fs.writeFileString(`${plan}/SPEC.md`, "# Spec\n");
     yield* fs.writeFileString(`${plan}/issues/01-a.md`, TICKET_A);
     yield* fs.writeFileString(`${plan}/issues/02-b.md`, "# B\n\n- [ ] Another criterion.\n");
+    yield* fs.writeFileString(`${plan}/repo-changes.patch`, "diff --git a/x b/x\n-old\n+new\n");
+    yield* fs.makeDirectory(`${plan}/notes`, { recursive: true });
+    yield* fs.writeFileString(`${plan}/notes/big.md`, BIG);
     return { runId, plan };
   }).pipe(Effect.orDie);
 
@@ -43,7 +49,10 @@ const sent = (door: Door, runId: string, request: string, plan?: true) => {
   const text = "1. issues/01-a.md\n> The first criterion.\n\nSay what proves it.";
   const asked = { kind: "deliver", run: runId, step: "wrap", text } as const;
   return door
-    .act({ request, actions: [plan === undefined ? asked : { ...asked, plan }] })
+    .act({
+      request,
+      actions: [plan === undefined ? asked : { ...asked, plan }],
+    })
     .pipe(
       Effect.tap(([result]) =>
         Effect.sync(() => expect(result).toMatchObject({ state: "applied" })),
@@ -54,12 +63,22 @@ const sent = (door: Door, runId: string, request: string, plan?: true) => {
 const revised = (world: World, plan: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    yield* fs.writeFileString(
-      `${plan}/issues/01-a.md`,
-      "# A\n\n- [ ] A test reads the refund once.\n- [ ] Kept as written.\n",
+    const changed = {
+      "issues/01-a.md": Str.replace(
+        "The first criterion.",
+        "A test reads the refund once.",
+      )(TICKET_A),
+      "issues/03-c.md": "# C\n\n- [ ] A third criterion.\n",
+      "repo-changes.patch": "diff --git a/x b/x\n-old\n+newer\n",
+      "notes/big.md": `${BIG}one more line\n`,
+    };
+    for (const [name, text] of Rec.toEntries(changed)) {
+      yield* fs.writeFileString(`${plan}/${name}`, text);
+    }
+    yield* tellHost(
+      world.state,
+      Arr.map(Rec.keys(changed), (name) => `${plan}/${name}`),
     );
-    yield* fs.writeFileString(`${plan}/issues/03-c.md`, "# C\n\n- [ ] A third criterion.\n");
-    yield* tellHost(world.state, [`${plan}/issues/01-a.md`, `${plan}/issues/03-c.md`]);
   });
 
 const planPanel = (door: Door, runId: string) =>
@@ -95,8 +114,18 @@ test("a marked plan send is the plan the panel compares", () =>
           revised: [
             {
               file: "issues/01-a.md",
-              added: ["- [ ] A test reads the refund once."],
-              removed: ["- [ ] The first criterion."],
+              sections: [
+                {
+                  heading: "In scope",
+                  added: ["- [ ] A test reads the refund once."],
+                  removed: ["- [ ] The first criterion."],
+                },
+              ],
+            },
+            { file: "notes/big.md", sections: [], truncated: true },
+            {
+              file: "repo-changes.patch",
+              sections: [{ heading: "", added: ["+newer"], removed: ["+new"] }],
             },
           ],
           removed: [],
@@ -124,19 +153,40 @@ test("an unmarked send leaves the plan panel without a send", () =>
     ["stepped.workflow.ts"],
   ));
 
-test("a ticket removed after a send reads as removed, and a send with nothing after it reads no change", () =>
+test("after a send, a ticket removed reads as removed, a section swap as revised, and a send with nothing after it reads no change", () =>
   proves(
     "collie-plan-resent-",
     (world) =>
       Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
         const { runId, plan } = yield* planned(world, "removing");
         const door = yield* desktop(world);
         yield* sent(door, runId, "send-first", true);
-        yield* (yield* FileSystem.FileSystem).remove(`${plan}/issues/02-b.md`);
-        yield* tellHost(world.state, [`${plan}/issues/02-b.md`]);
+        yield* fs.remove(`${plan}/issues/02-b.md`);
+        yield* fs.writeFileString(
+          `${plan}/issues/01-a.md`,
+          "# A\n\n## In scope\n\n- Refunds.\n\n## Out of scope\n\n- [ ] The first criterion.\n- [ ] Kept as written.\n",
+        );
+        yield* tellHost(world.state, [`${plan}/issues/02-b.md`, `${plan}/issues/01-a.md`]);
         expect((yield* planPanel(door, runId))?.sent).toMatchObject({
           added: [],
-          revised: [],
+          revised: [
+            {
+              file: "issues/01-a.md",
+              sections: [
+                {
+                  heading: "In scope",
+                  added: ["- Refunds."],
+                  removed: ["- [ ] The first criterion.", "- [ ] Kept as written."],
+                },
+                {
+                  heading: "Out of scope",
+                  added: ["- [ ] The first criterion.", "- [ ] Kept as written."],
+                  removed: ["- Refunds."],
+                },
+              ],
+            },
+          ],
           removed: ["issues/02-b.md"],
         });
 
@@ -146,6 +196,33 @@ test("a ticket removed after a send reads as removed, and a send with nothing af
           revised: [],
           removed: [],
         });
+
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    ["stepped.workflow.ts"],
+  ));
+
+test("an older marked send replayed after a newer one keeps the newer send", () =>
+  proves(
+    "collie-plan-replayed-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { runId, plan } = yield* planned(world, "replaying");
+        const door = yield* desktop(world);
+        yield* sent(door, runId, "send-first", true);
+        yield* sent(door, runId, "send-again", true);
+        const again = (yield* planPanel(door, runId))?.sent;
+        yield* fs.writeFileString(`${plan}/issues/04-d.md`, "# D\n\n- [ ] A fourth criterion.\n");
+        yield* tellHost(world.state, [`${plan}/issues/04-d.md`]);
+        yield* sent(door, runId, "send-first", true);
+        const replayed = (yield* planPanel(door, runId))?.sent;
+        expect(replayed).toMatchObject({
+          added: ["issues/04-d.md"],
+          revised: [],
+          removed: [],
+        });
+        expect(replayed?.at).toBe(again?.at ?? "");
         yield* stopHost(world.state);
       }).pipe(Effect.orDie),
     ["stepped.workflow.ts"],

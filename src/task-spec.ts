@@ -179,18 +179,11 @@ const difference = (before: ReadonlyArray<string>, after: ReadonlyArray<string>)
   return { added, removed: Arr.flatten(repeated) };
 };
 
-export const linesChanged = (before: string, after: string) => {
-  const kept = (text: string) =>
-    Arr.filter(Arr.map(Str.split(text, "\n"), Str.trim), (line) => line !== "");
-  return difference(kept(before), kept(after));
-};
-
-export const compareSpecs = (before: SpecRevision, after: SpecRevision) => {
-  const was = new Map(Arr.map(sectionsOf(before.text), (one) => [one.heading, one.lines] as const));
-  const now = sectionsOf(after.text);
+export const sectionChanges = (before: string, after: string) => {
+  const was = new Map(Arr.map(sectionsOf(before), (one) => [one.heading, one.lines] as const));
   const sections: Array<SectionChange> = [];
-  for (const one of now) {
-    const previous = was.get(one.heading) ?? (one.heading === "" ? [] : []);
+  for (const one of sectionsOf(after)) {
+    const previous = was.get(one.heading) ?? [];
     was.delete(one.heading);
     const change = difference(previous, one.lines);
     if (change.added.length > 0 || change.removed.length > 0) {
@@ -202,6 +195,10 @@ export const compareSpecs = (before: SpecRevision, after: SpecRevision) => {
       sections.push({ heading, added: [], removed: lines });
     }
   }
+  return sections;
+};
+
+export const compareSpecs = (before: SpecRevision, after: SpecRevision) => {
   const ids = (one: SpecRevision) => new Set(Arr.map(one.tickets, (ticket) => ticket.id));
   const before_ = ids(before);
   const after_ = ids(after);
@@ -226,7 +223,7 @@ export const compareSpecs = (before: SpecRevision, after: SpecRevision) => {
     from: before.revision,
     to: after.revision,
     rationale: after.rationale,
-    sections,
+    sections: sectionChanges(before.text, after.text),
     addedTickets: Arr.filter(after.tickets, (ticket) => !before_.has(ticket.id)),
     removedTickets: Arr.filter(before.tickets, (ticket) => !after_.has(ticket.id)),
     changedTickets,
