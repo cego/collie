@@ -24,6 +24,7 @@ pub enum Status {
     Queued,
     Stopped,
     Skipped,
+    Waiting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +57,7 @@ impl Status {
             Status::Queued => "Queued",
             Status::Stopped => "Stopped",
             Status::Skipped => "Not run",
+            Status::Waiting => "Waiting",
         }
     }
 
@@ -65,7 +67,9 @@ impl Status {
             Status::Running => Tone::Work,
             Status::Ask | Status::Parked | Status::Held | Status::Unstable => Tone::Needs,
             Status::Failed => Tone::Bad,
-            Status::Quiet | Status::Idle | Status::Queued | Status::Stopped => Tone::Quiet,
+            Status::Quiet | Status::Idle | Status::Queued | Status::Waiting | Status::Stopped => {
+                Tone::Quiet
+            }
             Status::Todo | Status::Skipped => Tone::Todo,
             Status::Ready => Tone::Ready,
             Status::Live => Tone::Iris,
@@ -100,7 +104,7 @@ impl Status {
             GlyphState::Running => Status::Running,
             GlyphState::NeedsYou => Status::Ask,
             GlyphState::Failed => Status::Failed,
-            GlyphState::Waiting => Status::Queued,
+            GlyphState::Waiting => Status::Waiting,
             GlyphState::Stopped => Status::Stopped,
             GlyphState::NotRun => Status::Skipped,
             GlyphState::Expected => Status::Todo,
@@ -255,7 +259,9 @@ fn shape(status: Status, hue: Color, ink: Color) -> Shape {
             .stroke_path(&circle(c, 9.0), 2.0, round, hue.alpha(0.35))
             .fill_path(&circle(c, 4.6), hue),
         Status::Idle => ring(2.2).fill_path(&circle(c, 2.4), hue),
-        Status::Queued => ring(2.2).stroke(vec![[12.0, 7.5], [12.0, 12.0], [15.0, 14.0]], 2.2, hue),
+        Status::Queued | Status::Waiting => {
+            ring(2.2).stroke(vec![[12.0, 7.5], [12.0, 12.0], [15.0, 14.0]], 2.2, hue)
+        }
         Status::Stopped => ring(2.2).fill_path(&rounded_square(8.0, 8.0, 1.5), hue),
         Status::Skipped => ring(2.0).line([6.0, 18.0], [18.0, 6.0], 2.2, round, hue),
     }

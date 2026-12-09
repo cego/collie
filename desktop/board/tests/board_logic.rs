@@ -954,9 +954,15 @@ fn a_project_holds_the_tasks_filed_into_it_whichever_machine_owns_them() {
 
 #[test]
 fn a_card_strip_names_each_steps_state() {
-    let strip = card_flow(Some(&flow(&["done", "stopped", "not-run"], Value::Null))).unwrap();
+    let mut flow = flow(
+        &["done", "stopped", "not-run", "waiting", "waiting"],
+        Value::Null,
+    );
+    flow.release = 1.0;
+    flow.glyphs[4].title = "CI".into();
+    let strip = card_flow(Some(&flow)).unwrap();
     assert_eq!(
         strip.name,
-        "Flow: no Step under way. 1 of 3 Steps done. Steps: done Done, stopped Stopped, not-run Not run."
+        "Flow: no Step under way. 1 of 4 Steps done. Steps: done Done, stopped Stopped, not-run Not run, waiting Waiting, CI Waiting."
     );
 }
