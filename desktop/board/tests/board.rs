@@ -2182,7 +2182,12 @@ fn the_sidebar_lists_projects_starred_first_with_what_needs_you_and_settings_sti
         &pc(),
         vec![
             in_payments(
-                task("t-1", "Refunds", "blocked", json!({"needs": true})),
+                task(
+                    "t-1",
+                    "Refunds",
+                    "blocked",
+                    json!({"phase": "building", "needs": true}),
+                ),
                 false,
             ),
             in_payments(task("t-2", "Payouts", "active", json!({})), true),
@@ -3498,6 +3503,26 @@ fn the_headline_says_who_needs_you_what_is_moving_and_which_plans_are_ready() {
     );
 }
 
+#[test]
+fn a_task_with_needs_but_no_phase_is_drawn_in_building_with_no_badge() {
+    let harness = Harness::new();
+    let runtime = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![task(
+                "t-half",
+                "Half a host",
+                "blocked",
+                json!({"needs": true}),
+            )],
+        )],
+    );
+    assert_eq!(cards_in(&runtime, "building"), ["Half a host"]);
+    assert!(!badged(&runtime, "card-t-half"));
+    assert_eq!(needs_you_said(&runtime, "card-t-half"), 0);
+}
+
 fn needs_you_said(runtime: &Runtime<App>, card: &str) -> usize {
     runtime
         .elements()
@@ -3520,6 +3545,8 @@ fn at_width(app: App, width: f32) -> Runtime<App> {
     );
     runtime.frame(0.0);
     runtime.frame(0.016);
+    runtime.settle_all();
+    runtime.frame(2.0);
     runtime
 }
 
@@ -3617,4 +3644,36 @@ fn a_headline_too_long_for_its_row_puts_the_filters_below_it_rather_than_clippin
         filters[1] >= said[1] + said[3] - 0.5,
         "the filters wrap below the headline: {filters:?} under {said:?}"
     );
+}
+
+#[test]
+fn at_the_narrowest_window_the_headline_and_every_filter_stay_inside_the_board() {
+    let harness = Harness::new();
+    let tasks: Vec<Value> = (0..3)
+        .map(|n| {
+            phased(
+                &format!("t-ask-{n}"),
+                "Asks",
+                "blocked",
+                "review",
+                json!({"needs": true}),
+            )
+        })
+        .collect();
+    let mut narrow = app(&harness, vec![snapshot(&pc(), tasks)]);
+    narrow.nav.chat.set_open(true);
+    narrow.nav.chat.set_width(320.0);
+    let runtime = at_width(narrow, 720.0);
+    let (board, _) = runtime.presented("board-header").expect("the header row");
+    assert!(
+        board[2] > 100.0 && board[2] < 280.0,
+        "the chat and sidebar leave the board narrow: {board:?}"
+    );
+    for key in ["header", "needs-only", "following", "projects-filter"] {
+        let (at, _) = runtime.presented(key).expect(key);
+        assert!(
+            at[0] >= board[0] - 0.5 && at[0] + at[2] <= board[0] + board[2] + 0.5,
+            "{key} {at:?} inside {board:?}"
+        );
+    }
 }

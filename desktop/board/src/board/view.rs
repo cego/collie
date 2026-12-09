@@ -55,7 +55,7 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         let mut top = col()
             .w_full()
             .gap(10.0)
-            .child(header(app, k, &placed, layer))
+            .child(header(app, k, &placed, room, layer))
             .children((app.picking() > 0).then(|| filing_bar(app, k)));
         if let Some(said) = model::reaching_said(&reaching, app.offset()) {
             top = top.child(reaching_line(k, said));
@@ -335,7 +335,7 @@ pub fn placed_at(app: &App, card: &str) -> Option<(usize, usize)> {
     Some((column.rank(), index))
 }
 
-fn header(app: &App, k: &Kit, placed: &[Placed<'_>], layer: &mut Vec<El>) -> El {
+fn header(app: &App, k: &Kit, placed: &[Placed<'_>], room: f32, layer: &mut Vec<El>) -> El {
     let tasks: Vec<_> = placed.iter().map(|p| p.task).collect();
     let (said, urgent) = model::headline(&tasks);
     let said = if app.board.flock.heard || !app.machines.is_empty() {
@@ -368,7 +368,7 @@ fn header(app: &App, k: &Kit, placed: &[Placed<'_>], layer: &mut Vec<El>) -> El 
                 .label(said)
                 .live_region(LiveRegion::Polite)
                 .wrap()
-                .min_w(280.0)
+                .min_w(if room > 0.0 { room.min(280.0) } else { 280.0 })
                 .grow(1.0)
                 .shrink(),
         )
@@ -433,6 +433,8 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
     }
     row()
         .key("filters")
+        .flex_wrap()
+        .shrink()
         .gap(6.0)
         .center_y()
         .child(

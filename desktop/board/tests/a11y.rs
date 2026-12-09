@@ -192,7 +192,7 @@ fn with_projects(width: f32) -> Runtime<App> {
                 ],
                 "tasks": [{
                     "id": "t-1", "name": "Refunds", "project": "content", "state": "blocked",
-                    "needs": true,
+                    "phase": "building", "needs": true,
                     "steps": [], "sentence": "Refunds is waiting on you.", "age": "5m",
                     "drift": null, "held": null, "heldBy": null, "decision": null, "agents": [],
                     "children": [], "mr": null, "branch": null, "disposition": null,

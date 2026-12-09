@@ -755,7 +755,7 @@ fn a_queued_task_escalated_to_the_operator_needs_them_once() {
     let escalated = task(
         "t-ledger",
         "blocked",
-        json!({"queued": true, "run": "", "runs": [], "needs": true,
+        json!({"queued": true, "run": "", "runs": [], "phase": "planning", "needs": true,
             "projectId": {"installation": "inst-pc", "id": "project-payments"},
             "decision": {"kind": "proposal", "id": "p-1", "hash": "h-1",
                 "text": "Retire the legacy refunds ledger",
@@ -898,7 +898,7 @@ fn needs_you_counts_a_task_once_however_many_questions_it_carries() {
     let asking = task(
         "t-1",
         "blocked",
-        json!({"needs": true, "questions": [
+        json!({"phase": "planning", "needs": true, "questions": [
             {"kind": "question", "run": "r-1", "id": "q-1", "step": "plan", "topic": "one",
              "text": "First?", "options": []},
             {"kind": "question", "run": "r-1", "id": "q-2", "step": "plan", "topic": "two",

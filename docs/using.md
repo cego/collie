@@ -664,8 +664,9 @@ host that serves no phase is drawn in Building with no chip, its question still 
 card. The headline says `N need you · moving · plans ready to hand over · quiet`, leaving
 out a clause that counts nothing. **Needs you only** dims every other card and leaves the
 counts alone, **Following** is the same toggle as before, and the **Projects** menu scopes
-the board as the sidebar does. A window too narrow for the four scrolls them sideways,
-with **Back** and **More columns**.
+the board as the sidebar does. On a narrow board the headline wraps and the filters wrap
+below it. A window too narrow for the four columns scrolls them sideways, with **Back** and
+**More columns**.
 
 A **Queued** card is a Task with no Run yet: its name opens the Task's **Overview**, whose
 goal is the instruction exactly as it was given, and **Start a Run…** offers the Workflows

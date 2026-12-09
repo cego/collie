@@ -538,7 +538,7 @@ pub fn column_of(task: &Task) -> Column {
 }
 
 pub fn needs_you(task: &Task) -> bool {
-    task.needs == Some(true)
+    task.phase.is_some() && task.needs == Some(true)
 }
 
 /// Nothing is driving it any more, so there is nothing to stop, steer or answer.
