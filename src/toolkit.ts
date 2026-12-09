@@ -157,7 +157,7 @@ const SettleSchema = Schema.Union([
     text: Schema.optionalKey(
       Schema.String.annotate({
         description:
-          "Guidance only: the operator's own wording, accepted instead of the proposed one",
+          "Guidance or a Project description only: the operator's own wording, accepted instead of the proposed one",
       }),
     ),
   }),
