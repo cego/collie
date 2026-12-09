@@ -49,6 +49,21 @@ const availabilityOf = (error: CopyFailure) =>
 const ASKED = Schema.fromJsonString(RegisterArtefact);
 const JSON_TEXT = Schema.fromJsonString(Schema.Json);
 const blob = (run: RunFacts, digest: string) => `${run.dir}/.artefacts/${digest}`;
+type DiscoveryListings = Map<string, ReadonlyArray<string>>;
+
+const afterCursor = (names: ReadonlyArray<string>, prefix: string, cursor: string) => {
+  let first = 0;
+  let last = names.length;
+  while (first < last) {
+    const middle = Math.floor((first + last) / 2);
+    if (`${prefix}:${names[middle]!}` <= cursor) {
+      first = middle + 1;
+    } else {
+      last = middle;
+    }
+  }
+  return first;
+};
 
 export class ObservationFailed extends Data.TaggedError("ObservationFailed")<{
   readonly state: "unsupported" | "auth-expired" | "denied" | "missing";
@@ -619,7 +634,11 @@ const make = Effect.gen(function* () {
     notify,
   );
   const refreshedThrough = new Map<string, string>();
-  const reconcile = Effect.fn("Artefacts.reconcile")(function* (run: RunFacts, background = false) {
+  const reconcile = Effect.fn("Artefacts.reconcile")(function* (
+    run: RunFacts,
+    background = false,
+    listings?: DiscoveryListings,
+  ) {
     yield* narratives.reconcile(run, 8);
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -670,20 +689,23 @@ const make = Effect.gen(function* () {
         ["handoff", `${run.dir}/handoffs`, "handoff"],
         ["plan", `${run.dir}/plan`, "plan"],
       ] as const) {
-        const listing = yield* fs.readDirectory(root, { recursive: true }).pipe(Effect.result);
-        if (listing._tag === "Failure" && listing.failure.reason._tag !== "NotFound") {
-          return "unavailable" as const;
-        }
-        const names = listing._tag === "Success" ? listing.success : [];
-        const known = Arr.map(
-          Arr.filter(existing, (item) => Str.startsWith(`${prefix}:`)(item.ref)),
-          (item) => Str.slice(prefix.length + 1)(item.ref),
-        );
-        for (const name of [...new Set([...names, ...known])].sort()) {
-          const ref = `${prefix}:${name}`;
-          if (ref <= cursor) {
-            continue;
+        let names = listings?.get(prefix);
+        if (names === undefined) {
+          const listing = yield* fs.readDirectory(root, { recursive: true }).pipe(Effect.result);
+          if (listing._tag === "Failure" && listing.failure.reason._tag !== "NotFound") {
+            return "unavailable" as const;
           }
+          const found = listing._tag === "Success" ? listing.success : [];
+          const known = Arr.map(
+            Arr.filter(existing, (item) => Str.startsWith(`${prefix}:`)(item.ref)),
+            (item) => Str.slice(prefix.length + 1)(item.ref),
+          );
+          names = [...new Set([...found, ...known])].sort();
+          listings?.set(prefix, names);
+        }
+        for (let at = afterCursor(names, prefix, cursor); at < names.length; at++) {
+          const name = names[at]!;
+          const ref = `${prefix}:${name}`;
           if (remaining <= 0) {
             if (reached !== saved) {
               yield* keep(reached);
@@ -888,13 +910,21 @@ const make = Effect.gen(function* () {
         ),
       };
     });
-  const discoveryJob = (run: RunFacts) => ({
+  const discoveryJob = (run: RunFacts, listings?: DiscoveryListings) => ({
     key: `${run.id}:~discovery`,
     observed: 0,
     check: reconciling(run.id)
-      .withPermit(reconcile(run, true))
+      .withPermit(reconcile(run, true, listings))
       .pipe(
-        Effect.tap(({ items }) => Effect.sync(() => tracked.set(run.id, trackedOf(items)))),
+        Effect.tap(({ items, more }) =>
+          Effect.sync(() => {
+            tracked.set(run.id, trackedOf(items));
+            if (!more) {
+              listings?.clear();
+            }
+          }),
+        ),
+        Effect.onInterrupt(() => Effect.sync(() => listings?.clear())),
         Effect.map(({ more }) => (more ? ("more" as const) : true)),
       ),
   });
@@ -1109,7 +1139,7 @@ const make = Effect.gen(function* () {
     changed: (runs: ReadonlyArray<string>) => catalogueWrites.stream(runs, Effect.void),
     schedule,
     scheduleDiscovery: (runs: ReadonlyArray<RunFacts>) =>
-      refreshing.drain(Arr.map(runs, discoveryJob)),
+      Effect.suspend(() => refreshing.drain(Arr.map(runs, (run) => discoveryJob(run, new Map())))),
     pass,
     search,
     reconcile: (run: RunFacts) =>
