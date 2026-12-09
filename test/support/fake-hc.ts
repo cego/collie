@@ -47,6 +47,7 @@ export interface FakeHc {
   readonly exit: (name: string, code: number) => Effect.Effect<void>;
   readonly lose: Effect.Effect<void>;
   readonly dropEvents: Effect.Effect<void>;
+  readonly subscriptions: () => number;
   // WARNING: Core reports a program missing from its own PATH as spawn_failed, and the terminal it made for it as removed.
   readonly startable: (program: string, can: boolean) => void;
   // WARNING: Core's own PATH is bare, so it finds a program only on the PATH the launch passes in its env.
@@ -908,6 +909,7 @@ export const serveFakeHc = Effect.fn("FakeHc.serve")(function* (
           }
         });
       }),
+    subscriptions: () => subscribers.size,
     dropEvents: Effect.suspend(() =>
       Effect.forEach([...subscribers.values()], (dropped) => Deferred.succeed(dropped, undefined), {
         discard: true,

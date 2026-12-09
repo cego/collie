@@ -1059,9 +1059,10 @@ naming the session (`default` when unset). All of it goes through `src/herdr.ts`
   unanswered for two minutes, is `unknown`: the text may already be typed.
 - **Status** reads and waits on an agent's moves, the roster and ended terminals (`told`
   in `src/herdr.ts`) share one `events.subscribe` per socket. A status read holds it
-  until it drops; a wait holds it while open, and one that joins late starts from its
-  latest view. Each event is applied once, in place, and a wait gets the agents as of its
-  event, copied only when the event moves one. A subscription per wait made the host
+  until it drops, even when a wait already has it open; a wait holds it while open, and
+  one that joins late starts from a copy of the current agents. Each event is applied
+  once, in place, and carries only the agent it moved, which each roster wait applies to
+  its own copy. A subscription per wait made the host
   apply each event once per wait, copying core's terminal map each time, which starved
   the board.
   OpenCode reports none of its own, so its launch adds Collie's reporter plugin

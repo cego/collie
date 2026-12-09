@@ -86,7 +86,7 @@ describe("the events snapshot", () => {
     expect([visited(10), visited(10_000)]).toEqual([0, 0]);
   });
 
-  test("telling a note visits no terminal it does not name, however many terminals there are", () => {
+  test("telling a note visits neither the terminals nor the agents it does not name, however many there are", () => {
     const visited = (count: number) => {
       const terminals = new CountedTerminals(
         Arr.makeBy(
@@ -96,26 +96,42 @@ describe("the events snapshot", () => {
         ),
       );
       const view = { seq: 0, terminals };
-      const first = toldOf(view, null, undefined);
+      const agents = new CountedTerminals();
+      const first = toldOf(view, agents, null);
       terminals.visited = 0;
-      const notes = [
+      agents.visited = 0;
+      const notes: ReadonlyArray<HcNote> = [
         event(1, "status", "t0", { status: { state: "working" }, records: {}, reported: true }),
         event(2, "turn", "t1", { turn: 4, state: "idle" }),
         event(3, "size", "t0", { cols: 120, rows: 40 }),
         event(4, "created", "tnew", terminal("tnew")),
-        event(5, "removed", "t1", {}),
+        event(5, "removed", "t2", {}),
+        { method: "heartbeat", params: { seq: 6 } },
       ];
-      const last = Arr.reduce(notes, first, (before, note) =>
-        toldOf(applyNote(view, note), note, before),
-      );
-      return { visited: terminals.visited, first, last };
+      const told = Arr.map(notes, (note) => toldOf(applyNote(view, note), agents, note));
+      return { visited: [terminals.visited, agents.visited], first, told, agents };
     };
     const few = visited(10);
     const many = visited(10_000);
-    expect([few.visited, many.visited]).toEqual([0, 0]);
-    expect(many.last.agents.get("t0")?.status).toEqual({ state: "working" });
-    expect(many.last.agents.has("t1")).toBe(false);
-    expect(many.first.agents.has("t1")).toBe(true);
+    expect([few.visited, many.visited]).toEqual([
+      [0, 0],
+      [0, 0],
+    ]);
+    expect(many.first.agents?.size).toBe(10_000);
+    expect(Arr.map(many.told, (one) => one.moved?.pane)).toEqual([
+      "t0",
+      "t1",
+      undefined,
+      undefined,
+      "t2",
+      undefined,
+    ]);
+    expect(many.told[1]?.moved?.agent?.turn).toBe(4);
+    expect(many.told[4]?.moved?.agent).toBeUndefined();
+    expect([many.agents.get("t0")?.status, many.agents.has("t2")]).toEqual([
+      { state: "working" },
+      false,
+    ]);
   });
 
   test("a channel frame queued from a socket's Buffer keeps its bytes when the Buffer is reused", () =>

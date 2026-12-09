@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Deferred, Effect, Exit, Fiber, FileSystem, Option, Stream } from "effect";
+import { Deferred, Effect, Exit, Fiber, FileSystem, Option, Schedule, Stream } from "effect";
 import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import { Herdr, sameRoster } from "../src/herdr";
 import type { AgentInfo } from "../src/herdr";
+import type { PlatformServices } from "../src/platform";
 import { agentsIn, focusPane } from "../src/herds";
 import type { AgentEntry } from "../src/registry";
 import { newTask, readTask, writeTask } from "../src/task";
@@ -68,19 +69,35 @@ test("the agent roster is core's as subscribed, and moves only when an agent com
     }),
   ));
 
-test("readers of core's events and status reads share one subscription, and each reader still sees every move", () =>
+const subscribesIn = (logPath: string) =>
+  Effect.map(
+    Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(logPath)),
+    (log) =>
+      Arr.filter(Str.split(log, "\n"), (line) => Str.includes('"cmd":"events.subscribe"')(line))
+        .length,
+  );
+
+test("every kind of follower of core's events, and status reads, share one subscription, and each follower still sees every move", () =>
   runEffect(
     Effect.gen(function* () {
       const core = yield* rig.startCore();
       const herdr = new Herdr(rig.pluginEnv());
-      const subscriptions = Effect.map(
-        Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(core.logPath)),
-        (log) =>
-          Arr.filter(Str.split(log, "\n"), (line) => Str.includes('"cmd":"events.subscribe"')(line))
-            .length,
-      );
-      const ended = yield* Effect.forkChild(Stream.runDrain(herdr.terminalsEnded()));
-      const readers = Arr.makeBy(5, () => ({
+      const followers = (follow: () => Stream.Stream<void, never, PlatformServices>) =>
+        Effect.forEach(
+          Arr.makeBy(3, () => Deferred.makeUnsafe<void>()),
+          (started) =>
+            Effect.map(
+              follow().pipe(
+                Stream.tap(() => Deferred.succeed(started, undefined)),
+                Stream.runCount,
+                Effect.forkChild,
+              ),
+              (counted) => ({ started, counted }),
+            ),
+        );
+      const ended = yield* followers(() => herdr.terminalsEnded());
+      const told = yield* followers(() => herdr.agentTold("impl-1"));
+      const readers = Arr.makeBy(3, () => ({
         subscribed: Deferred.makeUnsafe<void>(),
         idle: Deferred.makeUnsafe<void>(),
       }));
@@ -99,15 +116,66 @@ test("readers of core's events and status reads share one subscription, and each
           Effect.forkChild,
         ),
       );
+      yield* Effect.forEach([...ended, ...told], (one) => Deferred.await(one.started));
       yield* Effect.forEach(readers, (reader) => Deferred.await(reader.subscribed));
       yield* rig.addAgent("impl-1");
       yield* Effect.forEach(seen, Fiber.join);
       expect(yield* herdr.agentStatus("impl-1")).toBe("idle");
-      yield* Fiber.interrupt(ended);
+      yield* Effect.forEach([...ended, ...told], (one) => Fiber.interrupt(one.counted));
       expect(Arr.map(readers, (reader) => Deferred.isDoneUnsafe(reader.idle))).toEqual(
-        Arr.makeBy(5, () => true),
+        Arr.makeBy(3, () => true),
       );
-      expect(yield* subscriptions).toBe(1);
+      expect(yield* subscribesIn(core.logPath)).toBe(1);
+    }),
+  ));
+
+test("a status read keeps core's subscription after the last follower stops", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      const herdr = new Herdr(rig.pluginEnv());
+      yield* rig.addAgent("impl-1");
+      const started = yield* Deferred.make<void>();
+      const following = yield* herdr.terminalsEnded().pipe(
+        Stream.tap(() => Deferred.succeed(started, undefined)),
+        Stream.runDrain,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(started);
+      yield* herdr.agentStatus("impl-1");
+      yield* Fiber.interrupt(following);
+      yield* herdr.agentStatus("impl-1");
+      expect(yield* subscribesIn(core.logPath)).toBe(1);
+    }),
+  ));
+
+test("a status read cancelled while core's snapshot is on its way leaves no subscription open", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const core = yield* rig.startCore();
+      const herdr = new Herdr(rig.pluginEnv());
+      yield* rig.addAgent("impl-1");
+      const release = core.hold("events.subscribe");
+      const reading = yield* Effect.forkChild(herdr.agentStatus("impl-1"));
+      yield* Effect.repeat(subscribesIn(core.logPath), {
+        until: (count) => count > 0,
+        schedule: Schedule.spaced("20 millis"),
+      });
+      yield* Fiber.interrupt(reading);
+      release();
+      const started = yield* Deferred.make<void>();
+      const following = yield* herdr.terminalsEnded().pipe(
+        Stream.tap(() => Deferred.succeed(started, undefined)),
+        Stream.runDrain,
+        Effect.forkChild,
+      );
+      yield* Deferred.await(started);
+      yield* Fiber.interrupt(following);
+      const open = yield* Effect.repeat(Effect.sync(core.subscriptions), {
+        until: (count) => count === 0,
+        schedule: Schedule.spaced("20 millis"),
+      }).pipe(Effect.timeoutOption("3 seconds"));
+      expect(open).toEqual(Option.some(0));
     }),
   ));
 
