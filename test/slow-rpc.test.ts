@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
-import { Effect, Fiber, FileSystem, Layer, Logger, Schema, Stream } from "effect";
+import { Effect, Fiber, Layer, Logger, Option, PubSub, Schedule, Schema, Stream } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import type * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
-import { SlowRpcs, awaitingEvents, connect, slowRpcsLayer, timingFirstValues } from "../src/host";
+import type { Toasted } from "../src/board-model";
+import { SlowRpcs, awaitingEvents, slowRpcsLayer, timingFirstValues } from "../src/host";
 import { fastForward, runEffect } from "./support/effect";
-import { stopHost } from "./support/host";
-import { hosted } from "./support/hosted";
+import { Rig } from "./support/recorder";
+import { watching } from "./support/watching";
 
 const Probe = RpcGroup.make(
   Rpc.make("answer", { payload: { ms: Schema.Finite } }),
@@ -91,21 +92,41 @@ test("a stream that waits for events is not logged however long its first event 
   ));
 
 test("a Desktop's toasts stream waits past the slow mark for its first toast and is not logged as slow", () =>
-  hosted("collie-toasts-slow-", ({ world }) =>
+  runEffect(
     Effect.gen(function* () {
-      const client = yield* connect(world.state);
-      const desktop = yield* client.toasts().pipe(Stream.runHead, Effect.forkScoped);
-      yield* Effect.sleep("2500 millis");
-      const { runId } = yield* client.start({
-        project: world.project,
-        id: "hello",
-        request: "late-toast",
-        input: { name: "late" },
+      const rig = yield* Rig.scoped();
+      const host = watching(rig);
+      yield* rig.startCore();
+      const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+      const toast = { runId: "run-late", title: "late", body: "", sound: "done" as const };
+      const warned: Array<string> = [];
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") {
+          warned.push(String(message));
+        }
       });
-      const toast = yield* Fiber.join(desktop).pipe(Effect.timeout("20 seconds"));
-      expect(toast._tag === "Some" && toast.value.runId).toBe(runId);
-      yield* stopHost(world.state);
-      const log = yield* (yield* FileSystem.FileSystem).readFileString(`${world.state}/host.log`);
-      expect(log).not.toContain("the toasts stream took");
-    }).pipe(Effect.orDie),
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          let heardIt = false;
+          const toasted = yield* PubSub.unbounded<Toasted>();
+          const desktop = yield* host.doorWith(toasted);
+          const heard = yield* desktop.toasts().pipe(
+            Stream.runHead,
+            Effect.tap(() => Effect.sync(() => (heardIt = true))),
+            Effect.forkScoped,
+          );
+          yield* Effect.sleep("2500 millis");
+          yield* PubSub.publish(toasted, toast).pipe(
+            Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: () => heardIt }),
+          );
+          expect(yield* Fiber.join(heard)).toEqual(Option.some(toast));
+        }).pipe(
+          Effect.provide(Logger.layer([logger])),
+          (heard) => fastForward(heard, 250),
+          Effect.scoped,
+        ),
+      );
+      expect(warned).toEqual([]);
+    }),
   ));

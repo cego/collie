@@ -282,67 +282,71 @@ export const watching = (
   });
 
   // WARNING: the door is the host's own handlers, over this session's registry and state dir.
-  const doorHandlers = Effect.gen(function* () {
-    return yield* Layer.build(
-      frontDoorHandlers(
-        dir(),
-        "test-install",
-        {},
-        new Map(),
-        new Map(),
-        "stamp",
-        yield* PubSub.unbounded<Toasted>(),
-        Effect.succeed(0),
-        Effect.void,
-      ).pipe(
-        Layer.provideMerge(
-          Layer.mergeAll(
-            usageLayer,
-            catalogueLayer(rig.projectDir),
-            collectingLayer,
-            foregroundLayer,
-          ).pipe(
-            Layer.provideMerge(
-              schedulesLayer({
-                dir: dir(),
-                env: { ...env(), stateDir: dir() },
-                installation: "test-install",
-                seconds: false,
-              }),
-            ),
-            Layer.provideMerge(artefactsLayer),
-            Layer.provideMerge(
-              Layer.effect(
-                CheckProcesses,
-                hostCheckProcesses({ dir: dir(), installation: "test-install", sweep: false }),
+  const doorHandlersWith = (toasted?: PubSub.PubSub<Toasted>) =>
+    Effect.gen(function* () {
+      return yield* Layer.build(
+        frontDoorHandlers(
+          dir(),
+          "test-install",
+          {},
+          new Map(),
+          new Map(),
+          "stamp",
+          toasted ?? (yield* PubSub.unbounded<Toasted>()),
+          Effect.succeed(0),
+          Effect.void,
+        ).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              usageLayer,
+              catalogueLayer(rig.projectDir),
+              collectingLayer,
+              foregroundLayer,
+            ).pipe(
+              Layer.provideMerge(
+                schedulesLayer({
+                  dir: dir(),
+                  env: { ...env(), stateDir: dir() },
+                  installation: "test-install",
+                  seconds: false,
+                }),
               ),
-            ),
-            Layer.provideMerge(runRecordsLayer),
-            Layer.provideMerge(sharedBoardLayer(dir())),
-            Layer.provideMerge(
-              ConfigProvider.layerAdd(ConfigProvider.fromUnknown(env().raw), {
-                asPrimary: modelled,
-              }),
+              Layer.provideMerge(artefactsLayer),
+              Layer.provideMerge(
+                Layer.effect(
+                  CheckProcesses,
+                  hostCheckProcesses({ dir: dir(), installation: "test-install", sweep: false }),
+                ),
+              ),
+              Layer.provideMerge(runRecordsLayer),
+              Layer.provideMerge(sharedBoardLayer(dir())),
+              Layer.provideMerge(
+                ConfigProvider.layerAdd(ConfigProvider.fromUnknown(env().raw), {
+                  asPrimary: modelled,
+                }),
+              ),
             ),
           ),
         ),
-      ),
-    );
-  });
-  const door = Effect.gen(function* () {
-    let answered: (response: RpcMessage.FromServer<DoorRpcs>) => Effect.Effect<void> = () =>
-      Effect.void;
-    const handlers = yield* doorHandlers;
-    const served = yield* RpcServer.makeNoSerialization(FrontDoorRpcs, {
-      onFromServer: (response) => answered(response),
-    }).pipe(Effect.provideContext(handlers));
-    const client = yield* RpcClient.makeNoSerialization(FrontDoorRpcs, {
-      supportsAck: true,
-      onFromClient: ({ message }) => served.write(0, message),
+      );
     });
-    answered = client.write;
-    return client.client;
-  });
+  const doorHandlers = doorHandlersWith();
+  const doorWith = (toasted?: PubSub.PubSub<Toasted>) =>
+    Effect.gen(function* () {
+      let answered: (response: RpcMessage.FromServer<DoorRpcs>) => Effect.Effect<void> = () =>
+        Effect.void;
+      const handlers = yield* doorHandlersWith(toasted);
+      const served = yield* RpcServer.makeNoSerialization(FrontDoorRpcs, {
+        onFromServer: (response) => answered(response),
+      }).pipe(Effect.provideContext(handlers));
+      const client = yield* RpcClient.makeNoSerialization(FrontDoorRpcs, {
+        supportsAck: true,
+        onFromClient: ({ message }) => served.write(0, message),
+      });
+      answered = client.write;
+      return client.client;
+    });
+  const door = doorWith();
 
   const recovering = Effect.gen(function* () {
     const registry = yield* Registry;
@@ -410,6 +414,7 @@ export const watching = (
     mergeWatchedWith,
     reviewRound,
     door,
+    doorWith,
     doorHandlers,
     recovering,
     started,
