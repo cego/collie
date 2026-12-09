@@ -5,8 +5,11 @@ import { Cause, Effect, Exit, FileSystem, Path } from "effect";
 import type { Schema } from "effect";
 import type { Mutable } from "effect/Types";
 import type { Artefact } from "./artefact-model";
-import { newestFirst } from "./runs";
+import { factsOfView, newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
+import { Registry } from "./engine";
+import type { RunView } from "./engine";
+import { HostRefused } from "./board-model";
 import { compareSpecs, doneIn, objectiveIn } from "./task-spec";
 import type { SpecTicket } from "./task-spec";
 import { activityOf, contextOf, TaskContext } from "./task-context";
@@ -77,11 +80,29 @@ const postView = (post: TaskPost) => {
   return returned;
 };
 
-const planTickets = Effect.fn("TaskContext.planTickets")(function* (runs: ReadonlyArray<RunFacts>) {
+export const checklistTickets = Effect.fn("TaskContext.checklistTickets")(function* (
+  stateDir: string,
+  task: string,
+  spec: TaskSpec | null,
+) {
+  if (spec !== null) {
+    return spec.tickets;
+  }
+  const registry = yield* Effect.serviceOption(Registry);
+  if (Option.isNone(registry)) {
+    return yield* new HostRefused({ reason: "reading the Task's plan requires its host" });
+  }
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  for (const run of newestFirst(runs)) {
-    const plan = yield* planDirOf(run).pipe(Effect.orElseSucceed(() => null));
+  let after: { readonly admitted: string; readonly run: string } | null = null;
+  for (;;) {
+    const [run]: ReadonlyArray<RunView> = yield* registry.value.history(after, 1, { task });
+    if (run === undefined) {
+      return null;
+    }
+    const plan = yield* planDirOf(factsOfView(stateDir, run)).pipe(
+      Effect.orElseSucceed(() => null),
+    );
     if (
       plan !== null &&
       (yield* fs.exists(path.join(plan, "SPEC.md")).pipe(Effect.orElseSucceed(() => false)))
@@ -91,15 +112,15 @@ const planTickets = Effect.fn("TaskContext.planTickets")(function* (runs: Readon
         criteria,
       }));
     }
+    after = { admitted: run.created, run: run.runId };
   }
-  return null;
 });
 
 const criterionRef = (ticket: string, key: string) => stringifyJson([ticket, key]);
 
 export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
   readonly task: string;
-  readonly runs: Effect.Effect<ReadonlyArray<RunFacts>>;
+  readonly stateDir: string;
   readonly revision?: number | undefined;
   readonly before?: number | undefined;
   readonly limit?: number | undefined;
@@ -110,7 +131,7 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
     return null;
   }
   const context = yield* contextOf(input.task);
-  const tickets = context.current?.tickets ?? (yield* Effect.flatMap(input.runs, planTickets));
+  const tickets = yield* checklistTickets(input.stateDir, input.task, context.current);
   const ticks = tickets === null ? [] : yield* TaskContext.use((data) => data.ticks(input.task));
   const byCriterion = new Map(
     Arr.map(ticks, (tick) => [criterionRef(tick.ticket, tick.key), tick] as const),

@@ -2622,7 +2622,7 @@ export const frontDoorHandlers = (
       const layerScope = yield* Effect.scope;
       const checks = yield* CheckProcesses;
       const offerShared = Effect.asVoid(Effect.forkIn(userDirMoved, layerScope));
-      const hosted = yield* Effect.context<HostServices>();
+      const hosted = yield* Effect.context<HostServices | Registry>();
       const reliance = yield* Reliance;
       const facts = Option.getOrUndefined(yield* Effect.serviceOption(MovedFacts));
       const {
@@ -3634,14 +3634,15 @@ export const frontDoorHandlers = (
         taskContext: ({ task, revision, before, limit, compare }) =>
           readTaskContext({
             task,
+            stateDir: dir,
             revision,
             before,
             limit,
-            runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
             compare,
           }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
+            Effect.provideService(Registry, registry),
           ),
         taskRuns: ({ task, before, limit }) =>
           readTaskRuns({

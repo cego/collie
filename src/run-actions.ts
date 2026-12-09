@@ -69,7 +69,16 @@ import {
 import { isString } from "./schema";
 import type { Filing } from "./task";
 import { FilingSchema } from "./task";
-import { adoptPlan, appendEvent, editSpec, postTo, resolvePost, TaskContext } from "./task-context";
+import {
+  adoptPlan,
+  appendEvent,
+  contextOf,
+  editSpec,
+  postTo,
+  resolvePost,
+  TaskContext,
+} from "./task-context";
+import { checklistTickets } from "./task-record";
 import { criterionKey } from "./output";
 import { commitmentsOf, writeCommitment } from "./commitments";
 import type { Commitment } from "./commitments";
@@ -1424,7 +1433,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
       if ((yield* readTask(task)) === null) {
         return failed(taskMissing(task));
       }
-      yield* once(
+      const applied = yield* once(
         env.stateDir,
         {
           ...by,
@@ -1434,6 +1443,19 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           result: Schema.Boolean,
         },
         Effect.gen(function* () {
+          const { current } = yield* contextOf(task);
+          const tickets = yield* checklistTickets(env.stateDir, task, current);
+          if (
+            tickets === null ||
+            !Arr.some(
+              tickets,
+              (item) =>
+                item.id === ticket &&
+                Arr.some(item.criteria, (words) => criterionKey(words) === key),
+            )
+          ) {
+            return false;
+          }
           const at = yield* nowIso;
           yield* TaskContext.use((context) =>
             context.tick({
@@ -1451,7 +1473,9 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
           return true;
         }),
       );
-      return { state: "applied" as const, task };
+      return applied
+        ? { state: "applied" as const, task }
+        : failed(`ticket ${ticket} has no current acceptance criterion with those words`);
     }).pipe(Effect.catch((cause) => Effect.succeed(failed(reason(cause))))),
   );
   // WARNING: an amendment reaches agents already at work only at their next boundary; none is interrupted.

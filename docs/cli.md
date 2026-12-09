@@ -3613,10 +3613,11 @@ chat's tools all go through these, so the host is the only writer of what they r
 `collie act '<action-json>'` sends one board action. To tick an acceptance criterion, use
 `{"kind":"criterion_tick","task":"<task id>","ticket":"<ticket id>","criterion":"<criterion words>","ticked":true}`.
 Set `ticked` to `false` to untick it. Humans and agents use the same action, and the host
-records who acted and when. The Task context shows the current spec's criteria or, if
-there is no spec, the criteria from the newest Run that has a plan. It matches the newest tick to
-each criterion by its words, ignoring changes in case or spacing. Checks and gates
-ignore ticks when evaluating proof. See
+records who acted and when. Use a ticket and criterion from the current Task checklist.
+The Task context shows the current spec's criteria or, if there is no spec, the criteria
+from the newest Run that has a plan. Each criterion shows its newest tick. The host matches
+criterion words when recording and reading ticks, ignoring changes in case or spacing.
+Checks and gates ignore ticks when evaluating proof. See
 [the acceptance criterion ADR](adr/draft-a-criterion-is-what-the-run-can-show-before-its-merge-request.md).
 
 `read` answers `collie_run`, `collie_receipts`, `collie_workspaces`, `collie_handover`,

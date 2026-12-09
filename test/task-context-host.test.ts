@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Clock, Effect, FileSystem, Schema } from "effect";
+import { Clock, Effect, FileSystem, Schema, Tracer } from "effect";
 import { TestClock } from "effect/testing";
 import { act as desktopAct } from "../desktop/src/bun/machine";
 import { TaskView } from "../src/board-model";
@@ -14,6 +14,7 @@ import { FIRST_SPEC, SECOND_RATIONALE, SECOND_SPEC } from "./task-context.fixtur
 import { runEffect } from "./support/effect";
 import { Rig } from "./support/recorder";
 import { watching } from "./support/watching";
+import { CardRows } from "../src/card-rows";
 import { Store } from "../src/store";
 
 const plantPlan = (dir: string) =>
@@ -118,16 +119,25 @@ test("the Task context lists every current criterion with the human and agent wh
 
           const revisedWords = "The order history lists one refund.";
           const revised = Str.replace(HISTORY_CRITERION, revisedWords)(SECOND_SPEC);
+          expect((yield* tick(human, "premature-history", "2", revisedWords, true))[0]?.state).toBe(
+            "failed",
+          );
+          expect((yield* tick(human, "wrong-ticket", "1", HISTORY_CRITERION, true))[0]?.state).toBe(
+            "failed",
+          );
           expect((yield* amend(1, revised)).applied).toBe(true);
           expect((yield* human.taskContext({ task, revision: 1 }))?.criteria?.[1]).toEqual({
             ticket: "2",
             criterion: revisedWords,
           });
+          expect((yield* tick(human, "premature-history", "2", revisedWords, true))[0]?.state).toBe(
+            "failed",
+          );
 
-          expect(
-            (yield* tick(human, "check-revised-history", "2", revisedWords, true))[0]?.state,
-          ).toBe("applied");
           const reformatted = "THE ORDER    HISTORY LISTS ONE REFUND.";
+          expect(
+            (yield* tick(human, "check-revised-history", "2", reformatted, true))[0]?.state,
+          ).toBe("applied");
           expect((yield* amend(2, Str.replace(revisedWords, reformatted)(revised))).applied).toBe(
             true,
           );
@@ -141,13 +151,22 @@ test("the Task context lists every current criterion with the human and agent wh
     }),
   ));
 
-test("the Task context falls back to the newest Run with a plan and omits criteria without one", () =>
+test("the Task context stops reading archived Runs at the newest plan and omits criteria without one", () =>
   runEffect(
     Effect.gen(function* () {
       const rig = yield* Rig.scoped();
       const host = watching(rig);
       yield* rig.startCore();
       const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+      let views = 0;
+      const tracer = Tracer.make({
+        span: (options) => {
+          if (options.name === "Engine.viewOf") {
+            views += 1;
+          }
+          return new Tracer.NativeSpan(options);
+        },
+      });
       yield* host.session(
         forge,
         Effect.gen(function* () {
@@ -188,11 +207,28 @@ test("the Task context falls back to the newest Run with a plan and omits criter
           yield* plantPlan(`${host.dir()}/runs/run-refunds-plan/plan`);
           yield* clock.setTime(2);
           yield* admit("run-newest-without-plan");
+          yield* CardRows.use((rows) => rows.write([], [], [{ task, at: 3 }]));
+          views = 0;
           expect((yield* door.taskContext({ task }))?.criteria).toEqual([
             { ticket: "3", criterion: "Two requests arriving together refund once." },
             { ticket: "4", criterion: "A retried request refunds once." },
           ]);
-        }),
+          expect(views).toBe(2);
+          const [checked] = yield* door.act({
+            request: "check-plan-retry",
+            actions: [
+              {
+                kind: "criterion_tick",
+                task,
+                ticket: "4",
+                criterion: "A retried request refunds once.",
+                ticked: true,
+              },
+            ],
+          });
+          expect(checked?.state).toBe("applied");
+          expect((yield* door.taskContext({ task }))?.criteria?.[1]?.tick?.ticked).toBe(true);
+        }).pipe(Effect.withTracer(tracer)),
       );
     }),
   ));
