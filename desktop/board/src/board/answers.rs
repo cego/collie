@@ -134,7 +134,7 @@ pub struct CardQuestion {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Receipt {
     pub id: String,
-    pub question: String,
+    pub choice: String,
     pub key: String,
     pub said: String,
     /// Still held on Desktop, so Undo can take it back.
@@ -150,9 +150,10 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
         .filter_map(|q| {
             let key = answer_key(installation, &q.run, &q.id);
             let answer = state.answers.get(&key)?;
+            let source = source_of(q, &answer.machine);
             Some(Receipt {
                 id: format!("{}-{}", q.run, q.id),
-                question: q.text.clone(),
+                choice: format!("{} ({source} · {})", q.text, q.id),
                 key,
                 said: sending_said(answer),
                 held: answer.held,

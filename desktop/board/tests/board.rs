@@ -902,13 +902,13 @@ fn a_question_is_answered_through_act_and_the_card_says_it_is_sending_then_waiti
     redraw(&mut runtime);
     assert_eq!(
         node(&runtime, "card-t1-receipt-r-t1-c1").unwrap()["name"],
-        "Keep the old path working? · Sending Yes to mk-pc…"
+        "Keep the old path working? (plan · r-t1 on mk-pc · c1) · Sending Yes to mk-pc…"
     );
     harness.fake.answer("act", Ok(json!("Answered")));
     settle(&harness, &mut runtime);
     assert_eq!(
         node(&runtime, "card-t1-receipt-r-t1-c1").unwrap()["name"],
-        "Keep the old path working? · Answered Yes; waiting for mk-pc's board"
+        "Keep the old path working? (plan · r-t1 on mk-pc · c1) · Answered Yes; waiting for mk-pc's board"
     );
 }
 

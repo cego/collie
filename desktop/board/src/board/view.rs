@@ -1383,7 +1383,7 @@ fn card(
         let mut block = asks("question", asked.text);
         for receipt in asked.receipts {
             let mut line = row().w_full().gap(8.0).center_y().child(
-                text(format!("{} · {}", receipt.question, receipt.said))
+                text(format!("{} · {}", receipt.choice, receipt.said))
                     .key(format!("{id}-receipt-{}", receipt.id))
                     .font(k.ty.small)
                     .color(c.text_muted)
@@ -1398,7 +1398,7 @@ fn card(
                     small_button("Undo".into(), ButtonVariant::Ghost)
                         .on_press(move |app: &mut App| app.undo_answer(&held))
                         .build(k)
-                        .label(format!("Undo answer to: {}", receipt.question))
+                        .label(format!("Undo answer to: {}", receipt.choice))
                         .key(format!("{id}-undo-{}", receipt.id)),
                 );
             }

@@ -467,11 +467,11 @@ fn a_cards_answer_is_held_with_undo_and_sent_once_five_seconds_on() {
     runtime.frame_at(answered + 4_900.0);
     assert_eq!(
         said(&runtime, "card-t1-receipt-r-t1-c1"),
-        "Keep the old path working? · Answered Yes"
+        "Keep the old path working? (plan · r-t1 on mk-pc · c1) · Answered Yes"
     );
     assert_eq!(
         said(&runtime, "card-t1-undo-r-t1-c1"),
-        "Undo answer to: Keep the old path working?"
+        "Undo answer to: Keep the old path working? (plan · r-t1 on mk-pc · c1)"
     );
     assert!(
         answers(&harness).is_empty(),
@@ -484,7 +484,7 @@ fn a_cards_answer_is_held_with_undo_and_sent_once_five_seconds_on() {
     );
     assert_eq!(
         said(&runtime, "card-t1-receipt-r-t1-c1"),
-        "Keep the old path working? · Sending Yes to mk-pc…"
+        "Keep the old path working? (plan · r-t1 on mk-pc · c1) · Sending Yes to mk-pc…"
     );
     runtime.frame_at(answered + 9_000.0);
     assert_eq!(answers(&harness).len(), 1, "sent once");
@@ -495,67 +495,78 @@ fn undo_sends_nothing_and_gives_the_card_back_its_question_and_choices() {
     let harness = Harness::<App>::new();
     let mut runtime = on_board(&harness, keep_the_old_path());
     runtime.settle_all();
-    let before = card_choices(&runtime);
-    assert_eq!(before, ["Yes", "No"]);
+    let card_prompt = |runtime: &Runtime<App>| {
+        let tree = runtime.accessibility_json();
+        let card = within(&tree)
+            .into_iter()
+            .find(|node| node["key"] == "card-t1")
+            .expect("the card");
+        within(card)
+            .into_iter()
+            .find(|node| node["name"] == "Keep the old path working?")
+            .and_then(|node| node["name"].as_str().map(String::from))
+    };
+    let before_prompt = card_prompt(&runtime).expect("the question on the card before answering");
+    let before_choices = card_choices(&runtime);
+    assert_eq!(before_choices, ["Yes", "No"]);
     let answered = answer_yes(&mut runtime);
+    assert!(card_prompt(&runtime).is_none());
     press_at(&mut runtime, "card-t1-undo-r-t1-c1", answered + 1_900.0);
     runtime.frame_at(answered + 6_000.0);
     assert!(answers(&harness).is_empty(), "{:?}", sent(&harness));
-    assert_eq!(card_choices(&runtime), before);
+    assert_eq!(
+        card_prompt(&runtime).as_deref(),
+        Some(before_prompt.as_str())
+    );
+    assert_eq!(card_choices(&runtime), before_choices);
     assert_eq!(said(&runtime, "card-t1-answer"), "Answer…");
     press_at(&mut runtime, "card-t1-answer", answered + 6_100.0);
-    assert_eq!(
-        said(&runtime, "question-text"),
-        "Keep the old path working?"
-    );
-    assert_eq!(choices(&runtime), before);
+    assert_eq!(said(&runtime, "question-text"), before_prompt);
+    assert_eq!(choices(&runtime), before_choices);
 }
 
 #[test]
-fn each_held_answer_names_its_question_even_when_both_answers_are_yes() {
+fn each_held_answer_identifies_its_choice_when_two_runs_ask_what_next() {
     let harness = Harness::<App>::new();
-    let first = json!({"kind": "question", "run": "r-t1", "id": "c1", "step": "plan",
-        "topic": "the path", "text": "Keep the old path working?", "options": [
-            {"id": "yes", "title": "Yes"}, {"id": "no", "title": "No"}]});
-    let second = json!({"kind": "question", "run": "r-t1", "id": "c2", "step": "plan",
-        "topic": "the flag", "text": "Ship behind a flag?", "options": [
-            {"id": "flag", "title": "Yes"}, {"id": "bare", "title": "No"}]});
+    let first = json!({"kind": "question", "run": "r-t1", "id": "next-1", "step": "plan",
+        "topic": "next-1", "text": "What next?", "options": [
+            {"id": "Implement now", "title": "Implement now"}, {"id": "Stop", "title": "Stop"}]});
+    let second = json!({"kind": "question", "run": "r-t2", "id": "next", "step": "architecture",
+        "topic": "next", "text": "What next?", "options": first["options"]});
     let mut runtime = on_board(
         &harness,
         card(
             "t1",
             "blocked",
-            json!({"decision": first, "questions": [first, second]}),
+            json!({"decision": first, "runs": ["r-t1", "r-t2"], "questions": [first, second]}),
         ),
     );
-    let answered = answer_yes(&mut runtime);
-    runtime.frame_at(answered + 100.0);
-    assert_eq!(card_choices(&runtime), ["Yes", "No"]);
-    press_at(&mut runtime, "card-t1-choice-flag", answered + 1_000.0);
+    press_at(&mut runtime, "card-t1-choice-Implement now", 100.0);
+    press_at(&mut runtime, "card-t1-choice-Implement now", 1_200.0);
     assert_eq!(
-        said(&runtime, "card-t1-receipt-r-t1-c1"),
-        "Keep the old path working? · Answered Yes"
+        said(&runtime, "card-t1-receipt-r-t1-next-1"),
+        "What next? (plan · r-t1 on mk-pc · next-1) · Answered Implement now"
     );
     assert_eq!(
-        said(&runtime, "card-t1-receipt-r-t1-c2"),
-        "Ship behind a flag? · Answered Yes"
+        said(&runtime, "card-t1-receipt-r-t2-next"),
+        "What next? (architecture · r-t2 on mk-pc · next) · Answered Implement now"
     );
     assert_eq!(
-        said(&runtime, "card-t1-undo-r-t1-c1"),
-        "Undo answer to: Keep the old path working?"
+        said(&runtime, "card-t1-undo-r-t1-next-1"),
+        "Undo answer to: What next? (plan · r-t1 on mk-pc · next-1)"
     );
     assert_eq!(
-        said(&runtime, "card-t1-undo-r-t1-c2"),
-        "Undo answer to: Ship behind a flag?"
+        said(&runtime, "card-t1-undo-r-t2-next"),
+        "Undo answer to: What next? (architecture · r-t2 on mk-pc · next)"
     );
-    press_at(&mut runtime, "card-t1-undo-r-t1-c1", answered + 2_000.0);
-    runtime.frame_at(answered + 7_000.0);
+    press_at(&mut runtime, "card-t1-undo-r-t1-next-1", 2_200.0);
+    runtime.frame_at(7_200.0);
     assert_eq!(
         answers(&harness),
-        [json!({"_tag": "Answer", "runId": "r-t1", "decision": "c2", "value": "flag"})],
+        [json!({"_tag": "Answer", "runId": "r-t2", "decision": "next", "value": "Implement now"})],
         "only the answer not taken back is sent"
     );
-    assert_eq!(card_choices(&runtime), ["Yes", "No"]);
+    assert_eq!(card_choices(&runtime), ["Implement now", "Stop"]);
 }
 
 #[test]
@@ -645,11 +656,11 @@ fn two_runs_asking_the_same_choice_name_are_each_answered_on_the_card() {
     runtime.frame_at(answered + 700.0);
     assert_eq!(
         said(&runtime, "card-t1-receipt-r-t1-confirm"),
-        "Keep the old path working? · Answered Yes"
+        "Keep the old path working? (plan · r-t1 on mk-pc · confirm) · Answered Yes"
     );
     assert_eq!(
         said(&runtime, "card-t1-receipt-r-t2-confirm"),
-        "Merge it? · Answered Go"
+        "Merge it? (review · r-t2 on mk-pc · confirm) · Answered Go"
     );
     runtime.frame_at(answered + 7_000.0);
     assert_eq!(
@@ -673,7 +684,7 @@ fn a_held_answer_keeps_its_undo_when_a_proposal_takes_the_cards_decision() {
     runtime.frame_at(answered + 1_000.0);
     assert_eq!(
         said(&runtime, "card-t1-receipt-r-t1-c1"),
-        "Keep the old path working? · Answered Yes"
+        "Keep the old path working? (plan · r-t1 on mk-pc · c1) · Answered Yes"
     );
     press_at(&mut runtime, "card-t1-undo-r-t1-c1", answered + 2_000.0);
     runtime.frame_at(answered + 7_000.0);
@@ -702,7 +713,7 @@ fn a_sent_answer_says_so_beside_the_next_open_choice() {
     assert_eq!(answers(&harness).len(), 1);
     assert_eq!(
         said(&runtime, "card-t1-receipt-r-t1-c1"),
-        "Keep the old path working? · Sending Yes to mk-pc…"
+        "Keep the old path working? (plan · r-t1 on mk-pc · c1) · Sending Yes to mk-pc…"
     );
     assert_eq!(card_choices(&runtime), ["Flag", "Bare"]);
 }
@@ -732,11 +743,11 @@ fn each_sent_answer_keeps_its_own_receipt_when_the_host_confirms_one() {
     settle(&mut runtime, &harness, answered + 6_100.0);
     assert_eq!(
         said(&runtime, "card-t1-receipt-r-t1-c1"),
-        "Keep the old path working? · Answered Yes; waiting for mk-pc's board"
+        "Keep the old path working? (plan · r-t1 on mk-pc · c1) · Answered Yes; waiting for mk-pc's board"
     );
     assert_eq!(
         said(&runtime, "card-t1-receipt-r-t2-c2"),
-        "Ship behind a flag? · Sending Flag to mk-pc…"
+        "Ship behind a flag? (plan · r-t2 on mk-pc · c2) · Sending Flag to mk-pc…"
     );
 }
 
