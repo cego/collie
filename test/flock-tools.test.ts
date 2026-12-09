@@ -36,6 +36,7 @@ import type { ChatChoices } from "../desktop/src/shared/chat-choices";
 import { fastForward } from "./support/effect";
 import { task } from "./support/task";
 import { stringifyJson } from "../src/json";
+import type { ProjectAbout } from "../src/project-model";
 
 interface Asked {
   readonly machine: string;
@@ -213,6 +214,11 @@ const machine = (
         return { path: payload.path, replaced: 1 };
       }),
     progress: () => Effect.succeed(null),
+    projectAbout: (payload) =>
+      Effect.sync(() => {
+        note("projectAbout", payload);
+        return { project: payload.project, name: "Payments", archived: false, proposals: [] };
+      }),
     read: (payload) =>
       Effect.sync(() => {
         note("read", payload);
@@ -2730,7 +2736,7 @@ test("a Project chat's turn carries the handover its own Machine keeps, and the 
       const focus = (yield* projectFocus(flock)) ?? "";
       expect(focus).toContain("collie_handover answered by vm-mk");
       expect(focus).toContain("commitment_close");
-      expect(Arr.filter(asked, (one) => one.op === "read")).toEqual([
+      expect(Arr.filter(asked, (one) => one.op === "read" || one.op === "projectAbout")).toEqual([
         {
           machine: "vm-mk",
           op: "read",
@@ -2739,11 +2745,7 @@ test("a Project chat's turn carries the handover its own Machine keeps, and the 
             input: { project: "payments", about: "where are the refunds?", limit: 8 },
           },
         },
-        {
-          machine: "vm-mk",
-          op: "read",
-          payload: { tool: "collie_project", input: { project: "payments" } },
-        },
+        { machine: "vm-mk", op: "projectAbout", payload: { project: "payments" } },
       ]);
 
       asked.length = 0;
@@ -3012,8 +3014,19 @@ test("a Project chat's turn carries the description whole when it is new to the 
   Effect.runPromise(
     Effect.gen(function* () {
       const asked: Array<Asked> = [];
-      let described =
-        "Its description, revision 1, written by human on 2026-12-01.\n\nRefunds settle once.";
+      const once = {
+        text: "Refunds settle once.",
+        revision: 1,
+        at: "2026-12-01T09:00:00.000Z",
+        by: "human",
+      };
+      let about: ProjectAbout = {
+        project: "payments",
+        name: "Payments\nIt handles refunds",
+        archived: false,
+        description: once,
+        proposals: [],
+      };
       const base = projectFlock(asked);
       const flock = {
         ...base,
@@ -3025,10 +3038,7 @@ test("a Project chat's turn carries the description whole when it is new to the 
                   ...one,
                   door: {
                     ...one.door,
-                    read: (payload: Parameters<ChatDoor["read"]>[0]) =>
-                      payload.tool === "collie_project"
-                        ? Effect.succeed(`Project "Payments" (payments)\n${described}`)
-                        : one.door.read(payload),
+                    projectAbout: () => Effect.succeed(about),
                   },
                 },
           ),
@@ -3042,13 +3052,28 @@ test("a Project chat's turn carries the description whole when it is new to the 
       expect(second).not.toContain("Refunds settle once.");
       expect(second).toContain("revision 1, written by human on 2026-12-01");
 
-      described = `${described}\n\nDescription proposals waiting for the operator:\n- p-1, proposed by chat\n  > Refunds settle twice.`;
+      about = {
+        ...about,
+        proposals: [
+          {
+            id: "p-1",
+            hash: "h-1",
+            text: "Refunds settle twice.",
+            base: 1,
+            rationale: "the bank says so",
+            proposed_by: "chat",
+            proposed_at: "2026-12-01T10:00:00.000Z",
+          },
+        ],
+      };
       const proposed = (yield* projectFocus(flock, told)) ?? "";
       expect(proposed).not.toContain("Refunds settle once.");
       expect(proposed).toContain("revision 1, written by human on 2026-12-01");
 
-      described =
-        "Its description, revision 2, written by human on 2026-12-02.\n\nRefunds settle by bank transfer.";
+      about = {
+        ...about,
+        description: { ...once, text: "Refunds settle by bank transfer.", revision: 2 },
+      };
       const third = (yield* projectFocus(flock, told)) ?? "";
       expect(third).toContain("Refunds settle by bank transfer.");
     }).pipe(Effect.provide(platformLayer)),

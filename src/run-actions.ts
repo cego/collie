@@ -2292,6 +2292,12 @@ const carryOutHeld = Effect.fn("runActions.carryOut")(function* (
 
   const asked = proposal?.actions.length === 1 ? proposal.actions[0] : undefined;
   if (asked?.kind === "project_description") {
+    if (!speaksForHuman(actor)) {
+      return yield* new ProposalRefused({
+        refused: "operator_only",
+        detail: `"${proposalId}" waits for the operator's yes, and ${actorName(actor)} does not speak for them`,
+      });
+    }
     const length = Arr.fromIterable(edited ?? asked.text).length;
     if (length > DESCRIPTION_LIMIT) {
       return yield* new ProposalRefused({

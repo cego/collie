@@ -63,6 +63,8 @@ import type { ActionsLog } from "./sent";
 import type { Door } from "./machine";
 import type { StandingDirection } from "../../../src/standing-direction";
 import { stringifyJson } from "../../../src/json";
+import { describedText, writtenBy } from "../../../src/project-model";
+import type { ProjectAbout } from "../../../src/project-model";
 
 export const chatDoor = (door: Door) => ({
   act: (asked: Parameters<Door["act"]>[0]) => door.act(asked),
@@ -85,6 +87,7 @@ export const chatDoor = (door: Door) => ({
   editFile: (asked: Parameters<Door["editFile"]>[0]) => door.editFile(asked),
   upload: (asked: Parameters<Door["upload"]>[0]) => door.upload(asked),
   read: (asked: Parameters<Door["read"]>[0]) => door.read(asked),
+  projectAbout: (asked: Parameters<Door["projectAbout"]>[0]) => door.projectAbout(asked),
   progress: (asked: Parameters<Door["progress"]>[0]) => door.progress(asked),
   schedules: () => door.schedules(),
   models: () => door.models(),
@@ -769,22 +772,46 @@ const guidance = Effect.fn("FlockTools.guidance")(function* (
 
 // WARNING: one per conversation: what it last carried is what its model has already read.
 export interface DescriptionTold {
-  last: string | undefined;
+  last: number | undefined;
 }
 
-// WARNING: the revision line alone says whether it changed; a proposal added or declined leaves it as it was.
-const describedFor = (answer: string, told: DescriptionTold | undefined) => {
-  const revision = Option.getOrElse(
-    Arr.findFirst(Str.split(answer, "\n"), Str.startsWith("It")),
-    () => answer,
-  );
+const describedFor = (about: ProjectAbout, told: DescriptionTold | undefined) => {
+  const description = about.description;
+  const revision = description?.revision ?? 0;
   if (told === undefined || told.last !== revision) {
     if (told !== undefined) {
       told.last = revision;
     }
-    return answer;
+    return describedText(about);
   }
-  return `Unchanged since an earlier turn of this conversation: ${revision}`;
+  return `Unchanged since an earlier turn of this conversation: ${
+    description === undefined
+      ? "it has no description"
+      : `revision ${revision}, ${writtenBy(description)}`
+  }.`;
+};
+
+const describedOn = (flock: FlockChat, project: string, told: DescriptionTold | undefined) => {
+  const owner = projectOwner(flock, project);
+  if (Result.isFailure(owner)) {
+    return Effect.succeed(owner.failure);
+  }
+  const { machine } = owner.success;
+  return readable(machine).pipe(
+    Effect.matchEffect({
+      onFailure: ({ reason }) => Effect.succeed(reason),
+      onSuccess: ({ door }) =>
+        answered(machine, door.projectAbout({ project: owner.success.project })).pipe(
+          Effect.map(
+            Result.match({
+              onSuccess: (about) => describedFor(about, told),
+              onFailure: (why) => `${why}.`,
+            }),
+          ),
+        ),
+    }),
+    Effect.map((text) => `## ${machine.name}\n\n${text}`),
+  );
 };
 
 export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (
@@ -811,10 +838,7 @@ export const projectFocus = Effect.fn("FlockTools.projectFocus")(function* (
         ? { project: scope.id, limit: TURN_COMMITMENTS }
         : { project: scope.id, about: said, limit: TURN_COMMITMENTS },
     ),
-    described: describedFor(
-      yield* onProjectOwner(flock, "collie_project", { project: scope.id }),
-      told,
-    ),
+    described: yield* describedOn(flock, scope.id, told),
   });
 });
 

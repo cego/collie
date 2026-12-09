@@ -1,20 +1,15 @@
 import * as Str from "effect/String";
-import { expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { Effect } from "effect";
+import type { Scope } from "effect";
 import * as Arr from "effect/Array";
 import * as Option from "effect/Option";
 import { FileSystem } from "effect";
 import { connect, frontDoor, socketOf } from "../src/host";
-import { readEnv } from "../src/env";
-import type { PluginEnv } from "../src/env";
-import type { Actor } from "../src/proposals";
-import { projectAbout } from "../src/proposals";
-import type { Records } from "../src/records";
 import type { PlatformServices } from "../src/platform";
-import { newProject, writeProject } from "../src/project";
-import { carryOut, carryOutAsked, declineEscalation } from "../src/run-actions";
-import { request as request_ } from "../src/operations";
-import { recordsAt } from "./support/records";
+import type { ForgeModel } from "./support/forge";
+import { Rig } from "./support/recorder";
+import { watching } from "./support/watching";
 import { twoMachines } from "./support/peers";
 import { runEffect } from "./support/effect";
 import { stopHost } from "./support/host";
@@ -30,95 +25,110 @@ const described = (text: string, request: string, project: string, base?: number
   request,
 });
 
-const door =
-  (origin: Actor["origin"], voice: Omit<Actor, "origin" | "requestId"> = {}) =>
-  (requestId: string) => {
-    const actor: Actor = { origin, requestId, ...voice };
-    return actor;
-  };
-const desktop = door("desktop", { from: { client: "mk-pc" } });
-const told = door("chat", { conversation: "flock@mk-pc", said: "describe it" });
-const manager = door("chat", { conversation: "payments@vm-mk" });
-const agent = door("agent");
-const HERD = "herd-1";
+type Door = Effect.Success<ReturnType<typeof watching>["door"]>;
+interface Doors {
+  readonly desktop: Door;
+  readonly told: Door;
+  readonly manager: Door;
+  readonly undeclared: Door;
+}
 
-const inState = <A, E>(
-  body: (env: PluginEnv, project: string) => Effect.Effect<A, E, Records | PlatformServices>,
-) =>
+const NO_FORGE: ForgeModel = { installed: true, loggedIn: [], login: "mk", mrs: [] };
+let rig: Rig;
+let host: ReturnType<typeof watching>;
+beforeEach(() =>
   runEffect(
     Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "collie-describe-" });
-      const env = readEnv({ ...process.env, COLLIE_STATE_DIR: stateDir, COLLIE_CWD: stateDir });
-      return yield* Effect.gen(function* () {
-        const project = yield* writeProject(yield* newProject({ name: "Payments" }));
-        return yield* body(env, project.id);
-      }).pipe(Effect.provide(recordsAt(stateDir)));
-    }).pipe(Effect.scoped),
-  );
+      rig = yield* Rig.make();
+      host = watching(rig);
+      yield* (yield* FileSystem.FileSystem).makeDirectory(rig.projectDir, { recursive: true });
+    }),
+  ),
+);
+afterEach(() => runEffect(rig.close()));
 
-const write = (env: PluginEnv, by: Actor, project: string, text: string, base?: number) =>
-  Effect.map(
-    carryOutAsked(
-      env,
-      [
-        base === undefined
-          ? { kind: "project_describe", project, text }
-          : { kind: "project_describe", project, text, base },
-      ],
-      by,
-    ),
-    ([one]) => one,
-  );
-const about = (project: string) => Effect.map(projectAbout(project), (found) => found!);
-
-test("only a door that speaks for the human writes a Project's description, a revision at a time", () =>
-  inState((env, payments) =>
+const onDoors = <A, E>(
+  body: (doors: Doors, project: string) => Effect.Effect<A, E, PlatformServices | Scope.Scope>,
+) =>
+  host.runEffect(
     Effect.gen(function* () {
-      expect(yield* write(env, desktop("d-1"), payments, "Refunds settle once.")).toMatchObject({
+      const forge = yield* host.gitlab(NO_FORGE);
+      return yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const desktop = yield* host.door;
+          yield* desktop.declare({ frontDoor: "desktop", from: { client: "mk-pc" } });
+          const told = yield* host.door;
+          yield* told.declare({
+            frontDoor: "chat",
+            conversation: "flock@mk-pc",
+            said: "describe it",
+          });
+          const manager = yield* host.door;
+          yield* manager.declare({ frontDoor: "chat", conversation: "payments@vm-mk" });
+          const undeclared = yield* host.door;
+          const [made] = yield* desktop.act({
+            actions: [{ kind: "project_create", name: "Payments" }],
+            request: "project-1",
+          });
+          return yield* body({ desktop, told, manager, undeclared }, made?.project ?? "");
+        }),
+      );
+    }).pipe(Effect.orDie),
+  );
+
+const write = (by: Door, request: string, project: string, text: string, base?: number) =>
+  Effect.map(by.act(described(text, request, project, base)), ([one]) => one);
+const about = (by: Door, project: string) => by.projectAbout({ project });
+
+test("only a connection that speaks for the human writes a Project's description, a revision at a time", () =>
+  onDoors(({ desktop, told, manager, undeclared }, payments) =>
+    Effect.gen(function* () {
+      expect(yield* write(desktop, "d-1", payments, "Refunds settle once.")).toMatchObject({
         state: "applied",
       });
-      expect((yield* about(payments)).description).toMatchObject({
+      expect((yield* about(desktop, payments)).description).toMatchObject({
         text: "Refunds settle once.",
         revision: 1,
         by: "human",
       });
 
       expect(
-        yield* write(env, told("d-2"), payments, "Refunds settle once, by bank transfer.", 1),
+        yield* write(told, "d-2", payments, "Refunds settle once, by bank transfer.", 1),
       ).toMatchObject({ state: "applied" });
-      const second = (yield* about(payments)).description!;
+      const second = (yield* about(desktop, payments)).description!;
       expect(second).toMatchObject({ revision: 2, by: "chat" });
 
-      const stale = yield* write(env, desktop("d-3"), payments, "Mine.", 1);
+      const stale = yield* write(desktop, "d-3", payments, "Mine.", 1);
       expect(stale?.state).toBe("failed");
       expect(stale?.note).toContain("revision 2");
       expect(stale?.note).toContain("written by chat");
       expect(stale?.note).toContain(second.at);
-      expect((yield* about(payments)).description?.text).toBe(
+      expect((yield* about(desktop, payments)).description?.text).toBe(
         "Refunds settle once, by bank transfer.",
       );
 
       for (const [by, request] of [
         [manager, "d-4"],
-        [agent, "d-5"],
+        [undeclared, "d-5"],
       ] as const) {
-        const refused = yield* write(env, by(request), payments, "An agent's own words.", 2);
+        const refused = yield* write(by, request, payments, "An agent's own words.", 2);
         expect(refused?.state).toBe("failed");
         expect(refused?.note).toContain("collie_propose");
         expect(refused?.note).toContain("project_description");
       }
-      expect((yield* about(payments)).description?.revision).toBe(2);
+      expect((yield* about(desktop, payments)).description?.revision).toBe(2);
 
-      const long = yield* write(env, desktop("d-6"), payments, Str.repeat("x", 32_001), 2);
+      const long = yield* write(desktop, "d-6", payments, Str.repeat("x", 32_001), 2);
       expect(long?.state).toBe("failed");
       expect(long?.note).toContain("32001");
-      expect((yield* about(payments)).description?.revision).toBe(2);
+      expect((yield* about(desktop, payments)).description?.revision).toBe(2);
 
-      expect(yield* write(env, desktop("d-7"), payments, "", 2)).toMatchObject({
-        state: "applied",
+      expect(yield* write(desktop, "d-7", payments, "", 2)).toMatchObject({ state: "applied" });
+      expect((yield* about(desktop, payments)).description).toMatchObject({
+        text: "",
+        revision: 3,
       });
-      expect((yield* about(payments)).description).toMatchObject({ text: "", revision: 3 });
     }),
   ));
 
@@ -127,28 +137,35 @@ const Proposed = Schema.Struct({
 });
 
 test("an agent's description is a proposal the human accepts in their own words, declines, or finds stale", () =>
-  inState((env, payments) =>
+  onDoors(({ desktop, manager, undeclared }, payments) =>
     Effect.gen(function* () {
-      yield* write(env, desktop("d-1"), payments, "Refunds settle once.");
+      yield* write(desktop, "d-1", payments, "Refunds settle once.");
       const propose = (request: string, text: string, base: number) =>
-        request_(env, HERD, {
-          interpretation: `Why ${request}`,
-          actions: [{ kind: "project_description", project: payments, text, base }],
-          actor: manager(request),
-        }).pipe(
-          Effect.tap((said) => Effect.sync(() => expect(said.ok).toBe(true))),
-          Effect.flatMap((said) =>
-            Schema.decodeUnknownEffect(Proposed)(said.ok ? said.data : undefined),
-          ),
-          Effect.map((said) => said.proposal),
-        );
-      const confirming = (id: string, hash: string, by: Actor, text?: string) =>
-        carryOut(env, id, hash, by, false, text).pipe(Effect.flip);
+        manager
+          .propose({
+            herd: null,
+            interpretation: `Why ${request}`,
+            actions: [{ kind: "project_description", project: payments, text, base }],
+            request,
+          })
+          .pipe(
+            Effect.tap((said) => Effect.sync(() => expect(said.ok).toBe(true))),
+            Effect.flatMap((said) => Schema.decodeUnknownEffect(Proposed)(said.data)),
+            Effect.map((said) => said.proposal),
+          );
+      const confirming = (by: Door, request: string, id: string, hash: string, text?: string) =>
+        by
+          .confirm(
+            text === undefined
+              ? { proposal: id, hash, request }
+              : { proposal: id, hash, request, text },
+          )
+          .pipe(Effect.flip);
       const decided = yield* propose("p-1", "Refunds settle once; Finance decides.", 1);
       const dropped = yield* propose("p-2", "Refunds never settle.", 1);
       const cleared = yield* propose("p-3", "Refunds settle twice.", 1);
-      expect((yield* about(payments)).description?.text).toBe("Refunds settle once.");
-      expect((yield* about(payments)).proposals).toMatchObject([
+      expect((yield* about(desktop, payments)).description?.text).toBe("Refunds settle once.");
+      expect((yield* about(desktop, payments)).proposals).toMatchObject([
         {
           id: decided.id,
           text: "Refunds settle once; Finance decides.",
@@ -159,52 +176,67 @@ test("an agent's description is a proposal the human accepts in their own words,
         { id: cleared.id },
       ]);
 
-      const bundled = yield* request_(env, HERD, {
+      const bundled = yield* manager.propose({
+        herd: null,
         interpretation: "two at once",
         actions: [
           { kind: "project_description", project: payments, text: "x", base: 1 },
           { kind: "project_star", project: payments },
         ],
-        actor: manager("p-4"),
+        request: "p-4",
       });
       expect(bundled.ok).toBe(false);
 
-      expect(yield* confirming(decided.id, decided.hash, manager("p-1-yes"))).toMatchObject({
-        refused: "operator_only",
-      });
-      expect((yield* about(payments)).description?.revision).toBe(1);
+      for (const [by, request, text] of [
+        [manager, "p-1-yes", undefined],
+        [manager, "p-1-long", Str.repeat("x", 32_001)],
+        [undeclared, "p-1-cli", undefined],
+      ] as const) {
+        expect(yield* confirming(by, request, decided.id, decided.hash, text)).toMatchObject({
+          refused: "operator_only",
+        });
+      }
+      expect((yield* about(desktop, payments)).description?.revision).toBe(1);
 
       expect(
-        yield* confirming(decided.id, decided.hash, desktop("yes-0"), Str.repeat("x", 32_001)),
+        yield* confirming(desktop, "yes-0", decided.id, decided.hash, Str.repeat("x", 32_001)),
       ).toMatchObject({ refused: "too_long" });
       const mine = "Refunds settle once; Finance decides over 500 EUR.";
-      const accepted = yield* carryOut(
-        env,
-        decided.id,
-        decided.hash,
-        desktop("yes-1"),
-        false,
-        mine,
-      );
+      const accepted = yield* desktop.confirm({
+        proposal: decided.id,
+        hash: decided.hash,
+        request: "yes-1",
+        text: mine,
+      });
       expect(accepted.results).toMatchObject([{ kind: "project_description", state: "applied" }]);
-      expect((yield* about(payments)).description).toMatchObject({
+      expect((yield* about(desktop, payments)).description).toMatchObject({
         text: mine,
         revision: 2,
         by: "human",
       });
 
-      yield* declineEscalation(HERD, dropped.id, desktop("no-1"));
-      expect((yield* about(payments)).description?.text).toBe(mine);
+      expect(
+        yield* confirming(manager, "p-3-stale", cleared.id, cleared.hash, "Mine."),
+      ).toMatchObject({ refused: "operator_only" });
 
-      expect(yield* confirming(cleared.id, cleared.hash, desktop("yes-2"), "")).toMatchObject({
+      yield* desktop.decline({ proposal: dropped.id, hash: dropped.hash, request: "no-1" });
+      expect((yield* about(desktop, payments)).description?.text).toBe(mine);
+
+      expect(yield* confirming(desktop, "yes-2", cleared.id, cleared.hash, "")).toMatchObject({
         refused: "stale_base",
       });
-      expect((yield* about(payments)).description).toMatchObject({ text: mine, revision: 2 });
-      expect((yield* about(payments)).proposals).toMatchObject([{ id: cleared.id }]);
+      expect((yield* about(desktop, payments)).description).toMatchObject({
+        text: mine,
+        revision: 2,
+      });
+      expect((yield* about(desktop, payments)).proposals).toMatchObject([{ id: cleared.id }]);
 
       const fresh = yield* propose("p-5", "Refunds settle twice.", 2);
-      yield* carryOut(env, fresh.id, fresh.hash, desktop("yes-3"), false, "");
-      expect((yield* about(payments)).description).toMatchObject({ text: "", revision: 3 });
+      yield* desktop.confirm({ proposal: fresh.id, hash: fresh.hash, request: "yes-3", text: "" });
+      expect((yield* about(desktop, payments)).description).toMatchObject({
+        text: "",
+        revision: 3,
+      });
     }),
   ));
 
