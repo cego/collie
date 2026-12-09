@@ -4959,6 +4959,8 @@ pub struct TaskChange {
     pub label: String,
     pub url: Option<String>,
     pub runs: Vec<ChangeRun>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pushers: Option<Vec<ChangePush>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4968,6 +4970,10 @@ pub struct ChangeRun {
     pub workflow: String,
     pub relation: Relation,
     pub said: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub did: Option<ChangeDid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heads: Option<Vec<PushedHead>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4976,6 +4982,33 @@ pub enum Relation {
     Opened,
     #[serde(rename = "targeted")]
     Targeted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum ChangeDid {
+    #[serde(rename = "opened")]
+    Opened,
+    #[serde(rename = "pushed")]
+    Pushed,
+    #[serde(rename = "none")]
+    None,
+    #[serde(rename = "not-recorded")]
+    NotRecorded,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PushedHead {
+    pub head: String,
+    pub at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ChangePush {
+    pub installation: String,
+    pub run: String,
+    pub workflow: String,
+    pub did: ChangeDid,
+    pub heads: Vec<PushedHead>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

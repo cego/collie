@@ -7,7 +7,7 @@ import { Branches, branchKey } from "../src/branches";
 import { readEnv } from "../src/env";
 import { orderLaunch, recordLaunch } from "../src/launches";
 import type { RunFacts } from "../src/runs";
-import { taskChangesOf } from "../src/task-changes";
+import { taskChangesOf, taskChangesText } from "../src/task-changes";
 import { writeTask } from "../src/task";
 import { epochMs } from "../src/time";
 import { runEffect } from "./support/effect";
@@ -368,3 +368,46 @@ test("each reviewer's report is indexed beside the synthesis, and only the lates
       expect(read.reviews[2]?.unavailable).not.toBeNull();
     }),
   ));
+
+test("the Collie tool's text says which Run pushed which head, and which Run's pushes were never recorded", () => {
+  const row = { installation: "inst-pc", workflow: "implement", said: API };
+  const text = taskChangesText(TASK, {
+    task: TASK,
+    changes: [
+      {
+        id: "gitlab.example.com/payments/api!42",
+        label: "payments/api!42",
+        url: API,
+        runs: [
+          { ...row, run: "r-old", relation: "targeted", did: "not-recorded" },
+          {
+            ...row,
+            run: "r-again",
+            relation: "opened",
+            did: "pushed",
+            heads: [
+              { head: "9f8e7d6c5b4a39281706f5e4d3c2b1a098765432", at: "2026-12-09T10:00:00Z" },
+            ],
+          },
+        ],
+        pushers: [
+          {
+            installation: "inst-pc",
+            run: "r-push",
+            workflow: "implement",
+            did: "pushed",
+            heads: [
+              { head: "0a1b2c3d4e5f60718293a4b5c6d7e8f901234567", at: "2026-12-09T11:00:00Z" },
+            ],
+          },
+        ],
+      },
+    ],
+    unresolved: [],
+    reviews: [],
+    unreadable: null,
+  });
+  expect(text).toContain(`implement r-again opened it (${API}); pushed 9f8e7d6`);
+  expect(text).toContain("implement r-push pushed it: 0a1b2c3");
+  expect(text).toContain(`implement r-old targeted it (${API}); pushes not recorded`);
+});

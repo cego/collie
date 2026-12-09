@@ -2,7 +2,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Effect, FileSystem, Option, Result, Schema } from "effect";
-import { taskMrs } from "./board";
+import { taskMrs, wordsOf } from "./board";
 import type { PluginEnv } from "./env";
 import { launchesOf } from "./launches";
 import { reviewedMr } from "./merges";
@@ -14,6 +14,9 @@ import { factsOfView, newestFirst } from "./runs";
 import type { RunFacts } from "./runs";
 import { readTask } from "./task";
 import type { ReviewFinding, TaskChangesRead } from "./task-context-model";
+import { journalBegan, readPushes } from "./pushes";
+import type { Push } from "./pushes";
+import { epochMs } from "./time";
 
 const Stamped = Schema.Array(
   Schema.Struct({
@@ -167,9 +170,40 @@ const reportsOf = Effect.fn("TaskChanges.reportsOf")(function* (
   );
 });
 
+export interface PushLedger {
+  readonly pushes: ReadonlyMap<string, ReadonlyArray<Push>>;
+  readonly began: number | null;
+}
+
+const NO_LEDGER: PushLedger = { pushes: new Map(), began: null };
+
+const pushesTo = (ledger: PushLedger, run: RunFacts, id: string) =>
+  Arr.filter(ledger.pushes.get(run.id) ?? [], (line) => line.mr === id);
+
+const headsOf = (lines: ReadonlyArray<Push>) =>
+  Arr.map(lines, (line) => ({ head: line.head, at: line.at }));
+
+// WARNING: a Run with no push line keeps today's reading, unless it was admitted before the journal began.
+const didOf = (ledger: PushLedger, run: RunFacts, id: string, opened: boolean) => {
+  const lines = ledger.pushes.get(run.id) ?? [];
+  const mine = pushesTo(ledger, run, id);
+  if (mine.length > 0) {
+    const did = Arr.some(mine, (line) => line.opened) ? "opened" : "pushed";
+    return { did, heads: headsOf(mine) } as const;
+  }
+  if (lines.length === 0 && opened) {
+    return { did: "opened" } as const;
+  }
+  if (lines.length === 0 && ledger.began !== null && epochMs(run.created) < ledger.began) {
+    return { did: "not-recorded" } as const;
+  }
+  return { did: "none" } as const;
+};
+
 export const taskChangesOf = Effect.fn("TaskChanges.of")(function* (
   installation: string,
   runs: ReadonlyArray<RunFacts>,
+  ledger: PushLedger = NO_LEDGER,
 ) {
   const { entries, unresolved } = yield* taskMrs(runs);
   const qualified = (run: RunFacts, said: string) => ({
@@ -179,6 +213,30 @@ export const taskChangesOf = Effect.fn("TaskChanges.of")(function* (
     relation: said === run.mr ? ("opened" as const) : ("targeted" as const),
     said,
   });
+  const pushersOf = (id: string, listed: ReadonlyArray<RunFacts>) =>
+    Arr.flatMap(runs, (run) => {
+      const mine = pushesTo(ledger, run, id);
+      return listed.includes(run) || mine.length === 0
+        ? []
+        : [
+            {
+              installation,
+              run: run.id,
+              workflow: run.workflow,
+              did: "pushed" as const,
+              heads: headsOf(mine),
+            },
+          ];
+    });
+  const known = new Set(Arr.map(entries, (one) => one.id));
+  const pushedOnly = new Map<string, string>();
+  for (const run of runs) {
+    for (const line of ledger.pushes.get(run.id) ?? []) {
+      if (line.mr !== null && line.url !== null && !known.has(line.mr)) {
+        pushedOnly.set(line.mr, line.url);
+      }
+    }
+  }
   // WARNING: a reviewer reads the diff its Run targets, so a report belongs to the targeted change first.
   const changeOf = new Map<string, string>();
   for (const one of entries) {
@@ -192,17 +250,48 @@ export const taskChangesOf = Effect.fn("TaskChanges.of")(function* (
   const reviews = yield* Effect.forEach(newestFirst(runs), (run) =>
     reportsOf(installation, run, launches.get(run.id) ?? [], changeOf.get(run.id) ?? null),
   );
+  const withPushers = (id: string, listed: ReadonlyArray<RunFacts>) => {
+    const pushers = pushersOf(id, listed);
+    return pushers.length === 0 ? {} : { pushers };
+  };
   return {
-    changes: Arr.map(entries, (one) => ({
-      id: one.id,
-      label: one.label,
-      url: one.url,
-      runs: Arr.map(one.runs, (run, at) => qualified(run, one.said[at]!)),
-    })),
+    changes: [
+      ...Arr.map(entries, (one) => ({
+        id: one.id,
+        label: one.label,
+        url: one.url,
+        runs: Arr.map(one.runs, (run, at) => {
+          const said = one.said[at]!;
+          return { ...qualified(run, said), ...didOf(ledger, run, one.id, said === run.mr) };
+        }),
+        ...withPushers(one.id, one.runs),
+      })),
+      ...Arr.map([...pushedOnly], ([id, said]) => {
+        const { label, url } = wordsOf(id, said);
+        return { id, label, url, runs: [], ...withPushers(id, []) };
+      }),
+    ],
     unresolved: Arr.map(unresolved, ({ run, mr }) => qualified(run, mr)),
     reviews: Arr.flatten(reviews),
   };
 });
+
+type Heads = NonNullable<TaskChangesRead["changes"][number]["runs"][number]["heads"]>;
+
+const shortHeads = (heads: Heads) =>
+  Arr.join(
+    Arr.map(heads, (one) => Str.slice(0, 7)(one.head)),
+    ", ",
+  );
+
+const didWords = (one: TaskChangesRead["changes"][number]["runs"][number]) =>
+  one.did === "pushed" || (one.did === "opened" && (one.heads ?? []).length > 0)
+    ? `; pushed ${shortHeads(one.heads ?? [])}`
+    : one.did === "not-recorded"
+      ? "; pushes not recorded"
+      : one.did === "none"
+        ? "; no change"
+        : "";
 
 const reportLine = (one: TaskChangesRead["reviews"][number]) =>
   `- ${one.workflow} ${one.run} ${one.source}${one.synthesis ? " (synthesis)" : ""}: ${
@@ -222,7 +311,12 @@ export const taskChangesText = (task: string, read: TaskChangesRead | null) =>
             `- ${change.id}${change.url === null ? "" : ` ${change.url}`}`,
             ...Arr.map(
               change.runs,
-              (one) => `  - ${one.workflow} ${one.run} ${one.relation} it (${one.said})`,
+              (one) =>
+                `  - ${one.workflow} ${one.run} ${one.relation} it (${one.said})${didWords(one)}`,
+            ),
+            ...Arr.map(
+              change.pushers ?? [],
+              (one) => `  - ${one.workflow} ${one.run} pushed it: ${shortHeads(one.heads)}`,
             ),
           ]),
           ...Arr.map(
@@ -252,9 +346,14 @@ export const readTaskChanges = Effect.fn("TaskChanges.read")(function* (input: {
   }
   const listing = yield* runViews(input.env, { _tag: "task", task: input.task });
   const runs = Arr.map(listing.runs, (view) => factsOfView(input.env.stateDir, view));
+  const pushes = new Map(
+    yield* Effect.forEach(runs, (run) =>
+      Effect.map(readPushes(run.dir), (lines) => [run.id, lines] as const),
+    ),
+  );
   return {
     task: task.id,
-    ...(yield* taskChangesOf(input.installation, runs)),
+    ...(yield* taskChangesOf(input.installation, runs, { pushes, began: yield* journalBegan })),
     unreadable: listing.unreadable,
   } satisfies TaskChangesRead;
 });

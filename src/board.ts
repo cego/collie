@@ -1191,7 +1191,7 @@ function dispositionFor(
   return named.sort((a, b) => epochMs(a.at) - epochMs(b.at)).at(-1) ?? null;
 }
 
-function wordsOf(id: string, said: string) {
+export function wordsOf(id: string, said: string) {
   const own = readMrRef(said);
   return mrWords(own !== null && mrId(mrWords(own).target) === id ? own : readMrRef(`mr:${id}`)!);
 }

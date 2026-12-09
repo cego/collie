@@ -33,7 +33,7 @@ import { MovedFacts, StoreWrites } from "./store-writes";
 import { SLOTS_PER_MS } from "./artefact-model";
 import { HOLD, STOP } from "./controls";
 import { asJsonText, canonical } from "./canonical";
-import { RUN_RECORDS_MIGRATION } from "./run-records";
+import { PUSHES_MIGRATION, RUN_RECORDS_MIGRATION } from "./run-records";
 import { ARCHIVE, archiveMigration, reviveCards, reviveCardsOf, touchCardsOf } from "./archive";
 import { importMrStates } from "./merge-requests";
 import { RequestConflict, RunReport } from "./board-model";
@@ -807,6 +807,7 @@ export const migrations = (imports: {
     yield* indexArtefactWords(artefactWordFields);
   }),
   "45_artefact_observed_at": indexArtefactWords(artefactWordFields, true),
+  [PUSHES_MIGRATION]: Effect.void,
   // WARNING: a rollback keeps these rows for the next upgrade, which runs this again over them.
   "32_task_context": Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;

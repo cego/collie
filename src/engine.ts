@@ -307,6 +307,7 @@ import type {
   StoreApi,
 } from "./store";
 import { HostRefused, RequestedBy, RunReport } from "./board-model";
+import { recordPush } from "./pushes";
 import type { Disposition } from "./board-model";
 import {
   TASK_INPUT,
@@ -6150,6 +6151,21 @@ export const hostLayer: (options: {
                   cwd,
                 );
               }
+              const pushedHead = asked.head ?? (yield* fingerprint(cwd)).head_sha;
+              const journalPush = (url: string | null, opened: boolean) =>
+                Effect.flatMap(nowIso, (at) =>
+                  recordPush(runDir(dir, asked.runId), {
+                    at,
+                    branch,
+                    head: pushedHead,
+                    mr: url === null ? null : mrId(url),
+                    url,
+                    opened,
+                  }),
+                ).pipe(Effect.provideService(RunRecords, runRecords));
+              if (asked.pushOnly || ready.existing) {
+                yield* journalPush(ready.existing || null, false);
+              }
               if (asked.pushOnly) {
                 return { url: ready.existing ?? "" };
               }
@@ -6180,8 +6196,10 @@ export const hostLayer: (options: {
                 runShell,
               );
               if (!opened.ok) {
+                yield* journalPush(null, false);
                 return yield* fail(opened.reason);
               }
+              yield* journalPush(opened.url, true);
               return { url: opened.url };
             }).pipe(
               Effect.mapError((error) =>
