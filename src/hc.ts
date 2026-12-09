@@ -351,7 +351,7 @@ export const connectOver = Effect.fn("Hc.connectOver")(function* (
         }
         continue;
       }
-      yield* Queue.offer(yield* channel(id), { kind, payload: payload.slice() });
+      yield* Queue.offer(yield* channel(id), { kind, payload: new Uint8Array(payload) });
       if (kind === Kind.DATA && credit === "on read") {
         yield* write(frame(id, Kind.CREDIT, u32(payload.length)));
       }

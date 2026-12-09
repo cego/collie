@@ -68,7 +68,7 @@ test("the agent roster is core's as subscribed, and moves only when an agent com
     }),
   ));
 
-test("readers of core's events share one subscription, and each still sees every move", () =>
+test("readers of core's events and status reads share one subscription, and each reader still sees every move", () =>
   runEffect(
     Effect.gen(function* () {
       const core = yield* rig.startCore();
@@ -79,6 +79,7 @@ test("readers of core's events share one subscription, and each still sees every
           Arr.filter(Str.split(log, "\n"), (line) => Str.includes('"cmd":"events.subscribe"')(line))
             .length,
       );
+      const ended = yield* Effect.forkChild(Stream.runDrain(herdr.terminalsEnded()));
       const readers = Arr.makeBy(5, () => ({
         subscribed: Deferred.makeUnsafe<void>(),
         idle: Deferred.makeUnsafe<void>(),
@@ -101,6 +102,8 @@ test("readers of core's events share one subscription, and each still sees every
       yield* Effect.forEach(readers, (reader) => Deferred.await(reader.subscribed));
       yield* rig.addAgent("impl-1");
       yield* Effect.forEach(seen, Fiber.join);
+      expect(yield* herdr.agentStatus("impl-1")).toBe("idle");
+      yield* Fiber.interrupt(ended);
       expect(Arr.map(readers, (reader) => Deferred.isDoneUnsafe(reader.idle))).toEqual(
         Arr.makeBy(5, () => true),
       );

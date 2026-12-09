@@ -1,8 +1,10 @@
 import * as Arr from "effect/Array";
 import { describe, expect, test } from "bun:test";
-import { Effect } from "effect";
+import { Effect, Fiber, Queue } from "effect";
+import * as Socket from "effect/socket/Socket";
 import type { Schema } from "effect";
-import { applyNote, connect, snapshotOf } from "../src/hc";
+import { Kind, applyNote, connect, connectOver, snapshotOf, u32 } from "../src/hc";
+import { toldOf } from "../src/herdr";
 import type { HcNote, HcTerminal } from "../src/hc";
 import { runEffect } from "./support/effect";
 import { jsonText } from "./support/hc-schema";
@@ -83,6 +85,65 @@ describe("the events snapshot", () => {
     };
     expect([visited(10), visited(10_000)]).toEqual([0, 0]);
   });
+
+  test("telling a note visits no terminal it does not name, however many terminals there are", () => {
+    const visited = (count: number) => {
+      const terminals = new CountedTerminals(
+        Arr.makeBy(
+          count,
+          (i) =>
+            [`t${i}`, terminal(`t${i}`, { name: `agent-${i}`, labels: { run: "r1" } })] as const,
+        ),
+      );
+      const view = { seq: 0, terminals };
+      const first = toldOf(view, null, undefined);
+      terminals.visited = 0;
+      const notes = [
+        event(1, "status", "t0", { status: { state: "working" }, records: {}, reported: true }),
+        event(2, "turn", "t1", { turn: 4, state: "idle" }),
+        event(3, "size", "t0", { cols: 120, rows: 40 }),
+        event(4, "created", "tnew", terminal("tnew")),
+        event(5, "removed", "t1", {}),
+      ];
+      const last = Arr.reduce(notes, first, (before, note) =>
+        toldOf(applyNote(view, note), note, before),
+      );
+      return { visited: terminals.visited, first, last };
+    };
+    const few = visited(10);
+    const many = visited(10_000);
+    expect([few.visited, many.visited]).toEqual([0, 0]);
+    expect(many.last.agents.get("t0")?.status).toEqual({ state: "working" });
+    expect(many.last.agents.has("t1")).toBe(false);
+    expect(many.first.agents.has("t1")).toBe(true);
+  });
+
+  test("a channel frame queued from a socket's Buffer keeps its bytes when the Buffer is reused", () =>
+    runEffect(
+      Effect.gen(function* () {
+        let reading: ReadableStreamDefaultController<Uint8Array> | undefined;
+        const socket = yield* Socket.fromTransformStream(
+          Effect.succeed({
+            readable: new ReadableStream<Uint8Array>({
+              start: (controller) => {
+                reading = controller;
+              },
+            }),
+            writable: new WritableStream<Uint8Array>(),
+          }),
+        );
+        const hc = yield* connectOver(socket, "a stand-in core", "by reader");
+        const hello = yield* Effect.forkChild(hc.call("hello", { generation: 1, framed: true }));
+        yield* Effect.yieldNow;
+        reading?.enqueue(Buffer.from('{"id":1,"result":{"generation":1}}\n'));
+        yield* Fiber.await(hello);
+        const chunk = Buffer.concat([u32(5), Buffer.from([Kind.DATA]), u32(1), Buffer.from([65])]);
+        reading?.enqueue(chunk);
+        const frame = yield* Queue.take(yield* hc.channel(5));
+        chunk[9] = 66;
+        expect([...frame.payload]).toEqual([65]);
+      }),
+    ));
 
   test("an event at or below the snapshot's seq is dropped", () => {
     const start = snapshotOf({ seq: 5, terminals: [terminal("t1")] });

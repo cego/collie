@@ -8,10 +8,11 @@ import {
   Deferred,
   Duration,
   Effect,
+  Exit,
   Fiber,
   Option,
   PubSub,
-  Queue,
+  Scope,
   Stream,
 } from "effect";
 import type { PluginEnv } from "./env";
@@ -178,8 +179,8 @@ const AGENT_EVENTS = new Set([
   "lost",
 ]);
 
-const rosterOf = (snapshot: HcSnapshot) =>
-  Arr.map(Arr.filter([...snapshot.terminals.values()], isAgentTerminal), coreAgent);
+const rosterOf = (agents: ReadonlyMap<string, HcTerminal>) =>
+  Arr.map([...agents.values()], coreAgent);
 
 export const sameRoster = Arr.makeEquivalence<AgentInfo>(
   (before, after) =>
@@ -189,75 +190,64 @@ export const sameRoster = Arr.makeEquivalence<AgentInfo>(
     before.cwd === after.cwd,
 );
 
-const watching = new Map<string, Deferred.Deferred<{ current: HcSnapshot }, HerdrError>>();
-
-const watched = (socket: string) =>
-  Effect.suspend(() => {
-    const found = watching.get(socket);
-    if (found !== undefined) {
-      return Deferred.await(found);
-    }
-    const ready = Deferred.makeUnsafe<{ current: HcSnapshot }, HerdrError>();
-    watching.set(socket, ready);
-    const follow = Effect.gen(function* () {
-      const hc = yield* connectCore(socket);
-      const view = { current: snapshotOf(yield* hc.call("events.subscribe", {})) };
-      yield* Deferred.succeed(ready, view);
-      for (;;) {
-        view.current = applyNote(view.current, yield* Queue.take(hc.notes));
-      }
-    }).pipe(
-      Effect.scoped,
-      Effect.mapError(coreFailure),
-      Effect.onExit((exit) =>
-        Effect.suspend(() => {
-          if (watching.get(socket) === ready) {
-            watching.delete(socket);
-          }
-          return exit._tag === "Failure"
-            ? Deferred.failCause(ready, exit.cause).pipe(Effect.asVoid)
-            : Effect.void;
-        }),
-      ),
-    );
-    return Effect.forkDetach(follow).pipe(Effect.andThen(Deferred.await(ready)));
-  });
-
 interface Told {
   readonly note: HcNote | null;
   readonly named: HcTerminal["name"] | undefined;
-  readonly roster: ReadonlyArray<AgentInfo>;
-  readonly turns: ReadonlyMap<string, number>;
+  readonly agents: ReadonlyMap<string, HcTerminal>;
 }
 
-// WARNING: applyNote updates the view in place, so a reader gets what it reads of the view as of its note.
-const toldOf = (view: HcSnapshot, note: HcNote | null, before: Told | undefined) => {
-  const terminal = note?.method === "event" ? note.params.terminal : undefined;
-  const unmoved =
-    before !== undefined &&
-    (note?.method === "heartbeat" || (note?.method === "event" && note.params.type === "size"));
-  const roster = unmoved ? before.roster : rosterOf(view);
+const agentsOf = (view: HcSnapshot) =>
+  new Map(Arr.filter([...view.terminals], ([, terminal]) => isAgentTerminal(terminal)));
+
+const agentsAfter = (view: HcSnapshot, at: string, before: ReadonlyMap<string, HcTerminal>) => {
+  const seen = view.terminals.get(at);
+  const agent = seen !== undefined && isAgentTerminal(seen) ? seen : undefined;
+  if (agent === before.get(at)) {
+    return before;
+  }
+  const agents = new Map(before);
+  if (agent === undefined) {
+    agents.delete(at);
+  } else {
+    agents.set(at, agent);
+  }
+  return agents;
+};
+
+// WARNING: applyNote updates the view in place, so a reader gets the agents as of its note, copied only when the note moves one.
+export const toldOf = (view: HcSnapshot, note: HcNote | null, before: Told | undefined) => {
+  const at = note?.method === "event" ? note.params.terminal : undefined;
   const told: Told = {
     note,
-    named: terminal === undefined ? undefined : view.terminals.get(terminal)?.name,
-    roster,
-    turns: unmoved
-      ? before.turns
-      : new Map(
-          Arr.map(roster, (agent) => [agent.paneId, view.terminals.get(agent.paneId)?.turn ?? 0]),
-        ),
+    named: at === undefined ? undefined : view.terminals.get(at)?.name,
+    agents:
+      before === undefined || note === null || note.method === "missed"
+        ? agentsOf(view)
+        : at === undefined || note.method !== "event" || note.params.type === "size"
+          ? before.agents
+          : agentsAfter(view, at, before.agents),
   };
   return told;
 };
 
+interface SharedTold {
+  readonly news: PubSub.PubSub<Told>;
+  latest: Told | undefined;
+  view: HcSnapshot | undefined;
+  dropped: Deferred.Deferred<void>;
+  readers: number;
+  follow: Fiber.Fiber<void> | undefined;
+}
+
 // WARNING: subscribed again at once when the stream drops, and backed off only while core cannot be reached; each subscription's snapshot, as a told of null, resyncs what moved while it was down.
-const toldBy = (socket: string) => {
+const toldBy = (socket: string, shared: SharedTold) => {
   let failures = 0;
   const subscribed = Stream.unwrap(
     Effect.gen(function* () {
       const hc = yield* connectCore(socket);
       let view = snapshotOf(yield* hc.call("events.subscribe", {}));
       failures = 0;
+      shared.view = view;
       let told = toldOf(view, null, undefined);
       const first = told;
       return Stream.concat(
@@ -265,10 +255,23 @@ const toldBy = (socket: string) => {
         // WARNING: a closed connection shuts its queue down, which reads as an interruption, not an end.
         Stream.fromQueue(hc.notes).pipe(
           Stream.catchCause(() => Stream.empty),
-          Stream.map((note) => (told = toldOf((view = applyNote(view, note)), note, told))),
+          Stream.map((note) => {
+            view = applyNote(view, note);
+            shared.view = view;
+            told = toldOf(view, note, told);
+            return told;
+          }),
         ),
       );
     }),
+  ).pipe(
+    Stream.ensuring(
+      Effect.sync(() => {
+        shared.view = undefined;
+        Deferred.doneUnsafe(shared.dropped, Effect.void);
+        shared.dropped = Deferred.makeUnsafe<void>();
+      }),
+    ),
   );
   return resubscribingToCore(
     subscribed.pipe(
@@ -281,67 +284,68 @@ const toldBy = (socket: string) => {
   );
 };
 
-interface SharedTold {
-  readonly news: PubSub.PubSub<Told>;
-  latest: Told | undefined;
-  readers: number;
-  follow: Fiber.Fiber<void> | undefined;
-}
-
 const sharing = new Map<string, SharedTold>();
 
-// WARNING: one core subscription per socket, whatever the number of readers: each reader applying every note itself cost the host a copy of core's whole terminal map per note per reader. A reader that joins late starts from the latest view, as a told of null.
+// WARNING: one core subscription per socket, whatever the number of readers and status reads: each reader applying every note itself cost the host a copy of core's whole terminal map per note per reader.
+const joinShared = (socket: string) =>
+  Effect.gen(function* () {
+    const services = yield* Effect.context<PlatformServices>();
+    return yield* Effect.acquireRelease(
+      Effect.gen(function* () {
+        const news = yield* PubSub.unbounded<Told>();
+        const joined = Effect.sync(() => {
+          const found = sharing.get(socket);
+          const one: SharedTold = found ?? {
+            news,
+            latest: undefined,
+            view: undefined,
+            dropped: Deferred.makeUnsafe<void>(),
+            readers: 0,
+            follow: undefined,
+          };
+          if (found === undefined) {
+            sharing.set(socket, one);
+          }
+          one.readers += 1;
+          return { one, started: found === undefined };
+        });
+        const { one, started } = yield* joined;
+        if (started) {
+          one.follow = yield* Effect.forkDetach(
+            Stream.runForEach(toldBy(socket, one), (told) =>
+              Effect.sync(() => {
+                one.latest = told;
+                PubSub.publishUnsafe(one.news, told);
+              }),
+            ).pipe(Effect.provideContext(services)),
+          );
+        } else {
+          yield* PubSub.shutdown(news);
+        }
+        return one;
+      }),
+      (one) =>
+        Effect.suspend(() => {
+          one.readers -= 1;
+          if (one.readers > 0) {
+            return Effect.void;
+          }
+          if (sharing.get(socket) === one) {
+            sharing.delete(socket);
+          }
+          return Effect.andThen(
+            one.follow === undefined ? Effect.void : Fiber.interrupt(one.follow),
+            PubSub.shutdown(one.news),
+          );
+        }),
+    );
+  });
+
+// WARNING: a reader that joins late starts from the latest view, as a told of null.
 const sharedTold = (socket: string) =>
   Stream.unwrap(
     Effect.gen(function* () {
-      const services = yield* Effect.context<PlatformServices>();
-      const shared = yield* Effect.acquireRelease(
-        Effect.gen(function* () {
-          const news = yield* PubSub.unbounded<Told>();
-          const joined = Effect.sync(() => {
-            const found = sharing.get(socket);
-            const one: SharedTold = found ?? {
-              news,
-              latest: undefined,
-              readers: 0,
-              follow: undefined,
-            };
-            if (found === undefined) {
-              sharing.set(socket, one);
-            }
-            one.readers += 1;
-            return { one, started: found === undefined };
-          });
-          const { one, started } = yield* joined;
-          if (started) {
-            one.follow = yield* Effect.forkDetach(
-              Stream.runForEach(toldBy(socket), (told) =>
-                Effect.sync(() => {
-                  one.latest = told;
-                  PubSub.publishUnsafe(one.news, told);
-                }),
-              ).pipe(Effect.provideContext(services)),
-            );
-          } else {
-            yield* PubSub.shutdown(news);
-          }
-          return one;
-        }),
-        (one) =>
-          Effect.suspend(() => {
-            one.readers -= 1;
-            if (one.readers > 0) {
-              return Effect.void;
-            }
-            if (sharing.get(socket) === one) {
-              sharing.delete(socket);
-            }
-            return Effect.andThen(
-              one.follow === undefined ? Effect.void : Fiber.interrupt(one.follow),
-              PubSub.shutdown(one.news),
-            );
-          }),
-      );
+      const shared = yield* joinShared(socket);
       const reading = yield* PubSub.subscribe(shared.news);
       const latest = shared.latest;
       const rest = Stream.fromSubscription(reading);
@@ -352,6 +356,45 @@ const sharedTold = (socket: string) =>
       return Stream.concat(Stream.succeed(resynced), rest);
     }),
   );
+
+const holding = new Set<string>();
+
+// WARNING: a status read holds the shared subscription until it drops, and reads core's current view; undefined while core cannot be followed.
+const liveView = (socket: string) =>
+  Effect.gen(function* () {
+    const known = sharing.get(socket)?.view;
+    if (known !== undefined) {
+      return known;
+    }
+    const scope = yield* Scope.make();
+    const shared = yield* joinShared(socket).pipe(Scope.provide(scope));
+    const dropped = shared.dropped;
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const reading = yield* PubSub.subscribe(shared.news);
+        if (shared.view === undefined) {
+          yield* Effect.raceFirst(PubSub.take(reading), Deferred.await(dropped));
+        }
+      }),
+    );
+    const view = shared.view;
+    if (view === undefined || holding.has(socket)) {
+      yield* Scope.close(scope, Exit.void);
+      return view;
+    }
+    holding.add(socket);
+    yield* Effect.forkDetach(
+      Deferred.await(shared.dropped).pipe(
+        Effect.ensuring(
+          Effect.andThen(
+            Effect.sync(() => holding.delete(socket)),
+            Scope.close(scope, Exit.void),
+          ),
+        ),
+      ),
+    );
+    return view;
+  });
 
 export class Herdr {
   constructor(readonly env: PluginEnv) {}
@@ -412,35 +455,42 @@ export class Herdr {
       never,
       PlatformServices
     > = Stream.suspend(() => {
-      let statuses: ReadonlyMap<string, AgentInfo["status"]> | undefined;
-      let names: ReadonlyMap<string, string> = new Map();
-      let turns: ReadonlyMap<string, number> = new Map();
+      let before: ReadonlyMap<string, HcTerminal> | undefined;
+      let roster: ReadonlyArray<AgentInfo> = [];
+      const statusIn = (agents: ReadonlyMap<string, HcTerminal> | undefined, pane: string) => {
+        const agent = agents?.get(pane);
+        return agent === undefined ? undefined : coreStatus(agent);
+      };
       return this.told().pipe(
-        Stream.map(({ note, roster, turns: turned }) => {
+        Stream.map(({ note, agents }) => {
+          const seen = before;
+          if (agents !== seen) {
+            roster = rosterOf(agents);
+          }
+          before = agents;
           if (onAgentMoved === undefined) {
             return roster;
           }
-          const now = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.status] as const));
-          const named = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.name] as const));
+          const nameOf = (pane: string) => agents.get(pane)?.name ?? seen?.get(pane)?.name ?? pane;
           const at = note?.method === "event" ? (note.params.terminal ?? "") : "";
           if (
             note?.method === "event" &&
             AGENT_EVENTS.has(note.params.type) &&
-            (now.has(at) || statuses?.has(at)) &&
-            (note.params.type !== "status" || now.get(at) !== statuses?.get(at))
+            (agents.has(at) || seen?.has(at)) &&
+            (note.params.type !== "status" || statusIn(agents, at) !== statusIn(seen, at))
           ) {
-            onAgentMoved(named.get(at) ?? names.get(at) ?? at, false);
+            onAgentMoved(nameOf(at), false);
           }
-          if ((note === null || note.method === "missed") && statuses !== undefined) {
-            for (const pane of new Set([...now.keys(), ...statuses.keys()])) {
-              if (now.get(pane) !== statuses.get(pane) || turned.get(pane) !== turns.get(pane)) {
-                onAgentMoved(named.get(pane) ?? names.get(pane) ?? pane, true);
+          if ((note === null || note.method === "missed") && seen !== undefined) {
+            for (const pane of new Set([...agents.keys(), ...seen.keys()])) {
+              if (
+                statusIn(agents, pane) !== statusIn(seen, pane) ||
+                agents.get(pane)?.turn !== seen.get(pane)?.turn
+              ) {
+                onAgentMoved(nameOf(pane), true);
               }
             }
           }
-          statuses = now;
-          names = named;
-          turns = turned;
           return roster;
         }),
         Stream.changesWith(sameRoster),
@@ -593,9 +643,9 @@ export class Herdr {
   private liveTerminal(target: string) {
     const returned: HerdrEffect<HcTerminal> = this.onCore((socket) =>
       Effect.gen(function* () {
-        const view = yield* watched(socket);
+        const view = yield* liveView(socket);
         const named = Arr.filter(
-          [...view.current.terminals.values()],
+          view === undefined ? [] : [...view.terminals.values()],
           (one) => one.name === target,
         );
         // WARNING: A restarted agent shares its name with the incarnation core lost: prefer the live one.
