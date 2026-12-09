@@ -104,7 +104,9 @@ says that time and how long each kind took to judge, slowest first:
 `the cleanup listing took 4000 ms; gathering took 500 ms; judging took task 3000 ms, worktree 500 ms`. A stream, such as
 the board's or a record's `runDetail`, is meant to stay open, so only its first value is timed:
 one that took over 2 s is logged as `the runDetail stream took 4900 ms to send its first value`,
-or `the door's runDetail stream took …` for a record the door's thread sent. Lines are written as
+or `the door's runDetail stream took …` for a record the door's thread sent. A stream that
+waits for events, such as `toasts` or `verifyFollow`, is not timed: its first value is the first
+event, however long that takes. Lines are written as
 they are logged, those logged while a write is in flight together in the next, so a host
 killed outright loses the lines not yet written: those of the write it was making and any
 logged since. Past 1 MiB the file starts

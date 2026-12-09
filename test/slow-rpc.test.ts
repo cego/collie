@@ -4,13 +4,20 @@ import * as Rpc from "effect/rpc/Rpc";
 import type * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
-import { SlowRpcs, slowRpcsLayer, timingFirstValues } from "../src/host";
+import { SlowRpcs, awaitingEvents, slowRpcsLayer, timingFirstValues } from "../src/host";
 import { fastForward, runEffect } from "./support/effect";
 
 const Probe = RpcGroup.make(
   Rpc.make("answer", { payload: { ms: Schema.Finite } }),
   Rpc.make("follow", { payload: { ms: Schema.Finite }, success: Schema.Finite, stream: true }),
+  Rpc.make("listen", { payload: { ms: Schema.Finite }, success: Schema.Finite, stream: true }),
 ).middleware(SlowRpcs);
+
+const slowToStart = (ms: number) =>
+  Stream.concat(
+    Stream.fromEffect(Effect.sleep(ms).pipe(Effect.as(1))),
+    Stream.fromEffect(Effect.sleep("5 minutes").pipe(Effect.as(2))),
+  );
 
 const warnedAsking = <E>(
   ask: (client: RpcClient.RpcClient<RpcGroup.Rpcs<typeof Probe>>) => Effect.Effect<unknown, E>,
@@ -29,11 +36,8 @@ const warnedAsking = <E>(
             timingFirstValues(
               Probe.of({
                 answer: ({ ms }) => Effect.sleep(ms),
-                follow: ({ ms }) =>
-                  Stream.concat(
-                    Stream.fromEffect(Effect.sleep(ms).pipe(Effect.as(1))),
-                    Stream.fromEffect(Effect.sleep("5 minutes").pipe(Effect.as(2))),
-                  ),
+                follow: ({ ms }) => slowToStart(ms),
+                listen: ({ ms }) => awaitingEvents(slowToStart(ms)),
               }),
             ),
           ),
@@ -70,6 +74,15 @@ test("a fast RPC, and a stream that answers in time and stays open for minutes, 
     Effect.gen(function* () {
       expect(yield* warnedAsking((client) => client.answer({ ms: 1000 }))).toEqual([]);
       expect(yield* warnedAsking((client) => Stream.runDrain(client.follow({ ms: 1000 })))).toEqual(
+        [],
+      );
+    }),
+  ));
+
+test("a stream that waits for events is not logged however long its first event takes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      expect(yield* warnedAsking((client) => Stream.runDrain(client.listen({ ms: 3000 })))).toEqual(
         [],
       );
     }),

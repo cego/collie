@@ -751,15 +751,24 @@ export const slowRpcsLayer = Layer.succeed(SlowRpcs)((effect, { rpc }) =>
       }),
 );
 
+const eventStreams = new WeakSet<object>();
+
+export const awaitingEvents = <A, E, R>(stream: Stream.Stream<A, E, R>) => {
+  eventStreams.add(stream);
+  return stream;
+};
+
 const serveAnswer = <A, E, R>(
   answer: Effect.Effect<A, E, R> | Stream.Stream<A, E, R>,
   name: string,
 ) => {
   if (Stream.isStream(answer)) {
     return Stream.transformPull(
-      firstValueTimed(answer, (ms) =>
-        Effect.logWarning(`the ${name} stream took ${ms} ms to send its first value`),
-      ),
+      eventStreams.has(answer)
+        ? answer
+        : firstValueTimed(answer, (ms) =>
+            Effect.logWarning(`the ${name} stream took ${ms} ms to send its first value`),
+          ),
       (pull, scope) =>
         Effect.map(Foreground, ({ serve }) => {
           let first = true;
@@ -4434,12 +4443,14 @@ export const frontDoorHandlers = (
                   reason: `invalid_state: check ${check} is not one this host took over.`,
                 }),
               )
-            : Stream.fromEffect(
-                Effect.map(Deferred.await(done), (verification) => ({
-                  _tag: "Result" as const,
-                  verification,
-                  ran: true,
-                })),
+            : awaitingEvents(
+                Stream.fromEffect(
+                  Effect.map(Deferred.await(done), (verification) => ({
+                    _tag: "Result" as const,
+                    verification,
+                    ran: true,
+                  })),
+                ),
               );
         },
         measure: ({ runId, base, cwd, plan, pass, reason }, { client }) =>
@@ -5274,7 +5285,7 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
             Effect.provideService(ForgeHttp, forgeHttp),
           ),
-        toasts: () => Stream.fromPubSub(toasted),
+        toasts: () => awaitingEvents(Stream.fromPubSub(toasted)),
         wrote: ({ paths, fromHook }) =>
           Effect.andThen(
             Effect.sync(() => {
