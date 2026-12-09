@@ -343,3 +343,64 @@ test("a timed-out discovery resumes past unchanged unavailable files it already 
       }).pipe(Effect.provideService(Clock.Clock, clock));
     }),
   ));
+
+test("a discovery timed out listing a later collection resumes past the entries it already checked", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const fs = yield* FileSystem.FileSystem;
+      const built = yield* Layer.build(recordsAt(rig.stateDir));
+      const catalogue = Context.get(built, Artefacts);
+      const run = yield* madeRun(rig.stateDir, { id: "run-listing" });
+      const gone = `${run.evidence}/a.md`;
+      const handoffs = `${run.dir}/handoffs`;
+      yield* fs.writeFileString(gone, "# a\n");
+      const clock = yield* TestClock.make();
+      yield* Effect.gen(function* () {
+        yield* catalogue.reconcile(run);
+        yield* fs.remove(gone);
+        yield* catalogue.reconcile(run);
+        yield* fs.makeDirectory(handoffs, { recursive: true });
+        yield* fs.writeFileString(`${handoffs}/z.md`, "# z\n");
+        const stalled = yield* Deferred.make<void>();
+        const revisited = yield* Deferred.make<void>();
+        let goneVisits = 0;
+        let listings = 0;
+        const stalling = {
+          ...fs,
+          realPath: (file: string) =>
+            file === gone && ++goneVisits > 1
+              ? Deferred.succeed(revisited, undefined).pipe(Effect.andThen(Effect.never))
+              : fs.realPath(file),
+          readDirectory: (dir: string, options?: { readonly recursive?: boolean }) =>
+            dir === handoffs && ++listings === 1
+              ? Deferred.succeed(stalled, undefined).pipe(Effect.andThen(Effect.never))
+              : fs.readDirectory(dir, options),
+        };
+        const attempt = catalogue
+          .reconcile(run)
+          .pipe(
+            Effect.timeoutOption("5 seconds"),
+            Effect.provideService(FileSystem.FileSystem, stalling),
+            Effect.forkScoped,
+          );
+        const first = yield* attempt;
+        yield* Deferred.await(stalled);
+        yield* clock.adjust(5001);
+        yield* Fiber.join(first);
+        const retry = yield* attempt;
+        const outcome = yield* Effect.raceFirst(
+          Fiber.join(retry).pipe(Effect.as("finished")),
+          Deferred.await(revisited).pipe(Effect.as("revisited a.md")),
+        );
+        expect(outcome).toBe("finished");
+        const found = yield* catalogue.list(run.id);
+        expect(
+          Arr.sort(
+            Arr.map(found, (item) => item.ref),
+            Order.String,
+          ),
+        ).toEqual(["evidence:a.md", "handoff:z.md"]);
+      }).pipe(Effect.provideService(Clock.Clock, clock));
+    }),
+  ));
