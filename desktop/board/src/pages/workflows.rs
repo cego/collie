@@ -4,7 +4,6 @@
 
 use super::common::{Tone, code, heading, muted, related_tasks, toned};
 use crate::App;
-use crate::board::offer_form::{Control, control_of};
 use collie_desktop_protocol::generated::{
     ConnectionUse, Connections, DefinitionsPayload, DefinitionsSuccess, Layer, Persona,
     PersonaLayer, Workflow, WorkflowInput,
@@ -13,7 +12,7 @@ use rune::{El, TextEdit, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Divider, Kit, Markdown, TextInput,
 };
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// A follow-up or card action a module's metadata declares.
@@ -299,23 +298,33 @@ fn local_definition<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
     root.pointer(&pointer)
 }
 
-fn declared_types(root: &Value) -> Option<Vec<&str>> {
+fn fold_input_schema<'a, T: Clone>(
+    root: &'a Value,
+    leaf: impl Fn(&'a Map<String, Value>) -> Option<T>,
+    join: impl Fn(Vec<T>, bool) -> T,
+) -> Option<T> {
     enum Visit<'a> {
         Schema(&'a Value),
-        Finish(&'a str),
+        Remember(&'a str),
+        Join { branches: usize, exclusive: bool },
     }
 
-    const TYPES: [&str; 7] = [
-        "array", "boolean", "integer", "null", "number", "object", "string",
-    ];
-    let mut types = Vec::new();
-    let mut complete = HashMap::new();
+    let mut results: Vec<T> = Vec::new();
+    let mut references: HashMap<&str, Option<T>> = HashMap::new();
     let mut pending = vec![Visit::Schema(root)];
     while let Some(visit) = pending.pop() {
         let schema = match visit {
             Visit::Schema(schema) => schema.as_object()?,
-            Visit::Finish(reference) => {
-                complete.insert(reference, true);
+            Visit::Remember(reference) => {
+                references.insert(reference, results.last().cloned());
+                continue;
+            }
+            Visit::Join {
+                branches,
+                exclusive,
+            } => {
+                let children = results.split_off(results.len() - branches);
+                results.push(join(children, exclusive));
                 continue;
             }
         };
@@ -333,36 +342,65 @@ fn declared_types(root: &Value) -> Option<Vec<&str>> {
         ) {
             (Some(Value::String(reference)), None, None, None) => {
                 let reference = reference.as_str();
-                match complete.get(reference) {
-                    Some(true) => continue,
-                    Some(false) => return None,
+                match references.get(reference) {
+                    Some(Some(result)) => {
+                        results.push(result.clone());
+                        continue;
+                    }
+                    Some(None) => return None,
                     None => {}
                 }
                 let target = local_definition(root, reference)?;
-                complete.insert(reference, false);
-                pending.push(Visit::Finish(reference));
+                references.insert(reference, None);
+                pending.push(Visit::Remember(reference));
                 pending.push(Visit::Schema(target));
             }
             (None, Some(Value::Array(branches)), None, None)
             | (None, None, Some(Value::Array(branches)), None)
                 if !branches.is_empty() =>
             {
+                pending.push(Visit::Join {
+                    branches: branches.len(),
+                    exclusive: schema.contains_key("oneOf"),
+                });
                 pending.extend(branches.iter().rev().map(Visit::Schema));
             }
-            (None, None, None, Some(Value::String(kind))) if TYPES.contains(&kind.as_str()) => {
-                types.push(kind.as_str());
-            }
-            (None, None, None, Some(Value::Array(kinds))) if !kinds.is_empty() => {
-                for kind in kinds {
-                    types.push(kind.as_str().filter(|kind| TYPES.contains(kind))?);
-                }
-            }
+            (None, None, None, _) => results.push(leaf(schema)?),
             _ => return None,
         }
     }
-    let mut seen = HashSet::new();
-    types.retain(|kind| seen.insert(*kind));
-    Some(types)
+    results.pop()
+}
+
+fn declared_types(root: &Value) -> Option<Vec<&str>> {
+    const TYPES: [&str; 7] = [
+        "array", "boolean", "integer", "null", "number", "object", "string",
+    ];
+    fold_input_schema(
+        root,
+        |schema| match schema.get("type")? {
+            Value::String(kind) if TYPES.contains(&kind.as_str()) => Some(vec![kind.as_str()]),
+            Value::Array(kinds) if !kinds.is_empty() => {
+                let mut ordered = Vec::new();
+                for kind in kinds {
+                    let kind = kind.as_str().filter(|kind| TYPES.contains(kind))?;
+                    if !ordered.contains(&kind) {
+                        ordered.push(kind);
+                    }
+                }
+                Some(ordered)
+            }
+            _ => None,
+        },
+        |branches, _| {
+            let mut seen = HashSet::new();
+            branches
+                .into_iter()
+                .flatten()
+                .filter(|kind| seen.insert(*kind))
+                .collect()
+        },
+    )
 }
 
 pub fn kind_of(schema: Option<&Value>) -> String {
@@ -371,32 +409,69 @@ pub fn kind_of(schema: Option<&Value>) -> String {
         .map_or_else(|| "anything".into(), |types| types.join(" or "))
 }
 
-pub fn allowed_of(schema: Option<&Value>) -> Vec<(String, Option<String>)> {
-    let Some(schema) = schema else {
-        return vec![];
-    };
-    let Control::Enum(values) = control_of(schema) else {
-        return vec![];
-    };
-    let branches = schema["anyOf"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    values
-        .iter()
-        .map(|v| {
-            let title = branches
-                .iter()
-                .find(|b| b["enum"].as_array().is_some_and(|e| e.contains(v)))
-                .and_then(|b| b["title"].as_str())
-                .map(String::from);
-            let written = match v.as_str() {
-                Some(one) if !one.is_empty() => one.to_string(),
-                _ => v.to_string(),
-            };
-            (written, title)
+type Allowed<'a> = (&'a Value, Option<&'a str>);
+
+fn join_choices(branches: Vec<Vec<Allowed<'_>>>, exclusive: bool) -> Vec<Allowed<'_>> {
+    let choices: Vec<_> = branches.into_iter().flatten().collect();
+    let mut matches = HashMap::<_, usize>::new();
+    for (value, _) in &choices {
+        *matches.entry(*value).or_default() += 1;
+    }
+    choices
+        .into_iter()
+        .filter(|(value, _)| {
+            matches
+                .remove(value)
+                .is_some_and(|count| !exclusive || count == 1)
         })
         .collect()
+}
+
+pub fn allowed_of(schema: Option<&Value>) -> Vec<(String, Option<String>)> {
+    schema
+        .and_then(|root| {
+            fold_input_schema(
+                root,
+                |leaf| {
+                    let values = leaf.get("enum")?.as_array()?;
+                    let title = leaf.get("title").and_then(Value::as_str);
+                    let mut seen = HashSet::new();
+                    Some(
+                        values
+                            .iter()
+                            .filter(|value| seen.insert(*value))
+                            .map(|value| (value, title))
+                            .collect(),
+                    )
+                },
+                join_choices,
+            )
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(value, title)| {
+            let written = match value.as_str() {
+                Some(one) if !one.is_empty() => one.to_string(),
+                _ => value.to_string(),
+            };
+            (written, title.map(String::from))
+        })
+        .collect()
+}
+
+fn description_of(mut schema: &Value) -> Option<&str> {
+    let root = schema;
+    let mut seen = HashSet::new();
+    loop {
+        if let Some(description) = schema.get("description").and_then(Value::as_str) {
+            return Some(description);
+        }
+        let reference = schema.get("$ref")?.as_str()?;
+        if !seen.insert(reference) {
+            return None;
+        }
+        schema = local_definition(root, reference)?;
+    }
 }
 
 fn inputs(k: &Kit, declared: &[WorkflowInput], schema_open: bool) -> El {
@@ -430,16 +505,13 @@ fn inputs(k: &Kit, declared: &[WorkflowInput], schema_open: bool) -> El {
             .child(needed)
             .child(muted_word(k, &kind_of(schema)))
             .child(muted_word(k, &inferred));
-        let about = schema
-            .and_then(|s| s.get("description"))
-            .and_then(Value::as_str)
-            .map(|d| {
-                text(d.to_string())
-                    .font(k.ty.text_small)
-                    .color(k.c.text_base)
-                    .wrap()
-                    .w_full()
-            });
+        let about = schema.and_then(description_of).map(|d| {
+            text(d.to_string())
+                .font(k.ty.text_small)
+                .color(k.c.text_base)
+                .wrap()
+                .w_full()
+        });
         let allowed = allowed_of(schema);
         let values = (!allowed.is_empty()).then(|| {
             col()

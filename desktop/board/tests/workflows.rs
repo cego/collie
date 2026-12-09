@@ -254,7 +254,7 @@ fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits
     assert!(said(&runtime, "\"anyOf\""), "the fold shows the schema");
 }
 
-fn assert_input_kind(schema: Value, kind: &str) {
+fn input_row(schema: Value) -> Vec<String> {
     let harness = Harness::<App>::new();
     let inputs = json!([{
         "name": "value", "required": true, "strategy": null, "limits": [], "schema": schema,
@@ -267,11 +267,74 @@ fn assert_input_kind(schema: Value, kind: &str) {
         ),
     );
     tap_label(&mut runtime, "Plan", &mut 200.0);
-    let row = said_in(&runtime, "input-value");
+    said_in(&runtime, "input-value")
+}
+
+fn assert_input_kind(schema: Value, kind: &str) {
+    let row = input_row(schema);
     assert!(
         row.iter().any(|s| s == kind),
         "the row says {kind}: {row:?}"
     );
+}
+
+#[test]
+fn an_identified_enum_shows_its_description_and_choices_in_the_folded_row() {
+    let row = input_row(json!({
+        "$ref": "#/$defs/Then",
+        "$defs": { "Then": {
+            "type": "string",
+            "enum": ["finish", "release"],
+            "description": "What happens after merging",
+        } },
+    }));
+    for expected in ["string", "What happens after merging", "finish", "release"] {
+        assert!(row.iter().any(|s| s == expected), "{expected}: {row:?}");
+    }
+}
+
+#[test]
+fn an_any_of_union_shows_choices_and_titles_from_referenced_enum_branches() {
+    let row = input_row(json!({
+        "anyOf": [
+            { "$ref": "#/$defs/Next%20action%20~1%20finish" },
+            { "type": "string", "enum": ["release"], "title": "Release it" },
+        ],
+        "$defs": {
+            "Next action / finish": {
+                "type": "string",
+                "enum": ["finish"],
+                "title": "End at the merge request",
+                "description": "Explains only the finish choice",
+            },
+        },
+    }));
+    for expected in [
+        "finish",
+        "End at the merge request",
+        "release",
+        "Release it",
+    ] {
+        assert!(row.iter().any(|s| s == expected), "{expected}: {row:?}");
+    }
+    assert!(!row.iter().any(|s| s == "Explains only the finish choice"));
+}
+
+#[test]
+fn a_finite_one_of_union_shows_only_choices_accepted_by_exactly_one_branch() {
+    let row = input_row(json!({
+        "oneOf": [
+            { "$ref": "#/$defs/SelectLeft" },
+            { "type": "string", "enum": ["both", "right"], "title": "Select right" },
+        ],
+        "$defs": {
+            "SelectLeft": { "type": "string", "enum": ["left", "both"], "title": "Select left" },
+        },
+    }));
+    for expected in ["left", "Select left", "right", "Select right"] {
+        assert!(row.iter().any(|s| s == expected), "{expected}: {row:?}");
+    }
+    assert!(!row.iter().any(|s| s == "both"), "{row:?}");
 }
 
 #[test]
