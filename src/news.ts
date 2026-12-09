@@ -2,6 +2,7 @@
 import * as Arr from "effect/Array";
 import { Effect, FileSystem, Path, Schema, flow, Result } from "effect";
 import { NEWS_BATCH, NewsReceipt, Significance } from "./board-model";
+import type { NewsBatch } from "./board-model";
 import { appendJournal, readJournal } from "./journal";
 import { herdDir } from "./steering";
 import { nowIso } from "./time";
@@ -50,10 +51,7 @@ export const newsTrail = Effect.fn("News.trail")(function* (stateDir: string, ke
 export const read = (file: string) =>
   readJournal(file, LineJson).pipe(Effect.orElseSucceed(() => []));
 
-export interface Batch {
-  readonly items: ReadonlyArray<Item>;
-  readonly omitted: number;
-}
+export type Batch = typeof NewsBatch.Type;
 
 // WARNING: a sent item stays pending: a transport accepting it is not a conversation receiving it.
 export function pending(lines: ReadonlyArray<Line>, conversation = NATIVE, bound = NEWS_BATCH) {
@@ -179,13 +177,16 @@ const trim = Effect.fn("News.trim")(function* (file: string) {
   yield* fs.rename(tmp, file);
 });
 
+export const newsItemText = ({ text, project }: Batch["items"][number]) =>
+  project === undefined ? text : `[Project ${project.installation}:${project.id}] ${text}`;
+
 export function asText(batch: Batch) {
   if (batch.items.length === 0) {
     return "Nothing has happened that you have not seen.";
   }
   return Arr.join(
     [
-      ...Arr.map(batch.items, (item) => `- ${item.text}`),
+      ...Arr.map(batch.items, (item) => `- ${newsItemText(item)}`),
       ...(batch.omitted > 0
         ? [`- (${batch.omitted} older item(s) not listed here; they are still waiting)`]
         : []),

@@ -34,6 +34,7 @@ import { scheduleLines } from "../../../src/schedule-model";
 import { modelsLines } from "../../../src/catalogue-model";
 import { connectionsLines } from "../../../src/connection-model";
 import { DEFAULT_MODEL } from "../../../src/harness-choice";
+import { newsItemText } from "../../../src/news";
 import type { HoldInput, RunInput } from "../../../src/toolkit";
 import {
   answerWith,
@@ -1063,7 +1064,8 @@ export const flockNewsText = (batch: FlockBatch) =>
     [
       ...Arr.map(
         batch.items,
-        ({ machine, item }) => `- [${item.significance}] ${machine}:${item.run}: ${item.text}`,
+        ({ machine, item }) =>
+          `- [${item.significance}] ${machine}:${item.run}: ${newsItemText(item)}`,
       ),
       ...Arr.map(
         [...batch.omitted],
