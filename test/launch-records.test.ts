@@ -1,8 +1,19 @@
 import * as Arr from "effect/Array";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Deferred, Effect, Fiber, FileSystem, Result, Schema, Stream } from "effect";
+import {
+  Context,
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Result,
+  Schema,
+  Stream,
+} from "effect";
 import {
   Launched,
+  Launches,
   launchesOf,
   launchesOfAgents,
   orderLaunch,
@@ -17,6 +28,7 @@ import { makeRunModel } from "../src/run-model";
 import { boardTableWrites } from "../src/host";
 import { runEffect } from "./support/effect";
 import { recordsAt } from "./support/records";
+import { recordsReadLayer } from "../src/records";
 
 let stateDir: string;
 
@@ -280,4 +292,57 @@ test("a held Run's launches are read from SQLite once until one is recorded, ord
         Effect.provideService(HeldRecords, model.heldRecords),
       );
     }),
+  ));
+
+test("a launch the engine records is read by the door's very next read of a held Run, after the door's first read issued its only statement", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const counter = new Int32Array(new SharedArrayBuffer(4));
+      const unlinked = { counter, epoch: "e", invalidated: () => {}, disabled: () => {} };
+      const doorModel = yield* makeRunModel(stateDir, "installation", {
+        ...unlinked,
+        touched: () => {},
+      });
+      const model = yield* makeRunModel(stateDir, "installation", {
+        ...unlinked,
+        touched: doorModel.heard,
+      });
+      model.hold(new Set(["run-a"]));
+      doorModel.hold(new Set(["run-a"]));
+      const engine = yield* Layer.build(recordsAt(stateDir)).pipe(
+        Effect.map((built) => Context.get(built, Launches)),
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+      yield* engine.record(launch({ operation: "plan" }));
+      const door = yield* Layer.build(recordsReadLayer(stateDir)).pipe(
+        Effect.map((built) => Context.get(built, Launches)),
+        Effect.provideService(HeldRecords, doorModel.heldRecords),
+      );
+      const shown = Effect.map(issued(door.of(["run-a"])), (read) => ({
+        launches: Arr.map(read.value.get("run-a") ?? [], (one) => [
+          one.operation,
+          one.agentSession?.value ?? null,
+        ]),
+        statements: read.statements,
+      }));
+      expect((yield* shown).launches).toEqual([["plan", null]]);
+      expect((yield* shown).statements).toBe(0);
+
+      yield* engine.record(launch());
+      expect((yield* shown).launches).toEqual([
+        ["implement", null],
+        ["plan", null],
+      ]);
+      expect((yield* shown).statements).toBe(0);
+
+      yield* engine.order(launch({ operation: "plan" }));
+      yield* engine.order(launch());
+      yield* engine.session(launch(), { kind: "claude", value: "s-1" });
+      expect((yield* shown).launches).toEqual([
+        ["plan", null],
+        ["implement", "s-1"],
+      ]);
+      expect((yield* shown).statements).toBe(0);
+    }).pipe(Effect.scoped),
   ));

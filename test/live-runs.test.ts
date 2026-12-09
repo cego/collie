@@ -22,6 +22,10 @@ import { HeldRecords, StoreWrites, named } from "../src/store-writes";
 import { heldAsListed, listDoor, modelListing } from "../src/door";
 import type { Unlisted } from "../src/door";
 import { recordsReadLayer } from "../src/records";
+import { Artefacts } from "../src/artefacts";
+import { Launched, Launches, readLaunches, recordLaunch } from "../src/launches";
+import { NarrativeReport } from "../src/narrative-model";
+import { appendMetric } from "../src/metrics";
 import { factsOfView } from "../src/runs";
 import { fastForward, runEffect as runLive } from "./support/effect";
 import { installFakeSkills } from "./support/defs";
@@ -383,6 +387,8 @@ const stored = (run: string) =>
   ).pipe(Effect.orDie);
 
 const parsed = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const narrativeOf = Schema.decodeUnknownEffect(Schema.fromJsonString(NarrativeReport));
+const launchedOf = Schema.decodeUnknownEffect(Schema.fromJsonString(Launched));
 const JSON_COLUMNS = new Set(["answerer", "superseder", "messaged", "shipping"]);
 
 const routedAs = (
@@ -464,10 +470,10 @@ test("a Run the door and the engine's decisions read what SQLite holds while Liv
       yield* hosted(
         Effect.gen(function* () {
           const registry = yield* Registry;
-          const records = yield* Layer.build(recordsReadLayer(dir())).pipe(
-            Effect.map((built) => Context.get(built, RunRecords)),
+          const door = yield* Layer.build(recordsReadLayer(dir())).pipe(
             Effect.provideService(HeldRecords, doorModel.heldRecords),
           );
+          const records = Context.get(door, RunRecords);
           const kept = { revision: model.factsAt, views: new Map() };
           yield* (yield* Store).moved(({ left, joined }) =>
             model.wroteFacts(Arr.map([...left, ...joined], (row) => named.run(row.run))),
@@ -519,10 +525,77 @@ test("a Run the door and the engine's decisions read what SQLite holds while Liv
               const askedAgain = yield* statementsOf(asked);
               expect(askedAgain.value).toEqual(decisions);
               expect(askedAgain.statements === 0).toBe(live);
+
+              const sql = yield* SqlClient.SqlClient;
+              const narratives = yield* sql<{ readonly data: string }>`
+                SELECT data FROM collie_narratives WHERE run = ${run} ORDER BY ordinal
+              `.pipe(
+                Effect.flatMap((got) => Effect.forEach(got, (row) => narrativeOf(row.data))),
+                Effect.orDie,
+              );
+              const launches = yield* sql<{ readonly record: string }>`
+                SELECT record FROM collie_launches WHERE run = ${run}
+                ORDER BY ordered, stem || '.launch.json'
+              `.pipe(
+                Effect.flatMap((got) => Effect.forEach(got, (row) => launchedOf(row.record))),
+                Effect.orDie,
+              );
+              expect(narratives.length).toBeGreaterThan(0);
+              expect(launches.length).toBeGreaterThan(0);
+              const view = yield* registry.view(run);
+              expect(view?.narratives).toEqual(narratives);
+              const read = Effect.all({
+                engine: Effect.all({
+                  narratives: Effect.flatMap(Artefacts, (catalogue) => catalogue.reports(run)),
+                  launches: readLaunches(run),
+                }),
+                door: Effect.all({
+                  narratives: Context.get(door, Artefacts).reports(run),
+                  launches: Effect.map(
+                    Context.get(door, Launches).of([run]),
+                    (byRun) => byRun.get(run) ?? [],
+                  ),
+                }),
+              });
+              const expected = { narratives, launches };
+              expect(yield* read).toEqual({ engine: expected, door: expected });
+              const readAgain = yield* statementsOf(read);
+              expect(readAgain.value).toEqual({ engine: expected, door: expected });
+              expect(readAgain.statements === 0).toBe(live);
+            });
+          const launched = (runId: string, operation: string) =>
+            recordLaunch({
+              agent: `${runId}-${operation}`,
+              output: `${dir()}/agents/${runId}/${operation}.json`,
+              reused: false,
+              runId,
+              operation,
+              role: operation,
+              workflow: "echo",
+              harness: "claude",
             });
           const echo = yield* loaded("echo");
           const { runId } = yield* started(echo, "old", { text: "hi", times: 1 }, "task-old");
           yield* reaches(runId, "suspended");
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.writeFileString(`${dir()}/installation`, "host-a");
+          const view = yield* registry.view(runId);
+          const ran = factsOfView(dir(), view!);
+          yield* fs.makeDirectory(ran.evidence, { recursive: true });
+          yield* appendMetric(ran.evidence, {
+            at: "2026-11-01T00:00:00Z",
+            kind: "recovery",
+            subject: runId,
+            value: 0,
+            recoveryId: "episode-1",
+            park: "p1",
+            action: "healed",
+            outcome: "escalated",
+            cause: "unknown",
+            note: "The socket refused connections.",
+          });
+          yield* Effect.flatMap(Artefacts, (catalogue) => catalogue.reconcile(ran));
+          yield* launched(runId, "plan");
           yield* same(runId, true);
 
           yield* registry.control({ runId, control: STOP, set: true });
@@ -533,6 +606,8 @@ test("a Run the door and the engine's decisions read what SQLite holds while Liv
 
           expect((yield* registry.resume(runId)).applied).toBe(true);
           yield* reaches(runId, "suspended");
+          yield* same(runId, true);
+          yield* launched(runId, "review");
           yield* same(runId, true);
 
           yield* registry.answer({ runId, decision: "keep", value: "yes", request: "kept" });

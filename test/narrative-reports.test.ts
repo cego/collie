@@ -6,6 +6,7 @@ import { makeRunModel } from "../src/run-model";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { Artefacts } from "../src/artefacts";
+import { recordsReadLayer } from "../src/records";
 import { appendMetric } from "../src/metrics";
 import { sha256Hex } from "../src/attachments";
 import { appendCard } from "../src/cards";
@@ -394,4 +395,47 @@ test("a held Run's narratives are read from SQLite once until one is reconciled;
         Effect.provideService(HeldRecords, model.heldRecords),
       );
     }),
+  ));
+
+test("a narrative the engine reconciles is read by the door's very next read of a held Run, after the door's first read issued its only statement", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const counter = new Int32Array(new SharedArrayBuffer(4));
+      const unlinked = { counter, epoch: "e", invalidated: () => {}, disabled: () => {} };
+      const doorModel = yield* makeRunModel(rig.stateDir, "installation", {
+        ...unlinked,
+        touched: () => {},
+      });
+      const model = yield* makeRunModel(rig.stateDir, "installation", {
+        ...unlinked,
+        touched: doorModel.heard,
+      });
+      model.hold(new Set(["run-a"]));
+      doorModel.hold(new Set(["run-a"]));
+      const engine = yield* Layer.build(recordsAt(rig.stateDir)).pipe(
+        Effect.map((built) => Context.get(built, Artefacts)),
+        Effect.provideService(StoreWrites, model.wrote),
+        Effect.provideService(HeldRecords, model.heldRecords),
+      );
+      yield* fs.writeFileString(`${rig.stateDir}/installation`, "host-a");
+      const run = yield* madeRun(rig.stateDir, { id: "run-a" });
+      yield* appendCard(run.dir, legacyCard(run.id, "first-finding"));
+      yield* engine.reconcile(run);
+      const door = yield* Layer.build(recordsReadLayer(rig.stateDir)).pipe(
+        Effect.map((built) => Context.get(built, Artefacts)),
+        Effect.provideService(HeldRecords, doorModel.heldRecords),
+      );
+      const shown = Effect.map(issued(door.reports(run.id)), (read) => ({
+        keys: Arr.map(read.value, (report) => report.key),
+        statements: read.statements,
+      }));
+      expect((yield* shown).keys).toEqual(["card:first-finding"]);
+      expect((yield* shown).statements).toBe(0);
+
+      yield* appendCard(run.dir, legacyCard(run.id, "second-finding"));
+      yield* engine.reconcile(run);
+      expect((yield* shown).keys).toEqual(["card:first-finding", "card:second-finding"]);
+      expect((yield* shown).statements).toBe(0);
+    }).pipe(Effect.scoped),
   ));
