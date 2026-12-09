@@ -476,7 +476,10 @@ fn a_cards_answer_is_held_with_undo_and_sent_once_five_seconds_on() {
         answers(&harness),
         [json!({"_tag": "Answer", "runId": "r-t1", "decision": "c1", "value": "yes"})]
     );
-    assert_eq!(said(&runtime, "pending-answer"), "Sending Yes to mk-pc…");
+    assert_eq!(
+        said(&runtime, "card-t1-receipt-r-t1-c1"),
+        "Sending Yes to mk-pc…"
+    );
     runtime.frame_at(answered + 9_000.0);
     assert_eq!(answers(&harness).len(), 1, "sent once");
 }
@@ -674,6 +677,59 @@ fn a_sent_answer_says_so_beside_the_next_open_choice() {
     let answered = answer_yes(&mut runtime);
     runtime.frame_at(answered + 5_000.0);
     assert_eq!(answers(&harness).len(), 1);
-    assert_eq!(said(&runtime, "pending-answer"), "Sending Yes to mk-pc…");
+    assert_eq!(
+        said(&runtime, "card-t1-receipt-r-t1-c1"),
+        "Sending Yes to mk-pc…"
+    );
     assert_eq!(card_choices(&runtime), ["Flag", "Bare"]);
+}
+
+#[test]
+fn each_sent_answer_keeps_its_own_receipt_when_the_host_confirms_one() {
+    let harness = Harness::<App>::new();
+    let first = json!({"kind": "question", "run": "r-t1", "id": "c1", "step": "plan",
+        "topic": "the path", "text": "Keep the old path working?", "options": [
+            {"id": "yes", "title": "Yes"}, {"id": "no", "title": "No"}]});
+    let second = json!({"kind": "question", "run": "r-t2", "id": "c2", "step": "plan",
+        "topic": "the flag", "text": "Ship behind a flag?", "options": [
+            {"id": "flag", "title": "Flag"}, {"id": "bare", "title": "Bare"}]});
+    let mut runtime = on_board(
+        &harness,
+        card(
+            "t1",
+            "blocked",
+            json!({"decision": first, "questions": [first, second]}),
+        ),
+    );
+    let answered = answer_yes(&mut runtime);
+    press_at(&mut runtime, "card-t1-choice-flag", answered + 500.0);
+    runtime.frame_at(answered + 6_000.0);
+    assert_eq!(answers(&harness).len(), 2);
+    harness.fake.answer("act", Ok(json!("Answered")));
+    settle(&mut runtime, &harness, answered + 6_100.0);
+    assert_eq!(
+        said(&runtime, "card-t1-receipt-r-t1-c1"),
+        "Answered Yes; waiting for mk-pc's board"
+    );
+    assert_eq!(
+        said(&runtime, "card-t1-receipt-r-t2-c2"),
+        "Sending Flag to mk-pc…"
+    );
+}
+
+#[test]
+fn the_cards_recommended_choice_is_marked() {
+    let harness = Harness::<App>::new();
+    let asked = json!({"kind": "question", "run": "r-t1", "id": "c1", "step": "plan",
+        "topic": "the path", "text": "Keep the old path working?", "options": [
+            {"id": "yes", "title": "Yes", "recommended": true}, {"id": "no", "title": "No"}]});
+    let runtime = on_board(
+        &harness,
+        card(
+            "t1",
+            "blocked",
+            json!({"decision": asked, "questions": [asked]}),
+        ),
+    );
+    assert_eq!(card_choices(&runtime), ["Yes, recommended", "No"]);
 }

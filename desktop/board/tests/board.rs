@@ -901,13 +901,13 @@ fn a_question_is_answered_through_act_and_the_card_says_it_is_sending_then_waiti
     runtime.state.board.dialog = None;
     redraw(&mut runtime);
     assert_eq!(
-        node(&runtime, "pending-answer").unwrap()["name"],
+        node(&runtime, "card-t1-receipt-r-t1-c1").unwrap()["name"],
         "Sending Yes to mk-pc…"
     );
     harness.fake.answer("act", Ok(json!("Answered")));
     settle(&harness, &mut runtime);
     assert_eq!(
-        node(&runtime, "pending-answer").unwrap()["name"],
+        node(&runtime, "card-t1-receipt-r-t1-c1").unwrap()["name"],
         "Answered Yes; waiting for mk-pc's board"
     );
 }

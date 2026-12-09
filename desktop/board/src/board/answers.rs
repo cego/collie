@@ -121,14 +121,12 @@ fn sending_said(answer: &InFlight) -> String {
     }
 }
 
-/// The card's question block: the text, and the Answer button's label or the pending line.
+/// The card's question block: the text, the Answer button's label, and a receipt per answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CardQuestion {
     pub text: String,
     pub label: Option<String>,
-    pub pending: Option<String>,
-    /// The answers Desktop still holds, each with its own Undo.
-    pub held: Vec<Receipt>,
+    pub receipts: Vec<Receipt>,
     /// The first unanswered question, whose options the card answers in one click.
     pub asking: Option<Question>,
 }
@@ -138,50 +136,34 @@ pub struct Receipt {
     pub question: String,
     pub key: String,
     pub said: String,
+    /// Still held on Desktop, so Undo can take it back.
+    pub held: bool,
 }
 
 pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Option<CardQuestion> {
     let open = open_questions(task);
     let answer_of = |q: &Question| state.answers.get(&answer_key(installation, &q.run, &q.id));
     let unanswered: Vec<&&Question> = open.iter().filter(|q| answer_of(q).is_none()).collect();
-    let held: Vec<Receipt> = open
+    let receipts: Vec<Receipt> = open
         .iter()
         .filter_map(|q| {
             let key = answer_key(installation, &q.run, &q.id);
-            let answer = state.answers.get(&key).filter(|a| a.held)?;
+            let answer = state.answers.get(&key)?;
             Some(Receipt {
                 question: format!("{}-{}", q.run, q.id),
                 key,
                 said: sending_said(answer),
+                held: answer.held,
             })
         })
         .collect();
-    let sent: Vec<&InFlight> = open
-        .iter()
-        .filter_map(|q| answer_of(q))
-        .filter(|a| !a.held)
-        .collect();
-    let pending = sent.first().map(|first| {
-        let machine = &first.machine;
-        if sent.len() == 1 {
-            sending_said(first)
-        } else if sent.iter().any(|a| !a.confirmed) {
-            format!("Sending {} answers to {machine}…", sent.len())
-        } else {
-            format!(
-                "Answered {} questions; waiting for {machine}'s board",
-                sent.len()
-            )
-        }
-    });
     let first_text = || open.first().map(|q| q.text.clone());
     // A proposal takes the decision while questions stay open: their answers still show.
     let Some(Decision::Question(decision)) = &task.decision else {
-        return (!held.is_empty() || pending.is_some()).then(|| CardQuestion {
+        return (!receipts.is_empty()).then(|| CardQuestion {
             text: first_text().unwrap_or_default(),
             label: None,
-            pending,
-            held,
+            receipts,
             asking: None,
         });
     };
@@ -200,8 +182,7 @@ pub fn card_question(task: &Task, installation: &str, state: &Answering) -> Opti
     Some(CardQuestion {
         text,
         label,
-        pending,
-        held,
+        receipts,
         asking: unanswered.first().map(|q| (**q).clone()),
     })
 }

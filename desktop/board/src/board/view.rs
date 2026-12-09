@@ -1377,30 +1377,27 @@ fn card(
     };
     if let Some(asked) = answers::card_question(task, p.installation, &app.board.answering) {
         let mut block = asks("question", asked.text);
-        for receipt in asked.held {
-            let held = receipt.key;
-            block = block.child(
-                row()
-                    .w_full()
-                    .gap(8.0)
-                    .center_y()
-                    .child(
-                        text(receipt.said)
-                            .key(format!("{id}-receipt-{}", receipt.question))
-                            .font(k.ty.small)
-                            .color(c.text_muted)
-                            .role("status")
-                            .live_region(LiveRegion::Polite)
-                            .wrap()
-                            .shrink(),
-                    )
-                    .child(
-                        small_button("Undo".into(), ButtonVariant::Ghost)
-                            .on_press(move |app: &mut App| app.undo_answer(&held))
-                            .build(k)
-                            .key(format!("{id}-undo-{}", receipt.question)),
-                    ),
+        for receipt in asked.receipts {
+            let mut line = row().w_full().gap(8.0).center_y().child(
+                text(receipt.said)
+                    .key(format!("{id}-receipt-{}", receipt.question))
+                    .font(k.ty.small)
+                    .color(c.text_muted)
+                    .role("status")
+                    .live_region(LiveRegion::Polite)
+                    .wrap()
+                    .shrink(),
             );
+            if receipt.held {
+                let held = receipt.key;
+                line = line.child(
+                    small_button("Undo".into(), ButtonVariant::Ghost)
+                        .on_press(move |app: &mut App| app.undo_answer(&held))
+                        .build(k)
+                        .key(format!("{id}-undo-{}", receipt.question)),
+                );
+            }
+            block = block.child(line);
         }
         if let Some(question) = asked.asking.filter(|q| !q.options.is_empty()) {
             block = block.child(row().w_full().gap(6.0).flex_wrap().children(
@@ -1411,27 +1408,23 @@ fn card(
                         question.id.clone(),
                         option.id.clone(),
                     );
-                    small_button(option.title.clone(), ButtonVariant::Outline)
+                    let recommended = option.recommended == Some(true);
+                    let mut button = small_button(option.title.clone(), ButtonVariant::Outline)
                         .disabled(!live)
                         .on_press(move |app: &mut App| {
                             app.answer_on_card(&key, &run, &asked, &choice)
-                        })
-                        .build(k)
-                        .key(format!("{id}-choice-{}", option.id))
+                        });
+                    if recommended {
+                        button = button.icon(&icons::STAR);
+                    }
+                    let button = button.build(k).key(format!("{id}-choice-{}", option.id));
+                    if recommended {
+                        button.label(format!("{}, recommended", option.title))
+                    } else {
+                        button
+                    }
                 }),
             ));
-        }
-        if let Some(pending) = asked.pending {
-            block = block.child(
-                text(pending)
-                    .key("pending-answer")
-                    .font(k.ty.small)
-                    .color(c.text_muted)
-                    .role("status")
-                    .live_region(LiveRegion::Polite)
-                    .wrap()
-                    .w_full(),
-            );
         }
         if let Some(label) = asked.label {
             let key = key.clone();
