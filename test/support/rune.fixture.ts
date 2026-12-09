@@ -90,11 +90,13 @@ export const FLOCK: ReadonlyArray<FlockItem> = [
   { _tag: "Routes", profiles: ["local", "build", "laptop", "studio"] },
   { _tag: "Routed", machine: { profile: "local", name: "Local" } },
   snapshot(local, [
-    task({ id: "t1", name: "Strapi prod seeder", herd: "h1" }),
+    task({ id: "t1", name: "Strapi prod seeder", herd: "h1", phase: "building" }),
     task({
       id: "t2",
       name: "Fix the login redirect",
       state: "blocked",
+      phase: "review",
+      needs: true,
       narratives: REPORTS,
       decision: {
         kind: "question",
@@ -115,6 +117,7 @@ export const FLOCK: ReadonlyArray<FlockItem> = [
       id: "t3",
       name: "Release 0.119.0",
       state: "done",
+      phase: "done",
       mr: "https://gitlab.example/collie/-/merge_requests/301",
       mrState: "merged",
       checks: { state: "passed", at: "2026-11-05T10:00:00Z" },
@@ -127,18 +130,25 @@ export const FLOCK: ReadonlyArray<FlockItem> = [
     task({
       id: "b1",
       name: "Nightly evidence sweep",
+      phase: "building",
       held: "⏸ Held until 14:00.",
       heldBy: { by: "mk", reason: "waiting for the deploy" },
       checks: { state: "failed", name: "test", at: "2026-11-05T11:00:00Z" },
     }),
-    task({ id: "b2", name: "Bump effect to 4.2", state: "quiet", drift: "2 commits behind" }),
+    task({
+      id: "b2",
+      name: "Bump effect to 4.2",
+      state: "quiet",
+      drift: "2 commits behind",
+      phase: "building",
+    }),
   ]),
   {
     machine: build,
     message: {
       _tag: "Upsert",
       seq: 2,
-      task: task({ id: "b2", name: "Bump effect to 4.2", state: "active" }),
+      task: task({ id: "b2", name: "Bump effect to 4.2", state: "active", phase: "building" }),
     },
   },
   {
@@ -152,7 +162,7 @@ export const FLOCK: ReadonlyArray<FlockItem> = [
     _tag: "Saved",
     machine: { installation: "inst-studio", profile: "studio", name: "Studio" },
     herds: [{ id: "h1" }],
-    tasks: [task({ id: "s1", name: "Port the Flow map", herd: "h1" })],
+    tasks: [task({ id: "s1", name: "Port the Flow map", herd: "h1", phase: "building" })],
     build: "0.117.0",
     at: 1_793_800_000_000,
   },

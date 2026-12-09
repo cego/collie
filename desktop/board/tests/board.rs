@@ -244,6 +244,14 @@ fn done_lists_an_unseen_task_first_and_counts_every_finished_one() {
         })
         .collect();
     assert_eq!(rows, ["done-t-unseen", "done-t-seen"]);
+    let (done, _) = runtime.presented("done").expect("the Done column");
+    let (fold, _) = runtime
+        .presented("finished-earlier")
+        .expect("Finished earlier");
+    assert!(
+        fold[0] >= done[0] - 0.5 && fold[0] + fold[2] <= done[0] + done[2] + 0.5,
+        "Finished earlier stays inside Done: {fold:?} in {done:?}"
+    );
 }
 
 #[test]
@@ -3309,6 +3317,11 @@ fn each_task_is_drawn_in_the_phase_column_its_host_served_with_who_needs_you_cou
         "1 needs you"
     );
     assert!(node(&runtime, "planning-needs").is_none());
+    assert_eq!(
+        needs_you_said(&runtime, "card-t-stuck"),
+        1,
+        "one Needs you, not the state's word as well"
+    );
     let done = node(&runtime, "done").unwrap();
     assert!(
         within(&done).iter().any(
@@ -3357,6 +3370,11 @@ fn a_task_from_a_host_without_phases_is_drawn_in_building_with_its_question_and_
     );
     assert_eq!(cards_in(&runtime, "building"), ["Older host"]);
     assert!(!badged(&runtime, "card-t-old"));
+    assert_eq!(
+        needs_you_said(&runtime, "card-t-old"),
+        0,
+        "nothing on the card says Needs you"
+    );
     assert!(
         runtime
             .elements()
@@ -3387,6 +3405,16 @@ fn needs_you_only_dims_the_rest_and_a_project_chosen_in_the_menu_recounts_the_co
                 phased("t-2", "Payouts", "active", "building", json!({})),
                 false,
             ),
+            in_payments(
+                phased(
+                    "t-4",
+                    "Shipped",
+                    "done",
+                    "done",
+                    json!({"landed": true, "ended": NOW - DAY}),
+                ),
+                false,
+            ),
             phased(
                 "t-3",
                 "Elsewhere",
@@ -3403,7 +3431,7 @@ fn needs_you_only_dims_the_rest_and_a_project_chosen_in_the_menu_recounts_the_co
     let mut runtime = runtime_of(&harness, items);
     assert_eq!(
         columns(&runtime),
-        ["Planning, 0", "Building, 2", "Review & test, 1", "Done, 0"]
+        ["Planning, 0", "Building, 2", "Review & test, 1", "Done, 1"]
     );
     assert_eq!(drawn(&runtime, "card-t-2").opacity, 1.0);
     press(&mut runtime, "needs-only");
@@ -3414,17 +3442,21 @@ fn needs_you_only_dims_the_rest_and_a_project_chosen_in_the_menu_recounts_the_co
         "a Task that does not need you is dimmed"
     );
     assert!(drawn(&runtime, "card-t-3").opacity < 0.5);
+    assert!(
+        drawn(&runtime, "done-t-4").opacity < 0.5,
+        "a finished Task does not need you either"
+    );
     assert_eq!(drawn(&runtime, "card-t-1").opacity, 1.0);
     assert_eq!(
         columns(&runtime),
-        ["Planning, 0", "Building, 2", "Review & test, 1", "Done, 0"],
+        ["Planning, 0", "Building, 2", "Review & test, 1", "Done, 1"],
         "dimming counts nothing out"
     );
     press(&mut runtime, "projects-filter");
     choose(&mut runtime, "Payments");
     assert_eq!(
         columns(&runtime),
-        ["Planning, 0", "Building, 1", "Review & test, 1", "Done, 0"]
+        ["Planning, 0", "Building, 1", "Review & test, 1", "Done, 1"]
     );
     assert_eq!(cards_in(&runtime, "building"), ["Payouts"]);
 }
@@ -3463,5 +3495,126 @@ fn the_headline_says_who_needs_you_what_is_moving_and_which_plans_are_ready() {
     assert_eq!(
         node(&runtime, "header").unwrap()["name"],
         "3 need you · 4 others are moving · 1 plan is ready to hand over"
+    );
+}
+
+fn needs_you_said(runtime: &Runtime<App>, card: &str) -> usize {
+    runtime
+        .elements()
+        .iter()
+        .filter(|one| {
+            one.path.split('/').any(|part| part == card) && one.text.as_deref() == Some("Needs you")
+        })
+        .count()
+}
+
+fn at_width(app: App, width: f32) -> Runtime<App> {
+    let mut runtime = Runtime::new(
+        app,
+        view,
+        (width, 900.0),
+        Env {
+            system_dark: true,
+            scale: 1.0,
+        },
+    );
+    runtime.frame(0.0);
+    runtime.frame(0.016);
+    runtime
+}
+
+/// The columns a narrow board shows whole, between its Back and More columns.
+fn shown_whole(runtime: &Runtime<App>) -> Vec<&'static str> {
+    let (port, _) = runtime.presented("lanes-scroll").expect("the columns");
+    ["planning", "building", "review", "done"]
+        .into_iter()
+        .filter(|column| {
+            let (at, _) = runtime.presented(column).expect("a column");
+            at[0] >= port[0] - 0.5 && at[0] + at[2] <= port[0] + port[2] + 0.5
+        })
+        .collect()
+}
+
+#[test]
+fn back_and_more_columns_step_a_narrow_board_through_every_column() {
+    let harness = Harness::new();
+    let mut runtime = at_width(
+        app(
+            &harness,
+            vec![snapshot(
+                &pc(),
+                vec![
+                    phased("t-plan", "Shape", "active", "planning", json!({})),
+                    phased("t-build", "Port", "active", "building", json!({})),
+                    phased("t-read", "Read", "stopped", "review", json!({})),
+                ],
+            )],
+        ),
+        1180.0,
+    );
+    let mut forward = shown_whole(&runtime);
+    for _ in 0..4 {
+        press(&mut runtime, "lanes-more");
+        runtime.settle_all();
+        runtime.frame(2.0);
+        forward.extend(shown_whole(&runtime));
+    }
+    for column in ["planning", "building", "review", "done"] {
+        assert!(
+            forward.contains(&column),
+            "More columns shows {column} whole: {forward:?}"
+        );
+    }
+    let mut back = shown_whole(&runtime);
+    for _ in 0..4 {
+        press(&mut runtime, "lanes-back");
+        runtime.settle_all();
+        runtime.frame(2.0);
+        back.extend(shown_whole(&runtime));
+    }
+    for column in ["planning", "building", "review", "done"] {
+        assert!(
+            back.contains(&column),
+            "Back shows {column} whole: {back:?}"
+        );
+    }
+}
+
+#[test]
+fn a_headline_too_long_for_its_row_puts_the_filters_below_it_rather_than_clipping() {
+    let harness = Harness::new();
+    let mut tasks: Vec<Value> = (0..3)
+        .map(|n| {
+            phased(
+                &format!("t-ask-{n}"),
+                "Asks",
+                "blocked",
+                "review",
+                json!({"needs": true}),
+            )
+        })
+        .collect();
+    tasks.extend((0..4).map(|n| {
+        phased(
+            &format!("t-run-{n}"),
+            "Runs",
+            "active",
+            "building",
+            json!({}),
+        )
+    }));
+    tasks.push(phased(
+        "t-plan",
+        "Planned",
+        "stopped",
+        "planning",
+        json!({"planReady": true}),
+    ));
+    let runtime = at_width(app(&harness, vec![snapshot(&pc(), tasks)]), 1180.0);
+    let (said, _) = runtime.presented("header").expect("the headline");
+    let (filters, _) = runtime.presented("filters").expect("the filters");
+    assert!(
+        filters[1] >= said[1] + said[3] - 0.5,
+        "the filters wrap below the headline: {filters:?} under {said:?}"
     );
 }

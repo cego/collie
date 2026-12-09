@@ -77,7 +77,7 @@ fn a_card_a_flow_node_and_the_chat_log_say_what_they_are() {
     let tree = runtime().accessibility_json();
     let card = within(&tree)
         .into_iter()
-        .find(|node| node["name"] == "Fix the login redirect")
+        .find(|node| node["name"] == "Strapi prod seeder")
         .unwrap_or_else(|| panic!("no card in {tree:#}"));
     assert!(card["key"].as_str().unwrap().starts_with("card-"));
     assert_eq!(
@@ -301,6 +301,42 @@ fn a_card_that_moves_to_another_column_keeps_the_keyboard_on_its_control() {
             .into_iter()
             .any(|node| node["key"] == "review" && node["name"] == "Review & test, 1"),
         "the card really moved"
+    );
+}
+
+#[test]
+fn a_focused_card_that_finishes_hands_the_keyboard_to_its_row_in_done() {
+    let mut runtime = moving();
+    for _ in 0..60 {
+        press(&mut runtime, Key::Tab);
+        if focused(&runtime).is_some_and(|key| key.starts_with("card-")) {
+            break;
+        }
+    }
+    collie_desktop_board::frame_drawn(&runtime, 0.0);
+    runtime.state.apply(
+        serde_json::from_value(json!({
+            "machine": {"installation": "inst-pc", "profile": "local", "name": "mk-pc"},
+            "message": {"_tag": "Upsert", "seq": 2, "task": {
+                "id": "t-1", "name": "Refunds", "project": "content", "state": "done",
+                "phase": "done",
+                "steps": [], "sentence": "Refunds landed.", "age": "5m", "drift": null,
+                "held": null, "heldBy": null, "decision": null, "agents": [], "children": [],
+                "mr": null, "branch": null, "disposition": null, "landed": true, "ended": 2.0,
+                "mrState": null, "planReady": false, "offer": null, "run": "r-1",
+                "runs": ["r-1"], "at": 2.0}
+            },
+        }))
+        .unwrap(),
+    );
+    runtime.settle_all();
+    for at in 1..8 {
+        runtime.frame(f64::from(at) * 0.1);
+    }
+    assert_eq!(focused(&runtime).as_deref(), Some("done-t-1"));
+    assert_eq!(
+        runtime.state.board.refocus, None,
+        "nothing is left waiting to take the keyboard back"
     );
 }
 

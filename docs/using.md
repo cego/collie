@@ -811,29 +811,28 @@ action that ends its wait — Open MR (Open PR for a pull request), Resume, Mark
 the first offer its workflow declares, under the title it gave it (the shipped plan's is
 **Implement now**, refused with how to build it for a plan that spans repositories; a plan
 that declares none gets no button) — with Mark merged and Mark
-abandoned beside it in the menu. Within Waiting on you, the newest ending is at the top; anything
-older than a week folds into one counted line, `▸ 9 older than a week`, and the header
-counts the week's endings while the fold counts the rest. **Finished** is work that landed
+abandoned beside it in the menu. Within Waiting on you, the newest ending is at the top, and
+the host's header sentence counts only the week's endings. **Finished** is work that landed
 — everything it owes is settled: each merge request merged on its forge, recorded merged,
 abandoned, or superseded while closed or by a Run of another Task; a plan with a
-disposition; or nothing to file at all — as one line, `3 finished today,
-1 failed`, until you click it open; anything older than a day is behind `older…`, which
-reads it from this checkout's history rather than carding every Run Collie has ever kept.
+disposition; or nothing to file at all. On Desktop it is a line in the Done column; once it
+is older than a day it is archived and listed under **Finished earlier** at Done's foot,
+read from each Machine's history rather than carding every Run Collie has ever kept.
 The day counts from when the Task's Runs last worked: opening a record, or recording what
-became of the work, is not work, so a month-old Task marked abandoned today goes straight
-behind `older…`.
-Only landed work goes behind `older…`: a Task that still owes a merge request stays on the
+became of the work, is not work, so a month-old Task marked abandoned today is archived
+at once.
+Only landed work is archived: a Task that still owes a merge request stays on the
 board however old it is. Going behind it archives the Task, once: the host does not work its
 card out again until a steer to one of its agents, a resume, a Follow-up, or a new Run on its
 branch or merge request puts it back on the board. The forge is not polled about an archived
 Task's merge request; when you open its detail and the read finds it reopened, the Task is
 back on the board.
 An **Unseen** card — a Run that ended by itself with a report and nothing to land, which
-nobody has opened since — is drawn above that line, marked `● unseen`, and still counted in
-it, however old: it does not go behind `older…` until it is seen. Its sentence states how the Run ended and then quotes the report as the Run's own:
+nobody has opened since — is listed first in Done, marked **Unseen** where its card is drawn,
+and counted with the rest, however old: it is not archived until it is seen. Its sentence states how the Run ended and then quotes the report as the Run's own:
 `Completed. It reported: “two blockers remain”`. Opening its record, or its **Acknowledge**
-button, records it seen once for the whole Flock, on every board and Desktop, and it goes back
-behind the line.
+button, records it seen once for the whole Flock, on every board and Desktop, and it takes its place
+among the rest of Done.
 
 Substantial agent findings and recovery diagnoses have **Open report** on the native
 card. It opens the complete retained Markdown while the card keeps a concise summary,
@@ -922,39 +921,28 @@ count, so a GitHub checkout that also has an old GitLab remote is GitHub. A chec
 any other host has no forge; generated branch naming and the merge request step both
 refuse it and name the host.
 
-The header sentence counts the whole Herd, not what the search left: `One task is
+`collie board` and chat open with a header sentence that counts the whole Herd: `One task is
 waiting on you. 1 ready to release, 2 waiting on you. 4 working, 1 gone quiet.` — the
-middle counts being this week's endings, the older ones sitting behind the fold — amber while anything needs
-you and muted otherwise. After it, each Subscription's busiest window in a few characters —
-`claude 31% · chatgpt 2%`, naming the model where a model's own window is the busiest
-(`claude Opus out`) — amber at 90% or more and `out` once one is Exhausted; see [Usage](#usage). Beside it, a search field matching a task's name, its project, its branch
-and what its agents are called and are doing, and **New run**.
+middle counts being this week's endings. Desktop's board opens with its headline instead
+(see above), amber while anything needs you, and its toolbar gives each Subscription's
+busiest window in a few characters — `claude 31% · chatgpt 2%`, naming the model where a
+model's own window is the busiest (`claude Opus out`) — amber at 90% or more and `out` once
+one is Exhausted; see [Usage](#usage).
 
 ```
-collie  One task is waiting on you. 1 ready to release. 2 working, 1 gone quiet.   ⌕ find a task   + New run
+1 needs you · 2 others are moving          Needs you only   Following   All Projects ▾
 
-NEEDS YOU
-┌─────────────────────────────────────────┐
-│◆ RUM sourcemap upload  frontend-core  9m│
-│Waiting on your answer about the cap.    │
-└─────────────────────────────────────────┘
-WAITING ON YOU · 1
-┌─────────────────────────────────────────┐
-│✓ Control plane redesign    collie    2h │
-│Ready to release: mk/collie!65 is open   │
-│and its checks passed at 1a2b3c4. Next:  │
-│merge it, or tell builder to.            │
-│✓✓✓✓✓  done                              │
-│ Open MR   ⋯                             │
-└─────────────────────────────────────────┘
-WORKING · 2
-┌─────────────────────────────────────────┐┌────────────────────────────────────┐
-│● Strapi prod seeder        content   58m││● Docs run          collie       5h │
-│Fixing the review findings, round 2 of 5.││Building, but silent for 3 hours.   │
-│↯ editing src/board.ts, outside the      ││                                    │
-│✓●○  review  2 agents                    ││●○○  build  1 agent                 │
-└─────────────────────────────────────────┘└────────────────────────────────────┘
-▸ 1 finished today
+PLANNING  0        BUILDING  2                REVIEW & TEST  1           DONE  1
+Nothing is being   ┌──────────────────────┐   ┌──────────────────────┐   Release 0.119.0
+planned.           │ Strapi prod seeder   │   │ Needs you            │   · Landed 5 Nov
+                   │ Fixing the review    │   │ RUM sourcemap upload │
+                   │ findings, round 2.   │   │ Waiting on your      │   ▸ Finished earlier
+                   └──────────────────────┘   │ answer about the cap.│
+                   ┌──────────────────────┐   └──────────────────────┘
+                   │ Docs run             │
+                   │ Building, but silent │
+                   │ for 3 hours.         │
+                   └──────────────────────┘
 ```
 
 A held Task carries one more line under its sentence — `⏸ Held until 14:00.`, on your own
@@ -969,16 +957,15 @@ directory until then. A proposal card lists every action it would carry out, `�
 now` where the target's own authority already covers it and `? needs your yes` where it
 does not, with the proposal's id and hash beside **Confirm** — your yes is consent to that
 payload, and nothing else on the card can give it. **Decline** declines it. Either way the
-card leaves Needs you and the header recounts.
+card stops needing you once the host says so, and the counts follow.
 
 The sentence is the step's own words where its workflow gives it a `summary`
 (the module says what it is doing), and the step kind's own verb where it does not. A
 step id never reaches it.
 
 A glyph says where the Task is: ✓ done, ● working, ◆ waiting on you, ○ not yet, ✗ failed,
-■ stopped. A card whose state is worth interrupting you for carries a coloured edge — amber
-for a question or a gate, red for a proposal or a failure, purple for one that has gone
-quiet. A [plan that spans repositories](workflows.md#plans-that-span-repositories) is one
+■ stopped. On Desktop a card the host says needs you is washed amber, with an amber edge
+and its **Needs you** chip; the others are drawn plain. A [plan that spans repositories](workflows.md#plans-that-span-repositories) is one
 card, whose sentence names the wave and which repository is next.
 
 **Click a card** and its whole record slides over the board — intent, the steps

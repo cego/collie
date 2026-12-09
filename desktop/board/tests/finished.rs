@@ -114,7 +114,9 @@ fn press(runtime: &mut Runtime<App>, key: &str) {
 /// Finished earlier is at the foot of Done, which a narrow board scrolls to.
 fn open_finished_earlier(runtime: &mut Runtime<App>) {
     if !keys(runtime, "lanes-more").is_empty() {
-        press(runtime, "lanes-more");
+        for _ in 0..3 {
+            press(runtime, "lanes-more");
+        }
     }
     press(runtime, "finished-earlier");
 }

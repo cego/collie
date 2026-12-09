@@ -220,6 +220,8 @@ pub struct Board {
     pub width: f32,
     /// The column width last drawn, so a change of it lands at once rather than springing.
     pub lane: std::cell::Cell<f32>,
+    /// How far the columns are scrolled sideways, as their viewport last said.
+    pub lanes_x: std::rc::Rc<std::cell::Cell<f32>>,
     /// The control the keyboard last had, and the card and place it was in, as a frame drew it.
     pub focus_seen: std::cell::RefCell<Option<view::FocusSeen>>,
     /// A control to put focus back on once the card it is in shows again.

@@ -20,6 +20,7 @@ use std::collections::HashMap;
 
 const LANE_MIN: f32 = 248.0;
 const DONE_MIN: f32 = 204.0;
+const DIMMED: f32 = 0.38;
 const GAP: f32 = 12.0;
 const PAD: f32 = 24.0;
 
@@ -106,9 +107,16 @@ pub fn view_in(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             lanes = lanes.child(part);
         }
         if overflows {
-            body = body.child(lanes_nav(k));
+            body = body.child(lanes_nav(k, &app.board.lanes_x, lane + GAP));
         }
-        body = body.child(el().key("lanes-scroll").w_full().scroll_x().child(lanes));
+        let at = app.board.lanes_x.clone();
+        body = body.child(
+            el().key("lanes-scroll")
+                .w_full()
+                .scroll_x()
+                .on_scroll_offset(move |pos: rune::ScrollPos| at.set(pos.offset[0]))
+                .child(lanes),
+        );
     }
 
     let scroll = col()
@@ -343,6 +351,7 @@ fn header(app: &App, k: &Kit, placed: &[Placed<'_>], layer: &mut Vec<El>) -> El 
     row()
         .key("board-header")
         .w_full()
+        .flex_wrap()
         .center_y()
         .gap(8.0)
         .children(urgent.then(|| {
@@ -358,7 +367,8 @@ fn header(app: &App, k: &Kit, placed: &[Placed<'_>], layer: &mut Vec<El>) -> El 
                 .role("status")
                 .label(said)
                 .live_region(LiveRegion::Polite)
-                .truncate()
+                .wrap()
+                .min_w(280.0)
                 .grow(1.0)
                 .shrink(),
         )
@@ -448,13 +458,23 @@ fn filters(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(menu.build(k, layer))
 }
 
-/// Back and More columns, where the columns are wider than the board.
-fn lanes_nav(k: &Kit) -> El {
-    let to = |said: &str, key: &str, x: f32| {
+/// Back and More columns, where the columns are wider than the board: each steps to the start
+/// of the column before or after where the columns rest.
+fn lanes_nav(k: &Kit, at: &std::rc::Rc<std::cell::Cell<f32>>, step: f32) -> El {
+    let to = |said: &str, key: &str, forward: bool| {
+        let at = at.clone();
         Button::new(said)
             .variant(ButtonVariant::Outline)
             .control_size(ControlSize::Small)
-            .on_press_tx(move |_: &mut App, tx| tx.scroll_to_x("lanes-scroll", x))
+            .on_press_tx(move |_: &mut App, tx| {
+                let x = at.get();
+                let column = if forward {
+                    ((x + 0.5) / step).floor() + 1.0
+                } else {
+                    ((x - 0.5) / step).ceil() - 1.0
+                };
+                tx.scroll_to_x("lanes-scroll", column.max(0.0) * step);
+            })
             .build(k)
             .key(key.to_string())
     };
@@ -463,9 +483,9 @@ fn lanes_nav(k: &Kit) -> El {
         .w_full()
         .gap(6.0)
         .center_y()
-        .child(to("Back", "lanes-back", 0.0))
+        .child(to("Back", "lanes-back", false))
         .child(el().grow(1.0))
-        .child(to("More columns", "lanes-more", f32::MAX))
+        .child(to("More columns", "lanes-more", true))
 }
 
 fn empty_said(column: Column) -> &'static str {
@@ -510,12 +530,33 @@ fn done_list(app: &App, k: &Kit, done: &[&Placed<'_>], ids: &HashMap<String, Str
             said.push(project);
         }
         let opens = p.key.clone();
-        Button::new(said.join(" · "))
+        let watched = &ids[&p.key];
+        let key = format!("done-{}", watched.trim_start_matches("card-"));
+        let row = Button::new(said.join(" · "))
             .variant(ButtonVariant::Ghost)
             .control_size(ControlSize::Small)
             .on_press(move |app: &mut App| app.open_card(&opens))
             .build(k)
-            .key(format!("done-{}", ids[&p.key].trim_start_matches("card-")))
+            .key(key.clone());
+        let prefix = format!("{watched}-");
+        let row = if app
+            .board
+            .refocus
+            .as_ref()
+            .is_some_and(|asked| asked == watched || asked.starts_with(&prefix))
+        {
+            row.on_layout_tx(move |app: &mut App, _, tx| {
+                app.board.refocus = None;
+                tx.focus_when_shown(key.clone(), true);
+            })
+        } else {
+            row
+        };
+        if app.board.needs_only && !needs_you(task) {
+            row.opacity(DIMMED)
+        } else {
+            row
+        }
     });
     col().key("done-list").gap(2.0).w_full().children(rows)
 }
@@ -895,8 +936,6 @@ fn disclosure(
         .h(28.0)
         .pl(4.0)
         .pr(10.0)
-        // The chevron hangs in the margin, so the title lines up with the sections' own.
-        .ml(-24.0)
         .radius(6.0)
         .center_y()
         .hover(k.c.hover)
@@ -1111,16 +1150,20 @@ fn card(
     let menu = menu.build(k, layer);
 
     // Its name, then how it stands and where its work is.
-    let mut status = row().key("status").w_full().gap(6.0).center_y().child(pill(
-        k,
-        "state",
-        cards::card_state_label(task),
-        if queued {
-            None
-        } else {
-            state_tone(k, &task.state)
-        },
-    ));
+    let mut status = row().key("status").w_full().gap(6.0).center_y().children(
+        (queued || task.state != State::Blocked).then(|| {
+            pill(
+                k,
+                "state",
+                cards::card_state_label(task),
+                if queued {
+                    None
+                } else {
+                    state_tone(k, &task.state)
+                },
+            )
+        }),
+    );
     if task.unseen == Some(true) {
         status = status.child(
             pill(k, "unseen", "Unseen", Some(&c.info))
@@ -1634,7 +1677,7 @@ fn card(
         None => card,
     };
     let dimmed = app.board.needs_only && !needs;
-    let opacity = if live { 1.0 } else { 0.6 } * if dimmed { 0.38 } else { 1.0 };
+    let opacity = if live { 1.0 } else { 0.6 } * if dimmed { DIMMED } else { 1.0 };
     if opacity < 1.0 {
         card.opacity(opacity)
     } else {
