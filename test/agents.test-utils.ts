@@ -1857,8 +1857,8 @@ export const register = (share: number) => {
         const managed = yield* managedCodex;
         class DiesBeforeDelivery extends Herdr {
           killed = false;
-          override agentStatus(target: string) {
-            const status = super.agentStatus(target);
+          override agentTurn(target: string) {
+            const status = super.agentTurn(target);
             return Effect.suspend(() => {
               if (!this.killed && Bun.file(`${dir}/agents/r1/second.prompt.md`).size > 0) {
                 this.killed = true;
