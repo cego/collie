@@ -1,7 +1,19 @@
 import * as Arr from "effect/Array";
 import type { PlatformServices } from "./platform";
 import type { Schema } from "effect";
-import { Config, Context, Data, Deferred, Duration, Effect, Option, Queue, Stream } from "effect";
+import {
+  Config,
+  Context,
+  Data,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  Option,
+  Queue,
+  Stream,
+} from "effect";
 import type { PluginEnv } from "./env";
 import { reason } from "./naming";
 import type { HerdrMachine } from "./peers-model";
@@ -177,39 +189,125 @@ export const sameRoster = Arr.makeEquivalence<AgentInfo>(
     before.cwd === after.cwd,
 );
 
-const watching = new Map<string, Deferred.Deferred<{ current: HcSnapshot }, HerdrError>>();
+type Seen = (view: HcSnapshot, note: HcNote | null) => void;
 
-const watched = (socket: string) =>
-  Effect.suspend(() => {
-    const found = watching.get(socket);
-    if (found !== undefined) {
-      return Deferred.await(found);
-    }
-    const ready = Deferred.makeUnsafe<{ current: HcSnapshot }, HerdrError>();
-    watching.set(socket, ready);
-    const follow = Effect.gen(function* () {
+interface Hub {
+  view: HcSnapshot | undefined;
+  tried: Deferred.Deferred<void>;
+  readonly followers: Set<Seen>;
+  stop: Effect.Effect<void>;
+}
+
+const hubs = new Map<string, Hub>();
+const kept: Seen = () => undefined;
+
+const following = (socket: string, hub: Hub) => {
+  let failures = 0;
+  const subscribed = Stream.unwrap(
+    Effect.gen(function* () {
       const hc = yield* connectCore(socket);
-      const view = { current: snapshotOf(yield* hc.call("events.subscribe", {})) };
-      yield* Deferred.succeed(ready, view);
-      for (;;) {
-        view.current = applyNote(view.current, yield* Queue.take(hc.notes));
-      }
-    }).pipe(
-      Effect.scoped,
-      Effect.mapError(coreFailure),
-      Effect.onExit((exit) =>
-        Effect.suspend(() => {
-          if (watching.get(socket) === ready) {
-            watching.delete(socket);
-          }
-          return exit._tag === "Failure"
-            ? Deferred.failCause(ready, exit.cause).pipe(Effect.asVoid)
-            : Effect.void;
+      hub.view = snapshotOf(yield* hc.call("events.subscribe", {}));
+      Deferred.doneUnsafe(hub.tried, Exit.void);
+      failures = 0;
+      const unnoted: HcNote | null = null;
+      return Stream.concat(
+        Stream.succeed(unnoted),
+        // WARNING: a closed connection shuts its queue down, which reads as an interruption, not an end.
+        Stream.fromQueue(hc.notes).pipe(Stream.catchCause(() => Stream.empty)),
+      );
+    }),
+  ).pipe(
+    Stream.catch(() => {
+      failures += 1;
+      Deferred.doneUnsafe(hub.tried, Exit.void);
+      return Stream.empty;
+    }),
+    Stream.concat(
+      Stream.fromEffectDrain(
+        Effect.sync(() => {
+          hub.view = undefined;
+          hub.tried = Deferred.makeUnsafe<void>();
         }),
       ),
+    ),
+  );
+  return resubscribingToCore(subscribed, () => failures).pipe(
+    Stream.runForEach((note) =>
+      Effect.sync(() => {
+        const view = hub.view;
+        if (
+          view === undefined ||
+          note?.method === "heartbeat" ||
+          (note?.method === "event" && note.params.seq <= view.seq)
+        ) {
+          return;
+        }
+        const seen = note === null ? view : (hub.view = applyNote(view, note));
+        for (const follower of hub.followers) {
+          follower(seen, note);
+        }
+      }),
+    ),
+  );
+};
+
+const hubOf = (socket: string) =>
+  Effect.suspend(() => {
+    const found = hubs.get(socket);
+    if (found !== undefined) {
+      return Effect.succeed(found);
+    }
+    const made: Hub = {
+      view: undefined,
+      tried: Deferred.makeUnsafe<void>(),
+      followers: new Set(),
+      stop: Effect.void,
+    };
+    hubs.set(socket, made);
+    return Effect.forkDetach(following(socket, made)).pipe(
+      Effect.map((fiber) => {
+        made.stop = Fiber.interrupt(fiber);
+        return made;
+      }),
     );
-    return Effect.forkDetach(follow).pipe(Effect.andThen(Deferred.await(ready)));
   });
+
+const unfollow = (socket: string, hub: Hub, seen: Seen) =>
+  Effect.suspend(() => {
+    hub.followers.delete(seen);
+    if (hub.followers.size > 0 || hubs.get(socket) !== hub) {
+      return Effect.void;
+    }
+    hubs.delete(socket);
+    return hub.stop;
+  });
+
+// WARNING: the view is updated in place, so a follower reads it before it returns.
+const toldOn = <A>(
+  raw: PluginEnv["raw"],
+  see: (view: HcSnapshot, note: HcNote | null, emit: (value: A) => void) => void,
+) => {
+  const returned: Stream.Stream<A, never, PlatformServices> = Stream.callback<
+    A,
+    never,
+    PlatformServices
+  >((queue) =>
+    Effect.gen(function* () {
+      const socket = yield* coreSocket(raw);
+      const emit = (value: A) => {
+        Queue.offerUnsafe(queue, value);
+      };
+      const seen: Seen = (view, note) => see(view, note, emit);
+      const hub = yield* hubOf(socket);
+      if (hub.view !== undefined) {
+        seen(hub.view, null);
+      }
+      hub.followers.add(seen);
+      yield* Effect.addFinalizer(() => unfollow(socket, hub, seen));
+    }),
+  );
+  return returned;
+};
 
 export class Herdr {
   constructor(readonly env: PluginEnv) {}
@@ -244,48 +342,21 @@ export class Herdr {
     return returned;
   }
 
-  // WARNING: subscribed again at once when the stream drops, and backed off only while core cannot be reached; each subscription's snapshot, as a told of null, resyncs what moved while it was down.
-  private told() {
-    const env = this.env;
-    let failures = 0;
-    const subscribed = Stream.unwrap(
-      Effect.gen(function* () {
-        const hc = yield* connectCore(yield* coreSocket(env.raw));
-        let view = snapshotOf(yield* hc.call("events.subscribe", {}));
-        failures = 0;
-        const unnoted: HcNote | null = null;
-        const first = { view, note: unnoted };
-        return Stream.concat(
-          Stream.succeed(first),
-          // WARNING: a closed connection shuts its queue down, which reads as an interruption, not an end.
-          Stream.fromQueue(hc.notes).pipe(
-            Stream.catchCause(() => Stream.empty),
-            Stream.map((note) => ({ view: (view = applyNote(view, note)), note })),
-          ),
-        );
-      }),
-    );
-    return resubscribingToCore(
-      subscribed.pipe(
-        Stream.catch(() => {
-          failures += 1;
-          return Stream.empty;
-        }),
-      ),
-      () => failures,
-    );
+  // WARNING: after core's stream drops, each follower is told the fresh view with a null note, to resync what moved meanwhile.
+  private told<A>(see: (view: HcSnapshot, note: HcNote | null, emit: (value: A) => void) => void) {
+    return toldOn(this.env.raw, see);
   }
 
   private followed(counts: (type: string) => boolean) {
-    const returned: Stream.Stream<void, never, PlatformServices> = this.told().pipe(
-      Stream.filter(
-        ({ note }) =>
-          note === null ||
-          note.method === "missed" ||
-          (note.method === "event" && counts(note.params.type)),
-      ),
-      Stream.as(undefined),
-    );
+    const returned: Stream.Stream<void, never, PlatformServices> = this.told((_, note, emit) => {
+      if (
+        note === null ||
+        note.method === "missed" ||
+        (note.method === "event" && counts(note.params.type))
+      ) {
+        emit(undefined);
+      }
+    });
     return returned;
   }
 
@@ -298,58 +369,61 @@ export class Herdr {
       let statuses: ReadonlyMap<string, AgentInfo["status"]> | undefined;
       let names: ReadonlyMap<string, string> = new Map();
       let turns: ReadonlyMap<string, number> = new Map();
-      return this.told().pipe(
-        Stream.map(({ view, note }) => {
-          const roster = rosterOf(view);
-          if (onAgentMoved === undefined) {
-            return roster;
-          }
-          const now = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.status] as const));
-          const named = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.name] as const));
-          const turned = new Map(
-            Arr.map(
-              roster,
-              (agent) => [agent.paneId, view.terminals.get(agent.paneId)?.turn ?? 0] as const,
-            ),
-          );
-          const at = note?.method === "event" ? (note.params.terminal ?? "") : "";
-          if (
-            note?.method === "event" &&
-            AGENT_EVENTS.has(note.params.type) &&
-            (now.has(at) || statuses?.has(at)) &&
-            (note.params.type !== "status" || now.get(at) !== statuses?.get(at))
-          ) {
-            onAgentMoved(named.get(at) ?? names.get(at) ?? at, false);
-          }
-          if ((note === null || note.method === "missed") && statuses !== undefined) {
-            for (const pane of new Set([...now.keys(), ...statuses.keys()])) {
-              if (now.get(pane) !== statuses.get(pane) || turned.get(pane) !== turns.get(pane)) {
-                onAgentMoved(named.get(pane) ?? names.get(pane) ?? pane, true);
-              }
+      const roster: (view: HcSnapshot, note: HcNote | null) => ReadonlyArray<AgentInfo> = (
+        view,
+        note,
+      ) => {
+        const roster = rosterOf(view);
+        if (onAgentMoved === undefined) {
+          return roster;
+        }
+        const now = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.status] as const));
+        const named = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.name] as const));
+        const turned = new Map(
+          Arr.map(
+            roster,
+            (agent) => [agent.paneId, view.terminals.get(agent.paneId)?.turn ?? 0] as const,
+          ),
+        );
+        const at = note?.method === "event" ? (note.params.terminal ?? "") : "";
+        if (
+          note?.method === "event" &&
+          AGENT_EVENTS.has(note.params.type) &&
+          (now.has(at) || statuses?.has(at)) &&
+          (note.params.type !== "status" || now.get(at) !== statuses?.get(at))
+        ) {
+          onAgentMoved(named.get(at) ?? names.get(at) ?? at, false);
+        }
+        if ((note === null || note.method === "missed") && statuses !== undefined) {
+          for (const pane of new Set([...now.keys(), ...statuses.keys()])) {
+            if (now.get(pane) !== statuses.get(pane) || turned.get(pane) !== turns.get(pane)) {
+              onAgentMoved(named.get(pane) ?? names.get(pane) ?? pane, true);
             }
           }
-          statuses = now;
-          names = named;
-          turns = turned;
-          return roster;
-        }),
-        Stream.changesWith(sameRoster),
-      );
+        }
+        statuses = now;
+        names = named;
+        turns = turned;
+        return roster;
+      };
+      return this.told<ReadonlyArray<AgentInfo>>((view, note, emit) =>
+        emit(roster(view, note)),
+      ).pipe(Stream.changesWith(sameRoster));
     });
     return returned;
   }
 
   agentTold(name: string) {
-    const returned: Stream.Stream<void, never, PlatformServices> = this.told().pipe(
-      Stream.filter(
-        ({ view, note }) =>
-          note === null ||
-          note.method === "missed" ||
-          (note.method === "event" &&
-            (view.terminals.get(note.params.terminal ?? "")?.name ?? name) === name),
-      ),
-      Stream.as(undefined),
-    );
+    const returned: Stream.Stream<void, never, PlatformServices> = this.told((view, note, emit) => {
+      if (
+        note === null ||
+        note.method === "missed" ||
+        (note.method === "event" &&
+          (view.terminals.get(note.params.terminal ?? "")?.name ?? name) === name)
+      ) {
+        emit(undefined);
+      }
+    });
     return returned;
   }
 
@@ -484,9 +558,13 @@ export class Herdr {
   private liveTerminal(target: string) {
     const returned: HerdrEffect<HcTerminal> = this.onCore((socket) =>
       Effect.gen(function* () {
-        const view = yield* watched(socket);
+        const hub = yield* hubOf(socket);
+        hub.followers.add(kept);
+        if (hub.view === undefined) {
+          yield* Deferred.await(hub.tried);
+        }
         const named = Arr.filter(
-          [...view.current.terminals.values()],
+          [...(hub.view?.terminals.values() ?? [])],
           (one) => one.name === target,
         );
         // WARNING: A restarted agent shares its name with the incarnation core lost: prefer the live one.

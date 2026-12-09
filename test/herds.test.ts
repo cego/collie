@@ -135,6 +135,36 @@ test("an agent whose turn advanced while core's events were down, its status unc
     }),
   ));
 
+test("the host follows core's events over one subscription, however many follow them", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const herdrs = [new Herdr(rig.pluginEnv()), new Herdr(rig.pluginEnv())];
+      const followers = Arr.flatMap(herdrs, (herdr) => [
+        herdr.agentRoster().pipe(Stream.as(undefined)),
+        herdr.agentRoster(() => undefined).pipe(Stream.as(undefined)),
+        herdr.terminalsEnded(),
+        herdr.agentTold("impl-1"),
+        herdr.agentTold("impl-2"),
+      ]);
+      const told = yield* Effect.forEach(followers, (follower) =>
+        Effect.gen(function* () {
+          const first = yield* Deferred.make<void>();
+          yield* Stream.runForEach(follower, () => Deferred.succeed(first, undefined)).pipe(
+            Effect.forkChild,
+          );
+          return first;
+        }),
+      );
+      yield* Effect.forEach(told, (first) =>
+        Deferred.await(first).pipe(Effect.timeout("10 seconds")),
+      );
+      yield* rig.addAgent("impl-1");
+      yield* herdrs[1]!.agentStatus("impl-1");
+      const subscribes = Arr.filter(yield* rig.calls(), (call) => call.cmd === "events.subscribe");
+      expect(subscribes.length).toBe(1);
+    }),
+  ));
+
 test("a roster whose agent moved its cwd, or whose agents came in another order, is a new roster", () => {
   const agent: (name: string, cwd: string) => AgentInfo = (name, cwd) => ({
     name,

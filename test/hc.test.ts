@@ -30,7 +30,60 @@ const event: (seq: number, type: string, at: string, data: Schema.Json) => HcNot
   params: { seq, type, terminal: at, data },
 });
 
+class CountedTerminals extends Map<string, HcTerminal> {
+  visited = 0;
+  override [Symbol.iterator]() {
+    this.visited += this.size;
+    return super[Symbol.iterator]();
+  }
+  override entries() {
+    this.visited += this.size;
+    return super.entries();
+  }
+  override values() {
+    this.visited += this.size;
+    return super.values();
+  }
+  override keys() {
+    this.visited += this.size;
+    return super.keys();
+  }
+  override forEach(...args: Parameters<Map<string, HcTerminal>["forEach"]>) {
+    this.visited += this.size;
+    super.forEach(...args);
+  }
+}
+
 describe("the events snapshot", () => {
+  test("a note visits no terminal it does not name, however many terminals there are", () => {
+    const visited = (count: number) => {
+      const terminals = new CountedTerminals(
+        Arr.makeBy(count, (i) => [`t${i}`, terminal(`t${i}`)] as const),
+      );
+      const notes = [
+        event(1, "status", "t0", { status: { state: "working" }, records: {}, reported: true }),
+        event(2, "turn", "t0", { turn: 4, state: "idle" }),
+        event(3, "size", "t0", { cols: 120, rows: 40 }),
+        event(4, "labels", "t0", { labels: { run: "r1" } }),
+        event(5, "created", "tnew", terminal("tnew")),
+        event(6, "removed", "t1", {}),
+        event(7, "finished", "t0", { reason: "exited", exit_code: 0 }),
+        { method: "heartbeat", params: { seq: 8 } } satisfies HcNote,
+      ];
+      const applied = Arr.reduce(notes, { seq: 0, terminals }, applyNote);
+      expect(applied.terminals.get("t0")).toMatchObject({
+        state: "finished",
+        turn: 4,
+        cols: 120,
+        labels: { run: "r1" },
+      });
+      expect(applied.terminals.has("tnew")).toBe(true);
+      expect(applied.terminals.has("t1")).toBe(false);
+      return terminals.visited;
+    };
+    expect([visited(10), visited(10_000)]).toEqual([0, 0]);
+  });
+
   test("an event at or below the snapshot's seq is dropped", () => {
     const start = snapshotOf({ seq: 5, terminals: [terminal("t1")] });
     const stale = applyNote(start, event(5, "finished", "t1", { reason: "exited", exit_code: 0 }));
