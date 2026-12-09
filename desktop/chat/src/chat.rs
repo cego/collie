@@ -9,7 +9,7 @@ use crate::choices::{
 use crate::host::{Host, Stop, ask, listen, log};
 use crate::images;
 use crate::policy::{Opened, opened};
-use crate::words::questions_of;
+use crate::words::{Question, questions_of};
 use base64::Engine;
 use collie_desktop_protocol::generated::{
     About, AguiEvent, ChatChoicesSuccess, Choice, Conversation, ConversationsSuccess,
@@ -515,16 +515,58 @@ impl Chat {
         }
     }
 
+    /// What is picked for question `q` of tool call `id`: until the human picks, its one
+    /// recommended option.
+    pub fn picks(&self, id: &str, q: &Question) -> Vec<String> {
+        if let Some(picked) = self.picked.get(id).and_then(|p| p.get(&q.question)) {
+            return picked.clone();
+        }
+        let recommended: Vec<String> = q
+            .options
+            .iter()
+            .filter(|o| o.label.ends_with("(Recommended)"))
+            .map(|o| o.label.clone())
+            .collect();
+        if q.multi_select || recommended.len() != 1 {
+            return Vec::new();
+        }
+        recommended
+    }
+
     /// The answers to the questions of tool call `id`, once each has a pick.
     pub fn answers(&self, id: &str, args: &str) -> Option<BTreeMap<String, String>> {
-        let picks = self.picked.get(id)?;
         questions_of(args)
             .iter()
             .map(|q| {
-                let picked = picks.get(&q.question).filter(|p| !p.is_empty())?;
-                Some((q.question.clone(), picked.join(", ")))
+                let picked = self.picks(id, q);
+                (!picked.is_empty()).then(|| (q.question.clone(), picked.join(", ")))
             })
             .collect()
+    }
+
+    /// The question the chat is waiting on an answer to, as its tool call's id and arguments.
+    pub fn open_question(&self) -> Option<(String, String)> {
+        if !self.transcript.running {
+            return None;
+        }
+        self.transcript
+            .messages
+            .iter()
+            .flat_map(|m| &m.parts)
+            .find_map(|p| match p {
+                Part::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                    output: None,
+                } if name == "AskUserQuestion"
+                    && !self.answered.contains(id)
+                    && !questions_of(arguments).is_empty() =>
+                {
+                    Some((id.clone(), arguments.clone()))
+                }
+                _ => None,
+            })
     }
 }
 
@@ -714,9 +756,23 @@ fn next_queued<S: Host>(s: &mut S) {
 }
 
 /// Sends the composer's message: queued while a turn is under way, or `now`, interrupting it.
+/// While a question is open, Enter confirms its picks and typed words answer it.
 pub fn send<S: Host>(s: &mut S, now: bool) {
     let chat = s.chat_mut();
     let draft = chat.draft();
+    if let Some((id, args)) = chat.open_question().filter(|_| draft.files.is_empty()) {
+        if draft.text.is_empty() {
+            answer(s, &id, &args);
+        } else {
+            chat.clear_draft();
+            let answers = questions_of(&args)
+                .into_iter()
+                .map(|q| (q.question, draft.text.clone()))
+                .collect();
+            answer_with(s, &id, answers);
+        }
+        return;
+    }
     if draft.text.is_empty() && draft.files.is_empty() {
         return;
     }
@@ -1242,9 +1298,12 @@ pub fn set_proactive<S: Host>(s: &mut S, proactive: bool) {
 
 /// Answers the question the chat asked in tool call `id`.
 pub fn answer<S: Host>(s: &mut S, id: &str, args: &str) {
-    let Some(answers) = s.chat().answers(id, args) else {
-        return;
-    };
+    if let Some(answers) = s.chat().answers(id, args) {
+        answer_with(s, id, answers);
+    }
+}
+
+fn answer_with<S: Host>(s: &mut S, id: &str, answers: BTreeMap<String, String>) {
     s.chat_mut().answered.insert(id.into());
     let id = id.to_string();
     let key = s.chat().key();

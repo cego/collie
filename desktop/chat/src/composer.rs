@@ -199,7 +199,9 @@ fn prompt<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
         .key("composer")
         .label(format!("Message the {}", crate::pane::title(chat)))
         .placeholder(
-            if running {
+            if chat.open_question().is_some() {
+                "Enter answers the question, or type your own answer"
+            } else if running {
                 "Enter queues it, Ctrl+Enter sends it now"
             } else if chat.scope.as_ref().is_some_and(|s| s.kind.is_some()) {
                 "Ask about this Task"
