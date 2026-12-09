@@ -3284,8 +3284,8 @@ Cold catalogue reads return cached metadata immediately and schedule discovery t
 Explicit refresh has a five-second deadline, including the wait for that Run's permit, and returns retained metadata if it expires.
 The Task Runs read uses the host's registry and each Run's recorded artefacts, including prepared
 narratives. Each board update gives the background pass its Live Runs. Reading an archived Task
-queues background discovery for the Runs on the requested page. A later read includes the newly
-recorded artefacts.
+queues background discovery for the Runs on the requested page in batches of eight. Overview
+follows catalogue writes for the Runs it shows and includes newly recorded evidence as it arrives.
 Each reconciliation attempt prepares at most eight narratives, checks eight registered sources, and discovers eight collection entries.
 Registered-source checks rotate between attempts; discovery keeps its durable cursor for both explicit and background work.
 

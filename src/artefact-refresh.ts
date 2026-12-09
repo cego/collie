@@ -1,6 +1,8 @@
 import { Clock, Deferred, Effect, Option, Order, Semaphore } from "effect";
 import * as Arr from "effect/Array";
 
+const BATCH_SIZE = 8;
+
 export interface RefreshJob<R> {
   readonly key: string;
   readonly observed: number;
@@ -67,7 +69,7 @@ export const refreshJobs = () => {
           ...Arr.filter(ready, (job) => job.key > cursor),
           ...Arr.filter(ready, (job) => job.key <= cursor),
         ],
-        8,
+        BATCH_SIZE,
       );
       cursor = Option.match(Arr.last(rotated), { onNone: () => cursor, onSome: (job) => job.key });
       yield* Effect.forEach(rotated, refresh, { concurrency: 2, discard: true });
@@ -82,5 +84,7 @@ export const refreshJobs = () => {
       }
       yield* schedule(jobs);
     });
-  return { refresh, pass, schedule, status, due };
+  const drain = <R>(jobs: ReadonlyArray<RefreshJob<R>>) =>
+    Effect.forEach(Arr.chunksOf(jobs, BATCH_SIZE), schedule, { discard: true });
+  return { refresh, pass, schedule, drain, status, due };
 };

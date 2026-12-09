@@ -15,6 +15,7 @@ import {
 } from "effect";
 import type { Types } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -235,6 +236,7 @@ const make = Effect.gen(function* () {
     return made;
   };
   const refreshing = refreshJobs();
+  const catalogueWrites = yield* Reactivity.make;
   const writes = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
   const list = (run: string) =>
     sql<{
@@ -248,7 +250,11 @@ const make = Effect.gen(function* () {
       const data = yield* encode(item);
       yield* sql`UPDATE collie_artefacts SET data = ${data} WHERE run = ${item.run} AND id = ${item.id}`;
     }).pipe(Effect.tap(() => remember(item)));
-  const notify = (run: string) => Effect.sync(() => writes?.([run]));
+  const notify = (run: string) =>
+    Effect.sync(() => {
+      catalogueWrites.invalidateUnsafe([run]);
+      writes?.([run]);
+    });
   const tracked = new Map<string, ReadonlyArray<Artefact>>();
   const trackedOf = (items: ReadonlyArray<Artefact>) =>
     Arr.filter(items, (item) => item.tracking === "local" || item.provider !== undefined);
@@ -855,9 +861,12 @@ const make = Effect.gen(function* () {
     }
     return { items: yield* list(run.id) } satisfies ArtefactCollection;
   });
-  const job = (run: RunFacts, item: Artefact) => ({
-    key: `${run.id}:${item.id}`,
+  const source = (run: string, item: Artefact) => ({
+    key: `${run}:${item.id}`,
     observed: epochMs(item.observedAt),
+  });
+  const job = (run: RunFacts, item: Artefact) => ({
+    ...source(run.id, item),
     check: reconciling(run.id).withPermit(
       Effect.gen(function* () {
         const current = Option.getOrUndefined(
@@ -871,12 +880,14 @@ const make = Effect.gen(function* () {
       }),
     ),
   });
-  const cached = (run: RunFacts) =>
+  const cached = (run: Pick<RunFacts, "id">) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       return {
         items: Arr.map(yield* list(run.id), (item) =>
-          item.tracking === "local" ? { ...item, ...refreshing.status(job(run, item), now) } : item,
+          item.tracking === "local"
+            ? { ...item, ...refreshing.status(source(run.id, item), now) }
+            : item,
         ),
       };
     });
@@ -1098,9 +1109,10 @@ const make = Effect.gen(function* () {
     prepareReports: (run: RunFacts) => reconciling(run.id).withPermit(narratives.reconcile(run, 8)),
     list,
     cached,
+    changed: (runs: ReadonlyArray<string>) => catalogueWrites.stream(runs, Effect.void),
     schedule,
     scheduleDiscovery: (runs: ReadonlyArray<RunFacts>) =>
-      refreshing.schedule(Arr.map(runs, discoveryJob)),
+      refreshing.drain(Arr.map(runs, discoveryJob)),
     pass,
     search,
     reconcile: (run: RunFacts) =>

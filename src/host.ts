@@ -167,7 +167,7 @@ import { runLog } from "./agent-end";
 import { hostLogger, rotateInPlace } from "./host-log";
 import { handoffsDir, handoffsIn } from "./handoffs";
 import { Catalogue, discover, searchPath } from "./discovery";
-import { readFinishedTasks, readTaskContext, readTaskRuns } from "./task-record";
+import { readFinishedTasks, readTaskContext, readTaskRuns, taskEvidence } from "./task-record";
 import { readTaskChanges } from "./task-changes";
 import { readDefinitions } from "./authoring";
 import { SharedDefinition } from "./definitions-model";
@@ -3660,6 +3660,21 @@ export const frontDoorHandlers = (
           }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
+          ),
+        taskRunEvidence: ({ runs }) =>
+          artefacts.changed(runs).pipe(
+            Stream.debounce("100 millis"),
+            Stream.mapEffect(() =>
+              Effect.forEach(
+                runs,
+                (run) =>
+                  Effect.map(artefacts.cached({ id: run }), ({ items }) => ({
+                    run,
+                    evidence: taskEvidence(items),
+                  })),
+                { concurrency: 4 },
+              ),
+            ),
           ),
         taskChanges: ({ task }) =>
           readTaskChanges({

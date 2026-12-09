@@ -1,7 +1,7 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Clock, Deferred, Effect, FileSystem, Option } from "effect";
+import { Clock, Deferred, Effect, FileSystem, Option, Stream } from "effect";
 import { TestClock } from "effect/testing";
 import { Artefacts, ProviderReaders } from "../src/artefacts";
 import { CardRows } from "../src/card-rows";
@@ -119,7 +119,7 @@ test("taskRuns touches no Run's files, and a Run never reconciled shows its evid
     }),
   ));
 
-test("an archived Task's requested page discovers evidence after returning its recorded Runs", () =>
+test("an archived Task's requested page discovers all its evidence across batches", () =>
   runEffect(
     Effect.gen(function* () {
       const rig = yield* Rig.scoped();
@@ -130,6 +130,11 @@ test("an archived Task's requested page discovers evidence after returning its r
         forge,
         Effect.gen(function* () {
           const task = yield* taskWithRun(rig.projectDir, "run-archived");
+          const rest = Arr.makeBy(8, (n) => `run-archived-${n}`);
+          for (const run of rest) {
+            yield* admitted(rig.projectDir, run, task);
+            yield* plant(evidenceDir(host.dir(), run), "audit.md", `# ${run}\n`);
+          }
           const other = yield* taskWithRun(rig.projectDir, "run-unopened");
           const evidence = evidenceDir(host.dir(), "run-archived");
           yield* plant(evidence, "audit.md", "# Archived audit\n");
@@ -163,23 +168,35 @@ test("an archived Task's requested page discovers evidence after returning its r
             }),
           );
           const first = yield* door.taskRuns({ task }).pipe(Effect.timeout("1 second"));
-          expect(first?.runs).toEqual([
-            expect.objectContaining({ run: "run-archived", evidence: [] }),
-          ]);
+          expect(first?.runs).toHaveLength(9);
+          expect(Arr.every(first?.runs ?? [], ({ evidence }) => evidence.length === 0)).toBe(true);
           yield* Deferred.await(entered).pipe(Effect.timeout("1 second"));
+          const updates = yield* Stream.toPull(
+            door.taskRunEvidence({ runs: ["run-archived", ...rest] }),
+          );
+          const [cached] = yield* updates.pipe(Effect.timeout("2 seconds"));
+          expect(Arr.findFirst(cached, ({ run }) => run === "run-archived")).toEqual(
+            Option.some({ run: "run-archived", evidence: [] }),
+          );
           yield* Deferred.succeed(release, undefined);
 
-          const recorded = yield* until(
-            () => door.artefactSearch({}),
-            ({ items }) => items.length > 0,
+          const updated = yield* until(
+            () => updates,
+            (frames) =>
+              Arr.some(frames, (page) => Arr.every(page, ({ evidence }) => evidence.length === 1)),
+          ).pipe(Effect.timeout("4 seconds"));
+          expect(Arr.map(updated.at(-1) ?? [], ({ evidence }) => evidence[0]?.ref)).toEqual(
+            Arr.makeBy(9, () => "evidence:audit.md"),
           );
-          expect(Arr.map(recorded.items, ({ run, ref }) => [run, ref])).toEqual([
-            ["run-archived", "evidence:audit.md"],
+          const recorded = yield* door.artefactSearch({});
+          expect(Arr.map(recorded.items, ({ run }) => run).sort()).toEqual([
+            "run-archived",
+            ...rest,
           ]);
           const next = yield* door.taskRuns({ task });
-          expect(Arr.map(next?.runs[0]?.evidence ?? [], ({ ref }) => ref)).toEqual([
-            "evidence:audit.md",
-          ]);
+          expect(
+            Arr.map(next?.runs ?? [], ({ evidence }) => Arr.map(evidence, ({ ref }) => ref)),
+          ).toEqual(Arr.makeBy(9, () => ["evidence:audit.md"]));
         }).pipe(Effect.scoped),
       );
     }),

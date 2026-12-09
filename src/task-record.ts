@@ -156,6 +156,8 @@ export const readTaskContext = Effect.fn("TaskContext.read")(function* (input: {
 });
 
 const NOT_EVIDENCE = new Set(["input", "handoff"]);
+export const taskEvidence = (items: ReadonlyArray<Artefact>) =>
+  Arr.filter(items, (item) => !NOT_EVIDENCE.has(item.role));
 
 export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
   readonly installation: string;
@@ -189,9 +191,7 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
           state: run.state,
           created: run.created,
           finished: run.finished,
-          evidence: Exit.isSuccess(evidence)
-            ? Arr.filter(evidence.value, (item) => !NOT_EVIDENCE.has(item.role))
-            : [],
+          evidence: Exit.isSuccess(evidence) ? taskEvidence(evidence.value) : [],
           unavailable: Exit.isSuccess(evidence)
             ? null
             : Str.split(Str.trim(Cause.pretty(evidence.cause)), "\n")[0],
