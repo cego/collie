@@ -682,7 +682,8 @@ repository, and each review report with the revision it recorded. It reads the M
 owns the Task; agents and chat read the same through `collie_task_changes`.
 A Project's **description** is the human's own context for it, in markdown, at most 32,000
 characters. `project describe` writes the whole text, from `--text` or `--file`, and an
-empty text clears it; `project show` reads it with its revision, who wrote it and when, and
+empty text clears it; `project show` reads it with its revision, who wrote it (the Actor's name, such as
+`human:<request>` or `chat:<request>`) and when, and
 the proposals to change it that wait for you:
 
 ```sh

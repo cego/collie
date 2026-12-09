@@ -90,19 +90,19 @@ test("only a connection that speaks for the human writes a Project's description
       expect((yield* about(desktop, payments)).description).toMatchObject({
         text: "Refunds settle once.",
         revision: 1,
-        by: "human",
+        by: expect.stringMatching(/^human:d-1/),
       });
 
       expect(
         yield* write(told, "d-2", payments, "Refunds settle once, by bank transfer.", 1),
       ).toMatchObject({ state: "applied" });
       const second = (yield* about(desktop, payments)).description!;
-      expect(second).toMatchObject({ revision: 2, by: "chat" });
+      expect(second).toMatchObject({ revision: 2, by: expect.stringMatching(/^chat:d-2/) });
 
       const stale = yield* write(desktop, "d-3", payments, "Mine.", 1);
       expect(stale?.state).toBe("failed");
       expect(stale?.note).toContain("revision 2");
-      expect(stale?.note).toContain("written by chat");
+      expect(stale?.note).toContain("written by chat:d-2");
       expect(stale?.note).toContain(second.at);
       expect((yield* about(desktop, payments)).description?.text).toBe(
         "Refunds settle once, by bank transfer.",
@@ -212,7 +212,7 @@ test("an agent's description is a proposal the human accepts in their own words,
       expect((yield* about(desktop, payments)).description).toMatchObject({
         text: mine,
         revision: 2,
-        by: "human",
+        by: expect.stringMatching(/^human:yes-1/),
       });
 
       expect(
@@ -289,7 +289,7 @@ test("the board says when a description changed, and its reads and the CLI say w
         const shown = yield* collie(world, ["project", "show", "--project", payments]);
         expect(shown.envelope.data).toMatchObject({
           project: payments,
-          description: { text, revision: 1, by: "human" },
+          description: { text, revision: 1, by: expect.stringMatching(/^human:/) },
         });
         const { at } = (yield* Schema.decodeUnknownEffect(
           Schema.Struct({ description: Schema.Struct({ at: Schema.String }) }),

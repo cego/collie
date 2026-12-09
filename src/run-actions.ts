@@ -120,7 +120,6 @@ import {
   stepResults,
   stepSettled,
   speaksForHuman,
-  isHuman,
   stepStarted,
   voiceOf,
 } from "./proposals";
@@ -1779,7 +1778,7 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
               text: Str.trim(action.text) === "" ? "" : action.text,
               revision: now + 1,
               at: yield* nowIso,
-              by: isHuman(by) ? "human" : by.origin,
+              by: actorName(by),
             };
             yield* writeProject({
               ...project,
