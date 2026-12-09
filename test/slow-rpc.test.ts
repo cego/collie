@@ -102,7 +102,7 @@ test("a Desktop's toasts stream waits past the slow mark for its first toast and
       const toast = { runId: "run-late", title: "late", body: "", sound: "done" as const };
       const warned: Array<string> = [];
       const logger = Logger.make(({ logLevel, message }) => {
-        if (logLevel === "Warn") {
+        if (logLevel === "Warn" && String(message).includes("toasts")) {
           warned.push(String(message));
         }
       });
