@@ -301,6 +301,7 @@ fn local_definition<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
 
 fn fold_input_schema<'a, T: Copy + Eq + Hash>(
     root: &'a Value,
+    extra_unsupported: &[&str],
     leaf: impl Fn(&'a Map<String, Value>) -> Option<Vec<T>>,
 ) -> Option<Vec<T>> {
     enum Visit<'a> {
@@ -332,8 +333,9 @@ fn fold_input_schema<'a, T: Copy + Eq + Hash>(
                 continue;
             }
         };
-        if ["$dynamicRef", "$recursiveRef", "allOf", "if", "not"]
+        if ["$dynamicRef", "$recursiveRef", "if", "not"]
             .iter()
+            .chain(extra_unsupported)
             .any(|keyword| schema.contains_key(*keyword))
         {
             return None;
@@ -377,7 +379,7 @@ fn declared_types(root: &Value) -> Option<Vec<&str>> {
     const TYPES: [&str; 7] = [
         "array", "boolean", "integer", "null", "number", "object", "string",
     ];
-    fold_input_schema(root, |schema| match schema.get("type")? {
+    fold_input_schema(root, &["allOf"], |schema| match schema.get("type")? {
         Value::String(kind) if TYPES.contains(&kind.as_str()) => Some(vec![kind.as_str()]),
         Value::Array(kinds) if !kinds.is_empty() => {
             let mut ordered = Vec::new();
@@ -430,7 +432,7 @@ pub fn allowed_of(schema: Option<&Value>) -> Vec<(String, Option<String>)> {
     let Some(schema) = schema else {
         return vec![];
     };
-    let Some(candidates) = fold_input_schema(schema, finite_candidates) else {
+    let Some(candidates) = fold_input_schema(schema, &[], finite_candidates) else {
         return vec![];
     };
     let Ok(validator) = jsonschema::draft202012::options().offline().build(schema) else {
@@ -455,7 +457,9 @@ pub fn allowed_of(schema: Option<&Value>) -> Vec<(String, Option<String>)> {
                 .min_by_key(|(location, _)| location.is_empty())
                 .map(|(_, title)| title.to_owned());
             let written = match value.as_str() {
-                Some(one) if !one.is_empty() => one.to_string(),
+                Some(one) if !one.is_empty() && serde_json::from_str::<Value>(one).is_err() => {
+                    one.to_string()
+                }
                 _ => value.to_string(),
             };
             Some((written, title))

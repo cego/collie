@@ -394,6 +394,45 @@ fn a_one_of_counts_only_the_branches_that_accept_each_choice() {
 }
 
 #[test]
+fn an_enum_intersected_with_more_constraints_shows_only_accepted_choices() {
+    let checked = json!({
+        "type": "string",
+        "enum": ["release", "finish", "ranch"],
+        "pattern": "^r",
+        "allOf": [{ "pattern": "ase$" }],
+    });
+    for schema in [
+        checked.clone(),
+        json!({ "anyOf": [checked, { "type": "null" }] }),
+    ] {
+        let row = input_row(schema);
+        assert!(row.iter().any(|s| s == "release"), "{row:?}");
+        assert!(
+            !row.iter().any(|s| s == "finish" || s == "ranch"),
+            "{row:?}"
+        );
+    }
+}
+
+#[test]
+fn a_finite_union_distinguishes_strings_from_other_values_with_the_same_spelling() {
+    let row = input_row(json!({
+        "anyOf": [
+            { "type": "boolean" },
+            { "type": "null" },
+            { "type": "number", "enum": [1] },
+            { "type": "string", "enum": ["true", "null", "1"] },
+        ],
+        "$defs": {},
+    }));
+    for expected in [
+        "true", "false", "null", "1", "\"true\"", "\"null\"", "\"1\"",
+    ] {
+        assert!(row.iter().any(|s| s == expected), "{expected}: {row:?}");
+    }
+}
+
+#[test]
 fn an_identified_unknown_keeps_a_numeric_union_unconstrained() {
     assert_input_kind(
         json!({
