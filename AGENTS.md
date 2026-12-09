@@ -84,7 +84,9 @@ here are in [`src/README.md`](src/README.md).
   `src/commands/models.ts`, `test/catalogue-model.test.ts`, `test/catalogue.test.ts`.
 - **Review comments** → [ADR-0051](docs/adr/0051-a-review-comment-is-written-on-desktops-own-views.md),
   where they go and a Task's together: [ADR-draft-a-review-comment-goes-where-the-human-sends-it](docs/adr/draft-a-review-comment-goes-where-the-human-sends-it.md),
-  `desktop/src/shared/review-comments.ts`. **Desktop Zoom** → [ADR-0047](docs/adr/0047-desktop-draws-at-its-monitors-own-scale.md).
+  the builder or a follow-up, replace and delete, what changed since:
+  [ADR-draft-review-comments-go-to-the-builder-or-start-a-follow-up](docs/adr/draft-review-comments-go-to-the-builder-or-start-a-follow-up.md),
+  `desktop/src/shared/review-comments.ts`, `desktop/board/src/record/review.rs`. **Desktop Zoom** → [ADR-0047](docs/adr/0047-desktop-draws-at-its-monitors-own-scale.md).
 - **Schedules** → [ADR-0052](docs/adr/0052-a-schedule-is-a-saved-start-its-host-fires.md),
   [`docs/using.md`](docs/using.md#schedules), `src/schedule-model.ts`, `src/schedules.ts`,
   `src/schedule-move.ts`, `src/commands/schedule.ts`, the `schedule_*` actions in `src/actions.ts`,

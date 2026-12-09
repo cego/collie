@@ -36,6 +36,19 @@ to amend a ticket.
 ticket can be amended before a hand-back; `Stop` fails the Run, as every other stop short of
 the merge request does.
 
+**D5. Anyone may tick a criterion to record that they checked it by hand.** A tick is a
+Task record: the ticket, the criterion's words, ticked or unticked, who and when. A human
+and an agent tick through the same operation, each recorded as itself (Invariant 1). The
+newest tick for a ticket's criterion stands, and it holds only while the criterion reads
+the same, compared on words as the builder's answers are, so a reworded criterion starts
+unticked. A Task's criteria are its spec's current revision, or, with no spec, the plan of
+its newest Run that has one. A tick is not proof
+([ADR-0010](0010-a-run-proves-its-outcome.md)): no gate reads it. Only a human's tick
+counts as checked: a Task's "N of M checked" and Release's warning count ticks whose actor
+is a human. An agent's tick is shown as "<agent> says met", with its time, and does not
+count, so a builder ticking its own criteria never silences the warning. Release warns
+about criteria no human ticked and never refuses for them.
+
 ## Consequences
 
 - A criterion only a merge can show no longer throws away a Run's built work.

@@ -118,6 +118,12 @@ Its options:
 - `Leave it on stage` gives the claims back and leaves stage as it is. The Run succeeds
   as on stage at that head.
 
+**D5a. Each environment proved on stage is a link on the Run.** Once D4 proves an
+environment carries the head, the Run registers it as a link Artefact with the role
+`stage`, at the address the forge gives the environment, or with no address where the
+forge gives none. The link stays after a rollback; a reader says the Run's state beside it,
+so a link is never read as "on stage now".
+
 **D6. Its words are staging words.** Its title, card, question and ending say what it
 does: staging a merge request for testing, unmerged. None of them say release, approval,
 merge or Go. The Task's Ready to release stays what it is, a fact about the merge request
