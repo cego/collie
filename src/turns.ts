@@ -21,7 +21,6 @@ export const spanNameOf = (fiber: Pick<RunningFiber, "context"> | undefined) => 
 interface TurnTime {
   bySpan: Map<string, number> | undefined;
   inTurn: boolean;
-  unsure: boolean;
   span: string | undefined;
   from: number;
   began: number;
@@ -35,15 +34,9 @@ const threadCpuMs = () => {
 export const turnTime: TurnTime = {
   bySpan: undefined,
   inTurn: false,
-  unsure: false,
   span: undefined,
   from: 0,
   began: 0,
-};
-
-const outsideTurn = () => {
-  turnTime.bySpan = new Map();
-  turnTime.inTurn = turnTime.unsure = false;
 };
 
 const switchTo = (span: string | undefined) => {
@@ -81,9 +74,6 @@ const watchFibers = (fiber: RunningFiber | undefined) => {
   };
   fibers.runLoop = function (effect) {
     const outer = Fiber.getCurrent();
-    if (outer === undefined && turnTime.unsure) {
-      outsideTurn();
-    }
     switchTo(spanNameOf(this));
     try {
       return runLoop.call(this, effect);
@@ -102,9 +92,10 @@ export const startTurnTime = () => {
   turnTime.bySpan = new Map();
   watchFibers(Fiber.getCurrent());
   turnTime.began = turnTime.from = threadCpuMs();
-  // WARNING: opened inside a fiber, the window cannot tell yet whether a turn runs it; the next task boundary settles that.
-  turnTime.inTurn = turnTime.unsure = Fiber.getCurrent() !== undefined;
-  turnTime.span = turnTime.inTurn ? spanNameOf(Fiber.getCurrent()) : undefined;
+  const fiber = Fiber.getCurrent();
+  const dispatcher = fiber?.currentDispatcher;
+  turnTime.inTurn = dispatcher instanceof TurnDispatcher && dispatcher.turning;
+  turnTime.span = turnTime.inTurn ? spanNameOf(fiber) : undefined;
 };
 
 export const stopTurnTime = () => {
@@ -112,10 +103,12 @@ export const stopTurnTime = () => {
   switchTo(undefined);
   const ended = threadCpuMs();
   turnTime.bySpan = undefined;
-  turnTime.inTurn = turnTime.unsure = false;
+  turnTime.inTurn = false;
   unwatch?.();
   return { bySpan, mainThreadMs: ended - turnTime.began };
 };
+
+const TURNING: Array<() => void> = [];
 
 class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   readonly front: Array<() => void> = [];
@@ -164,11 +157,12 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
     });
   }
 
+  get turning() {
+    return this.left === TURNING;
+  }
+
   private run(task: () => void) {
     if (turnTime.bySpan !== undefined) {
-      if (turnTime.unsure) {
-        outsideTurn();
-      }
       turnTime.inTurn = true;
       turnTime.span = undefined;
     }
@@ -177,14 +171,15 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
     } finally {
       if (turnTime.bySpan !== undefined) {
         switchTo(undefined);
-        turnTime.inTurn = turnTime.unsure = false;
+        turnTime.inTurn = false;
       }
     }
   }
 
   private turn(budget: number) {
     const tasks = [...this.left, ...Arr.flatMap(this.buckets, ([, tasks]) => tasks)];
-    this.left = [];
+    // WARNING: `left` doubles as the turn's mark, so an unprofiled turn writes nothing more.
+    this.left = TURNING;
     this.buckets = [];
     const started = this.now();
     const over = () => this.now() - started > budget;

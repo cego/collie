@@ -327,6 +327,41 @@ test("a profile opened by a fiber a callback resumed outside any turn charges no
     }),
   ));
 
+test("a profile opened and closed by a fiber a callback resumed outside any turn charges nothing", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const window = Effect.fn("callback.window")(function* () {
+        yield* Effect.promise(() => Promise.resolve());
+        startTurnTime();
+        spinFor(20);
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* window().pipe(
+        Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
+      );
+      expect(bySpan.get("callback.window") ?? 0).toBeLessThan(5);
+    }),
+  ));
+
+test("a profile opener resumed by a join keeps its credit when the next joiner resumes in the same task", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const target = yield* Effect.forkChild(Effect.yieldNow.pipe(Effect.repeat({ times: 3 })));
+      const first = Effect.fn("joiner.first")(function* () {
+        yield* Fiber.join(target);
+        startTurnTime();
+        spinFor(20);
+        yield* Effect.yieldNow;
+        return stopTurnTime();
+      });
+      const second = Effect.fn("joiner.second")(function* () {
+        yield* Fiber.join(target);
+      });
+      const [{ bySpan }] = yield* Effect.all([first(), second()], { concurrency: "unbounded" });
+      expect(bySpan.get("joiner.first") ?? 0).toBeGreaterThanOrEqual(18);
+    }).pipe(Effect.provideService(Scheduler.Scheduler, new TurnScheduler())),
+  ));
+
 test("the instruction a fiber resumes with after an automatic yield counts to that fiber's span", () =>
   runEffect(
     Effect.gen(function* () {
