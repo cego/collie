@@ -176,6 +176,9 @@ export const forgeIdentity = Effect.fn("Projects.forgeIdentity")(function* (
       ? { error: `${named} is not a checkout with an origin remote` }
       : onForge(origin, gitlabHost);
   }
+  if (/[?#]/.test(named)) {
+    return { error: "Use a repository URL without a query string or fragment" };
+  }
   const remote = projectFromRemote(named);
   return remote === null
     ? { error: "Give a remote URL, host/path or a checkout path" }

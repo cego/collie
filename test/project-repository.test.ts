@@ -170,33 +170,48 @@ test("a Project is given a repository, changed to another and cleared, and the a
     [],
   ));
 
-test("Project actions refuse URL credentials without recording or echoing them", () =>
+test("Project actions refuse URL credentials, queries and fragments without recording or echoing them", () =>
   proves(
     "collie-project-repository-credentials-",
     (world) =>
       Effect.gen(function* () {
         const door = yield* hostOf(world);
         const named = yield* acted(door, { kind: "project_create", name: "Payments" }, "create");
-        const repository = "https://forge-user:rosebud42@github.com/cego/payments.git";
-        const created = yield* acted(
-          door,
-          { kind: "project_create", name: "Credentialed", repository },
-          "with-credentials",
-        );
-        const changed = yield* acted(
-          door,
-          { kind: "project_set_repository", project: named?.project ?? "", repository },
-          "set-with-credentials",
-        );
+        const refused = [];
+        for (const [label, repository] of [
+          ["credentials", "https://forge-user:rosebud42@github.com/cego/payments.git"],
+          ["query", "https://github.com/cego/payments.git?token=bluebird31"],
+          ["fragment", "ssh://git@gitlab.example.com/cego/payments.git#goldfinch12"],
+        ] as const) {
+          refused.push(
+            yield* acted(
+              door,
+              { kind: "project_create", name: label, repository },
+              `create-${label}`,
+            ),
+            yield* acted(
+              door,
+              { kind: "project_set_repository", project: named?.project ?? "", repository },
+              `set-${label}`,
+            ),
+          );
+        }
         const audit = yield* readAudit(world.state).pipe(Effect.provide(memoryRecords));
         const recorded = yield* Schema.encodeEffect(Schema.fromJsonString(Schema.Unknown))({
           audit,
-          created,
-          changed,
+          refused,
         }).pipe(Effect.orDie);
         expect(recorded).not.toContain("rosebud42");
-        expect(created).toMatchObject({ state: "failed" });
-        expect(changed).toMatchObject({ state: "failed" });
+        expect(recorded).not.toContain("bluebird31");
+        expect(recorded).not.toContain("goldfinch12");
+        expect(Arr.map(refused, (answer) => answer?.state)).toEqual([
+          "failed",
+          "failed",
+          "failed",
+          "failed",
+          "failed",
+          "failed",
+        ]);
         expect(Arr.map(yield* projectsOn(door), (one) => one.name)).toEqual(["Payments"]);
         expect((yield* viewOf(door, named?.project ?? ""))?.repository).toBeUndefined();
       }),
@@ -356,6 +371,21 @@ test("the CLI creates a Project with a repository, clears it, and lists the repo
           repository: "github.com/cego/collie",
           forge: "github",
         });
+        const fromAnotherDirectory = yield* collie(
+          world,
+          [
+            "project",
+            "create",
+            "--name",
+            "Collie",
+            "--repository",
+            "collie",
+            "--request-id",
+            "create",
+          ],
+          { COLLIE_CWD: world.home },
+        );
+        expect(fromAnotherDirectory.envelope.error?.code).toBe("invalid_input");
         for (const change of [
           ["--repository", "github.com/cego/herdr"],
           ["--repository", "collie", "--linear", "other-linear-project"],
@@ -405,6 +435,52 @@ test("the CLI creates a Project with a repository, clears it, and lists the repo
           expect(reused.envelope.error?.code).toBe("invalid_input");
         }
         expect((yield* viewOf(door, id))?.forge).toBe("gitlab");
+      }),
+    [],
+  ));
+
+test("the CLI replays Project repository URLs from a different working directory", () =>
+  proves(
+    "collie-project-repository-url-replay-",
+    (world) =>
+      Effect.gen(function* () {
+        const create = [
+          "project",
+          "create",
+          "--name",
+          "Collie",
+          "--repository",
+          "https://github.com/cego/collie.git",
+          "--request-id",
+          "create",
+        ];
+        const created = yield* collie(world, create);
+        expect(created.envelope.ok).toBe(true);
+        const { project: id } = yield* Schema.decodeUnknownEffect(
+          Schema.Struct({ project: Schema.String }),
+        )(created.envelope.data).pipe(Effect.orDie);
+        const set = [
+          "project",
+          "repository",
+          "--project",
+          id,
+          "git@gitlab.example.com:cego/collie.git",
+          "--request-id",
+          "set",
+        ];
+        const changed = yield* collie(world, set);
+        expect(changed.envelope.ok).toBe(true);
+        const elsewhere = { COLLIE_CWD: world.home };
+        const createAgain = yield* collie(world, create, elsewhere);
+        const setAgain = yield* collie(world, set, elsewhere);
+        expect([createAgain.envelope, setAgain.envelope]).toEqual([
+          created.envelope,
+          changed.envelope,
+        ]);
+        const door = yield* frontDoor(socketOf(world.state));
+        expect(yield* projectsOn(door)).toMatchObject([
+          { id, repository: "gitlab.example.com/cego/collie", forge: "gitlab" },
+        ]);
       }),
     [],
   ));

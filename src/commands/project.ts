@@ -1,4 +1,5 @@
 import * as Arr from "effect/Array";
+import * as Str from "effect/String";
 import { Effect, FileSystem, Option, Path, Result } from "effect";
 import { Argument, Command, Flag } from "effect/cli";
 import { hostProjectRepositories, hostProjects } from "../lifecycle";
@@ -35,9 +36,16 @@ const list = Command.make("list", {}, () =>
 const nameFlag = Flag.String("name").pipe(Flag.withDescription("What the sidebar calls it"));
 const REPOSITORY_FORMS =
   "A remote URL (HTTPS or SSH), host/path, or a checkout whose origin names it";
+const isRepositoryUrl = (given: string) =>
+  /^(?:(?:https?|ssh):\/\/|(?:[^@:/\s]+@)?[^@:/\s]+\.[^@:/\s]+:)/i.test(Str.trim(given));
+const repositoryUsesCwd = (repository: Option.Option<string>) =>
+  Option.exists(repository, (given) => !/^~?\//.test(given) && !isRepositoryUrl(given));
 // WARNING: the host resolves a checkout path itself, so one relative to this shell is made absolute here.
 const repositoryGiven = (env: PluginEnv, repository: string) =>
   Effect.gen(function* () {
+    if (isRepositoryUrl(repository) || Str.startsWith("~/")(repository)) {
+      return repository;
+    }
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const local = path.resolve(env.cwd, repository);
@@ -63,7 +71,7 @@ const create = Command.make(
       {
         operation: "project_create",
         run: null,
-        destination: Option.isSome(repository) ? "cwd" : undefined,
+        destination: repositoryUsesCwd(repository) ? "cwd" : undefined,
         args: { name, repository: Option.getOrNull(repository), linear: Option.getOrNull(linear) },
       },
       requestId,
@@ -216,7 +224,7 @@ const repository = Command.make(
       {
         operation: "project_set_repository",
         run: null,
-        destination: Option.isSome(asked.repository) ? "cwd" : undefined,
+        destination: repositoryUsesCwd(asked.repository) ? "cwd" : undefined,
         args: {
           project: asked.project,
           repository: Option.getOrNull(asked.repository),
