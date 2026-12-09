@@ -224,7 +224,22 @@ of it.
 
 **Project** — An operator-named scope for related **Tasks** and their **Runs**. Projects
 are peers in a flat list, and each can stand alone or draw planning context from a linked
-Linear project. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md)
+Linear project. It may name one repository by its forge identity, as context for its
+**Backlog**, **Suggested Projects** and description; it never bounds which Tasks it holds.
+It has a **Backlog**. [ADR-draft-a-projects-board-and-chat-share-a-scope](docs/adr/draft-a-projects-board-and-chat-share-a-scope.md),
+[ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
+
+**Backlog** — A **Project**'s open issues: its linked Linear project's, else its repository's
+open forge issues, else none. Each is shown beside the **Task** that took it in, if one did.
+Reading it takes nothing in; taking an issue in makes or opens its Task.
+
+**Suggested Project** — A derived proposal of a **Project** for a repository under the
+**Projects root**, or a Linear project, that **Unsorted** Tasks work in and no Project names
+or links. Nothing is recorded until it is created or dismissed. A human creates it, or an
+agent speaking for the human; under the "create them" setting, Collie or any agent may.
+[ADR-draft-a-project-names-its-repository](docs/adr/draft-a-project-names-its-repository.md)
+
+**Unsorted** — The **Tasks** that belong to no **Project**.
 
 **Task context** — The goal, instructions, decisions, evidence and open questions shared
 by the operator and agents working on one **Task**. It can exist before the first **Run**
