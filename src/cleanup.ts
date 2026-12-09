@@ -10,6 +10,7 @@ import {
   Exit,
   FileSystem,
   Option,
+  Order,
   Path,
   Schema,
   Semaphore,
@@ -200,16 +201,31 @@ const rememberedKeep: (
       : undefined;
   });
 
-// WARNING: a first keep lapses at the next point of its key's own phase, so keeps remembered together are rechecked spread over the limit; a renewal gets the whole limit.
-const lapseAt = (kept: KeptVerdicts, key: string, renewed: boolean, now: number) => {
-  if (kept.limitMs <= 0) {
-    return now;
+type FirstKeep = {
+  readonly key: string;
+  readonly checkouts: ReadonlyArray<string>;
+  readonly run: string | undefined;
+};
+
+// WARNING: keeps first remembered in one pass lapse evenly over the limit, in the order of their keys' hashes, so no sweep rechecks more than its share; a renewal gets the whole limit.
+const spreadFirstLapses = (kept: KeptVerdicts, firsts: ReadonlyArray<FirstKeep>, now: number) => {
+  const ranked = Arr.sort(
+    firsts,
+    Order.mapInput(Order.BigInt, (one: FirstKeep) => BigInt(Bun.hash(one.key))),
+  );
+  for (const [rank, one] of ranked.entries()) {
+    const until = now + (kept.limitMs * (rank + 1)) / ranked.length;
+    for (const target of one.checkouts) {
+      const entry = kept.checkouts.get(target);
+      if (entry !== undefined) {
+        kept.checkouts.set(target, { ...entry, until });
+      }
+    }
+    const walk = one.run === undefined ? undefined : kept.runs.get(one.run);
+    if (one.run !== undefined && walk !== undefined) {
+      kept.runs.set(one.run, { ...walk, until });
+    }
   }
-  if (renewed) {
-    return now + kept.limitMs;
-  }
-  const phase = Number(BigInt(Bun.hash(key)) % BigInt(kept.limitMs));
-  return now + ((((phase - now) % kept.limitMs) + kept.limitMs) % kept.limitMs || kept.limitMs);
 };
 
 // WARNING: stamped after judging, since judging may itself touch the index; a change it hides only keeps longer.
@@ -680,20 +696,27 @@ export const worktreesSweeper: (opts: {
                 return reason;
               }),
       });
+      const firsts: Array<FirstKeep> = [];
       for (const one of round.judged) {
         if (kept === undefined || served.has(one.path)) {
           continue;
         }
         if (one.why === undefined && one.keep !== undefined && one.keep !== UNASKED) {
+          if (!kept.checkouts.has(one.path)) {
+            firsts.push({ key: one.path, checkouts: [one.path], run: undefined });
+          }
           yield* rememberKeep(
             kept,
             one.path,
             { reason: one.keep, on: undefined },
-            lapseAt(kept, one.path, kept.checkouts.has(one.path), now),
+            now + kept.limitMs,
           );
         } else {
           kept.checkouts.delete(one.path);
         }
+      }
+      if (kept !== undefined) {
+        spreadFirstLapses(kept, firsts, now);
       }
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
@@ -1702,6 +1725,7 @@ export const runCheckoutsSweeper: (opts: {
         kept === undefined ? Effect.undefined : rememberedKeep(kept, target, now);
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
+      const firsts: Array<FirstKeep> = [];
       for (const run of ended) {
         const ending = `${run.state}|${run.finished}`;
         const walked = kept?.runs.get(run.dir);
@@ -1775,7 +1799,16 @@ export const runCheckoutsSweeper: (opts: {
           keep.push({ kind, target, reason: "its checkouts wait on each other" });
         }
         if (kept !== undefined) {
-          const until = lapseAt(kept, run.id, kept.runs.has(run.dir), now);
+          const renewed =
+            kept.runs.has(run.dir) || Arr.some([...fresh.keys()], (one) => kept.checkouts.has(one));
+          if (!renewed) {
+            firsts.push({
+              key: run.id,
+              checkouts: [...fresh.keys()],
+              run: allKept ? run.dir : undefined,
+            });
+          }
+          const until = now + kept.limitMs;
           for (const [target, keep] of fresh) {
             yield* rememberKeep(kept, target, keep, until);
           }
@@ -1785,6 +1818,9 @@ export const runCheckoutsSweeper: (opts: {
             kept.runs.delete(run.dir);
           }
         }
+      }
+      if (kept !== undefined) {
+        spreadFirstLapses(kept, firsts, now);
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
       return {
