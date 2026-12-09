@@ -4282,7 +4282,7 @@ test("a Run checkout kept for a checkout inside it is kept no longer than that o
     }),
   ));
 
-test("sixty keeps remembered in one pass are rechecked over the next three sweeps, at most half in any", () =>
+test("sixty keeps remembered in one pass are rechecked over the next three sweeps, at most half in any, then every full 30 minutes", () =>
   runOnPath(
     Effect.scoped(
       Effect.gen(function* () {
@@ -4323,14 +4323,24 @@ test("sixty keeps remembered in one pass are rechecked over the next three sweep
           return Arr.dedupe(Arr.map(listed, (call) => call.cwd));
         }).pipe(Effect.provideService(Clock.Clock, clock));
 
+        const sweepTakes = 10_000;
+        const sweepAt = (n: number) => n * (10 * 60_000 + sweepTakes);
         expect((yield* sweep).length).toBe(60);
+        const lastRecheck = new Map<string, number>();
         const rechecked: Array<ReadonlyArray<string>> = [];
-        for (const _ of Arr.range(1, 3)) {
-          yield* clock.adjust(10 * 60_000);
-          rechecked.push(yield* sweep);
+        for (const n of Arr.range(1, 7)) {
+          yield* clock.adjust(sweepAt(n) - sweepAt(n - 1));
+          const these = yield* sweep;
+          rechecked.push(these);
+          for (const cwd of these) {
+            expect(sweepAt(n) - (lastRecheck.get(cwd) ?? -Infinity)).toBeGreaterThanOrEqual(
+              30 * 60_000,
+            );
+            lastRecheck.set(cwd, sweepAt(n));
+          }
         }
         expect(Math.max(...Arr.map(rechecked, (one) => one.length))).toBeLessThanOrEqual(30);
-        expect(new Set(rechecked.flat()).size).toBe(60);
+        expect(new Set(rechecked.slice(0, 3).flat()).size).toBe(60);
       }),
     ),
   ));

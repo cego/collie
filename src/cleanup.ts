@@ -9,7 +9,6 @@ import {
   Effect,
   Exit,
   FileSystem,
-  Hash,
   Option,
   Path,
   Schema,
@@ -117,6 +116,7 @@ const KEEP_RECHECK_MS = 30 * 60_000;
 
 export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
   limitMs,
+  dealt: { checkouts: 0, runs: 0 },
   checkouts: new Map<
     string,
     {
@@ -201,14 +201,18 @@ const rememberedKeep: (
       : undefined;
   });
 
-// WARNING: each path lapses at its own phase of the limit, so keeps remembered together are not all rechecked in one sweep.
-const lapseAt = (kept: KeptVerdicts, path: string, now: number) => {
-  const limit = kept.limitMs;
-  if (limit <= 0) {
+const FIRST_LAPSE_SLOTS = 6;
+
+// WARNING: a first keep is dealt round-robin over the limit so keeps remembered together are not all rechecked in one sweep; a renewal gets the whole limit.
+const lapseAt = (kept: KeptVerdicts, deck: "checkouts" | "runs", renewed: boolean, now: number) => {
+  if (kept.limitMs <= 0) {
     return now;
   }
-  const wait = (((Hash.string(path) - now) % limit) + limit) % limit;
-  return now + (wait === 0 ? limit : wait);
+  if (renewed) {
+    return now + kept.limitMs;
+  }
+  const slot = kept.dealt[deck]++ % FIRST_LAPSE_SLOTS;
+  return now + (kept.limitMs * (slot + 1)) / FIRST_LAPSE_SLOTS;
 };
 
 // WARNING: stamped after judging, since judging may itself touch the index; a change it hides only keeps longer.
@@ -219,7 +223,11 @@ const rememberKeep = (
   now: number,
 ) =>
   Effect.map(checkoutStamp(target), (stamp) => {
-    kept.checkouts.set(target, { stamp, until: lapseAt(kept, target, now), ...keep });
+    kept.checkouts.set(target, {
+      stamp,
+      until: lapseAt(kept, "checkouts", kept.checkouts.has(target), now),
+      ...keep,
+    });
   });
 
 export const cleanupLines = (report: CleanupReport, applied: boolean) =>
@@ -1775,7 +1783,7 @@ export const runCheckoutsSweeper: (opts: {
           if (allKept) {
             kept.runs.set(run.dir, {
               ending,
-              until: lapseAt(kept, run.dir, now),
+              until: lapseAt(kept, "runs", kept.runs.has(run.dir), now),
               checkouts: found,
             });
           } else {
