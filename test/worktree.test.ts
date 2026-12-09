@@ -4427,15 +4427,16 @@ test("a Run checkout kept beside a removable one is rechecked a full 30 minutes 
             rechecks.push(sweepAt(n));
           }
         }
-        expect(rechecks.length).toBeGreaterThan(2);
-        for (const [at, next] of Arr.zip(rechecks, Arr.drop(rechecks, 1))) {
+        const afterFirst = Arr.drop(rechecks, 1);
+        expect(afterFirst.length).toBeGreaterThan(2);
+        for (const [at, next] of Arr.zip(afterFirst, Arr.drop(afterFirst, 1))) {
           expect(next - at).toBeGreaterThanOrEqual(30 * 60_000);
         }
       }),
     ),
   ));
 
-test("sixty Runs of three kept checkouts each are walked over the next three sweeps, at most half in any", () =>
+test("sixty Runs of three kept checkouts each are walked, and their checkouts rechecked, over the next three sweeps, at most half in any", () =>
   runOnPath(
     Effect.scoped(
       Effect.gen(function* () {
@@ -4454,17 +4455,98 @@ test("sixty Runs of three kept checkouts each are walked over the next three swe
             kept,
           }).judge;
           return Arr.dedupe(
-            Arr.map(yield* askedIn(), (call) => pipe_(call.cwd, Str.replace(/\/[^/]+$/, ""))),
+            Arr.map(
+              Arr.filter(yield* askedIn(), (call) =>
+                pipe_(call.command, Str.startsWith("worktree list")),
+              ),
+              (call) => call.cwd,
+            ),
           );
         }).pipe(Effect.provideService(Clock.Clock, clock));
-        expect((yield* sweep).length).toBe(60);
+        expect((yield* sweep).length).toBe(180);
+        for (const run of runs) {
+          yield* fs.makeDirectory(`${run.dir}/four/.git`, { recursive: true });
+          yield* fs.writeFileString(`${run.dir}/four/.git/HEAD`, "ref: refs/heads/main\n");
+        }
         const walked: Array<ReadonlyArray<string>> = [];
+        const rechecked: Array<ReadonlyArray<string>> = [];
         for (const _ of Arr.range(1, 3)) {
           yield* clock.adjust(10 * 60_000 + 10_000);
-          walked.push(yield* sweep);
+          const listed = yield* sweep;
+          const found = Arr.filter(listed, (cwd) => pipe_(cwd, Str.endsWith("/four")));
+          const old = Arr.filter(listed, (cwd) => !pipe_(cwd, Str.endsWith("/four")));
+          walked.push(Arr.filter(found, (cwd) => !walked.flat().includes(cwd)));
+          rechecked.push(old);
         }
         expect(Math.max(...Arr.map(walked, (one) => one.length))).toBeLessThanOrEqual(30);
         expect(new Set(walked.flat()).size).toBe(60);
+        expect(Math.max(...Arr.map(rechecked, (one) => one.length))).toBeLessThanOrEqual(90);
+        expect(new Set(rechecked.flat()).size).toBe(180);
       }),
     ),
+  ));
+
+test("sixty kept checkouts of one Run are rechecked over the next three sweeps, at most half in any", () =>
+  runOnPath(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const runs = yield* keptRuns(
+          ["run-1"],
+          Arr.map(Arr.range(1, 60), (n) => `checkout-${n}`),
+        );
+        const clock = yield* TestClock.make();
+        const kept = keptVerdicts();
+        const sweep = Effect.gen(function* () {
+          yield* fs.remove(gitLog(), { force: true });
+          yield* runCheckoutsSweeper({
+            runs,
+            sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+            kept,
+          }).judge;
+          return Arr.dedupe(
+            Arr.map(
+              Arr.filter(yield* askedIn(), (call) =>
+                pipe_(call.command, Str.startsWith("worktree list")),
+              ),
+              (call) => call.cwd,
+            ),
+          );
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+        expect((yield* sweep).length).toBe(60);
+        const rechecked: Array<ReadonlyArray<string>> = [];
+        for (const _ of Arr.range(1, 3)) {
+          yield* clock.adjust(10 * 60_000 + 10_000);
+          rechecked.push(yield* sweep);
+        }
+        expect(Math.max(...Arr.map(rechecked, (one) => one.length))).toBeLessThanOrEqual(30);
+        expect(new Set(rechecked.flat()).size).toBe(60);
+      }),
+    ),
+  ));
+
+test("a keep's first recheck time does not move when an unrelated keep is remembered beside it", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const runs = yield* keptRuns(["run-1", "run-2"], ["repo"]);
+      const rememberIn = (some: ReadonlyArray<RunFacts>, clock: TestClock.TestClock) =>
+        Effect.gen(function* () {
+          const kept = keptVerdicts();
+          yield* runCheckoutsSweeper({
+            runs: some,
+            sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+            kept,
+          }).judge;
+          return Arr.map(some, (run) => [
+            kept.runs.get(run.dir)?.until,
+            kept.checkouts.get(`${run.dir}/repo`)?.until,
+          ]);
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+      const alone = Arr.flatten(
+        yield* Effect.forEach(runs, (run) =>
+          Effect.flatMap(TestClock.make(), (clock) => rememberIn([run], clock)),
+        ),
+      );
+      expect(yield* rememberIn(runs, yield* TestClock.make())).toEqual(alone);
+    }),
   ));
