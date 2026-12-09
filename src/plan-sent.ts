@@ -1,9 +1,9 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
-import { Effect, FileSystem, Option, Path, Schema, Semaphore, Stream } from "effect";
+import { Effect, Exit, FileSystem, Option, Path, Schema, Semaphore, Stream } from "effect";
 import { ATTACHMENT_BYTES } from "./attachments";
 import { Artefacts } from "./artefacts";
-import { actorOf, whoActed } from "./audit";
+import { actorOf, readAudit, whoActed } from "./audit";
 import type { PlanFileChange, PlanSent } from "./board-model";
 import type { Actor } from "./proposals";
 import { RunRecords } from "./run-records";
@@ -12,8 +12,9 @@ import { sectionChanges } from "./task-spec";
 import { nowIso } from "./time";
 
 const PLAN_SENT = "plan-sent.json";
-// WARNING: a plan file past this size is compared on its first part only, and read as revised with `truncated`.
+// WARNING: each further page of the record compares this much more of a plan file; past it, a file reads as revised with `truncated`.
 const COMPARED_BYTES = 256 * 1024;
+const COMPARED_KEPT = 1024;
 
 const KeptFile = Schema.Struct({
   file: Schema.String,
@@ -25,7 +26,6 @@ const KeptFile = Schema.Struct({
 
 const Sent = Schema.fromJsonString(
   Schema.Struct({
-    requests: Schema.Array(Schema.String),
     at: Schema.String,
     by: Schema.Struct({ name: Schema.String, origin: Schema.String }),
     files: Schema.Array(KeptFile),
@@ -36,7 +36,7 @@ const PLAN = "plan:";
 const blobOf = (run: RunFacts, digest: string) => `${run.dir}/.artefacts/${digest}`;
 
 const sending = new Map<string, Semaphore.Semaphore>();
-export const sendingPlan = (run: string) => {
+const sendingPlan = (run: string) => {
   const known = sending.get(run);
   if (known !== undefined) {
     return known;
@@ -51,20 +51,12 @@ const sentOf = (run: RunFacts) =>
     Effect.map((kept) => (kept === null ? Option.none() : Schema.decodeOption(Sent)(kept))),
   );
 
-export const capturePlan = Effect.fn("PlanSent.capture")(function* (run: RunFacts, by: Actor) {
-  const prior = yield* sentOf(run);
-  if (Option.exists(prior, (sent) => sent.requests.includes(by.requestId))) {
-    return undefined;
-  }
+const capturePlan = Effect.fn("PlanSent.capture")(function* (run: RunFacts, by: Actor) {
   const kept = yield* (yield* Artefacts).observePlan(run);
   if (kept.length === 0) {
     return undefined;
   }
-  return {
-    requests: [
-      ...Option.match(prior, { onNone: () => [], onSome: (sent) => sent.requests }),
-      by.requestId,
-    ],
+  return yield* Schema.encodeEffect(Sent)({
     at: yield* nowIso,
     by: { name: whoActed(actorOf(by, by.requestId)), origin: by.origin },
     files: Arr.map(kept, (item) => ({
@@ -74,25 +66,45 @@ export const capturePlan = Effect.fn("PlanSent.capture")(function* (run: RunFact
       digest: item.digest,
       size: item.size,
     })),
-  };
+  });
 });
 
-export type PlanCapture = NonNullable<Effect.Success<ReturnType<typeof capturePlan>>>;
-
-export const keepPlan = Effect.fn("PlanSent.kept")(function* (run: RunFacts, capture: PlanCapture) {
-  const sent = yield* Schema.encodeEffect(Sent)(capture);
-  yield* RunRecords.use((records) => records.put(run.id, PLAN_SENT, sent));
-});
+export const planSent = <A extends { readonly state: string }, E, R>(
+  run: RunFacts,
+  by: Actor,
+  delivery: Effect.Effect<A, E, R>,
+) =>
+  sendingPlan(run.id).withPermit(
+    Effect.gen(function* () {
+      const replayed = Arr.some(yield* readAudit(run.dir), (line) => line.request === by.requestId);
+      const capture = replayed ? undefined : yield* capturePlan(run, by);
+      if (capture === undefined) {
+        return yield* delivery;
+      }
+      const prior = yield* RunRecords.use((records) => records.fact(run.id, PLAN_SENT));
+      yield* RunRecords.use((records) => records.put(run.id, PLAN_SENT, capture));
+      return yield* delivery.pipe(
+        Effect.onExit((exit) =>
+          Exit.isSuccess(exit) && exit.value.state === "applied"
+            ? Effect.void
+            : RunRecords.use((records) => records.put(run.id, PLAN_SENT, prior)),
+        ),
+      );
+    }),
+  );
 
 const HIDDEN = /^(?:\.|(?:credentials?|secrets?|settings)(?:\.|$))/i;
 
 const currentPlan = Effect.fn("PlanSent.current")(function* (run: RunFacts) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const files = new Map<string, { real: string; size: number }>();
+  const files = new Map<string, { real: string; size: number; stamp: string }>();
   const root = `${run.dir}/plan`;
-  const base = yield* fs.realPath(root).pipe(Effect.option);
-  if (Option.isNone(base)) {
+  const [base, home] = yield* Effect.all([fs.realPath(root), fs.realPath(run.dir)]).pipe(
+    Effect.option,
+    Effect.map(Option.getOrElse(() => ["", ""])),
+  );
+  if (base === "" || base !== path.join(home, "plan")) {
     return files;
   }
   const names = yield* fs
@@ -103,12 +115,14 @@ const currentPlan = Effect.fn("PlanSent.current")(function* (run: RunFacts) {
       continue;
     }
     const real = yield* fs.realPath(path.join(root, name)).pipe(Effect.option);
-    if (Option.isNone(real) || !Str.startsWith(`${base.value}${path.sep}`)(real.value)) {
+    if (Option.isNone(real) || !Str.startsWith(`${base}${path.sep}`)(real.value)) {
       continue;
     }
     const info = yield* fs.stat(real.value).pipe(Effect.option);
     if (Option.isSome(info) && info.value.type === "File") {
-      files.set(name, { real: real.value, size: Number(info.value.size) });
+      const size = Number(info.value.size);
+      const mtime = Option.getOrUndefined(info.value.mtime)?.getTime() ?? "";
+      files.set(name, { real: real.value, size, stamp: `${size}:${mtime}` });
     }
   }
   return files;
@@ -123,18 +137,45 @@ const digestOf = Effect.fn("PlanSent.digest")(function* (file: string) {
   return hasher.digest("hex");
 });
 
-const textOf = Effect.fn("PlanSent.text")(function* (file: string) {
+const textOf = Effect.fn("PlanSent.text")(function* (file: string, bytes: number) {
   const fs = yield* FileSystem.FileSystem;
-  return yield* fs
-    .stream(file, { bytesToRead: COMPARED_BYTES })
-    .pipe(Stream.decodeText(), Stream.mkString);
+  return yield* fs.stream(file, { bytesToRead: bytes }).pipe(Stream.decodeText(), Stream.mkString);
 });
 
-export const planSentOf = Effect.fn("PlanSent.read")(function* (run: RunFacts) {
+const changeOf = Effect.fn("PlanSent.change")(function* (
+  run: RunFacts,
+  one: typeof KeptFile.Type,
+  current: { readonly real: string; readonly size: number },
+  bytes: number,
+) {
+  if (current.size === one.size && (yield* digestOf(current.real)) === one.digest) {
+    return null;
+  }
+  const [before, after] = yield* Effect.all([
+    textOf(blobOf(run, one.digest), bytes),
+    textOf(current.real, bytes),
+  ]);
+  const sections = sectionChanges(before, after);
+  const change: PlanFileChange | null =
+    one.size > bytes || current.size > bytes
+      ? { file: one.file, sections, truncated: true }
+      : sections.length > 0
+        ? { file: one.file, sections }
+        : null;
+  return change;
+});
+
+const compared = new Map<
+  string,
+  { readonly stamp: string; readonly change: PlanFileChange | null }
+>();
+
+export const planSentOf = Effect.fn("PlanSent.read")(function* (run: RunFacts, pages: number) {
   const sent = yield* sentOf(run);
   if (Option.isNone(sent)) {
     return undefined;
   }
+  const bytes = COMPARED_BYTES * Math.max(1, pages);
   const now = yield* currentPlan(run);
   const revised: Array<PlanFileChange> = [];
   const removed: Array<string> = [];
@@ -144,19 +185,26 @@ export const planSentOf = Effect.fn("PlanSent.read")(function* (run: RunFacts) {
       removed.push(one.file);
       continue;
     }
-    const read = yield* Effect.all([
-      textOf(blobOf(run, one.digest)),
-      textOf(current.real),
-      current.size === one.size ? digestOf(current.real) : Effect.succeed(""),
-    ]).pipe(Effect.option);
-    if (Option.isNone(read) || read.value[2] === one.digest) {
-      continue;
-    }
-    const sections = sectionChanges(read.value[0], read.value[1]);
-    if (one.size > COMPARED_BYTES || current.size > COMPARED_BYTES) {
-      revised.push({ file: one.file, sections, truncated: true });
-    } else if (sections.length > 0) {
-      revised.push({ file: one.file, sections });
+    const key = `${run.id}\0${one.file}`;
+    const stamp = `${one.digest}:${current.stamp}:${bytes}`;
+    const known = compared.get(key);
+    const change =
+      known?.stamp === stamp
+        ? known.change
+        : yield* changeOf(run, one, current, bytes).pipe(
+            Effect.tap((made) =>
+              Effect.sync(() => {
+                compared.delete(key);
+                compared.set(key, { stamp, change: made });
+                if (compared.size > COMPARED_KEPT) {
+                  compared.delete(compared.keys().next().value ?? key);
+                }
+              }),
+            ),
+            Effect.orElseSucceed(() => null),
+          );
+    if (change !== null) {
+      revised.push(change);
     }
   }
   const before = new Set(Arr.map(sent.value.files, (one) => one.file));

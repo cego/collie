@@ -650,8 +650,16 @@ const make = Effect.gen(function* () {
     }
     const source = path.join(root, name);
     const observed = yield* Effect.gen(function* () {
-      const [base, real] = yield* Effect.all([fs.realPath(root), fs.realPath(source)]);
-      if (!Str.startsWith(`${base}${path.sep}`)(real)) {
+      const [base, real, home] = yield* Effect.all([
+        fs.realPath(root),
+        fs.realPath(source),
+        fs.realPath(run.dir),
+      ]);
+      const inRun = path.relative(run.dir, root);
+      if (
+        (!Str.startsWith("..")(inRun) && base !== path.join(home, inRun)) ||
+        !Str.startsWith(`${base}${path.sep}`)(real)
+      ) {
         return yield* refused("The source leaves its Run collection");
       }
       const before = yield* fs.stat(real);

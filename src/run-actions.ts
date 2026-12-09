@@ -49,7 +49,7 @@ import {
 } from "./lifecycle";
 import type { ScheduleChange } from "./schedule-model";
 import { listRuns } from "./runs";
-import { capturePlan, keepPlan, sendingPlan } from "./plan-sent";
+import { planSent } from "./plan-sent";
 import { humanBytes } from "./bytes";
 import { agentStartRefusal, CHAT_CHECKOUT_FIX } from "./agent-start";
 import { RESERVED_INPUTS } from "./sdk";
@@ -260,50 +260,32 @@ export const registerRunExecutors = Effect.fn("runActions.register")(function* (
     ),
   );
   registerExecutor("deliver", (action, by, env) => {
-    const delivered = Effect.gen(function* () {
-      const plan =
-        action.plan === true
-          ? yield* findRun(env, action.run).pipe(
-              Effect.flatMap((run) =>
-                run === null
-                  ? Effect.undefined
-                  : Effect.map(capturePlan(run, by), (capture) =>
-                      capture === undefined ? undefined : { run, capture },
-                    ),
-              ),
-              Effect.catchCause((cause) =>
-                Effect.as(
-                  Effect.logWarning(`the plan of ${action.run} was not kept as sent`, cause),
-                  undefined,
-                ),
-              ),
-            )
-          : undefined;
-      const result = yield* carry(
-        Effect.suspend(() =>
-          steerRun(env, {
-            runId: action.run,
-            agent: action.agent,
-            to: action.to,
-            text: action.text,
-            request: by.requestId,
-            mode: action.mode,
-            step: action.step,
-            attachments: action.attachments,
-            door: by,
-          }),
+    const delivered = carry(
+      Effect.suspend(() =>
+        steerRun(env, {
+          runId: action.run,
+          agent: action.agent,
+          to: action.to,
+          text: action.text,
+          request: by.requestId,
+          mode: action.mode,
+          step: action.step,
+          attachments: action.attachments,
+          door: by,
+        }),
+      ),
+    );
+    if (action.plan !== true) {
+      return delivered;
+    }
+    return findRun(env, action.run).pipe(
+      Effect.flatMap((run) => (run === null ? delivered : planSent(run, by, delivered))),
+      Effect.catch((cause) =>
+        Effect.succeed(
+          failed(`Nothing was delivered: the plan was not kept as sent. ${reason(cause)}`),
         ),
-      );
-      if (plan !== undefined && result.state === "applied") {
-        yield* keepPlan(plan.run, plan.capture).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning(`the plan of ${action.run} was not kept as sent`, cause),
-          ),
-        );
-      }
-      return result;
-    });
-    return action.plan === true ? sendingPlan(action.run).withPermit(delivered) : delivered;
+      ),
+    );
   });
   registerExecutor("withdraw_note", (action, by, env) =>
     carry(

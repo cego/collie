@@ -362,9 +362,23 @@ const evidenceIn = Effect.fn("Views.evidenceIn")(function* (dir: string) {
   return kept;
 });
 
-const withSent = Effect.fn("Views.withSent")(function* (run: RunFacts, plan: PlanPanel | null) {
-  const sent = plan === null ? undefined : yield* planSentOf(run);
-  return plan === null || sent === undefined ? plan : { ...plan, sent };
+const withSent = Effect.fn("Views.withSent")(function* (
+  run: RunFacts,
+  plan: PlanPanel | null,
+  pages: number,
+) {
+  const sent = yield* planSentOf(run, pages);
+  if (sent === undefined) {
+    return plan;
+  }
+  const returned: PlanPanel = {
+    ...(plan ?? {
+      spec: { _tag: "None", reason: "this run has no plan directory" },
+      tickets: [],
+    }),
+    sent,
+  };
+  return returned;
 });
 
 export const textsOf = Effect.fn("Views.textsOf")(function* (opts: {
@@ -380,7 +394,11 @@ export const textsOf = Effect.fn("Views.textsOf")(function* (opts: {
     review:
       (yield* capped(path.join(opts.run.dir, REVIEW_FILE), cap)) ??
       ({ _tag: "None", reason: `this run wrote no ${REVIEW_FILE}` } satisfies Panel),
-    plan: yield* withSent(opts.run, yield* plannedFor(opts.run, cap, opts.plans, opts.runs)),
+    plan: yield* withSent(
+      opts.run,
+      yield* plannedFor(opts.run, cap, opts.plans, opts.runs),
+      Math.max(1, opts.pages ?? 1),
+    ),
   };
 });
 

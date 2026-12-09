@@ -88,8 +88,8 @@ const revised = (world: World, plan: string) =>
     );
   });
 
-const planPanel = (door: Door, runId: string) =>
-  door.runDetail({ runId, tail: false, pages: 1, refreshMr: false }).pipe(
+const planPanel = (door: Door, runId: string, pages = 1) =>
+  door.runDetail({ runId, tail: false, pages, refreshMr: false }).pipe(
     Stream.map(recordIn),
     Stream.runHead,
     Effect.timeout("30 seconds"),
@@ -142,6 +142,13 @@ test("a marked plan send is the plan the panel compares", () =>
           removed: [],
         });
         expect(epochMs(panel?.sent?.at ?? "")).toBeGreaterThanOrEqual(before - 1000);
+        const paged = yield* planPanel(door, marked.runId, 2);
+        expect(paged?.sent?.revised).toContainEqual({
+          file: "notes/huge.md",
+          sections: [
+            { heading: "", added: [`${Str.repeat("x", 98)}y`], removed: [Str.repeat("x", 99)] },
+          ],
+        });
         yield* stopHost(world.state);
       }).pipe(Effect.orDie),
     ["stepped.workflow.ts"],
@@ -260,6 +267,95 @@ test("an older marked send replayed after a newer one keeps the newer send", () 
           removed: [],
         });
         expect(replayed?.at).toBe(again?.at ?? "");
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    ["stepped.workflow.ts"],
+  ));
+
+test("a delivery replayed with the mark after a newer send leaves the newer send", () =>
+  proves(
+    "collie-plan-unkept-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { runId, plan } = yield* planned(world, "unkept");
+        const door = yield* desktop(world);
+        yield* sent(door, runId, "send-plain");
+        yield* sent(door, runId, "send-marked", true);
+        yield* fs.writeFileString(`${plan}/issues/04-d.md`, "# D\n\n- [ ] A fourth criterion.\n");
+        yield* tellHost(world.state, [`${plan}/issues/04-d.md`]);
+        yield* sent(door, runId, "send-plain", true);
+        expect((yield* planPanel(door, runId))?.sent).toMatchObject({ added: ["issues/04-d.md"] });
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    ["stepped.workflow.ts"],
+  ));
+
+test("a plan file too large to keep stops the marked send", () =>
+  proves(
+    "collie-plan-vast-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { runId, plan } = yield* planned(world, "vast");
+        yield* fs.writeFileString(`${plan}/notes/vast.md`, "");
+        yield* fs.truncate(`${plan}/notes/vast.md`, 101 * 1024 * 1024);
+        const door = yield* desktop(world);
+        const text = "Say what proves it.";
+        const [result] = yield* door.act({
+          request: "send-vast",
+          actions: [{ kind: "deliver", run: runId, step: "wrap", text, plan: true }],
+        });
+        expect(result).toMatchObject({ state: "failed" });
+        expect(yield* planPanel(door, runId)).not.toHaveProperty("sent");
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    ["stepped.workflow.ts"],
+  ));
+
+test("a plan directory linked out of its Run is neither kept nor compared", () =>
+  proves(
+    "collie-plan-linked-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { runId, plan } = yield* planned(world, "linked");
+        const door = yield* desktop(world);
+        yield* sent(door, runId, "send-first", true);
+        const moved = `${world.home}/moved-plan`;
+        yield* fs.rename(plan, moved);
+        yield* fs.writeFileString(`${moved}/SPEC.md`, "# Spec\n\n- A secret line.\n");
+        yield* fs.symlink(moved, plan);
+        yield* tellHost(world.state, [`${plan}/SPEC.md`]);
+        const removedAll = {
+          added: [],
+          revised: [],
+          removed: expect.arrayContaining(["SPEC.md", "issues/01-a.md", "notes/huge.md"]),
+        };
+        expect((yield* planPanel(door, runId))?.sent).toMatchObject(removedAll);
+        yield* sent(door, runId, "send-linked", true);
+        expect((yield* planPanel(door, runId))?.sent).toMatchObject(removedAll);
+        yield* stopHost(world.state);
+      }).pipe(Effect.orDie),
+    ["stepped.workflow.ts"],
+  ));
+
+test("a plan directory removed after a send lists every sent file as removed", () =>
+  proves(
+    "collie-plan-gone-",
+    (world) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const { runId, plan } = yield* planned(world, "gone");
+        const door = yield* desktop(world);
+        yield* sent(door, runId, "send-first", true);
+        yield* fs.remove(plan, { recursive: true });
+        yield* tellHost(world.state, [`${plan}/SPEC.md`]);
+        expect((yield* planPanel(door, runId))?.sent).toMatchObject({
+          added: [],
+          revised: [],
+          removed: expect.arrayContaining(["SPEC.md", "issues/01-a.md", "notes/huge.md"]),
+        });
         yield* stopHost(world.state);
       }).pipe(Effect.orDie),
     ["stepped.workflow.ts"],
