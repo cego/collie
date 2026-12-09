@@ -27,9 +27,8 @@ import {
 import { CommandLine } from "effect/process";
 import type * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import * as RpcServer from "effect/rpc/RpcServer";
 import NativeShell, { BrowserView, BrowserWindow, Utils, Updater } from "../../core/platform";
-import { heldUntilListened, serverProtocol } from "../shared/channel";
+import { heldUntilListened, servedOver } from "../shared/channel";
 import type { Channel, ToMain, ToView } from "../shared/channel";
 import type { Skippable } from "../shared/flock";
 import {
@@ -1822,10 +1821,7 @@ const main = Effect.gen(function* () {
       ),
   });
   const servedOn = (channel: Channel<ToView, ToMain>) =>
-    RpcServer.layer(DesktopRpcs).pipe(
-      Layer.provide(handlers),
-      Layer.provide(Layer.effect(RpcServer.Protocol, serverProtocol(channel))),
-    );
+    servedOver(DesktopRpcs, channel).pipe(Layer.provide(handlers));
   return yield* Layer.launch(servedOn(board.channel));
 }).pipe(Effect.scoped, Effect.provide(platformLayer));
 

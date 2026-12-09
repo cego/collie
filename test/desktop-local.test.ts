@@ -451,6 +451,50 @@ test("a route that cannot be opened says why and tries again by itself", () =>
     }).pipe(Effect.scoped, fastForward),
   ));
 
+test("a board that dies shows only its Machine lost, in the defect's words, and tries again while the others stay", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      let tries = 0;
+      const told: Array<FlockItem> = [];
+      const misfit = new Error('Expected object | null\n  at ["tasks"][7]["check"]');
+      const dying: Route<Fake> = {
+        ...fakeRoute("vm", Stream.never),
+        collie: () => Effect.succeed({ out: "collie v0.31.0\n", err: "", code: 0 }),
+        open: () =>
+          Effect.sync(() => ({
+            name: "vm",
+            board: Stream.make(snapshot("vm")).pipe(
+              Stream.concat(tries++ === 0 ? Stream.die(misfit) : Stream.never),
+            ),
+          })),
+      };
+      const steady = fakeRoute(
+        "mac",
+        Stream.make(snapshot("mac")).pipe(Stream.concat(Stream.never)),
+      );
+      const flock = yield* flockStream([dying, steady], new Map(), "0.31.0").pipe(
+        Stream.runForEach((item) => Effect.sync(() => told.push(item))),
+        Effect.forkScoped,
+      );
+      yield* until(() => Arr.filter(told, (item) => toldOf(item) === "vm Snapshot").length === 2);
+      expect(Arr.filter(Arr.map(told, toldOf), (said) => Str.startsWith("vm")(said))).toEqual([
+        "vm Snapshot",
+        "vm Lost",
+        "vm Snapshot",
+      ]);
+      expect(
+        Arr.findFirst(told, (item) => toldOf(item) === "vm Lost").pipe(Option.getOrThrow),
+      ).toMatchObject({
+        state: "unreachable",
+        reason: 'Expected object | null at ["tasks"][7]["check"]',
+      });
+      expect(Arr.filter(Arr.map(told, toldOf), (said) => Str.startsWith("mac")(said))).toEqual([
+        "mac Snapshot",
+      ]);
+      expect(flock.pollUnsafe()).toBeUndefined();
+    }).pipe(Effect.scoped, fastForward),
+  ));
+
 test("a bridge whose shell finds no collie is a Machine without Collie, in the shell's words", () =>
   Effect.runPromise(
     Effect.gen(function* () {
