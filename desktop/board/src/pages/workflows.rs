@@ -276,6 +276,7 @@ fn declared_types(schema: &Value) -> Vec<&str> {
     match &schema["type"] {
         Value::String(one) => vec![one.as_str()],
         Value::Array(many) => many.iter().filter_map(Value::as_str).collect(),
+        _ if schema.as_object().is_some_and(serde_json::Map::is_empty) => vec!["anything"],
         _ => schema["anyOf"]
             .as_array()
             .into_iter()
@@ -810,6 +811,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>, width: f32) -> El {
         .filter(|w| named(&[&w.id, &w.title, &w.description]))
         .collect();
     let personas: Vec<&Persona> = read.personas.iter().filter(|p| named(&[&p.name])).collect();
+    let persona_errors: Vec<_> = read.errors.iter().filter(|error| named(&[error])).collect();
     let problems: Vec<(usize, &str)> = read
         .problems
         .iter()
@@ -858,7 +860,11 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>, width: f32) -> El {
             false,
         ));
     }
-    if workflows.is_empty() && personas.is_empty() && problems.is_empty() {
+    if workflows.is_empty()
+        && personas.is_empty()
+        && problems.is_empty()
+        && persona_errors.is_empty()
+    {
         items = items.child(
             muted(
                 k,
@@ -867,9 +873,9 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>, width: f32) -> El {
             .px(10.0),
         );
     }
-    if !read.errors.is_empty() {
+    if !persona_errors.is_empty() {
         items = items.child(list_heading(k, "Personas that would not load"));
-        for error in &read.errors {
+        for error in persona_errors {
             items = items.child(toned(k, error.clone(), Tone::Bad).px(10.0));
         }
     }

@@ -202,6 +202,8 @@ fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits
           "schema": { "anyOf": [{ "type": "number" }, { "type": "string" }] } },
         { "name": "cycles", "required": false, "strategy": null, "limits": [],
           "schema": { "anyOf": [{ "type": "integer" }, { "type": "string" }] } },
+        { "name": "value", "required": false, "strategy": null, "limits": [],
+          "schema": { "anyOf": [{ "type": "number" }, { "type": "string" }, {}] } },
     ]);
     let mut runtime = shown(
         &harness,
@@ -215,6 +217,7 @@ fn a_required_input_with_allowed_values_is_a_typed_row_and_its_json_schema_waits
     for (key, kind) in [
         ("input-threshold", "number or string"),
         ("input-cycles", "integer or string"),
+        ("input-value", "number or string or anything"),
     ] {
         let row = said_in(&runtime, key);
         assert!(row.iter().any(|s| s == kind), "{key} says {kind}: {row:?}");
@@ -522,6 +525,38 @@ fn a_filter_matching_only_a_workflow_that_would_not_load_shows_the_match() {
     );
     assert!(
         !listed.iter().any(|s| s.starts_with("Nothing matches")),
+        "{listed:?}"
+    );
+}
+
+#[test]
+fn a_filter_matching_only_a_persona_load_error_shows_that_error() {
+    let harness = Harness::<App>::new();
+    let mut read = definitions();
+    read["errors"] = json!([
+        "/x/personas/malformed.md: invalid front matter",
+        "/x/personas/missing.md: unknown parent",
+    ]);
+    let mut runtime = shown(&harness, read);
+    let mut at = 200.0;
+    tap(&mut runtime, "filter", &mut at);
+    runtime.key(rune::KeyEvent {
+        key: rune::Key::Text("malformed.md".into()),
+        mods: rune::Mods::default(),
+    });
+    runtime.invalidate();
+    runtime.frame_at(at + 100.0);
+    let listed = said_in(&runtime, "definitions");
+    assert!(
+        listed.iter().any(|s| s.contains("malformed.md")),
+        "{listed:?}"
+    );
+    assert!(
+        !listed.iter().any(|s| s.starts_with("Nothing matches")),
+        "{listed:?}"
+    );
+    assert!(
+        !listed.iter().any(|s| s.contains("missing.md")),
         "{listed:?}"
     );
 }
