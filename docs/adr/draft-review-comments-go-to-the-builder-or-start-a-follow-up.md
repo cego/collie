@@ -34,16 +34,19 @@ chat use, so an agent can do the same (Invariant 1). The drafts are cleared only
 host has started the Run, as a Delivery's are.
 
 **D3. A draft comments, suggests a replacement, or marks the quoted text for deletion.**
-All three go in the same one Delivery, word for word: a replacement says "Replace it with:"
+All three compose into the same text, word for word, whether it goes to a live agent as one
+Delivery or to a Send back's `followUp`: a replacement says "Replace it with:"
 followed by the new text, and a deletion says "Delete this.", each followed by the human's
-reason when they gave one. They apply to the plan and the diff alike. Desktop composes the
-Delivery text in two places, the board's Rust `compose` and
+reason when they gave one. They apply to the plan and the diff alike. Desktop composes that
+text in two places, the board's Rust `compose` and
 `desktop/src/shared/review-comments.ts`; they change together and give the same text for
 the same drafts, held to one shared fixture of drafts and the text each composes. Desktop never applies
 them itself: only the Run's agents change the plan (ADR-0051 D4) or the code.
 
 **D4. A diff draft names its merge request when the Task has more than one.** The draft, the
-tray and the composed anchor line say "on !609". With one merge request, none of them adds it.
+tray and the composed anchor line say "on !609". Only a draft whose anchor is on a merge
+request's diff is labelled: a draft on the Run's own patch names no merge request, and with
+one merge request on the Task, none of them adds it.
 
 **D5. Sending plan drafts records the plan as it was.** The `deliver` that carries plan
 drafts says so. When the host has taken it, it records on the plan's Run the Artefact

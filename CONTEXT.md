@@ -297,14 +297,15 @@ is required. Questions about a Herd are Native chat's, and about the whole Flock
 
 **Review comment** — A human's words about a quoted span of a Run's plan, or a line
 range of one file in its diff, written where Desktop's record shows it. A draft held by
-Desktop until it is sent, never a Collie record. Sent together, a Task's private comments
-are one **Delivery**, word for word, to one live agent of the Run they are sent from: not a
-Steer, because no model reads them first (ADR-0051). On a merge request's lines, the human
+Desktop until it is sent, never a Collie record. Sent together to one live agent of the Run they are sent from, a Task's private comments
+are one **Delivery**, word for word: not a Steer, because no model reads them first
+(ADR-0051). On a merge request's lines, the human
 can post one as a forge thread instead, or post one on the Task's Activity
 (ADR-draft-a-review-comment-goes-where-the-human-sends-it). A draft comments, suggests a
 replacement, or marks the quoted text for deletion. Diff comments go to the Run's live
 builder by default; with no live agent on a finished Run whose host offers a Follow-up, they
-start its **Follow-up Run** (Send back). Sending plan comments records the plan as it was, so the Plan view shows what
+are not a Delivery: Send back starts its **Follow-up Run** with one `followUp` carrying a
+drafted note and the comments word for word. Sending plan comments records the plan as it was, so the Plan view shows what
 changed since (ADR-draft-review-comments-go-to-the-builder-or-start-a-follow-up). Not a
 finding, which is an agent's.
 
