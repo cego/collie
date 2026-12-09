@@ -93,12 +93,22 @@ pub fn control_of(schema: &Value) -> Control {
                 .collect(),
         );
     }
-    let number = any_of.iter().any(|one| one["type"] == "number");
-    match if number {
-        "number"
-    } else {
-        schema["type"].as_str().unwrap_or("")
-    } {
+    let numeric = |one: &Value| matches!(one["type"].as_str(), Some("number" | "integer"));
+    if !any_of.is_empty() && any_of.iter().all(numeric) {
+        return if any_of.iter().any(|one| one["type"] == "number") {
+            Control::Number
+        } else {
+            Control::Integer
+        };
+    }
+    if any_of.iter().any(numeric)
+        && any_of
+            .iter()
+            .any(|one| one["type"] == "string" && one["enum"].is_null())
+    {
+        return Control::Text;
+    }
+    match schema["type"].as_str().unwrap_or("") {
         "string" => Control::Text,
         "boolean" => Control::Boolean,
         "integer" => Control::Integer,
@@ -306,6 +316,25 @@ impl OfferEntry {
             choice: if chosen { field.initial.clone() } else { None },
             error: None,
             field,
+        }
+    }
+
+    pub(super) fn keep_choice_from(&mut self, previous: &Self) {
+        if !matches!(self.field.control, Control::Boolean | Control::Enum(_))
+            || !matches!(previous.field.control, Control::Boolean | Control::Enum(_))
+        {
+            return;
+        }
+        match read_entry(&previous.field, previous.choice.as_deref()) {
+            Read::Unset if !self.field.required => self.choice = None,
+            Read::Value(value) => {
+                let entry = entry_of(&self.field.control, &value);
+                if matches!(read_entry(&self.field, Some(&entry)), Read::Value(accepted) if accepted == value)
+                {
+                    self.choice = Some(entry);
+                }
+            }
+            _ => {}
         }
     }
 

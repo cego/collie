@@ -1005,7 +1005,7 @@ impl App {
             entry.edit.focused = false;
             if let Some(typed) = inputs.iter().find(|one| one.field.name == entry.field.name) {
                 entry.edit.text = typed.edit.text.clone();
-                entry.choice = typed.choice.clone();
+                entry.keep_choice_from(typed);
             } else if entry.field.control == offer_form::Control::Text
                 && (entry.field.name == "goal" || (only && entry.field.required))
             {
@@ -1058,7 +1058,10 @@ impl App {
         self.board.dialog = None;
         let mut input = json!({ "workspace": checkout });
         for (name, value) in asked {
-            input[name] = value;
+            input[name] = match value {
+                text @ Value::String(_) => text,
+                other => Value::String(other.to_string()),
+            };
         }
         let mut action = json!({
             "_tag": "Start",

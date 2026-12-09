@@ -274,9 +274,6 @@ fn path_text(k: &Kit, path: &str) -> El {
 
 /// What an Input's schema says it takes, in words.
 pub fn kind_of(schema: Option<&Value>) -> String {
-    if !allowed_of(schema).is_empty() {
-        return "one of these".into();
-    }
     let declared = schema.and_then(|s| s.get("type"));
     match declared {
         Some(Value::String(one)) => one.clone(),
@@ -285,6 +282,7 @@ pub fn kind_of(schema: Option<&Value>) -> String {
             .filter_map(Value::as_str)
             .collect::<Vec<_>>()
             .join(" or "),
+        _ if !allowed_of(schema).is_empty() => "one of these".into(),
         _ => "anything".into(),
     }
 }
@@ -506,7 +504,13 @@ fn connections(k: &Kit, uses: &[Uses]) -> El {
     section
 }
 
-fn workflow(k: &Kit, one: &Workflow, state: &Workflows, uses: &[ConnectionUse]) -> El {
+fn workflow(
+    k: &Kit,
+    one: &Workflow,
+    state: &Workflows,
+    uses: &[ConnectionUse],
+    narrow: bool,
+) -> El {
     let metadata_open = state.metadata_open;
     let start = state.from.as_ref().map(|(installation, _)| {
         let (installation, id) = (installation.clone(), one.id.clone());
@@ -582,26 +586,17 @@ fn workflow(k: &Kit, one: &Workflow, state: &Workflows, uses: &[ConnectionUse]) 
                 ),
         );
     }
+    let inputs_and_offers = col().gap(28.0).child(inputs).child(offered);
     let connections = connections(k, &connections_of(uses, one));
-    // Connections wraps under Inputs and Offers once both columns no longer fit side by side.
-    article = article.child(
+    let sections = if narrow {
+        col().child(inputs_and_offers.w_full()).child(connections)
+    } else {
         row()
-            .w_full()
             .flex_wrap()
-            .gap(24.0)
-            .items_start()
-            .child(
-                col()
-                    .w(360.0)
-                    .grow(1.0)
-                    .shrink()
-                    .min_w(0.0)
-                    .gap(28.0)
-                    .child(inputs)
-                    .child(offered),
-            )
-            .child(connections.w(300.0)),
-    );
+            .child(inputs_and_offers.w(360.0).grow(1.0).shrink().min_w(0.0))
+            .child(connections.w(300.0))
+    };
+    article = article.child(sections.w_full().gap(24.0).items_start());
     for (title, drawn) in [("Result", &one.success), ("Failure", &one.error)] {
         let mut part = col()
             .w_full()
@@ -782,7 +777,7 @@ fn entry(
     }
 }
 
-pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
+pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>, width: f32) -> El {
     if matches!(
         app.board.dialog,
         Some(crate::board::Dialog::Queued { card: None, .. })
@@ -912,6 +907,7 @@ pub fn view(app: &App, k: &Kit, layer: &mut Vec<El>) -> El {
             one,
             state,
             read.connection_uses.as_deref().unwrap_or_default(),
+            width <= 1180.0,
         ),
         Some(Chosen::Persona(one)) => persona(k, one),
         Some(Chosen::Problem(path, message)) => col()

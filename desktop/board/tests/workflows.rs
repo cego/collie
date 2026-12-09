@@ -6,8 +6,9 @@ use support::clock::FrameAt;
 use collie_desktop_board::App;
 use collie_desktop_board::calls::CallError;
 use collie_desktop_board::calls::testing::Harness;
-use collie_desktop_board::pages::workflows::{Offer, is_markdown, offers_of};
+use collie_desktop_board::pages::workflows::{Offer, is_markdown, kind_of, offers_of};
 use collie_desktop_board::shell::Page;
+use collie_desktop_protocol::generated::{ActPayload, ActPayloadAction};
 use serde_json::{Value, json};
 use support::{flock_app, path_of, runtime, said, settle, tap, tap_label};
 
@@ -423,9 +424,10 @@ fn connections_sit_beside_inputs_and_offers_when_wide_and_under_them_when_narrow
             json!([]),
         ),
     );
+    runtime.state.nav.chat.set_open(false);
     let mut at = 200.0;
     tap_label(&mut runtime, "Plan", &mut at);
-    for (width, beside) in [(1720.0, true), (1000.0, false)] {
+    for (width, beside) in [(1720.0, true), (1181.0, true), (1180.0, false)] {
         runtime.set_viewport((width, 900.0), 1.0);
         for _ in 0..3 {
             runtime.invalidate();
@@ -529,6 +531,94 @@ fn a_start_from_the_page_sends_an_optional_choice_and_its_empty_value_as_chosen(
         sent_with(Some("(empty)")),
         json!({ "workspace": "projects-root", "then": "" }),
         "the empty choice is sent as empty"
+    );
+}
+
+#[test]
+fn a_yes_or_no_input_reaches_the_host_as_the_text_its_start_action_takes() {
+    let harness = Harness::<App>::new();
+    let improving = json!([{ "name": "improving", "required": false, "strategy": null,
+        "limits": [], "schema": { "type": "boolean" } }]);
+    let mut runtime = shown(
+        &harness,
+        read_of(
+            vec![one_workflow("review", "Review", improving, json!({}))],
+            json!([]),
+        ),
+    );
+    let startable = json!([{ "id": "review", "title": "Review", "description": "",
+        "inputs": [{ "name": "improving", "required": false, "schema": { "type": "boolean" } }] }]);
+    let mut at = 200.0;
+    tap_label(&mut runtime, "Review", &mut at);
+    harness.fake.will_answer("workflows", Ok(startable));
+    harness.fake.will_answer("act", Ok(json!("started r-1")));
+    tap_label(&mut runtime, "Start a Run…", &mut at);
+    settle(&harness, &mut runtime);
+    tap_in(&mut runtime, "queued-input-improving", "Yes", &mut at);
+    tap(&mut runtime, "queued-start", &mut at);
+    settle(&harness, &mut runtime);
+    let asked = harness.fake.asked_of("act").last().unwrap().clone();
+    let decoded = serde_json::from_value::<ActPayload>(asked.clone())
+        .unwrap_or_else(|e| panic!("{asked} is no act payload: {e}"));
+    let ActPayloadAction::Start(start) = decoded.action else {
+        panic!("{asked} is no Start");
+    };
+    assert_eq!(
+        start.input.get("improving").map(String::as_str),
+        Some("true")
+    );
+}
+
+#[test]
+fn a_choice_the_next_workflow_does_not_offer_is_not_carried_to_it() {
+    let harness = Harness::<App>::new();
+    let mut runtime = shown(
+        &harness,
+        read_of(
+            vec![one_workflow("plan", "Plan", a_then_input(), json!({}))],
+            json!([]),
+        ),
+    );
+    let after_implement = json!({ "anyOf": [
+        { "type": "string", "enum": [""] },
+        { "type": "string", "enum": ["finish"] },
+        { "type": "string", "enum": ["release"] }] });
+    let startable = json!([
+        { "id": "plan", "title": "Plan", "description": "",
+            "inputs": [{ "name": "then", "required": false,
+                "schema": a_then_input()[0]["schema"].clone() }] },
+        { "id": "implement", "title": "Implement", "description": "",
+            "inputs": [{ "name": "then", "required": false, "schema": after_implement }] },
+    ]);
+    let mut at = 200.0;
+    tap_label(&mut runtime, "Plan", &mut at);
+    for (pick, expected) in [
+        ("implement", json!({ "workspace": "projects-root" })),
+        (
+            "(empty)",
+            json!({ "workspace": "projects-root", "then": "" }),
+        ),
+    ] {
+        harness.fake.will_answer("workflows", Ok(startable.clone()));
+        harness.fake.will_answer("act", Ok(json!("started r-1")));
+        tap_label(&mut runtime, "Start a Run…", &mut at);
+        settle(&harness, &mut runtime);
+        tap_in(&mut runtime, "queued-input-then", pick, &mut at);
+        tap(&mut runtime, "queued-workflow-implement", &mut at);
+        tap(&mut runtime, "queued-start", &mut at);
+        settle(&harness, &mut runtime);
+        let asked = harness.fake.asked_of("act");
+        let action = &asked.last().expect("Implement starts")["action"];
+        assert_eq!(action["workflow"], "implement");
+        assert_eq!(action["input"], expected, "Implement after {pick}");
+    }
+}
+
+#[test]
+fn a_declared_type_is_named_even_where_its_values_are_listed() {
+    assert_eq!(
+        kind_of(Some(&json!({ "type": "string", "enum": ["1"] }))),
+        "string"
     );
 }
 
