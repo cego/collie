@@ -339,11 +339,12 @@ const writing = (proposed: ReturnType<Door["propose"]>) => {
         asked.push({ call: "propose", payload });
         return proposed;
       })) as Door["propose"],
-    confirm: (payload) =>
+    // WARNING: confirming written guidance never asks to discard the reply.
+    confirm: ((payload: Parameters<Door["confirm"]>[0]) =>
       Effect.suspend(() => {
         asked.push({ call: "confirm", payload });
         return Effect.succeed({ proposal: payload.proposal, results: [] });
-      }),
+      })) as Door["confirm"],
   };
   // WARNING: written guidance calls only `propose` and `confirm`.
   return { asked, reached: { machine, desktop: fake as Door } };
