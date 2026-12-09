@@ -235,8 +235,9 @@ Reading it takes nothing in; taking an issue in makes or opens its Task.
 
 **Suggested Project** — A derived proposal of a **Project** for a repository under the
 **Projects root** that **Unsorted** Tasks work in and no unarchived Project names, carrying
-the Linear project their issues share where no Project links it. Unsorted Tasks with no such
-repository, whose issues share an unlinked Linear project, make a Linear-only one instead.
+the Linear project their issues share where no Project links it. Unsorted Tasks with no
+repository under the Projects root, whose issues share an unlinked Linear project, make a
+Linear-only one instead.
 Nothing is recorded until it is created or dismissed. A human creates or dismisses it, or an
 agent speaking for the human; under the "create them" setting, any agent may, and Collie
 creates each one no Project was ever created from or named.

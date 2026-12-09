@@ -57,7 +57,9 @@ is "ask me" by default, or "create them".
   and moves its Tasks in. It never creates one that any Project, archived ones included, was
   ever created from or ever named, including a repository a Project named before it was
   changed or cleared. So a Project the human undid (archived, its Tasks sent back to
-  Unsorted) is not made again, though "ask me" would still suggest it (D4). Under "create
+  Unsorted) is not made again. An undone repository suggestion is still suggested under
+  "ask me" (D4). An undone Linear-only one is not, because the archived Project still links
+  its Linear project. Under "create
   them", any actor may create from a suggestion or dismiss one.
 - Under "ask me", creating from a suggestion and dismissing one are allowed only when the
   Actor speaks for the human, by the rule `project_describe` uses: `desktop`, `board`,
