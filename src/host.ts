@@ -3198,10 +3198,7 @@ export const frontDoorHandlers = (
           if (view === null) {
             return null;
           }
-          const board = Option.match(yield* Stream.runHead(shared.boards), {
-            onNone: () => [],
-            onSome: (built) => built.views,
-          });
+          const board = (yield* shared.latest).views;
           const card = Option.getOrUndefined(
             Arr.findFirst(board, (one) => one.runs.includes(runId)),
           );

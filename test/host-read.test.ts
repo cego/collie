@@ -1,14 +1,21 @@
 import { expect, test } from "bun:test";
-import { Effect, Option } from "effect";
+import { Clock, Deferred, Effect, FileSystem, Option } from "effect";
 import * as Arr from "effect/Array";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Str from "effect/String";
 import { connect } from "../src/host";
+import { recordLaunch } from "../src/launches";
 import { isSettled, usageFor } from "../src/lifecycle";
+import { MergeRequests } from "../src/merge-requests";
+import { Host } from "../src/sdk";
+import { isoAt } from "../src/time";
 import { toolNamed } from "../src/tools";
-import { until } from "./support/host";
+import { fastForward, runEffect } from "./support/effect";
+import { fixtures, until } from "./support/host";
 import { hosted, hostedRun } from "./support/hosted";
+import { Rig } from "./support/recorder";
 import { recordsAt } from "./support/records";
+import { watching } from "./support/watching";
 
 test("local answers preserve native answer content, offers and Flow after mutations", () =>
   hosted(
@@ -124,4 +131,100 @@ test("local answers preserve native answer content, offers and Flow after mutati
       "helper.ts",
       "notes.md",
     ],
+  ));
+
+test("collie_run answers from the latest board while the next build is held open", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const host = watching(rig, undefined, {}, true);
+      yield* fastForward(
+        Effect.gen(function* () {
+          yield* rig.startCore();
+          const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+          yield* host.session(
+            forge,
+            Effect.gen(function* () {
+              const { runId } = yield* host.started(`${fixtures}/plain.workflow.ts`, "read", {
+                note: "read while the board builds",
+              });
+              yield* until(
+                () => host.status(runId),
+                (view) => view !== null && isSettled(view),
+              );
+              yield* (yield* Host).mergeRequest(
+                runId,
+                "https://gitlab.example/bench/project/-/merge_requests/7",
+              );
+              const read = isoAt(yield* Clock.currentTimeMillis);
+              const ci = { state: "failed", name: "lint" } as const;
+              yield* (yield* MergeRequests).merge(
+                new Map([
+                  [
+                    "gitlab.example/bench/project!7",
+                    { state: "open", checks: ci, read, asked: read },
+                  ],
+                ]),
+              );
+              const fs = yield* FileSystem.FileSystem;
+              const output = `${rig.root}/output.json`;
+              yield* fs.writeFileString(output, "{}");
+              yield* recordLaunch({
+                runId,
+                output,
+                agent: "builder",
+                operation: "build",
+                role: "build",
+                workflow: "plain",
+                harness: "codex",
+                reused: false,
+              });
+
+              const building = yield* Deferred.make<void>();
+              let held = false;
+              const installation = `${host.dir()}/installation`;
+              yield* fs.writeFileString(installation, "test-install");
+              const door = yield* host.door.pipe(
+                Effect.provideService(FileSystem.FileSystem, {
+                  ...fs,
+                  readFileString: (path, encoding) =>
+                    path === installation && held
+                      ? Effect.andThen(Deferred.succeed(building, undefined), Effect.never)
+                      : fs.readFileString(path, encoding),
+                }),
+              );
+              yield* door.boardFresh();
+              held = true;
+              const writer = yield* host.started(`${fixtures}/proof.workflow.ts`, "writer", {
+                note: "write during the build",
+              });
+              yield* Deferred.await(building).pipe(Effect.timeout("10 seconds"));
+              yield* door.control({
+                runId: writer.runId,
+                control: "hold",
+                set: true,
+                request: "hold-writer",
+              });
+
+              const answer = yield* door
+                .read({ tool: "collie_run", input: { run: runId } })
+                .pipe(Effect.timeoutOption("10 seconds"));
+              expect(Option.getOrNull(answer)).toContain("lint failed in CI");
+              const progress = yield* door.progress({ runId }).pipe(Effect.timeout("10 seconds"));
+              expect(progress).toMatchObject({
+                ready: {
+                  ready: false,
+                  missing: expect.arrayContaining([
+                    expect.objectContaining({ fact: "ci", said: "lint failed in CI" }),
+                  ]),
+                },
+                ci,
+                steps: [{ operation: "build", agent: "builder", done: true }],
+              });
+            }),
+          );
+        }),
+        250,
+      );
+    }),
   ));

@@ -1,3 +1,5 @@
+import { Context, Fiber, Tracer } from "effect";
+import type { Effect, Exit } from "effect";
 import * as Arr from "effect/Array";
 import * as Scheduler from "effect/Scheduler";
 
@@ -5,6 +7,105 @@ export const TURN_MS = 8;
 
 // oxlint-disable-next-line no-restricted-globals -- A scheduler runs outside every fiber, so no Clock.
 const platformNow = () => performance.now();
+
+type RunningFiber = Parameters<Scheduler.Scheduler["shouldYield"]>[0];
+
+export const NO_SPAN = "(no span)";
+
+export const spanNameOf = (fiber: Pick<RunningFiber, "context"> | undefined) => {
+  const parent =
+    fiber === undefined ? undefined : Context.getOrUndefined(fiber.context, Tracer.ParentSpan);
+  return parent?._tag === "Span" ? parent.name : NO_SPAN;
+};
+
+interface TurnTime {
+  bySpan: Map<string, number> | undefined;
+  inTurn: boolean;
+  span: string | undefined;
+  from: number;
+  began: number;
+}
+
+const threadCpuMs = () => {
+  const used = process.threadCpuUsage();
+  return (used.user + used.system) / 1000;
+};
+
+export const turnTime: TurnTime = {
+  bySpan: undefined,
+  inTurn: false,
+  span: undefined,
+  from: 0,
+  began: 0,
+};
+
+const switchTo = (span: string | undefined) => {
+  const bySpan = turnTime.bySpan;
+  if (!turnTime.inTurn || bySpan === undefined || span === turnTime.span) {
+    return;
+  }
+  const at = threadCpuMs();
+  if (turnTime.span !== undefined) {
+    bySpan.set(turnTime.span, (bySpan.get(turnTime.span) ?? 0) + at - turnTime.from);
+  }
+  turnTime.span = span;
+  turnTime.from = at;
+};
+
+interface WatchedFiber {
+  setContext: (this: RunningFiber, context: RunningFiber["context"]) => void;
+  runLoop: (this: RunningFiber, effect: Effect.Effect<never>) => Exit.Exit<never>;
+}
+
+let unwatch: (() => void) | undefined;
+
+const watchFibers = (fiber: RunningFiber | undefined) => {
+  if (fiber === undefined || unwatch !== undefined) {
+    return;
+  }
+  const fibers: WatchedFiber = Object.getPrototypeOf(fiber);
+  const { setContext, runLoop } = fibers;
+  // WARNING: a resumed fiber's first instruction and a span's exit skip the yield check, so only runLoop and setContext see which span runs.
+  fibers.setContext = function (context) {
+    setContext.call(this, context);
+    if (this === Fiber.getCurrent()) {
+      switchTo(spanNameOf(this));
+    }
+  };
+  fibers.runLoop = function (effect) {
+    const outer = Fiber.getCurrent();
+    if (outer === undefined) {
+      turnTime.span = undefined;
+    }
+    switchTo(spanNameOf(this));
+    try {
+      return runLoop.call(this, effect);
+    } finally {
+      switchTo(outer === undefined ? undefined : spanNameOf(outer));
+    }
+  };
+  unwatch = () => {
+    fibers.setContext = setContext;
+    fibers.runLoop = runLoop;
+    unwatch = undefined;
+  };
+};
+
+export const startTurnTime = () => {
+  turnTime.bySpan = new Map();
+  watchFibers(Fiber.getCurrent());
+  turnTime.began = turnTime.from = threadCpuMs();
+  turnTime.span = turnTime.inTurn ? spanNameOf(Fiber.getCurrent()) : undefined;
+};
+
+export const stopTurnTime = () => {
+  const bySpan = turnTime.bySpan ?? new Map<string, number>();
+  switchTo(undefined);
+  const ended = threadCpuMs();
+  turnTime.bySpan = undefined;
+  unwatch?.();
+  return { bySpan, mainThreadMs: ended - turnTime.began };
+};
 
 class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   readonly front: Array<() => void> = [];
@@ -54,23 +155,28 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   }
 
   private turn(budget: number) {
-    const tasks = [...this.left, ...Arr.flatMap(this.buckets, ([, tasks]) => tasks)];
-    this.left = [];
-    this.buckets = [];
-    const started = this.now();
-    const over = () => this.now() - started > budget;
-    for (this.at = 0; ;) {
-      while (this.front.length > 0 && !over()) {
-        this.front.shift()!();
+    turnTime.inTurn = true;
+    try {
+      const tasks = [...this.left, ...Arr.flatMap(this.buckets, ([, tasks]) => tasks)];
+      this.left = [];
+      this.buckets = [];
+      const started = this.now();
+      const over = () => this.now() - started > budget;
+      for (this.at = 0; ;) {
+        while (this.front.length > 0 && !over()) {
+          this.front.shift()!();
+        }
+        if (this.at >= tasks.length || over()) {
+          break;
+        }
+        tasks[this.at++]!();
       }
-      if (this.at >= tasks.length || over()) {
-        break;
+      this.left = tasks.slice(this.at);
+      if (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
+        this.wake();
       }
-      tasks[this.at++]!();
-    }
-    this.left = tasks.slice(this.at);
-    if (this.front.length > 0 || this.left.length > 0 || this.buckets.length > 0) {
-      this.wake();
+    } finally {
+      turnTime.inTurn = false;
     }
   }
 }
