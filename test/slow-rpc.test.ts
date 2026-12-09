@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import { Effect, Fiber, Layer, Logger, Option, PubSub, Schedule, Schema, Stream } from "effect";
+import { Clock, Effect, Fiber, Layer, Logger, Option, PubSub, Schema, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import * as Rpc from "effect/rpc/Rpc";
 import type * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcGroup from "effect/rpc/RpcGroup";
@@ -108,24 +109,21 @@ test("a Desktop's toasts stream waits past the slow mark for its first toast and
       yield* host.session(
         forge,
         Effect.gen(function* () {
-          let heardIt = false;
-          const toasted = yield* PubSub.unbounded<Toasted>();
-          const desktop = yield* host.doorWith(toasted);
-          const heard = yield* desktop.toasts().pipe(
-            Stream.runHead,
-            Effect.tap(() => Effect.sync(() => (heardIt = true))),
-            Effect.forkScoped,
-          );
-          yield* Effect.sleep("2500 millis");
-          yield* PubSub.publish(toasted, toast).pipe(
-            Effect.repeat({ schedule: Schedule.spaced("100 millis"), until: () => heardIt }),
-          );
-          expect(yield* Fiber.join(heard)).toEqual(Option.some(toast));
-        }).pipe(
-          Effect.provide(Logger.layer([logger])),
-          (heard) => fastForward(heard, 250),
-          Effect.scoped,
-        ),
+          const clock = yield* TestClock.make();
+          yield* clock.setTime(yield* Clock.currentTimeMillis);
+          yield* Effect.gen(function* () {
+            const toasted = yield* PubSub.unbounded<Toasted>();
+            const desktop = yield* host.doorWith(toasted);
+            const heard = yield* desktop.toasts().pipe(Stream.runHead, Effect.forkScoped);
+            yield* Effect.yieldNow.pipe(
+              Effect.repeat({ until: () => toasted.subscribers.size > 0, times: 10_000 }),
+            );
+            expect(toasted.subscribers.size).toBe(1);
+            yield* clock.adjust("2500 millis");
+            yield* PubSub.publish(toasted, toast);
+            expect(yield* Fiber.join(heard)).toEqual(Option.some(toast));
+          }).pipe(Effect.provideService(Clock.Clock, clock));
+        }).pipe(Effect.provide(Logger.layer([logger])), Effect.scoped),
       );
       expect(warned).toEqual([]);
     }),
