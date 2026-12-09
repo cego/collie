@@ -499,7 +499,10 @@ export const CollieTools = Toolkit.make(
       "declines it.",
     parameters: Schema.Struct({
       project: Schema.optionalKey(
-        Schema.String.annotate({ description: "The Project's id; a Project's chat means its own" }),
+        Schema.String.annotate({
+          description:
+            "The Project's id, or <machine>:<project> for one another Machine keeps; a Project's chat means its own",
+        }),
       ),
     }),
   }),
@@ -684,7 +687,7 @@ export const TAKES: Record<ToolName, string> = {
     'It takes {"project": "<project id>"}, with "about", "task", "source", "closed", "after" or "limit".',
   collie_guidance: 'It takes nothing, or {"project": "<project id>"}.',
   collie_linear: 'It takes {"project": "<project id>"}, with "after".',
-  collie_project: 'It takes {"project": "<project id>"}.',
+  collie_project: 'It takes {"project": "<project id>"} or {"project": "<machine>:<project id>"}.',
   collie_report: 'It takes nothing, or {"since": "<ISO date>"}.',
   collie_news: "It takes nothing.",
   collie_definitions: 'It takes {"workflow": "<name>"} or {"persona": "<name>"}.',
