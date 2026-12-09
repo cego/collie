@@ -188,7 +188,7 @@ fn a_typed_answer_the_core_refuses_comes_back_to_an_empty_composer_or_waits_to_b
 
     chat::dismiss_failed(&mut alone);
     assert_eq!(alone.chat.failed, None);
-    chat::answer_again(&mut alone);
+    chat::answer_again(&mut alone, "ask-1");
     assert_eq!(tags(&asked), ["answer", "answer", "answer"]);
     assert_eq!(
         asked.lock().unwrap()[2].1["answers"],
@@ -207,12 +207,42 @@ fn a_refused_answer_whose_question_has_closed_is_kept_and_not_sent_again() {
     done(&mut alone, Err("core went away".into()));
     alone.chat.transcript.running = false;
 
-    chat::answer_again(&mut alone);
+    chat::answer_again(&mut alone, "ask-1");
     assert_eq!(tags(&asked), ["answer"]);
     assert_eq!(
-        alone.chat.unsent.as_ref().map(|u| u.typed.as_str()),
-        Some("Again")
+        alone
+            .chat
+            .unsent
+            .iter()
+            .map(|u| u.typed.as_str())
+            .collect::<Vec<_>>(),
+        ["Again"]
     );
+
+    let (_, _, args) = asking(&[]);
+    alone
+        .chat
+        .transcript
+        .messages
+        .push(Message::user("u2", vec![Part::Text("Next".into())], None));
+    alone.chat.transcript.messages.push(asks("ask-2", &args));
+    alone.chat.transcript.running = true;
+    alone.chat.composer = TextEdit::new("Answer to B");
+    chat::send(&mut alone, false);
+    assert_eq!(tags(&asked), ["answer", "answer"]);
+    let held = |alone: &Alone| {
+        alone
+            .chat
+            .unsent
+            .iter()
+            .map(|u| u.typed.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(held(&alone), ["Again"]);
+    alone.chat.composer = TextEdit::new("newest words");
+    let done = asked.lock().unwrap()[1].2.take().expect("B answered");
+    done(&mut alone, Err("core went away".into()));
+    assert_eq!(held(&alone), ["Again", "Answer to B"]);
 }
 
 #[test]

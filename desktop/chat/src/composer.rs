@@ -4,8 +4,8 @@
 
 use crate::attachments::{iso_of, pasted_paths};
 use crate::chat::{
-    Chat, Open, answer_again, choose_setting, clipboard_files, dismiss_failed, pick, send,
-    stage_image, stage_paths, stay,
+    Chat, Open, answer_again, choose_setting, clipboard_files, discard_unsent, dismiss_failed,
+    pick, send, stage_image, stage_paths, stay,
 };
 use crate::choices::{
     ChoiceSelect, chat_selects, choice_notices, empty_change, reply_button, typed_entry,
@@ -118,11 +118,12 @@ pub(crate) fn footer<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
             ),
         )
     });
-    let unsent = chat.unsent.as_ref().map(|u| {
+    let unsent = chat.unsent.iter().map(|u| {
         let typed = u.typed.clone();
+        let (again, discard) = (u.id.clone(), u.id.clone());
         notice(
             k,
-            "chat-unsent",
+            &format!("chat-unsent-{}", u.id),
             &icons::ALERT,
             k.c.danger,
             &format!("Your answer was not sent: {}", u.typed),
@@ -130,11 +131,11 @@ pub(crate) fn footer<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
             Some(
                 row()
                     .gap(4.0)
-                    .children(chat.can_answer_again().then(|| {
+                    .children(chat.can_answer_again(&u.id).then(|| {
                         Button::new("Send again")
                             .control_size(ControlSize::Small)
                             .variant(ButtonVariant::Ghost)
-                            .on_press(|s: &mut S| answer_again(s))
+                            .on_press(move |s: &mut S| answer_again(s, &again))
                             .build(k)
                             .key("chat-unsent-again")
                     }))
@@ -150,7 +151,7 @@ pub(crate) fn footer<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
                         Button::new("Discard")
                             .control_size(ControlSize::Small)
                             .variant(ButtonVariant::Ghost)
-                            .on_press(|s: &mut S| s.chat_mut().unsent = None)
+                            .on_press(move |s: &mut S| discard_unsent(s, &discard))
                             .build(k)
                             .key("chat-unsent-discard"),
                     ),

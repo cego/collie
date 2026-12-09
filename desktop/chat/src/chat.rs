@@ -80,7 +80,7 @@ struct Scoped {
     earlier: Option<Result<ConversationsSuccess, String>>,
     picked: HashMap<String, BTreeMap<String, Vec<String>>>,
     answered: HashSet<String>,
-    unsent: Option<Unsent>,
+    unsent: Vec<Unsent>,
     expanded: HashSet<String>,
     turn: Option<Box<dyn FnOnce()>>,
     live: Option<u64>,
@@ -88,7 +88,7 @@ struct Scoped {
 }
 
 pub struct Unsent {
-    id: String,
+    pub id: String,
     answers: BTreeMap<String, String>,
     pub typed: String,
 }
@@ -150,7 +150,7 @@ pub struct Chat {
     pub picked: HashMap<String, BTreeMap<String, Vec<String>>>,
     pub answered: HashSet<String>,
     /// A typed answer the core refused while a newer draft was in the composer.
-    pub unsent: Option<Unsent>,
+    pub unsent: Vec<Unsent>,
     /// The tool rows and thoughts the human opened.
     pub expanded: HashSet<String>,
     /// Why the chat's subscriptions stopped, until they are taken again.
@@ -207,7 +207,7 @@ impl Chat {
             earlier: self.earlier.take(),
             picked: std::mem::take(&mut self.picked),
             answered: std::mem::take(&mut self.answered),
-            unsent: self.unsent.take(),
+            unsent: std::mem::take(&mut self.unsent),
             expanded: std::mem::take(&mut self.expanded),
             turn: self.turn.take(),
             live: self.live.take(),
@@ -557,10 +557,9 @@ impl Chat {
     }
 
     /// The refused answer's question is still open, so sending it again can reach it.
-    pub fn can_answer_again(&self) -> bool {
-        self.unsent
-            .as_ref()
-            .is_some_and(|u| self.open_question().is_some_and(|(open, _)| open == u.id))
+    pub fn can_answer_again(&self, id: &str) -> bool {
+        self.unsent.iter().any(|u| u.id == id)
+            && self.open_question().is_some_and(|(open, _)| open == id)
     }
 
     /// The question the live turn is waiting on an answer to, as its tool call's id and
@@ -1339,7 +1338,6 @@ fn answer_with<S: Host>(
 ) {
     let chat = s.chat_mut();
     chat.answered.insert(id.into());
-    chat.unsent = None;
     let id = id.to_string();
     let key = s.chat().key();
     let mut payload = scoped(s.chat());
@@ -1359,7 +1357,7 @@ fn answer_with<S: Host>(
                         if chat.composer.text.trim().is_empty() {
                             chat.composer = TextEdit::new(&typed);
                         } else {
-                            chat.unsent = Some(Unsent { id, answers, typed });
+                            chat.unsent.push(Unsent { id, answers, typed });
                         }
                     }
                 });
@@ -1374,13 +1372,21 @@ pub fn dismiss_failed<S: Host>(s: &mut S) {
 }
 
 /// Sends again the typed answer the core refused while a newer draft was being written.
-pub fn answer_again<S: Host>(s: &mut S) {
-    if !s.chat().can_answer_again() {
+pub fn answer_again<S: Host>(s: &mut S, id: &str) {
+    if !s.chat().can_answer_again(id) {
         return;
     }
-    if let Some(Unsent { id, answers, typed }) = s.chat_mut().unsent.take() {
-        answer_with(s, &id, answers, Some(typed));
-    }
+    let chat = s.chat_mut();
+    let Some(at) = chat.unsent.iter().position(|u| u.id == id) else {
+        return;
+    };
+    let Unsent { id, answers, typed } = chat.unsent.remove(at);
+    answer_with(s, &id, answers, Some(typed));
+}
+
+/// Drops the refused answer to tool call `id`.
+pub fn discard_unsent<S: Host>(s: &mut S, id: &str) {
+    s.chat_mut().unsent.retain(|u| u.id != id);
 }
 
 /// Picks an option; one question with one choice is answered by the pick.
