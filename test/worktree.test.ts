@@ -3949,6 +3949,89 @@ test("a Run that comes to work in the checkout between judging and removing keep
     }),
   ));
 
+test("a build cache a Live Run keeps is not listed again while its checkout and Run are unchanged", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const { checkout, cache, run } = yield* cachedCheckout("kept");
+      const runs = [run, runFacts({ id: "run-live", state: "running", cwd: checkout })];
+      const kept = keptVerdicts();
+
+      const first = yield* buildCachesSweeper(Effect.succeed(runs), kept).judge;
+      expect(first).toEqual({
+        remove: [],
+        keep: [
+          { kind: "build-cache", target: cache, reason: "run-live still works in this checkout" },
+        ],
+      });
+      yield* fakeGitAnswering({});
+
+      expect(yield* buildCachesSweeper(Effect.succeed(runs), kept).judge).toEqual(first);
+      expect(yield* asked()).toEqual([]);
+    }),
+  ));
+
+test("a Live Run ending in a checkout makes its build cache judged afresh on the next sweep", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const { checkout, cache, run } = yield* cachedCheckout("ending");
+      const live = runFacts({ id: "run-live", state: "running", cwd: checkout });
+      const kept = keptVerdicts();
+      const clock = yield* TestClock.make();
+      const judge = (runs: ReadonlyArray<RunFacts>) =>
+        buildCachesSweeper(Effect.succeed(runs), kept).judge.pipe(
+          Effect.provideService(Clock.Clock, clock),
+        );
+      const first = yield* judge([run, live]);
+      expect(first.keep).toEqual([
+        { kind: "build-cache", target: cache, reason: "run-live still works in this checkout" },
+      ]);
+      yield* fakeGitAnswering({ "ls-files": String.raw`crate/target/\000` });
+      expect(yield* judge([run, live])).toEqual(first);
+      expect(yield* asked()).toEqual([]);
+
+      const ended = yield* judge([run, { ...live, state: "succeeded" }]);
+      expect(yield* askedIn()).toEqual([
+        { cwd: checkout, command: "ls-files -z --others --ignored --exclude-standard --directory" },
+      ]);
+      expect(Arr.map(ended.remove, (item) => [item.target, item.reason])).toEqual([
+        [cache, "no live Run works in this checkout"],
+      ]);
+      expect(ended.keep).toEqual([]);
+    }),
+  ));
+
+test("a checkout with no build cache is not listed again while it is unchanged", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { cache, run } = yield* cachedCheckout("bare");
+      yield* fs.remove(cache, { recursive: true });
+      const kept = keptVerdicts();
+      yield* buildCachesSweeper(Effect.succeed([run]), kept).judge;
+      yield* fakeGitAnswering({});
+
+      expect(yield* buildCachesSweeper(Effect.succeed([run]), kept).judge).toEqual({
+        remove: [],
+        keep: [],
+      });
+      expect(yield* asked()).toEqual([]);
+    }),
+  ));
+
+test("a build cache is judged afresh after git could not list it", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const { cache, run } = yield* cachedCheckout("unreadable-cache");
+      const kept = keptVerdicts();
+      const sweeper = buildCachesSweeper(Effect.succeed([run]), kept);
+      yield* fakeGitAnswering({}, { "ls-files": "index temporarily unreadable" });
+      expect((yield* sweeper.judge).remove).toEqual([]);
+      yield* fakeGitAnswering({ "ls-files": String.raw`crate/target/\000` });
+
+      expect(Arr.map((yield* sweeper.judge).remove, (item) => item.target)).toEqual([cache]);
+    }),
+  ));
+
 const listsAgents = () =>
   Effect.map(
     rig.calls(),
