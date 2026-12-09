@@ -74,9 +74,6 @@ const watchFibers = (fiber: RunningFiber | undefined) => {
   };
   fibers.runLoop = function (effect) {
     const outer = Fiber.getCurrent();
-    if (outer === undefined) {
-      turnTime.span = undefined;
-    }
     switchTo(spanNameOf(this));
     try {
       return runLoop.call(this, effect);
@@ -95,6 +92,7 @@ export const startTurnTime = () => {
   turnTime.bySpan = new Map();
   watchFibers(Fiber.getCurrent());
   turnTime.began = turnTime.from = threadCpuMs();
+  turnTime.inTurn = Fiber.getCurrent() !== undefined;
   turnTime.span = turnTime.inTurn ? spanNameOf(Fiber.getCurrent()) : undefined;
 };
 
@@ -103,6 +101,7 @@ export const stopTurnTime = () => {
   switchTo(undefined);
   const ended = threadCpuMs();
   turnTime.bySpan = undefined;
+  turnTime.inTurn = false;
   unwatch?.();
   return { bySpan, mainThreadMs: ended - turnTime.began };
 };
@@ -155,7 +154,10 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   }
 
   private turn(budget: number) {
-    turnTime.inTurn = true;
+    if (turnTime.bySpan !== undefined) {
+      turnTime.inTurn = true;
+      turnTime.span = undefined;
+    }
     try {
       const tasks = [...this.left, ...Arr.flatMap(this.buckets, ([, tasks]) => tasks)];
       this.left = [];
@@ -176,7 +178,10 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
         this.wake();
       }
     } finally {
-      turnTime.inTurn = false;
+      if (turnTime.bySpan !== undefined) {
+        switchTo(undefined);
+        turnTime.inTurn = false;
+      }
     }
   }
 }

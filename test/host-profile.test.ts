@@ -272,6 +272,23 @@ test("turn time opened and closed inside one task counts only what ran between t
     }),
   ));
 
+test("a profile opened mid-turn by a fiber that then yields credits what that fiber ran before yielding to its span", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const opener = Effect.fn("opener.busy")(function* () {
+        yield* Effect.yieldNow;
+        startTurnTime();
+        spinFor(40);
+        yield* Effect.yieldNow;
+        return stopTurnTime();
+      });
+      const { bySpan } = yield* opener().pipe(
+        Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
+      );
+      expect(bySpan.get("opener.busy")).toBeGreaterThanOrEqual(38);
+    }),
+  ));
+
 test("the instruction a fiber resumes with after an automatic yield counts to that fiber's span", () =>
   runEffect(
     Effect.gen(function* () {
