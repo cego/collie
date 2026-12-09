@@ -1,11 +1,13 @@
 import { expect, test } from "bun:test";
-import { Effect, Layer, Logger, Schema, Stream } from "effect";
+import { Effect, Fiber, FileSystem, Layer, Logger, Schema, Stream } from "effect";
 import * as Rpc from "effect/rpc/Rpc";
 import type * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
-import { SlowRpcs, awaitingEvents, slowRpcsLayer, timingFirstValues } from "../src/host";
+import { SlowRpcs, awaitingEvents, connect, slowRpcsLayer, timingFirstValues } from "../src/host";
 import { fastForward, runEffect } from "./support/effect";
+import { stopHost } from "./support/host";
+import { hosted } from "./support/hosted";
 
 const Probe = RpcGroup.make(
   Rpc.make("answer", { payload: { ms: Schema.Finite } }),
@@ -86,4 +88,24 @@ test("a stream that waits for events is not logged however long its first event 
         [],
       );
     }),
+  ));
+
+test("a Desktop's toasts stream waits past the slow mark for its first toast and is not logged as slow", () =>
+  hosted("collie-toasts-slow-", ({ world }) =>
+    Effect.gen(function* () {
+      const client = yield* connect(world.state);
+      const desktop = yield* client.toasts().pipe(Stream.runHead, Effect.forkScoped);
+      yield* Effect.sleep("2500 millis");
+      const { runId } = yield* client.start({
+        project: world.project,
+        id: "hello",
+        request: "late-toast",
+        input: { name: "late" },
+      });
+      const toast = yield* Fiber.join(desktop).pipe(Effect.timeout("20 seconds"));
+      expect(toast._tag === "Some" && toast.value.runId).toBe(runId);
+      yield* stopHost(world.state);
+      const log = yield* (yield* FileSystem.FileSystem).readFileString(`${world.state}/host.log`);
+      expect(log).not.toContain("the toasts stream took");
+    }).pipe(Effect.orDie),
   ));
