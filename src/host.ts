@@ -83,7 +83,7 @@ import type { EngineEnd, Listed, Opened, Unlisted } from "./door";
 import { costsPath, countCosts, countingSpawner, factMoved, syncer } from "./costs";
 import { HostProfile, profilerOf } from "./cpu-profile";
 import { SLOW_RPC_MS, firstValueTimed } from "./first-value";
-import { onTurns, TurnScheduler } from "./turns";
+import { TurnScheduler } from "./turns";
 import {
   Foreground,
   PATIENCE,
@@ -93,6 +93,7 @@ import {
 } from "./foreground";
 import { tracingLayer } from "./tracing";
 import { Host } from "./sdk";
+import * as Scheduler from "effect/Scheduler";
 import {
   EntryError,
   REFUSED_INPUT,
@@ -5501,7 +5502,7 @@ export const serve: (
     );
   }).pipe(
     Effect.orDie,
-    onTurns(new TurnScheduler(servedNow)),
+    Effect.provideService(Scheduler.Scheduler, new TurnScheduler(servedNow)),
     Effect.updateService(FileSystem.FileSystem, foregroundFileSystem),
     Effect.updateService(ChildProcessSpawner.ChildProcessSpawner, countingSpawner),
     refusingWatch,

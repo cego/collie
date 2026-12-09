@@ -1,4 +1,4 @@
-import { Context, Effect, Fiber, Tracer } from "effect";
+import { Context, Fiber, Tracer } from "effect";
 import * as Arr from "effect/Array";
 import * as Scheduler from "effect/Scheduler";
 
@@ -57,8 +57,32 @@ const entered = (span: string) => {
   turnTime.span = span;
 };
 
+type ContextSetter = (this: RunningFiber, context: RunningFiber["context"]) => void;
+
+let unwatch: (() => void) | undefined;
+
+const watchContexts = (fiber: RunningFiber | undefined) => {
+  if (fiber === undefined || unwatch !== undefined) {
+    return;
+  }
+  const fibers: { setContext: ContextSetter } = Object.getPrototypeOf(fiber);
+  const setContext = fibers.setContext;
+  // WARNING: a span's exit restores its parent's context and runs the parent on without a yield check, so only setContext sees the parent resume.
+  fibers.setContext = function (context) {
+    setContext.call(this, context);
+    if (this === Fiber.getCurrent()) {
+      entered(spanNameOf(this));
+    }
+  };
+  unwatch = () => {
+    fibers.setContext = setContext;
+    unwatch = undefined;
+  };
+};
+
 export const startTurnTime = () => {
   turnTime.bySpan = new Map();
+  watchContexts(Fiber.getCurrent());
   turnTime.began = turnTime.from = threadCpuMs();
   if (turnTime.inTask) {
     turnTime.span = spanNameOf(Fiber.getCurrent());
@@ -69,23 +93,9 @@ export const stopTurnTime = () => {
   const bySpan = turnTime.bySpan ?? new Map<string, number>();
   const ended = turnTime.inTask && turnTime.bySpan !== undefined ? credit(bySpan) : threadCpuMs();
   turnTime.bySpan = undefined;
+  unwatch?.();
   return { bySpan, mainThreadMs: ended - turnTime.began };
 };
-
-const evaluate = "~effect/Effect/evaluate";
-
-export const turnTracer = (inner: Tracer.Tracer) =>
-  Tracer.make({
-    span: (options) => inner.span(options),
-    context: (primitive, fiber) => {
-      if (turnTime.bySpan !== undefined) {
-        entered(spanNameOf(fiber));
-      }
-      return inner.context === undefined
-        ? primitive[evaluate](fiber)
-        : inner.context(primitive, fiber);
-    },
-  });
 
 class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   readonly front: Array<() => void> = [];
@@ -185,6 +195,9 @@ export class TurnScheduler implements Scheduler.Scheduler {
   private since = 0;
   private readonly yielded = new WeakSet<object>();
   shouldYield(fiber: RunningFiber) {
+    if (turnTime.bySpan !== undefined) {
+      entered(spanNameOf(fiber));
+    }
     if (this.yielded.delete(fiber) || fiber.currentOpCount === 1) {
       this.since = this.now();
     }
@@ -207,13 +220,3 @@ export class TurnScheduler implements Scheduler.Scheduler {
     return this.dispatcher;
   }
 }
-
-export const onTurns =
-  (scheduler: TurnScheduler) =>
-  <A, E, R>(self: Effect.Effect<A, E, R>) =>
-    Effect.flatMap(Effect.tracer, (tracer) =>
-      self.pipe(
-        Effect.provideService(Scheduler.Scheduler, scheduler),
-        Effect.provideService(Tracer.Tracer, turnTracer(tracer)),
-      ),
-    );

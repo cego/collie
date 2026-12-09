@@ -1,6 +1,17 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { Clock, Context, Deferred, Effect, Fiber, FileSystem, Layer, Schema, Tracer } from "effect";
+import {
+  Clock,
+  Context,
+  Deferred,
+  Effect,
+  Fiber,
+  FileSystem,
+  Layer,
+  Scheduler,
+  Schema,
+  Tracer,
+} from "effect";
 import { TestClock } from "effect/testing";
 import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
@@ -20,7 +31,7 @@ import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import { until } from "./support/host";
 import { MODULES, hosted } from "./support/hosted";
-import { onTurns, startTurnTime, stopTurnTime, TurnScheduler } from "../src/turns";
+import { startTurnTime, stopTurnTime, TurnScheduler } from "../src/turns";
 
 const busyHost = <A, E>(
   body: (
@@ -214,7 +225,7 @@ test("the profile RPC credits the CPU its turns used to the innermost span runni
               afterwards = fiber;
             }),
           ),
-          onTurns(turns),
+          Effect.provideService(Scheduler.Scheduler, turns),
         ),
       );
       yield* Fiber.interrupt(afterwards!);
@@ -246,7 +257,9 @@ test("turn time opened and closed inside one task counts only what ran between t
         spinFor(30);
         return counted;
       });
-      const { bySpan, mainThreadMs } = yield* parent().pipe(onTurns(new TurnScheduler()));
+      const { bySpan, mainThreadMs } = yield* parent().pipe(
+        Effect.provideService(Scheduler.Scheduler, new TurnScheduler()),
+      );
       expect(bySpan.get("window.parent")).toBeGreaterThanOrEqual(40);
       expect(bySpan.get("window.parent")).toBeLessThan(55);
       expect(bySpan.get("window.child")).toBeGreaterThanOrEqual(10);
