@@ -157,6 +157,25 @@ fn guidance_empty(app: &mut App) {
     guidance_with(app, json!([]));
 }
 
+fn guidance_write(app: &mut App) {
+    guidance(app);
+    let mut local: Value = serde_json::from_str(
+        FLOCK
+            .lines()
+            .find(|line| line.contains("\"Snapshot\""))
+            .unwrap(),
+    )
+    .unwrap();
+    local["message"]["projects"] = json!([{"installation": "inst-local", "id": "content",
+        "name": "Content", "starred": false, "archived": false, "tasks": 1.0, "needs": 0.0}]);
+    app.apply(serde_json::from_value(local).unwrap());
+    app.write_guidance();
+    if let Some(writing) = app.pages.guidance.writing.as_mut() {
+        writing.text =
+            rune::TextEdit::new(String::from("Keep each seeder run under its own Task."));
+    }
+}
+
 type Scene = (&'static str, fn(&mut App));
 
 const SCENES: &[Scene] = &[
@@ -166,6 +185,7 @@ const SCENES: &[Scene] = &[
     ("step", step),
     ("guidance", guidance),
     ("guidance-empty", guidance_empty),
+    ("guidance-write", guidance_write),
 ];
 
 fn main() {

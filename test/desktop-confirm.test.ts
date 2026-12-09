@@ -327,3 +327,81 @@ test("board and chat writers ending at once at the rotation boundary keep every 
       }
     }).pipe(Effect.scoped, Effect.provide(BunServices.layer)),
   ));
+
+const WRITTEN = "Settle refunds before the books close";
+
+const writing = (proposed: ReturnType<Door["propose"]>) => {
+  const asked: Array<{ readonly call: string; readonly payload: unknown }> = [];
+  const fake: Partial<Door> = {
+    // WARNING: written guidance never asks to discard the reply.
+    propose: ((payload: Parameters<Door["propose"]>[0]) =>
+      Effect.suspend(() => {
+        asked.push({ call: "propose", payload });
+        return proposed;
+      })) as Door["propose"],
+    confirm: (payload) =>
+      Effect.suspend(() => {
+        asked.push({ call: "confirm", payload });
+        return Effect.succeed({ proposal: payload.proposal, results: [] });
+      }),
+  };
+  // WARNING: written guidance calls only `propose` and `confirm`.
+  return { asked, reached: { machine, desktop: fake as Door } };
+};
+
+test("guidance the operator writes is proposed for its Project and confirmed in their words at once", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const door = writing(
+        Effect.succeed({
+          ok: true,
+          code: null,
+          human: "Proposed as guidance for Ledger",
+          data: { proposal: { id: "p-9", hash: "h-9", project: "led" } },
+        }),
+      );
+      const said = yield* act(door.reached, "write-1", {
+        _tag: "Guidance",
+        project: "led",
+        text: WRITTEN,
+      });
+      expect(said).toBe("Guidance added");
+      expect(door.asked).toEqual([
+        {
+          call: "propose",
+          payload: {
+            herd: null,
+            interpretation: "Written by the operator",
+            actions: [{ kind: "guidance", project: "led", text: WRITTEN }],
+            request: "write-1",
+          },
+        },
+        {
+          call: "confirm",
+          payload: { proposal: "p-9", hash: "h-9", request: "write-1-confirm", text: WRITTEN },
+        },
+      ]);
+    }),
+  ));
+
+test("guidance its host will not record is refused with the host's reason and confirms nothing", () =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      const door = writing(
+        Effect.succeed({
+          ok: false,
+          code: "invalid_input",
+          human: 'No Project "led" here; nothing was recorded.',
+          data: null,
+        }),
+      );
+      const failed = yield* act(door.reached, "write-2", {
+        _tag: "Guidance",
+        project: "led",
+        text: WRITTEN,
+      }).pipe(Effect.flip);
+      expect(failed.reason).toBe('No Project "led" here; nothing was recorded.');
+      expect(failed.refused).toBe(true);
+      expect(Arr.map(door.asked, ({ call }) => call)).toEqual(["propose"]);
+    }),
+  ));

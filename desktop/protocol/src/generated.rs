@@ -2890,6 +2890,7 @@ pub enum ActPayloadAction {
     Resume(Resume),
     Confirm(Confirm),
     Decline(Decline),
+    Guidance(Guidance),
     Dispose(Dispose),
     Seen(ActPayloadActionSeen),
     Steer(ActPayloadActionSteer),
@@ -2997,6 +2998,20 @@ pub struct Decline {
 pub enum DeclineTag {
     #[serde(rename = "Decline")]
     Decline,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Guidance {
+    #[serde(rename = "_tag")]
+    pub tag: GuidanceTag,
+    pub project: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub enum GuidanceTag {
+    #[serde(rename = "Guidance")]
+    Guidance,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

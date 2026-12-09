@@ -207,15 +207,10 @@ fn proposals_accept_in_my_words_and_reject_on_the_machine_that_keeps_them() {
 }
 
 #[test]
-fn an_open_project_shows_its_own_proposals_only() {
+fn a_projects_guidance_shows_its_own_proposals_only() {
     let harness = Harness::<App>::new();
-    let mut app = flock_app(&harness);
-    app.nav.scope = Some(collie_desktop_board::board::model::Scope {
-        installation: "i-vm".into(),
-        id: "led".into(),
-    });
-    app.open_page(Page::Guidance);
-    let mut runtime = runtime(app);
+    let mut runtime = runtime(flock_app(&harness));
+    runtime.update(|app, tx| app.open_guidance(ledger(), tx));
     harness.fake.answer("guidance", Ok(listed()));
     settle(&harness, &mut runtime);
     runtime.frame_at(100.0);
@@ -262,6 +257,26 @@ fn payments() -> collie_desktop_board::board::model::Scope {
     }
 }
 
+fn ledger() -> collie_desktop_board::board::model::Scope {
+    collie_desktop_board::board::model::Scope {
+        installation: "i-vm".into(),
+        id: "led".into(),
+    }
+}
+
+/// The vm's Payments and Ledger, with `tasks` on its board.
+fn projects_with(tasks: Value) -> collie_desktop_protocol::generated::FlockItem {
+    let project = |id: &str, name: &str| {
+        json!({ "installation": "i-vm", "id": id, "name": name, "starred": false,
+            "archived": false, "tasks": 1.0, "needs": 0.0 })
+    };
+    vm(
+        json!({ "_tag": "Snapshot", "installation": "i-vm", "build": "0.35.0",
+        "protocol": 5, "herds": [], "tasks": tasks, "seq": 1,
+        "projects": [project("pay", "Payments"), project("led", "Ledger")] }),
+    )
+}
+
 /// Opens the refunds Task's Overview, as pressing its card's name does.
 fn open_refunds(runtime: &mut Runtime<App>) {
     runtime.update(|app, _| {
@@ -295,15 +310,7 @@ fn guidance_from(
 fn a_tasks_overview_opens_its_current_projects_guidance_and_the_manager_keeps_its_own() {
     let harness = Harness::<App>::new();
     let mut app = flock_app(&harness);
-    let project = |id: &str, name: &str| {
-        json!({ "installation": "i-vm", "id": id, "name": name, "starred": false,
-            "archived": false, "tasks": 1.0, "needs": 0.0 })
-    };
-    app.apply(vm(
-        json!({ "_tag": "Snapshot", "installation": "i-vm", "build": "0.35.0",
-        "protocol": 5, "herds": [], "tasks": [refunds_in("pay")], "seq": 1,
-        "projects": [project("pay", "Payments"), project("led", "Ledger")] }),
-    ));
+    app.apply(projects_with(json!([refunds_in("pay")])));
     let mut runtime = runtime(app);
     let mut at = 100.0;
     runtime.frame_at(at);
@@ -354,13 +361,16 @@ fn waiting_and_approved() -> Value {
     ] }))])
 }
 
-/// Where `text` is first drawn, in reading order.
-fn drawn_at(runtime: &Runtime<App>, text: &str) -> usize {
+/// Where `text` is first drawn inside the element keyed `key`, in reading order.
+fn drawn_in(runtime: &Runtime<App>, key: &str, text: &str) -> usize {
     runtime
         .elements()
         .iter()
-        .position(|e| e.text.as_deref().is_some_and(|t| t.contains(text)))
-        .unwrap_or_else(|| panic!("{text} is not drawn"))
+        .position(|e| {
+            e.path.split('/').any(|part| part == key)
+                && e.text.as_deref().is_some_and(|t| t.contains(text))
+        })
+        .unwrap_or_else(|| panic!("{text} is not drawn in {key}"))
 }
 
 #[test]
@@ -378,11 +388,12 @@ fn one_page_reads_a_waiting_proposal_before_the_approved_guidance_and_accepts_it
     let mut at = 100.0;
     runtime.frame_at(at);
 
-    let proposed = drawn_at(&runtime, WAITING);
+    let proposed = drawn_in(&runtime, "proposal-p-1", WAITING);
     assert!(
-        proposed < drawn_at(&runtime, CHOSEN),
-        "the waiting proposal comes first"
+        proposed < drawn_in(&runtime, "guidance-p-2", CHOSEN),
+        "the waiting proposal comes before the approved guidance"
     );
+    assert!(path_of(&runtime, "guidance/guidance-p-2").is_some());
     assert!(said(&runtime, RATIONALE));
     assert!(
         said(&runtime, "Handle duplicate refunds"),
@@ -413,4 +424,54 @@ fn with_no_proposal_and_no_guidance_the_page_says_what_guidance_is_and_how_it_ar
         &runtime,
         "Agents propose it when they learn something worth keeping"
     ));
+}
+
+#[test]
+fn the_sidebars_guidance_is_the_whole_flocks_while_a_project_is_open() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.apply(projects_with(json!([])));
+    let mut runtime = runtime(app);
+    runtime.update(|app, tx| app.open_scope(Some(payments()), tx));
+    let mut at = 100.0;
+    tap(&mut runtime, "nav-guidance", &mut at);
+    harness.fake.answer("guidance", Ok(listed()));
+    settle(&harness, &mut runtime);
+    runtime.frame_at(at);
+    assert_eq!(runtime.state.title(), "Guidance");
+    assert!(said(&runtime, LEDGER), "another Project's waiting proposal");
+    assert!(said(&runtime, CHOSEN));
+}
+
+#[test]
+fn written_guidance_is_added_to_the_project_the_page_is_for_in_the_operators_words() {
+    let harness = Harness::<App>::new();
+    let mut app = flock_app(&harness);
+    app.apply(projects_with(json!([])));
+    let mut runtime = runtime(app);
+    runtime.update(|app, tx| app.open_guidance(ledger(), tx));
+    harness.fake.answer("guidance", Ok(json!([on(json!({}))])));
+    settle(&harness, &mut runtime);
+    let mut at = 100.0;
+    tap(&mut runtime, "guidance-write", &mut at);
+    runtime
+        .state
+        .pages
+        .guidance
+        .writing
+        .as_mut()
+        .expect("the dialog opens")
+        .text
+        .replace_text(format!(" {LEDGER} "));
+    tap(&mut runtime, "guidance-write-submit", &mut at);
+    assert_eq!(
+        acted(&harness),
+        [
+            json!({ "installation": "i-vm", "action": { "_tag": "Guidance", "project": "led", "text": LEDGER } })
+        ]
+    );
+    harness.fake.answer("act", Ok(json!("Guidance added")));
+    settle(&harness, &mut runtime);
+    assert!(runtime.state.pages.guidance.writing.is_none());
+    assert_eq!(harness.fake.asked_of("guidance").len(), 2, "it reads again");
 }

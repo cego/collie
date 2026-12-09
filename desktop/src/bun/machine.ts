@@ -1458,6 +1458,10 @@ const over = <A, R>({ machine }: Reached, call: Effect.Effect<A, Refused, R>, re
     }),
   );
 
+const ProposedGuidance = Schema.Struct({
+  proposal: Schema.Struct({ id: Schema.String, hash: Schema.String }),
+});
+
 interface Unsteered {
   readonly _tag: "Unsteered";
   readonly message: string;
@@ -1533,6 +1537,8 @@ const aboutOf = (action: DesktopAction) => {
         about: action.proposal,
         what: `the decline of ${action.proposal}`,
       };
+    case "Guidance":
+      return { about: action.project, what: `guidance for ${action.project}` };
     case "Control":
       return {
         about: action.runId,
@@ -1640,6 +1646,29 @@ export const act = (
         return door
           .decline({ proposal: action.proposal, hash: action.hash, request })
           .pipe(Effect.as("Declined"));
+      case "Guidance":
+        return door
+          .propose({
+            herd: null,
+            interpretation: "Written by the operator",
+            actions: [{ kind: "guidance", project: action.project, text: action.text }],
+            request,
+          })
+          .pipe(
+            Effect.flatMap((outcome) => {
+              const proposed = Schema.decodeUnknownOption(ProposedGuidance)(outcome.data);
+              return outcome.ok && Option.isSome(proposed)
+                ? door
+                    .confirm({
+                      proposal: proposed.value.proposal.id,
+                      hash: proposed.value.proposal.hash,
+                      request: `${request}-confirm`,
+                      text: action.text,
+                    })
+                    .pipe(Effect.as("Guidance added"))
+                : Effect.fail(new HostRefused({ reason: outcome.human }));
+            }),
+          );
       case "Dispose":
         return door
           .dispose({

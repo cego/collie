@@ -218,7 +218,12 @@ impl App {
             .map(|shown| shown.machine.installation.as_str())
     }
     pub fn scoped_project(&self) -> Option<(&str, &collie_desktop_protocol::generated::Project)> {
-        let scope = self.nav.scope.as_ref()?;
+        self.project_of(self.nav.scope.as_ref()?)
+    }
+    pub fn project_of(
+        &self,
+        scope: &Scope,
+    ) -> Option<(&str, &collie_desktop_protocol::generated::Project)> {
         self.machines.iter().find_map(|shown| {
             if shown.machine.installation != scope.installation {
                 return None;
@@ -227,22 +232,25 @@ impl App {
                 .projects
                 .iter()
                 .find(|project| project.id == scope.id)
-                .map(|project| (scope.installation.as_str(), project))
+                .map(|project| (shown.machine.installation.as_str(), project))
         })
     }
     pub fn title(&self) -> String {
+        let guidance = self.pages.guidance.project.as_ref();
         match (self.nav.page, self.scoped_project()) {
             (Page::Board, Some((_, project))) => project.name.clone(),
-            (Page::Guidance, Some((_, project))) => {
-                format!("{} {}", project.name, self.nav.page.title())
-            }
+            (Page::Guidance, _) => match guidance.and_then(|scope| self.project_of(scope)) {
+                Some((_, project)) => format!("{} {}", project.name, self.nav.page.title()),
+                None => self.nav.page.title().to_string(),
+            },
             (page, _) => page.title().to_string(),
         }
     }
     /// Opens `project`'s Guidance, the board and its chat scoped to it.
     pub fn open_guidance(&mut self, project: Scope, tx: &mut Tx) {
-        self.open_scope(Some(project), tx);
+        self.open_scope(Some(project.clone()), tx);
         self.open_page(Page::Guidance);
+        self.pages.guidance.project = Some(project);
     }
     /// Shows `page`; the Board shows the board itself, leaving any open Run.
     pub fn open_page(&mut self, page: Page) {
