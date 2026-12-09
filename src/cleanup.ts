@@ -116,6 +116,21 @@ const lastJudged = new Map<string, CleanupReport>();
 
 const KEEP_RECHECK_MS = 30 * 60_000;
 
+type FirstLapses = {
+  lapsing: ReadonlyArray<number>;
+  pass:
+    | {
+        readonly now: number;
+        readonly before: ReadonlyArray<number>;
+        readonly firsts: ReadonlyArray<FirstKeep>;
+      }
+    | undefined;
+};
+const noLapses = () => {
+  const none: FirstLapses = { lapsing: [], pass: undefined };
+  return none;
+};
+
 export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
   limitMs,
   checkouts: new Map<
@@ -150,10 +165,10 @@ export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
     }
   >(),
   firstLapses: {
-    checkouts: new Array<number>(),
-    runs: new Array<number>(),
-    caches: new Array<number>(),
-    tasks: new Array<number>(),
+    checkouts: noLapses(),
+    runs: noLapses(),
+    caches: noLapses(),
+    tasks: noLapses(),
   },
 });
 export type KeptVerdicts = ReturnType<typeof keptVerdicts>;
@@ -246,63 +261,66 @@ const settleIn =
 const FEW_KEEPS = 8;
 const SWEEP_TAKES_MS = 30_000;
 
-// WARNING: a lapse near a sweep's edge may fall in either, as how long sweeps take moves the edge.
-const sweepsOf = (limitMs: number, now: number, at: number) =>
-  Arr.dedupe([
-    Math.ceil(((at - now) * 3) / limitMs),
-    Math.ceil(((at - now) * 3) / (limitMs + 3 * SWEEP_TAKES_MS)),
-  ]);
-
 const spreadFirstLapses = (
   limitMs: number,
   firsts: ReadonlyArray<FirstKeep>,
   now: number,
-  lapsing: Array<number>,
+  lapses: FirstLapses,
 ) => {
   if (limitMs <= 0) {
     return;
   }
-  const waiting = Arr.filter(lapsing, (at) => at > now);
-  const half = Math.max(Math.ceil((waiting.length + firsts.length) / 2), FEW_KEEPS);
+  const third = limitMs / 3;
+  // WARNING: sweepers of one pass, under a third apart, share its half, so a later one spreads the earlier ones' keeps again.
+  const pass =
+    lapses.pass !== undefined && now - lapses.pass.now < third
+      ? lapses.pass
+      : { now, before: lapses.lapsing, firsts: [] };
+  const all = [...pass.firsts, ...firsts];
+  lapses.pass = { ...pass, firsts: all };
+  const from = pass.now;
+  const longest = third + Math.min(SWEEP_TAKES_MS, third / 4);
+  // WARNING: a lapse near a sweep's edge may fall in either, as how long sweeps take moves the edge.
+  const sweepsOf = (at: number) =>
+    Arr.dedupe([Math.ceil((at - from) / longest), Math.ceil((at - from) / third)]);
+  const inSweep = (sweep: number, after: number) => {
+    const start = (sweep - 1) * longest;
+    return from + Math.floor(start + 1 + ((after % third) / third) * (sweep * third - start - 1));
+  };
+  const waiting = Arr.filter(pass.before, (at) => at > from);
+  const half = Math.max(Math.ceil((waiting.length + all.length) / 2), FEW_KEEPS);
   const filled = new Map<number, number>();
+  const fullest = (at: number) =>
+    Math.max(...Arr.map(sweepsOf(at), (sweep) => filled.get(sweep) ?? 0));
   const fill = (at: number) => {
-    for (const sweep of sweepsOf(limitMs, now, at)) {
+    for (const sweep of sweepsOf(at)) {
       filled.set(sweep, (filled.get(sweep) ?? 0) + 1);
     }
   };
   Arr.forEach(waiting, fill);
   const phased = Arr.sort(
-    Arr.map(firsts, (one) => {
+    Arr.map(all, (one) => {
       const phase = Number(BigInt(Bun.hash(one.key)) % BigInt(limitMs));
-      return { ...one, after: (((phase - now) % limitMs) + limitMs) % limitMs || limitMs };
+      return { ...one, after: (((phase - from) % limitMs) + limitMs) % limitMs || limitMs };
     }),
     Order.mapInput(Order.Number, (one: { readonly after: number }) => one.after),
   );
   for (const one of phased) {
-    const thirds = Arr.map(Arr.make(0, 1, 2), (third) => {
-      const after = one.after + (third * limitMs) / 3;
-      const at = now + (after > limitMs ? after - limitMs : after);
-      return {
-        at,
-        over: Math.max(
-          0,
-          Math.max(...Arr.map(sweepsOf(limitMs, now, at), (sweep) => filled.get(sweep) ?? 0)) +
-            1 -
-            half,
-        ),
-      };
-    });
-    const { at } = Arr.headNonEmpty(
-      Arr.sort(
-        thirds,
-        Order.mapInput(Order.Number, (one: { readonly over: number }) => one.over),
-      ),
-    );
+    const own = from + one.after;
+    const at =
+      fullest(own) < half
+        ? own
+        : Arr.headNonEmpty(
+            Arr.sort(
+              [own, ...Arr.map(Arr.make(1, 2, 3), (sweep) => inSweep(sweep, one.after))],
+              Order.mapInput(Order.Number, fullest),
+            ),
+          );
     waiting.push(at);
     fill(at);
     one.settle(at);
   }
-  lapsing.splice(0, lapsing.length, ...waiting);
+  lapses.lapsing = waiting;
 };
 
 // WARNING: stamped after judging, since judging may itself touch the index; a change it hides only keeps longer.
