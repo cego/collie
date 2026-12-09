@@ -51,6 +51,9 @@ A Run with no `onto` gets the default branch, Stacked or not, unless a merge req
 its stack targets another branch, so it behaves as before. A miss here would judge a Run against the default branch without saying
 so, so the resolver is the only place that answers it.
 
+- Rejected: the forge's target alone, not followed down a stack. A Stacked Change with no
+  `onto` would then integrate its blocker's branch instead of the default branch, so every
+  stack without `onto` would behave differently from today.
 - Rejected: passing `onto` to each caller. Each new caller would be one more place to
   forget it.
 
@@ -99,6 +102,8 @@ Its target branch is not its blocker's branch: following its merge request down 
 with the default branch, a Stacked Change integrates the branch its stack lands on. Its
 review keeps today's base: one that holds both its blocker's branch and the target branch it
 integrated, so neither the blocker's commits nor the target's are reviewed as this Change.
+Where those two cannot be merged cleanly, the review falls back to the merge-base with the
+blocker alone, as today, and the target branch's changes may then show in it.
 
 In a stack C → B → A whose plan has `onto: feature/checkout-v2`: A's merge request targets
 `feature/checkout-v2`, B's targets A's branch and C's targets B's branch, until the forge
