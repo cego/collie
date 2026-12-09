@@ -1,11 +1,15 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { Clock, Deferred, Effect, Fiber, FileSystem, Schema } from "effect";
+import { Clock, Deferred, Effect, Fiber, FileSystem, Layer, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
 import * as SecureRandom from "effect/crypto/SecureRandom";
-import { BUILD, connect, socketOf } from "../src/host";
+import * as RpcClient from "effect/rpc/RpcClient";
+import * as RpcGroup from "effect/rpc/RpcGroup";
+import * as RpcServer from "effect/rpc/RpcServer";
+import type * as RpcMessage from "effect/rpc/RpcMessage";
+import { BUILD, ProfileRpc, connect, socketOf } from "../src/host";
 import { relayOf } from "../src/peers";
 import { PeersFile } from "../src/peers-model";
 import { readEnv } from "../src/env";
@@ -79,6 +83,57 @@ test("a profile times each SQL statement run in its window by its text, and none
       read();
       const quiet = yield* profilerOf(dir, () => Effect.void);
       expect((yield* quiet({ forMs: 1000, top: 5 })).statements).toEqual([]);
+    }),
+  ));
+
+const ProfileOnly = RpcGroup.make(ProfileRpc);
+
+test("the profile RPC ranks the same SQL once for each span that issued it, and once under (no span) for none", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
+      const db = new Database(":memory:");
+      const read = () => db.query("SELECT 'issued' AS who").all();
+      const readsHere = Effect.fn("issuers.here")(function* () {
+        yield* Effect.sync(read);
+      });
+      const readsThere = Effect.fn("issuers.there")(function* () {
+        yield* Effect.sync(read);
+      });
+      const outsideAnyFiber = Effect.callback<void>((resume) => {
+        queueMicrotask(() => {
+          read();
+          resume(Effect.void);
+        });
+      });
+      const handlers = yield* Layer.build(
+        ProfileOnly.toLayer({
+          profile: yield* profilerOf(dir, () =>
+            Effect.all([readsHere(), readsThere(), readsThere(), outsideAnyFiber]),
+          ),
+        }),
+      );
+      let answered: (
+        response: RpcMessage.FromServer<RpcGroup.Rpcs<typeof ProfileOnly>>,
+      ) => Effect.Effect<void> = () => Effect.void;
+      const served = yield* RpcServer.makeNoSerialization(ProfileOnly, {
+        onFromServer: (response) => answered(response),
+      }).pipe(Effect.provideContext(handlers));
+      const client = yield* RpcClient.makeNoSerialization(ProfileOnly, {
+        supportsAck: true,
+        onFromClient: ({ message }) => served.write(0, message),
+      });
+      answered = client.write;
+      const profile = yield* client.client.profile({ forMs: 1000, top: 1000 });
+      expect(
+        Arr.sort(
+          Arr.map(
+            Arr.filter(profile.statements, (one) => one.sql === "SELECT 'issued' AS who"),
+            (one) => `${one.span} ${one.calls}`,
+          ),
+          Str.Order,
+        ),
+      ).toEqual(["(no span) 1", "issuers.here 1", "issuers.there 2"]);
     }),
   ));
 

@@ -398,9 +398,29 @@ export interface Notification {
   readonly silent: boolean;
 }
 
+const defectSaid = (cause: Cause.Cause<unknown>) => {
+  const defect = Cause.squash(cause);
+  return pipe_(
+    Predicate.isError(defect) ? defect.message : String(defect),
+    Str.replaceAll(/\s+/g, " "),
+    Str.trim,
+  );
+};
+
+// WARNING: a defect from one Machine's board ends only that Machine's route, never the Flock.
 export const machineBoard = (known: KnownMachine, door: BoardSource) =>
   door.board.pipe(
     Stream.mapError((error) => error.message),
+    Stream.catchCause((cause) =>
+      Cause.hasInterruptsOnly(cause)
+        ? Stream.failCause(cause)
+        : Stream.fail(
+            Option.match(Cause.findErrorOption(cause), {
+              onSome: (message) => message,
+              onNone: () => defectSaid(cause),
+            }),
+          ),
+    ),
     Stream.mapAccum(
       () => ({ ...known, installation: "" }),
       (machine, message) => {
