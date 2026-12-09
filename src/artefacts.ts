@@ -247,9 +247,21 @@ const make = Effect.gen(function* () {
     Effect.gen(function* () {
       const data = yield* encode(item);
       yield* sql`UPDATE collie_artefacts SET data = ${data} WHERE run = ${item.run} AND id = ${item.id}`;
-    });
+    }).pipe(Effect.tap(() => remember(item)));
   const notify = (run: string) => Effect.sync(() => writes?.([run]));
   const tracked = new Map<string, ReadonlyArray<Artefact>>();
+  const trackedOf = (items: ReadonlyArray<Artefact>) =>
+    Arr.filter(items, (item) => item.tracking === "local" || item.provider !== undefined);
+  const remember = (item: Artefact) =>
+    Effect.sync(() => {
+      const items = tracked.get(item.run);
+      if (items !== undefined) {
+        tracked.set(item.run, [
+          ...Arr.filter(items, (one) => one.id !== item.id),
+          ...trackedOf([item]),
+        ]);
+      }
+    });
   const save = (item: Artefact) =>
     sql
       .withTransaction(
@@ -263,7 +275,7 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.orDie,
-        Effect.tap(() => Effect.sync(() => tracked.delete(item.run))),
+        Effect.tap(() => remember(item)),
       );
   // WARNING: an external entry whose export fails leaves its hosted source's state alone.
   const failed = (prior: Artefact, error: CopyFailure) =>
@@ -736,43 +748,39 @@ const make = Effect.gen(function* () {
             };
           }).pipe(Effect.result);
           if (observed._tag === "Failure") {
-            if (prior !== undefined) {
-              const failure = observed.failure;
-              const availability =
-                failure._tag === "PlatformError" && failure.reason._tag === "NotFound"
-                  ? "missing"
-                  : failure._tag === "PlatformError" && failure.reason._tag === "PermissionDenied"
-                    ? "denied"
-                    : "refresh-failed";
-              const item = {
-                ...prior,
-                observedAt,
-                sourceAvailability: availability,
-                reason: String(failure),
-              };
-              yield* put(item).pipe(Effect.orDie);
-              if (
-                prior.sourceAvailability !== item.sourceAvailability ||
-                prior.reason !== item.reason
-              ) {
-                yield* notify(run.id);
-              }
+            const failure = observed.failure;
+            const availability =
+              failure._tag === "PlatformError" && failure.reason._tag === "NotFound"
+                ? "missing"
+                : failure._tag === "PlatformError" && failure.reason._tag === "PermissionDenied"
+                  ? "denied"
+                  : "refresh-failed";
+            const reason = String(failure);
+            if (
+              prior === undefined ||
+              (prior.sourceAvailability === availability && prior.reason === reason)
+            ) {
+              return false;
             }
-            return prior !== undefined;
+            yield* put({ ...prior, observedAt, sourceAvailability: availability, reason }).pipe(
+              Effect.orDie,
+            );
+            yield* notify(run.id);
+            return true;
           }
           if (observed.success === null) {
-            if (prior !== undefined) {
-              yield* put({
-                ...prior,
-                observedAt,
-                sourceAvailability: "unsupported",
-                reason: "The source is no longer a regular file",
-              }).pipe(Effect.orDie);
-              if (prior.sourceAvailability !== "unsupported") {
-                yield* notify(run.id);
-              }
+            const reason = "The source is no longer a regular file";
+            if (
+              prior === undefined ||
+              (prior.sourceAvailability === "unsupported" && prior.reason === reason)
+            ) {
+              return false;
             }
-            return prior !== undefined;
+            yield* put({ ...prior, observedAt, sourceAvailability: "unsupported", reason }).pipe(
+              Effect.orDie,
+            );
+            yield* notify(run.id);
+            return true;
           }
           const { digest, size, updated } = observed.success;
           const revision =
@@ -863,8 +871,6 @@ const make = Effect.gen(function* () {
         ),
       };
     });
-  const trackedOf = (items: ReadonlyArray<Artefact>) =>
-    Arr.filter(items, (item) => item.tracking === "local" || item.provider !== undefined);
   const jobsFor = (runs: ReadonlyArray<RunFacts>, listing: "due" | "always") =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
