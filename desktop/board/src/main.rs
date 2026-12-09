@@ -32,7 +32,7 @@ fn go_to_panes(handle: &AppHandle<App>, client: &Client) {
         loop {
             std::thread::sleep(Duration::from_millis(40));
             ticks.update_if(|board, _| {
-                for held in [&mut board.terminal, &mut board.beside]
+                for held in [&mut board.terminal, &mut board.beside, &mut board.step]
                     .into_iter()
                     .flatten()
                 {

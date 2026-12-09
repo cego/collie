@@ -202,7 +202,7 @@ export const openTerminal = Effect.fn("Desktop.openTerminal")(function* (
   };
 });
 
-export const paneAt: (
+const paneAt: (
   door: Reached,
   request: string,
   target: { readonly runId?: string; readonly agent?: string; readonly terminal?: string },
@@ -222,7 +222,7 @@ interface Held {
   readonly ended: Deferred.Deferred<void>;
 }
 
-export const paneSet = () => {
+const paneSet = () => {
   const open = new Map<string, Held>();
   const held = <E, R>(
     pane: string,
@@ -243,6 +243,49 @@ export const paneSet = () => {
     open.get(pane)?.send(command) ??
     Effect.fail(new ActionFailed({ reason: `pane ${pane} is not open` }));
   return { held, send };
+};
+
+export const terminalRpcs = (
+  doorOf: (installation: string) => Effect.Effect<Reached, ActionFailed>,
+  routeOf: (profile: string) => Pick<ShellRoute, "machine" | "sh"> | undefined,
+  uuid: Effect.Effect<string>,
+) => {
+  const panes = paneSet();
+  return {
+    terminal: ({
+      installation,
+      pane,
+      cols,
+      rows,
+      ...target
+    }: {
+      readonly installation: string;
+      readonly pane: string;
+      readonly runId?: string;
+      readonly agent?: string;
+      readonly terminal?: string;
+      readonly cols: number;
+      readonly rows: number;
+    }) =>
+      Stream.unwrap(
+        Effect.gen(function* () {
+          const door = yield* doorOf(installation);
+          const route = routeOf(door.machine.profile);
+          if (route === undefined) {
+            return yield* new ActionFailed({ reason: "that Machine is not connected" });
+          }
+          const opened = yield* openTerminal(paneAt(door, yield* uuid, target), route, cols, rows);
+          return panes.held(pane, opened);
+        }),
+      ),
+    terminalSend: ({
+      pane,
+      command,
+    }: {
+      readonly pane: string;
+      readonly command: TerminalCommand;
+    }) => panes.send(pane, command),
+  };
 };
 
 const TERMINALS: ReadonlyArray<readonly [string, ReadonlyArray<string>]> = [

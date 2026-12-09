@@ -206,21 +206,22 @@ work under its own Run, as `askedFor` does: an agent of a Run under the card's i
 there. The pane stays on the agent it opened on while agents start and stop work; picking an
 agent opens that one, and Reconnect opens the one shown again, never the agent now at work.
 Choosing a Project or Board closes the record and releases its pane. Until the core says `Opened`, what is typed waits and no
-size is sent, since `terminalSend` would reach the terminal shown before. The tab says how far
-the pane got: Connecting, Connected, No pane, Not
-connected or Disconnected with the core's reason and Reconnect; a stream that ends without a
-word says so. Only a live pane draws a cursor. The pane lands at once, with no fade or glide.
+size is sent, since `terminalSend` would reach the terminal shown before. Until the pane is live the header says how far
+it got: Connecting, No pane, Not
+connected or Disconnected with the core's reason and Reconnect; a live pane says only its agent's
+status. A stream that ends without a word says so. Only a live pane draws a cursor. The pane lands at once, with no fade or glide.
 Each pane has a one-line header: its agent's role, status (Working, Waiting on you, Idle, from
-the board), "harness · model" from the Run record ("default" where no model is named), its
+the board), "harness · model" from the record of the agent's own Run, read once for an agent of a Run under the card's ("default" where no model is named), its
 Machine, Split, Pop out (disabled until pop-out windows exist) and a menu holding Reconnect. Split (`toggle_split`) draws the strip's
 next agent beside the shown one, both attached (`App::terminal` and `App::beside`, each a
 `Held` in `shell/panes.rs`); keys and dropped files go to the pane last clicked, and closing
-the split keeps that one. Each pane ends on its own, with its reason and Reconnect.
+the split keeps that one. Choosing an agent already drawn focuses its pane and opens nothing.
+Each pane ends on its own, with its reason and Reconnect.
 While nothing has focus, the window's `on_key` (`shell::on_key`) types into the shown pane, as
 stable Desktop's pane takes the keys once Go to pane opens it; Tab still moves focus into the
 app, and nothing is typed into a pane under a dialog. `examples/terminal-tab.rs` draws the tab
 from a recording in each state (`STATE=connecting|ended|failed|nopane`, snapped with `--at 0.6`
-so the recording has arrived), and `TAB=flow` draws it in a Flow Step instead.
+so the recording has arrived), `SPLIT=1` two agents side by side, and `TAB=flow` draws it in a Flow Step instead.
 
 **A Step's terminal on Flow** (`step_work`, `step_pane` and `sync_pane` in `record.rs`,
 `step_terminal` in `record/view.rs`): a working Step's Terminal part draws its agent's pane
@@ -228,7 +229,8 @@ right there, under the same bar as the Terminal tab, at a steady 420 points tall
 Terminal tab, which keeps the same pane. The part is offered as stable's `StepWork.vue` offers
 it: the Machine reached and the card listing the Step's agent. A Step that has finished says
 so calmly instead of drawing an empty grid. A pane is held exactly while it is drawn, on the
-Terminal tab or in a Step's part: choosing another part, Step, tab or record gives it back. Choosing another Step opens it on its own part, as stable does. The inline pane takes
+Terminal tab or in a Step's part, the Step's in a slot of its own (`App::step`) so it never
+takes the Terminal tab's choice; Open in Terminal tab hands that pane over: choosing another part, Step, tab or record gives it back. Choosing another Step opens it on its own part, as stable does. The inline pane takes
 keys once it is focused (a click on it); unfocused, Flow's keys stay Flow's. Files pasted or
 dropped while it is shown are given to it as on the Terminal tab.
 

@@ -9,20 +9,23 @@ use collie_desktop_terminal::pane::Pane;
 use collie_desktop_terminal::view::Tab;
 use std::ops::{Deref, DerefMut};
 
-/// Where a pane of the record's Terminal tab is drawn: the tab shown, or beside it in a split.
+/// Where a pane of the record is drawn: the Terminal tab's shown tab, beside it in a split, or
+/// in a Flow Step's Terminal part.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Side {
     #[default]
     Shown,
     Beside,
+    Step,
 }
 
 /// A pane attached on the core: its terminal, the `opened` count that is its pane id, the
-/// agent it shows (the one asked for, then the one the core focused) and what became of the
-/// files last given to it.
+/// agent it shows (the one asked for, then the one the core focused) and its Run, and what
+/// became of the files last given to it.
 pub struct Held {
     pub id: u64,
     pub agent: Option<String>,
+    pub run: Option<String>,
     pub said: Option<String>,
     pub tab: Tab,
 }
@@ -85,11 +88,11 @@ pub fn plainly(reason: &str, machine: &str) -> String {
 }
 
 impl App {
-    /// The pane drawn on `side` of the Terminal tab, or in a Flow Step for `Side::Shown`.
     pub fn pane(&self, side: Side) -> Option<&Held> {
         match side {
             Side::Shown => self.terminal.as_ref(),
             Side::Beside => self.beside.as_ref(),
+            Side::Step => self.step.as_ref(),
         }
     }
 
@@ -101,12 +104,13 @@ impl App {
         match side {
             Side::Shown => &mut self.terminal,
             Side::Beside => &mut self.beside,
+            Side::Step => &mut self.step,
         }
     }
 
     /// The held pane whose id is `opened`; none once it was replaced or given back.
     pub(crate) fn held_mut(&mut self, opened: u64) -> Option<&mut Held> {
-        [&mut self.terminal, &mut self.beside]
+        [&mut self.terminal, &mut self.beside, &mut self.step]
             .into_iter()
             .flatten()
             .find(|held| held.id == opened)

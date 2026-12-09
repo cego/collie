@@ -33,10 +33,12 @@ pub struct App {
     pub machines: Vec<Shown>,
     /// Why the board stopped hearing from the core, once it has.
     pub ended: Option<String>,
-    /// The record's pane: its Terminal tab's shown tab, or a working Flow Step's.
+    /// The Terminal tab's shown pane.
     pub terminal: Option<shell::panes::Held>,
     /// The pane drawn beside the shown tab while the Terminal tab is split.
     pub beside: Option<shell::panes::Held>,
+    /// A working Flow Step's pane, drawn in its Terminal part.
+    pub step: Option<shell::panes::Held>,
     /// Counts the terminals opened, so a closed one's late frames are dropped.
     pub opened: u64,
     /// Counts Open report presses, so only the latest one's read opens its report.
@@ -56,6 +58,8 @@ pub struct App {
     pub kept_diff: Option<DiffTab>,
     pub flow: Option<flow::FlowMap>,
     stop_record: Option<Box<dyn FnOnce()>>,
+    /// The record streams read for a pane's own Run, until its launches are heard.
+    launch_reads: std::collections::HashMap<String, calls::Stop>,
     /// The open Run's record, and each Run's review comment drafts and viewed files.
     pub record: record::Records,
     pub timing: std::cell::RefCell<timing::Timing>,

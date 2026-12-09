@@ -72,7 +72,11 @@ impl App {
     /// of a split, else a Flow Step's in its Terminal part.
     pub(crate) fn shown_pane(&mut self) -> Option<&mut Held> {
         let shown = self.pane_shown();
-        let side = self.focused_side();
+        let side = if self.record_tab() == "terminal" {
+            self.focused_side()
+        } else {
+            Side::Step
+        };
         self.pane_mut(side).filter(|_| shown)
     }
 

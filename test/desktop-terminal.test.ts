@@ -17,8 +17,7 @@ import {
   inTerminal,
   launched,
   openTerminal,
-  paneAt,
-  paneSet,
+  terminalRpcs,
 } from "../desktop/src/bun/terminal";
 import { runEffect } from "./support/effect";
 import { armTripwire, untripped } from "./support/herdr-tripwire";
@@ -169,7 +168,7 @@ const drawn = (event: TerminalEvent | undefined) =>
     ? new TextDecoder().decode(Result.getOrThrow(Base64.decode(event.bytes)))
     : `not a frame: ${event?._tag}`;
 
-const shownAll = (opened: { readonly events: Stream.Stream<TerminalEvent> }) =>
+const shownAll = <E>(opened: { readonly events: Stream.Stream<TerminalEvent, E> }) =>
   Effect.gen(function* () {
     const shown = yield* Queue.unbounded<TerminalEvent>();
     yield* Effect.forkScoped(
@@ -395,34 +394,53 @@ const onCore = (terminal: string) => {
   return at;
 };
 
+const byName = () => {
+  const focus: Partial<Door> = {
+    focus: () => Effect.die("the host was asked to focus"),
+  };
+  // WARNING: paneAt reads only focus of the door, and must not call it for a core terminal.
+  const door: Reached = { machine: { profile: "local", name: "mk-pc" }, desktop: focus as Door };
+  const route = localRoute([], "mk-pc");
+  return terminalRpcs(
+    () => Effect.succeed(door),
+    () => route,
+    Effect.succeed("rq-1"),
+  );
+};
+
 test("two panes are attached at once: each pane's keys reach only its terminal, and one ending leaves the other drawing", () =>
   runEffect(
     Effect.scoped(
       Effect.gen(function* () {
         const { core, told } = yield* twoPanesRig;
-        const route = localRoute([], "mk-pc");
-        const panes = paneSet();
+        const rpcs = byName();
         yield* core.print("builder-1", "one> ");
         yield* core.print("builder-2", "two> ");
         const first = yield* shownAll({
-          events: panes.held(
-            "p1",
-            yield* openTerminal(Effect.succeed(onCore("builder-1")), route, 80, 24),
-          ),
+          events: rpcs.terminal({
+            installation: "i-local",
+            pane: "p1",
+            terminal: "builder-1",
+            cols: 80,
+            rows: 24,
+          }),
         });
         const second = yield* shownAll({
-          events: panes.held(
-            "p2",
-            yield* openTerminal(Effect.succeed(onCore("builder-2")), route, 80, 24),
-          ),
+          events: rpcs.terminal({
+            installation: "i-local",
+            pane: "p2",
+            terminal: "builder-2",
+            cols: 80,
+            rows: 24,
+          }),
         });
         for (const shown of [first, second]) {
           expect((yield* Queue.take(shown))._tag).toBe("Opened");
           yield* Queue.take(shown);
         }
 
-        yield* panes.send("p1", { type: "terminal.input", text: "a\r" });
-        yield* panes.send("p2", { type: "terminal.input", text: "b\r" });
+        yield* rpcs.terminalSend({ pane: "p1", command: { type: "terminal.input", text: "a\r" } });
+        yield* rpcs.terminalSend({ pane: "p2", command: { type: "terminal.input", text: "b\r" } });
         const said = yield* told(
           (entries) => Arr.filter(entries, (entry) => entry.cmd === "attach.data").length === 2,
         );
@@ -451,22 +469,15 @@ test("a core terminal named on its Machine is attached by name, with no focus as
     Effect.scoped(
       Effect.gen(function* () {
         const { core, told } = yield* twoPanesRig;
-        const focus: Partial<Door> = {
-          focus: () => Effect.die("the host was asked to focus"),
-        };
-        // WARNING: paneAt reads only focus of the door, and must not call it for a core terminal.
-        const door: Reached = {
-          machine: { profile: "local", name: "mk-pc" },
-          desktop: focus as Door,
-        };
         yield* core.print("builder-2", "chat> ");
-        const opened = yield* openTerminal(
-          paneAt(door, "rq-1", { terminal: "builder-2" }),
-          localRoute([], "mk-pc"),
-          80,
-          24,
-        );
-        const [at, painted] = yield* Stream.runCollect(Stream.take(opened.events, 2));
+        const events = byName().terminal({
+          installation: "i-local",
+          pane: "p1",
+          terminal: "builder-2",
+          cols: 80,
+          rows: 24,
+        });
+        const [at, painted] = yield* Stream.runCollect(Stream.take(events, 2));
         expect(at).toEqual({ _tag: "Opened", at: onCore("builder-2") });
         expect(drawn(painted)).toContain("chat> ");
         const said = yield* told((entries) =>

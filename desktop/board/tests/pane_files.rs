@@ -16,7 +16,9 @@ use rune::{ClipboardContent, Env, Key, KeyEvent, Mods, Runtime};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::Arc;
-use support::pane::{Queued, Typed, pane_core, pane_core_logged, typed_after, until};
+use support::pane::{
+    Queued, Typed, pane_core, pane_core_logged, typed_after, typed_settled, until,
+};
 use support::{path_of, said};
 
 const RUN: &str = "run-1.implement";
@@ -483,10 +485,8 @@ fn a_file_dropped_on_the_second_of_two_panes_is_placed_on_its_machine_and_typed_
         [json!({"installation": "i-vm", "ids": ["aa/shot.png", "bb/my notes.txt"]})]
     );
     let beside = runtime.state.pane(Side::Beside).unwrap().id.to_string();
-    let by = std::time::Instant::now() + std::time::Duration::from_secs(5);
-    while log.lock().unwrap().typed.is_empty() && std::time::Instant::now() < by {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-    std::thread::sleep(std::time::Duration::from_millis(100));
-    assert_eq!(log.lock().unwrap().typed, [(beside, PLACED.to_string())]);
+    assert_eq!(
+        typed_settled(&mut runtime, &log),
+        [(beside, PLACED.to_string())]
+    );
 }

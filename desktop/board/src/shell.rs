@@ -615,7 +615,10 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .on_press(|app: &mut App| app.toggle_chat())
         .build(k)
         .key("open-chat");
-    for held in [&app.terminal, &app.beside].into_iter().flatten() {
+    for held in [&app.terminal, &app.beside, &app.step]
+        .into_iter()
+        .flatten()
+    {
         held.set_scale(cx.env().scale);
     }
     let main = match crate::updates::notice(app, k) {
@@ -655,9 +658,15 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
     rune_kit::root(split, layer)
         .on_layout_tx(|app: &mut App, [_, _, width, _], _| app.fit_chat(width))
         .on_window_focus(|app: &mut App, focused: bool, _: &mut Tx| {
-            let side = app.focused_side();
-            if let Some(held) = app.pane_mut(side) {
-                held.focus(focused);
+            if !focused {
+                use panes::Side;
+                for side in [Side::Shown, Side::Beside, Side::Step] {
+                    if let Some(held) = app.pane_mut(side) {
+                        held.focus(false);
+                    }
+                }
+            } else if let Some(held) = app.shown_pane() {
+                held.focus(true);
             }
         })
         .on_paste_content(

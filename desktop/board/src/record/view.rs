@@ -3297,14 +3297,15 @@ fn pane_facts(app: &App, held: Option<&Held>, link: &Link, k: &Kit) -> (Vec<El>,
             k,
         )
     });
-    let (said, tone) = match link {
-        Link::Connecting => ("Connecting…", status_tone("", k)),
-        Link::Live => ("Connected", k.c.success),
-        Link::NoPane => ("No pane", k.c.warning),
-        Link::Failed(_) => ("Not connected", k.c.danger),
-        Link::Ended(_) => ("Disconnected", k.c.danger),
+    let said = match link {
+        Link::Live => None,
+        Link::Connecting => Some(("Connecting…", status_tone("", k))),
+        Link::NoPane => Some(("No pane", k.c.warning)),
+        Link::Failed(_) => Some(("Not connected", k.c.danger)),
+        Link::Ended(_) => Some(("Disconnected", k.c.danger)),
     };
-    let status = pill("terminal-link", said, &format!("Pane: {said}"), tone, k);
+    let status =
+        said.map(|(said, tone)| pill("terminal-link", said, &format!("Pane: {said}"), tone, k));
     let place = held.and_then(|held| held.place()).map(|place| {
         text(place)
             .key("terminal-where")
@@ -3328,7 +3329,7 @@ fn pane_facts(app: &App, held: Option<&Held>, link: &Link, k: &Kit) -> (Vec<El>,
     });
     (
         place.into_iter().chain(files_said).collect(),
-        away.into_iter().chain([status]).collect(),
+        away.into_iter().chain(status).collect(),
     )
 }
 
@@ -3389,6 +3390,10 @@ fn beside_tab(app: &mut App) -> Option<&mut Pane> {
     app.beside.as_mut().map(|held| &mut held.tab)
 }
 
+fn step_tab(app: &mut App) -> Option<&mut Pane> {
+    app.step.as_mut().map(|held| &mut held.tab)
+}
+
 /// The pane's grid, and what is said over it while there is nothing to draw.
 fn pane_grid(held: Option<&Held>, side: Side, link: &Link, k: &Kit) -> Vec<El> {
     let waiting = |key: &str, said: &str| {
@@ -3418,6 +3423,7 @@ fn pane_grid(held: Option<&Held>, side: Side, link: &Link, k: &Kit) -> Vec<El> {
     let lens: fn(&mut App) -> Option<&mut Pane> = match side {
         Side::Shown => shown_tab,
         Side::Beside => beside_tab,
+        Side::Step => step_tab,
     };
     let grid = held.map(|held| {
         // The pane sits on the record's own surface: what a program leaves default is the app's.
@@ -3464,15 +3470,17 @@ fn pane_frame(
     let name = held.and_then(|held| held.agent.as_deref());
     let tab = tabs.iter().find(|tab| Some(tab.name.as_str()) == name);
     let (glyph, status) = agent_status(tab.map_or("", |tab| tab.state.as_str()));
-    let ran = record
-        .detail()
-        .and_then(|d| d.agents.clone().flatten())
-        .and_then(|agents| {
-            agents
-                .into_iter()
-                .rev()
-                .find(|a| Some(a.agent.as_str()) == name)
-        });
+    let run = held.and_then(|held| held.run.as_deref());
+    let launches = match run {
+        Some(run) if run != record.run => record.launches.get(run).cloned(),
+        _ => record.detail().and_then(|d| d.agents.clone().flatten()),
+    };
+    let ran = launches.and_then(|agents| {
+        agents
+            .into_iter()
+            .rev()
+            .find(|a| Some(a.agent.as_str()) == name)
+    });
     let runs = ran.map(|a| {
         let said = format!(
             "{} · {}",
@@ -3502,6 +3510,7 @@ fn pane_frame(
     let id = match side {
         Side::Shown => "pane-shown",
         Side::Beside => "pane-beside",
+        Side::Step => "pane-step",
     };
     let trigger = icon_action(&icons::MORE, "Pane actions")
         .expanded(menu_open)
@@ -3683,7 +3692,9 @@ fn terminal_tab(app: &App, record: &Record, k: &Kit, layer: &mut Vec<El>) -> El 
                 let (glyph, _) = agent_status(&tab.state);
                 segment(tab.label.clone(), chosen, k)
                     .gap(6.0)
-                    .child(crate::flow::glyph::glyph(&glyph, 12.0, k))
+                    .child(
+                        crate::flow::glyph::glyph(&glyph, 12.0, k).key(format!("glyph-{glyph:?}")),
+                    )
                     .on_press(move |app: &mut App| app.pick_agent(name.clone()))
                     .key(format!("agent-{}", tab.name))
                     .role("tab")
@@ -3762,7 +3773,7 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .task_of_record()
         .map(|t| t.agents.as_slice())
         .unwrap_or_default();
-    let held = app.terminal.as_ref();
+    let held = app.step.as_ref();
     let shown = held.and_then(|held| held.agent.as_deref());
     let one = agent_tabs(agents, None)
         .into_iter()
@@ -3795,7 +3806,7 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
         .instant_changes()
         .transition(Transition::none())
         .child(bar)
-        .children(pane_ended(&link, record, held, Side::Shown, k))
+        .children(pane_ended(&link, record, held, Side::Step, k))
         .child(
             col()
                 .key("terminal-body")
@@ -3805,7 +3816,7 @@ fn step_terminal(app: &App, record: &Record, k: &Kit) -> El {
                 .radius(k.radius.md)
                 .border(1.0, k.c.border_weak)
                 .clip_rounded(k.radius.md)
-                .children(pane_grid(held, Side::Shown, &link, k)),
+                .children(pane_grid(held, Side::Step, &link, k)),
         )
 }
 

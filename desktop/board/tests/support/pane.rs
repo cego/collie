@@ -110,6 +110,38 @@ pub fn pane_core_logged() -> (Client, Typed, Released, Panes) {
     )
 }
 
+/// Every `terminal.input` the drawn panes sent, once each has sent all it was given: a mark
+/// pasted into each arrives after the rest, as each pane sends in order.
+pub fn typed_settled(runtime: &mut Runtime<App>, log: &Panes) -> Vec<(String, String)> {
+    use collie_desktop_board::shell::panes::Side;
+    const MARK: &str = "all-sent";
+    let mut marked = Vec::new();
+    for side in [Side::Shown, Side::Beside, Side::Step] {
+        if let Some(held) = runtime.state.pane_mut(side) {
+            held.paste(MARK);
+            marked.push(held.id.to_string());
+        }
+    }
+    let by = Instant::now() + Duration::from_secs(5);
+    let arrived = |log: &PaneLog| {
+        marked.iter().all(|pane| {
+            log.typed
+                .iter()
+                .any(|(to, text)| to == pane && text.contains(MARK))
+        })
+    };
+    while !arrived(&log.lock().unwrap()) {
+        assert!(Instant::now() < by, "a pane never sent its mark");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let log = log.lock().unwrap();
+    log.typed
+        .iter()
+        .filter(|(_, text)| !text.contains(MARK))
+        .cloned()
+        .collect()
+}
+
 /// Applies what the pane's stream posted until `done` holds, or fails after a while.
 pub fn until(runtime: &mut Runtime<App>, queued: &Queued, done: impl Fn(&App) -> bool) {
     let by = Instant::now() + Duration::from_secs(5);

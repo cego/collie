@@ -16,7 +16,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use support::clock::FrameAt;
-use support::pane::{Panes, Queued, pane_core_logged, until as drawn_until};
+use support::pane::{Panes, Queued, pane_core_logged, typed_settled, until as drawn_until};
 use support::{path_of, said, tap};
 
 type Change = Box<dyn FnOnce(&mut App) + Send>;
@@ -249,6 +249,18 @@ fn tab_label(runtime: &Runtime<App>, agent: &str) -> String {
         .unwrap_or_else(|| panic!("no tab for {agent}"))
 }
 
+/// The status glyph drawn on an agent's tab, by the state it draws.
+fn glyph_of(runtime: &Runtime<App>, agent: &str) -> String {
+    let tab = format!("agent-{agent}");
+    let path = path_of(runtime, &tab).unwrap_or_else(|| panic!("no tab for {agent}"));
+    runtime
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.path.starts_with(&format!("{path}/")))
+        .find_map(|e| e.key?.strip_prefix("glyph-").map(String::from))
+        .unwrap_or_else(|| panic!("no glyph on {agent}'s tab"))
+}
+
 fn pane_id(app: &App, side: Side) -> String {
     app.pane(side).expect("the pane").id.to_string()
 }
@@ -259,6 +271,8 @@ fn the_strip_names_each_agent_and_choosing_another_gives_the_first_back_keeping_
     let (mut runtime, queued, log) = two_panes(&harness);
     assert_eq!(tab_label(&runtime, PLANNER), "planner, blocked");
     assert_eq!(tab_label(&runtime, BUILDER), "implementer, working");
+    assert_eq!(glyph_of(&runtime, PLANNER), "NeedsYou");
+    assert_eq!(glyph_of(&runtime, BUILDER), "Running");
     let first = pane_id(&runtime.state, Side::Shown);
     assert_eq!(
         log.lock().unwrap().asked,
@@ -281,6 +295,35 @@ fn the_strip_names_each_agent_and_choosing_another_gives_the_first_back_keeping_
         tab_label(&runtime, PLANNER),
         "planner, blocked",
         "the hidden tab lost the board's status"
+    );
+    assert_eq!(glyph_of(&runtime, PLANNER), "NeedsYou");
+}
+
+#[test]
+fn choosing_a_tab_already_drawn_focuses_it_and_keeps_its_pane() {
+    let harness = Harness::new();
+    let (mut runtime, queued, _) = two_panes(&harness);
+    let first = pane_id(&runtime.state, Side::Shown);
+    let mut at = 2.0;
+    tap(&mut runtime, &format!("agent-{PLANNER}"), &mut at);
+    assert_eq!(
+        pane_id(&runtime.state, Side::Shown),
+        first,
+        "choosing the shown tab opened its pane again"
+    );
+    tap(&mut runtime, "pane-shown/pane-split", &mut at);
+    drawn_until(&mut runtime, &queued, |app| live(app, Side::Beside));
+    let beside = pane_id(&runtime.state, Side::Beside);
+    tap(&mut runtime, "pane-shown/terminal-grid", &mut at);
+    tap(&mut runtime, &format!("agent-{BUILDER}"), &mut at);
+    assert_eq!(runtime.state.focused_side(), Side::Beside);
+    assert_eq!(
+        (
+            pane_id(&runtime.state, Side::Shown),
+            pane_id(&runtime.state, Side::Beside)
+        ),
+        (first, beside),
+        "choosing a drawn tab opened a pane again"
     );
 }
 
@@ -312,13 +355,8 @@ fn a_split_draws_and_attaches_two_panes_keys_reach_the_clicked_one_and_closing_k
         mods: rune::Mods::default(),
     });
     runtime.frame_at(at);
-    let by = Instant::now() + Duration::from_secs(5);
-    while log.lock().unwrap().typed.is_empty() && Instant::now() < by {
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    std::thread::sleep(Duration::from_millis(100));
     assert_eq!(
-        log.lock().unwrap().typed,
+        typed_settled(&mut runtime, &log),
         [(beside.clone(), "y".to_string())]
     );
 

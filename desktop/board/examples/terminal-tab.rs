@@ -3,10 +3,13 @@
 //!
 //! `REPLAY=fixtures/terminal/herdr-ls.ndjson [STATE=connecting|ended|failed|nopane] cargo run -p collie-desktop-board --example terminal-tab -- --snap tab.png --at 0.6 --size 1280x860 --theme light`
 //!
+//! `SPLIT=1` gives b1 two agents and draws them side by side.
+//!
 //! `TAB=flow` draws it inline instead, in the working Build Step's Terminal part on Flow, the
 //! record read from a fake core.
 
 use collie_desktop_board::calls::testing::Harness;
+use collie_desktop_board::shell::panes::Side;
 use collie_desktop_board::{App, view};
 use collie_desktop_protocol::generated::TerminalEvent;
 use collie_desktop_terminal::view::Tab;
@@ -25,24 +28,43 @@ fn init() -> App {
     if std::env::var("TAB").as_deref() == Ok("flow") {
         on_flow(&mut app);
     } else {
+        if std::env::var("SPLIT").is_ok() {
+            with_agents(
+                &mut app,
+                json!([
+                {"name": "build-1", "role": "builder", "status": "working", "now": "Slice 4 of 6", "run": "r1"},
+                {"name": "review-1", "role": "reviewer", "status": "blocked", "now": null, "run": "r1"}]),
+            );
+        }
         app.go_to_pane("inst-build".into(), "r1".into(), "Build box".into());
+        if std::env::var("SPLIT").is_ok() {
+            app.toggle_split();
+        }
     }
     app
 }
 
-/// Build box's b1 with a builder at work, its record open on Flow at the Build Step.
-fn on_flow(app: &mut App) {
+/// Build box's b1 with `agents` at work.
+fn with_agents(app: &mut App, agents: serde_json::Value) {
     let snapshot: serde_json::Value = FLOCK
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
         .find(|line| line["message"]["installation"] == "inst-build")
         .unwrap();
     let mut task = snapshot["message"]["tasks"][0].clone();
-    task["agents"] = json!([{"name": "build-1", "role": "builder",
-        "status": "working", "now": "Slice 4 of 6", "run": "r1"}]);
+    task["agents"] = agents;
     let upsert = json!({"machine": snapshot["machine"], "message": {"_tag": "Upsert", "seq": 9,
         "task": task}});
     app.apply(serde_json::from_value(upsert).unwrap());
+}
+
+/// Build box's b1 with a builder at work, its record open on Flow at the Build Step.
+fn on_flow(app: &mut App) {
+    with_agents(
+        app,
+        json!([{"name": "build-1", "role": "builder",
+        "status": "working", "now": "Slice 4 of 6", "run": "r1"}]),
+    );
     let mut flow: serde_json::Value =
         serde_json::from_str::<serde_json::Value>(FLOWS).unwrap()["before"].clone();
     flow["lanes"][1]["nodes"][0]["agent"] = json!("build-1");
@@ -73,9 +95,17 @@ fn event(value: serde_json::Value) -> TerminalEvent {
 
 /// The recorded stream arrives once the tab is laid out, as a live one does.
 fn poll(app: &mut App, t: f64, _: &mut rune::Tx) -> bool {
-    let Some(tab) = app.terminal.as_mut().filter(|_| t > 0.2) else {
+    if t <= 0.2 {
         return false;
-    };
+    }
+    [Side::Shown, Side::Beside, Side::Step]
+        .into_iter()
+        .filter(|side| app.pane_mut(*side).is_some_and(|held| replay(held)))
+        .count()
+        > 0
+}
+
+fn replay(tab: &mut Tab) -> bool {
     if tab.at.is_some() || tab.ended.is_some() {
         return false;
     }

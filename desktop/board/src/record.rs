@@ -21,8 +21,8 @@ use act::Notice;
 use base64::Engine;
 use collie_desktop_protocol::client::Client;
 use collie_desktop_protocol::generated::{
-    Activity, CardDetailSuccess, Detail, DetailFlow, Encoding, KeptRecord, Lane, Node, NodeRun,
-    Review, RunDetailPayload, RunFile, RunFilePayload, Task, TaskChangesSuccess,
+    Activity, CardDetailSuccess, Detail, DetailAgent, DetailFlow, Encoding, KeptRecord, Lane, Node,
+    NodeRun, Review, RunDetailPayload, RunFile, RunFilePayload, Task, TaskChangesSuccess,
     TaskContextSuccess, TaskRunsSuccess, TerminalPayload, Verification,
 };
 use collie_desktop_terminal::view::Tab;
@@ -138,6 +138,8 @@ pub struct Record {
     /// The side of a split that takes the keys: the one last clicked or chosen.
     pub focus: Side,
     pub pane_menu: Option<Side>,
+    /// How each agent of a Run other than this one was launched, by Run, once read.
+    pub launches: HashMap<String, Vec<DetailAgent>>,
     /// The tab and control that opened Terminal, which Back returns to and focuses.
     pub launched: Option<(String, String)>,
     /// The card's control that opened the record from the board, which Back to the board focuses.
@@ -204,6 +206,7 @@ impl Record {
             split: None,
             focus: Side::Shown,
             pane_menu: None,
+            launches: HashMap::new(),
             launched: None,
             from_board: None,
             part: None,
@@ -669,6 +672,10 @@ impl App {
     fn close_record(&mut self) {
         self.give_back(Side::Beside);
         self.give_back(Side::Shown);
+        self.give_back(Side::Step);
+        for (_, stop) in self.launch_reads.drain() {
+            stop();
+        }
         if let Some(stop) = self.stop_record.take() {
             stop();
         }
@@ -783,7 +790,7 @@ impl App {
 
     /// The open record's Machine is back: a pane its loss ended reattaches the same agent.
     pub fn route_returned(&mut self) {
-        for side in [Side::Shown, Side::Beside] {
+        for side in [Side::Shown, Side::Beside, Side::Step] {
             let lost = self.pane(side).is_some_and(|held| {
                 matches!(
                     held.link(),
@@ -977,26 +984,41 @@ impl App {
             && (self.record_tab() == "terminal" || self.step_pane().is_some())
     }
 
-    /// Holds a pane exactly while one is shown, on the agent it shows; gives it back otherwise.
+    /// Holds each pane exactly while it is drawn, on the agent it shows; gives it back otherwise.
+    /// A Step's pane opened in the Terminal tab stays the same pane there.
     pub fn sync_pane(&mut self) {
-        if self.record.open.is_some() && self.record_tab() == "terminal" {
+        if let Some(record) = &self.record.open
+            && self.record_tab() == "terminal"
+        {
+            let from_step = record
+                .launched
+                .as_ref()
+                .is_some_and(|(_, control)| control == "inspector-terminal");
+            if from_step
+                && self.terminal.is_none()
+                && let Some(step) = self.step.take()
+            {
+                if let Some(record) = &mut self.record.open {
+                    record.picked = step.agent.clone();
+                }
+                self.terminal = Some(step);
+            }
+            self.give_back(Side::Step);
             self.open_terminal();
             return;
         }
         self.give_back(Side::Beside);
+        self.give_back(Side::Shown);
         let Some(agent) = self.step_pane() else {
-            self.give_back(Side::Shown);
+            self.give_back(Side::Step);
             return;
         };
         let same = self
-            .terminal
+            .step
             .as_ref()
             .is_some_and(|held| held.agent.as_deref() == Some(agent.as_str()));
-        if let Some(record) = &mut self.record.open {
-            record.picked = Some(agent);
-        }
         if !same {
-            self.attach(Side::Shown);
+            self.attach(Side::Step);
         }
     }
 
@@ -1051,7 +1073,7 @@ impl App {
     pub fn reconnect_side(&mut self, side: Side) {
         match side {
             Side::Shown => self.reconnect(),
-            Side::Beside => self.attach(Side::Beside),
+            Side::Beside | Side::Step => self.attach(side),
         }
     }
 
@@ -1069,12 +1091,17 @@ impl App {
         if !self.pane_shown() || self.go_to.is_none() {
             return;
         }
+        let step = self.step_pane();
         let Some(record) = &self.record.open else {
             return;
         };
         let picked = match side {
             Side::Shown => record.picked.as_deref(),
             Side::Beside => match record.split.as_deref() {
+                Some(agent) => Some(agent),
+                None => return,
+            },
+            Side::Step => match step.as_deref() {
                 Some(agent) => Some(agent),
                 None => return,
             },
@@ -1102,6 +1129,7 @@ impl App {
             rows,
         };
         let machine = record.machine.clone();
+        let run = payload.run_id.clone();
         self.give_back(side);
         self.opened = opened;
         let Some(go_to) = &self.go_to else { return };
@@ -1109,9 +1137,60 @@ impl App {
         *self.slot(side) = Some(Held {
             id: opened,
             agent: asked.map(|tab| tab.name),
+            run: run.clone(),
             said: None,
             tab,
         });
+        if let Some(run) = run {
+            self.read_launches(run);
+        }
+    }
+
+    /// Reads, once, how the agents of `run` were launched, where it is not the open record's
+    /// own Run, whose record already says.
+    fn read_launches(&mut self, run: String) {
+        let Some(record) = &self.record.open else {
+            return;
+        };
+        if run == record.run
+            || record.launches.contains_key(&run)
+            || self.launch_reads.contains_key(&run)
+        {
+            return;
+        }
+        let Some(core) = self.core.clone() else {
+            return;
+        };
+        let serial = record.serial;
+        let payload = RunDetailPayload {
+            installation: record.installation.clone(),
+            run_id: run.clone(),
+        };
+        let read = run.clone();
+        let stop = core.stream(
+            "runDetail",
+            payload,
+            move |app: &mut App, heard: Result<KeptRecord, _>| {
+                if let Ok(kept) = heard {
+                    app.launches_heard(serial, &read, kept);
+                }
+            },
+        );
+        self.launch_reads.insert(run, stop);
+    }
+
+    fn launches_heard(&mut self, serial: u64, run: &str, kept: KeptRecord) {
+        let Some(detail) = kept.detail.filter(|detail| detail.id == run) else {
+            return;
+        };
+        let Some(record) = self.record.open.as_mut().filter(|r| r.serial == serial) else {
+            return;
+        };
+        let agents = detail.agents.flatten().unwrap_or_default();
+        record.launches.insert(run.to_string(), agents);
+        if let Some(stop) = self.launch_reads.remove(run) {
+            stop();
+        }
     }
 
     pub fn focused_side(&self) -> Side {
@@ -1122,42 +1201,38 @@ impl App {
     }
 
     pub fn focus_side(&mut self, side: Side) {
-        if let Some(record) = &mut self.record.open {
-            record.focus = side;
-        }
         let other = match side {
             Side::Shown => Side::Beside,
             Side::Beside => Side::Shown,
+            Side::Step => return,
         };
+        if let Some(record) = &mut self.record.open {
+            record.focus = side;
+        }
         if let Some(held) = self.pane_mut(other) {
             held.focus(false);
         }
     }
 
-    /// Switches a pane to another of the Task's agents: the focused side of a split, where one
-    /// already drawn is focused where it is.
+    /// Switches the focused pane to another of the Task's agents; an agent already drawn is
+    /// focused where it is, keeping its pane.
     pub fn pick_agent(&mut self, agent: String) {
         let drawn = [Side::Shown, Side::Beside].into_iter().find(|side| {
             self.pane(*side)
                 .is_some_and(|h| h.agent.as_deref() == Some(&agent))
         });
+        if let Some(drawn) = drawn {
+            return self.focus_side(drawn);
+        }
         let side = self.focused_side();
         let Some(record) = &mut self.record.open else {
             return;
         };
-        if record.split.is_some() {
-            if let Some(drawn) = drawn {
-                record.focus = drawn;
-                return;
-            }
-            match side {
-                Side::Shown => record.picked = Some(agent),
-                Side::Beside => record.split = Some(agent),
-            }
-            return self.attach(side);
+        match side {
+            Side::Beside => record.split = Some(agent),
+            Side::Shown | Side::Step => record.picked = Some(agent),
         }
-        record.picked = Some(agent);
-        self.reconnect();
+        self.attach(side);
     }
 
     pub fn toggle_pane_menu(&mut self, side: Side) {

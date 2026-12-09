@@ -209,7 +209,10 @@ fn a_pane_that_ended_says_it_disconnected_dims_what_it_drew_and_connects_again()
     go_to_pane(&mut runtime);
     hear(&mut runtime, opened(), 0.2);
     hear(&mut runtime, frame(b"$ "), 0.3);
-    assert!(said(&runtime, "Pane: Connected"));
+    assert!(
+        !keys(&runtime).iter().any(|k| k == "terminal-link"),
+        "a live pane says more than its agent's status"
+    );
     hear(
         &mut runtime,
         event(json!({"_tag": "Ended", "reason": "the connection to vm-mk dropped"})),
@@ -835,9 +838,10 @@ fn back_from_a_pane_a_cards_go_to_pane_opened_focuses_the_control_that_opened_it
 
 /// The Run's record, naming the harness and model each agent was launched on: the builder's
 /// model named, the planner's the harness's own.
-fn launched() -> Value {
+/// The record of `run`, whose agents were launched as `agents` say.
+fn launched(run: &str, agents: Value) -> Value {
     json!({"detail": {
-        "id": RUN, "dir": "/runs/r1", "title": "Front door", "status": "running",
+        "id": run, "dir": "/runs/r1", "title": "Front door", "status": "running",
         "revision": {"epoch": "e1", "seq": 7.0},
         "inputs": [], "steps": [], "handoffs": [], "outputs": [],
         "review": {"_tag": "None", "reason": "no review"},
@@ -846,10 +850,7 @@ fn launched() -> Value {
             "slices": {"done": 0, "total": 0}, "rework": 0, "halts": [], "obstacles": []}},
         "finishedAt": 0, "findings": [], "verifications": [], "steering": [], "evidence": [],
         "tail": {"_tag": "Text", "text": "", "truncated": false}, "logStart": 1,
-        "agents": [
-            {"operation": "plan", "agent": "run-1-grill-r1", "harness": "codex", "model": null},
-            {"operation": "build", "agent": "run-1-imp-build-r1", "harness": "claude",
-                "model": "opus-5.5"}],
+        "agents": agents,
     }, "asOf": null, "bytes": 100})
 }
 
@@ -858,9 +859,29 @@ fn split(harness: &Harness<App>) -> (Runtime<App>, Asked) {
     let (app, asked) = app(harness, "working");
     let mut runtime = runtime(app, true);
     go_to_pane(&mut runtime);
-    harness.fake.push("runDetail", Ok(launched()));
+    // Each pane's header reads its agent's own Run, which the card's record does not cover.
+    let card = launched(RUN, json!([]));
+    harness.fake.push(
+        "runDetail",
+        Ok(launched(
+            CHILD,
+            json!([{"operation": "build", "agent": "run-1-imp-build-r1", "harness": "claude",
+                "model": "opus-5.5"}]),
+        )),
+    );
+    harness.fake.push("runDetail", Ok(card.clone()));
     settle(harness, &mut runtime);
     runtime.update(|app, _| app.toggle_split());
+    harness.fake.push(
+        "runDetail",
+        Ok(launched(
+            "run-1",
+            json!([{"operation": "plan", "agent": "run-1-grill-r1", "harness": "codex",
+                "model": null}]),
+        )),
+    );
+    harness.fake.push("runDetail", Ok(card));
+    settle(harness, &mut runtime);
     runtime.update(|app, _| {
         for side in [Side::Shown, Side::Beside] {
             let agent = app.pane(side).and_then(|held| held.agent.clone());
