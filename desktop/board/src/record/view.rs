@@ -3502,9 +3502,6 @@ fn pane_frame(
             .label(format!("Harness and model: {said}"))
             .font(k.ty.text_xsmall)
             .color(k.c.text_muted)
-            .truncate()
-            .shrink()
-            .min_w(0.0)
     });
     let link = pane_link(held);
     // WARNING: a narrow record gives where input goes a line of its own, a row of the pane, so it is never cut away.

@@ -58,8 +58,9 @@ pub struct App {
     pub kept_diff: Option<DiffTab>,
     pub flow: Option<flow::FlowMap>,
     stop_record: Option<Box<dyn FnOnce()>>,
-    /// The record streams read for a pane's own Run, until its launches are heard.
-    launch_reads: std::collections::HashMap<String, calls::Stop>,
+    /// The record streams read for each drawn pane's own Run, by Run, each with its own serial.
+    launch_reads: std::collections::HashMap<String, (u64, calls::Stop)>,
+    launch_read_serial: u64,
     /// The open Run's record, and each Run's review comment drafts and viewed files.
     pub record: record::Records,
     pub timing: std::cell::RefCell<timing::Timing>,

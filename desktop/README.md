@@ -211,12 +211,12 @@ it got: Connecting, No pane, Not
 connected or Disconnected with the core's reason and Reconnect; a live pane says only its agent's
 status. A stream that ends without a word says so. Only a live pane draws a cursor. The pane lands at once, with no fade or glide.
 Each pane has a one-line header: its agent's role, status (Working, Waiting on you, Idle, from
-the board), "harness · model" from the record of the agent's own Run, followed while the record is open for an agent of a Run under the card's ("default" where no model is named), its
+the board), "harness · model" from the record of the agent's own Run, followed while a drawn pane shows an agent of a Run under the card's and read again when a pane is drawn after that read ended ("default" where no model is named), its
 Machine, Split, Pop out (disabled until pop-out windows exist) and a menu holding Reconnect. Split (`toggle_split`) draws the strip's
 next agent beside the shown one, both attached (`App::terminal` and `App::beside`, each a
 `Held` in `shell/panes.rs`); keys and dropped files go to the pane last clicked, and closing
 the split keeps that one. Choosing an agent already drawn focuses its pane and opens nothing.
-The header stays one line: the Machine slot shows where input goes (`Machine › workspace`),
+The header stays one line: harness and model in full, then the Machine slot, which shows where input goes (`Machine › workspace`),
 cut short with the whole of it as its help. A record under 760 points (the window at 1180 with
 the Flock chat open) stacks a split and puts the strip over the panes.
 Each pane ends on its own, with its reason and Reconnect.

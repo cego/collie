@@ -673,7 +673,7 @@ impl App {
         self.give_back(Side::Beside);
         self.give_back(Side::Shown);
         self.give_back(Side::Step);
-        for (_, stop) in self.launch_reads.drain() {
+        for (_, (_, stop)) in self.launch_reads.drain() {
             stop();
         }
         if let Some(stop) = self.stop_record.take() {
@@ -987,6 +987,11 @@ impl App {
     /// Holds each pane exactly while it is drawn, on the agent it shows; gives it back otherwise.
     /// A Step's pane opened in the Terminal tab stays the same pane there.
     pub fn sync_pane(&mut self) {
+        self.hold_drawn();
+        self.read_launches();
+    }
+
+    fn hold_drawn(&mut self) {
         if let Some(record) = &self.record.open
             && self.record_tab() == "terminal"
         {
@@ -1141,39 +1146,68 @@ impl App {
             said: None,
             tab,
         });
-        if let Some(run) = run {
-            self.read_launches(run);
+        self.read_launches();
+    }
+
+    /// Follows how the agents of each drawn pane's Run were launched, where it is not the open
+    /// record's own Run, whose record already says; stops following a Run no pane draws.
+    fn read_launches(&mut self) {
+        let wanted: Vec<String> = match &self.record.open {
+            Some(record) => [&self.terminal, &self.beside, &self.step]
+                .into_iter()
+                .filter_map(|held| held.as_ref().and_then(|held| held.run.clone()))
+                .filter(|run| *run != record.run)
+                .collect(),
+            None => Vec::new(),
+        };
+        let unwanted: Vec<String> = self
+            .launch_reads
+            .keys()
+            .filter(|run| !wanted.contains(run))
+            .cloned()
+            .collect();
+        for run in unwanted {
+            if let Some((_, stop)) = self.launch_reads.remove(&run) {
+                stop();
+            }
+        }
+        let (Some(record), Some(core)) = (&self.record.open, self.core.clone()) else {
+            return;
+        };
+        let (serial, installation) = (record.serial, record.installation.clone());
+        for run in wanted {
+            if self.launch_reads.contains_key(&run) {
+                continue;
+            }
+            self.launch_read_serial += 1;
+            let read = self.launch_read_serial;
+            let payload = RunDetailPayload {
+                installation: installation.clone(),
+                run_id: run.clone(),
+            };
+            let (heard_run, ended_run) = (run.clone(), run.clone());
+            let stop = core.stream_until(
+                "runDetail",
+                payload,
+                move |app: &mut App, heard: Result<KeptRecord, _>| match heard {
+                    Ok(kept) => app.launches_heard(serial, &heard_run, kept),
+                    Err(_) => app.launch_read_ended(&heard_run, read),
+                },
+                move |app: &mut App| app.launch_read_ended(&ended_run, read),
+            );
+            self.launch_reads.insert(run, (read, stop));
         }
     }
 
-    /// Reads, once, how the agents of `run` were launched, where it is not the open record's
-    /// own Run, whose record already says.
-    fn read_launches(&mut self, run: String) {
-        let Some(record) = &self.record.open else {
-            return;
-        };
-        if run == record.run || self.launch_reads.contains_key(&run) {
-            return;
+    /// Forgets the read of `run` that ended, so the next pane drawn on it reads it again.
+    fn launch_read_ended(&mut self, run: &str, read: u64) {
+        if self
+            .launch_reads
+            .get(run)
+            .is_some_and(|(at, _)| *at == read)
+        {
+            self.launch_reads.remove(run);
         }
-        let Some(core) = self.core.clone() else {
-            return;
-        };
-        let serial = record.serial;
-        let payload = RunDetailPayload {
-            installation: record.installation.clone(),
-            run_id: run.clone(),
-        };
-        let read = run.clone();
-        let stop = core.stream(
-            "runDetail",
-            payload,
-            move |app: &mut App, heard: Result<KeptRecord, _>| {
-                if let Ok(kept) = heard {
-                    app.launches_heard(serial, &read, kept);
-                }
-            },
-        );
-        self.launch_reads.insert(run, stop);
     }
 
     fn launches_heard(&mut self, serial: u64, run: &str, kept: KeptRecord) {
@@ -1258,6 +1292,7 @@ impl App {
             } else {
                 self.give_back(Side::Beside);
             }
+            self.read_launches();
             return;
         }
         let Some(next) = self.next_agent() else {

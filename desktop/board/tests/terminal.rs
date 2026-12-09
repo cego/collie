@@ -988,6 +988,107 @@ fn a_split_sits_side_by_side_at_1720_and_each_header_keeps_one_line_at_1180() {
 }
 
 #[test]
+fn each_headers_harness_and_model_is_drawn_whole_at_1720_and_1180() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    runtime.state.nav.chat.set_open(false);
+    runtime.set_viewport((3000.0, 960.0), 1.0);
+    runtime.frame(1.0);
+    runtime.frame(1.1);
+    let whole = |runtime: &Runtime<App>, pane: &str| {
+        in_pane(runtime, pane, "pane-harness")
+            .expect("its harness and model")
+            .rect[2]
+    };
+    let wide = ["pane-shown", "pane-beside"].map(|pane| whole(&runtime, pane));
+    runtime.state.nav.chat.set_open(true);
+    let mut at = 1.2;
+    for width in [1720.0, 1180.0] {
+        runtime.set_viewport((width, 960.0), 1.0);
+        runtime.frame(at);
+        runtime.frame(at + 0.1);
+        at += 0.2;
+        for (pane, wide) in ["pane-shown", "pane-beside"].into_iter().zip(wide) {
+            let drawn = whole(&runtime, pane);
+            assert!(
+                drawn >= wide - 0.5,
+                "{pane}'s harness and model is cut to {drawn} of {wide} at {width}"
+            );
+        }
+    }
+}
+
+/// How many times the record of `run` was asked for.
+fn detail_reads(harness: &Harness<App>, run: &str) -> usize {
+    harness
+        .fake
+        .asked_of("runDetail")
+        .iter()
+        .filter(|payload| payload["runId"] == run)
+        .count()
+}
+
+/// The model the open record last heard its builder was launched on.
+fn builder_model(runtime: &Runtime<App>) -> Option<String> {
+    let record = runtime.state.record.open.as_ref().unwrap();
+    record.launches[CHILD]
+        .iter()
+        .find(|a| a.agent == "run-1-imp-build-r1")
+        .and_then(|a| a.model.clone())
+}
+
+fn relaunched(model: &str) -> Value {
+    launched(
+        CHILD,
+        json!([{"operation": "build", "agent": "run-1-imp-build-r1", "harness": "claude",
+            "model": model}]),
+    )
+}
+
+#[test]
+fn a_panes_run_whose_record_ended_is_read_again_when_the_pane_reconnects() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    harness.fake.end("runDetail");
+    settle(&harness, &mut runtime);
+    let before = detail_reads(&harness, CHILD);
+    runtime.update(|app, _| app.reconnect_side(Side::Shown));
+    assert_eq!(
+        detail_reads(&harness, CHILD),
+        before + 1,
+        "its Run was not read again"
+    );
+    harness.fake.push("runDetail", Ok(relaunched("opus-5.6")));
+    settle(&harness, &mut runtime);
+    assert_eq!(builder_model(&runtime).as_deref(), Some("opus-5.6"));
+}
+
+#[test]
+fn a_panes_run_is_read_only_while_one_of_its_panes_is_drawn() {
+    let harness = Harness::new();
+    let (mut runtime, _) = split(&harness);
+    runtime.update(|app, _| app.show_tab("overview"));
+    settle(&harness, &mut runtime);
+    harness.fake.push("runDetail", Ok(relaunched("opus-5.6")));
+    settle(&harness, &mut runtime);
+    assert_eq!(
+        builder_model(&runtime).as_deref(),
+        Some("opus-5.5"),
+        "its Run was still read with no pane drawn"
+    );
+    let before = detail_reads(&harness, CHILD);
+    runtime.update(|app, _| app.show_tab("terminal"));
+    assert_eq!(
+        detail_reads(&harness, CHILD),
+        before + 1,
+        "its Run was not read again"
+    );
+    harness.fake.push("runDetail", Ok(relaunched("opus-5.6")));
+    settle(&harness, &mut runtime);
+    assert_eq!(builder_model(&runtime).as_deref(), Some("opus-5.6"));
+}
+
+#[test]
 fn one_of_two_panes_ends_on_its_own_and_reconnect_attaches_it_again() {
     let harness = Harness::new();
     let (mut runtime, asked) = split(&harness);
