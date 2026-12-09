@@ -223,7 +223,32 @@ const watched = (socket: string) =>
     return Effect.forkDetach(follow).pipe(Effect.andThen(Deferred.await(ready)));
   });
 
-type Told = { readonly view: HcSnapshot; readonly note: HcNote | null };
+interface Told {
+  readonly note: HcNote | null;
+  readonly named: HcTerminal["name"] | undefined;
+  readonly roster: ReadonlyArray<AgentInfo>;
+  readonly turns: ReadonlyMap<string, number>;
+}
+
+// WARNING: applyNote updates the view in place, so a reader gets what it reads of the view as of its note.
+const toldOf = (view: HcSnapshot, note: HcNote | null, before: Told | undefined) => {
+  const terminal = note?.method === "event" ? note.params.terminal : undefined;
+  const unmoved =
+    before !== undefined &&
+    (note?.method === "heartbeat" || (note?.method === "event" && note.params.type === "size"));
+  const roster = unmoved ? before.roster : rosterOf(view);
+  const told: Told = {
+    note,
+    named: terminal === undefined ? undefined : view.terminals.get(terminal)?.name,
+    roster,
+    turns: unmoved
+      ? before.turns
+      : new Map(
+          Arr.map(roster, (agent) => [agent.paneId, view.terminals.get(agent.paneId)?.turn ?? 0]),
+        ),
+  };
+  return told;
+};
 
 // WARNING: subscribed again at once when the stream drops, and backed off only while core cannot be reached; each subscription's snapshot, as a told of null, resyncs what moved while it was down.
 const toldBy = (socket: string) => {
@@ -233,16 +258,14 @@ const toldBy = (socket: string) => {
       const hc = yield* connectCore(socket);
       let view = snapshotOf(yield* hc.call("events.subscribe", {}));
       failures = 0;
-      const first: Told = { view, note: null };
+      let told = toldOf(view, null, undefined);
+      const first = told;
       return Stream.concat(
         Stream.succeed(first),
         // WARNING: a closed connection shuts its queue down, which reads as an interruption, not an end.
         Stream.fromQueue(hc.notes).pipe(
           Stream.catchCause(() => Stream.empty),
-          Stream.map((note) => {
-            const told: Told = { view: (view = applyNote(view, note)), note };
-            return told;
-          }),
+          Stream.map((note) => (told = toldOf((view = applyNote(view, note)), note, told))),
         ),
       );
     }),
@@ -325,7 +348,7 @@ const sharedTold = (socket: string) =>
       if (latest === undefined) {
         return rest;
       }
-      const resynced: Told = { view: latest.view, note: null };
+      const resynced: Told = { ...latest, note: null };
       return Stream.concat(Stream.succeed(resynced), rest);
     }),
   );
@@ -393,19 +416,12 @@ export class Herdr {
       let names: ReadonlyMap<string, string> = new Map();
       let turns: ReadonlyMap<string, number> = new Map();
       return this.told().pipe(
-        Stream.map(({ view, note }) => {
-          const roster = rosterOf(view);
+        Stream.map(({ note, roster, turns: turned }) => {
           if (onAgentMoved === undefined) {
             return roster;
           }
           const now = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.status] as const));
           const named = new Map(Arr.map(roster, (agent) => [agent.paneId, agent.name] as const));
-          const turned = new Map(
-            Arr.map(
-              roster,
-              (agent) => [agent.paneId, view.terminals.get(agent.paneId)?.turn ?? 0] as const,
-            ),
-          );
           const at = note?.method === "event" ? (note.params.terminal ?? "") : "";
           if (
             note?.method === "event" &&
@@ -436,11 +452,10 @@ export class Herdr {
   agentTold(name: string) {
     const returned: Stream.Stream<void, never, PlatformServices> = this.told().pipe(
       Stream.filter(
-        ({ view, note }) =>
+        ({ note, named }) =>
           note === null ||
           note.method === "missed" ||
-          (note.method === "event" &&
-            (view.terminals.get(note.params.terminal ?? "")?.name ?? name) === name),
+          (note.method === "event" && (named ?? name) === name),
       ),
       Stream.as(undefined),
     );
