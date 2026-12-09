@@ -1,9 +1,10 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
-import { Clock, Effect, FileSystem, Option } from "effect";
+import { Clock, Deferred, Effect, FileSystem, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { Artefacts, ProviderReaders } from "../src/artefacts";
+import { CardRows } from "../src/card-rows";
 import { evidenceDir, Registry } from "../src/engine";
 import { factsOfView } from "../src/runs";
 import type { ProviderReader } from "../src/artefacts";
@@ -11,6 +12,7 @@ import { stringifyJson } from "../src/json";
 import { Store } from "../src/store";
 import { newTask, writeTask } from "../src/task";
 import { runEffect } from "./support/effect";
+import { until } from "./support/host";
 import { Rig } from "./support/recorder";
 import { watching } from "./support/watching";
 
@@ -112,6 +114,72 @@ test("taskRuns touches no Run's files, and a Run never reconciled shows its evid
           expect(before).toEqual([["run-local", []]]);
           yield* backgroundPass(host.dir(), task);
           expect(yield* refs()).toEqual([["run-local", ["evidence:audit.md"]]]);
+        }).pipe(Effect.scoped),
+      );
+    }),
+  ));
+
+test("an archived Task's requested page discovers evidence after returning its recorded Runs", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const host = watching(rig);
+      yield* rig.startCore();
+      const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const task = yield* taskWithRun(rig.projectDir, "run-archived");
+          const other = yield* taskWithRun(rig.projectDir, "run-unopened");
+          const evidence = evidenceDir(host.dir(), "run-archived");
+          yield* plant(evidence, "audit.md", "# Archived audit\n");
+          yield* plant(evidenceDir(host.dir(), "run-unopened"), "other.md", "# Unopened audit\n");
+          const now = yield* Clock.currentTimeMillis;
+          yield* CardRows.use((rows) =>
+            rows.write(
+              [],
+              [],
+              [
+                { task, at: now },
+                { task: other, at: now },
+              ],
+            ),
+          );
+          expect(yield* (yield* Registry).scoped({ _tag: "live" })).toEqual([]);
+
+          const entered = yield* Deferred.make<void>();
+          const release = yield* Deferred.make<void>();
+          const fs = yield* FileSystem.FileSystem;
+          const door = yield* host.door.pipe(
+            Effect.provideService(FileSystem.FileSystem, {
+              ...fs,
+              readDirectory: (path, options) =>
+                path === evidence
+                  ? Deferred.succeed(entered, undefined).pipe(
+                      Effect.andThen(Deferred.await(release)),
+                      Effect.andThen(fs.readDirectory(path, options)),
+                    )
+                  : fs.readDirectory(path, options),
+            }),
+          );
+          const first = yield* door.taskRuns({ task }).pipe(Effect.timeout("1 second"));
+          expect(first?.runs).toEqual([
+            expect.objectContaining({ run: "run-archived", evidence: [] }),
+          ]);
+          yield* Deferred.await(entered).pipe(Effect.timeout("1 second"));
+          yield* Deferred.succeed(release, undefined);
+
+          const recorded = yield* until(
+            () => door.artefactSearch({}),
+            ({ items }) => items.length > 0,
+          );
+          expect(Arr.map(recorded.items, ({ run, ref }) => [run, ref])).toEqual([
+            ["run-archived", "evidence:audit.md"],
+          ]);
+          const next = yield* door.taskRuns({ task });
+          expect(Arr.map(next?.runs[0]?.evidence ?? [], ({ ref }) => ref)).toEqual([
+            "evidence:audit.md",
+          ]);
         }).pipe(Effect.scoped),
       );
     }),

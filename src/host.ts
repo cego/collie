@@ -3636,13 +3636,27 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         taskRuns: ({ task, before, limit }) =>
-          readTaskRuns({
-            installation,
-            runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
-            evidence: (run) => Effect.map(artefacts.cached(run), (read) => read.items),
-            task,
-            before,
-            limit,
+          Effect.gen(function* () {
+            const read = yield* readTaskRuns({
+              installation,
+              runs: registry
+                .scoped({ _tag: "task", task })
+                .pipe(Effect.map(Arr.map(shared.factsOf))),
+              evidence: (run) => Effect.map(artefacts.cached(run), (read) => read.items),
+              task,
+              before,
+              limit,
+            });
+            if (read === null) {
+              return null;
+            }
+            if (read.page.length > 0) {
+              const archive = yield* CardRows.use((rows) => rows.archiveOf([task]));
+              if (archive.get(task)?.archived != null) {
+                yield* artefacts.scheduleDiscovery(read.page).pipe(Effect.forkIn(controls));
+              }
+            }
+            return read.record;
           }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),

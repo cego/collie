@@ -200,12 +200,13 @@ export const readTaskRuns = Effect.fn("TaskRuns.read")(function* <E, R>(input: {
       ),
     { concurrency: 4 },
   );
-  return {
+  const record: TaskRunsRead = {
     task: task.id,
     runs: read,
     older: runs.length - from - page.length,
     unreadable: null,
-  } satisfies TaskRunsRead;
+  };
+  return { record, page };
 });
 
 const cursorOf = (before: string | undefined) =>

@@ -880,21 +880,22 @@ const make = Effect.gen(function* () {
         ),
       };
     });
+  const discoveryJob = (run: RunFacts) => ({
+    key: `${run.id}:~discovery`,
+    observed: 0,
+    check: reconciling(run.id)
+      .withPermit(reconcile(run, true))
+      .pipe(
+        Effect.tap(({ items }) => Effect.sync(() => tracked.set(run.id, trackedOf(items)))),
+        Effect.as(true),
+      ),
+  });
   const jobsFor = (runs: ReadonlyArray<RunFacts>, listing: "due" | "always") =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const jobs = [];
       for (const run of runs) {
-        const discovery = {
-          key: `${run.id}:~discovery`,
-          observed: 0,
-          check: reconciling(run.id)
-            .withPermit(reconcile(run, true))
-            .pipe(
-              Effect.tap(({ items }) => Effect.sync(() => tracked.set(run.id, trackedOf(items)))),
-              Effect.as(true),
-            ),
-        };
+        const discovery = discoveryJob(run);
         let items = tracked.get(run.id);
         if (
           items === undefined ||
@@ -1098,6 +1099,8 @@ const make = Effect.gen(function* () {
     list,
     cached,
     schedule,
+    scheduleDiscovery: (runs: ReadonlyArray<RunFacts>) =>
+      refreshing.schedule(Arr.map(runs, discoveryJob)),
     pass,
     search,
     reconcile: (run: RunFacts) =>
