@@ -93,6 +93,10 @@ const CHAT_MIN: f32 = 320.0;
 const CHAT_MAX: f32 = 820.0;
 /// The window the chat leaves to the sidebar and the board: 224 and stable's `boardMin`, 480.
 const CHAT_BESIDE: f32 = 224.0 + 480.0;
+const SIDEBAR_MIN: f32 = 168.0;
+const SIDEBAR_MAX: f32 = 360.0;
+/// What the default sidebar and the narrowest chat leave the board in a 720-point window.
+const BOARD_LEAST: f32 = 720.0 - 224.0 - CHAT_MIN;
 
 /// How one scope of the board is left: whether it shows followed Tasks only, and its chat beside
 /// the board.
@@ -142,7 +146,7 @@ impl Default for Nav {
             scope: None,
             views: Ordered::default(),
             scroll: std::rc::Rc::new(std::cell::RefCell::new(std::collections::HashMap::new())),
-            sidebar: PaneState::new(224.0).range(168.0, 360.0),
+            sidebar: PaneState::new(224.0).range(SIDEBAR_MIN, SIDEBAR_MAX),
             chat: default_chat(),
             chat_saved: None,
             usage_asked: None,
@@ -289,6 +293,18 @@ impl App {
         if let Some(chosen) = self.nav.chat_saved {
             self.nav.chat.set_width(chosen);
         }
+    }
+
+    /// Keeps the sidebar narrow enough to leave the board `BOARD_LEAST` beside an open chat.
+    pub fn fit_sidebar(&mut self, window: f32) {
+        let max =
+            (window - self.nav.chat.shown_width() - BOARD_LEAST).clamp(SIDEBAR_MIN, SIDEBAR_MAX);
+        if max == self.nav.sidebar.max_width() || self.nav.sidebar.is_resizing() {
+            return;
+        }
+        let width = self.nav.sidebar.width();
+        self.nav.sidebar = self.nav.sidebar.range(SIDEBAR_MIN, max);
+        self.nav.sidebar.set_width(width);
     }
 
     /// Takes the chat's saved width once settings are read, then saves each width a drag
@@ -634,7 +650,10 @@ pub fn view(app: &App, cx: &mut Cx<App>) -> El {
         .build(k);
     crate::standing::view(app, k, &mut layer);
     rune_kit::root(split, layer)
-        .on_layout_tx(|app: &mut App, [_, _, width, _], _| app.fit_chat(width))
+        .on_layout_tx(|app: &mut App, [_, _, width, _], _| {
+            app.fit_chat(width);
+            app.fit_sidebar(width);
+        })
         .on_window_focus(|app: &mut App, focused: bool, _: &mut Tx| {
             if let Some(tab) = &mut app.terminal {
                 tab.focus(focused);

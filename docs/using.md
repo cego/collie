@@ -2819,7 +2819,8 @@ Drag the edge between the board and the chat to make the chat wider or narrower;
 board's cards re-lay out for the width left them. With the edge focused, ← widens the chat
 and → narrows it 16 px at a time, and a double-click puts back the default, 32rem or 40%
 of a narrower window. The chat is never narrower than 320 px, and leaves the board at least
-480 px unless the window is too narrow for both; a window resized, or a Zoom changed,
+480 px unless the window is too narrow for both; the sidebar then narrows so the board keeps
+at least 176 px beside the chat; a window resized, or a Zoom changed,
 clamps it again, and widening the window gives back the width you chose. Below 768 px the
 board's header shows its Workflows, Machines and Settings buttons as icons, and the
 Workflows page puts a workflow's Result and Failure side by side only where its own pane is

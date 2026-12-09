@@ -3467,6 +3467,19 @@ fn needs_you_only_dims_the_rest_and_a_project_chosen_in_the_menu_recounts_the_co
 }
 
 #[test]
+fn the_headline_leaves_out_needs_you_when_nothing_does() {
+    let harness = Harness::new();
+    let moving = runtime_of(
+        &harness,
+        vec![snapshot(
+            &pc(),
+            vec![phased("t-run", "Runs", "active", "building", json!({}))],
+        )],
+    );
+    assert_eq!(node(&moving, "header").unwrap()["name"], "1 is moving");
+}
+
+#[test]
 fn the_headline_says_who_needs_you_what_is_moving_and_which_plans_are_ready() {
     let harness = Harness::new();
     let mut tasks: Vec<Value> = (0..3)
@@ -3660,20 +3673,30 @@ fn at_the_narrowest_window_the_headline_and_every_filter_stay_inside_the_board()
             )
         })
         .collect();
-    let mut narrow = app(&harness, vec![snapshot(&pc(), tasks)]);
-    narrow.nav.chat.set_open(true);
-    narrow.nav.chat.set_width(320.0);
-    let runtime = at_width(narrow, 720.0);
-    let (board, _) = runtime.presented("board-header").expect("the header row");
-    assert!(
-        board[2] > 100.0 && board[2] < 280.0,
-        "the chat and sidebar leave the board narrow: {board:?}"
-    );
-    for key in ["header", "needs-only", "following", "projects-filter"] {
-        let (at, _) = runtime.presented(key).expect(key);
+    for sidebar in [224.0, 360.0] {
+        let mut narrow = app(&harness, vec![snapshot(&pc(), tasks.clone())]);
+        narrow.nav.chat.set_open(true);
+        narrow.nav.chat.set_width(320.0);
+        narrow.nav.sidebar.set_width(sidebar);
+        let runtime = at_width(narrow, 720.0);
+        let (board, _) = runtime.presented("board-header").expect("the header row");
         assert!(
-            at[0] >= board[0] - 0.5 && at[0] + at[2] <= board[0] + board[2] + 0.5,
-            "{key} {at:?} inside {board:?}"
+            board[2] > 100.0 && board[2] < 280.0,
+            "a {sidebar}-point sidebar and the chat leave the board narrow: {board:?}"
         );
+        for key in [
+            "header",
+            "needs-only",
+            "following",
+            "projects-filter",
+            "lanes-back",
+            "lanes-more",
+        ] {
+            let (at, _) = runtime.presented(key).expect(key);
+            assert!(
+                at[0] >= board[0] - 0.5 && at[0] + at[2] <= board[0] + board[2] + 0.5,
+                "beside a {sidebar}-point sidebar, {key} {at:?} inside {board:?}"
+            );
+        }
     }
 }

@@ -483,6 +483,7 @@ fn lanes_nav(k: &Kit, at: &std::rc::Rc<std::cell::Cell<f32>>, step: f32) -> El {
     row()
         .key("lanes-nav")
         .w_full()
+        .flex_wrap()
         .gap(6.0)
         .center_y()
         .child(to("Back", "lanes-back", false))

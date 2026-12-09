@@ -649,11 +649,11 @@ pub fn headline(tasks: &[&Task]) -> (String, bool) {
     let quiet = building.iter().filter(|t| t.state == State::Quiet).count();
     let moving = building.len() - quiet;
     let ready = rest.iter().filter(|t| t.plan_ready).count();
-    let mut said = vec![match needs {
-        0 => "Nothing needs you".to_string(),
-        1 => "1 needs you".to_string(),
-        n => format!("{n} need you"),
-    }];
+    let mut said: Vec<String> = match needs {
+        0 => vec![],
+        1 => vec!["1 needs you".to_string()],
+        n => vec![format!("{n} need you")],
+    };
     if moving > 0 {
         let others = match (needs, moving) {
             (0, _) => "",
