@@ -4282,31 +4282,39 @@ test("a Run checkout kept for a checkout inside it is kept no longer than that o
     }),
   ));
 
+const keptRuns = (count: number, repos: ReadonlyArray<string>) =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const elsewhere = join(rig.root, "elsewhere");
+    yield* fs.makeDirectory(elsewhere, { recursive: true });
+    yield* fakeGitAnswering({
+      "rev-parse --path-format=absolute --git-dir": String.raw`$PWD/.git\n`,
+      "rev-parse --path-format=absolute --git-common-dir": String.raw`$PWD/.git\n`,
+      "worktree list --porcelain -z": `worktree $PWD\\0HEAD abc\\0\\0worktree ${elsewhere}\\0HEAD abc\\0\\0`,
+    });
+    return yield* Effect.forEach(Arr.range(1, count), (n) =>
+      Effect.gen(function* () {
+        const dir = join(rig.root, "runs", `run-${n}`);
+        for (const repo of repos) {
+          yield* fs.makeDirectory(`${dir}/${repo}/.git`, { recursive: true });
+          yield* fs.writeFileString(`${dir}/${repo}/.git/HEAD`, "ref: refs/heads/main\n");
+        }
+        return runFacts({
+          id: `run-${n}`,
+          dir,
+          state: "succeeded",
+          finished: "2026-09-14T11:00:00Z",
+        });
+      }),
+    );
+  });
+
 test("sixty keeps remembered in one pass are rechecked over the next three sweeps, at most half in any, then every full 30 minutes", () =>
   runOnPath(
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const elsewhere = join(rig.root, "elsewhere");
-        yield* fs.makeDirectory(elsewhere, { recursive: true });
-        const runs = yield* Effect.forEach(Arr.range(1, 60), (n) =>
-          Effect.gen(function* () {
-            const dir = join(rig.root, "runs", `run-${n}`);
-            yield* fs.makeDirectory(`${dir}/repo/.git`, { recursive: true });
-            yield* fs.writeFileString(`${dir}/repo/.git/HEAD`, "ref: refs/heads/main\n");
-            return runFacts({
-              id: `run-${n}`,
-              dir,
-              state: "succeeded",
-              finished: "2026-09-14T11:00:00Z",
-            });
-          }),
-        );
-        yield* fakeGitAnswering({
-          "rev-parse --path-format=absolute --git-dir": String.raw`$PWD/.git\n`,
-          "rev-parse --path-format=absolute --git-common-dir": String.raw`$PWD/.git\n`,
-          "worktree list --porcelain -z": `worktree $PWD\\0HEAD abc\\0\\0worktree ${elsewhere}\\0HEAD abc\\0\\0`,
-        });
+        const runs = yield* keptRuns(60, ["repo"]);
         const clock = yield* TestClock.make();
         const kept = keptVerdicts();
         const sweep = Effect.gen(function* () {
@@ -4341,6 +4349,60 @@ test("sixty keeps remembered in one pass are rechecked over the next three sweep
         }
         expect(Math.max(...Arr.map(rechecked, (one) => one.length))).toBeLessThanOrEqual(30);
         expect(new Set(rechecked.slice(0, 3).flat()).size).toBe(60);
+      }),
+    ),
+  ));
+
+test("a keep's first recheck is at its own time, whichever order keeps are remembered in", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const runs = yield* keptRuns(2, ["repo"]);
+      const rememberIn = (order: ReadonlyArray<RunFacts>, clock: TestClock.TestClock) =>
+        Effect.gen(function* () {
+          const kept = keptVerdicts();
+          yield* runCheckoutsSweeper({
+            runs: order,
+            sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+            kept,
+          }).judge;
+          return Arr.map(runs, (run) => [
+            kept.runs.get(run.dir)?.until,
+            kept.checkouts.get(`${run.dir}/repo`)?.until,
+          ]);
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+      expect(yield* rememberIn(Arr.reverse(runs), yield* TestClock.make())).toEqual(
+        yield* rememberIn(runs, yield* TestClock.make()),
+      );
+    }),
+  ));
+
+test("sixty Runs of three kept checkouts each are walked over the next three sweeps, at most half in any", () =>
+  runOnPath(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const runs = yield* keptRuns(60, ["one", "two", "three"]);
+        const clock = yield* TestClock.make();
+        const kept = keptVerdicts();
+        const sweep = Effect.gen(function* () {
+          yield* fs.remove(gitLog(), { force: true });
+          yield* runCheckoutsSweeper({
+            runs,
+            sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+            kept,
+          }).judge;
+          return Arr.dedupe(
+            Arr.map(yield* askedIn(), (call) => pipe_(call.cwd, Str.replace(/\/[^/]+$/, ""))),
+          );
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+        expect((yield* sweep).length).toBe(60);
+        const walked: Array<ReadonlyArray<string>> = [];
+        for (const _ of Arr.range(1, 3)) {
+          yield* clock.adjust(10 * 60_000 + 10_000);
+          walked.push(yield* sweep);
+        }
+        expect(Math.max(...Arr.map(walked, (one) => one.length))).toBeLessThanOrEqual(30);
+        expect(new Set(walked.flat()).size).toBe(60);
       }),
     ),
   ));

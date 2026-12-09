@@ -116,7 +116,6 @@ const KEEP_RECHECK_MS = 30 * 60_000;
 
 export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
   limitMs,
-  dealt: { checkouts: 0, runs: 0 },
   checkouts: new Map<
     string,
     {
@@ -201,18 +200,16 @@ const rememberedKeep: (
       : undefined;
   });
 
-const FIRST_LAPSE_SLOTS = 6;
-
-// WARNING: a first keep is dealt round-robin over the limit so keeps remembered together are not all rechecked in one sweep; a renewal gets the whole limit.
-const lapseAt = (kept: KeptVerdicts, deck: "checkouts" | "runs", renewed: boolean, now: number) => {
+// WARNING: a first keep lapses at the next point of its key's own phase, so keeps remembered together are rechecked spread over the limit; a renewal gets the whole limit.
+const lapseAt = (kept: KeptVerdicts, key: string, renewed: boolean, now: number) => {
   if (kept.limitMs <= 0) {
     return now;
   }
   if (renewed) {
     return now + kept.limitMs;
   }
-  const slot = kept.dealt[deck]++ % FIRST_LAPSE_SLOTS;
-  return now + (kept.limitMs * (slot + 1)) / FIRST_LAPSE_SLOTS;
+  const phase = Number(BigInt(Bun.hash(key)) % BigInt(kept.limitMs));
+  return now + ((((phase - now) % kept.limitMs) + kept.limitMs) % kept.limitMs || kept.limitMs);
 };
 
 // WARNING: stamped after judging, since judging may itself touch the index; a change it hides only keeps longer.
@@ -220,14 +217,10 @@ const rememberKeep = (
   kept: KeptVerdicts,
   target: string,
   keep: { readonly reason: string; readonly on: string | undefined },
-  now: number,
+  until: number,
 ) =>
   Effect.map(checkoutStamp(target), (stamp) => {
-    kept.checkouts.set(target, {
-      stamp,
-      until: lapseAt(kept, "checkouts", kept.checkouts.has(target), now),
-      ...keep,
-    });
+    kept.checkouts.set(target, { stamp, until, ...keep });
   });
 
 export const cleanupLines = (report: CleanupReport, applied: boolean) =>
@@ -692,7 +685,12 @@ export const worktreesSweeper: (opts: {
           continue;
         }
         if (one.why === undefined && one.keep !== undefined && one.keep !== UNASKED) {
-          yield* rememberKeep(kept, one.path, { reason: one.keep, on: undefined }, now);
+          yield* rememberKeep(
+            kept,
+            one.path,
+            { reason: one.keep, on: undefined },
+            lapseAt(kept, one.path, kept.checkouts.has(one.path), now),
+          );
         } else {
           kept.checkouts.delete(one.path);
         }
@@ -1777,15 +1775,12 @@ export const runCheckoutsSweeper: (opts: {
           keep.push({ kind, target, reason: "its checkouts wait on each other" });
         }
         if (kept !== undefined) {
+          const until = lapseAt(kept, run.id, kept.runs.has(run.dir), now);
           for (const [target, keep] of fresh) {
-            yield* rememberKeep(kept, target, keep, now);
+            yield* rememberKeep(kept, target, keep, until);
           }
           if (allKept) {
-            kept.runs.set(run.dir, {
-              ending,
-              until: lapseAt(kept, "runs", kept.runs.has(run.dir), now),
-              checkouts: found,
-            });
+            kept.runs.set(run.dir, { ending, until, checkouts: found });
           } else {
             kept.runs.delete(run.dir);
           }
