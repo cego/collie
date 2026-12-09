@@ -169,7 +169,13 @@ const checkoutStamp = (target: string) =>
     const commits = Effect.gen(function* () {
       const refs: Array<string> = [];
       for (let ref = symbolic(head); ref !== undefined && refs.length < 5;) {
-        const at = yield* read(`${perWorktree.test(ref) ? gitDir : common}/${ref}`, "-");
+        const main = /^main-worktree\/(.+)$/.exec(ref)?.[1];
+        const at = yield* read(
+          main !== undefined
+            ? `${common}/${main}`
+            : `${perWorktree.test(ref) ? gitDir : common}/${ref}`,
+          "-",
+        );
         refs.push(at);
         ref = symbolic(at);
       }
