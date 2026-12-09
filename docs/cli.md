@@ -698,9 +698,10 @@ the branch has no merge request), the branch, the head, the time and whether tha
 opened the merge request. A failed push records nothing, and no older Run's pushes are
 filled in. A Run that pushed to a merge request no record of it names is listed in that
 merge request's `pushers`, with `did: opened` where its own publish opened it, and a
-merge request Runs only pushed to is listed with no `runs`. The text agents read leads
-each Run with what it did where that is recorded (`opened it`, `pushed it: <short head>`),
-else its `relation`, followed by `no change` or `pushes not recorded`.
+merge request Runs only pushed to is listed with no `runs`. Collie resolves the publish ref
+before screening commit messages and uses that commit for the push and its journal entry.
+The text agents read uses `did` to show `opened it`, `pushed it` with short heads,
+`no change`, or `pushes not recorded`. If `did` is absent, the text uses `relation`.
 An agent reaches all of this through `collie_do`'s `project_create`, `project_star`,
 `project_unstar`, `project_archive`, `project_restore`, `task_file`, `task_follow` and
 `task_unfollow`, which take the same ids and are carried out by the Machine that owns them. Labels come from the work and existing Task

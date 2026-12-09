@@ -4,7 +4,11 @@ import * as Activity from "effect/workflow/Activity";
 
 export default defineWorkflow({
   id: "publishes-itself",
-  input: Schema.Struct({ note: Schema.String, file: Schema.String }),
+  input: Schema.Struct({
+    note: Schema.String,
+    file: Schema.String,
+    head: Schema.optional(Schema.String),
+  }),
   hints: { note: "goal" },
   output: Schema.String,
   run: ({ input }) =>
@@ -14,10 +18,12 @@ export default defineWorkflow({
       return yield* Activity.make({
         name: "publish",
         success: Schema.String,
-        execute: host.publish({ runId: id, title: "Keep cached results", file: input.file }).pipe(
-          Effect.map((published) => published.url),
-          Effect.orDie,
-        ),
+        execute: host
+          .publish({ runId: id, title: "Keep cached results", file: input.file, head: input.head })
+          .pipe(
+            Effect.map((published) => published.url),
+            Effect.orDie,
+          ),
       });
     }),
 });

@@ -287,19 +287,21 @@ const shortHeads = (heads: Heads) =>
   );
 
 const runLine = (one: TaskChangesRead["changes"][number]["runs"][number]) => {
-  const verb = one.did === "opened" || one.did === "pushed" ? one.did : one.relation;
+  const run = `  - ${one.workflow} ${one.run}`;
+  const mr = `(${one.said})`;
   const heads = one.heads ?? [];
-  const tail =
-    one.did === "pushed"
-      ? `: ${shortHeads(heads)}`
-      : one.did === "opened" && heads.length > 0
-        ? `; pushed ${shortHeads(heads)}`
-        : one.did === "not-recorded"
-          ? "; pushes not recorded"
-          : one.did === "none"
-            ? "; no change"
-            : "";
-  return `  - ${one.workflow} ${one.run} ${verb} it (${one.said})${tail}`;
+  switch (one.did) {
+    case "opened":
+      return `${run} opened it ${mr}${heads.length > 0 ? `; pushed ${shortHeads(heads)}` : ""}`;
+    case "pushed":
+      return `${run} pushed it ${mr}: ${shortHeads(heads)}`;
+    case "none":
+      return `${run} ${mr}; no change`;
+    case "not-recorded":
+      return `${run} ${mr}; pushes not recorded`;
+    default:
+      return `${run} ${one.relation} it ${mr}`;
+  }
 };
 
 const reportLine = (one: TaskChangesRead["reviews"][number]) =>

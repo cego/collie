@@ -4212,6 +4212,10 @@ const recoveryFor = Effect.fn("Engine.recoveryFor")(function* (
   });
 });
 
+export const PinnedPublishHead = Context.Reference<string | undefined>("collie/PinnedPublishHead", {
+  defaultValue: () => undefined,
+});
+
 export const hostLayer: (options: {
   readonly dir: string;
   readonly userDir?: string;
@@ -6067,13 +6071,18 @@ export const hostLayer: (options: {
               if (!target) {
                 return yield* fail("origin's default branch could not be read; name --onto");
               }
+              const headRef = asked.head ?? "HEAD";
               const head =
-                asked.head ??
-                Str.trim(
-                  (yield* runShell("git", ["rev-parse", "--verify", "HEAD^{commit}"], cwd)).stdout,
-                );
+                (yield* PinnedPublishHead) ??
+                (yield* runShell(
+                  "git",
+                  ["rev-parse", "--verify", "--end-of-options", `${headRef}^{commit}`],
+                  cwd,
+                ).pipe(
+                  Effect.map((resolved) => (resolved.code === 0 ? Str.trim(resolved.stdout) : "")),
+                ));
               if (!head) {
-                return yield* fail(`${cwd}'s HEAD could not be read`);
+                return yield* fail(`${headRef} could not be resolved to a commit in ${cwd}`);
               }
               const remote = named == null ? target : `refs/remotes/origin/${target}`;
               const tracked =

@@ -275,7 +275,7 @@ test("Implement's follow-up offer, taken on a Run that opened the merge request,
     [],
   ));
 
-test("a Workflow's own publish records the commit it pushed, and that it opened the merge request", () =>
+test.each(["default HEAD", "supplied HEAD"])("SDK publish pins %s and records the push", (source) =>
   proves(
     "collie-task-pushes-",
     (world) =>
@@ -293,7 +293,11 @@ test("a Workflow's own publish records the commit it pushed, and that it opened 
           })).exitCode,
         ).toBe(0);
         const pushed = yield* commit("Keep cached results");
-        const run = yield* start("publishes-itself", { note: "publish", file });
+        const input = { note: "publish", file };
+        const run = yield* start(
+          "publishes-itself",
+          source === "supplied HEAD" ? { ...input, head: "HEAD" } : input,
+        );
         yield* until(
           () => client.run({ runId: run }).pipe(Effect.orDie),
           (view) => view?.status.status === "complete",
@@ -318,4 +322,5 @@ test("a Workflow's own publish records the commit it pushed, and that it opened 
         ]);
       }),
     ["publishes-itself.workflow.ts"],
-  ));
+  ),
+);

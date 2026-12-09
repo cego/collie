@@ -369,7 +369,7 @@ test("each reviewer's report is indexed beside the synthesis, and only the lates
     }),
   ));
 
-test("the Collie tool's text says which Run pushed which head, and which Run's pushes were never recorded", () => {
+test("the Collie tool's text reports the Run's action from the ledger when present", () => {
   const row = { installation: "inst-pc", workflow: "implement", said: API };
   const text = taskChangesText(TASK, {
     task: TASK,
@@ -380,6 +380,8 @@ test("the Collie tool's text says which Run pushed which head, and which Run's p
         url: API,
         runs: [
           { ...row, run: "r-old", relation: "targeted", did: "not-recorded" },
+          { ...row, run: "r-none", relation: "opened", did: "none" },
+          { ...row, run: "r-legacy", relation: "targeted" },
           {
             ...row,
             run: "r-again",
@@ -420,7 +422,9 @@ test("the Collie tool's text says which Run pushed which head, and which Run's p
   expect(text).not.toContain("r-again opened");
   expect(text).toContain("implement r-direct opened it: 1234567");
   expect(text).toContain("implement r-push pushed it: 0a1b2c3");
-  expect(text).toContain(`implement r-old targeted it (${API}); pushes not recorded`);
+  expect(text).toContain(`implement r-none (${API}); no change`);
+  expect(text).toContain(`implement r-old (${API}); pushes not recorded`);
+  expect(text).toContain(`implement r-legacy targeted it (${API})`);
 });
 
 test("a Run whose own publish opened a merge request it holds no record of reads opened, beside it as a pusher", () =>

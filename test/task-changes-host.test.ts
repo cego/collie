@@ -12,6 +12,7 @@ setDefaultTimeout(30_000);
 const asJson = flow(Schema.encodeResult(Schema.fromJsonString(Schema.Unknown)), Result.getOrThrow);
 
 const API = "https://gitlab.example.com/payments/api/-/merge_requests/42";
+const TARGET = "mr:gitlab.example.com/payments/api!42";
 
 test("a Task's changes and reviews are read from its host, each change with the Runs that opened or targeted it", () =>
   proves(
@@ -46,7 +47,7 @@ test("a Task's changes and reviews are read from its host, each change with the 
               project: world.project,
               id: "targeted",
               request: "start-review",
-              input: { target: "mr:gitlab.example.com/payments/api!42" },
+              input: { target: TARGET },
               task,
             }),
           ],
@@ -86,11 +87,11 @@ test("a Task's changes and reviews are read from its host, each change with the 
         const told = yield* door.read({ tool: "collie_task_changes", input: { task } });
         expect(told).toContain("gitlab.example.com/payments/api!42");
         expect(told).toContain(`owns-mr ${opened.runId} opened it`);
-        expect(told).toContain(`targeted ${targeted.runId} targeted it`);
+        expect(told).toContain(`targeted ${targeted.runId} (${TARGET}); no change`);
         expect(told).toContain("at a1a1a1a");
         const asked = yield* collie(world, ["task", "changes", "--task", task]);
         expect(asked.exit).toBe(0);
-        expect(asJson(asked.envelope.data)).toContain(`${targeted.runId} targeted it`);
+        expect(asJson(asked.envelope.data)).toContain(`${targeted.runId} (${TARGET}); no change`);
         expect(
           yield* door.read({ tool: "collie_task_changes", input: { task: "no-such-task" } }),
         ).toBe('No Task "no-such-task" here.');

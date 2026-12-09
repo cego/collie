@@ -103,6 +103,7 @@ import {
   RunView,
   Steered,
   foundationLayer,
+  PinnedPublishHead,
   registryLayer,
   Registry,
   Reliance,
@@ -3522,10 +3523,12 @@ export const frontDoorHandlers = (
                     pushOnly,
                     skipCi,
                     replaceDescription,
-                    head: pin.head,
                     branch: pin.branch,
                   })
-                  .pipe(Effect.mapError((error) => new HostRefused({ reason: error.reason })));
+                  .pipe(
+                    Effect.provideService(PinnedPublishHead, pin.head),
+                    Effect.mapError((error) => new HostRefused({ reason: error.reason })),
+                  );
                 if (!pushOnly) {
                   yield* registry.mergeRequest(runId, published.url);
                 }
