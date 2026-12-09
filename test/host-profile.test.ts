@@ -17,7 +17,8 @@ import * as Arr from "effect/Array";
 import { until } from "./support/host";
 import { MODULES, hosted } from "./support/hosted";
 
-const busyHost = <A, E>(
+const hostRunning = <A, E>(
+  workflow: string,
   body: (
     herd: Parameters<Parameters<typeof hosted>[1]>[0],
   ) => Effect.Effect<A, E, PlatformServices | Scope.Scope>,
@@ -29,7 +30,7 @@ const busyHost = <A, E>(
         const client = yield* connect(herd.world.state);
         const started = yield* client.start({
           project: herd.world.project,
-          id: "busy",
+          id: workflow,
           request: yield* (yield* SecureRandom.SecureRandom).uuidV4(),
           input: { note: "spin" },
         });
@@ -39,7 +40,7 @@ const busyHost = <A, E>(
         );
         return yield* body(herd);
       }),
-    [...MODULES, "busy.workflow.ts"],
+    [...MODULES, `${workflow}.workflow.ts`],
   );
 
 test("a second profile asked for while one runs is refused, as is one over 10 minutes, and neither stops the one running", () =>
@@ -83,7 +84,7 @@ test("a profile times each SQL statement run in its window by its text, and none
   ));
 
 test("a profile of the host while it runs a busy function ranks that function first and keeps the profile", () =>
-  busyHost(({ world, env }) =>
+  hostRunning("busy", ({ world, env }) =>
     Effect.gen(function* () {
       const tooLong = yield* profileHost(env, { forMs: 600_001, top: 5 });
       expect(tooLong.ok ? null : tooLong.error.code).toBe("invalid_input");
@@ -105,6 +106,22 @@ test("a profile of the host while it runs a busy function ranks that function fi
       expect(profile.cpu.mainThreadMs).toBeLessThanOrEqual(profile.windowMs);
       expect(profile.cpu.processMs).toBeGreaterThanOrEqual(profile.cpu.mainThreadMs);
       expect(profile.functions[0]!.selfMs).toBeLessThanOrEqual(2 * profile.cpu.mainThreadMs);
+    }),
+  ));
+
+test("a profile ranks the same SQL once for each span that issued it, and once under (no span) for none", () =>
+  hostRunning("issuers", ({ env }) =>
+    Effect.gen(function* () {
+      const answered = yield* profileHost(env, { forMs: 1000, top: 1000 });
+      if (!answered.ok) {
+        throw new Error(answered.error.message);
+      }
+      const profile = yield* Schema.decodeUnknownEffect(HostProfile)(answered.data);
+      const issuers = Arr.map(
+        Arr.filter(profile.statements, (one) => one.sql === "SELECT 'issued' AS who"),
+        (one) => one.span,
+      );
+      expect(Arr.sort(issuers, Str.Order)).toEqual(["(no span)", "issuers.here", "issuers.there"]);
     }),
   ));
 

@@ -1,7 +1,7 @@
 import { Session } from "node:inspector";
 import { Database } from "bun:sqlite";
 import type { Statement } from "bun:sqlite";
-import { Effect, FileSystem, Option, Schema, Semaphore } from "effect";
+import { Context, Effect, Fiber, FileSystem, Option, Schema, Semaphore, Tracer } from "effect";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { HostRefused } from "./board-model";
@@ -38,6 +38,7 @@ export type RankedFunction = typeof RankedFunction.Type;
 
 export const RankedStatement = Schema.Struct({
   sql: Schema.String,
+  span: Schema.String,
   calls: Schema.Finite,
   rows: Schema.Finite,
   ms: Schema.Finite,
@@ -104,16 +105,23 @@ interface Tally {
   rows: number;
   ms: number;
 }
-let tallies: Map<string, Tally> | undefined;
+let tallies: Map<string, Map<string, Tally>> | undefined;
 const timed = new WeakSet<Statement>();
+const NO_SPAN = "(no span)";
 
 const tallied = (sql: string, began: number, rows: number) => {
   if (tallies !== undefined) {
-    const tally = tallies.get(sql) ?? { calls: 0, rows: 0, ms: 0 };
+    const fiber = Fiber.getCurrent();
+    const parent =
+      fiber === undefined ? undefined : Context.getOrUndefined(fiber.context, Tracer.ParentSpan);
+    const span = parent?._tag === "Span" ? parent.name : NO_SPAN;
+    const bySpan = tallies.get(sql) ?? new Map<string, Tally>();
+    const tally = bySpan.get(span) ?? { calls: 0, rows: 0, ms: 0 };
     tally.calls += 1;
     tally.rows += rows;
     tally.ms += monotonicMs() - began;
-    tallies.set(sql, tally);
+    bySpan.set(span, tally);
+    tallies.set(sql, bySpan);
   }
 };
 
@@ -160,7 +168,7 @@ const statementsTimed = Effect.acquireRelease(
         return timing(args[0], prepare.apply(this, args));
       },
     });
-    const kept = new Map<string, Tally>();
+    const kept = new Map<string, Map<string, Tally>>();
     tallies = kept;
     return { kept, restore: { query, prepare } };
   }),
@@ -171,15 +179,18 @@ const statementsTimed = Effect.acquireRelease(
     }),
 );
 
-export const rankStatements = (kept: ReadonlyMap<string, Tally>, top: number) => {
-  const ranked: ReadonlyArray<RankedStatement> = Arr.map(
-    Arr.take(
-      Arr.sort([...kept], (a: readonly [string, Tally], b: readonly [string, Tally]) =>
-        a[1].ms > b[1].ms ? -1 : a[1].ms < b[1].ms ? 1 : 0,
+export const rankStatements = (
+  kept: ReadonlyMap<string, ReadonlyMap<string, Tally>>,
+  top: number,
+) => {
+  const ranked: ReadonlyArray<RankedStatement> = Arr.take(
+    Arr.sort(
+      Arr.flatMap([...kept], ([sql, bySpan]) =>
+        Arr.map([...bySpan], ([span, tally]) => ({ sql, span, ...tally })),
       ),
-      top,
+      (a: RankedStatement, b: RankedStatement) => (a.ms > b.ms ? -1 : a.ms < b.ms ? 1 : 0),
     ),
-    ([sql, tally]) => ({ sql, ...tally }),
+    top,
   );
   return ranked;
 };
