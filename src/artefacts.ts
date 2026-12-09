@@ -15,11 +15,12 @@ import {
 } from "effect";
 import type { Types } from "effect";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Reactivity from "effect/reactivity/Reactivity";
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import { Artefact, RegisterArtefact, SLOTS_PER_MS } from "./artefact-model";
-import type { ArtefactCollection, ArtefactMatches, ArtefactSearch } from "./artefact-model";
+import type { ArtefactMatches, ArtefactSearch } from "./artefact-model";
 import { ATTACHMENT_BYTES, mediaTypeOf, sha256Hex } from "./attachments";
 import { HostRefused, PART_BYTES, RequestConflict } from "./board-model";
 import { AuditLine } from "./audit";
@@ -48,6 +49,21 @@ const availabilityOf = (error: CopyFailure) =>
 const ASKED = Schema.fromJsonString(RegisterArtefact);
 const JSON_TEXT = Schema.fromJsonString(Schema.Json);
 const blob = (run: RunFacts, digest: string) => `${run.dir}/.artefacts/${digest}`;
+type DiscoveryListings = Map<string, ReadonlyArray<string>>;
+
+const afterCursor = (names: ReadonlyArray<string>, prefix: string, cursor: string) => {
+  let first = 0;
+  let last = names.length;
+  while (first < last) {
+    const middle = Math.floor((first + last) / 2);
+    if (`${prefix}:${names[middle]!}` <= cursor) {
+      first = middle + 1;
+    } else {
+      last = middle;
+    }
+  }
+  return first;
+};
 
 export class ObservationFailed extends Data.TaggedError("ObservationFailed")<{
   readonly state: "unsupported" | "auth-expired" | "denied" | "missing";
@@ -235,6 +251,7 @@ const make = Effect.gen(function* () {
     return made;
   };
   const refreshing = refreshJobs();
+  const catalogueWrites = yield* Reactivity.make;
   const writes = Option.getOrUndefined(yield* Effect.serviceOption(StoreWrites));
   const list = (run: string) =>
     sql<{
@@ -248,7 +265,11 @@ const make = Effect.gen(function* () {
       const data = yield* encode(item);
       yield* sql`UPDATE collie_artefacts SET data = ${data} WHERE run = ${item.run} AND id = ${item.id}`;
     }).pipe(Effect.tap(() => remember(item)));
-  const notify = (run: string) => Effect.sync(() => writes?.([run]));
+  const notify = (run: string) =>
+    Effect.sync(() => {
+      catalogueWrites.invalidateUnsafe([run]);
+      writes?.([run]);
+    });
   const tracked = new Map<string, ReadonlyArray<Artefact>>();
   const trackedOf = (items: ReadonlyArray<Artefact>) =>
     Arr.filter(items, (item) => item.tracking === "local" || item.provider !== undefined);
@@ -613,7 +634,11 @@ const make = Effect.gen(function* () {
     notify,
   );
   const refreshedThrough = new Map<string, string>();
-  const reconcile = Effect.fn("Artefacts.reconcile")(function* (run: RunFacts, background = false) {
+  const reconcile = Effect.fn("Artefacts.reconcile")(function* (
+    run: RunFacts,
+    background = false,
+    listings?: DiscoveryListings,
+  ) {
     yield* narratives.reconcile(run, 8);
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -664,25 +689,28 @@ const make = Effect.gen(function* () {
         ["handoff", `${run.dir}/handoffs`, "handoff"],
         ["plan", `${run.dir}/plan`, "plan"],
       ] as const) {
-        const listing = yield* fs.readDirectory(root, { recursive: true }).pipe(Effect.result);
-        if (listing._tag === "Failure" && listing.failure.reason._tag !== "NotFound") {
-          return { items: yield* list(run.id) } satisfies ArtefactCollection;
-        }
-        const names = listing._tag === "Success" ? listing.success : [];
-        const known = Arr.map(
-          Arr.filter(existing, (item) => Str.startsWith(`${prefix}:`)(item.ref)),
-          (item) => Str.slice(prefix.length + 1)(item.ref),
-        );
-        for (const name of [...new Set([...names, ...known])].sort()) {
-          const ref = `${prefix}:${name}`;
-          if (ref <= cursor) {
-            continue;
+        let names = listings?.get(prefix);
+        if (names === undefined) {
+          const listing = yield* fs.readDirectory(root, { recursive: true }).pipe(Effect.result);
+          if (listing._tag === "Failure" && listing.failure.reason._tag !== "NotFound") {
+            return "unavailable" as const;
           }
+          const found = listing._tag === "Success" ? listing.success : [];
+          const known = Arr.map(
+            Arr.filter(existing, (item) => Str.startsWith(`${prefix}:`)(item.ref)),
+            (item) => Str.slice(prefix.length + 1)(item.ref),
+          );
+          names = [...new Set([...found, ...known])].sort();
+          listings?.set(prefix, names);
+        }
+        for (let at = afterCursor(names, prefix, cursor); at < names.length; at++) {
+          const name = names[at]!;
+          const ref = `${prefix}:${name}`;
           if (remaining <= 0) {
             if (reached !== saved) {
               yield* keep(reached);
             }
-            return { items: yield* list(run.id) } satisfies ArtefactCollection;
+            return "more" as const;
           }
           const moved = yield* Effect.gen(function* () {
             const prior = origins.get(ref);
@@ -840,24 +868,24 @@ const make = Effect.gen(function* () {
           }
         }
       }
-      return undefined;
+      return "complete" as const;
     }).pipe(
       // WARNING: unchanged entries do not checkpoint, so a timeout saves how far it got.
       Effect.onInterrupt(() => (reached === saved ? Effect.void : keep(reached))),
     );
-    if (walked !== undefined) {
-      return walked;
-    }
-    if (saved !== "" || index?.done !== 1) {
+    if (walked === "complete" && (saved !== "" || index?.done !== 1)) {
       yield* sql`INSERT INTO collie_artefact_index (run, cursor, done) VALUES (${run.id}, '', 1) ON CONFLICT(run) DO UPDATE SET cursor = '', done = 1`.pipe(
         Effect.orDie,
       );
     }
-    return { items: yield* list(run.id) } satisfies ArtefactCollection;
+    return { items: yield* list(run.id), more: walked === "more" };
+  });
+  const source = (run: string, item: Artefact) => ({
+    key: `${run}:${item.id}`,
+    observed: epochMs(item.observedAt),
   });
   const job = (run: RunFacts, item: Artefact) => ({
-    key: `${run.id}:${item.id}`,
-    observed: epochMs(item.observedAt),
+    ...source(run.id, item),
     check: reconciling(run.id).withPermit(
       Effect.gen(function* () {
         const current = Option.getOrUndefined(
@@ -871,30 +899,41 @@ const make = Effect.gen(function* () {
       }),
     ),
   });
-  const cached = (run: RunFacts) =>
+  const cached = (run: Pick<RunFacts, "id">) =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       return {
         items: Arr.map(yield* list(run.id), (item) =>
-          item.tracking === "local" ? { ...item, ...refreshing.status(job(run, item), now) } : item,
+          item.tracking === "local"
+            ? { ...item, ...refreshing.status(source(run.id, item), now) }
+            : item,
         ),
       };
     });
+  const discoveryJob = (run: RunFacts, listings?: DiscoveryListings) => ({
+    key: `${run.id}:~discovery`,
+    observed: 0,
+    check: reconciling(run.id)
+      .withPermit(reconcile(run, true, listings))
+      .pipe(
+        Effect.tap(({ items, more }) =>
+          Effect.sync(() => {
+            tracked.set(run.id, trackedOf(items));
+            if (!more) {
+              listings?.clear();
+            }
+          }),
+        ),
+        Effect.onInterrupt(() => Effect.sync(() => listings?.clear())),
+        Effect.map(({ more }) => (more ? ("more" as const) : true)),
+      ),
+  });
   const jobsFor = (runs: ReadonlyArray<RunFacts>, listing: "due" | "always") =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
       const jobs = [];
       for (const run of runs) {
-        const discovery = {
-          key: `${run.id}:~discovery`,
-          observed: 0,
-          check: reconciling(run.id)
-            .withPermit(reconcile(run, true))
-            .pipe(
-              Effect.tap(({ items }) => Effect.sync(() => tracked.set(run.id, trackedOf(items)))),
-              Effect.as(true),
-            ),
-        };
+        const discovery = discoveryJob(run);
         let items = tracked.get(run.id);
         if (
           items === undefined ||
@@ -1097,7 +1136,10 @@ const make = Effect.gen(function* () {
     prepareReports: (run: RunFacts) => reconciling(run.id).withPermit(narratives.reconcile(run, 8)),
     list,
     cached,
+    changed: (runs: ReadonlyArray<string>) => catalogueWrites.stream(runs, Effect.void),
     schedule,
+    scheduleDiscovery: (runs: ReadonlyArray<RunFacts>) =>
+      Effect.suspend(() => refreshing.drain(Arr.map(runs, (run) => discoveryJob(run, new Map())))),
     pass,
     search,
     reconcile: (run: RunFacts) =>
@@ -1105,7 +1147,12 @@ const make = Effect.gen(function* () {
         .withPermit(reconcile(run))
         .pipe(
           Effect.timeoutOption("5 seconds"),
-          Effect.flatMap(Option.match({ onNone: () => cached(run), onSome: Effect.succeed })),
+          Effect.flatMap(
+            Option.match({
+              onNone: () => cached(run),
+              onSome: ({ items }) => Effect.succeed({ items }),
+            }),
+          ),
         ),
     read,
     seen: (...args: Parameters<typeof seen>) => reconciling(args[0]).withPermit(seen(...args)),
