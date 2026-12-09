@@ -1979,7 +1979,12 @@ const hostBoard = (dir: string) =>
           Effect.gen(function* () {
             const views = yield* boardOf(facts, alive, moved);
             const projects = yield* projectsOf(views).pipe(Effect.provideContext(bun));
-            const suggestions = yield* projectSuggestions(env).pipe(Effect.provideContext(bun));
+            const unassigned = Arr.flatMap(views, (view) =>
+              (view.projectId ?? null) === null ? [view.id] : [],
+            );
+            const suggestions = yield* projectSuggestions(env, unassigned).pipe(
+              Effect.provideContext(bun),
+            );
             return { views, projects, suggestions };
           });
         if (model === undefined) {

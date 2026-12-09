@@ -62,6 +62,7 @@ export interface TasksApi {
   readonly put: (task: TaskRecord) => Effect.Effect<TaskRecord>;
   readonly remove: (id: string) => Effect.Effect<void>;
   readonly unsorted: Effect.Effect<ReadonlyArray<TaskRecord>>;
+  readonly unsortedAmong: (ids: ReadonlyArray<string>) => Effect.Effect<ReadonlyArray<TaskRecord>>;
   readonly checkouts: (
     ids: ReadonlyArray<string>,
   ) => Effect.Effect<
@@ -171,6 +172,15 @@ export const tasksLayer = Layer.effect(Tasks)(
         WHERE archived_at IS NULL AND json_extract(record, '$.project') IS NULL
         ORDER BY created_at DESC
       `.pipe(Effect.map(decoded), Effect.orDie),
+      unsortedAmong: (ids) =>
+        ids.length === 0
+          ? Effect.succeed([])
+          : sql<TaskRow>`
+              SELECT record, archived_at FROM collie_tasks LEFT JOIN collie_archive ON task = id
+              WHERE id IN ${sql.in(ids)} AND archived_at IS NULL
+                AND json_extract(record, '$.project') IS NULL
+              ORDER BY created_at DESC
+            `.pipe(Effect.map(decoded), Effect.orDie),
       checkouts: (ids) =>
         ids.length === 0
           ? Effect.succeed([])
@@ -214,7 +224,8 @@ export const readTask = (id: string) => Tasks.use((tasks) => tasks.get(id));
 
 export const listTasks = Tasks.use((tasks) => tasks.list);
 
-export const unsortedTasks = Tasks.use((tasks) => tasks.unsorted);
+export const unsortedTasks = (among?: ReadonlyArray<string>) =>
+  Tasks.use((tasks) => (among === undefined ? tasks.unsorted : tasks.unsortedAmong(among)));
 
 export const checkoutsOfTasks = (ids: ReadonlyArray<string>) =>
   Tasks.use((tasks) => tasks.checkouts(ids));

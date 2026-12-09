@@ -39,7 +39,10 @@ const SKIPPED = "node_modules";
 const WALK_AT_ONCE = 32;
 
 // WARNING: a .git file is a worktree, not a checkout, and nothing below a checkout is searched.
-export const checkoutsUnder = Effect.fn("Projects.checkoutsUnder")(function* (root: string) {
+export const checkoutsUnder = Effect.fn("Projects.checkoutsUnder")(function* (
+  root: string,
+  withGitFile = false,
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const found: Array<string> = [];
@@ -56,7 +59,11 @@ export const checkoutsUnder = Effect.fn("Projects.checkoutsUnder")(function* (ro
       level,
       (dir) =>
         Effect.gen(function* () {
-          if (yield* isDirectory(path.join(dir, ".git"))) {
+          if (
+            (yield* isDirectory(path.join(dir, ".git"))) ||
+            (withGitFile &&
+              (yield* fs.exists(path.join(dir, ".git")).pipe(Effect.orElseSucceed(() => false))))
+          ) {
             found.push(dir);
             return [];
           }

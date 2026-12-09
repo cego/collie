@@ -232,6 +232,41 @@ test("a checkout whose Git metadata is kept outside the Projects root counts by 
     }),
   ));
 
+test("a linked worktree counts by its primary checkout under the Projects root, when that keeps its Git metadata elsewhere", () =>
+  hosting((host, root) =>
+    Effect.gen(function* () {
+      const primary = yield* checkout(
+        `${root}/cego/linked`,
+        "https://github.com/cego/linked.git",
+        `${rig.root}/meta/linked.git`,
+      );
+      yield* exec(
+        [
+          "git",
+          "-c",
+          "user.name=t",
+          "-c",
+          "user.email=t@t",
+          "commit",
+          "-q",
+          "--allow-empty",
+          "-m",
+          "x",
+        ],
+        { cwd: primary },
+      );
+      const linked = `${rig.root}/elsewhere/linked`;
+      yield* exec(["git", "worktree", "add", "-q", linked], { cwd: primary });
+      const task = yield* unsorted(linked);
+      expect(
+        Arr.map(yield* suggestedNow(yield* host.door, ["repo:github.com/cego/linked"]), (one) => [
+          one.key,
+          one.tasks,
+        ]),
+      ).toEqual([["repo:github.com/cego/linked", [task]]]);
+    }),
+  ));
+
 test("a board subscriber is sent the suggestion a Run's checkout under the Projects root makes, without asking again", () =>
   hosting((host, root) =>
     Effect.gen(function* () {

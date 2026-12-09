@@ -1,13 +1,13 @@
 import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { pipe } from "effect/Function";
-import { Effect, FileSystem, Order } from "effect";
+import { Effect, FileSystem, Option, Order } from "effect";
 import type { ProjectSuggestion } from "./board-model";
 import { gitlabHostOf } from "./config";
 import type { PluginEnv } from "./env";
 import { forgeOfProject, projectFromRemote, shell } from "./mr";
 import { dismissedSuggestions, isArchived, listProjects } from "./project";
-import { projectsRoot } from "./projects";
+import { checkoutsUnder, projectsRoot } from "./projects";
 import { checkoutsOfTasks, membershipOf, unsortedTasks } from "./task";
 import type { TaskRecord } from "./task";
 
@@ -25,12 +25,37 @@ const realPath = (path: string) =>
     fs.realPath(path).pipe(Effect.orElseSucceed(() => path)),
   );
 
-const mainTree = (revParsed: string) => {
+const gitdirOf = (checkout: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs.readFileString(`${checkout}/.git`).pipe(
+      Effect.flatMap((pointer) => realPath(Str.trim(pipe(pointer, Str.replace(/^gitdir:/, ""))))),
+      Effect.orElseSucceed(() => null),
+    ),
+  );
+
+// WARNING: Git records no path to a primary checkout whose metadata is kept elsewhere, so it is found under the root by the .git file pointing at it.
+const primaryUnder = (root: string, common: string) =>
+  Effect.gen(function* () {
+    const kept = yield* realPath(common);
+    const checkouts = yield* checkoutsUnder(root, true).pipe(Effect.orElseSucceed(() => []));
+    const pointers = yield* Effect.forEach(checkouts, gitdirOf, { concurrency: 8 });
+    return Arr.findFirst(Arr.zip(checkouts, pointers), ([, pointer]) => pointer === kept).pipe(
+      Option.map(([checkout]) => checkout),
+      Option.getOrElse(() => common),
+    );
+  });
+
+const mainTree = (revParsed: string, root: string) => {
   const [top = "", own = "", common = ""] = Str.split(Str.trim(revParsed), "\n");
-  return own === common ? top : pipe(common, Str.replace(/\/\.git\/?$/, ""));
+  if (own === common) {
+    return Effect.succeed(top);
+  }
+  return Str.endsWith("/.git")(common)
+    ? Effect.succeed(pipe(common, Str.replace(/\/\.git$/, "")))
+    : primaryUnder(root, common);
 };
 
-const checkoutAt = (path: string, gitlabHost: string, runs: number) =>
+const checkoutAt = (path: string, gitlabHost: string, root: string, runs: number) =>
   Effect.gen(function* () {
     const key = `${gitlabHost}:${path}`;
     const cached = known.get(key);
@@ -57,7 +82,7 @@ const checkoutAt = (path: string, gitlabHost: string, runs: number) =>
         : {
             repository: forge.project,
             forge: forge.forge.name,
-            main: yield* realPath(mainTree(parsed.stdout)),
+            main: yield* realPath(yield* mainTree(parsed.stdout, root)),
           };
     known.set(key, { runs, read });
     return read;
@@ -75,8 +100,11 @@ const byTasks = Order.mapInput(
   (one: Suggested) => [one.members.length, one.suggestion.key] as const,
 );
 
-export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (env: PluginEnv) {
-  const unsorted = yield* unsortedTasks;
+export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (
+  env: PluginEnv,
+  among?: ReadonlyArray<string>,
+) {
+  const unsorted = yield* unsortedTasks(among);
   if (unsorted.length === 0) {
     return [];
   }
@@ -109,9 +137,13 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (env:
       ...Arr.flatMap(ran, (one) => (one.task === task.id ? [one.path] : [])),
     ]);
     const checkouts = Arr.flatMap(
-      yield* Effect.forEach(paths, (path) => checkoutAt(path, gitlabHost, runsAt.get(path) ?? 0), {
-        concurrency: 8,
-      }),
+      yield* Effect.forEach(
+        paths,
+        (path) => checkoutAt(path, gitlabHost, root, runsAt.get(path) ?? 0),
+        {
+          concurrency: 8,
+        },
+      ),
       (one) => (one === null ? [] : [one]),
     );
     if (Arr.dedupe(Arr.map(checkouts, (one) => one.repository)).length > 1) {
@@ -182,8 +214,8 @@ export const deriveSuggestions = Effect.fn("Suggestions.derive")(function* (env:
   );
 });
 
-export const projectSuggestions = (env: PluginEnv) =>
+export const projectSuggestions = (env: PluginEnv, among?: ReadonlyArray<string>) =>
   Effect.map(
-    deriveSuggestions(env),
+    deriveSuggestions(env, among),
     Arr.map((one) => one.suggestion),
   );

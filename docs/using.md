@@ -1221,14 +1221,15 @@ refused with the membership that won.
 
 ### Suggested Projects
 
-A Machine suggests a Project for unsorted Tasks that clearly belong together, and the
-sidebar offers it; nothing is made or moved until you accept it. A Task's repository is the
+A Machine suggests a Project for unsorted Tasks that clearly belong together; `collie project
+suggestions` and chat's board read list them. Nothing is made or moved until you accept one. A Task's repository is the
 `origin` of the checkouts it worked in: its own and each of its Runs'. A repository is
 suggested when its Tasks worked in a checkout under the [Projects root](../CONTEXT.md)
 and no unarchived Project names it; it is called after the repository's last path segment,
 `cego/payments` as **Payments**. When every Linear issue among those Tasks is in one Linear
 project no Project links yet, the suggestion takes that project's name and links it. A
-checkout counts by its working tree, wherever its Git metadata is kept, and an `origin` added
+checkout counts by its working tree, wherever its Git metadata is kept (a linked worktree by its
+primary checkout), and an `origin` added
 to it later is read once another Run is recorded there. A Task that worked in two repositories
 is not suggested. Tasks with no repository under the root
 that were taken in from Linear suggest their issues' Linear project, when no Project links it.
