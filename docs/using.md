@@ -4434,7 +4434,8 @@ state directory's `cleanup.jsonl` with when, what, how big, why and who asked, f
 Anything a sweep cannot judge is kept, with the reason.
 A Run's checkout or a worktree the host last kept is not judged again while its git
 directory, `HEAD`, the commit `HEAD` names, index and lock file are unchanged, for up to 30
-minutes, so it may stay up to 30 minutes after it could go; one judged removable is always
+minutes, so it may stay up to 30 minutes after it could go. Keeps first taken together are
+rechecked spread over those 30 minutes, so a sweep rechecks only its share; one judged removable is always
 judged afresh, and one kept only because of another checkout is kept no longer than that one
 ([#754](https://github.com/cego/collie/issues/754)).
 
