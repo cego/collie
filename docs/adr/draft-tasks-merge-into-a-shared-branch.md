@@ -35,19 +35,20 @@ nothing to the default branch or to production. It is recorded under the Actor w
 
 **D2. A Run has one target branch, and one resolver answers it.** A Run's **target branch**
 is its `onto`; else the target of a merge request it was given or carries, as the forge
-reads it, unless it is a Stacked Change (D7); else the default branch. Everything a Run did
+reads it, followed down a stack: where that target is a blocker's branch (D7), the blocker's
+own target branch; else the default branch. Everything a Run did
 against the default branch asks the resolver instead:
 
 - Integration;
-- the review's merge-base;
+- the review's base (for a Stacked Change, together with its blocker's branch, D7);
 - nothing-to-land;
 - a Change's own tests and drift, and the Baseline its failing tests are run against;
 - recovery and the park re-check;
 - a Prerequisite's wait;
 - for a Change that is not Stacked, the branch cut at placement and publish's `onto`.
 
-A Run with no `onto` and no merge request gets the default branch, Stacked or not, so it
-behaves as before. A miss here would judge a Run against the default branch without saying
+A Run with no `onto` gets the default branch, Stacked or not, unless a merge request in
+its stack targets another branch, so it behaves as before. A miss here would judge a Run against the default branch without saying
 so, so the resolver is the only place that answers it.
 
 - Rejected: passing `onto` to each caller. Each new caller would be one more place to
@@ -93,12 +94,17 @@ merged already settles it.
 **D7. Stacked is unchanged.** A Stacked Change's branch is still cut from its blocker's
 branch, and its merge request still targets that branch as the forge reads it, through each
 retarget and before the forge has made one. Collie reads the retarget and never makes it.
-The target branch is not that merge request's target: it is the Change's inherited `onto`,
-else the default branch. So, as today with the default branch, a Stacked Change integrates
-the branch its stack finally lands on, and its review is diffed against the merge-base that
-leaves. In a stack C → B → A whose plan has `onto: feature/checkout-v2`, every Change
-integrates `feature/checkout-v2`, and each merge request targets whatever the forge says,
-A's branch until it is retargeted. A shared branch is not a blocker.
+Its target branch is not its blocker's branch: following its merge request down the stack
+(D2), it is the branch the stack lands on, the same as its inherited `onto`. So, as today
+with the default branch, a Stacked Change integrates the branch its stack lands on. Its
+review keeps today's base: one that holds both its blocker's branch and the target branch it
+integrated, so neither the blocker's commits nor the target's are reviewed as this Change.
+
+In a stack C → B → A whose plan has `onto: feature/checkout-v2`: A's merge request targets
+`feature/checkout-v2`, B's targets A's branch and C's targets B's branch, until the forge
+retargets them as their blockers merge. Every Change integrates `feature/checkout-v2`, and
+C is reviewed against a base holding B's branch and `feature/checkout-v2`. A shared branch
+is not a blocker.
 
 **D8. Seam for slice 14.** A Project Manager's merge into a shared branch goes through the
 same Merge path, under a grant. This ADR does not grant it.
