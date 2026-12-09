@@ -4,7 +4,7 @@ import * as Option from "effect/Option";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import type { PlatformServices } from "../src/platform";
-import { Duration, Effect, FileSystem } from "effect";
+import { Duration, Effect, FileSystem, Stream } from "effect";
 import type { Scope } from "effect";
 import { connect, ownerOf } from "../src/host";
 import { deliveredTo } from "./support/records";
@@ -274,7 +274,18 @@ test("sent reconciliation resumes collection without another Step delivery", () 
           .control({ runId, control: "hold", set: false, request: "release" })
           .pipe(Effect.orDie)).applied,
       ).toBe(true);
-      expect((yield* client.run({ runId }).pipe(Effect.orDie))?.parked).toBeNull();
+      yield* (yield* FileSystem.FileSystem)
+        .writeFileString(`${world.state}/agents/${runId}/build.json`, '{"verdict":"built"}')
+        .pipe(Effect.orDie);
+      const completed = yield* client.watch({ runId }).pipe(
+        Stream.filter((view) => view?.status.status === "complete"),
+        Stream.runHead,
+        Effect.orDie,
+      );
+      expect(Option.getOrNull(completed)).toMatchObject({
+        status: { status: "complete", value: "built" },
+        parked: null,
+      });
       expect(yield* stepDeliveries(world.state, runId)).toHaveLength(1);
     }),
   ));
