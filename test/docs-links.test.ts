@@ -104,7 +104,7 @@ test("every plain-text ADR reference names an ADR that exists", () =>
         const text = yield* fs.readFileString(`${ROOT}/${file}`);
         for (const [mention, number, slug] of pipe(
           text,
-          Str.matchAll(/ADR-(?:(\d{4})|draft-([a-z0-9]+(?:-[a-z0-9]+)*))/g),
+          Str.matchAll(/ADR-(?:(\d+)|draft-([a-z0-9]+(?:-[a-z0-9]+)*))/g),
         )) {
           const exists = number !== undefined ? numbers.has(number) : drafts.has(slug);
           if (!exists) {

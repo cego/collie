@@ -159,3 +159,24 @@ test("a number the default branch already has twice is reported and left alone",
       expect(yield* fs.exists(`${root}/docs/adr/0003-next.md`)).toBe(true);
     }).pipe(Effect.scoped),
   ));
+
+test("this repository's ADRs are drafts or take the numbers that follow those already landed", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const names = yield* fs.readDirectory(`${import.meta.dir}/../docs/adr`);
+      expect(names).toContain("0001-compiled-runner-fetched-from-release.md");
+      const misnamed = Arr.filter(
+        names,
+        (name) => !/^(?:\d{4}|draft)-[a-z0-9]+(?:-[a-z0-9]+)*\.md$/.test(name),
+      );
+      expect(misnamed).toEqual([]);
+      const numbers = Arr.dedupe(
+        Arr.flatMap(names, (name) => {
+          const found = /^(\d{4})-/.exec(name);
+          return found === null ? [] : [Number(found[1])];
+        }),
+      ).sort((a, b) => a - b);
+      expect(numbers).toEqual(Arr.makeBy(numbers.length, (i) => i + 1));
+    }),
+  ));
