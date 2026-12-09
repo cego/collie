@@ -66,6 +66,14 @@ cannot be read, each paired Machine that has no route is listed as out of reach,
 row goes once core is read again or does not list it. `test/desktop-roster.test.ts` holds
 this, and `rosterFollowed` in `src/bun/machine.ts` is where it lives.
 
+A defect stays where it happened. Desktop's core and every host serve their RPCs through
+`rpcServer` in `src/rpc-server.ts`, so a call that dies fails alone and the caller's other
+calls go on; Effect's default would fail every open call with it. A Machine whose board dies
+is listed as out of reach in the defect's words and reconnected with the usual backoff, while
+the other Machines stay live, and a board that cannot be saved leaves the others saving.
+`test/rpc-server.test.ts` refuses an RPC server built any other way; `test/desktop-view.test.ts`,
+`test/desktop-local.test.ts` and `test/desktop-saved.test.ts` hold the rest.
+
 A transport failure does not establish a version mismatch. Chat names the transport failure
 and reserves upgrade advice for an unknown operation or an incompatible protocol. A submitted
 write cut off before its reply has an unknown outcome and is not replayed on the new connection.
