@@ -3661,6 +3661,29 @@ export const frontDoorHandlers = (
           ),
         taskRunEvidence: ({ runs }) =>
           artefacts.changed(runs).pipe(
+            Stream.merge(
+              Stream.fromEffectDrain(
+                Effect.gen(function* () {
+                  const facts: Array<RunFacts> = [];
+                  for (const run of runs) {
+                    const view = yield* registry.view(run);
+                    if (view !== null) {
+                      facts.push(shared.factsOf(view));
+                    }
+                  }
+                  const tasks = [
+                    ...new Set(Arr.flatMap(facts, (run) => (run.task === null ? [] : [run.task]))),
+                  ];
+                  const archive = yield* CardRows.use((rows) => rows.archiveOf(tasks));
+                  yield* artefacts.follow(
+                    Arr.filter(
+                      facts,
+                      (run) => run.task !== null && archive.get(run.task)?.archived != null,
+                    ),
+                  );
+                }).pipe(Effect.provideContext(bun)),
+              ),
+            ),
             Stream.debounce("100 millis"),
             Stream.mapEffect(() =>
               Effect.forEach(

@@ -11,6 +11,7 @@ import {
   Schema,
   Semaphore,
   Schedule,
+  Stream,
   Struct,
 } from "effect";
 import type { Types } from "effect";
@@ -928,6 +929,52 @@ const make = Effect.gen(function* () {
         Effect.map(({ more }) => (more ? ("more" as const) : true)),
       ),
   });
+  const listings = new Map<string, DiscoveryListings>();
+  const listingsOf = (run: string) => {
+    const known = listings.get(run);
+    if (known !== undefined) {
+      return known;
+    }
+    const made: DiscoveryListings = new Map();
+    listings.set(run, made);
+    return made;
+  };
+  const rediscover = (run: RunFacts) =>
+    Effect.gen(function* () {
+      const listed = listingsOf(run.id);
+      yield* reconciling(run.id).withPermit(
+        Effect.andThen(
+          Effect.sync(() => listed.clear()),
+          sql`UPDATE collie_artefact_index SET cursor = '', done = 0 WHERE run = ${run.id}`.pipe(
+            Effect.orDie,
+          ),
+        ),
+      );
+      const job = discoveryJob(run, listed);
+      for (let more = true; more;) {
+        more = (yield* job.check) === "more";
+      }
+    });
+  const changes = (root: string, within: (path: string) => boolean) =>
+    Stream.unwrap(
+      Effect.map(FileSystem.FileSystem, (fs) => fs.watch(root, { recursive: true })),
+    ).pipe(
+      Stream.filter((event) => within(event.path)),
+      Stream.ignore,
+    );
+  const follow = (runs: ReadonlyArray<RunFacts>) =>
+    Effect.forEach(
+      runs,
+      (run) =>
+        Stream.merge(
+          changes(run.dir, (path) => /^(?:attachments|handoffs|plan)(?:\/|$)/.test(path)),
+          changes(run.evidence, () => true),
+        ).pipe(
+          Stream.debounce("100 millis"),
+          Stream.runForEach(() => rediscover(run)),
+        ),
+      { concurrency: "unbounded", discard: true },
+    );
   const jobsFor = (runs: ReadonlyArray<RunFacts>, listing: "due" | "always") =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;
@@ -1139,8 +1186,11 @@ const make = Effect.gen(function* () {
     changed: (runs: ReadonlyArray<string>) => catalogueWrites.stream(runs, Effect.void),
     schedule,
     scheduleDiscovery: (runs: ReadonlyArray<RunFacts>) =>
-      Effect.suspend(() => refreshing.drain(Arr.map(runs, (run) => discoveryJob(run, new Map())))),
+      Effect.suspend(() =>
+        refreshing.drain(Arr.map(runs, (run) => discoveryJob(run, listingsOf(run.id)))),
+      ),
     pass,
+    follow,
     search,
     reconcile: (run: RunFacts) =>
       reconciling(run.id)
