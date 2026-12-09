@@ -3296,10 +3296,12 @@ queues background discovery for the Runs on the requested page in batches of eig
 that reaches its file budget rejoins the queue at its saved cursor, reusing its sorted
 collection listings for the rest of that drain. Overview
 follows catalogue writes for the Runs it shows and includes newly recorded evidence as it arrives.
-While Overview follows them, the host watches each archived Run's four collections; a change
-(debounced, and never the Run's own `.artefacts` store) clears the Run's listings, restarts its
-cursor and walks it again after any slice in flight, so a file written between slices or after
-the drain is found. The watch ends with Overview's subscription.
+While Overview follows them, the host watches each archived Run's four collection roots, or a
+missing root's nearest parent until it appears, never the Run's own `.artefacts` store. A watch
+becoming ready, or a change under it (debounced), marks the Run stale and drives its discovery
+through the same refresh jobs; the drain in flight finishes its walk, and the next slice starts a
+fresh one from new listings. So a file written before the watch was ready, between slices or
+after the drain is found. The watch ends with Overview's subscription.
 Each reconciliation attempt prepares at most eight narratives, checks eight registered sources, and discovers eight collection entries.
 Registered-source checks rotate between attempts; discovery keeps its durable cursor for both explicit and background work.
 

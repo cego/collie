@@ -2,9 +2,20 @@ import * as Arr from "effect/Array";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { Clock, Deferred, Effect, Exit, FileSystem, Option, Scope, Stream } from "effect";
+import {
+  Clock,
+  ConfigProvider,
+  Deferred,
+  Effect,
+  Exit,
+  FileSystem,
+  Option,
+  Scope,
+  Stream,
+} from "effect";
 import { TestClock } from "effect/testing";
-import { Artefacts, ProviderReaders } from "../src/artefacts";
+import { Artefacts, ProviderReaders, WatchesCollections } from "../src/artefacts";
+import { refusingWatch } from "../src/host";
 import { CardRows } from "../src/card-rows";
 import { evidenceDir, Registry } from "../src/engine";
 import { factsOfView } from "../src/runs";
@@ -428,17 +439,22 @@ const archive = (task: string) =>
     yield* CardRows.use((rows) => rows.write([], [], [{ task, at }]));
   });
 
-const followed = (run: string, late?: { readonly after: string; readonly name: string }) =>
+const followed = (
+  run: string,
+  options: {
+    readonly clock?: TestClock.TestClock;
+    readonly held?: (path: string) => Effect.Effect<void>;
+    readonly arm?: Effect.Effect<void>;
+  } = {},
+) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
-    const ready = yield* Deferred.make<void>();
     const seen = { listings: 0, watching: 0 };
-    let written = false;
     const door = yield* host.door.pipe(
       Effect.provideService(FileSystem.FileSystem, {
         ...fs,
-        readDirectory: (path, options) =>
-          fs.readDirectory(path, options).pipe(
+        readDirectory: (path, opts) =>
+          fs.readDirectory(path, opts).pipe(
             Effect.tap(() =>
               Effect.sync(() => {
                 if (path === evidenceDir(host.dir(), run)) {
@@ -446,39 +462,36 @@ const followed = (run: string, late?: { readonly after: string; readonly name: s
                 }
               }),
             ),
-            Effect.tap(() =>
-              late === undefined || written || path !== late.after
-                ? Effect.void
-                : Effect.andThen(
+          ),
+        readFile: (path) => Effect.andThen(options.held?.(path) ?? Effect.void, fs.readFile(path)),
+        watch: (path, opts) =>
+          Stream.unwrap(
+            Effect.as(
+              options.arm ?? Effect.void,
+              fs
+                .watch(path, {
+                  ...opts,
+                  onReady: () => {
+                    opts?.onReady?.();
+                    seen.watching++;
+                  },
+                })
+                .pipe(
+                  Stream.ensuring(
                     Effect.sync(() => {
-                      written = true;
+                      seen.watching--;
                     }),
-                    fs.writeFileString(`${late.after}/${late.name}`, "# Late\n"),
                   ),
+                ),
             ),
           ),
-        watch: (path, options) =>
-          fs
-            .watch(path, {
-              ...options,
-              onReady: () => {
-                options?.onReady?.();
-                seen.watching++;
-                Deferred.doneUnsafe(ready, Effect.void);
-              },
-            })
-            .pipe(
-              Stream.ensuring(
-                Effect.sync(() => {
-                  seen.watching--;
-                }),
-              ),
-            ),
       }),
+      options.clock === undefined
+        ? (door) => door
+        : Effect.provideService(Clock.Clock, options.clock),
     );
     const updates = yield* Stream.toPull(door.taskRunEvidence({ runs: [run] }));
     yield* updates.pipe(Effect.timeout("2 seconds"));
-    yield* Deferred.await(ready).pipe(Effect.timeoutOption("1 second"));
     const shows = (refs: ReadonlyArray<string>) =>
       until(
         () => updates,
@@ -492,8 +505,34 @@ const followed = (run: string, late?: { readonly after: string; readonly name: s
             ),
           ),
       ).pipe(Effect.timeout("4 seconds"));
-    return { door, shows, seen };
+    const watching = (count: number) =>
+      until(
+        () => Effect.succeed(seen.watching),
+        (now) => now >= count,
+      ).pipe(Effect.timeout("2 seconds"));
+    return { door, shows, seen, watching };
   });
+
+const virtual = Effect.gen(function* () {
+  const clock = yield* TestClock.make();
+  yield* clock.setTime(yield* Clock.currentTimeMillis);
+  const pace = { paused: false };
+  yield* Effect.forkScoped(
+    Effect.forever(
+      (pace.paused ? Effect.void : clock.adjust("10 millis")).pipe(
+        Effect.andThen(Effect.sleep("1 millis")),
+      ),
+    ),
+  );
+  const quiet = Effect.gen(function* () {
+    pace.paused = true;
+    yield* Effect.sleep("50 millis");
+    yield* clock.adjust("1 second");
+    yield* Effect.sleep("50 millis");
+    pace.paused = false;
+  });
+  return { clock, quiet };
+});
 
 test("a file written after an archived Run's discovery finished reaches the open Overview, and only that change walks again", () =>
   runEffect(
@@ -505,17 +544,21 @@ test("a file written after an archived Run's discovery finished reaches the open
         yield* plant(evidenceDir(host.dir(), "run-kept"), "audit.md", "# Audit\n");
         yield* plant(plan, "SPEC.md", "# Spec\n");
         yield* archive(task);
+        const { clock, quiet } = yield* virtual;
         const seen = yield* Effect.scoped(
           Effect.gen(function* () {
-            const { door, shows, seen } = yield* followed("run-kept");
+            const { door, shows, seen, watching } = yield* followed("run-kept", { clock });
+            yield* watching(4);
             yield* door.taskRuns({ task });
             yield* shows(["evidence:audit.md", "plan:SPEC.md"]);
+            yield* quiet;
+            const before = seen.listings;
 
             yield* plant(plan, "later.md", "# Later\n");
             yield* shows(["evidence:audit.md", "plan:SPEC.md", "plan:later.md"]);
-            yield* Effect.sleep("500 millis");
-            expect(seen.listings).toBe(2);
-            expect(seen.watching).toBe(2);
+            yield* quiet;
+            expect(seen.listings).toBe(before + 1);
+            expect(seen.watching).toBe(4);
             return seen;
           }),
         );
@@ -524,7 +567,7 @@ test("a file written after an archived Run's discovery finished reaches the open
     ),
   ));
 
-test("a file written between an archived Run's discovery slices reaches the open Overview", () =>
+test("a change seen while an archived Run's drain is held between slices is walked after that drain", () =>
   runEffect(
     host.session(
       forge,
@@ -536,13 +579,96 @@ test("a file written between an archived Run's discovery slices reaches the open
           yield* plant(evidence, name, `# ${name}\n`);
         }
         yield* archive(task);
-        const { door, shows } = yield* followed("run-sliced", {
-          after: evidence,
-          name: "zz-late.md",
+        const { clock } = yield* virtual;
+        const fs = yield* FileSystem.FileSystem;
+        const armed = yield* Deferred.make<void>();
+        const probe = { seen: { watching: 0 }, held: false };
+        const { door, shows, seen } = yield* followed("run-sliced", {
+          clock,
+          arm: Deferred.await(armed),
+          held: (path) =>
+            probe.held || !Str.endsWith("/note-8.md")(path)
+              ? Effect.void
+              : Effect.gen(function* () {
+                  probe.held = true;
+                  yield* fs.writeFileString(`${evidence}/zz-late.md`, "# Late\n");
+                  yield* Deferred.succeed(armed, undefined);
+                  yield* clock.withLive(
+                    until(
+                      () => Effect.succeed(probe.seen.watching),
+                      (now) => now >= 4,
+                    ),
+                  );
+                  yield* Effect.sleep("200 millis");
+                }).pipe(Effect.orDie),
         });
+        probe.seen = seen;
         yield* door.taskRuns({ task });
 
         yield* shows([...Arr.map(notes, (name) => `evidence:${name}`), "evidence:zz-late.md"]);
+        expect(probe.held).toBe(true);
       }).pipe(Effect.scoped),
+    ),
+  ));
+
+test("a file written before an archived Run's watch is ready still reaches the open Overview", () =>
+  runEffect(
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const task = yield* taskWithRun(rig.projectDir, "run-early");
+        const evidence = evidenceDir(host.dir(), "run-early");
+        yield* plant(evidence, "audit.md", "# Audit\n");
+        yield* archive(task);
+        const armed = yield* Deferred.make<void>();
+        const { door, shows } = yield* followed("run-early", { arm: Deferred.await(armed) });
+        yield* door.taskRuns({ task });
+        yield* shows(["evidence:audit.md"]);
+
+        yield* plant(evidence, "early.md", "# Early\n");
+        yield* Deferred.succeed(armed, undefined);
+        yield* shows(["evidence:audit.md", "evidence:early.md"]);
+      }).pipe(Effect.scoped),
+    ),
+  ));
+
+test("an archived Run's evidence directory created after Overview opened is watched once it exists", () =>
+  runEffect(
+    host.session(
+      forge,
+      Effect.gen(function* () {
+        const task = yield* taskWithRun(rig.projectDir, "run-bare");
+        yield* plant(`${host.dir()}/runs/run-bare/plan`, "SPEC.md", "# Spec\n");
+        yield* archive(task);
+        const { door, shows, watching } = yield* followed("run-bare");
+        yield* watching(4);
+        yield* door.taskRuns({ task });
+        yield* shows(["plan:SPEC.md"]);
+
+        yield* plant(evidenceDir(host.dir(), "run-bare"), "first.md", "# First\n");
+        yield* shows(["plan:SPEC.md", "evidence:first.md"]);
+      }).pipe(Effect.scoped),
+    ),
+  ));
+
+test("a host under COLLIE_HOST_REFUSES holds only the archived collections' watch", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const watched = refusingWatch(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          return yield* fs
+            .watch(rig.stateDir)
+            .pipe(Stream.runHead, Effect.timeoutOption("20 millis"), Effect.exit);
+        }),
+      );
+      expect(Exit.isFailure(yield* watched)).toBe(true);
+      expect(
+        Exit.isSuccess(yield* watched.pipe(Effect.provideService(WatchesCollections, true))),
+      ).toBe(true);
+    }).pipe(
+      Effect.provide(
+        ConfigProvider.layer(ConfigProvider.fromUnknown({ COLLIE_HOST_REFUSES: "true" })),
+      ),
     ),
   ));

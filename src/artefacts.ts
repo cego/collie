@@ -3,6 +3,7 @@ import {
   Clock,
   Context,
   Data,
+  Deferred,
   Effect,
   FileSystem,
   Layer,
@@ -51,6 +52,10 @@ const ASKED = Schema.fromJsonString(RegisterArtefact);
 const JSON_TEXT = Schema.fromJsonString(Schema.Json);
 const blob = (run: RunFacts, digest: string) => `${run.dir}/.artefacts/${digest}`;
 type DiscoveryListings = Map<string, ReadonlyArray<string>>;
+// WARNING: the one watch a host may hold; COLLIE_HOST_REFUSES lets only it through.
+export const WatchesCollections = Context.Reference<boolean>("collie/WatchesCollections", {
+  defaultValue: () => false,
+});
 
 const afterCursor = (names: ReadonlyArray<string>, prefix: string, cursor: string) => {
   let first = 0;
@@ -911,23 +916,32 @@ const make = Effect.gen(function* () {
         ),
       };
     });
+  const stale = new Set<string>();
   const discoveryJob = (run: RunFacts, listings?: DiscoveryListings) => ({
     key: `${run.id}:~discovery`,
     observed: 0,
     check: reconciling(run.id)
-      .withPermit(reconcile(run, true, listings))
-      .pipe(
-        Effect.tap(({ items, more }) =>
-          Effect.sync(() => {
-            tracked.set(run.id, trackedOf(items));
-            if (!more) {
+      .withPermit(
+        Effect.gen(function* () {
+          if (stale.has(run.id)) {
+            const index = yield* sql<{
+              cursor: string;
+            }>`SELECT cursor FROM collie_artefact_index WHERE run = ${run.id}`.pipe(Effect.orDie);
+            if ((index[0]?.cursor ?? "") === "") {
+              stale.delete(run.id);
               listings?.clear();
             }
-          }),
-        ),
-        Effect.onInterrupt(() => Effect.sync(() => listings?.clear())),
-        Effect.map(({ more }) => (more ? ("more" as const) : true)),
-      ),
+          }
+          const { items, more } = yield* reconcile(run, true, listings);
+          tracked.set(run.id, trackedOf(items));
+          if (more) {
+            return "more" as const;
+          }
+          listings?.clear();
+          return true;
+        }),
+      )
+      .pipe(Effect.onInterrupt(() => Effect.sync(() => listings?.clear()))),
   });
   const listings = new Map<string, DiscoveryListings>();
   const listingsOf = (run: string) => {
@@ -941,40 +955,85 @@ const make = Effect.gen(function* () {
   };
   const rediscover = (run: RunFacts) =>
     Effect.gen(function* () {
-      const listed = listingsOf(run.id);
-      yield* reconciling(run.id).withPermit(
-        Effect.andThen(
-          Effect.sync(() => listed.clear()),
-          sql`UPDATE collie_artefact_index SET cursor = '', done = 0 WHERE run = ${run.id}`.pipe(
-            Effect.orDie,
-          ),
-        ),
-      );
-      const job = discoveryJob(run, listed);
-      for (let more = true; more;) {
-        more = (yield* job.check) === "more";
+      stale.add(run.id);
+      const job = discoveryJob(run, listingsOf(run.id));
+      let result = yield* refreshing.refresh(job);
+      while (result === "more" || (result === true && stale.has(run.id))) {
+        result = yield* refreshing.refresh(job);
       }
     });
-  const changes = (root: string, within: (path: string) => boolean) =>
-    Stream.unwrap(
-      Effect.map(FileSystem.FileSystem, (fs) => fs.watch(root, { recursive: true })),
-    ).pipe(
-      Stream.filter((event) => within(event.path)),
-      Stream.ignore,
-    );
   const follow = (runs: ReadonlyArray<RunFacts>) =>
-    Effect.forEach(
-      runs,
-      (run) =>
-        Stream.merge(
-          changes(run.dir, (path) => /^(?:attachments|handoffs|plan)(?:\/|$)/.test(path)),
-          changes(run.evidence, () => true),
-        ).pipe(
-          Stream.debounce("100 millis"),
-          Stream.runForEach(() => rediscover(run)),
-        ),
-      { concurrency: "unbounded", discard: true },
-    );
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const present = (at: string) => fs.exists(at).pipe(Effect.orElseSucceed(() => false));
+      const live = (at: string, recursive: boolean) =>
+        Stream.unwrap(
+          Effect.map(Deferred.make<void>(), (ready) =>
+            Stream.merge(
+              fs
+                .watch(at, { recursive, onReady: () => Deferred.doneUnsafe(ready, Effect.void) })
+                .pipe(
+                  Stream.map((event) => event.path),
+                  Stream.ignore,
+                ),
+              Stream.fromEffect(Effect.as(Deferred.await(ready), "")),
+              { haltStrategy: "left" },
+            ),
+          ),
+        );
+      const arrived: (root: string) => Stream.Stream<never> = (root) =>
+        Stream.unwrap(
+          Effect.gen(function* () {
+            const parent = path.dirname(root);
+            if ((yield* present(root)) || parent === root) {
+              return Stream.empty;
+            }
+            const name = path.basename(root);
+            return arrived(parent).pipe(
+              Stream.concat(
+                live(parent, false).pipe(
+                  Stream.filter((changed) => changed === name || changed === ""),
+                  Stream.filterEffect(() => present(root)),
+                  Stream.take(1),
+                  Stream.drain,
+                ),
+              ),
+              Stream.concat(
+                Stream.unwrap(
+                  Effect.map(Effect.all([present(root), present(parent)]), ([here, above]) =>
+                    here ? Stream.empty : above ? Stream.never : arrived(root),
+                  ),
+                ),
+              ),
+            );
+          }),
+        );
+      const watched: (root: string) => Stream.Stream<string> = (root) =>
+        arrived(root).pipe(
+          Stream.concat(live(root, true)),
+          Stream.concat(
+            Stream.unwrap(
+              Effect.map(present(root), (here) => (here ? Stream.empty : watched(root))),
+            ),
+          ),
+        );
+      yield* Effect.forEach(
+        runs,
+        (run) =>
+          Stream.mergeAll(
+            Arr.map(
+              [`${run.dir}/attachments`, run.evidence, `${run.dir}/handoffs`, `${run.dir}/plan`],
+              watched,
+            ),
+            { concurrency: "unbounded" },
+          ).pipe(
+            Stream.debounce("100 millis"),
+            Stream.runForEach(() => rediscover(run)),
+          ),
+        { concurrency: "unbounded", discard: true },
+      );
+    }).pipe(Effect.provideService(WatchesCollections, true));
   const jobsFor = (runs: ReadonlyArray<RunFacts>, listing: "due" | "always") =>
     Effect.gen(function* () {
       const now = yield* Clock.currentTimeMillis;

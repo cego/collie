@@ -1,5 +1,5 @@
 import type { Verification, VerifyEvent } from "./verify-model";
-import { Artefacts } from "./artefacts";
+import { Artefacts, WatchesCollections } from "./artefacts";
 import { submitOutput } from "./output-submit";
 import { Artefact } from "./artefact-model";
 
@@ -5584,13 +5584,20 @@ const refusingOutside = <A, E, R>(derivation: Effect.Effect<A, E, R>) =>
     ),
   );
 
-// WARNING: a host holds no file watch; under COLLIE_HOST_REFUSES one coming back is a defect.
-const refusingWatch = <A, E, R>(host: Effect.Effect<A, E, R>) =>
+// WARNING: a host holds no file watch but Overview's archived collections; under COLLIE_HOST_REFUSES any other is a defect.
+export const refusingWatch = <A, E, R>(host: Effect.Effect<A, E, R>) =>
   Effect.flatMap(hostRefuses, (refuses) =>
     refuses
       ? Effect.updateService(host, FileSystem.FileSystem, (fs) => ({
           ...fs,
-          watch: (path) => Stream.die(`the host watched ${path}, and a host holds no file watch`),
+          watch: (path, options) =>
+            Stream.unwrap(
+              Effect.gen(function* () {
+                return (yield* WatchesCollections)
+                  ? fs.watch(path, options)
+                  : Stream.die(`the host watched ${path}, and a host holds no file watch`);
+              }),
+            ),
         }))
       : host,
   );
