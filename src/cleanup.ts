@@ -130,6 +130,7 @@ export const keptVerdicts = (limitMs = KEEP_RECHECK_MS) => ({
     string,
     { readonly ending: string; readonly until: number; readonly checkouts: ReadonlyArray<string> }
   >(),
+  firstLapses: { checkouts: new Array<number>(), runs: new Array<number>() },
 });
 export type KeptVerdicts = ReturnType<typeof keptVerdicts>;
 
@@ -215,40 +216,62 @@ const settleIn =
 const SWEEP_SHARE = 0.4;
 const FEW_KEEPS = 8;
 
-// WARNING: a first keep lapses at the next point of its key's own phase; only when more than half of a pass's first keeps would lapse in one sweep are they dealt evenly in hash order instead. A renewal gets the whole limit.
-const spreadFirstLapses = (limitMs: number, firsts: ReadonlyArray<FirstKeep>, now: number) => {
+const fullestAround = (lapsing: ReadonlyArray<number>, at: number, span: number) => {
+  const near = Arr.sort(
+    Arr.filter(lapsing, (one) => Math.abs(one - at) <= span),
+    Order.Number,
+  );
+  let fullest = Arr.filter(near, (one) => one >= at).length;
+  let to = 0;
+  for (const [from, start] of near.entries()) {
+    if (start > at) {
+      break;
+    }
+    while ((near[to] ?? Infinity) <= start + span) {
+      to++;
+    }
+    fullest = Math.max(fullest, to - from);
+  }
+  return fullest;
+};
+
+const spreadFirstLapses = (
+  limitMs: number,
+  firsts: ReadonlyArray<FirstKeep>,
+  now: number,
+  lapsing: Array<number>,
+) => {
   if (limitMs <= 0) {
     return;
   }
-  const phased = Arr.map(firsts, (one) => {
-    const phase = Number(BigInt(Bun.hash(one.key)) % BigInt(limitMs));
-    return { ...one, after: (((phase - now) % limitMs) + limitMs) % limitMs || limitMs };
-  });
-  const afters = Arr.sort(
-    Arr.map(phased, (one) => one.after),
-    Order.Number,
+  const waiting = Arr.filter(lapsing, (at) => at > now);
+  const half = Math.max(Math.ceil((waiting.length + firsts.length) / 2), FEW_KEEPS);
+  const phased = Arr.sort(
+    Arr.map(firsts, (one) => {
+      const phase = Number(BigInt(Bun.hash(one.key)) % BigInt(limitMs));
+      return { ...one, after: (((phase - now) % limitMs) + limitMs) % limitMs || limitMs };
+    }),
+    Order.mapInput(Order.Number, (one: { readonly after: number }) => one.after),
   );
-  let crowded = 0;
-  let from = 0;
-  for (const [to, after] of afters.entries()) {
-    while ((afters[from] ?? after) < after - limitMs * SWEEP_SHARE) {
-      from++;
-    }
-    crowded = Math.max(crowded, to - from + 1);
+  for (const one of phased) {
+    const thirds = Arr.map(Arr.make(0, 1, 2), (third) => {
+      const after = one.after + (third * limitMs) / 3;
+      const at = now + (after > limitMs ? after - limitMs : after);
+      return {
+        at,
+        over: Math.max(0, fullestAround(waiting, at, limitMs * SWEEP_SHARE) + 1 - half),
+      };
+    });
+    const { at } = Arr.headNonEmpty(
+      Arr.sort(
+        thirds,
+        Order.mapInput(Order.Number, (one: { readonly over: number }) => one.over),
+      ),
+    );
+    waiting.push(at);
+    one.settle(at);
   }
-  if (crowded <= Math.max(Math.ceil(firsts.length / 2), FEW_KEEPS)) {
-    for (const one of phased) {
-      one.settle(now + one.after);
-    }
-    return;
-  }
-  const ranked = Arr.sort(
-    firsts,
-    Order.mapInput(Order.BigInt, (one: FirstKeep) => BigInt(Bun.hash(one.key))),
-  );
-  for (const [rank, one] of ranked.entries()) {
-    one.settle(now + (limitMs * (rank + 1)) / ranked.length);
-  }
+  lapsing.splice(0, lapsing.length, ...waiting);
 };
 
 // WARNING: stamped after judging, since judging may itself touch the index; a change it hides only keeps longer.
@@ -739,7 +762,7 @@ export const worktreesSweeper: (opts: {
         }
       }
       if (kept !== undefined) {
-        spreadFirstLapses(kept.limitMs, firsts, now);
+        spreadFirstLapses(kept.limitMs, firsts, now, kept.firstLapses.checkouts);
       }
       const remove: Array<CleanupItem> = [];
       const keep: Array<CleanupKept> = [];
@@ -1742,6 +1765,14 @@ export const runCheckoutsSweeper: (opts: {
     kind,
     judge: Effect.gen(function* () {
       const liveOnce = yield* Effect.cached(open);
+      const fs = yield* FileSystem.FileSystem;
+      const stillCheckouts = (paths: ReadonlyArray<string>) =>
+        Effect.map(
+          Effect.forEach(paths, (path) =>
+            fs.exists(`${path}/.git`).pipe(Effect.orElseSucceed(() => false)),
+          ),
+          Arr.every(Boolean),
+        );
       const kept = opts.kept;
       const now = yield* Clock.currentTimeMillis;
       const remembered = (target: string) =>
@@ -1767,7 +1798,11 @@ export const runCheckoutsSweeper: (opts: {
             continue;
           }
         }
-        const found = walked?.checkouts ?? (yield* checkoutsIn(run.dir));
+        const reused =
+          walked !== undefined && (yield* stillCheckouts(walked.checkouts))
+            ? walked.checkouts
+            : undefined;
+        const found = reused ?? (yield* checkoutsIn(run.dir));
         const pending = new Set(found);
         const fresh = new Map<string, { reason: string; on: string | undefined }>();
         let allKept = true;
@@ -1828,7 +1863,7 @@ export const runCheckoutsSweeper: (opts: {
           }
           if (!allKept) {
             kept.runs.delete(run.dir);
-          } else if (walked === undefined) {
+          } else if (reused === undefined) {
             if (!kept.runs.has(run.dir)) {
               firstWalks.push({ key: run.dir, settle: settleIn(kept.runs, run.dir) });
             }
@@ -1837,8 +1872,8 @@ export const runCheckoutsSweeper: (opts: {
         }
       }
       if (kept !== undefined) {
-        spreadFirstLapses(kept.limitMs, firstWalks, now);
-        spreadFirstLapses(kept.limitMs, firstKeeps, now);
+        spreadFirstLapses(kept.limitMs, firstWalks, now, kept.firstLapses.runs);
+        spreadFirstLapses(kept.limitMs, firstKeeps, now, kept.firstLapses.checkouts);
       }
       const sizes = yield* sizesOf(Arr.map(remove, (item) => item.target));
       return {
@@ -1857,6 +1892,9 @@ export const runCheckoutsSweeper: (opts: {
         const fs = yield* FileSystem.FileSystem;
         if (!(yield* fs.exists(item.target).pipe(Effect.orElseSucceed(() => false)))) {
           return { kept: "nothing to remove any more" };
+        }
+        if (!(yield* fs.exists(`${item.target}/.git`).pipe(Effect.orElseSucceed(() => false)))) {
+          return { kept: "it is not a checkout any more" };
         }
         const nested = yield* checkoutsIn(item.target);
         if (nested.length > 0) {

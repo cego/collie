@@ -6,7 +6,18 @@ import * as Rec from "effect/Record";
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { BunServices } from "@effect/platform-bun";
 import { TestClock } from "effect/testing";
-import { Clock, DateTime, Effect, FileSystem, Layer, Option, Schema, flow, Result } from "effect";
+import {
+  Clock,
+  DateTime,
+  Effect,
+  FileSystem,
+  Layer,
+  Option,
+  Order,
+  Schema,
+  flow,
+  Result,
+} from "effect";
 import { forgeHttpOnPath, forgeOnPath, runOnPath } from "./support/forge";
 import type { FakeMr } from "./support/forge";
 import { Rig, TEST_LOGIN as LOGIN } from "./support/recorder";
@@ -4282,13 +4293,27 @@ test("a Run checkout kept for a checkout inside it is kept no longer than that o
     }),
   ));
 
-const clusteredIds = Arr.take(
-  Arr.filter(
-    Arr.map(Arr.range(1, 5000), (n) => `run-${n}`),
-    (id) => BigInt(Bun.hash(id)) % 1_800_000n < 600_000n,
-  ),
-  60,
-);
+const idsLapsing = (count: number, fromMs: number, toMs: number) =>
+  Arr.take(
+    Arr.filter(
+      Arr.map(Arr.range(1, 50_000), (n) => `run-${n}`),
+      (id) => {
+        const phase = Number(BigInt(Bun.hash(`${join(rig.root, "runs", id)}/repo`)) % 1_800_000n);
+        return phase >= fromMs && phase < toMs;
+      },
+    ),
+    count,
+  );
+
+const checkoutsListed = () =>
+  Effect.map(askedIn(), (asked) =>
+    Arr.dedupe(
+      Arr.map(
+        Arr.filter(asked, (call) => pipe_(call.command, Str.startsWith("worktree list"))),
+        (call) => call.cwd,
+      ),
+    ),
+  );
 
 const keptRuns = (ids: ReadonlyArray<string>, repos: ReadonlyArray<string>) =>
   Effect.gen(function* () {
@@ -4322,7 +4347,7 @@ test("sixty keeps remembered in one pass are rechecked over the next three sweep
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
-        const runs = yield* keptRuns(clusteredIds, ["repo"]);
+        const runs = yield* keptRuns(idsLapsing(60, 0, 9 * 60_000), ["repo"]);
         const clock = yield* TestClock.make();
         const kept = keptVerdicts();
         const sweep = Effect.gen(function* () {
@@ -4548,5 +4573,110 @@ test("a keep's first recheck time does not move when an unrelated keep is rememb
         ),
       );
       expect(yield* rememberIn(runs, yield* TestClock.make())).toEqual(alone);
+    }),
+  ));
+
+test("a kept checkout made a plain directory while its Run's walk is remembered is neither nominated nor removed", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const [run] = yield* keptRuns(["run-1"], ["one", "two"]);
+      const gitDir = String.raw`test -e .git || exit 1; printf '%s/.git\n' "$PWD"`;
+      const elsewhere = join(rig.root, "elsewhere");
+      yield* fakeGitAnswering(
+        {
+          "worktree list --porcelain -z": `worktree $PWD\\0HEAD abc\\0\\0worktree ${elsewhere}\\0HEAD abc\\0\\0`,
+        },
+        {},
+        {
+          "rev-parse --path-format=absolute --git-dir": gitDir,
+          "rev-parse --path-format=absolute --git-common-dir": gitDir,
+        },
+      );
+      const clock = yield* TestClock.make();
+      const sweeper = runCheckoutsSweeper({
+        runs: [run!],
+        sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+        kept: keptVerdicts(),
+      });
+      const judge = sweeper.judge.pipe(Effect.provideService(Clock.Clock, clock));
+      expect((yield* judge).remove).toEqual([]);
+
+      const two = `${run!.dir}/two`;
+      yield* fs.remove(`${two}/.git`, { recursive: true });
+      yield* fs.writeFileString(`${two}/notes.txt`, "mine\n");
+      expect((yield* judge).remove).toEqual([]);
+      expect(
+        yield* sweeper.remove({ kind: "run-checkout", target: two, bytes: 0, reason: "ended" }),
+      ).toEqual({ kept: "it is not a checkout any more" });
+      expect(yield* fs.readFileString(`${two}/notes.txt`)).toBe("mine\n");
+    }),
+  ));
+
+test("keeps two sweepers remember in one pass are rechecked at most half in any sweep between them", () =>
+  runOnPath(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const early = idsLapsing(34, 0, 9 * 60_000);
+        const late = idsLapsing(26, 20.5 * 60_000, 30 * 60_000);
+        const few = yield* keptRuns(Arr.take(early, 8), ["repo"]);
+        const many = yield* keptRuns([...Arr.drop(early, 8), ...late], ["repo"]);
+        const clock = yield* TestClock.make();
+        const kept = keptVerdicts();
+        const sweep = Effect.gen(function* () {
+          yield* fs.remove(gitLog(), { force: true });
+          for (const runs of [few, many]) {
+            yield* runCheckoutsSweeper({
+              runs,
+              sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+              kept,
+            }).judge;
+          }
+          return yield* checkoutsListed();
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+        expect((yield* sweep).length).toBe(60);
+        const rechecked: Array<ReadonlyArray<string>> = [];
+        for (const _ of Arr.range(1, 3)) {
+          yield* clock.adjust(10 * 60_000 + 10_000);
+          rechecked.push(yield* sweep);
+        }
+        expect(Arr.map(rechecked, (one) => one.length <= 30)).toEqual([true, true, true]);
+        expect(new Set(rechecked.flat()).size).toBe(60);
+      }),
+    ),
+  ));
+
+test("in a crowded pass the half of keeps whose own times come first keep them", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const runs = yield* keptRuns(idsLapsing(60, 0, 9 * 60_000), ["repo"]);
+      const rememberIn = (some: ReadonlyArray<RunFacts>) =>
+        Effect.gen(function* () {
+          const kept = keptVerdicts();
+          yield* runCheckoutsSweeper({
+            runs: some,
+            sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+            kept,
+          }).judge.pipe(Effect.provideService(Clock.Clock, yield* TestClock.make()));
+          return Arr.map(some, (run) => ({
+            dir: run.dir,
+            until: kept.checkouts.get(`${run.dir}/repo`)?.until ?? Number.NaN,
+          }));
+        });
+      const alone = Arr.flatten(yield* Effect.forEach(runs, (run) => rememberIn([run])));
+      const together = new Map(
+        Arr.map(yield* rememberIn(runs), (one) => [one.dir, one.until] as const),
+      );
+      const first = Arr.take(
+        Arr.sort(
+          alone,
+          Order.mapInput(Order.Number, (one: { until: number }) => one.until),
+        ),
+        30,
+      );
+      expect(Arr.map(first, (one) => together.get(one.dir))).toEqual(
+        Arr.map(first, (one) => one.until),
+      );
     }),
   ));
