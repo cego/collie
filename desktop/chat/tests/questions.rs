@@ -1,42 +1,56 @@
 //! The question the chat asks: its recommended option is preselected, and a typed message answers it.
 
 use collie_desktop_chat::agui::{Message, Part, Role};
+use collie_desktop_chat::attachments::Attached;
 use collie_desktop_chat::chat;
+use collie_desktop_chat::host::Done;
 use collie_desktop_chat::window::Alone;
 use rune::edit::TextEdit;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
 
-type Asked = Arc<Mutex<Vec<(String, Value)>>>;
+type Asked = Arc<Mutex<Vec<(String, Value, Option<Done<Alone>>)>>>;
 
 fn asking(options: &[&str]) -> (Alone, Asked, String) {
     let asked: Asked = Arc::default();
     let mut alone = Alone::default();
     let requests = asked.clone();
-    alone.request = Some(Box::new(move |tag, payload, _| {
-        requests.lock().unwrap().push((tag.into(), payload))
+    alone.request = Some(Box::new(move |tag, payload, done| {
+        requests
+            .lock()
+            .unwrap()
+            .push((tag.into(), payload, Some(done)))
     }));
-    let args = json!({
+    let args = question_args(options, false);
+    alone.chat.transcript.messages.push(asks("ask-1", &args));
+    alone.chat.transcript.running = true;
+    (alone, asked, args)
+}
+
+fn question_args(options: &[&str], multi_select: bool) -> String {
+    json!({
         "questions": [{
             "question": "How should ticket 03 land?",
             "header": "Landing",
             "options": options.iter().map(|label| json!({ "label": label })).collect::<Vec<_>>(),
+            "multiSelect": multi_select,
         }],
     })
-    .to_string();
-    alone.chat.transcript.messages.push(Message {
-        id: "m1".into(),
+    .to_string()
+}
+
+fn asks(id: &str, args: &str) -> Message {
+    Message {
+        id: format!("m-{id}"),
         role: Role::Assistant,
         parts: vec![Part::ToolCall {
-            id: "ask-1".into(),
+            id: id.into(),
             name: "AskUserQuestion".into(),
-            arguments: args.clone(),
+            arguments: args.into(),
             output: None,
         }],
         about: None,
-    });
-    alone.chat.transcript.running = true;
-    (alone, asked, args)
+    }
 }
 
 fn tags(asked: &Asked) -> Vec<String> {
@@ -44,7 +58,7 @@ fn tags(asked: &Asked) -> Vec<String> {
         .lock()
         .unwrap()
         .iter()
-        .map(|(t, _)| t.clone())
+        .map(|(t, _, _)| t.clone())
         .collect()
 }
 
@@ -62,9 +76,8 @@ fn a_recommended_second_option_is_selected_when_the_card_opens_and_confirming_an
         )
     );
     chat::send(&mut alone, false);
+    assert_eq!(tags(&asked), ["answer"]);
     let asked = asked.lock().unwrap();
-    assert_eq!(asked.len(), 1, "{asked:?}");
-    assert_eq!(asked[0].0, "answer");
     assert_eq!(
         asked[0].1["answers"],
         json!({ "How should ticket 03 land?": "Rebase first (Recommended)" })
@@ -94,4 +107,82 @@ fn a_message_sent_while_a_question_is_open_answers_it_in_the_humans_words_and_st
         "nothing queued behind the question"
     );
     assert_eq!(alone.chat.composer.text, "");
+}
+
+#[test]
+fn a_question_left_by_a_stopped_turn_does_not_take_a_later_turns_reply() {
+    let (mut alone, asked, args) = asking(&["Merge as is", "Rebase first"]);
+    alone.chat.transcript.messages.push(Message::user(
+        "u2",
+        vec![Part::Text("Something else".into())],
+        None,
+    ));
+    alone.chat.composer = TextEdit::new("Keep going");
+    chat::send(&mut alone, false);
+    assert!(tags(&asked).is_empty(), "{:?}", tags(&asked));
+    assert_eq!(alone.chat.queue.len(), 1, "queued behind the turn");
+
+    alone.chat.transcript.messages.push(asks("ask-2", &args));
+    alone.chat.composer = TextEdit::new("Rebase");
+    chat::send(&mut alone, false);
+    assert_eq!(tags(&asked), ["answer"]);
+    assert_eq!(asked.lock().unwrap()[0].1["toolCallId"], "ask-2");
+}
+
+#[test]
+fn a_typed_answer_with_a_file_attached_answers_and_keeps_the_file_for_a_later_message() {
+    let (mut alone, asked, _) = asking(&["Merge as is", "Rebase first"]);
+    let file = Attached {
+        id: "a".into(),
+        name: "notes.txt".into(),
+        size: 10.0,
+        media_type: "text/plain".into(),
+    };
+    alone.chat.attached = vec![file.clone()];
+    alone.chat.composer = TextEdit::new("Rebase first");
+    chat::send(&mut alone, false);
+    assert_eq!(tags(&asked), ["answer"]);
+    assert!(
+        alone.chat.queue.is_empty(),
+        "nothing queued behind the question"
+    );
+    assert_eq!(alone.chat.attached, vec![file]);
+    assert_eq!(alone.chat.composer.text, "");
+}
+
+#[test]
+fn a_multi_select_questions_lone_recommendation_is_selected_when_the_card_opens() {
+    let (alone, _, _) = asking(&[]);
+    let args = question_args(&["Lint", "Tests (Recommended)", "Docs"], true);
+    assert_eq!(
+        alone.chat.answers("ask-9", &args),
+        Some(
+            [(
+                "How should ticket 03 land?".to_string(),
+                "Tests (Recommended)".to_string()
+            )]
+            .into()
+        )
+    );
+}
+
+#[test]
+fn a_typed_answer_the_core_refuses_comes_back_to_an_untouched_composer() {
+    let (mut alone, asked, _) = asking(&["Merge as is", "Rebase first"]);
+    alone.chat.composer = TextEdit::new("Split it into two MRs");
+    chat::send(&mut alone, false);
+    let done = asked.lock().unwrap()[0].2.take().expect("answer asked");
+    done(&mut alone, Err("core went away".into()));
+    assert_eq!(alone.chat.composer.text, "Split it into two MRs");
+    assert_eq!(alone.chat.failed.as_deref(), Some("core went away"));
+
+    alone.chat.composer = TextEdit::new("Again");
+    chat::send(&mut alone, false);
+    alone.chat.composer = TextEdit::new("newer words");
+    let done = asked.lock().unwrap()[1]
+        .2
+        .take()
+        .expect("answer asked again");
+    done(&mut alone, Err("core went away".into()));
+    assert_eq!(alone.chat.composer.text, "newer words");
 }

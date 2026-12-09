@@ -673,7 +673,7 @@ fn tool<S: Host>(
     output: Option<&str>,
 ) -> El {
     let running = chat.transcript.running;
-    if name == "AskUserQuestion" && output.is_none() && running && !questions_of(args).is_empty() {
+    if output.is_none() && chat.open_question().is_some_and(|(open, _)| open == id) {
         return question::<S>(chat, k, id, args);
     }
     let row_said = tool_row(name, args);

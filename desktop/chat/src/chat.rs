@@ -1,6 +1,6 @@
 //! The Flock chat's state, and what each thing the human does asks of Desktop's core.
 
-use crate::agui::{Part, Transcript};
+use crate::agui::{Part, Role, Transcript};
 use crate::attachments::{Attached, cap_refusal, pasted_name, transfer_key};
 use crate::choices::{
     ChatStatus, Draft, Queued, SetChoice, chat_announcement, choice_notices, refusal_said,
@@ -527,7 +527,7 @@ impl Chat {
             .filter(|o| o.label.ends_with("(Recommended)"))
             .map(|o| o.label.clone())
             .collect();
-        if q.multi_select || recommended.len() != 1 {
+        if recommended.len() != 1 {
             return Vec::new();
         }
         recommended
@@ -544,15 +544,21 @@ impl Chat {
             .collect()
     }
 
-    /// The question the chat is waiting on an answer to, as its tool call's id and arguments.
+    /// The question the live turn is waiting on an answer to, as its tool call's id and
+    /// arguments; one a stopped turn left unanswered is not.
     pub fn open_question(&self) -> Option<(String, String)> {
         if !self.transcript.running {
             return None;
         }
-        self.transcript
-            .messages
+        let messages = &self.transcript.messages;
+        let turn = messages
+            .iter()
+            .rposition(|m| m.role == Role::User)
+            .map_or(0, |at| at + 1);
+        messages[turn..]
             .iter()
             .flat_map(|m| &m.parts)
+            .rev()
             .find_map(|p| match p {
                 Part::ToolCall {
                     id,
@@ -760,18 +766,20 @@ fn next_queued<S: Host>(s: &mut S) {
 pub fn send<S: Host>(s: &mut S, now: bool) {
     let chat = s.chat_mut();
     let draft = chat.draft();
-    if let Some((id, args)) = chat.open_question().filter(|_| draft.files.is_empty()) {
-        if draft.text.is_empty() {
-            answer(s, &id, &args);
-        } else {
-            chat.clear_draft();
+    if let Some((id, args)) = chat.open_question() {
+        if !draft.text.is_empty() {
+            chat.composer.clear();
             let answers = questions_of(&args)
                 .into_iter()
                 .map(|q| (q.question, draft.text.clone()))
                 .collect();
-            answer_with(s, &id, answers);
+            answer_with(s, &id, answers, Some(draft.text));
+            return;
         }
-        return;
+        if let Some(answers) = chat.answers(&id, &args) {
+            answer_with(s, &id, answers, None);
+            return;
+        }
     }
     if draft.text.is_empty() && draft.files.is_empty() {
         return;
@@ -1299,11 +1307,17 @@ pub fn set_proactive<S: Host>(s: &mut S, proactive: bool) {
 /// Answers the question the chat asked in tool call `id`.
 pub fn answer<S: Host>(s: &mut S, id: &str, args: &str) {
     if let Some(answers) = s.chat().answers(id, args) {
-        answer_with(s, id, answers);
+        answer_with(s, id, answers, None);
     }
 }
 
-fn answer_with<S: Host>(s: &mut S, id: &str, answers: BTreeMap<String, String>) {
+/// Answers tool call `id`; `typed` words a refused answer gives back to an empty composer.
+fn answer_with<S: Host>(
+    s: &mut S,
+    id: &str,
+    answers: BTreeMap<String, String>,
+    typed: Option<String>,
+) {
     s.chat_mut().answered.insert(id.into());
     let id = id.to_string();
     let key = s.chat().key();
@@ -1320,6 +1334,9 @@ fn answer_with<S: Host>(s: &mut S, id: &str, answers: BTreeMap<String, String>) 
                     let chat = s.chat_mut();
                     chat.answered.remove(&id);
                     chat.failed = Some(why);
+                    if let Some(typed) = typed.filter(|_| chat.composer.text.trim().is_empty()) {
+                        chat.composer = TextEdit::new(&typed);
+                    }
                 });
             }
         },
