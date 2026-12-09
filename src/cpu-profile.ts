@@ -8,7 +8,7 @@ import { HostRefused } from "./board-model";
 import { monotonicMs } from "./costs";
 import { stringifyJson } from "./json";
 import { nowIso } from "./time";
-import { spanNameOf, turnTime } from "./turns";
+import { spanNameOf, startTurnTime, stopTurnTime } from "./turns";
 
 export const MAX_PROFILE_MS = 600_000;
 const SAMPLE_US = 1000;
@@ -202,16 +202,9 @@ export const rankStatements = (
 
 const turnsTimedOver = (window: Effect.Effect<void>) =>
   Effect.acquireUseRelease(
-    Effect.sync(() => {
-      const kept = new Map<string, number>();
-      turnTime.bySpan = kept;
-      return kept;
-    }),
-    (kept) => Effect.as(window, kept),
-    () =>
-      Effect.sync(() => {
-        turnTime.bySpan = undefined;
-      }),
+    Effect.sync(startTurnTime),
+    () => Effect.andThen(window, Effect.sync(stopTurnTime)),
+    () => Effect.sync(stopTurnTime),
   );
 
 const rankTurns = (kept: ReadonlyMap<string, number>, mainThreadMs: number, top: number) => {
@@ -254,27 +247,25 @@ const sampleHost = Effect.fn("Host.profile")(function* (
   yield* posting(session, "Profiler.setSamplingInterval", { interval: SAMPLE_US });
   yield* posting(session, "Profiler.start");
   const { kept } = yield* statementsTimed;
-  const began = { at: monotonicMs(), cpu: process.cpuUsage(), thread: process.threadCpuUsage() };
-  const turned = yield* turnsTimedOver(window);
+  const began = { at: monotonicMs(), cpu: process.cpuUsage() };
+  const { bySpan, mainThreadMs } = yield* turnsTimedOver(window);
+  const used = process.cpuUsage(began.cpu);
+  const windowMs = monotonicMs() - began.at;
   const { profile } = yield* Schema.decodeUnknownEffect(Stopped)(
     yield* posting(session, "Profiler.stop"),
   ).pipe(Effect.orDie);
   const ranked = yield* Schema.decodeUnknownEffect(CpuProfile)(profile).pipe(Effect.orDie);
-  const used = process.cpuUsage(began.cpu);
-  const threadUsed = process.threadCpuUsage(began.thread);
-  const windowMs = monotonicMs() - began.at;
   const dir = `${stateDir}/profiles`;
   const path = `${dir}/host-${Str.replaceAll(":", "-")(yield* nowIso)}.cpuprofile`;
   yield* fs.makeDirectory(dir, { recursive: true });
   yield* fs.writeFileString(path, stringifyJson(profile));
-  const mainThreadMs = (threadUsed.user + threadUsed.system) / 1000;
   const answered: HostProfile = {
     path,
     windowMs,
     cpu: { processMs: (used.user + used.system) / 1000, mainThreadMs },
     functions: rankProfile(ranked, top),
     statements: rankStatements(kept, top),
-    turns: rankTurns(turned, mainThreadMs, top),
+    turns: rankTurns(bySpan, mainThreadMs, top),
   };
   return answered;
 }, Effect.scoped);

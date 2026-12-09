@@ -1,4 +1,4 @@
-import { Context, Tracer } from "effect";
+import { Context, Effect, Fiber, Tracer } from "effect";
 import * as Arr from "effect/Array";
 import * as Scheduler from "effect/Scheduler";
 
@@ -19,6 +19,10 @@ export const spanNameOf = (fiber: Pick<RunningFiber, "context"> | undefined) => 
 
 interface TurnTime {
   bySpan: Map<string, number> | undefined;
+  inTask: boolean;
+  span: string | undefined;
+  from: number;
+  began: number;
 }
 
 const threadCpuMs = () => {
@@ -26,7 +30,62 @@ const threadCpuMs = () => {
   return (used.user + used.system) / 1000;
 };
 
-export const turnTime: TurnTime = { bySpan: undefined };
+export const turnTime: TurnTime = {
+  bySpan: undefined,
+  inTask: false,
+  span: undefined,
+  from: 0,
+  began: 0,
+};
+
+const credit = (bySpan: Map<string, number>) => {
+  const at = threadCpuMs();
+  const span = turnTime.span ?? NO_SPAN;
+  bySpan.set(span, (bySpan.get(span) ?? 0) + at - turnTime.from);
+  turnTime.from = at;
+  return at;
+};
+
+const entered = (span: string) => {
+  const bySpan = turnTime.bySpan;
+  if (!turnTime.inTask || bySpan === undefined || span === turnTime.span) {
+    return;
+  }
+  if (turnTime.span !== undefined) {
+    credit(bySpan);
+  }
+  turnTime.span = span;
+};
+
+export const startTurnTime = () => {
+  turnTime.bySpan = new Map();
+  turnTime.began = turnTime.from = threadCpuMs();
+  if (turnTime.inTask) {
+    turnTime.span = spanNameOf(Fiber.getCurrent());
+  }
+};
+
+export const stopTurnTime = () => {
+  const bySpan = turnTime.bySpan ?? new Map<string, number>();
+  const ended = turnTime.inTask && turnTime.bySpan !== undefined ? credit(bySpan) : threadCpuMs();
+  turnTime.bySpan = undefined;
+  return { bySpan, mainThreadMs: ended - turnTime.began };
+};
+
+const evaluate = "~effect/Effect/evaluate";
+
+export const turnTracer = (inner: Tracer.Tracer) =>
+  Tracer.make({
+    span: (options) => inner.span(options),
+    context: (primitive, fiber) => {
+      if (turnTime.bySpan !== undefined) {
+        entered(spanNameOf(fiber));
+      }
+      return inner.context === undefined
+        ? primitive[evaluate](fiber)
+        : inner.context(primitive, fiber);
+    },
+  });
 
 class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   readonly front: Array<() => void> = [];
@@ -34,9 +93,6 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
   private left: Array<() => void> = [];
   private at = 0;
   private running = false;
-  private span: string | undefined;
-  private spanFrom = 0;
-  private inTask = false;
 
   constructor(
     private readonly first: () => boolean,
@@ -78,35 +134,19 @@ class TurnDispatcher implements Scheduler.SchedulerDispatcher {
     });
   }
 
-  entered(span: string) {
-    const bySpan = turnTime.bySpan;
-    if (!this.inTask || bySpan === undefined || span === this.span) {
-      return;
-    }
-    if (this.span === undefined) {
-      this.span = span;
-      return;
-    }
-    const at = threadCpuMs();
-    bySpan.set(this.span, (bySpan.get(this.span) ?? 0) + at - this.spanFrom);
-    this.span = span;
-    this.spanFrom = at;
-  }
-
   private run(task: () => void) {
-    const bySpan = turnTime.bySpan;
-    if (bySpan === undefined) {
-      return task();
+    turnTime.inTask = true;
+    turnTime.span = undefined;
+    if (turnTime.bySpan !== undefined) {
+      turnTime.from = threadCpuMs();
     }
-    this.inTask = true;
-    this.span = undefined;
-    this.spanFrom = threadCpuMs();
     try {
       task();
     } finally {
-      const span = this.span ?? NO_SPAN;
-      bySpan.set(span, (bySpan.get(span) ?? 0) + threadCpuMs() - this.spanFrom);
-      this.inTask = false;
+      if (turnTime.bySpan !== undefined) {
+        credit(turnTime.bySpan);
+      }
+      turnTime.inTask = false;
     }
   }
 
@@ -145,9 +185,6 @@ export class TurnScheduler implements Scheduler.Scheduler {
   private since = 0;
   private readonly yielded = new WeakSet<object>();
   shouldYield(fiber: RunningFiber) {
-    if (turnTime.bySpan !== undefined) {
-      this.dispatcher.entered(spanNameOf(fiber));
-    }
     if (this.yielded.delete(fiber) || fiber.currentOpCount === 1) {
       this.since = this.now();
     }
@@ -170,3 +207,13 @@ export class TurnScheduler implements Scheduler.Scheduler {
     return this.dispatcher;
   }
 }
+
+export const onTurns =
+  (scheduler: TurnScheduler) =>
+  <A, E, R>(self: Effect.Effect<A, E, R>) =>
+    Effect.flatMap(Effect.tracer, (tracer) =>
+      self.pipe(
+        Effect.provideService(Scheduler.Scheduler, scheduler),
+        Effect.provideService(Tracer.Tracer, turnTracer(tracer)),
+      ),
+    );

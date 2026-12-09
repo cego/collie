@@ -1,17 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import {
-  Clock,
-  Context,
-  Deferred,
-  Effect,
-  Fiber,
-  FileSystem,
-  Layer,
-  Scheduler,
-  Schema,
-  Tracer,
-} from "effect";
+import { Clock, Context, Deferred, Effect, Fiber, FileSystem, Layer, Schema, Tracer } from "effect";
 import { TestClock } from "effect/testing";
 import type { Scope } from "effect";
 import type { PlatformServices } from "../src/platform";
@@ -31,7 +20,7 @@ import * as Str from "effect/String";
 import * as Arr from "effect/Array";
 import { until } from "./support/host";
 import { MODULES, hosted } from "./support/hosted";
-import { TurnScheduler } from "../src/turns";
+import { onTurns, startTurnTime, stopTurnTime, TurnScheduler } from "../src/turns";
 
 const busyHost = <A, E>(
   body: (
@@ -149,6 +138,18 @@ test("the profile RPC ranks the same SQL once for each span that issued it, and 
     }),
   ));
 
+const threadMs = () => {
+  const used = process.threadCpuUsage();
+  return (used.user + used.system) / 1000;
+};
+
+const spinFor = (ms: number) => {
+  const until = threadMs() + ms;
+  while (threadMs() < until) {
+    continue;
+  }
+};
+
 const profiledOverRpc = (dir: string, window: Effect.Effect<unknown>) =>
   Effect.gen(function* () {
     const handlers = yield* Layer.build(
@@ -173,17 +174,7 @@ test("the profile RPC credits the CPU its turns used to the innermost span runni
     Effect.gen(function* () {
       const dir = yield* (yield* FileSystem.FileSystem).makeTempDirectoryScoped();
       const turns = new TurnScheduler();
-      const threadMs = () => {
-        const used = process.threadCpuUsage();
-        return (used.user + used.system) / 1000;
-      };
-      const spin = (ms: number) =>
-        Effect.sync(() => {
-          const until = threadMs() + ms;
-          while (threadMs() < until) {
-            continue;
-          }
-        });
+      const spin = (ms: number) => Effect.sync(() => spinFor(ms));
       const inner = Effect.fn("turns.inner")(function* () {
         yield* spin(5);
       });
@@ -192,7 +183,12 @@ test("the profile RPC credits the CPU its turns used to the innermost span runni
           discard: true,
         });
       const here = Effect.fn("turns.here")(function* () {
-        yield* busy(Effect.andThen(spin(5), inner()));
+        yield* busy(
+          Effect.gen(function* () {
+            yield* inner();
+            spinFor(5);
+          }),
+        );
       });
       const there = Effect.fn("turns.there")(function* () {
         yield* busy(spin(5));
@@ -218,7 +214,7 @@ test("the profile RPC credits the CPU its turns used to the innermost span runni
               afterwards = fiber;
             }),
           ),
-          Effect.provideService(Scheduler.Scheduler, turns),
+          onTurns(turns),
         ),
       );
       yield* Fiber.interrupt(afterwards!);
@@ -230,6 +226,32 @@ test("the profile RPC credits the CPU its turns used to the innermost span runni
       expect(byName.get("turns.here")!.ms).toBeLessThan(byName.get("turns.inner")!.ms * 2);
       expect(byName.get("turns.asleep")?.ms ?? 0).toBeLessThan(10);
       expect(byName.has("turns.after")).toBe(false);
+    }),
+  ));
+
+test("turn time opened and closed inside one task counts only what ran between them, and a span's work after its child returns as its own", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const child = Effect.fn("window.child")(function* () {
+        yield* Effect.sync(() => spinFor(10));
+      });
+      const parent = Effect.fn("window.parent")(function* () {
+        yield* Effect.yieldNow;
+        spinFor(30);
+        startTurnTime();
+        spinFor(20);
+        yield* child();
+        spinFor(20);
+        const counted = stopTurnTime();
+        spinFor(30);
+        return counted;
+      });
+      const { bySpan, mainThreadMs } = yield* parent().pipe(onTurns(new TurnScheduler()));
+      expect(bySpan.get("window.parent")).toBeGreaterThanOrEqual(40);
+      expect(bySpan.get("window.parent")).toBeLessThan(55);
+      expect(bySpan.get("window.child")).toBeGreaterThanOrEqual(10);
+      expect(bySpan.get("window.child")).toBeLessThan(20);
+      expect(mainThreadMs).toBeLessThan(65);
     }),
   ));
 
