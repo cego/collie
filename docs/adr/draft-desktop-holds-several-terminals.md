@@ -52,8 +52,10 @@ tools, the Task context as system prompt, and the `task-turn` hook that keeps ea
 the human sends as a Task note. It runs in the Task's own checkout while one is on disk,
 else in the Task's own folder in the host's state directory. Core labels on the terminal
 name the Task, so the host finds it again from core's roster. There is at most one per
-Task, and it outlives Desktop. Desktop draws today's Task chat only against a host that
-refuses the action.
+Task, and it outlives Desktop. Desktop draws today's Task chat only against an older host
+that refuses `task_chat` as an unknown action. Any other failure from a host that knows the
+action, such as a launch that fails, is shown as that failure, never answered with a drawn
+chat on the PC.
 Turned down:
 
 - Desktop launching it. It would die with Desktop, run on the PC instead of the Task's
@@ -75,8 +77,8 @@ do not emit such links.
 
 - An older Desktop never sends `task_chat` and keeps its drawn Task chat. `TaskView.chat`
   is optional, so `TaskView` stays at protocol 5 and an older Desktop ignores it.
-- Each drawn pane is one `herdr-core connect` over the Machine's SSH master. Nothing caps
-  them beyond what is drawn.
+- Each drawn pane is its own `herdr-core connect`: a channel on the Machine's SSH master
+  for a remote Machine, a local process for Local. Nothing caps them beyond what is drawn.
 - What the human types into the Task chat stays in the TUI. Desktop never reads it; the
   hook keeps it as Task notes, which the Task's next Hand-over reads.
 - A Task chat ends when its harness exits. Finished Tasks' chats are not ended for them.

@@ -141,7 +141,9 @@ from a backing store: xterm.js 6, which drew the pane then, used its DOM rendere
   to the window, the Flock chat beside it, or Desktop's zoom.
 - **Keys.** The terminal takes the keyboard when the tab opens, after a pick or Reattach,
   unless a field outside its box has it, and on any click inside its box.
-- **Type.** The terminal draws in CaskaydiaMono Nerd Font where it is installed, then in
-  common terminal fonts, then in the platform's monospace. It draws at 16 CSS pixels:
-  Ghostty's default 12pt on a 96-dpi Linux desktop. Desktop rasterises the glyphs itself,
-  in Rust, at its monitor's own scale ([ADR-0047](0047-desktop-draws-at-its-monitors-own-scale.md)).
+- **Type.** The webview's terminal drew in CaskaydiaMono Nerd Font where it was installed,
+  then in common terminal fonts, then in the platform's monospace, at 16 CSS pixels:
+  Ghostty's default 12pt on a 96-dpi Linux desktop. The native Desktop that replaced it
+  follows the human's Ghostty config instead, and with none draws JetBrains Mono Nerd Font
+  at 12 pt, rasterised in Rust at its monitor's own scale
+  ([ADR-0047](0047-desktop-draws-at-its-monitors-own-scale.md); [`desktop/README.md`](../../desktop/README.md#go-to-panes-terminal)).
