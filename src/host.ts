@@ -751,15 +751,24 @@ export const slowRpcsLayer = Layer.succeed(SlowRpcs)((effect, { rpc }) =>
       }),
 );
 
+const eventStreams = new WeakSet<object>();
+
+export const awaitingEvents = <A, E, R>(stream: Stream.Stream<A, E, R>) => {
+  eventStreams.add(stream);
+  return stream;
+};
+
 const serveAnswer = <A, E, R>(
   answer: Effect.Effect<A, E, R> | Stream.Stream<A, E, R>,
   name: string,
 ) => {
   if (Stream.isStream(answer)) {
     return Stream.transformPull(
-      firstValueTimed(answer, (ms) =>
-        Effect.logWarning(`the ${name} stream took ${ms} ms to send its first value`),
-      ),
+      eventStreams.has(answer)
+        ? answer
+        : firstValueTimed(answer, (ms) =>
+            Effect.logWarning(`the ${name} stream took ${ms} ms to send its first value`),
+          ),
       (pull, scope) =>
         Effect.map(Foreground, ({ serve }) => {
           let first = true;
@@ -3871,7 +3880,7 @@ export const frontDoorHandlers = (
             ),
             Effect.provideContext(bun),
           ),
-        cleanup: () => plainly(judge(listed)),
+        cleanup: () => plainly(judge(listed, env.stateDir)),
         schedules: () => schedules.list,
         changeSchedule: ({ change, request }, { client }) =>
           schedules.change(change, request, whoOf(client)),
@@ -4434,90 +4443,95 @@ export const frontDoorHandlers = (
                   reason: `invalid_state: check ${check} is not one this host took over.`,
                 }),
               )
-            : Stream.fromEffect(
-                Effect.map(Deferred.await(done), (verification) => ({
-                  _tag: "Result" as const,
-                  verification,
-                  ran: true,
-                })),
+            : awaitingEvents(
+                Stream.fromEffect(
+                  Effect.map(Deferred.await(done), (verification) => ({
+                    _tag: "Result" as const,
+                    verification,
+                    ran: true,
+                  })),
+                ),
               );
         },
         measure: ({ runId, base, cwd, plan, pass, reason }, { client }) =>
-          Stream.unwrap(
-            Effect.gen(function* () {
-              const view = yield* known(runId);
-              const { insideRun } = yield* Effect.promise(() => import("./verify"));
-              const { measure } = yield* Effect.promise(() => import("./measurement"));
-              const where = cwd ?? view.cwd;
-              if (!(yield* insideRun(where, { cwd: view.cwd, worktree: null }))) {
-                return yield* new HostRefused({
-                  reason: `${REFUSED_INPUT}: "${where}" is not inside run ${runId}; a Measurement's candidate is the Run's own tree.`,
-                });
-              }
-              return Stream.callback<typeof MeasureEvent.Type, HostRefused>(
-                (queue) =>
-                  Effect.gen(function* () {
-                    const runRecords = yield* RunRecords;
-                    const answered = yield* measure({
-                      stateDir: env.stateDir,
-                      env,
-                      ask: {
-                        runId,
-                        base,
-                        cwd: where,
-                        plan,
-                        pass,
-                        ...(reason !== undefined && { reason }),
-                      },
-                      evidence: evidenceDir(env.stateDir, runId),
-                      awaiting: controlOf(runRecords, AWAITING, runId),
-                      stopped: controlSet(runId, STOP).pipe(
-                        Effect.provideService(RunRecords, runRecords),
-                      ),
-                      untilStopped: untilControlSet(runId, STOP).pipe(
-                        Effect.provideService(RunRecords, runRecords),
-                      ),
-                      say: (text) => Queue.offer(queue, { _tag: "Said", text }).pipe(Effect.asVoid),
-                    }).pipe(
-                      Effect.mapError(
-                        (cause) => new HostRefused({ reason: `${REFUSED_INPUT}: ${cause.why}` }),
-                      ),
-                      Effect.result,
-                    );
-                    if (answered._tag === "Failure") {
-                      return yield* Queue.fail(queue, answered.failure);
-                    }
-                    if (answered.success === "stopped") {
-                      return yield* Queue.fail(
-                        queue,
-                        new HostRefused({
-                          reason: `invalid_state: run ${runId} was stopped before its Measurement finished, so none was recorded.`,
-                        }),
-                      );
-                    }
-                    const { measurement, ran } = answered.success;
-                    if (ran) {
-                      yield* recordAudit(trail(runId), {
-                        operation: "measure",
-                        request: measurement.id,
-                        ...whoOf(client),
-                        asked: {
+          awaitingEvents(
+            Stream.unwrap(
+              Effect.gen(function* () {
+                const view = yield* known(runId);
+                const { insideRun } = yield* Effect.promise(() => import("./verify"));
+                const { measure } = yield* Effect.promise(() => import("./measurement"));
+                const where = cwd ?? view.cwd;
+                if (!(yield* insideRun(where, { cwd: view.cwd, worktree: null }))) {
+                  return yield* new HostRefused({
+                    reason: `${REFUSED_INPUT}: "${where}" is not inside run ${runId}; a Measurement's candidate is the Run's own tree.`,
+                  });
+                }
+                return Stream.callback<typeof MeasureEvent.Type, HostRefused>(
+                  (queue) =>
+                    Effect.gen(function* () {
+                      const runRecords = yield* RunRecords;
+                      const answered = yield* measure({
+                        stateDir: env.stateDir,
+                        env,
+                        ask: {
+                          runId,
                           base,
                           cwd: where,
                           plan,
                           pass,
                           ...(reason !== undefined && { reason }),
                         },
-                        result: Schema.Json,
-                        value: { measurement: measurement.id, result: measurement.result._tag },
-                      }).pipe(Effect.orDie);
-                    }
-                    yield* Queue.offer(queue, { _tag: "Result", measurement, ran });
-                    yield* Queue.end(queue);
-                  }).pipe(Effect.provideContext(hosted)),
-                { bufferSize: 16 },
-              );
-            }),
+                        evidence: evidenceDir(env.stateDir, runId),
+                        awaiting: controlOf(runRecords, AWAITING, runId),
+                        stopped: controlSet(runId, STOP).pipe(
+                          Effect.provideService(RunRecords, runRecords),
+                        ),
+                        untilStopped: untilControlSet(runId, STOP).pipe(
+                          Effect.provideService(RunRecords, runRecords),
+                        ),
+                        say: (text) =>
+                          Queue.offer(queue, { _tag: "Said", text }).pipe(Effect.asVoid),
+                      }).pipe(
+                        Effect.mapError(
+                          (cause) => new HostRefused({ reason: `${REFUSED_INPUT}: ${cause.why}` }),
+                        ),
+                        Effect.result,
+                      );
+                      if (answered._tag === "Failure") {
+                        return yield* Queue.fail(queue, answered.failure);
+                      }
+                      if (answered.success === "stopped") {
+                        return yield* Queue.fail(
+                          queue,
+                          new HostRefused({
+                            reason: `invalid_state: run ${runId} was stopped before its Measurement finished, so none was recorded.`,
+                          }),
+                        );
+                      }
+                      const { measurement, ran } = answered.success;
+                      if (ran) {
+                        yield* recordAudit(trail(runId), {
+                          operation: "measure",
+                          request: measurement.id,
+                          ...whoOf(client),
+                          asked: {
+                            base,
+                            cwd: where,
+                            plan,
+                            pass,
+                            ...(reason !== undefined && { reason }),
+                          },
+                          result: Schema.Json,
+                          value: { measurement: measurement.id, result: measurement.result._tag },
+                        }).pipe(Effect.orDie);
+                      }
+                      yield* Queue.offer(queue, { _tag: "Result", measurement, ran });
+                      yield* Queue.end(queue);
+                    }).pipe(Effect.provideContext(hosted)),
+                  { bufferSize: 16 },
+                );
+              }),
+            ),
           ),
         rememberVerification: ({ runId, replace, request }, { client }) =>
           plainly(
@@ -5274,7 +5288,7 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
             Effect.provideService(ForgeHttp, forgeHttp),
           ),
-        toasts: () => Stream.fromPubSub(toasted),
+        toasts: () => awaitingEvents(Stream.fromPubSub(toasted)),
         wrote: ({ paths, fromHook }) =>
           Effect.andThen(
             Effect.sync(() => {

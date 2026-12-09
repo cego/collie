@@ -159,8 +159,8 @@ test("the sweep judges from the model as from disk, reading only the files of Ru
       }).pipe(Effect.provideService(FileSystem.FileSystem, model.reading));
       const boardRead = reads.length;
 
-      const fromDisk = yield* judge(sweepers);
-      const fromModel = yield* judge(Arr.map(sweepers, sweepingWith(model.reading)));
+      const fromDisk = yield* judge(sweepers, dir);
+      const fromModel = yield* judge(Arr.map(sweepers, sweepingWith(model.reading)), dir);
       const removed = Arr.map(fromModel.remove, (item) => item.target);
       const gone = new Set(["ghost", ...Arr.map(Arr.range(1, OLD), (n) => `r${n}`)]);
       const keptRunFiles = Arr.filter(reads.slice(boardRead), (path) => {

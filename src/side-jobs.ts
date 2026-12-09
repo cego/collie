@@ -31,7 +31,7 @@ import type { RunFacts } from "./runs";
 import { herdDir, machineHerd } from "./steering";
 import { listTasks } from "./task";
 import { nowIso } from "./time";
-import { sweep, sweeping } from "./cleanup";
+import { sweepJoining } from "./cleanup";
 import type { Sweeper } from "./cleanup";
 import { keepDiffs } from "./run-detail";
 import { Artefacts } from "./artefacts";
@@ -290,7 +290,7 @@ export const sweepEvery = <E, R>(
   stateDir: string,
   sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>,
 ) =>
-  everyOnGit(SWEEP_EVERY, sweeping.withPermit(sweep(sweepers, stateDir, "host")), {
+  everyOnGit(SWEEP_EVERY, sweepJoining(sweepers, stateDir, "host"), {
     waitFirst: true,
   });
 

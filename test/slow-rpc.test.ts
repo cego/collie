@@ -1,16 +1,27 @@
 import { expect, test } from "bun:test";
-import { Effect, Layer, Logger, Schema, Stream } from "effect";
+import { Clock, Effect, Fiber, Layer, Logger, Option, PubSub, Schema, Stream } from "effect";
+import { TestClock } from "effect/testing";
 import * as Rpc from "effect/rpc/Rpc";
 import type * as RpcClient from "effect/rpc/RpcClient";
 import * as RpcGroup from "effect/rpc/RpcGroup";
 import * as RpcTest from "effect/rpc/RpcTest";
-import { SlowRpcs, slowRpcsLayer, timingFirstValues } from "../src/host";
+import type { Toasted } from "../src/board-model";
+import { SlowRpcs, awaitingEvents, slowRpcsLayer, timingFirstValues } from "../src/host";
 import { fastForward, runEffect } from "./support/effect";
+import { Rig } from "./support/recorder";
+import { watching } from "./support/watching";
 
 const Probe = RpcGroup.make(
   Rpc.make("answer", { payload: { ms: Schema.Finite } }),
   Rpc.make("follow", { payload: { ms: Schema.Finite }, success: Schema.Finite, stream: true }),
+  Rpc.make("listen", { payload: { ms: Schema.Finite }, success: Schema.Finite, stream: true }),
 ).middleware(SlowRpcs);
+
+const slowToStart = (ms: number) =>
+  Stream.concat(
+    Stream.fromEffect(Effect.sleep(ms).pipe(Effect.as(1))),
+    Stream.fromEffect(Effect.sleep("5 minutes").pipe(Effect.as(2))),
+  );
 
 const warnedAsking = <E>(
   ask: (client: RpcClient.RpcClient<RpcGroup.Rpcs<typeof Probe>>) => Effect.Effect<unknown, E>,
@@ -29,11 +40,8 @@ const warnedAsking = <E>(
             timingFirstValues(
               Probe.of({
                 answer: ({ ms }) => Effect.sleep(ms),
-                follow: ({ ms }) =>
-                  Stream.concat(
-                    Stream.fromEffect(Effect.sleep(ms).pipe(Effect.as(1))),
-                    Stream.fromEffect(Effect.sleep("5 minutes").pipe(Effect.as(2))),
-                  ),
+                follow: ({ ms }) => slowToStart(ms),
+                listen: ({ ms }) => awaitingEvents(slowToStart(ms)),
               }),
             ),
           ),
@@ -72,5 +80,51 @@ test("a fast RPC, and a stream that answers in time and stays open for minutes, 
       expect(yield* warnedAsking((client) => Stream.runDrain(client.follow({ ms: 1000 })))).toEqual(
         [],
       );
+    }),
+  ));
+
+test("a stream that waits for events is not logged however long its first event takes", () =>
+  runEffect(
+    Effect.gen(function* () {
+      expect(yield* warnedAsking((client) => Stream.runDrain(client.listen({ ms: 3000 })))).toEqual(
+        [],
+      );
+    }),
+  ));
+
+test("a Desktop's toasts stream waits past the slow mark for its first toast and is not logged as slow", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const host = watching(rig);
+      yield* rig.startCore();
+      const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+      const toast = { runId: "run-late", title: "late", body: "", sound: "done" as const };
+      const warned: Array<string> = [];
+      const logger = Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") {
+          warned.push(String(message));
+        }
+      });
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const clock = yield* TestClock.make();
+          yield* clock.setTime(yield* Clock.currentTimeMillis);
+          yield* Effect.gen(function* () {
+            const toasted = yield* PubSub.unbounded<Toasted>();
+            const desktop = yield* host.doorWith(toasted);
+            const heard = yield* desktop.toasts().pipe(Stream.runHead, Effect.forkScoped);
+            yield* Effect.yieldNow.pipe(
+              Effect.repeat({ until: () => toasted.subscribers.size > 0, times: 10_000 }),
+            );
+            expect(toasted.subscribers.size).toBe(1);
+            yield* clock.adjust("2500 millis");
+            yield* PubSub.publish(toasted, toast);
+            expect(yield* Fiber.join(heard)).toEqual(Option.some(toast));
+          }).pipe(Effect.provideService(Clock.Clock, clock));
+        }).pipe(Effect.provide(Logger.layer([logger])), Effect.scoped),
+      );
+      expect(warned).toEqual([]);
     }),
   ));

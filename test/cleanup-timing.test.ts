@@ -32,11 +32,11 @@ test("a listing over 2 s says each kind's judging time, slowest first, and a fas
   runEffect(
     Effect.gen(function* () {
       const slow = [judgedIn("worktree", "1 second"), judgedIn("task", "3 seconds")];
-      expect(yield* warnedOver(judge(slow), "4 seconds")).toEqual([
+      expect(yield* warnedOver(judge(slow, "listing-slow"), "4 seconds")).toEqual([
         "the cleanup listing took 4000 ms; judging took task 3000 ms, worktree 1000 ms",
       ]);
       const quick = [judgedIn("worktree", "500 millis"), judgedIn("task", "1 second")];
-      expect(yield* warnedOver(judge(quick), "2 seconds")).toEqual([]);
+      expect(yield* warnedOver(judge(quick, "listing-quick"), "2 seconds")).toEqual([]);
     }),
   ));
 
@@ -62,7 +62,7 @@ test("the time spent gathering the sweepers counts, and is named", () =>
       const gathered = Effect.sleep("3 seconds").pipe(
         Effect.as([judgedIn("worktree", "500 millis")]),
       );
-      expect(yield* warnedOver(judge(gathered), "3500 millis")).toEqual([
+      expect(yield* warnedOver(judge(gathered, dir), "3500 millis")).toEqual([
         "the cleanup listing took 3500 ms; gathering took 3000 ms; judging took worktree 500 ms",
       ]);
       expect(yield* warnedOver(sweep(gathered, dir, "host"), "3500 millis")).toEqual([

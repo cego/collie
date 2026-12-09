@@ -104,7 +104,9 @@ says that time and how long each kind took to judge, slowest first:
 `the cleanup listing took 4000 ms; gathering took 500 ms; judging took task 3000 ms, worktree 500 ms`. A stream, such as
 the board's or a record's `runDetail`, is meant to stay open, so only its first value is timed:
 one that took over 2 s is logged as `the runDetail stream took 4900 ms to send its first value`,
-or `the door's runDetail stream took …` for a record the door's thread sent. Lines are written as
+or `the door's runDetail stream took …` for a record the door's thread sent. A stream that
+waits for events, such as `toasts`, `verifyFollow` or `measure`, is not timed: its first value is the first
+event, however long that takes. Lines are written as
 they are logged, those logged while a write is in flight together in the next, so a host
 killed outright loses the lines not yet written: those of the write it was making and any
 logged since. Past 1 MiB the file starts
@@ -620,8 +622,9 @@ Pruning is the worktree kind of the host's cleanup sweep (`src/cleanup.ts`), whi
 every ten minutes beside its merge watch and News, so it happens with no pane open. A
 sweep judges every candidate without removing anything, then removes each settled one
 after judging it again on its own. A board shows what the last sweep said, read from
-`worktrees.json`, and never sweeps itself. One sweep runs at a time, and its clock starts
-when it finishes. `worktrees.json` is rewritten only when something moved.
+`worktrees.json`, and never sweeps itself. One sweep runs at a time per state directory: a
+sweep asked while one runs joins it and answers with its report (`sweepJoining`), and its
+clock starts when it finishes. `worktrees.json` is rewritten only when something moved.
 
 A Renovate clone under `renovate-repositories/` is its own kind of the same sweep: it goes
 once no Run with a row cut a checkout from it and no checkout cut from it is left on disk.
@@ -2535,7 +2538,9 @@ JSON object:
 
 `--profile <dir>` then, after the workload and only while exactly `--live` Tasks are working, profiles the host while each of those waits repeats for 20 s (a repeat that fails, or a control not applied, fails the sample), and
 writes each `collie host profile` answer, statements included, to
-`<dir>/live<N>-<wait>.json`. Those repeats are not timed.
+`<dir>/live<N>-<wait>.json`. Those repeats are not timed, except one more profiled wait, `sweep`:
+a `sweep` asked of the host with six `taskRuns` sent 50 ms after it, whose `taskRunsDuring`
+lists each round's wait and whether the sweep was still running when they answered.
 
 A workload step that failed or took more than 90 s is printed and exits 1, as is a sample that
 did not settle within those 30 s or counted no Moved fact or timed no board build, Git sync round,

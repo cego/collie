@@ -5,7 +5,9 @@ import * as Rec from "effect/Record";
 import {
   Clock,
   Duration,
+  Deferred,
   Effect,
+  Exit,
   FileSystem,
   Option,
   Path,
@@ -107,6 +109,8 @@ export const sizesOf = (paths: ReadonlyArray<string>) =>
 export const sizeOf = (path: string) => sizesOf([path]).pipe(Effect.map(([bytes]) => bytes ?? 0));
 
 export const sweeping = Semaphore.makeUnsafe(1);
+const sweepsUnderWay = new Map<string, Deferred.Deferred<Option.Option<CleanupReport>>>();
+const lastJudged = new Map<string, CleanupReport>();
 
 const KEEP_RECHECK_MS = 30 * 60_000;
 
@@ -280,7 +284,17 @@ const timedJudging = <A, E, R, F, Q>(
     return result;
   });
 
-export const judge = <E = never, R = never>(sweepers: Sweepers<E, R>) =>
+export const judge = <E = never, R = never>(sweepers: Sweepers<E, R>, stateDir: string) =>
+  Effect.suspend(() => {
+    const last = lastJudged.get(stateDir);
+    return sweepsUnderWay.has(stateDir) && last !== undefined
+      ? Effect.succeed(last)
+      : Effect.tap(judging(sweepers), (judged) =>
+          Effect.sync(() => lastJudged.set(stateDir, judged)),
+        );
+  });
+
+const judging = <E, R>(sweepers: Sweepers<E, R>) =>
   timedJudging("listing", sweepers, (sweepers, judgeOf) =>
     Effect.gen(function* () {
       const remove: Array<CleanupItem> = [];
@@ -364,6 +378,38 @@ export const sweep = <E = never, R = never>(
     }),
   );
 
+// WARNING: a sweep asked while another runs in the same state directory answers with that one's report.
+export const sweepJoining = <E, R>(
+  sweepers: Effect.Effect<ReadonlyArray<Sweeper>, E, R>,
+  stateDir: string,
+  by: SweptBy,
+  asked?: Deferred.Deferred<Option.Option<CleanupReport>>,
+) =>
+  Effect.suspend(() => {
+    const swept = sweeping.withPermit(sweep(sweepers, stateDir, by));
+    const underWay = asked ?? sweepsUnderWay.get(stateDir);
+    if (underWay !== undefined) {
+      return Effect.flatMap(
+        Deferred.await(underWay),
+        Option.match({ onNone: () => swept, onSome: Effect.succeed }),
+      );
+    }
+    const done = Deferred.makeUnsafe<Option.Option<CleanupReport>>();
+    sweepsUnderWay.set(stateDir, done);
+    return swept.pipe(
+      Effect.tap((report) =>
+        Effect.sync(() => lastJudged.set(stateDir, { remove: [], keep: report.keep, bytes: 0 })),
+      ),
+      Effect.onExit((exit) =>
+        Effect.sync(() => sweepsUnderWay.delete(stateDir)).pipe(
+          Effect.andThen(
+            Deferred.succeed(done, Exit.isSuccess(exit) ? Option.some(exit.value) : Option.none()),
+          ),
+        ),
+      ),
+    );
+  });
+
 // WARNING: once begun a sweep finishes and records its report even if its caller goes away.
 export const sweepAsked = <E, R>(
   trail: string,
@@ -372,11 +418,16 @@ export const sweepAsked = <E, R>(
   stateDir: string,
   by: SweptBy,
 ) =>
-  sweeping.withPermit(
-    Effect.uninterruptible(
-      once(trail, { ...line, result: CleanupReport }, sweep(sweepers, stateDir, by)),
-    ),
-  );
+  Effect.suspend(() => {
+    const underWay = sweepsUnderWay.get(stateDir);
+    return Effect.uninterruptible(
+      once(
+        trail,
+        { ...line, result: CleanupReport },
+        sweepJoining(sweepers, stateDir, by, underWay),
+      ),
+    );
+  });
 
 const trimJournal = (file: string) =>
   Effect.gen(function* () {
