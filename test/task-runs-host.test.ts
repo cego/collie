@@ -2,21 +2,17 @@ import * as Arr from "effect/Array";
 import * as Str from "effect/String";
 import { expect, test } from "bun:test";
 import { Clock, Effect, FileSystem, Option } from "effect";
+import { TestClock } from "effect/testing";
 import { Artefacts, ProviderReaders } from "../src/artefacts";
 import { evidenceDir, Registry } from "../src/engine";
 import { factsOfView } from "../src/runs";
 import type { ProviderReader } from "../src/artefacts";
-import { frontDoor, socketOf } from "../src/host";
-import { hostInstallation } from "../src/project";
 import { stringifyJson } from "../src/json";
 import { Store } from "../src/store";
 import { newTask, writeTask } from "../src/task";
-import { Database } from "bun:sqlite";
 import { runEffect } from "./support/effect";
-import { stopHost } from "./support/host";
 import { Rig } from "./support/recorder";
 import { watching } from "./support/watching";
-import { collie, proves } from "./support/world";
 
 const plant = (dir: string, name: string, text: string) =>
   Effect.gen(function* () {
@@ -163,6 +159,46 @@ test("taskRuns answers without reading a Run's provider", () =>
     }),
   ));
 
+test("taskRuns returns a registered local file's recorded revision without reading or copying its changed source", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const host = watching(rig);
+      yield* rig.startCore();
+      const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const runId = "run-tracked";
+          const task = yield* taskWithRun(rig.projectDir, runId);
+          const source = `${rig.projectDir}/export.md`;
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.writeFileString(source, "# First export\n");
+          const { counted, touched } = touching(fs, [
+            source,
+            `${host.dir()}/runs/${runId}/.artefacts/`,
+          ]);
+          const door = yield* host.door.pipe(Effect.provideService(FileSystem.FileSystem, counted));
+          const { item } = yield* door.artefactRegister({
+            runId,
+            request: "register-export",
+            path: source,
+          });
+          expect(item.revision).toBe(1);
+          yield* fs.writeFileString(source, "# Updated local export\n");
+          touched.length = 0;
+
+          const read = yield* door.taskRuns({ task });
+
+          expect(touched).toEqual([]);
+          expect(read?.runs[0]?.evidence).toEqual([
+            expect.objectContaining({ id: item.id, revision: 1, digest: item.digest }),
+          ]);
+        }).pipe(Effect.scoped),
+      );
+    }),
+  ));
+
 test("a Task with 20 recorded Runs is listed in under 200 ms", () =>
   runEffect(
     Effect.gen(function* () {
@@ -200,90 +236,78 @@ test("a Task with 20 recorded Runs is listed in under 200 ms", () =>
   ));
 
 test("a Task's Runs come newest first, paged, each on its installation with its own evidence, same names kept apart", () =>
-  proves(
-    "collie-task-runs-",
-    (world) =>
-      Effect.gen(function* () {
-        yield* collie(world, ["board"]);
-        const door = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
-        const installation = yield* hostInstallation(world.state);
-        expect(installation).not.toBeNull();
-        const [made] = yield* door.act({
-          actions: [{ kind: "create_task" as const, instruction: "Handle duplicate refunds" }],
-          request: "create-1",
-        });
-        const task = made?.task ?? "";
-        const start = (request: string) =>
-          door.start({
-            project: world.project,
-            id: "plain",
-            request,
-            input: { note: request },
+  runEffect(
+    Effect.gen(function* () {
+      const rig = yield* Rig.scoped();
+      const host = watching(rig);
+      yield* rig.startCore();
+      const forge = yield* host.gitlab({ installed: true, loggedIn: [], login: "mk", mrs: [] });
+      yield* host.session(
+        forge,
+        Effect.gen(function* () {
+          const clock = yield* TestClock.make();
+          const plan = "run-plan";
+          const review = "run-review";
+          yield* clock.setTime(100);
+          const task = yield* taskWithRun(rig.projectDir, plan).pipe(
+            Effect.provideService(Clock.Clock, clock),
+          );
+          yield* clock.setTime(200);
+          yield* admitted(rig.projectDir, review, task).pipe(
+            Effect.provideService(Clock.Clock, clock),
+          );
+          const checkout = `${host.dir()}/worktrees/ledger`;
+          yield* (yield* Store).place(review, {
             task,
-          });
-        const plan = yield* start("start-plan");
-        const review = yield* start("start-review");
-        yield* plant(evidenceDir(world.state, plan.runId), "audit.md", "# Plan's audit\n");
-        yield* plant(`${world.state}/runs/${plan.runId}/plan`, "SPEC.md", "# Refund replay plan\n");
-        yield* plant(
-          evidenceDir(world.state, review.runId),
-          "audit.md",
-          "# Ledger retention audit\n",
-        );
-        yield* door.artefacts({ runId: plan.runId, refresh: true });
-        yield* door.artefacts({ runId: review.runId, refresh: true });
-
-        const checkout = `${world.state}/worktrees/ledger`;
-        // WARNING: the host keeps its Runs in memory, so the checkout is written while it is down.
-        yield* stopHost(world.state);
-        const db = new Database(`${world.state}/host.db`);
-        db.query("UPDATE collie_runs SET checkout = ? WHERE run = ?").run(
-          stringifyJson({
-            cwd: checkout,
-            branch: "ledger",
-            workspace: null,
-            worktree: {
-              path: checkout,
+            checkout: stringifyJson({
+              cwd: checkout,
               branch: "ledger",
-              created_by_collie: true,
-              managed_by: "git",
-              workspace_id: null,
-            },
-          }),
-          review.runId,
-        );
-        db.close();
-        yield* collie(world, ["board"]);
-        const again = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+              workspace: null,
+              worktree: {
+                path: checkout,
+                branch: "ledger",
+                created_by_collie: true,
+                managed_by: "git",
+                workspace_id: null,
+              },
+            }),
+          });
+          yield* plant(evidenceDir(host.dir(), plan), "audit.md", "# Plan's audit\n");
+          yield* plant(`${host.dir()}/runs/${plan}/plan`, "SPEC.md", "# Refund replay plan\n");
+          yield* plant(evidenceDir(host.dir(), review), "audit.md", "# Ledger retention audit\n");
+          const door = yield* host.door;
+          yield* door.artefacts({ runId: plan, refresh: true });
+          yield* door.artefacts({ runId: review, refresh: true });
 
-        const read = yield* again.taskRuns({ task });
-        expect(Arr.map(read?.runs ?? [], (one) => one.run)).toEqual([review.runId, plan.runId]);
-        expect(Arr.map(read?.runs ?? [], (one) => one.checkout)).toEqual([checkout, undefined]);
-        expect(read?.older).toBe(0);
-        for (const one of read?.runs ?? []) {
-          expect(one.installation).toBe(installation ?? "");
-          expect(one.workflow).toBe("plain");
-          expect(one.unavailable).toBeNull();
-        }
-        const audits = Arr.flatMap(read?.runs ?? [], (one) =>
-          Arr.filter(one.evidence, (item) => item.ref === "evidence:audit.md"),
-        );
-        expect(Arr.map(audits, (item) => item.run)).toEqual([review.runId, plan.runId]);
-        expect(audits[0]?.digest).not.toBe(audits[1]?.digest);
-        const planned = Option.getOrUndefined(
-          Arr.findFirst(read?.runs[1]?.evidence ?? [], (item) => item.ref === "plan:SPEC.md"),
-        );
-        expect(planned?.role).toBe("plan");
-        expect(planned?.revision).toBe(1);
+          const read = yield* door.taskRuns({ task });
+          expect(Arr.map(read?.runs ?? [], (one) => one.run)).toEqual([review, plan]);
+          expect(Arr.map(read?.runs ?? [], (one) => one.checkout)).toEqual([checkout, undefined]);
+          expect(read?.older).toBe(0);
+          for (const one of read?.runs ?? []) {
+            expect(one.installation).toBe("test-install");
+            expect(one.workflow).toBe("plain");
+            expect(one.unavailable).toBeNull();
+          }
+          const audits = Arr.flatMap(read?.runs ?? [], (one) =>
+            Arr.filter(one.evidence, (item) => item.ref === "evidence:audit.md"),
+          );
+          expect(Arr.map(audits, (item) => item.run)).toEqual([review, plan]);
+          expect(audits[0]?.digest).not.toBe(audits[1]?.digest);
+          const planned = Option.getOrUndefined(
+            Arr.findFirst(read?.runs[1]?.evidence ?? [], (item) => item.ref === "plan:SPEC.md"),
+          );
+          expect(planned?.role).toBe("plan");
+          expect(planned?.revision).toBe(1);
 
-        const first = yield* again.taskRuns({ task, limit: 1 });
-        expect(Arr.map(first?.runs ?? [], (one) => one.run)).toEqual([review.runId]);
-        expect(first?.older).toBe(1);
-        const next = yield* again.taskRuns({ task, limit: 1, before: review.runId });
-        expect(Arr.map(next?.runs ?? [], (one) => one.run)).toEqual([plan.runId]);
-        expect(next?.older).toBe(0);
+          const first = yield* door.taskRuns({ task, limit: 1 });
+          expect(Arr.map(first?.runs ?? [], (one) => one.run)).toEqual([review]);
+          expect(first?.older).toBe(1);
+          const next = yield* door.taskRuns({ task, limit: 1, before: review });
+          expect(Arr.map(next?.runs ?? [], (one) => one.run)).toEqual([plan]);
+          expect(next?.older).toBe(0);
 
-        expect(yield* again.taskRuns({ task: "no-such-task" })).toBeNull();
-      }),
-    ["plain.workflow.ts"],
+          expect(yield* door.taskRuns({ task: "no-such-task" })).toBeNull();
+        }).pipe(Effect.scoped),
+      );
+    }),
   ));

@@ -3648,7 +3648,11 @@ export const frontDoorHandlers = (
             Effect.provideContext(bun),
           ),
         taskChanges: ({ task }) =>
-          readTaskChanges({ env, installation, task }).pipe(
+          readTaskChanges({
+            installation,
+            runs: registry.scoped({ _tag: "task", task }).pipe(Effect.map(Arr.map(shared.factsOf))),
+            task,
+          }).pipe(
             Effect.mapError((cause) => new HostRefused({ reason: reason(cause) })),
             Effect.provideContext(bun),
           ),
