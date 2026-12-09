@@ -90,7 +90,7 @@ struct Scoped {
 pub struct Unsent {
     id: String,
     answers: BTreeMap<String, String>,
-    typed: String,
+    pub typed: String,
 }
 
 #[derive(Default)]
@@ -554,6 +554,13 @@ impl Chat {
                 (!picked.is_empty()).then(|| (q.question.clone(), picked.join(", ")))
             })
             .collect()
+    }
+
+    /// The refused answer's question is still open, so sending it again can reach it.
+    pub fn can_answer_again(&self) -> bool {
+        self.unsent
+            .as_ref()
+            .is_some_and(|u| self.open_question().is_some_and(|(open, _)| open == u.id))
     }
 
     /// The question the live turn is waiting on an answer to, as its tool call's id and
@@ -1361,8 +1368,16 @@ fn answer_with<S: Host>(
     );
 }
 
+/// Dismisses the failure notice; a refused answer stays with its own conversation.
+pub fn dismiss_failed<S: Host>(s: &mut S) {
+    s.chat_mut().failed = None;
+}
+
 /// Sends again the typed answer the core refused while a newer draft was being written.
 pub fn answer_again<S: Host>(s: &mut S) {
+    if !s.chat().can_answer_again() {
+        return;
+    }
     if let Some(Unsent { id, answers, typed }) = s.chat_mut().unsent.take() {
         answer_with(s, &id, answers, Some(typed));
     }

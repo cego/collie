@@ -186,6 +186,8 @@ fn a_typed_answer_the_core_refuses_comes_back_to_an_empty_composer_or_waits_to_b
     done(&mut alone, Err("core went away".into()));
     assert_eq!(alone.chat.composer.text, "newer words");
 
+    chat::dismiss_failed(&mut alone);
+    assert_eq!(alone.chat.failed, None);
     chat::answer_again(&mut alone);
     assert_eq!(tags(&asked), ["answer", "answer", "answer"]);
     assert_eq!(
@@ -193,6 +195,24 @@ fn a_typed_answer_the_core_refuses_comes_back_to_an_empty_composer_or_waits_to_b
         json!({ "How should ticket 03 land?": "Again" })
     );
     assert_eq!(alone.chat.composer.text, "newer words");
+}
+
+#[test]
+fn a_refused_answer_whose_question_has_closed_is_kept_and_not_sent_again() {
+    let (mut alone, asked, _) = asking(&["Merge as is", "Rebase first"]);
+    alone.chat.composer = TextEdit::new("Again");
+    chat::send(&mut alone, false);
+    alone.chat.composer = TextEdit::new("newer words");
+    let done = asked.lock().unwrap()[0].2.take().expect("answer asked");
+    done(&mut alone, Err("core went away".into()));
+    alone.chat.transcript.running = false;
+
+    chat::answer_again(&mut alone);
+    assert_eq!(tags(&asked), ["answer"]);
+    assert_eq!(
+        alone.chat.unsent.as_ref().map(|u| u.typed.as_str()),
+        Some("Again")
+    );
 }
 
 #[test]

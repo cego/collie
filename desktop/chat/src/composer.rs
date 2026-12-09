@@ -4,8 +4,8 @@
 
 use crate::attachments::{iso_of, pasted_paths};
 use crate::chat::{
-    Chat, Open, answer_again, choose_setting, clipboard_files, pick, send, stage_image,
-    stage_paths, stay,
+    Chat, Open, answer_again, choose_setting, clipboard_files, dismiss_failed, pick, send,
+    stage_image, stage_paths, stay,
 };
 use crate::choices::{
     ChoiceSelect, chat_selects, choice_notices, empty_change, reply_button, typed_entry,
@@ -109,27 +109,50 @@ pub(crate) fn footer<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
             why,
             None,
             Some(
+                Button::new("Dismiss")
+                    .control_size(ControlSize::Small)
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(|s: &mut S| dismiss_failed(s))
+                    .build(k)
+                    .key("chat-failed-dismiss"),
+            ),
+        )
+    });
+    let unsent = chat.unsent.as_ref().map(|u| {
+        let typed = u.typed.clone();
+        notice(
+            k,
+            "chat-unsent",
+            &icons::ALERT,
+            k.c.danger,
+            &format!("Your answer was not sent: {}", u.typed),
+            None,
+            Some(
                 row()
                     .gap(4.0)
-                    .children(chat.unsent.as_ref().map(|_| {
-                        Button::new("Send my answer again")
+                    .children(chat.can_answer_again().then(|| {
+                        Button::new("Send again")
                             .control_size(ControlSize::Small)
                             .variant(ButtonVariant::Ghost)
                             .on_press(|s: &mut S| answer_again(s))
                             .build(k)
-                            .key("chat-failed-answer-again")
+                            .key("chat-unsent-again")
                     }))
                     .child(
-                        Button::new("Dismiss")
+                        Button::new("Copy")
                             .control_size(ControlSize::Small)
                             .variant(ButtonVariant::Ghost)
-                            .on_press(|s: &mut S| {
-                                let chat = s.chat_mut();
-                                chat.failed = None;
-                                chat.unsent = None;
-                            })
+                            .on_press_tx(move |_: &mut S, tx| tx.copy(typed.clone()))
                             .build(k)
-                            .key("chat-failed-dismiss"),
+                            .key("chat-unsent-copy"),
+                    )
+                    .child(
+                        Button::new("Discard")
+                            .control_size(ControlSize::Small)
+                            .variant(ButtonVariant::Ghost)
+                            .on_press(|s: &mut S| s.chat_mut().unsent = None)
+                            .build(k)
+                            .key("chat-unsent-discard"),
                     ),
             ),
         )
@@ -142,6 +165,7 @@ pub(crate) fn footer<S: Host>(chat: &Chat, k: &Kit, layer: &mut Vec<El>) -> El {
         .pt(4.0)
         .pb(12.0)
         .children(failed)
+        .children(unsent)
         .children(waiting)
         .children(reply)
         .child(prompt::<S>(chat, k, layer))
