@@ -2559,9 +2559,10 @@ const makeAgents: (
       let since: number | null = null;
       const next = yield* nextWake(stateMoves(launched));
       for (;;) {
-        const status = yield* host.herdr
-          .agentStatus(launched.agent)
-          .pipe(Effect.orElseSucceed(() => "unknown" as const));
+        const status = yield* host.herdr.agentTurn(launched.agent).pipe(
+          Effect.map((turn) => turn.status),
+          Effect.orElseSucceed(() => "unknown" as const),
+        );
         if (status !== "working" && status !== "blocked") {
           break;
         }

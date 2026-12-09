@@ -4085,6 +4085,7 @@ export const register = (share: number) => {
   test("a recorded legacy numeric agent keeps its name through replay, aliases, reused work and revival", () =>
     runEffect(
       Effect.gen(function* () {
+        core.reportedOnly([oldNumericName]);
         yield* rig.queueOutputs([null, null, null, null]);
         const herdr = new Herdr(rig.pluginEnv());
         const old = yield* openOldNumeric(herdr);
@@ -4127,7 +4128,12 @@ export const register = (share: number) => {
               output: `${launchDir(dir, numericRun)}/fix-after-review.json`,
               prompt: "Apply the review.",
             };
-            const reused = yield* agents.launch(followup);
+            yield* core.report(oldNumericName, "working");
+            yield* until(
+              herdr.agentStatus(oldNumericName).pipe(Effect.map((s) => s === "working")),
+            );
+            core.adopt(Arr.map(core.held(), (terminal) => ({ ...terminal, status: "idle" })));
+            const reused = yield* agents.launch(followup).pipe(Effect.timeout("5 seconds"));
             yield* agents.launch(followup);
             expect(reused.agent).toBe(oldNumericName);
             expect(reused.terminalId).toBe(terminalId);
@@ -9356,64 +9362,44 @@ export const register = (share: number) => {
       }),
     ));
 
-  class Watched extends Herdr {
-    readonly seen: Array<string> = [];
-    private prompted = false;
-    constructor(private readonly held: AgentStatus) {
-      super(rig.pluginEnv());
-    }
-    override agentStatus(target: string) {
-      const held = this.held;
-      const prompted = this.prompted;
-      return Effect.all([
-        super.agentStatus(target),
-        FileSystem.FileSystem.use((fs) => fs.readFileString(`${dir}/agents/r1/agents.log`)).pipe(
+  const waitingAtBoundary = (status: "working" | "blocked" = "working") =>
+    Effect.gen(function* () {
+      yield* rig.queueOutputs([
+        { writes: [], output: { verdict: "clean", note: "first" }, status },
+        { verdict: "clean", note: "second" },
+      ]);
+      yield* listing.execute({ runId: "r1", input: ITEMS }, { discard: true });
+      yield* until(
+        read(`${dir}/agents/r1/agents.log`).pipe(
           Effect.map(Str.includes("still working; 02-ui waits for its turn to end")),
           Effect.orElseSucceed(() => false),
         ),
-      ]).pipe(
-        Effect.map(([actual, waited]) => {
-          const status = !prompted || actual === "working" ? actual : waited ? "idle" : held;
-          this.seen.push(status);
-          return status;
-        }),
-      );
-    }
-    override agentPrompt(target: string, text: string) {
-      this.prompted = true;
-      this.seen.push(`prompt ${/([^/\s]+)\.prompt\.md/.exec(text)?.[1] ?? text}`);
-      return super.agentPrompt(target, text);
-    }
-  }
+      ).pipe(Effect.timeout("5 seconds"));
+    });
 
-  const listedWhile = (held: AgentStatus, herdr?: Herdr) =>
+  const listedWhile = (busy: "working" | "blocked", after: "idle" | "unknown" | "unreadable") =>
     Effect.gen(function* () {
-      yield* rig.queueOutputs([
-        { verdict: "clean", note: "first" },
-        { verdict: "clean", note: "second" },
-      ]);
-      const watched = herdr ?? new Watched(held);
-      const seen = watched instanceof Watched ? watched.seen : [];
-      const full = fullContext([]).claude!;
-      const ports: CompactionPorts = {
-        claude: {
-          ...full,
-          request: (ctx, id) =>
-            Effect.sync(() => void seen.push("compact")).pipe(
-              Effect.andThen(full.request(ctx, id)),
-            ),
-        },
-      };
-      const result = yield* listing.execute({ runId: "r1", input: ITEMS }).pipe(
+      const asked: Array<string> = [];
+      const result = yield* Effect.gen(function* () {
+        yield* waitingAtBoundary(busy);
+        expect(asked).toHaveLength(0);
+        expect(sent(yield* rig.calls(), "02-ui.prompt.md")).toBe(0);
+        if (after === "unreadable") {
+          core.refuse("terminal.get", "not_found", "terminal status is unreadable");
+          yield* core.turnEnds(sweeper);
+        } else {
+          yield* core.report(sweeper, after);
+        }
+        return yield* listing.execute({ runId: "r1", input: ITEMS });
+      }).pipe(
         Effect.result,
         Effect.provide(
           listingBody.pipe(
             Layer.provideMerge(
               agentsLayer({
                 ...hostOf(),
-                herdr: watched,
                 compactAtTokens: 1000,
-                ports,
+                ports: fullContext(asked),
               }),
             ),
             Layer.provideMerge(
@@ -9426,29 +9412,14 @@ export const register = (share: number) => {
         Effect.scoped,
         Effect.orDie,
       );
-      return { result, seen };
+      expect(result._tag === "Success" && result.success).toBe("01-api:first+02-ui:second");
+      expect(asked).toHaveLength(1);
+      expect(sent(yield* rig.calls(), "02-ui.prompt.md")).toBe(1);
     });
 
   for (const busy of ["working", "blocked"] as const) {
     test(`a reused agent herdr reports ${busy} is given nothing until it is idle`, () =>
-      runEffect(
-        Effect.gen(function* () {
-          const { result, seen } = yield* listedWhile(busy);
-          expect(result._tag === "Success" && result.success).toBe("01-api:first+02-ui:second");
-          const boundary = seen.slice(seen.indexOf("prompt 01-api") + 1);
-          expect(boundary).toContain(busy);
-          expect(boundary[boundary.indexOf("compact") - 1]).toBe("idle");
-          expect(
-            Arr.filter(boundary, (one) => one === "compact" || pipe(one, Str.startsWith("prompt"))),
-          ).toEqual(["compact", "prompt 02-ui"]);
-          const log = yield* read(`${dir}/agents/r1/agents.log`);
-          expect(
-            Option.getOrNull(
-              pipe(log, Str.match(/still working; 02-ui waits for its turn to end/g)),
-            ),
-          ).toHaveLength(1);
-        }),
-      ));
+      runEffect(listedWhile(busy, "idle")));
   }
 
   class Unreadable extends Herdr {
@@ -9462,36 +9433,10 @@ export const register = (share: number) => {
     }
   }
 
-  for (const [what, run] of [
-    ["unknown", () => listedWhile("unknown")],
-    ["unreadable", () => listedWhile("idle", new Unreadable(rig.pluginEnv()))],
-  ] as const) {
+  for (const what of ["unknown", "unreadable"] as const) {
     test(`a reused agent whose status is ${what} is given its work as before`, () =>
-      runEffect(
-        Effect.gen(function* () {
-          const { result } = yield* run();
-          expect(result._tag === "Success" && result.success).toBe("01-api:first+02-ui:second");
-        }),
-      ));
+      runEffect(listedWhile("working", what)));
   }
-
-  const waitingAtBoundary = Effect.gen(function* () {
-    yield* rig.queueOutputs([
-      { verdict: "clean", note: "first" },
-      { verdict: "clean", note: "second" },
-    ]);
-    yield* listing.execute({ runId: "r1", input: ITEMS }, { discard: true });
-    for (let tries = 0; ; tries++) {
-      const log = yield* read(`${dir}/agents/r1/agents.log`).pipe(Effect.orElseSucceed(() => ""));
-      if (pipe(log, Str.includes("still working; 02-ui"))) {
-        return;
-      }
-      if (tries === 3000) {
-        return yield* Effect.die(new Error("the boundary never waited"));
-      }
-      yield* TestClock.withLive(Effect.sleep("10 millis"));
-    }
-  });
 
   const busyAfterFirst = <A, E>(
     run: Effect.Effect<A, E, WorkflowEngine.WorkflowEngine | Agents | FileSystem.FileSystem>,
@@ -9502,7 +9447,6 @@ export const register = (share: number) => {
           Layer.provideMerge(
             agentsLayer({
               ...hostOf(),
-              herdr: new Statuses(["idle", "working"]),
               collectMs: 30_000,
             }),
           ),
@@ -9522,7 +9466,7 @@ export const register = (share: number) => {
       Effect.gen(function* () {
         const told = yield* busyAfterFirst(
           Effect.gen(function* () {
-            yield* waitingAtBoundary;
+            yield* waitingAtBoundary().pipe(Effect.orDie);
             const told = yield* say("r1", "keep going", "steer-1");
             yield* control("stop", "r1", true);
             yield* TestClock.withLive(Effect.sleep("300 millis"));
@@ -9540,7 +9484,7 @@ export const register = (share: number) => {
         const reads = Effect.map(rig.calls(), (calls) => calls.length);
         const { before, after } = yield* busyAfterFirst(
           Effect.gen(function* () {
-            yield* waitingAtBoundary;
+            yield* waitingAtBoundary().pipe(Effect.orDie);
             yield* control("stop", "r1", true);
             yield* TestClock.withLive(Effect.sleep("300 millis"));
             const before = yield* reads;
