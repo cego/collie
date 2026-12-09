@@ -1838,6 +1838,10 @@ const hostBoard = (dir: string) =>
     const seeded = new Map<string, TaskView>();
     for (const row of rows) {
       seeded.set(row.task, row.view);
+      // WARNING: a card an older host wrote has no phase, so it is derived again rather than confirmed.
+      if (row.view.phase === undefined) {
+        continue;
+      }
       cards?.kept.set(row.task, {
         key: "",
         digest: row.digest,

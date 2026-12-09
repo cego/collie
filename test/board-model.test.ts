@@ -907,40 +907,17 @@ test("a Question decodes with every questionnaire key kept, and without any of t
 
 test("a Task's phase is where its work is, and needs marks only the Needs you section", () => {
   const nothingBuilt = { branch: null, mr: null };
+  const onlyMr = { branch: null, mr: "https://gitlab.cego.dk/content/app/-/merge_requests/7" };
   const cases: ReadonlyArray<readonly [string, Partial<Task>, string]> = [
     ["queued with no branch", { ...nothingBuilt, queued: true, state: "quiet" }, "unspecified"],
-    [
-      "queued with a merge request",
-      { queued: true, state: "quiet", mr: "https://gitlab.cego.dk/content/app/-/merge_requests/7" },
-      "unspecified",
-    ],
-    ["plan ready", { ...nothingBuilt, state: "done", landed: false, planReady: true }, "plan"],
-    [
-      "working with a merge request",
-      { state: "active", mr: "https://gitlab.cego.dk/content/app/-/merge_requests/7" },
-      "feature",
-    ],
+    ["queued with a merge request", { ...onlyMr, queued: true, state: "quiet" }, "unspecified"],
+    ["plan ready", { ...nothingBuilt, state: "done", landed: false, planReady: true }, "feature"],
+    ["working with a merge request", { ...onlyMr, state: "active" }, "feature"],
     ["blocked on a question with a branch", { state: "blocked" }, "feature"],
     ["blocked on a question with nothing built", { ...nothingBuilt, state: "blocked" }, "feature"],
-    [
-      "Waiting on you with a merge request",
-      { state: "done", landed: false, mr: "https://gitlab.cego.dk/content/app/-/merge_requests/7" },
-      "feature",
-    ],
-    [
-      "Ready to ship",
-      {
-        state: "blocked",
-        mr: "https://gitlab.cego.dk/content/app/-/merge_requests/7",
-        shipping: "merge",
-      },
-      "feature",
-    ],
-    [
-      "Finished",
-      { state: "done", landed: true, mr: "https://gitlab.cego.dk/content/app/-/merge_requests/7" },
-      "feature",
-    ],
+    ["Waiting on you with a merge request", { ...onlyMr, state: "done", landed: false }, "feature"],
+    ["Ready to ship", { ...onlyMr, state: "blocked", shipping: "merge" }, "feature"],
+    ["Finished", { ...onlyMr, state: "done", landed: true }, "feature"],
   ];
 
   const read = Arr.map(cases, ([name, over, outcome]) => {

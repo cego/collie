@@ -13,6 +13,6 @@ export default defineWorkflow({
     Effect.gen(function* () {
       yield* (yield* Host).mergeRequest((yield* Run).id, input.mr);
       yield* ask({ name: "go", prompt: "Go on?" });
-      return yield* Effect.forever(Effect.sleep("50 millis"));
+      return yield* Effect.never;
     }),
 });

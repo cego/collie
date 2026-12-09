@@ -10,5 +10,5 @@ export default defineWorkflow({
   hints: { note: "goal" },
   output: Schema.String,
   outcome: { fixed: "plan" },
-  run: () => Effect.forever(Effect.sleep("50 millis")),
+  run: () => Effect.never,
 });
