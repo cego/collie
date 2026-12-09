@@ -4418,12 +4418,17 @@ test("a Run checkout kept for a checkout inside it is kept no longer than that o
     }),
   ));
 
-const idsLapsing = (count: number, fromMs: number, toMs: number) =>
+const idsLapsing = (
+  count: number,
+  fromMs: number,
+  toMs: number,
+  pathOf = (id: string) => `${join(rig.root, "runs", id)}/repo`,
+) =>
   Arr.take(
     Arr.filter(
       Arr.map(Arr.range(1, 50_000), (n) => `run-${n}`),
       (id) => {
-        const phase = Number(BigInt(Bun.hash(`${join(rig.root, "runs", id)}/repo`)) % 1_800_000n);
+        const phase = Number(BigInt(Bun.hash(pathOf(id))) % 1_800_000n);
         return phase >= fromMs && phase < toMs;
       },
     ),
@@ -4770,6 +4775,88 @@ test("keeps two sweepers remember in one pass are rechecked at most half in any 
         expect(new Set(rechecked.flat()).size).toBe(60);
       }),
     ),
+  ));
+
+test("sixty worktrees and Run checkouts first kept in one pass, all due in one sweep, are rechecked at most half in any of the next three", () =>
+  runOnPath(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const branches = idsLapsing(30, 18 * 60_000, 20 * 60_000, (id) =>
+          join(rig.root, "worktrees", id),
+        );
+        const worktrees = yield* Effect.forEach(branches, (branch) => collieWorktree(branch));
+        const runs = yield* keptRuns(idsLapsing(30, 18 * 60_000, 20 * 60_000), ["repo"]);
+        const elsewhere = join(rig.root, "elsewhere");
+        yield* fakeGitAnswering({
+          "rev-parse --path-format=absolute --git-dir": String.raw`$PWD/.git\n`,
+          "rev-parse --path-format=absolute --git-common-dir": String.raw`$PWD/.git\n`,
+          "worktree list --porcelain -z": `worktree $PWD\\0HEAD abc\\0\\0worktree ${elsewhere}\\0HEAD abc\\0\\0`,
+          ...settledAnswers({ "status --porcelain": " M src/a.ts" }),
+        });
+        yield* mergedMr();
+        const keeps = new Set([...worktrees, ...Arr.map(runs, (run) => `${run.dir}/repo`)]);
+        const clock = yield* TestClock.make();
+        const kept = keptVerdicts();
+        const sweep = Effect.gen(function* () {
+          yield* fs.remove(gitLog(), { force: true });
+          const judged = [
+            yield* worktreesSweeper({
+              herdr: new Herdr(rig.pluginEnv()),
+              stateDir: rig.stateDir,
+              runs: recorded,
+              registered,
+              cwd: rig.projectDir,
+              settling: Effect.sync(() => settling),
+              kept,
+            }).judge,
+            yield* runCheckoutsSweeper({
+              runs,
+              sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+              kept,
+            }).judge,
+          ];
+          expect(
+            Arr.flatMap(judged, (one) => Arr.map(one.keep, (keep) => keep.target)).length,
+          ).toBe(60);
+          return Arr.dedupe(
+            Arr.filter(
+              Arr.map(yield* askedIn(), (call) => call.cwd),
+              (cwd) => keeps.has(cwd),
+            ),
+          );
+        }).pipe(Effect.provideService(Clock.Clock, clock));
+        expect((yield* sweep).length).toBe(60);
+        const rechecked: Array<ReadonlyArray<string>> = [];
+        for (const _ of Arr.range(1, 3)) {
+          yield* clock.adjust(10 * 60_000 + 10_000);
+          rechecked.push(yield* sweep);
+        }
+        expect(Arr.map(rechecked, (one) => one.length <= 30)).toEqual([true, true, true]);
+        expect(new Set(rechecked.flat()).size).toBe(60);
+      }),
+    ),
+  ));
+
+test("a keep's first recheck stays at its own time when unrelated keeps crowding the sweep before it are remembered beside it", () =>
+  runOnPath(
+    Effect.gen(function* () {
+      const [own] = yield* keptRuns(idsLapsing(1, 23 * 60_000, 25 * 60_000), ["repo"]);
+      const unrelated = yield* keptRuns(idsLapsing(40, 14 * 60_000, 19 * 60_000), ["repo"]);
+      const ownLapse = (some: ReadonlyArray<RunFacts>) =>
+        Effect.gen(function* () {
+          const kept = keptVerdicts();
+          yield* runCheckoutsSweeper({
+            runs: some,
+            sessions: [{ herdr: new Herdr(rig.pluginEnv()) }],
+            kept,
+          }).judge.pipe(Effect.provideService(Clock.Clock, yield* TestClock.make()));
+          return kept.checkouts.get(`${own!.dir}/repo`)?.until;
+        });
+      const alone = yield* ownLapse([own!]);
+      expect(alone).toBeGreaterThan(23 * 60_000);
+      expect(yield* ownLapse([own!, ...unrelated])).toBe(alone);
+    }),
   ));
 
 test("in a crowded pass the half of keeps whose own times come first keep them", () =>

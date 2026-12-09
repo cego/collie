@@ -243,27 +243,15 @@ const settleIn =
     }
   };
 
-const SWEEP_SHARE = 0.4;
 const FEW_KEEPS = 8;
+const SWEEP_TAKES_MS = 30_000;
 
-const fullestAround = (lapsing: ReadonlyArray<number>, at: number, span: number) => {
-  const near = Arr.sort(
-    Arr.filter(lapsing, (one) => Math.abs(one - at) <= span),
-    Order.Number,
-  );
-  let fullest = Arr.filter(near, (one) => one >= at).length;
-  let to = 0;
-  for (const [from, start] of near.entries()) {
-    if (start > at) {
-      break;
-    }
-    while ((near[to] ?? Infinity) <= start + span) {
-      to++;
-    }
-    fullest = Math.max(fullest, to - from);
-  }
-  return fullest;
-};
+// WARNING: a lapse near a sweep's edge may fall in either, as how long sweeps take moves the edge.
+const sweepsOf = (limitMs: number, now: number, at: number) =>
+  Arr.dedupe([
+    Math.ceil(((at - now) * 3) / limitMs),
+    Math.ceil(((at - now) * 3) / (limitMs + 3 * SWEEP_TAKES_MS)),
+  ]);
 
 const spreadFirstLapses = (
   limitMs: number,
@@ -276,6 +264,13 @@ const spreadFirstLapses = (
   }
   const waiting = Arr.filter(lapsing, (at) => at > now);
   const half = Math.max(Math.ceil((waiting.length + firsts.length) / 2), FEW_KEEPS);
+  const filled = new Map<number, number>();
+  const fill = (at: number) => {
+    for (const sweep of sweepsOf(limitMs, now, at)) {
+      filled.set(sweep, (filled.get(sweep) ?? 0) + 1);
+    }
+  };
+  Arr.forEach(waiting, fill);
   const phased = Arr.sort(
     Arr.map(firsts, (one) => {
       const phase = Number(BigInt(Bun.hash(one.key)) % BigInt(limitMs));
@@ -289,7 +284,12 @@ const spreadFirstLapses = (
       const at = now + (after > limitMs ? after - limitMs : after);
       return {
         at,
-        over: Math.max(0, fullestAround(waiting, at, limitMs * SWEEP_SHARE) + 1 - half),
+        over: Math.max(
+          0,
+          Math.max(...Arr.map(sweepsOf(limitMs, now, at), (sweep) => filled.get(sweep) ?? 0)) +
+            1 -
+            half,
+        ),
       };
     });
     const { at } = Arr.headNonEmpty(
@@ -299,6 +299,7 @@ const spreadFirstLapses = (
       ),
     );
     waiting.push(at);
+    fill(at);
     one.settle(at);
   }
   lapsing.splice(0, lapsing.length, ...waiting);
