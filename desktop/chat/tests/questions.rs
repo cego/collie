@@ -167,7 +167,7 @@ fn a_multi_select_questions_lone_recommendation_is_selected_when_the_card_opens(
 }
 
 #[test]
-fn a_typed_answer_the_core_refuses_comes_back_to_the_composer_beside_any_newer_draft() {
+fn a_typed_answer_the_core_refuses_comes_back_to_an_empty_composer_or_waits_to_be_sent_again() {
     let (mut alone, asked, _) = asking(&["Merge as is", "Rebase first"]);
     alone.chat.composer = TextEdit::new("Split it into two MRs");
     chat::send(&mut alone, false);
@@ -184,7 +184,15 @@ fn a_typed_answer_the_core_refuses_comes_back_to_the_composer_beside_any_newer_d
         .take()
         .expect("answer asked again");
     done(&mut alone, Err("core went away".into()));
-    assert_eq!(alone.chat.composer.text, "Again\n\nnewer words");
+    assert_eq!(alone.chat.composer.text, "newer words");
+
+    chat::answer_again(&mut alone);
+    assert_eq!(tags(&asked), ["answer", "answer", "answer"]);
+    assert_eq!(
+        asked.lock().unwrap()[2].1["answers"],
+        json!({ "How should ticket 03 land?": "Again" })
+    );
+    assert_eq!(alone.chat.composer.text, "newer words");
 }
 
 #[test]

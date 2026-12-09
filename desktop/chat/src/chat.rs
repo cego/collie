@@ -80,10 +80,17 @@ struct Scoped {
     earlier: Option<Result<ConversationsSuccess, String>>,
     picked: HashMap<String, BTreeMap<String, Vec<String>>>,
     answered: HashSet<String>,
+    unsent: Option<Unsent>,
     expanded: HashSet<String>,
     turn: Option<Box<dyn FnOnce()>>,
     live: Option<u64>,
     draft_kept: Option<String>,
+}
+
+pub struct Unsent {
+    id: String,
+    answers: BTreeMap<String, String>,
+    typed: String,
 }
 
 #[derive(Default)]
@@ -142,6 +149,8 @@ pub struct Chat {
     /// The options picked for each question the chat asks, by tool call and question.
     pub picked: HashMap<String, BTreeMap<String, Vec<String>>>,
     pub answered: HashSet<String>,
+    /// A typed answer the core refused while a newer draft was in the composer.
+    pub unsent: Option<Unsent>,
     /// The tool rows and thoughts the human opened.
     pub expanded: HashSet<String>,
     /// Why the chat's subscriptions stopped, until they are taken again.
@@ -198,6 +207,7 @@ impl Chat {
             earlier: self.earlier.take(),
             picked: std::mem::take(&mut self.picked),
             answered: std::mem::take(&mut self.answered),
+            unsent: self.unsent.take(),
             expanded: std::mem::take(&mut self.expanded),
             turn: self.turn.take(),
             live: self.live.take(),
@@ -222,6 +232,7 @@ impl Chat {
         self.earlier = held.earlier;
         self.picked = held.picked;
         self.answered = held.answered;
+        self.unsent = held.unsent;
         self.expanded = held.expanded;
         self.turn = held.turn;
         self.live = held.live;
@@ -1312,14 +1323,16 @@ pub fn answer<S: Host>(s: &mut S, id: &str, args: &str) {
     }
 }
 
-/// Answers tool call `id`; a refused answer gives `typed` back to the composer, ahead of any newer draft.
+/// Answers tool call `id`; a refused answer gives `typed` back to an empty composer, or holds it to send again.
 fn answer_with<S: Host>(
     s: &mut S,
     id: &str,
     answers: BTreeMap<String, String>,
     typed: Option<String>,
 ) {
-    s.chat_mut().answered.insert(id.into());
+    let chat = s.chat_mut();
+    chat.answered.insert(id.into());
+    chat.unsent = None;
     let id = id.to_string();
     let key = s.chat().key();
     let mut payload = scoped(s.chat());
@@ -1336,17 +1349,23 @@ fn answer_with<S: Host>(
                     chat.answered.remove(&id);
                     chat.failed = Some(why);
                     if let Some(typed) = typed {
-                        let newer = chat.composer.text.trim();
-                        chat.composer = TextEdit::new(&if newer.is_empty() {
-                            typed
+                        if chat.composer.text.trim().is_empty() {
+                            chat.composer = TextEdit::new(&typed);
                         } else {
-                            format!("{typed}\n\n{newer}")
-                        });
+                            chat.unsent = Some(Unsent { id, answers, typed });
+                        }
                     }
                 });
             }
         },
     );
+}
+
+/// Sends again the typed answer the core refused while a newer draft was being written.
+pub fn answer_again<S: Host>(s: &mut S) {
+    if let Some(Unsent { id, answers, typed }) = s.chat_mut().unsent.take() {
+        answer_with(s, &id, answers, Some(typed));
+    }
 }
 
 /// Picks an option; one question with one choice is answered by the pick.
