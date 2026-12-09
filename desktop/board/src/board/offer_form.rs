@@ -15,6 +15,9 @@ pub enum Control {
     Boolean,
     Number,
     Integer,
+    NumberOrText {
+        integer: bool,
+    },
     /// Strings, one per line.
     List,
     Enum(Vec<Value>),
@@ -94,8 +97,9 @@ pub fn control_of(schema: &Value) -> Control {
         );
     }
     let numeric = |one: &Value| matches!(one["type"].as_str(), Some("number" | "integer"));
+    let has_number = any_of.iter().any(|one| one["type"] == "number");
     if !any_of.is_empty() && any_of.iter().all(numeric) {
-        return if any_of.iter().any(|one| one["type"] == "number") {
+        return if has_number {
             Control::Number
         } else {
             Control::Integer
@@ -106,7 +110,9 @@ pub fn control_of(schema: &Value) -> Control {
             .iter()
             .any(|one| one["type"] == "string" && one["enum"].is_null())
     {
-        return Control::Text;
+        return Control::NumberOrText {
+            integer: !has_number,
+        };
     }
     match schema["type"].as_str().unwrap_or("") {
         "string" => Control::Text,
@@ -165,7 +171,7 @@ fn entry_of(control: &Control, value: &Value) -> String {
             Some(at) => option_entries(options).swap_remove(at),
             None => value.to_string(),
         },
-        (Control::Text, Value::String(text)) => text.clone(),
+        (Control::Text | Control::NumberOrText { .. }, Value::String(text)) => text.clone(),
         _ => value.to_string(),
     }
 }
@@ -223,19 +229,32 @@ fn read_entry(field: &OfferField, entry: Option<&str>) -> Read {
             "false" => Read::Value(Value::Bool(false)),
             _ => Read::Refused("must be yes or no".into()),
         },
-        Control::Number | Control::Integer => match text.parse::<f64>() {
-            Ok(n) if n.is_finite() => {
-                let whole = n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0;
-                if field.control == Control::Integer && !whole {
-                    Read::Refused("must be a whole number".into())
-                } else if whole {
-                    Read::Value(Value::from(n as i64))
+        Control::Number | Control::Integer | Control::NumberOrText { .. } => {
+            let integer = matches!(
+                field.control,
+                Control::Integer | Control::NumberOrText { integer: true }
+            );
+            let text_or_refusal = |why: &str| {
+                if matches!(field.control, Control::NumberOrText { .. }) {
+                    Read::Value(Value::String(entry.into()))
                 } else {
-                    Read::Value(Value::from(n))
+                    Read::Refused(why.into())
                 }
+            };
+            match text.parse::<f64>() {
+                Ok(n) if n.is_finite() => {
+                    let whole = n.fract() == 0.0 && n.abs() < 9_007_199_254_740_992.0;
+                    if whole {
+                        Read::Value(Value::from(n as i64))
+                    } else if integer {
+                        text_or_refusal("must be a whole number")
+                    } else {
+                        Read::Value(Value::from(n))
+                    }
+                }
+                _ => text_or_refusal("must be a number"),
             }
-            _ => Read::Refused("must be a number".into()),
-        },
+        }
         Control::List => Read::Value(Value::Array(
             entry
                 .lines()
@@ -444,7 +463,10 @@ pub fn controls(
                     })
                     .on_edit(move |app: &mut App| &mut of(app)[at].edit)
                     .build(k),
-                Control::Text | Control::Number | Control::Integer => TextInput::new(&entry.edit)
+                Control::Text
+                | Control::Number
+                | Control::Integer
+                | Control::NumberOrText { .. } => TextInput::new(&entry.edit)
                     .width(None)
                     .label(field.label.clone())
                     .invalid(entry.error.is_some())

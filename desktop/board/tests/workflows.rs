@@ -535,19 +535,23 @@ fn a_start_from_the_page_sends_an_optional_choice_and_its_empty_value_as_chosen(
 }
 
 #[test]
-fn a_yes_or_no_input_reaches_the_host_as_the_text_its_start_action_takes() {
+fn start_sends_boolean_and_number_or_text_inputs_as_text() {
     let harness = Harness::<App>::new();
-    let improving = json!([{ "name": "improving", "required": false, "strategy": null,
-        "limits": [], "schema": { "type": "boolean" } }]);
+    let inputs = json!([
+        { "name": "improving", "required": false, "strategy": null,
+            "limits": [], "schema": { "type": "boolean" } },
+        { "name": "code", "required": false, "strategy": null, "limits": [],
+            "schema": { "anyOf": [{ "type": "number" }, { "type": "string" }], "default": "003" } }
+    ]);
     let mut runtime = shown(
         &harness,
         read_of(
-            vec![one_workflow("review", "Review", improving, json!({}))],
+            vec![one_workflow("review", "Review", inputs.clone(), json!({}))],
             json!([]),
         ),
     );
     let startable = json!([{ "id": "review", "title": "Review", "description": "",
-        "inputs": [{ "name": "improving", "required": false, "schema": { "type": "boolean" } }] }]);
+        "inputs": inputs }]);
     let mut at = 200.0;
     tap_label(&mut runtime, "Review", &mut at);
     harness.fake.will_answer("workflows", Ok(startable));
@@ -567,6 +571,7 @@ fn a_yes_or_no_input_reaches_the_host_as_the_text_its_start_action_takes() {
         start.input.get("improving").map(String::as_str),
         Some("true")
     );
+    assert_eq!(start.input.get("code").map(String::as_str), Some("003"));
 }
 
 #[test]

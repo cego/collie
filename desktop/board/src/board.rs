@@ -1006,8 +1006,10 @@ impl App {
             if let Some(typed) = inputs.iter().find(|one| one.field.name == entry.field.name) {
                 entry.edit.text = typed.edit.text.clone();
                 entry.keep_choice_from(typed);
-            } else if entry.field.control == offer_form::Control::Text
-                && (entry.field.name == "goal" || (only && entry.field.required))
+            } else if matches!(
+                entry.field.control,
+                offer_form::Control::Text | offer_form::Control::NumberOrText { .. }
+            ) && (entry.field.name == "goal" || (only && entry.field.required))
             {
                 // WARNING: what a Task is was said once, so its goal — or a Workflow's only required Input — is the instruction.
                 entry.edit.text = instruction.clone();
@@ -1043,10 +1045,20 @@ impl App {
             .as_ref()
             .and_then(|all| all.iter().find(|one| one.id == workflow))
             .map(|one| one.arguments.clone());
-        let Some(Value::Object(asked)) = offer_form::read_form(arguments.as_ref(), inputs) else {
+        let Some(Value::Object(mut asked)) = offer_form::read_form(arguments.as_ref(), inputs)
+        else {
             *why = inputs.iter().find_map(|entry| entry.error.clone());
             return;
         };
+        for entry in inputs.iter() {
+            if matches!(
+                entry.field.control,
+                offer_form::Control::NumberOrText { .. }
+            ) && let Some(number @ Value::Number(_)) = asked.get_mut(&entry.field.name)
+            {
+                *number = Value::String(entry.edit.text.clone());
+            }
+        }
         let (card, installation) = (card.clone(), installation.clone());
         let task = match &card {
             Some(card) => match self.placed_by(card) {
