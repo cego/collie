@@ -283,6 +283,27 @@ test("each change made outside the host reaches the board once the host is told 
         yield* told(runDir);
         yield* arrival(mark, changed);
         yield* equalsDisk;
+
+        const heldNow = client.runs({ _tag: "live" }).pipe(
+          Effect.orDie,
+          Effect.map(
+            (views) =>
+              factsOfView(
+                env.stateDir,
+                Option.getOrThrow(Arr.findFirst(views, (view) => view.runId === agent)),
+              ).held,
+          ),
+        );
+        expect(yield* heldNow).toBe(false);
+        const other = yield* frontDoor(socketOf(world.state)).pipe(Effect.orDie);
+        yield* other
+          .control({ runId: agent, control: "hold", set: true, request: "hold-then-read" })
+          .pipe(Effect.orDie);
+        expect(yield* heldNow).toBe(true);
+        yield* door
+          .control({ runId: agent, control: "hold", set: false, request: "release-then-read" })
+          .pipe(Effect.orDie);
+        expect(yield* heldNow).toBe(false);
       }).pipe(Effect.provide(recordsAt(world.state))),
     [
       "plain.workflow.ts",

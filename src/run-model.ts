@@ -17,8 +17,8 @@ import * as PlatformError from "effect/PlatformError";
 import type { TaskView } from "./board-model";
 import type { PlanCache } from "./views";
 import type { RunFacts } from "./runs";
-import { FactWrites, StoreWrites, TaskWrites, named } from "./store-writes";
-import type { Moved } from "./store-writes";
+import { FactWrites, HeldRecords, StoreWrites, TaskWrites, named } from "./store-writes";
+import type { HeldRecordsApi, Moved } from "./store-writes";
 import { workSourceOf } from "./strategies";
 
 const OWN_DIR = /^(?:runs|agents|evidence)\/([^/]*)/;
@@ -226,6 +226,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     return unread !== null ? unread[1]! : "shared";
   };
   const groups = new Map<string, ReturnType<typeof readsOf>>();
+  const keptRecords: Array<Map<string, unknown>> = [];
   let live: Set<string> | null = null;
   const holds = (run: string) => live === null || live.has(run);
   const readsOf = (group: string) => {
@@ -310,6 +311,9 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     enabled = false;
     generation++;
     groups.clear();
+    for (const byRun of keptRecords) {
+      byRun.clear();
+    }
   });
   const read = <A, E>(
     path: string,
@@ -457,6 +461,9 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     Effect.sync(() => Arr.forEach(runs, (run) => holds(run.id) && seen(run)));
   const leave = (run: string) => {
     facts.delete(run);
+    for (const byRun of keptRecords) {
+      byRun.delete(run);
+    }
     hashes.delete(run);
     last.delete(run);
     listed = null;
@@ -476,6 +483,13 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     for (const [key, record] of records) {
       if (!present.has(record.run)) {
         records.delete(key);
+      }
+    }
+    for (const byRun of keptRecords) {
+      for (const run of byRun.keys()) {
+        if (!present.has(run)) {
+          byRun.delete(run);
+        }
       }
     }
     for (const [task, card] of cards) {
@@ -652,6 +666,31 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
       : undefined;
     return held;
   };
+  const heldRecords: HeldRecordsApi = {
+    keeps: (run) => enabled && holds(run),
+    kept: <A>() => {
+      const byRun = new Map<string, Map<string, { readonly at: number; readonly value: A }>>();
+      keptRecords.push(byRun);
+      return (run: string, key: string, read: Effect.Effect<A>) =>
+        Effect.suspend(() => {
+          if (!heldRecords.keeps(run)) {
+            return read;
+          }
+          const at = factual.get(run) ?? 0;
+          const hit = byRun.get(run)?.get(key);
+          if (hit?.at === at) {
+            return Effect.succeed(hit.value);
+          }
+          return Effect.tap(read, (value) =>
+            Effect.sync(() => {
+              if (heldRecords.keeps(run) && (factual.get(run) ?? 0) === at) {
+                byRun.set(run, (byRun.get(run) ?? new Map()).set(key, { at, value }));
+              }
+            }),
+          );
+        });
+    },
+  };
   const unfinished = (run: string, step: string) =>
     finishes.delete(`${run}\0${step}`) || (strays.get(run)?.delete(step) ?? false);
 
@@ -686,6 +725,7 @@ export const makeRunModel = Effect.fn("RunModel.make")(function* (
     finishedAt,
     unfinished,
     holds,
+    heldRecords,
     hold,
     held,
     plansOf,
@@ -710,6 +750,7 @@ export const runModelLayer = (dir: string, installation: string, link?: ModelLin
           Layer.succeed(RunModel, model),
           Layer.succeed(FileSystem.FileSystem, model.writing),
           Layer.succeed(StoreWrites, model.wrote),
+          Layer.succeed(HeldRecords, model.heldRecords),
           Layer.succeed(TaskWrites, model.wroteTasks),
           Layer.succeed(FactWrites, model.wroteFacts),
         ),

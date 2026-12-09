@@ -16,6 +16,16 @@ export class FactWrites extends Context.Service<
   (names: ReadonlyArray<string>) => void
 >()("collie/FactWrites") {}
 
+// WARNING: a kept answer is current only while its Run's facts revision has not moved since its read began.
+export interface HeldRecordsApi {
+  readonly keeps: (run: string) => boolean;
+  readonly kept: <A>() => (run: string, key: string, read: Effect.Effect<A>) => Effect.Effect<A>;
+}
+
+export class HeldRecords extends Context.Service<HeldRecords, HeldRecordsApi>()(
+  "collie/HeldRecords",
+) {}
+
 export const named = {
   run: (id: string) => `run:${id}`,
   task: (id: string) => `task:${id}`,

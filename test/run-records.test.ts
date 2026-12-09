@@ -2,16 +2,20 @@ import * as Arr from "effect/Array";
 import * as Order from "effect/Order";
 import { epochMs } from "../src/time";
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { Effect, FileSystem, Layer, Schema } from "effect";
+import { Context, Effect, FileSystem, Layer, Schema } from "effect";
 import * as Rec from "effect/Record";
 import * as Str from "effect/String";
 import * as SqliteClient from "@effect/sql-sqlite-bun/SqliteClient";
 import * as Reactivity from "effect/reactivity/Reactivity";
 import * as SqlClient from "effect/sql/SqlClient";
+import * as Statement from "effect/sql/Statement";
 import { parentOf, RunRecords, runRecordsLayer, stepSamplesOf } from "../src/run-records";
-import { StoreWrites } from "../src/store-writes";
+import type { RunRecordsApi } from "../src/run-records";
+import { makeRunModel } from "../src/run-model";
+import type { RunModelApi } from "../src/run-model";
+import { HeldRecords, StoreWrites } from "../src/store-writes";
 import { runEffect } from "./support/effect";
-import { recordsAt } from "./support/records";
+import { recordsAt, runFacts } from "./support/records";
 import { LAST_KNOWN_MIGRATION_ID, rollbackAt } from "../src/records-import";
 import { Store } from "../src/store";
 import { encodeStepLine, STEPS_FILE } from "../src/steps";
@@ -554,5 +558,202 @@ test("keeping one Run's step times seeks only that Run's step lines", () =>
       const seeks = Arr.filter(plan, (row) => Str.includes("collie_run_lines_kind")(row.detail));
       expect(seeks.length).toBe(2);
       expect(Arr.filter(seeks, (row) => !Str.includes("run=?")(row.detail))).toEqual([]);
+    }),
+  ));
+
+const held = Effect.fn("test.held")(function* (runs: ReadonlyArray<string>) {
+  const model = yield* makeRunModel(stateDir, "installation");
+  yield* model.observe(Arr.map(runs, (id) => runFacts({ id })));
+  return model;
+});
+
+const heldBy =
+  (model: RunModelApi) =>
+  <A, E>(effect: Effect.Effect<A, E, RunRecords>) =>
+    effect.pipe(
+      Effect.provide(recordsAt(stateDir)),
+      Effect.provideService(StoreWrites, model.wrote),
+      Effect.provideService(HeldRecords, model.heldRecords),
+    );
+
+const builtBy = (model: RunModelApi) =>
+  Layer.build(recordsAt(stateDir)).pipe(
+    Effect.map((built) => Context.get(built, RunRecords)),
+    Effect.provideService(StoreWrites, model.wrote),
+    Effect.provideService(HeldRecords, model.heldRecords),
+  );
+
+const issued = <A, E, R>(read: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    let statements = 0;
+    const counting: Statement.Transformer = (self) =>
+      Effect.sync(() => {
+        statements++;
+        return self;
+      });
+    const value = yield* read.pipe(Effect.provideService(Statement.CurrentTransformer, counting));
+    return { value, statements };
+  });
+
+const everyRead = (one: RunRecordsApi, run: string) =>
+  Effect.all([
+    one.fact(run, "intent.json"),
+    one.factsUnder(run, "steering/"),
+    one.control("hold", run),
+    one.controlsOf("usage", run),
+    one.controlsIn([run]),
+    one.lines(run, "steps.jsonl"),
+  ]);
+
+const written = (one: RunRecordsApi, run: string) =>
+  Effect.gen(function* () {
+    yield* one.append(run, "steps.jsonl", ["1"]);
+    yield* one.put(run, "intent.json", "{}");
+    yield* one.put(run, "steering/progress/01.json", "01");
+    yield* one.put(run, "steps-seen", "x");
+    yield* one.setControl("hold", run, "held");
+    yield* one.setControl("usage", run, "b", "agent-b");
+    yield* one.setControl("usage", run, "a", "agent-a");
+  });
+
+const asWritten = (run: string) => {
+  const returned: Effect.Success<ReturnType<typeof everyRead>> = [
+    "{}",
+    [{ name: "steering/progress/01.json", data: "01" }],
+    "held",
+    [
+      { key: "agent-a", data: "a" },
+      { key: "agent-b", data: "b" },
+    ],
+    new Map([
+      [
+        run,
+        [
+          { control: "hold", key: "", data: "held" },
+          { control: "usage", key: "agent-a", data: "a" },
+          { control: "usage", key: "agent-b", data: "b" },
+        ],
+      ],
+    ]),
+    ["1"],
+  ];
+  return returned;
+};
+
+test("a held Run's facts, controls and journal lines are read from SQLite once until it is written; any other Run's every time", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      yield* heldBy(model)(
+        Effect.gen(function* () {
+          const one = yield* RunRecords;
+          yield* written(one, "run-a");
+          yield* written(one, "run-b");
+          const first = yield* issued(everyRead(one, "run-a"));
+          expect(first.value).toEqual(asWritten("run-a"));
+          expect(yield* issued(everyRead(one, "run-a"))).toEqual({
+            value: asWritten("run-a"),
+            statements: 0,
+          });
+          for (const _ of [1, 2]) {
+            expect(yield* issued(everyRead(one, "run-b"))).toEqual({
+              value: asWritten("run-b"),
+              statements: 6,
+            });
+          }
+          yield* model.disable;
+          expect((yield* issued(everyRead(one, "run-a"))).statements).toBe(6);
+        }),
+      );
+    }),
+  ));
+
+test("a write to a held Run is read by the very next read, through its own model and through another linked to it", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const counter = new Int32Array(new SharedArrayBuffer(4));
+      const told: Array<Effect.Effect<void>> = [];
+      let door: RunModelApi | undefined;
+      const engine = yield* makeRunModel(stateDir, "installation", {
+        counter,
+        epoch: "shared",
+        touched: (id, seq, facts) => void told.push(Effect.sync(() => door!.heard(id, seq, facts))),
+        invalidated: () => {},
+        disabled: () => {},
+      });
+      door = yield* makeRunModel(stateDir, "installation", {
+        counter,
+        epoch: "shared",
+        touched: () => {},
+        invalidated: () => {},
+        disabled: () => {},
+      });
+      const deliver = Effect.suspend(() => Effect.all(told.splice(0), { discard: true }));
+      yield* engine.observe([runFacts({ id: "run-a" })]);
+      yield* door.observe([runFacts({ id: "run-a" })]);
+      const writer = yield* builtBy(engine);
+      const reader = yield* builtBy(door);
+      yield* written(writer, "run-a");
+      yield* deliver;
+      expect(yield* everyRead(writer, "run-a")).toEqual(asWritten("run-a"));
+      expect(yield* everyRead(reader, "run-a")).toEqual(asWritten("run-a"));
+
+      const writes: ReadonlyArray<Effect.Effect<void>> = [
+        writer.put("run-a", "intent.json", '{"v":2}'),
+        writer.put("run-a", "steering/progress/02.json", "02"),
+        writer.setControl("hold", "run-a", null),
+        writer.setControl("usage", "run-a", "c", "agent-a"),
+        writer.append("run-a", "steps.jsonl", ["2"]),
+      ];
+      for (const write of writes) {
+        yield* write;
+        yield* deliver;
+        expect(yield* everyRead(reader, "run-a")).toEqual(yield* everyRead(writer, "run-a"));
+      }
+      expect(yield* everyRead(reader, "run-a")).toEqual([
+        '{"v":2}',
+        [
+          { name: "steering/progress/01.json", data: "01" },
+          { name: "steering/progress/02.json", data: "02" },
+        ],
+        null,
+        [
+          { key: "agent-a", data: "c" },
+          { key: "agent-b", data: "b" },
+        ],
+        new Map([
+          [
+            "run-a",
+            [
+              { control: "usage", key: "agent-a", data: "c" },
+              { control: "usage", key: "agent-b", data: "b" },
+            ],
+          ],
+        ]),
+        ["1", "2"],
+      ]);
+    }).pipe(Effect.scoped),
+  ));
+
+test("a Run that leaves the Live set and comes back reads what was written while it was away", () =>
+  runEffect(
+    Effect.gen(function* () {
+      const model = yield* held(["run-a"]);
+      yield* heldBy(model)(
+        Effect.gen(function* () {
+          const one = yield* RunRecords;
+          yield* written(one, "run-a");
+          expect(yield* everyRead(one, "run-a")).toEqual(asWritten("run-a"));
+          yield* model.observe([]);
+          expect(yield* everyRead(one, "run-a")).toEqual(asWritten("run-a"));
+          yield* one.put("run-a", "intent.json", '{"v":2}');
+          yield* one.append("run-a", "steps.jsonl", ["2"]);
+          yield* model.observe([runFacts({ id: "run-a" })]);
+          const back = yield* issued(everyRead(one, "run-a"));
+          expect(back.value[0]).toBe('{"v":2}');
+          expect(back.value[5]).toEqual(["1", "2"]);
+          expect((yield* issued(everyRead(one, "run-a"))).statements).toBe(0);
+        }),
+      );
     }),
   ));
